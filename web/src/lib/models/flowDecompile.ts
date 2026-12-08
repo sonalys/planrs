@@ -1593,15 +1593,6 @@ function importCallAction(
   }
 }
 
-function triggerEventValueKey(ev: TriggerEvent): string | null {
-  if (ev.kind !== 'value_change') return null
-  const entries = Object.entries(ev.attrs)
-    .filter(([k, v]) => k !== 'of' && v !== '')
-    .sort(([a], [b]) => a.localeCompare(b))
-  if (entries.length === 0) return null
-  return entries.map(([k, v]) => `${k}=${v}`).join('&')
-}
-
 function legacyValueSourceId(
   ruleIndex: number,
   ref: ValueRef,
@@ -1711,7 +1702,7 @@ export function hydrateFlowGraph(
       triggerIds.push(tId)
     } else {
       const events = decompileHeader(rule.on)
-      if (events.length <= 1) {
+      if (events.length === 0) {
         const tId = allocId()
         legacyIdMap.set(`r${ruleIndex}:trigger`, tId)
         nodes[tId] = {
@@ -1719,28 +1710,12 @@ export function hydrateFlowGraph(
           category: 'trigger',
           pos: { x: 0, y: 0 },
           kind: 'trigger',
-          events,
+          events: [],
         }
         triggerIds.push(tId)
       } else {
-        const groups: TriggerEvent[][] = []
-        const byValueKey = new Map<string, TriggerEvent[]>()
-        for (const ev of events) {
-          const key = triggerEventValueKey(ev)
-          if (key) {
-            const existing = byValueKey.get(key)
-            if (existing) {
-              existing.push(ev)
-              continue
-            }
-            const group = [ev]
-            byValueKey.set(key, group)
-            groups.push(group)
-          } else {
-            groups.push([ev])
-          }
-        }
-        groups.forEach((groupEvents, trigIdx) => {
+        // Strictly one trigger event per Trigger block
+        events.forEach((ev, trigIdx) => {
           const tId = allocId()
           legacyIdMap.set(
             trigIdx === 0
@@ -1753,7 +1728,7 @@ export function hydrateFlowGraph(
             category: 'trigger',
             pos: { x: 0, y: 0 },
             kind: 'trigger',
-            events: groupEvents,
+            events: [ev],
           }
           triggerIds.push(tId)
         })

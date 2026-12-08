@@ -13,6 +13,7 @@
   import {
     type AddableNodeKind,
     canAddNodeKind,
+    type DroppableStep,
     type FlowGraph,
     type InsertableStep,
   } from '@/lib/models/flowGraph'
@@ -194,6 +195,36 @@
     }
   }
 
+  function iconForDropStep(step: DroppableStep): FlowIconName {
+    switch (step.kind) {
+      case 'trigger':
+        return 'trigger'
+      case 'value_source':
+        return 'value'
+      case 'condition':
+        return 'condition'
+      case 'logic_gate':
+        return 'gate'
+      case 'string_op':
+        return 'text'
+      case 'date_calc':
+        return 'schedule'
+      case 'filter_rows':
+      case 'column_aggregate':
+      case 'math':
+        return 'transform'
+      case 'for_each':
+        return 'loop'
+      case 'set':
+        return 'set'
+      case 'append':
+        return 'append'
+      case 'plugin_query':
+      case 'call':
+        return 'plugin'
+    }
+  }
+
   function categoryVarForSpliceStep(step: InsertableStep): string {
     return step.category === 'for_each' ? 'loop' : step.category
   }
@@ -210,9 +241,14 @@
     options: readonly FlowPaletteOption[]
     /** When provided, renders bidirectional type-constrained wire-splice steps instead of `options`. */
     spliceSteps?: readonly InsertableStep[] | null
+    /** When provided, renders contextual wire-drop creation blocks anchored to the dropped wire end. */
+    dropSteps?: readonly DroppableStep[] | null
     anchorRect: { left: number; top: number; bottom: number; right: number } | null
+    /** Optional viewport sub-bounds (e.g. canvas surface) to prevent overlapping the docked inspector. */
+    boundsRect?: { left: number; top: number; bottom: number; right: number } | null
     onselect: (kind: AddableNodeKind) => void
     onselectstep?: (step: InsertableStep) => void
+    onselectdrop?: (step: DroppableStep) => void
     onclose: () => void
   }
 
@@ -220,9 +256,12 @@
     open,
     options,
     spliceSteps = null,
+    dropSteps = null,
     anchorRect,
+    boundsRect = null,
     onselect,
     onselectstep,
+    onselectdrop,
     onclose,
   }: Props = $props()
 
@@ -231,6 +270,7 @@
   let searchInput = $state<HTMLInputElement | null>(null)
 
   const isSpliceMode = $derived(spliceSteps !== null)
+  const isDropMode = $derived(!isSpliceMode && dropSteps !== null)
 
   const filteredSplice = $derived.by(() => {
     if (!spliceSteps) return []
@@ -242,6 +282,34 @@
         step.detail.toLowerCase().includes(q) ||
         step.kind.toLowerCase().includes(q),
     )
+  })
+
+  const filteredDrop = $derived.by(() => {
+    if (!dropSteps) return []
+    const q = query.trim().toLowerCase()
+    if (!q) return dropSteps
+    return dropSteps.filter(
+      (step) =>
+        step.title.toLowerCase().includes(q) ||
+        step.description.toLowerCase().includes(q) ||
+        step.group.toLowerCase().includes(q) ||
+        step.kind.toLowerCase().includes(q),
+    )
+  })
+
+  const groupedDrop = $derived.by(() => {
+    const order: Array<DroppableStep['group']> = [
+      'Inputs & Logic',
+      'Transforms',
+      'Actions',
+      'Plugins',
+    ]
+    return order
+      .map((group) => ({
+        group,
+        items: filteredDrop.filter((item) => item.group === group),
+      }))
+      .filter((entry) => entry.items.length > 0)
   })
 
   const filtered = $derived.by(() => {
@@ -274,17 +342,25 @@
     if (!anchorRect || typeof window === 'undefined') {
       return { left: 24, top: 80 }
     }
-    const width = Math.min(340, Math.max(240, window.innerWidth - 24))
-    const maxHeight = Math.min(440, Math.max(200, window.innerHeight - 32))
-    const left = Math.max(12, Math.min(anchorRect.left, window.innerWidth - width - 12))
-    const fitsBelow = anchorRect.bottom + maxHeight + 12 <= window.innerHeight
-    const fitsAbove = anchorRect.top - maxHeight - 12 >= 0
+    const minLeft = boundsRect ? Math.max(12, Math.round(boundsRect.left) + 8) : 12
+    const maxRight = boundsRect
+      ? Math.min(window.innerWidth - 12, Math.round(boundsRect.right) - 8)
+      : window.innerWidth - 12
+    const minTop = boundsRect ? Math.max(12, Math.round(boundsRect.top) + 8) : 12
+    const maxBottom = boundsRect
+      ? Math.min(window.innerHeight - 12, Math.round(boundsRect.bottom) - 8)
+      : window.innerHeight - 12
+    const width = Math.min(340, Math.max(220, maxRight - minLeft))
+    const maxHeight = Math.min(440, Math.max(200, maxBottom - minTop))
+    const left = Math.max(minLeft, Math.min(anchorRect.left, maxRight - width))
+    const fitsBelow = anchorRect.bottom + maxHeight + 6 <= maxBottom
+    const fitsAbove = anchorRect.top - maxHeight - 6 >= minTop
     const rawTop = fitsBelow
       ? anchorRect.bottom + 6
       : fitsAbove
         ? anchorRect.top - maxHeight - 6
-        : window.innerHeight - maxHeight - 12
-    const top = Math.max(12, Math.min(rawTop, window.innerHeight - maxHeight - 12))
+        : maxBottom - maxHeight
+    const top = Math.max(minTop, Math.min(rawTop, maxBottom - maxHeight))
     return { left, top }
   })
 
@@ -325,21 +401,27 @@
     onselectstep?.(step)
   }
 
+  function chooseDrop(step: DroppableStep): void {
+    if (step.disabledReason) return
+    onselectdrop?.(step)
+  }
+
   function handleSearchKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter') {
+      event.preventDefault()
+      if (event.isComposing || event.keyCode === 229) return
       if (isSpliceMode) {
         const first = filteredSplice[0]
-        if (first) {
-          event.preventDefault()
-          chooseSplice(first)
-        }
+        if (first) chooseSplice(first)
+        return
+      }
+      if (isDropMode) {
+        const firstEnabled = filteredDrop.find((step) => !step.disabledReason)
+        if (firstEnabled) chooseDrop(firstEnabled)
         return
       }
       const firstEnabled = filtered.find((opt) => !opt.disabledReason)
-      if (firstEnabled) {
-        event.preventDefault()
-        choose(firstEnabled)
-      }
+      if (firstEnabled) choose(firstEnabled)
     } else if (event.key === 'ArrowDown') {
       event.preventDefault()
       panel?.querySelector<HTMLButtonElement>('.flow-palette-item')?.focus()
@@ -368,7 +450,7 @@
     class="flow-palette-popover"
     role="dialog"
     tabindex="-1"
-    aria-label={isSpliceMode ? 'Insert step on wire' : 'Add step'}
+    aria-label={isSpliceMode ? 'Insert step on wire' : isDropMode ? 'Connect new block' : 'Add step'}
     style:left={`${position.left}px`}
     style:top={`${position.top}px`}
     bind:this={panel}
@@ -380,8 +462,16 @@
         type="search"
         bind:this={searchInput}
         bind:value={query}
-        placeholder={isSpliceMode ? 'Filter compatible steps…' : 'Search steps…'}
-        aria-label={isSpliceMode ? 'Filter compatible steps' : 'Search steps'}
+        placeholder={isSpliceMode
+          ? 'Filter compatible steps…'
+          : isDropMode
+            ? 'Search blocks to connect…'
+            : 'Search steps…'}
+        aria-label={isSpliceMode
+          ? 'Filter compatible steps'
+          : isDropMode
+            ? 'Search blocks to connect'
+            : 'Search steps'}
         autocomplete="off"
         onkeydown={handleSearchKeydown}
       />
@@ -435,6 +525,43 @@
               {/each}
             </ul>
           </div>
+        {/if}
+      {:else if isDropMode}
+        {#if groupedDrop.length === 0}
+          <p class="muted small" style="margin: 8px 10px;">No compatible blocks to connect.</p>
+        {:else}
+          {#each groupedDrop as section (section.group)}
+            <div>
+              <div class="flow-palette-group-label">{section.group}</div>
+              <ul class="flow-palette-items">
+                {#each section.items as step (step.id)}
+                  <li>
+                    <button
+                      type="button"
+                      class="flow-palette-item"
+                      data-drop-step-id={step.id}
+                      aria-disabled={step.disabledReason ? 'true' : undefined}
+                      onclick={() => chooseDrop(step)}
+                    >
+                      <span
+                        class="flow-node-icon"
+                        style:--node-accent={`var(--flow-cat-${step.category})`}
+                        style:--node-accent-bg={`var(--flow-cat-${step.category}-bg)`}
+                      >
+                        <FlowIcon name={iconForDropStep(step)} size={15} />
+                      </span>
+                      <span class="flow-palette-item-body">
+                        <span class="flow-palette-item-title">{step.title}</span>
+                        <span class="flow-palette-item-desc">
+                          {step.disabledReason ?? step.description}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/each}
         {/if}
       {:else if grouped.length === 0}
         <p class="muted small" style="margin: 8px 10px;">No matching steps.</p>

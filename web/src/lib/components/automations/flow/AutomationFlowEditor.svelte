@@ -52,7 +52,9 @@
     compareNodeIds,
     connectPorts,
     convertFormulaToRules,
+    createNodeFromWireDrop,
     disconnectEdge,
+    type DroppableStep,
     effectivePortSlot,
     effectiveTransformSource,
     type FlowGraph,
@@ -582,6 +584,30 @@
     announceStatus('Trigger split into its own branch')
   }
 
+  function handleCreateDropNode(
+    anchorNodeId: string,
+    anchorPortId: string,
+    direction: 'out' | 'in',
+    step: DroppableStep,
+    dropPos: NodePosition,
+  ): void {
+    if (!canEdit) return
+    const res = createNodeFromWireDrop(
+      graph,
+      anchorNodeId,
+      anchorPortId,
+      direction,
+      step,
+      dropPos,
+      baseValues,
+      catalog,
+    )
+    if (!res) return
+    graph = res.graph
+    selectedNodeId = res.nodeId
+    announceStatus(`Created and connected ${step.title}`)
+  }
+
   function handleSpawnValueForPort(
     targetNodeId: string,
     targetPortId: string,
@@ -843,14 +869,39 @@
     summary?.focus()
   }
 
+  function handleNameKeyDown(event: KeyboardEvent): void {
+    if (event.key !== 'Enter') return
+    // ime-safe-enter-submit: prevent implicit form submission on Enter and commit rename calmly
+    event.preventDefault()
+    if (event.isComposing || event.keyCode === 229) return
+    if (event.currentTarget instanceof HTMLInputElement) {
+      event.currentTarget.blur()
+    }
+  }
+
+  function handleFormKeyDown(event: KeyboardEvent): void {
+    if (event.key !== 'Enter' || event.defaultPrevented) return
+    if (event.isComposing || event.keyCode === 229) return
+    // Prevent implicit form submission from any single-line editor input; Save is explicit
+    if (
+      event.target instanceof HTMLInputElement &&
+      event.target.type !== 'submit' &&
+      event.target.type !== 'button'
+    ) {
+      event.preventDefault()
+    }
+  }
+
   const totalSaveIssues = $derived(savedProblems.length + (graph.name.trim() === '' ? 1 : 0))
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <form
   class="flow-editor-root"
   class:expanded
   aria-labelledby={resolvedTitleId}
   novalidate
+  onkeydown={handleFormKeyDown}
   onsubmit={(event) => void submit(event)}
 >
   <h1 id={resolvedTitleId} tabindex="-1" class="visually-hidden" bind:this={headingEl}>
@@ -892,6 +943,7 @@
           aria-invalid={triedSave && graph.name.trim() === '' ? 'true' : 'false'}
           bind:this={nameInput}
           bind:value={graph.name}
+          onkeydown={handleNameKeyDown}
         />
       </div>
 
@@ -1041,6 +1093,7 @@
       onselect={(id) => (selectedNodeId = id)}
       onaddstep={handleAddStep}
       onaddtrigger={handleAddTrigger}
+      oncreatedropnode={handleCreateDropNode}
       onspawnvalueforport={handleSpawnValueForPort}
       oninsertstep={handleInsertStep}
       oninsertbridge={handleInsertBridge}

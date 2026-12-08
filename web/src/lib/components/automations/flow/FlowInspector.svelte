@@ -36,6 +36,7 @@
     MAX_FLOW_NODES,
     type TriggerNode,
     targetExpectedType,
+    triggerScopeOf,
     upstreamTriggerIds,
     type ValueRef,
     valueRefCanonicalKey,
@@ -172,9 +173,10 @@
 
   const sharedBranch = $derived.by(() => {
     if (!node) return false
-    return node.kind === 'trigger'
-      ? triggerBranchMeta.isShared
-      : isSharedTriggerBranch(graph, node.id)
+    if (node.kind === 'trigger') {
+      return triggerBranchMeta.isShared && !triggerBranchMeta.sharedSingleValue
+    }
+    return isSharedTriggerBranch(graph, node.id) && !triggerScopeOf(graph, node.id, values)
   })
 
   const defaultExpectedType = $derived.by((): DslType | null => {
@@ -230,6 +232,7 @@
         canAddSharedTrigger: false,
         canSplit: false,
         isShared: false,
+        sharedSingleValue: false,
       }
     }
     // BFS downstream along exec edges from this trigger
@@ -295,12 +298,20 @@
     const canAddSharedTrigger =
       occupiedSlots < MAX_EVENTS && Object.keys(graph.nodes).length < MAX_FLOW_NODES
     const canSplit = peerTriggerIds.size > 1 && hasOutgoingExec
+    let sharedSingleValue = false
+    if (peerTriggerIds.size > 1 && downstream.size > 0) {
+      const firstDownstream = [...downstream][0]
+      if (firstDownstream) {
+        sharedSingleValue = triggerScopeOf(graph, firstDownstream, values) !== null
+      }
+    }
     return {
       hasPluginCall,
       branchEventCount,
       canAddSharedTrigger,
       canSplit,
       isShared: peerTriggerIds.size > 1,
+      sharedSingleValue,
     }
   })
 

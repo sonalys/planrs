@@ -877,6 +877,17 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       container.querySelector('.flow-status-badge.neutral'),
     ).toHaveTextContent('Pick a trigger to start')
 
+    // 2a. Pressing Enter in the focused Name input renames calmly without submitting or showing errors!
+    const nameInput = screen.getByLabelText('Name') as HTMLInputElement
+    await userEvent.type(nameInput, 'Calm rename{Enter}')
+    await nextFrame()
+    expect(nameInput.value).toBe('Calm rename')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(container.querySelectorAll('.has-error').length).toBe(0)
+    // Clear back so step 4 still verifies Save validation on empty name
+    await userEvent.clear(nameInput)
+    await nextFrame()
+
     // 2b. DR-0077: Empty unconfigured Trigger hides `+ Add step`, strictly 1 Tidy button in DOM,
     // and topbar buttons (`Back`, `Fullscreen`, `Cancel`, `Save automation`) align on the same vertical center!
     expect(container.querySelectorAll('.flow-add-step-btn').length).toBe(0)
@@ -948,7 +959,77 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await userEvent.keyboard('{Escape}')
     await nextFrame()
 
-    // 3c. Fit to view frames every node strictly ABOVE the floating bottom bar and INSIDE the canvas surface
+    // 3c. Dragging a wire from Trigger `Run` output into empty canvas space opens Connect new block
+    // clamped inside the canvas surface, spawns Set Value, and wires it without moving Trigger!
+    const trigCard = container.querySelector<HTMLElement>(
+      '[data-category="trigger"]',
+    )
+    const trigOutPort = trigCard?.querySelector<HTMLButtonElement>(
+      '.flow-port-out[data-port-id="exec"]',
+    )
+    if (!trigCard || !trigOutPort)
+      throw new Error('expected Trigger output port')
+    const trigLeftBefore = trigCard.style.left
+    const trigTopBefore = trigCard.style.top
+    const portRect = trigOutPort.getBoundingClientRect()
+    const startX = Math.round(portRect.left + portRect.width / 2)
+    const startY = Math.round(portRect.top + portRect.height / 2)
+    const dropX = startX + 140
+    const dropY = startY + 20
+    trigOutPort.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 1,
+        pointerId: 77,
+        pointerType: 'mouse',
+        clientX: startX,
+        clientY: startY,
+      }),
+    )
+    canvasSurface.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        cancelable: true,
+        buttons: 1,
+        pointerId: 77,
+        pointerType: 'mouse',
+        clientX: dropX,
+        clientY: dropY,
+      }),
+    )
+    canvasSurface.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 0,
+        pointerId: 77,
+        pointerType: 'mouse',
+        clientX: dropX,
+        clientY: dropY,
+      }),
+    )
+    await nextFrame()
+    const dropDialog = screen.getByRole('dialog', {
+      name: 'Connect new block',
+    })
+    expect(dropDialog).toBeInTheDocument()
+    expect(dropDialog.getBoundingClientRect().right).toBeLessThanOrEqual(
+      canvasSurface.getBoundingClientRect().right + 2,
+    )
+    await userEvent.click(
+      within(dropDialog).getByRole('button', { name: /Set Value/ }),
+    )
+    await nextFrame()
+    expect(trigCard.style.left).toBe(trigLeftBefore)
+    expect(trigCard.style.top).toBe(trigTopBefore)
+    expect(container.querySelectorAll('[data-category="action"]').length).toBe(
+      1,
+    )
+
+    // 3d. Fit to view frames every node strictly ABOVE the floating bottom bar and INSIDE the canvas surface
     await userEvent.click(
       screen.getByRole('button', { name: 'Fit flow to view' }),
     )

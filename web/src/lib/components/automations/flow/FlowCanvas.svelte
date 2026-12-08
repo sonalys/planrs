@@ -54,6 +54,8 @@
     canConnectPorts,
     compareNodeIds,
     type DataPill,
+    type DroppableStep,
+    droppableStepsForPort,
     type FlowGraph,
     type FlowNode,
     type InsertableStep,
@@ -62,7 +64,6 @@
     insertableStepsBetween,
     insertableStepsForTypes,
     isLoopReadOnly,
-    isSharedTriggerBranch,
     isTriggerSpecificRef,
     isTypeCompatible,
     MAX_FLOW_NODES,
@@ -74,6 +75,8 @@
     resolvePortExpectedType,
     resolveTransformOutputType,
     resolveValueRefType,
+    triggerScopeOf,
+    upstreamTriggerIds,
     type ValueRef,
     valueRefLabel,
   } from '@/lib/models/flowGraph'
@@ -119,6 +122,12 @@
     portId: string
     dropPos: NodePosition
     anchorRect: AnchorBox
+    /** Present when opened by pulling a wire into empty space (keeps ghost preview wire visible). */
+    ghostWire?: {
+      anchorCanvas: Point
+      dropCanvas: Point
+      valueTypeName?: string
+    }
   }
 
   interface TrailingAnchor {
@@ -147,6 +156,13 @@
       kind: AddableNodeKind,
     ) => void
     onaddtrigger: () => void
+    oncreatedropnode?: (
+      anchorNodeId: string,
+      anchorPortId: string,
+      direction: 'out' | 'in',
+      step: DroppableStep,
+      dropPos: NodePosition,
+    ) => void
     onspawnvalueforport?: (
       targetNodeId: string,
       targetPortId: string,
@@ -191,6 +207,7 @@
     onselect,
     onaddstep,
     onaddtrigger,
+    oncreatedropnode,
     onspawnvalueforport,
     oninsertstep,
     oninsertbridge,
@@ -385,6 +402,15 @@
     toPortId: string
     steps: readonly InsertableStep[]
   } | null>(null)
+  let paletteDrop = $state<{
+    direction: 'out' | 'in'
+    anchorNodeId: string
+    anchorPortId: string
+    portKind: PortKind
+    portValueTypeName?: string
+    anchorCanvas: Point
+    dropCanvas: Point
+  } | null>(null)
   let paletteAnchor = $state<AnchorBox | null>(null)
   let paletteTriggerEl: HTMLElement | null = null
 
@@ -415,8 +441,12 @@
       return null
     }
 
-    // Never bridge trigger-specific outputs onto a shared-trigger branch (FR-AUTO-236).
-    if (isSharedTriggerBranch(graph, toNodeId) && isTriggerSpecificRef(srcRef)) {
+    // Never bridge trigger-specific outputs onto a branch without a single watched value scope (FR-AUTO-236).
+    if (
+      isTriggerSpecificRef(srcRef) &&
+      upstreamTriggerIds(graph, toNodeId).length > 0 &&
+      !triggerScopeOf(graph, toNodeId, values)
+    ) {
       return null
     }
 
@@ -474,8 +504,12 @@
         toNode.kind === 'for_each' ||
         toNode.kind === 'call') &&
         toPortId === 'gate')
-    if (isBoolTarget && isSharedTriggerBranch(graph, toNodeId)) {
-      return 'Trigger-specific outputs (old/added/removed/edited) require a single trigger'
+    if (
+      isBoolTarget &&
+      upstreamTriggerIds(graph, toNodeId).length > 0 &&
+      !triggerScopeOf(graph, toNodeId, values)
+    ) {
+      return 'Trigger-specific outputs (old/added/removed/edited) require a single trigger (or triggers watching the same value)'
     }
     return null
   }
@@ -506,6 +540,28 @@
         ? insertableStepsBetween(graph, paletteSpliceEdgeId, values, catalog)
         : null,
   )
+
+  const paletteDropSteps = $derived<readonly DroppableStep[] | null>(
+    paletteDrop
+      ? droppableStepsForPort(
+          graph,
+          paletteDrop.anchorNodeId,
+          paletteDrop.anchorPortId,
+          paletteDrop.direction,
+          values,
+          catalog,
+        )
+      : null,
+  )
+
+  const canvasBoundsRect = $derived.by(() => {
+    // Re-read whenever palette opens or surface resizes
+    if (!paletteOpen || !surface) return null
+    const r = surface.getBoundingClientRect()
+    return r.width > 0 && r.height > 0
+      ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+      : null
+  })
 
   // Connect-a-Value popover data & viewport-clamped position
   const valuePickerExpectedType = $derived.by((): DslType | null => {
@@ -685,31 +741,57 @@
   })
 
   const draftWire = $derived.by<FlowDraftWire | null>(() => {
-    if (!wireDrag?.moved) return null
-    const targetPoint =
-      wireDrag.hoverTarget?.check.ok
-        ? wireDrag.hoverTarget.snapCanvas
-        : wireDrag.currentCanvas
-    const { d } =
-      wireDrag.direction === 'out'
-        ? cubicBezierPath(wireDrag.anchorCanvas, targetPoint)
-        : cubicBezierPath(targetPoint, wireDrag.anchorCanvas)
-    const incompatible = Boolean(wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok)
-    const feedback =
-      wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok
-        ? {
-            x: wireDrag.currentCanvas.x,
-            y: wireDrag.currentCanvas.y - 24,
-            text: wireDrag.hoverTarget.check.reason,
-          }
-        : undefined
-    return {
-      d,
-      kind: wireDrag.portKind,
-      valueTypeName: wireDrag.portValueTypeName,
-      incompatible,
-      feedback,
+    if (wireDrag?.moved) {
+      const targetPoint =
+        wireDrag.hoverTarget?.check.ok
+          ? wireDrag.hoverTarget.snapCanvas
+          : wireDrag.currentCanvas
+      const { d } =
+        wireDrag.direction === 'out'
+          ? cubicBezierPath(wireDrag.anchorCanvas, targetPoint)
+          : cubicBezierPath(targetPoint, wireDrag.anchorCanvas)
+      const incompatible = Boolean(wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok)
+      const feedback =
+        wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok
+          ? {
+              x: wireDrag.currentCanvas.x,
+              y: wireDrag.currentCanvas.y - 24,
+              text: wireDrag.hoverTarget.check.reason,
+            }
+          : undefined
+      return {
+        d,
+        kind: wireDrag.portKind,
+        valueTypeName: wireDrag.portValueTypeName,
+        incompatible,
+        feedback,
+      }
     }
+    if (paletteDrop) {
+      const { d } =
+        paletteDrop.direction === 'out'
+          ? cubicBezierPath(paletteDrop.anchorCanvas, paletteDrop.dropCanvas)
+          : cubicBezierPath(paletteDrop.dropCanvas, paletteDrop.anchorCanvas)
+      return {
+        d,
+        kind: paletteDrop.portKind,
+        valueTypeName: paletteDrop.portValueTypeName,
+        incompatible: false,
+      }
+    }
+    if (valuePicker?.ghostWire) {
+      const { d } = cubicBezierPath(
+        valuePicker.ghostWire.dropCanvas,
+        valuePicker.ghostWire.anchorCanvas,
+      )
+      return {
+        d,
+        kind: 'data',
+        valueTypeName: valuePicker.ghostWire.valueTypeName,
+        incompatible: false,
+      }
+    }
+    return null
   })
 
   function edgeEndLabel(node: FlowNode | undefined): string {
@@ -1421,15 +1503,16 @@
       }
       return
     }
-    // DR-0077: allow dragging OUT from any `data` input port to reverse-connect or pull-to-spawn a Value block!
+    // DR-0077: allow dragging OUT from ANY input port (`data`, `bool`, or `exec`) to reverse-connect
+    // or drop in empty canvas space to create & wire a new block!
     // Defer `setPointerCapture` until movement >= 4px so clean clicks fire `onclick` on the port button in Chromium.
-    if (port.side === 'in' && port.kind === 'data') {
+    if (port.side === 'in') {
       const anchorCanvas: Point = { x: rect.x, y: rect.y + port.offsetY }
       wireDrag = {
         direction: 'in',
         anchorNodeId: nodeId,
         anchorPortId: port.id,
-        portKind: 'data',
+        portKind: port.kind,
         portValueTypeName: port.valueType?.type,
         pointerId: event.pointerId,
         startClientX: event.clientX,
@@ -1734,9 +1817,20 @@
                 )
               }
             }
+          } else if (
+            oncreatedropnode &&
+            Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) >= 12
+          ) {
+            // Pull-to-create: dragged an output wire into empty canvas space -> open contextual block creator
+            openWireDropPalette(drag, dropCanvas, {
+              left: event.clientX,
+              top: event.clientY,
+              bottom: event.clientY,
+              right: event.clientX,
+            })
           }
         } else {
-          // Reverse drag from a `data` input port
+          // Reverse drag from any input port (`data`, `bool`, or `exec`)
           const hit =
             findPortAt('out', event.clientX, event.clientY, dropCanvas, event.target) ??
             drag.hoverTarget
@@ -1760,25 +1854,40 @@
           } else if (
             Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) >= 12
           ) {
-            // Pull-to-spawn: dropped on empty canvas space -> open searchable `Connect a value` popover
-            closePalette(false)
-            valuePickerTriggerEl =
-              surface.querySelector<HTMLElement>(
-                `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
-              ) ?? surface
-            valuePicker = {
-              nodeId: drag.anchorNodeId,
-              portId: drag.anchorPortId,
-              dropPos: snapToFlowGrid({
-                x: dropCanvas.x - VALUE_NODE_WIDTH,
-                y: dropCanvas.y - VALUE_NODE_HEIGHT / 2,
-              }),
-              anchorRect: {
+            if (drag.portKind === 'data') {
+              // Pull-to-spawn: dropped data input wire in empty canvas space -> open searchable `Connect a value` popover
+              closePalette(false)
+              valuePickerTriggerEl =
+                surface.querySelector<HTMLElement>(
+                  `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
+                ) ?? surface
+              valuePicker = {
+                nodeId: drag.anchorNodeId,
+                portId: drag.anchorPortId,
+                dropPos: snapToFlowGrid({
+                  x: dropCanvas.x - VALUE_NODE_WIDTH,
+                  y: dropCanvas.y - VALUE_NODE_HEIGHT / 2,
+                }),
+                anchorRect: {
+                  left: event.clientX,
+                  top: event.clientY,
+                  bottom: event.clientY,
+                  right: event.clientX,
+                },
+                ghostWire: {
+                  anchorCanvas: drag.anchorCanvas,
+                  dropCanvas,
+                  valueTypeName: drag.portValueTypeName,
+                },
+              }
+            } else if (oncreatedropnode) {
+              // Pull-to-create: dropped bool/exec input wire in empty canvas space -> open contextual block creator
+              openWireDropPalette(drag, dropCanvas, {
                 left: event.clientX,
                 top: event.clientY,
                 bottom: event.clientY,
                 right: event.clientX,
-              },
+              })
             }
           }
         }
@@ -1808,6 +1917,7 @@
     paletteTriggerEl = anchorEl
     paletteSpliceEdgeId = null
     paletteBridge = null
+    paletteDrop = null
     paletteTarget = target
     const rect = anchorEl.getBoundingClientRect()
     paletteAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right }
@@ -1820,6 +1930,7 @@
     paletteTriggerEl = anchorEl
     paletteTarget = null
     paletteBridge = null
+    paletteDrop = null
     paletteSpliceEdgeId = edgeId
     const rect = anchorEl.getBoundingClientRect()
     paletteAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right }
@@ -1839,9 +1950,37 @@
     paletteTriggerEl = anchorEl
     paletteTarget = null
     paletteSpliceEdgeId = null
+    paletteDrop = null
     paletteBridge = { fromNodeId, fromPortId, toNodeId, toPortId, steps }
     const rect = anchorEl.getBoundingClientRect()
     paletteAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right }
+    paletteOpen = true
+  }
+
+  function openWireDropPalette(
+    drag: NonNullable<typeof wireDrag>,
+    dropCanvas: Point,
+    anchor: AnchorBox,
+  ): void {
+    if (!canEdit) return
+    closeValuePicker(false)
+    paletteTriggerEl =
+      surface?.querySelector<HTMLElement>(
+        `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="${drag.direction}"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
+      ) ?? surface
+    paletteTarget = null
+    paletteSpliceEdgeId = null
+    paletteBridge = null
+    paletteDrop = {
+      direction: drag.direction,
+      anchorNodeId: drag.anchorNodeId,
+      anchorPortId: drag.anchorPortId,
+      portKind: drag.portKind,
+      portValueTypeName: drag.portValueTypeName,
+      anchorCanvas: drag.anchorCanvas,
+      dropCanvas,
+    }
+    paletteAnchor = anchor
     paletteOpen = true
   }
 
@@ -1850,11 +1989,25 @@
     paletteTarget = null
     paletteSpliceEdgeId = null
     paletteBridge = null
+    paletteDrop = null
     if (restoreFocus && paletteTriggerEl) {
       const el = paletteTriggerEl
       paletteTriggerEl = null
       void tick().then(() => el.focus())
     }
+  }
+
+  function handlePaletteDropSelect(step: DroppableStep): void {
+    const drop = paletteDrop
+    closePalette(false)
+    if (!drop || !oncreatedropnode) return
+    oncreatedropnode(
+      drop.anchorNodeId,
+      drop.anchorPortId,
+      drop.direction,
+      step,
+      drop.dropCanvas,
+    )
   }
 
   function handlePaletteSelect(kind: AddableNodeKind): void {
@@ -2829,9 +2982,12 @@
     open={paletteOpen}
     options={paletteOptions}
     spliceSteps={paletteSpliceSteps}
+    dropSteps={paletteDropSteps}
     anchorRect={paletteAnchor}
+    boundsRect={canvasBoundsRect}
     onselect={handlePaletteSelect}
     onselectstep={handlePaletteSpliceSelect}
+    onselectdrop={handlePaletteDropSelect}
     onclose={() => closePalette(true)}
   />
 
