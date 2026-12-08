@@ -269,6 +269,19 @@
   flex: none;
 }
 
+/* Programmatically focusable off-screen view heading (never shifts layout on :focus) */
+.flow-sr-heading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
+}
+
 .flow-editor-root button.small,
 .flow-inspector button.secondary,
 .flow-inspector button:has(svg) {
