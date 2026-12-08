@@ -21,7 +21,9 @@ stops of the table in `web/src/lib/navigation/pageHeaderFocus.ts` and
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `web/src/lib/table/tableCells.ts`, and the table
 cell components `PageTableCell.svelte` and `PageViewTableCell.svelte` in
-`web/src/lib/components/app/`. Link values: `web/src/lib/models/page/link.ts`,
+`web/src/lib/components/app/`. Page property state and CRDT persistence:
+`web/src/lib/app/page/pageProperties.svelte.ts` and
+`web/src/lib/app/page/pagePropertyStore.ts`. Link values: `web/src/lib/models/page/link.ts`,
 `web/src/lib/components/media/LinkPreviewCard.svelte`, and
 `web/src/lib/app/page/linkPreviews.ts`.
 
