@@ -18,7 +18,7 @@ ended session), `web/src/lib/api/offline.ts` (clearing the device),
 `web/src/lib/api/socket.ts`, `web/src/lib/api/workspaceSocket.ts`,
 `web/src/lib/app/pageProperties.svelte.ts`,
 `web/src/lib/components/navigation/Sidebar.svelte`,
-`web/src/lib/components/auth/SettingsPage.svelte`, and
+`web/src/lib/components/app/SettingsPage.svelte`, and
 `web/src/lib/components/auth/SignInScreen.svelte`.
 
 Related specs: [`product.spec.md`](../../../../docs/specs/product.spec.md)

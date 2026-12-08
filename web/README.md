@@ -164,7 +164,7 @@ The test suites cover:
 - [Breadcrumb](src/lib/components/navigation/Breadcrumb.test.ts) and
   [browser breadcrumb](src/lib/components/navigation/Breadcrumb.browser.test.ts) — folder pages,
   crumb menus, and collapsed paths.
-- [Sidebar menus](src/lib/navigation/sidebarMenus.test.ts),
+- [Sidebar menus](src/lib/components/navigation/sidebarMenus.test.ts),
   [row menus](src/lib/components/navigation/SidebarMenuButton.test.ts), and
   [touch sidebar menu](src/lib/components/navigation/SidebarMenu.browser.test.ts) — context-menu
   availability, inline rename, and the mobile drawer.
@@ -172,7 +172,7 @@ The test suites cover:
   [title helpers](src/lib/models/titleHelpers.test.ts) — emoji icons and inline
   renaming.
 - [Page contents](src/lib/components/page/PageToc.test.ts) — headings, docking, and focus links.
-- [Checklist](src/lib/components/page/ChecklistBlock.test.ts) and
+- [Checklist](src/lib/components/checklist/ChecklistBlock.test.ts) and
   [checklist helpers](src/lib/models/checklist.test.ts) — draft rows, entry editing,
   reordering, and view sources.
 - [Table](src/lib/components/table/TableBlock.test.ts),
@@ -184,7 +184,7 @@ The test suites cover:
   [section commands](src/lib/models/sectionCommands.test.ts) — slash commands, Enters,
   block actions, and collaboration.
 - [Properties](src/lib/models/properties.test.ts) and
-  [property editor](src/lib/components/page/PropertyValueEditor.test.ts) — typed values,
+  [property editor](src/lib/components/properties/PropertyValueEditor.test.ts) — typed values,
   references, users, dates, lists, and dictionaries.
 - [Awareness](src/lib/collab/awareness.test.ts) and [sockets](src/lib/api/socket.test.ts) —
   presence, cursors, subscriptions, and write gating.

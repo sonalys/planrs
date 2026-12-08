@@ -15,7 +15,7 @@ the same way: appear at once, survive a reload, and reach the server when
 the connection returns. Collaborators who receive the page before the bytes
 must be able to tell an image that is still on its way from one that is
 gone or that they may not see. The behavior is specified in
-[`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md)
+[`ImageBlock.spec.md`](../../web/src/lib/components/media/ImageBlock.spec.md)
 (`FR-IMAGE-012`, `FR-IMAGE-030`–`FR-IMAGE-040`) and
 [`blobs.spec.md`](../../src/controller/blobs.spec.md) (`FR-BLOB-018`,
 `FR-BLOB-019`, `FR-BLOB-024`, `FR-BLOB-032`).

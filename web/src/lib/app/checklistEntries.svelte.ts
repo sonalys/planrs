@@ -20,7 +20,7 @@ import {
   uuidv7,
 } from '@/lib/models/ids'
 import type { ReferenceAnnotation } from '@/lib/models/types'
-import { caretColumnX } from '@/lib/navigation/caretColumn'
+import { caretColumnX } from '@/lib/editor/caretColumn'
 import {
   focusBlockEnd,
   focusChecklistDraftLabel,

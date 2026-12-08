@@ -15,7 +15,7 @@ be shown in several pages (a copied block, a duplicated page), so its readers
 are the readers of every page that shows it, not of one owning page. The
 behavior is specified in [`blobs.spec.md`](../../src/controller/blobs.spec.md)
 (`FR-BLOB`) and
-[`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md)
+[`ImageBlock.spec.md`](../../web/src/lib/components/media/ImageBlock.spec.md)
 (`FR-IMAGE`).
 
 ## Decision

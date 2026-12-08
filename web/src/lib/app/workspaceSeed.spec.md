@@ -14,10 +14,10 @@ Implemented by: `web/src/lib/models/demoWorkspace.ts` (`planDemoWorkspace`,
 `web/src/lib/app/workspaceSeed.svelte.ts` (`workspaceSeedState`,
 `seedDemoWorkspace`), `web/src/lib/app/workspaceIndex.svelte.ts`
 (`WorkspaceIndexMissingError`), `web/src/lib/app/workspaceLoad.ts`,
-`web/src/lib/components/page/EmptyWorkspace.svelte`, and `App.svelte`. Related
+`web/src/lib/components/workspace/EmptyWorkspace.svelte`, and `App.svelte`. Related
 specs: [`product.spec.md`](../../../../docs/specs/product.spec.md)
 (`FR-WORKSPACE`, `FR-ACCESS`), [`TableBlock.spec.md`](../components/table/TableBlock.spec.md),
-[`ChecklistBlock.spec.md`](../components/page/ChecklistBlock.spec.md),
+[`ChecklistBlock.spec.md`](../components/checklist/ChecklistBlock.spec.md),
 [`CanvasBlock.spec.md`](../components/canvas/CanvasBlock.spec.md). Design:
 [DR-0035](../../../../docs/design/0035-client-seeded-demo-workspace.md);
 the stored view block shape follows
@@ -251,7 +251,7 @@ stores each entry's label in the page's labels root instead of a field).
   zero problems and zero cross-automation watch/write overlaps, and verifies
   that they execute cleanly.
 - `FR-SEED-009`–`FR-SEED-011`, `FR-SEED-013` —
-  `web/src/lib/components/page/EmptyWorkspace.test.ts` renders the empty state
+  `web/src/lib/components/workspace/EmptyWorkspace.test.ts` renders the empty state
   for an administrator and for a member, and the busy and failed states.
 - `FR-SEED-009`, `FR-SEED-012`, `NFR-SEED-001` (listing before writing) —
   `demoWorkspace.test.ts` (`isWorkspaceEmpty`, `addDemoContent`) covers when

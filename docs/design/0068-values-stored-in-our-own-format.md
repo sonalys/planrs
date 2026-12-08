@@ -59,7 +59,7 @@ The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
 (`FR-COLLAB-043`–`FR-COLLAB-079`, `NFR-RELIABILITY-031`–`041`),
 [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
 (`FR-PROP-080`–`101`),
-[`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
+[`ChecklistBlock.spec.md`](../../web/src/lib/components/checklist/ChecklistBlock.spec.md)
 (`FR-CHECK-079`–`092`, `FR-CHECK-099`–`100`),
 [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md)
 (`FR-SECTION-122`–`126`),

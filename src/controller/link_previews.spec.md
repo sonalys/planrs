@@ -18,7 +18,7 @@ metadata reader, image sniffing), `src/ports/link_preview.rs` (fetcher port),
 
 Related specs: [`blobs.spec.md`](blobs.spec.md) (`FR-BLOB`, the thumbnail's
 storage, access, and retention),
-[`LinkBlock.spec.md`](../../web/src/lib/components/page/LinkBlock.spec.md)
+[`LinkBlock.spec.md`](../../web/src/lib/components/media/LinkBlock.spec.md)
 (`FR-LINK`, link blocks in pages),
 [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
 (`FR-PROP`, link values in properties and table cells), and DR-0047.

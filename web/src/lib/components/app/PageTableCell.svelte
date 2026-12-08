@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { CellContext } from '@tanstack/svelte-table'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
-  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
-  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+  import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
+  import PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
   import type { DocumentId } from '@/lib/models/ids'
   import {
     defaultTablePropertyValue,
@@ -26,7 +26,7 @@
   import {
     linkPreviewKey,
     linkPreviewPending,
-  } from '@/lib/app/linkPreviews.svelte'
+  } from '@/lib/app/linkPreviews'
   import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
   import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
   import {

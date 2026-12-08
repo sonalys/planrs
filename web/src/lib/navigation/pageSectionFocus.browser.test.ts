@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import { trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { fieldCaretX } from './caretColumn'
+import { fieldCaretX } from '@/lib/editor/caretColumn'
 import {
   focusAdjacentPageSection,
   moveFromPageHeader,

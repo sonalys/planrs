@@ -2,7 +2,7 @@ import { tick } from 'svelte'
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { pickImageFiles } from '@/lib/editor/imageFiles'
 import { isRichTextEmpty } from '@/lib/editor/richText'
-import { createDraft } from '@/lib/forms/draft.svelte'
+import { createDraft } from '@/lib/components/forms/draft.svelte'
 import { newSectionId } from '@/lib/models/ids'
 import {
   filterSectionCommands,

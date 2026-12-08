@@ -2,7 +2,7 @@
   import {
     lazyCanvasBlock,
     lazyCanvasEmbed,
-  } from '@/lib/components/canvas/lazyCanvas.svelte'
+  } from '@/lib/components/canvas/lazyCanvas'
   import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
   import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
   import type { DocumentId } from '@/lib/models/ids'

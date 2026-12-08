@@ -9,7 +9,7 @@
  * body nodes position relative to their enclosing `ForEach` container.
  */
 import type { PluginCatalog } from '@/lib/api/plugins'
-import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import type { ExpressionValues } from './expressionValues'
 import type { DslType } from './automations'
 import type { Point, Rect } from './canvas'
 import {

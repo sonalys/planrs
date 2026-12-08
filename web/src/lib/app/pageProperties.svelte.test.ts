@@ -72,7 +72,7 @@ const { pageDocumentState, refreshSnapshot } = await import(
 const { routingState } = await import('./routing.svelte')
 const { accessState } = await import('./access.svelte')
 const { linkPreviewKey, linkPreviewPending } = await import(
-  './linkPreviews.svelte'
+  './linkPreviews'
 )
 
 const HREF = 'https://example.com/'

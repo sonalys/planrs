@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import PopupForm from '@/lib/forms/PopupForm.svelte'
-  import Select from '@/lib/forms/Select.svelte'
+  import PopupForm from '@/lib/components/forms/PopupForm.svelte'
+  import Select from '@/lib/components/forms/Select.svelte'
   import { floatAnchoredPanel, focusOnMount } from '@/lib/utils/actions'
   import {
     PROPERTY_TYPE_OPTIONS,

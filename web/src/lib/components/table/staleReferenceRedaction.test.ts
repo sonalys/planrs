@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
+import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
 import { documentId, newColumnId, newRowId } from '@/lib/models/ids'
 import {
   OFFLINE_REASON,

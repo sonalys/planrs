@@ -11,7 +11,7 @@ page properties and table columns use the typed value shape
 `boolean` property type was added, so a checklist mapped to a typed boolean
 property read as unchecked.
 
-[`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
+[`ChecklistBlock.spec.md`](../../web/src/lib/components/checklist/ChecklistBlock.spec.md)
 (`FR-CHECK`) and [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
 (`FR-PROP`) both describe surfaces over the same document property map.
 

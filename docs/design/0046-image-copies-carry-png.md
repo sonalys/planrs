@@ -10,7 +10,7 @@ block travels that way as a page block naming its blob (`FR-IMAGE-021`), so a
 paste inside planrs makes a block showing the same image without uploading it
 again. Other applications cannot use that: they need the image itself. The
 behavior is `FR-IMAGE-025` and `FR-IMAGE-026` in
-[`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md).
+[`ImageBlock.spec.md`](../../web/src/lib/components/media/ImageBlock.spec.md).
 
 ## Decision
 

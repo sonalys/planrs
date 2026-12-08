@@ -64,7 +64,7 @@ vi.mock('./pageSections.svelte', () => ({
     return true
   },
 }))
-vi.mock('./linkPreviews.svelte', () => ({
+vi.mock('./linkPreviews', () => ({
   fetchLinkPreview: (href: string, document: string, key?: string) => {
     fake.requests.push({ href, document, key })
     return new Promise<LinkPreview | null>((resolve) => {
@@ -79,7 +79,7 @@ const {
   setLinkBlockAlign,
   setLinkBlockLayout,
   showLinkBlockAsLink,
-} = await import('./linkBlocks.svelte')
+} = await import('./linkBlocks')
 const { clearNotices, noticesState } = await import('./notices.svelte')
 
 const preview: LinkPreview = { title: 'Example', site: 'Example site' }

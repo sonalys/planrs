@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+  import PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
 
   interface Props {
     initial: unknown

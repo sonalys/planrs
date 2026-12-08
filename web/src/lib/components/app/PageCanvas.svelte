@@ -3,17 +3,17 @@
     lazyCanvasBlock,
     lazyCanvasEmbed,
     lazyCanvasLinkPanel,
-  } from '@/lib/components/canvas/lazyCanvas.svelte'
+  } from '@/lib/components/canvas/lazyCanvas'
   import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
   import {
     insertCanvasBlock,
     pasteCanvasImages,
     pasteCanvasLink,
-  } from '@/lib/app/canvasBlocks.svelte'
+  } from '@/lib/app/canvasBlocks'
   import {
     setCanvasImageFit,
     setCanvasLinkLayout,
-  } from '@/lib/app/canvasMediaObjects.svelte'
+  } from '@/lib/app/canvasMediaObjects'
   import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
   import { propertyLabel } from '@/lib/models/properties'
   import type { DocumentId } from '@/lib/models/ids'
@@ -53,7 +53,7 @@
     reportCanvasSelection,
     reportCanvasView,
   } from '@/lib/app/pageDocument.svelte'
-  import { reportCanvasRouteSelection } from '@/lib/app/presence.svelte'
+  import { reportCanvasRouteSelection } from '@/lib/app/presence'
   import { openUserProfile } from '@/lib/app/routing.svelte'
   import {
     addSectionAfter,

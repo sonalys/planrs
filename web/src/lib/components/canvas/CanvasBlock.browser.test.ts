@@ -7,7 +7,7 @@ import type { CanvasObject } from '@/lib/models/canvas'
 import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
-import CanvasLinkEmbed from './embeds/CanvasLinkEmbed.svelte'
+import CanvasLinkEmbed from '@/lib/components/app/canvas/CanvasLinkEmbed.svelte'
 
 /**
  * Real input in Chromium: a press on a dot captures the pointer to the

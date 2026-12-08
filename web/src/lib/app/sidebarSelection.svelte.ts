@@ -10,7 +10,7 @@ import { fuzzyScore } from '@/lib/navigation/search'
 import {
   folderMenuAvailable,
   pageMenuAvailable,
-} from '@/lib/navigation/sidebarMenus'
+} from '@/lib/components/navigation/sidebarMenus'
 import {
   canCreateFolderKey,
   canReadReference,

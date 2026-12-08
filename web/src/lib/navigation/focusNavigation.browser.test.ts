@@ -4,7 +4,7 @@ import { userEvent } from 'vitest/browser'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import { newColumnId, newRowId } from '@/lib/models/ids'
 import { tableCellKey } from '@/lib/table/tableCells'
-import { fieldCaretX } from './caretColumn'
+import { fieldCaretX } from '@/lib/editor/caretColumn'
 import {
   focusSectionTarget,
   focusTableCell,

@@ -233,15 +233,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     type SectionCommand,
     type SectionCommandId,
   } from '@/lib/models/sectionCommands'
-  import { isBlockCaret } from '@/lib/navigation/blockCaret'
-  import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
+  import { isBlockCaret } from '@/lib/editor/blockCaret'
+  import { caretRangeAtPoint } from '@/lib/editor/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import CopyLinkButton from '@/lib/components/page/CopyLinkButton.svelte'
-  import LinkActionSheet from '@/lib/components/page/LinkActionSheet.svelte'
+  import CopyLinkButton from '@/lib/components/media/CopyLinkButton.svelte'
+  import LinkActionSheet from '@/lib/components/media/LinkActionSheet.svelte'
   import { watchLongPress } from '@/lib/utils/longPress'
-  import LinkLayoutChoice from '@/lib/components/page/LinkLayoutChoice.svelte'
-  import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
+  import LinkLayoutChoice from '@/lib/components/media/LinkLayoutChoice.svelte'
+  import ReferencePicker from '@/lib/components/properties/ReferencePicker.svelte'
 
   const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
 

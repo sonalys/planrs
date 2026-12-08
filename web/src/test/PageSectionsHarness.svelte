@@ -2,13 +2,13 @@
   import type { ComponentProps } from 'svelte'
   import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
-  import { createDraft } from '@/lib/forms/draft.svelte'
+  import { createDraft } from '@/lib/components/forms/draft.svelte'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { SectionCommand } from '@/lib/models/sectionCommands'
   import type { PageSectionEntry } from '@/lib/models/types'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
-  import { checklistDocument } from '@/test/checklistLabels'
+  import { checklistDocument } from './checklistLabels'
   import {
     focusAdjacentChecklistEntry as focusAdjacentChecklist,
     focusAdjacentPageSection,

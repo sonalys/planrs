@@ -7,7 +7,7 @@ import {
 } from '@/lib/models/folders'
 import type { DocumentId } from '@/lib/models/ids'
 import { pageOrderPlacement } from '@/lib/models/indexTree'
-import { sidebarDragIds } from '@/lib/navigation/sidebarDrag'
+import { sidebarDragIds } from '@/lib/drag/sidebarDrag'
 import { authState } from './auth.svelte'
 import {
   moveFoldersToFolder,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { EmojiDrawer } from './emojiDrawer.svelte'
+  import type { EmojiDrawer } from '@/lib/app/emojiDrawer.svelte'
 
   interface Props {
     drawer: EmojiDrawer

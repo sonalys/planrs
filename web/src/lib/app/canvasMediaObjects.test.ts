@@ -111,7 +111,7 @@ vi.mock('./canvas.svelte', () => ({
   },
   canvasBlockObjects: () => fake.objects,
 }))
-vi.mock('./linkPreviews.svelte', () => ({
+vi.mock('./linkPreviews', () => ({
   fetchLinkPreview: async (href: string, document: string) => {
     fake.previews.push({ href, document })
     const gate = fake.gate
@@ -135,7 +135,7 @@ const {
   setCanvasImageFit,
   setCanvasLinkAddress,
   setCanvasLinkLayout,
-} = await import('./canvasMediaObjects.svelte')
+} = await import('./canvasMediaObjects')
 
 const preview = { title: 'Example article', site: 'Example' }
 

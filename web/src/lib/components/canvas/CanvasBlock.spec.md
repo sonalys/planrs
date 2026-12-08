@@ -26,11 +26,11 @@ in the page), `web/src/lib/collab/awareness.ts` and
 `PresenceAvatars.svelte` (avatars in full screen), `deepClone.ts` and
 `pageClipboard.ts` (copies), and the `.canvas-*` rules in `web/src/app.css`.
 Block objects (DR-0057): `web/src/lib/models/canvasBlock.ts` (the `block`
-value), `web/src/lib/app/canvasBlocks.svelte.ts` (the Insert menu's kinds),
-`canvasMediaObjects.svelte.ts` (images and links),
+value), `web/src/lib/app/canvasBlocks.ts` (the Insert menu's kinds),
+`canvasMediaObjects.ts` (images and links),
 `canvasSections.svelte.ts` (table, checklist, and view objects as sections of
 their own), `canvasViewObjects.svelte.ts` (the view object's picker and new
-lists and dictionaries), and `components/canvas/embeds/` (each kind's
+lists and dictionaries), and `components/app/canvas/` (each kind's
 content).
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)

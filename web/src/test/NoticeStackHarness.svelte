@@ -1,5 +1,5 @@
 <script lang="ts">
-  import NoticeStack from '@/lib/components/common/NoticeStack.svelte'
+  import NoticeStack from '@/lib/components/app/NoticeStack.svelte'
 
   interface Props {
     initialBootError?: string

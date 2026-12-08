@@ -61,7 +61,7 @@ vi.mock('@/lib/utils/clipboard', async (importOriginal) => ({
 const { accessState } = await import('./access.svelte')
 const { blockTableConfig } = await import('./blockTables.svelte')
 const { linkPreviewKey, linkPreviewPending } = await import(
-  './linkPreviews.svelte'
+  './linkPreviews'
 )
 const { pageDocumentState, refreshSnapshot } = await import(
   './pageDocument.svelte'

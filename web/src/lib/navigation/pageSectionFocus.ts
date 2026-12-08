@@ -1,5 +1,5 @@
 import type { PageSectionEntry } from '@/lib/models/types'
-import { caretColumnX } from './caretColumn'
+import { caretColumnX } from '@/lib/editor/caretColumn'
 import {
   focusBlockEnd,
   focusSectionTarget,

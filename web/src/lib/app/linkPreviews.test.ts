@@ -25,7 +25,7 @@ const {
   propertyLinkImages,
   shareLinkImagesWith,
   storeLinkPreview,
-} = await import('./linkPreviews.svelte')
+} = await import('./linkPreviews')
 
 const HREF = 'https://example.com/'
 const PREVIEW: LinkPreview = { title: 'Example Domain', site: 'Example' }

@@ -9,7 +9,7 @@ DR-0047 stores a link block's value as the link value without `display`:
 and beside it, on the right, when wide. Writers want to choose, per block,
 between a card with the image at the start of the line and the text after it,
 and a card with the image on top and the text below
-([`LinkBlock.spec.md`](../../web/src/lib/components/page/LinkBlock.spec.md),
+([`LinkBlock.spec.md`](../../web/src/lib/components/media/LinkBlock.spec.md),
 `FR-LINK-016`, `FR-LINK-017`, `FR-LINK-040`–`FR-LINK-045`). Every reader of
 the page should see the layout its writer chose, offline too.
 

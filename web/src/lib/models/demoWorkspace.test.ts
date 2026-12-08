@@ -21,7 +21,7 @@ import {
   entryLabelElement,
   entryLabelReader,
 } from '@/lib/collab/entryLabels.svelte'
-import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import type { ExpressionValues } from './expressionValues'
 import {
   type AutomationHandle,
   type AutomationReport,

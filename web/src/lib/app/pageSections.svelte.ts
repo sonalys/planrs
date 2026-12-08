@@ -31,7 +31,7 @@ import {
 } from '@/lib/editor/pageClipboard'
 import { isRichTextEmpty } from '@/lib/editor/richText'
 import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
-import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
+import { createDraft, sameRecord } from '@/lib/components/forms/draft.svelte'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import {
   CANVAS_BLOCK_PROPERTY,
@@ -79,7 +79,7 @@ import {
 } from './canvasSections.svelte'
 import { blockChecklistItems } from './blockChecklists.svelte'
 import { IMAGE_SHARE_WARNING, shareImagesWith } from './imageUpload.svelte'
-import { propertyLinkImages, shareLinkImagesWith } from './linkPreviews.svelte'
+import { propertyLinkImages, shareLinkImagesWith } from './linkPreviews'
 import { checklistReorderState } from './checklistReorder.svelte'
 import { workspace } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'

@@ -20,7 +20,7 @@ content are involved and they are stored differently:
 The behavior is specified in
 [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md)
 (`FR-EDITOR-045`–`FR-EDITOR-047`) and
-[`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md)
+[`ImageBlock.spec.md`](../../web/src/lib/components/media/ImageBlock.spec.md)
 (`FR-IMAGE-043`–`FR-IMAGE-048`).
 
 ## Decision

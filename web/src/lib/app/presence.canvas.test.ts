@@ -8,7 +8,7 @@ import {
   handleSectionFocusIn,
   reportCanvasRouteSelection,
   restoreFocusKey,
-} from './presence.svelte'
+} from './presence'
 import { routingState } from './routing.svelte'
 
 /*
