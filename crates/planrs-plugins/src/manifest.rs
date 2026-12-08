@@ -9,10 +9,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use planrs_link_preview::Url;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use url::Url;
 use wasmparser::{Parser, Payload};
 
 /// The name of the custom section that holds the manifest.

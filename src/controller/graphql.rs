@@ -24,6 +24,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use juniper::{EmptySubscription, FieldResult, GraphQLObject, RootNode, Variables, graphql_object};
+use planrs_api::graphql::{
+    AccessRelation as GraphqlAccessRelation, Document as GraphqlDocument,
+    DocumentPage as GraphqlDocumentPage,
+};
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DeleteRelationInput, DocumentFilter,
     DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
@@ -110,7 +114,7 @@ struct GraphqlDocumentEventPage {
 
 #[derive(GraphQLObject)]
 struct GraphqlUserActivityEntry {
-    document: crate::local_graphql::Document,
+    document: GraphqlDocument,
     last_activity_at: String,
     activity_count: i32,
 }
@@ -125,7 +129,7 @@ struct GraphqlUserActivityPage {
 /// (`FR-PROFILE-005`).
 #[derive(GraphQLObject)]
 struct GraphqlUserMentionEntry {
-    document: crate::local_graphql::Document,
+    document: GraphqlDocument,
     mentioned_at: String,
 }
 
@@ -205,8 +209,8 @@ fn graphql_repository_error(error: RepositoryError) -> juniper::FieldError {
     graphql_field_error(client_message(error), code)
 }
 
-fn graphql_document(document: ApiDocumentSummary) -> crate::local_graphql::Document {
-    crate::local_graphql::Document::from_parts(
+fn graphql_document(document: ApiDocumentSummary) -> GraphqlDocument {
+    GraphqlDocument::from_parts(
         document.id.to_string(),
         document.created_at,
         document.updated_at,
@@ -220,8 +224,8 @@ fn graphql_document(document: ApiDocumentSummary) -> crate::local_graphql::Docum
     clippy::needless_pass_by_value,
     reason = "passed to `map`, which hands over the summary by value"
 )]
-fn graphql_summary_document(document: DocumentSummary) -> crate::local_graphql::Document {
-    crate::local_graphql::Document::from_parts(
+fn graphql_summary_document(document: DocumentSummary) -> GraphqlDocument {
+    GraphqlDocument::from_parts(
         document.id.to_string(),
         document.created_at.to_rfc3339(),
         document.updated_at.to_rfc3339(),
@@ -231,15 +235,15 @@ fn graphql_summary_document(document: DocumentSummary) -> crate::local_graphql::
     )
 }
 
-fn graphql_page(page: ApiPage<ApiDocumentSummary>) -> crate::local_graphql::DocumentPage {
-    crate::local_graphql::DocumentPage {
+fn graphql_page(page: ApiPage<ApiDocumentSummary>) -> GraphqlDocumentPage {
+    GraphqlDocumentPage {
         items: page.items.into_iter().map(graphql_document).collect(),
         next_cursor: page.next_cursor,
     }
 }
 
-fn graphql_relation(relation: ApiAccessRelation) -> crate::local_graphql::AccessRelation {
-    crate::local_graphql::AccessRelation {
+fn graphql_relation(relation: ApiAccessRelation) -> GraphqlAccessRelation {
+    GraphqlAccessRelation {
         subject_id: relation.subject_id.to_string(),
         object_type: relation.object_type,
         object_id: relation.object_id.to_string(),
@@ -339,7 +343,7 @@ impl GraphqlQuery {
         before: Option<String>,
         limit: Option<i32>,
         trashed: Option<bool>,
-    ) -> FieldResult<crate::local_graphql::DocumentPage> {
+    ) -> FieldResult<GraphqlDocumentPage> {
         let filter = graphql_filter(filter_json.as_deref())?;
         let page = graphql_backend(context)
             .documents(DocumentsQuery {
@@ -356,7 +360,7 @@ impl GraphqlQuery {
     async fn document(
         context: &GraphqlContext,
         id: String,
-    ) -> FieldResult<Option<crate::local_graphql::Document>> {
+    ) -> FieldResult<Option<GraphqlDocument>> {
         let id = graphql_document_id(&id)?;
         graphql_backend(context)
             .document(id)
@@ -370,7 +374,7 @@ impl GraphqlQuery {
         subject_id: Option<String>,
         object_type: Option<String>,
         object_id: Option<String>,
-    ) -> FieldResult<Vec<crate::local_graphql::AccessRelation>> {
+    ) -> FieldResult<Vec<GraphqlAccessRelation>> {
         let relations = graphql_backend(context)
             .relations()
             .await
@@ -396,7 +400,7 @@ impl GraphqlQuery {
         context: &GraphqlContext,
         object_type: String,
         object_id: String,
-    ) -> FieldResult<Vec<crate::local_graphql::AccessRelation>> {
+    ) -> FieldResult<Vec<GraphqlAccessRelation>> {
         graphql_backend(context)
             .object_relations(&object_type, &object_id)
             .await
@@ -407,7 +411,7 @@ impl GraphqlQuery {
     async fn folder_relations(
         context: &GraphqlContext,
         keys: Vec<String>,
-    ) -> FieldResult<Vec<crate::local_graphql::AccessRelation>> {
+    ) -> FieldResult<Vec<GraphqlAccessRelation>> {
         graphql_backend(context)
             .folder_relations(&keys)
             .await
@@ -450,7 +454,7 @@ impl GraphqlQuery {
         user_id: String,
         before: Option<String>,
         limit: Option<i32>,
-    ) -> FieldResult<crate::local_graphql::DocumentPage> {
+    ) -> FieldResult<GraphqlDocumentPage> {
         let user_id = UserId::parse(&user_id).map_err(|_| graphql_message("Invalid user id"))?;
         let page = graphql_backend(context)
             .user_documents(UserPageQuery {
@@ -626,7 +630,7 @@ impl GraphqlMutation {
         context: &GraphqlContext,
         properties_json: String,
         id: Option<String>,
-    ) -> FieldResult<crate::local_graphql::Document> {
+    ) -> FieldResult<GraphqlDocument> {
         let properties = graphql_json_object(&properties_json)?;
         let requested = id.as_deref().map(graphql_document_id).transpose()?;
         create_document_with_id_service(&context.state, &context.principal, properties, requested)
@@ -640,7 +644,7 @@ impl GraphqlMutation {
         source_id: String,
         properties_json: String,
         id: Option<String>,
-    ) -> FieldResult<crate::local_graphql::Document> {
+    ) -> FieldResult<GraphqlDocument> {
         let source = graphql_document_id(&source_id)?;
         let properties = graphql_json_object(&properties_json)?;
         let requested = id.as_deref().map(graphql_document_id).transpose()?;
@@ -660,7 +664,7 @@ impl GraphqlMutation {
     async fn apply_document_batch(
         context: &GraphqlContext,
         operations: Vec<DocumentBatchOperationInput>,
-    ) -> FieldResult<Vec<crate::local_graphql::Document>> {
+    ) -> FieldResult<Vec<GraphqlDocument>> {
         // Refuse an oversized batch before parsing every operation in it.
         validate_document_batch_size(operations.len()).map_err(graphql_service_error)?;
         let operations = operations
@@ -698,7 +702,7 @@ impl GraphqlMutation {
         context: &GraphqlContext,
         id: String,
         properties_json: String,
-    ) -> FieldResult<crate::local_graphql::Document> {
+    ) -> FieldResult<GraphqlDocument> {
         let document_id = graphql_document_id(&id)?;
         let properties = graphql_json_object(&properties_json)?;
         update_document_properties_service(
@@ -722,7 +726,7 @@ impl GraphqlMutation {
     async fn restore_document(
         context: &GraphqlContext,
         id: String,
-    ) -> FieldResult<crate::local_graphql::Document> {
+    ) -> FieldResult<GraphqlDocument> {
         let document_id = graphql_document_id(&id)?;
         restore_document_service(&context.state, &context.principal, document_id)
             .await

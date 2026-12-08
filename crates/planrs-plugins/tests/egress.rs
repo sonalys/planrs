@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::FIXTURE;
-use planrs_link_preview::Url;
 use planrs_plugins::egress::header_allowed;
 use planrs_plugins::{
     Grant, GuardedTransport, HttpFailure, HttpMethod, HttpRequest, Transport, TransportLimits,
@@ -22,6 +21,7 @@ use planrs_plugins::{
 };
 use serde_json::json;
 use tokio::net::TcpListener;
+use url::Url;
 
 fn grant(scheme: &str, host: &str, port: Option<u16>, allow_private: bool) -> Grant {
     Grant {

@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-automation", "crates/planrs-link-preview", "crates/planrs-local-graphql", "crates/planrs-plugins", "crates/planrs-richtext"]
+members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-automation", "crates/planrs-link-preview", "crates/planrs-local-graphql", "crates/planrs-net", "crates/planrs-plugins", "crates/planrs-richtext"]
 resolver = "3"
 
 [workspace.package]
@@ -17,6 +17,7 @@ planrs-auth = { path = "crates/planrs-auth" }
 planrs-automation = { path = "crates/planrs-automation" }
 planrs-link-preview = { path = "crates/planrs-link-preview" }
 planrs-local-graphql = { path = "crates/planrs-local-graphql" }
+planrs-net = { path = "crates/planrs-net" }
 planrs-plugins = { path = "crates/planrs-plugins" }
 planrs-richtext = { path = "crates/planrs-richtext" }
 
@@ -42,6 +43,7 @@ sqlx = { version = "0.9.1", default-features = false }
 thiserror = "2.0.21"
 tokio = "1.54.1"
 tracing = "0.1.44"
+url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 wasm-bindgen = "0.2"
 
@@ -93,7 +95,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 planrs-api.workspace = true
-planrs-local-graphql.workspace = true
 planrs-auth.workspace = true
 # Document automations (DR-0062): the core runs them on its own writes and
 # the server's schedules.
@@ -104,7 +105,6 @@ planrs-richtext.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 postcard.workspace = true
-juniper.workspace = true
 thiserror.workspace = true
 yrs = "0.28.2"
 # Update ids (DR-0051): an update that adds no items is named by its SHA-256,
@@ -114,16 +114,17 @@ sha2.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 # Property ids (DR-0068 (l)): a create derives a UUIDv5 from the page and the
 # name, or builds a UUIDv4 from bytes `getrandom` draws, failing rather than
-# panicking, in the browser as on the server. `js` gives the workspace's
-# `v7` a source of randomness in WASM.
-uuid = { workspace = true, features = ["v5", "js"] }
+# panicking, in the browser as on the server.
+uuid = { workspace = true, features = ["v5"] }
 getrandom.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+planrs-api = { workspace = true, features = ["graphql", "server"] }
 async-trait.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 bcrypt = "0.19.3"
 bon = "3.10.3"
+juniper.workspace = true
 rand = "0.10.4"
 sqlx = { workspace = true, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "chrono", "json"] }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -140,7 +141,6 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "logs", "grpc-tonic"] }
 opentelemetry-appender-tracing = "0.33.1"
 tracing-opentelemetry = "0.34.0"
-uuid.workspace = true
 base64.workspace = true
 tower-http = { version = "0.7", features = ["fs"] }
 # Single sign-on (DR-0038): discovery, PKCE, and ID token verification. Its
@@ -162,11 +162,15 @@ reqwest = { workspace = true, features = ["rustls-tls"] }
 planrs-plugins.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+planrs-local-graphql.workspace = true
 wasm-bindgen.workspace = true
-# The browser's `crypto.getRandomValues` for property ids (DR-0068 (l)).
+# The browser's `crypto.getRandomValues` for property ids (DR-0068 (l)) and
+# `UUIDv7` generation in WASM.
 getrandom = { workspace = true, features = ["js"] }
+uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
+planrs-local-graphql.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 tokio-tungstenite = "0.30.0"
 

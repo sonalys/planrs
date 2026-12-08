@@ -1,4 +1,4 @@
-//! Which addresses may be connected to (`FR-UNFURL-011`).
+//! Which addresses may be connected to (`FR-UNFURL-011`, `FR-PLUGIN-041`).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

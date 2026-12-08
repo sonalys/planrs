@@ -21,8 +21,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chacha20poly1305::aead::OsRng;
 use chacha20poly1305::aead::rand_core::RngCore as _;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
-use planrs_link_preview::Url;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 /// The only index format this server reads.
 pub const INDEX_VERSION: u32 = 1;

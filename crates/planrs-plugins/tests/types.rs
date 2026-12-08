@@ -311,3 +311,35 @@ fn exports_other_than_queries_and_commands_and_other_hosts_are_refused() {
         ]
     );
 }
+
+// T-M2: the vendored host WIT files in the example and fixture plugins must
+// stay byte-identical to the canonical `wit/planrs-plugin/host.wit`.
+#[test]
+fn vendored_host_wit_files_match_canonical_wit() {
+    let canonical: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../wit/planrs-plugin/host.wit"
+    ));
+    let copies: [(&str, &[u8]); 2] = [
+        (
+            "plugins/weather/wit/deps/planrs-plugin/host.wit",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../plugins/weather/wit/deps/planrs-plugin/host.wit"
+            )),
+        ),
+        (
+            "plugins/fixture/wit/deps/planrs-plugin/host.wit",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../plugins/fixture/wit/deps/planrs-plugin/host.wit"
+            )),
+        ),
+    ];
+    for (path, bytes) in copies {
+        assert!(
+            bytes == canonical,
+            "{path} drifted from wit/planrs-plugin/host.wit"
+        );
+    }
+}

@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "graphql")]
+pub mod graphql;
 mod ids;
 pub use ids::{DocumentId, InvitationId, ObjectId, PageSectionId, SubjectId, UserId};
 
@@ -112,6 +114,7 @@ impl WorkspaceError {
 /// Adapter contract. Implemented by `PostgresBackend` (server) and by the
 /// browser's local backend (WASM + `IndexedDB`). Both must preserve authorization
 /// semantics; the server remains the enforcement point for mutations.
+#[cfg(feature = "server")]
 #[async_trait::async_trait]
 pub trait WorkspaceBackend: Send + Sync {
     async fn documents(

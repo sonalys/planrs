@@ -17,11 +17,12 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
 use juniper::{
-    EmptySubscription, FieldResult, GraphQLInputObject, GraphQLObject, RootNode, Variables,
-    graphql_object,
+    EmptySubscription, FieldResult, GraphQLInputObject, RootNode, Variables, graphql_object,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
+
+pub use planrs_api::graphql::{AccessRelation, Document, DocumentPage};
 
 /// Version of the snapshot layout: the codec and the `GlueSQL` storage types it
 /// serializes. Raise it when either changes; an older snapshot is refused and
@@ -46,90 +47,28 @@ const SCHEMA_STATEMENTS: &[&str] = &[
     )",
 ];
 
-#[derive(Clone, Debug, GraphQLObject)]
-pub struct Document {
-    pub id: String,
-    pub created_at: String,
-    pub updated_at: String,
-    pub deleted_at: Option<String>,
-    pub deleted_by: Option<String>,
-    /// Raw JSON object from the document properties.
-    pub properties: String,
-    pub title: Option<String>,
-    pub content_type: Option<String>,
-    pub folder: Option<String>,
-    pub parent: Option<String>,
+fn document_from_row(row: &[Value]) -> Option<Document> {
+    Some(Document::from_parts(
+        text(row.first()?)?,
+        row.get(1).and_then(text).unwrap_or_default(),
+        row.get(2).and_then(text).unwrap_or_default(),
+        row.get(3).and_then(text),
+        row.get(4).and_then(text),
+        row.get(5)
+            .and_then(text)
+            .unwrap_or_else(|| "{}".to_string()),
+    ))
 }
 
-impl Document {
-    /// Build a document DTO from the SQL/projection fields. Used by the
-    /// server's GraphQL adapter so local and remote responses share one shape.
-    pub fn from_parts(
-        id: String,
-        created_at: String,
-        updated_at: String,
-        deleted_at: Option<String>,
-        deleted_by: Option<String>,
-        properties: String,
-    ) -> Self {
-        let parsed: JsonValue = serde_json::from_str(&properties).unwrap_or_else(|_| json!({}));
-        let read = |key: &str| {
-            parsed
-                .get(key)
-                .and_then(JsonValue::as_str)
-                .map(str::to_string)
-        };
-        Self {
-            id,
-            created_at,
-            updated_at,
-            deleted_at,
-            deleted_by,
-            title: read("title"),
-            content_type: read("content_type"),
-            folder: read("folder"),
-            parent: read("parent"),
-            properties,
-        }
-    }
-
-    fn from_row(row: &[Value]) -> Option<Self> {
-        Some(Self::from_parts(
-            text(row.first()?)?,
-            row.get(1).and_then(text).unwrap_or_default(),
-            row.get(2).and_then(text).unwrap_or_default(),
-            row.get(3).and_then(text),
-            row.get(4).and_then(text),
-            row.get(5)
-                .and_then(text)
-                .unwrap_or_else(|| "{}".to_string()),
-        ))
-    }
-
-    fn matches(&self, filter: &BTreeMap<String, String>) -> bool {
-        let parsed: JsonValue =
-            serde_json::from_str(&self.properties).unwrap_or_else(|_| json!({}));
-        filter.iter().all(|(key, expected)| {
-            parsed
-                .get(key)
-                .and_then(JsonValue::as_str)
-                .is_some_and(|actual| actual == expected)
-        })
-    }
-}
-
-#[derive(Clone, Debug, GraphQLObject)]
-pub struct DocumentPage {
-    pub items: Vec<Document>,
-    pub next_cursor: Option<String>,
-}
-
-#[derive(Clone, Debug, GraphQLObject)]
-pub struct AccessRelation {
-    pub subject_id: String,
-    pub object_type: String,
-    pub object_id: String,
-    pub relation: String,
+fn document_matches(document: &Document, filter: &BTreeMap<String, String>) -> bool {
+    let parsed: JsonValue =
+        serde_json::from_str(&document.properties).unwrap_or_else(|_| json!({}));
+    filter.iter().all(|(key, expected)| {
+        parsed
+            .get(key)
+            .and_then(JsonValue::as_str)
+            .is_some_and(|actual| actual == expected)
+    })
 }
 
 #[derive(Clone, Debug, GraphQLInputObject, Serialize, Deserialize)]
@@ -198,9 +137,9 @@ impl LocalDatabase {
         )?;
         let mut documents = rows
             .iter()
-            .filter_map(|row| Document::from_row(row))
+            .filter_map(|row| document_from_row(row))
             .filter(|document| document.deleted_at.is_some() == trashed)
-            .filter(|document| document.matches(filter))
+            .filter(|document| document_matches(document, filter))
             .filter(|document| before.is_none_or(|before| document.id.as_str() < before))
             .collect::<Vec<_>>();
         let has_more = documents.len() > limit;
@@ -221,7 +160,7 @@ impl LocalDatabase {
         )?;
         Ok(rows
             .iter()
-            .filter_map(|row| Document::from_row(row))
+            .filter_map(|row| document_from_row(row))
             .find(|document| document.id == id))
     }
 
@@ -232,7 +171,7 @@ impl LocalDatabase {
         )?;
         Ok(rows
             .iter()
-            .filter_map(|row| Document::from_row(row))
+            .filter_map(|row| document_from_row(row))
             .collect())
     }
 

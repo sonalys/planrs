@@ -19,27 +19,28 @@ COPY crates/planrs-auth/Cargo.toml ./crates/planrs-auth/Cargo.toml
 COPY crates/planrs-automation/Cargo.toml ./crates/planrs-automation/Cargo.toml
 COPY crates/planrs-link-preview/Cargo.toml ./crates/planrs-link-preview/Cargo.toml
 COPY crates/planrs-local-graphql/Cargo.toml ./crates/planrs-local-graphql/Cargo.toml
+COPY crates/planrs-net/Cargo.toml ./crates/planrs-net/Cargo.toml
 COPY crates/planrs-plugins/Cargo.toml ./crates/planrs-plugins/Cargo.toml
 COPY crates/planrs-richtext/Cargo.toml ./crates/planrs-richtext/Cargo.toml
 
 RUN mkdir -p src \
       crates/authz/src crates/planrs-api/src crates/planrs-auth/src \
       crates/planrs-automation/src crates/planrs-link-preview/src \
-      crates/planrs-local-graphql/src crates/planrs-plugins/src/bin \
-      crates/planrs-richtext/src \
+      crates/planrs-local-graphql/src crates/planrs-net/src \
+      crates/planrs-plugins/src/bin crates/planrs-richtext/src \
     && printf 'fn main() {}\n' > src/main.rs \
     && printf '' > src/lib.rs \
     && printf 'fn main() {}\n' > crates/planrs-plugins/src/bin/planrs-plugin.rs \
     && for c in authz planrs-api planrs-auth planrs-automation \
-                planrs-link-preview planrs-local-graphql planrs-plugins \
-                planrs-richtext; do \
+                planrs-link-preview planrs-local-graphql planrs-net \
+                planrs-plugins planrs-richtext; do \
          printf '' > "crates/$c/src/lib.rs"; \
        done \
     && cargo build --release --locked --bin planrs \
     && cargo build --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
     && for p in planrs authz planrs-api planrs-auth planrs-automation \
-                planrs-link-preview planrs-local-graphql planrs-plugins \
-                planrs-richtext; do \
+                planrs-link-preview planrs-local-graphql planrs-net \
+                planrs-plugins planrs-richtext; do \
          cargo clean --release -p "$p"; \
          cargo clean --profile wasm-release --target wasm32-unknown-unknown -p "$p"; \
        done \

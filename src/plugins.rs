@@ -24,14 +24,13 @@ use futures_util::{FutureExt as _, StreamExt as _, future::join_all, stream};
 use planrs_automation::plugins::{
     CatalogPlugin, PluginAnswer, PluginCatalog, PluginFunction, set_catalog,
 };
-use planrs_link_preview::Url;
 use planrs_plugins::index::{IndexError, MAX_INDEX_BYTES};
 use planrs_plugins::manifest::SettingKind;
 use planrs_plugins::runtime::{RuntimeError, STOPPED_WHILE_LOADING};
 use planrs_plugins::{
     Grant, HttpFailure, HttpMethod, HttpRequest, Index, IndexVersion, Inspected, Limits, LoadError,
     LoadSpec, LoadStep, Loaded, LogLevel, LogLine, LogSource, Manifest, Runtime, SecretKey,
-    Transport, TransportLimits, check_settings, read_manifest, requested_grants,
+    Transport, TransportLimits, Url, check_settings, read_manifest, requested_grants,
     settings_with_defaults, sha256_hex, verify_index,
 };
 use serde::{Deserialize, Serialize};
