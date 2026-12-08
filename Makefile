@@ -88,9 +88,14 @@ test: ## Run the Rust test suite (set PLANRS_TEST_DATABASE_URL for the PostgreSQ
 fmt-check: ## Check Rust formatting
 	cargo fmt --all --check
 
+# Workspace crates compiled for wasm32-unknown-unknown (DR-0081).
+# Kept in lockstep with scripts/session-build.sh, scripts/check-cache.sh,
+# .gitea/workflows/ci.yml, and Dockerfile (enforced by script-test).
+WASM_CRATES := authz planrs-api planrs-auth planrs-automation planrs-crdt planrs-local-graphql planrs-richtext planrs-wasm
+
 clippy: ## Lint Rust (native and WASM, every feature) with warnings as errors
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
-	cargo clippy --workspace --lib --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy $(addprefix -p ,$(WASM_CRATES)) --lib --target wasm32-unknown-unknown -- -D warnings
 	cargo clippy -p authz --lib --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
 
 machete: ## Check for unused Rust dependencies

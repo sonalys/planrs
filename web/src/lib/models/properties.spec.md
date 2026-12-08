@@ -730,7 +730,7 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   holding `<b>x</b>` as those characters (`FR-PROP-086`).
 - `FR-PROP-088`–`FR-PROP-092`, `FR-PROP-094`, `FR-PROP-095`,
   `FR-PROP-097`–`FR-PROP-101` (DR-0068, accepted with package 6a-3c) — in
-  [`src/crdt/property_ids/tests.rs`](../../../../src/crdt/property_ids/tests.rs):
+  [`crates/planrs-crdt/src/property_ids/tests.rs`](../../../../crates/planrs-crdt/src/property_ids/tests.rs):
   `a_rename_writes_only_its_names_entry_and_keeps_created` (`FR-PROP-088`),
   `concurrent_creates_of_one_name_merge_in_client_order` (`FR-PROP-089`),
   `a_create_under_a_renamed_propertys_first_name_makes_another_property`
@@ -743,7 +743,7 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   (`FR-PROP-099`), `a_create_and_a_rename_refuse_an_empty_a_reserved_and_a_shown_name`
   and `a_name_is_trimmed_of_white_space_and_the_byte_order_mark_and_never_normalized`
   (`FR-PROP-100`); in
-  [`tests/crdt_conflicts.rs`](../../../../tests/crdt_conflicts.rs):
+  [`crates/planrs-crdt/tests/conflicts.rs`](../../../../crates/planrs-crdt/tests/conflicts.rs):
   `a_rename_and_a_concurrent_value_edit_both_stay` (`FR-PROP-088`),
   `two_devices_creating_one_name_at_once_hold_one_property` (`FR-PROP-089`),
   `a_rename_onto_a_name_another_device_creates_keeps_both_properties`

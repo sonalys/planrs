@@ -75,7 +75,16 @@ jobs:
       # The browser core compiles code the native build never sees.
       - name: Lint the WASM build
         run: |
-          cargo clippy --workspace --lib --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy \
+            -p authz \
+            -p planrs-api \
+            -p planrs-auth \
+            -p planrs-automation \
+            -p planrs-crdt \
+            -p planrs-local-graphql \
+            -p planrs-richtext \
+            -p planrs-wasm \
+            --lib --target wasm32-unknown-unknown -- -D warnings
           cargo clippy -p authz --lib --target wasm32-unknown-unknown \
             --no-default-features --features wasm -- -D warnings
 
@@ -118,7 +127,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: web/src/wasm
-          key: ${{ runner.os }}-wasm-0.2.130-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/session-build.sh', 'src/lib.rs', 'src/crdt.rs', 'src/crdt/**', 'src/expression.rs', 'src/expression/**', 'src/rich_text.rs', 'src/rich_text/**', 'src/update_skim.rs', 'src/update_skim/**', 'src/workspace_core.rs', 'src/workspace_core/**', 'crates/*/Cargo.toml', 'crates/authz/src/**', 'crates/planrs-api/src/**', 'crates/planrs-auth/src/**', 'crates/planrs-automation/src/**', 'crates/planrs-local-graphql/src/**', 'crates/planrs-richtext/src/**') }}
+          key: ${{ runner.os }}-wasm-0.2.130-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/session-build.sh', 'crates/authz/Cargo.toml', 'crates/authz/src/**', 'crates/planrs-api/Cargo.toml', 'crates/planrs-api/src/**', 'crates/planrs-auth/Cargo.toml', 'crates/planrs-auth/src/**', 'crates/planrs-automation/Cargo.toml', 'crates/planrs-automation/src/**', 'crates/planrs-crdt/Cargo.toml', 'crates/planrs-crdt/src/**', 'crates/planrs-local-graphql/Cargo.toml', 'crates/planrs-local-graphql/src/**', 'crates/planrs-richtext/Cargo.toml', 'crates/planrs-richtext/src/**', 'crates/planrs-wasm/Cargo.toml', 'crates/planrs-wasm/src/**') }}
 
       - name: Cache Cargo WASM build
         if: steps.wasm-cache.outputs.cache-hit != 'true'

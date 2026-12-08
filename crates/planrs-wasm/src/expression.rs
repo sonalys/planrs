@@ -1,8 +1,8 @@
 //! Automation expressions as documents (DR-0074, package E2), as the
 //! browser reaches them through WASM: the expression format of
 //! `planrs-richtext` and the document service of `planrs-automation`. Each
-//! function takes and gives JSON that `mod wasm` in `src/crdt.rs` hands
-//! across as text, one call per change of the field.
+//! function takes and gives JSON that [`wasm`] hands across as text, one
+//! call per change of the field.
 //!
 //! As in `rich_text.rs`, what a writer hands is never a reason to throw: a
 //! document that is not read is an answer (`{ "error": … }`). Every input
@@ -29,7 +29,7 @@ use serde_json::{Map, Value, json};
 /// a check or a completion reads, in bytes: the app's own, not a writer's,
 /// and larger than a document, since a table's row type names each of its
 /// columns.
-pub(crate) const MAX_ENV_BYTES: usize = 256 * 1024;
+pub const MAX_ENV_BYTES: usize = 256 * 1024;
 
 /// The answer for the field's JSON that is not read.
 fn pm_error(error: PmError) -> Value {
@@ -94,7 +94,7 @@ fn labels(labels_json: &str) -> Result<Labels, String> {
 /// The field's `ProseMirror` JSON read as a document: `{ xml, canonical }`,
 /// the stored XML and the canonical JSON when it differs from the field's
 /// (`null` when not), or `{ error: "tooLarge" | "malformed" }`.
-pub(crate) fn from_pm(pm_json: &str) -> Value {
+pub fn from_pm(pm_json: &str) -> Value {
     match read_pm(pm_json) {
         Ok((document, canonical)) => json!({ "xml": write(&document), "canonical": canonical }),
         Err(error) => error,
@@ -104,7 +104,7 @@ pub(crate) fn from_pm(pm_json: &str) -> Value {
 /// A stored expression's XML as the field's JSON, `{ doc }`, or why it is
 /// not read: `{ error: "tooLarge" }`, or `{ error: "newer" | "damaged",
 /// wording }` (`FR-AUTO-208`, `FR-AUTO-215`).
-pub(crate) fn to_pm(xml: &str) -> Value {
+pub fn to_pm(xml: &str) -> Value {
     match read(xml) {
         Ok(document) => json!({ "doc": to_pm_json(&document) }),
         Err(ReadError::TooLarge) => json!({ "error": "tooLarge" }),
@@ -139,7 +139,7 @@ fn value_json(value: &planrs_richtext::expression::ValueNode) -> Value {
 /// # Errors
 ///
 /// Types or labels that are not JSON of the language's types or of names.
-pub(crate) fn check(
+pub fn check(
     pm_json: &str,
     env_json: &str,
     expected_json: &str,
@@ -189,7 +189,7 @@ pub(crate) fn check(
 /// # Errors
 ///
 /// Types or labels that are not JSON of the language's types or of names.
-pub(crate) fn complete(
+pub fn complete(
     pm_json: &str,
     position: usize,
     env_json: &str,
@@ -241,7 +241,7 @@ pub(crate) fn complete(
 /// # Errors
 ///
 /// An automation that does not read, with why.
-pub(crate) fn other_pages(definition_json: &str, page: &str) -> Result<Value, String> {
+pub fn other_pages(definition_json: &str, page: &str) -> Result<Value, String> {
     let automation = handed(definition_json)?;
     if page.is_empty() {
         return Ok(Value::Object(Map::new()));
@@ -344,7 +344,7 @@ fn rule_of(role: &RuleRole, env: &Env) -> Rule {
 /// # Errors
 ///
 /// Types, labels, or a rule that are not JSON of what they hold.
-pub(crate) fn check_rule(
+pub fn check_rule(
     pm_json: &str,
     (env_json, expected_json): (&str, &str),
     item: Option<&str>,
@@ -423,7 +423,7 @@ pub(crate) fn check_rule(
 /// # Errors
 ///
 /// Types, labels, or a rule that are not JSON of what they hold.
-pub(crate) fn complete_rule(
+pub fn complete_rule(
     pm_json: &str,
     position: usize,
     (env_json, expected_json): (&str, &str),
@@ -478,7 +478,7 @@ pub(crate) fn complete_rule(
 /// copying writes as plain text and what the field's lifting imports
 /// (decisions 6 and 7); or `{ error }` as [`from_pm`], or `{ error:
 /// "itemName" }`.
-pub(crate) fn rhai(pm_json: &str, item: Option<&str>) -> Value {
+pub fn rhai(pm_json: &str, item: Option<&str>) -> Value {
     let (document, _) = match read_pm(pm_json) {
         Ok(read) => read,
         Err(error) => return error,
@@ -495,7 +495,7 @@ pub(crate) fn rhai(pm_json: &str, item: Option<&str>) -> Value {
 /// field's JSON; `{ template: null }` when it is no text value; or why
 /// nothing is pasted, `{ error: "tooLarge" | "itemName" }` or `{ error:
 /// "forbidden", character, at, message }` (`FR-AUTO-220`).
-pub(crate) fn import(text: &str, item: Option<&str>, template: bool) -> Value {
+pub fn import(text: &str, item: Option<&str>, template: bool) -> Value {
     let imported = if template {
         document::import_template(text, item)
     } else {
@@ -512,6 +512,158 @@ pub(crate) fn import(text: &str, item: Option<&str>, template: bool) -> Value {
             "at": forbidden.at,
             "message": forbidden.message(),
         }),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub mod wasm {
+    use wasm_bindgen::prelude::*;
+
+    use crate::js_error;
+
+    /// A For each's item name as JavaScript hands it: empty outside one.
+    fn item_named(item: &str) -> Option<&str> {
+        (!item.is_empty()).then_some(item)
+    }
+
+    /// DR-0074 decision 7: the expression field's `ProseMirror` JSON read
+    /// as a document, `{ xml, canonical }` (the canonical JSON when it
+    /// differs from the field's, `null` when not), or `{ error }`: see
+    /// [`crate::expression::from_pm`]. Input past 32 KiB is refused unread.
+    #[wasm_bindgen(js_name = expressionFromPm)]
+    #[must_use]
+    pub fn expression_from_pm(pm_json: &str) -> String {
+        crate::expression::from_pm(pm_json).to_string()
+    }
+
+    /// DR-0074 decision 7: a stored expression's XML as the field's JSON,
+    /// `{ doc }`, or `{ error }` (`tooLarge`, `newer`, `damaged`): see
+    /// [`crate::expression::to_pm`]. Input past 32 KiB is refused unread.
+    #[wasm_bindgen(js_name = expressionToPm)]
+    #[must_use]
+    pub fn expression_to_pm(xml: &str) -> String {
+        crate::expression::to_pm(xml).to_string()
+    }
+
+    /// DR-0074 decision 9: the field's document checked in the For each
+    /// whose item is named `item` (empty outside one) against the names'
+    /// types and the type expected, every problem in positions and each
+    /// message naming values by the labels handed (each generated name to
+    /// its current name): see [`crate::expression::check`]. A document
+    /// past 32 KiB is refused unread; types or labels that are not JSON of
+    /// the language's types or of names throw.
+    #[wasm_bindgen(js_name = checkExpressionDocument)]
+    pub fn check_expression_document(
+        pm_json: &str,
+        env_json: &str,
+        expected_json: &str,
+        item: &str,
+        labels_json: &str,
+    ) -> Result<String, JsValue> {
+        crate::expression::check(
+            pm_json,
+            env_json,
+            expected_json,
+            item_named(item),
+            labels_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
+    }
+
+    /// DR-0074 decision 7: what can be written at `position` of the
+    /// field's document, read in the For each whose item is named `item`
+    /// (empty outside one), and where the caret is, each completion's words
+    /// naming values by the labels handed: see
+    /// [`crate::expression::complete`].
+    #[wasm_bindgen(js_name = completeExpressionDocument)]
+    pub fn complete_expression_document(
+        pm_json: &str,
+        position: usize,
+        env_json: &str,
+        expected_json: &str,
+        item: &str,
+        labels_json: &str,
+    ) -> Result<String, JsValue> {
+        crate::expression::complete(
+            pm_json,
+            position,
+            env_json,
+            expected_json,
+            item_named(item),
+            labels_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
+    }
+
+    /// DR-0074 package P3: a field of a rule checked as its rule reads it
+    /// (`rule_json`: `{ header: true }` for the rule's header, `{ formula:
+    /// true }`, or `{ on }`, the header's stored XML, for the rest; each
+    /// with the automation's `page` and the clock `now`): see
+    /// [`crate::expression::check_rule`]. The same answer as
+    /// `checkExpressionDocument`'s.
+    #[wasm_bindgen(js_name = checkRuleExpressionDocument)]
+    pub fn check_rule_expression_document(
+        pm_json: &str,
+        env_json: &str,
+        expected_json: &str,
+        item: &str,
+        labels_json: &str,
+        rule_json: &str,
+    ) -> Result<String, JsValue> {
+        crate::expression::check_rule(
+            pm_json,
+            (env_json, expected_json),
+            item_named(item),
+            labels_json,
+            rule_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
+    }
+
+    /// DR-0074 package P3 (`FR-AUTO-170`): what can be written at
+    /// `position` of a rule's field, as `checkRuleExpressionDocument` reads
+    /// `rule_json`: see [`crate::expression::complete_rule`].
+    #[wasm_bindgen(js_name = completeRuleExpressionDocument)]
+    pub fn complete_rule_expression_document(
+        pm_json: &str,
+        position: usize,
+        env_json: &str,
+        expected_json: &str,
+        item: &str,
+        labels_json: &str,
+        rule_json: &str,
+    ) -> Result<String, JsValue> {
+        crate::expression::complete_rule(
+            pm_json,
+            position,
+            (env_json, expected_json),
+            item_named(item),
+            labels_json,
+            rule_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
+    }
+
+    /// DR-0074 decision 6: pasted Rhai read into a document, as code or,
+    /// with `template` true, as a text value; or why nothing is pasted:
+    /// see [`crate::expression::import`]. Text past 32 KiB is refused
+    /// unread.
+    #[wasm_bindgen(js_name = importExpression)]
+    #[must_use]
+    pub fn import_expression(text: &str, item: &str, template: bool) -> String {
+        crate::expression::import(text, item_named(item), template).to_string()
+    }
+
+    /// DR-0074 decisions 4 and 7: the Rhai the field's document generates,
+    /// in the For each whose item is named `item` (empty outside one), what
+    /// copying writes as plain text: see [`crate::expression::rhai`].
+    #[wasm_bindgen(js_name = expressionRhai)]
+    pub fn expression_rhai(pm_json: &str, item: &str) -> String {
+        crate::expression::rhai(pm_json, item_named(item)).to_string()
     }
 }
 

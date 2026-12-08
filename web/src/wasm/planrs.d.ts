@@ -104,7 +104,7 @@ export class WasmCrdtDocument {
     /**
      * The entry `id`'s label in `text:labels` as its XML text form,
      * or `undefined` when the root holds none naming it: see
-     * [`super::CrdtDocument::label_rich_text`].
+     * [`planrs_crdt::CrdtDocument::label_rich_text`].
      */
     labelRichText(id: string): string | undefined;
     /**
@@ -413,7 +413,7 @@ export function completeRuleExpressionDocument(pm_json: string, position: number
 
 /**
  * The id a create of `name` on the page `page_id` derives (DR-0068
- * (l)): see [`super::derived_property_id`].
+ * (l)): see [`planrs_crdt::derived_property_id`].
  */
 export function derivedPropertyId(page_id: string, name: string): string;
 
@@ -456,7 +456,7 @@ export function localCredentialVerifier(password: string, salt: string): string;
 
 /**
  * Whether the loaders declare a page's document the page it is
- * (DR-0068 6a-3b): [`super::PAGES_BY_ID`], so a page the browser
+ * (DR-0068 6a-3b): [`planrs_crdt::PAGES_BY_ID`], so a page the browser
  * builds is declared as the server will read it.
  */
 export function pagesById(): boolean;
@@ -559,12 +559,12 @@ export function setPluginCatalog(catalog_json: string): void;
 
 /**
  * A property name trimmed as the core trims it (DR-0068 (l)): see
- * [`super::trim_property_name`].
+ * [`planrs_crdt::trim_property_name`].
  */
 export function trimPropertyName(name: string): string;
 
 /**
- * The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes
+ * The id of an update (FR-COLLAB-018): see [`planrs_crdt::update_id`]. Bytes
  * that are not an update are named by their hash, as the server does.
  */
 export function updateId(update: Uint8Array | number[]): string;

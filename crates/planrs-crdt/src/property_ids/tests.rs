@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::crdt::{EMPTY_UPDATE, PROPERTIES_SECTION, UpdateRecorder};
+use crate::{EMPTY_UPDATE, PROPERTIES_SECTION, UpdateRecorder};
 use serde_json::json;
 use yrs::{
     ArrayPrelim, DeepObservable, MapPrelim, MapRef, TextPrelim, WriteTxn, updates::decoder::Decode,
@@ -1128,7 +1128,7 @@ fn the_listing_is_oldest_first() {
 // document, live from this package: on the server, a change to it, a
 // rename merged from another device, is a change of the properties, which
 // the listing projection is rebuilt for.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "server")]
 #[test]
 fn a_names_root_change_is_a_change_of_the_properties() {
     let mut server = CrdtDocument::new();
@@ -1152,7 +1152,7 @@ fn a_names_root_change_is_a_change_of_the_properties() {
     device.apply_update(&before).unwrap();
     let (rename, _) = update_of(&mut device, |device| device.rename_property(&id, "State"));
     server
-        .apply_update_and_encode_delta(crate::crdt::decode_update(&rename).unwrap())
+        .apply_update_and_encode_delta(crate::decode_update(&rename).unwrap())
         .unwrap();
     assert!(server.take_properties_changed());
     assert_eq!(server.take_section_changes(), [PROPERTIES_SECTION]);
@@ -1173,7 +1173,7 @@ fn a_names_root_change_is_a_change_of_the_properties() {
     );
     let orphan = peer.transact().encode_state_as_update_v1(&known);
     server
-        .apply_update_and_encode_delta(crate::crdt::decode_update(&orphan).unwrap())
+        .apply_update_and_encode_delta(crate::decode_update(&orphan).unwrap())
         .unwrap();
     assert!(server.take_properties_changed());
     assert_eq!(server.take_section_changes(), [PROPERTIES_SECTION]);
@@ -1361,7 +1361,7 @@ fn a_declared_page_reads_its_properties_through_the_projection() {
     assert_eq!(Value::Object(snapshot.properties.clone()), projected);
     assert_eq!(snapshot.properties_by_id, page.properties_by_id().unwrap());
     assert_eq!(snapshot.properties_by_id[0].id, id);
-    let read: crate::crdt::CrdtSnapshot =
+    let read: crate::CrdtSnapshot =
         serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap();
     assert_eq!(read, snapshot);
     page.validate().unwrap();
@@ -1480,10 +1480,10 @@ fn flag_status() -> Value {
     })
 }
 
-fn ran(runs: &[crate::crdt::AutomationRun]) -> Vec<Vec<String>> {
+fn ran(runs: &[crate::AutomationRun]) -> Vec<Vec<String>> {
     runs.iter()
         .map(|run| match &run.result {
-            crate::crdt::AutomationResult::Ran { changed, .. } => changed.clone(),
+            crate::AutomationResult::Ran { changed, .. } => changed.clone(),
             other => panic!("{other:?}"),
         })
         .collect()

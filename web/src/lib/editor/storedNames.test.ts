@@ -8,7 +8,7 @@ import * as stored from './storedNames'
 /*
  * DR-0068 package 5 step 5d-2: the names the editor stores are the format's
  * (`fixtures/rich-text/v1/names.json`), and the core reads stored rich text
- * by the same names (`src/crdt.rs`), so the two cannot drift apart.
+ * by the same names (`crates/planrs-crdt/src/lib.rs`), so the two cannot drift apart.
  */
 
 // Tests run from `web/`, as `src/test/setup.ts` assumes.
@@ -19,15 +19,15 @@ const names = JSON.parse(
   marks: Record<string, { keys: Record<string, unknown> }>
   roots: Record<string, unknown>
 }
-const crdt = readFileSync(resolve('../src/crdt.rs'), 'utf8')
+const crdt = readFileSync(resolve('../crates/planrs-crdt/src/lib.rs'), 'utf8')
 
-/** The value of a `&str` constant of `src/crdt.rs`. */
+/** The value of a `&str` constant of `crates/planrs-crdt/src/lib.rs`. */
 function rustConstant(name: string): string {
   const found = new RegExp(
     `^(?:pub )?const ${name}: &str = "([^"\\\\]*)";$`,
     'm',
   ).exec(crdt)
-  if (!found) throw new Error(`src/crdt.rs: no constant ${name}`)
+  if (!found) throw new Error(`crates/planrs-crdt/src/lib.rs: no constant ${name}`)
   return found[1]
 }
 

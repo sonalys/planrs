@@ -76,34 +76,34 @@ hash_pathspecs() {
   fi
 }
 
-# WASM-bound Rust pathspecs (mirrors scripts/session-build.sh and src/lib.rs).
+# WASM-bound workspace crates (DR-0081).
+# Kept in lockstep with Makefile, scripts/session-build.sh,
+# .gitea/workflows/ci.yml, and Dockerfile (enforced by script-test).
+WASM_CRATES=(
+  authz
+  planrs-api
+  planrs-auth
+  planrs-automation
+  planrs-crdt
+  planrs-local-graphql
+  planrs-richtext
+  planrs-wasm
+)
+
+# WASM-bound Rust pathspecs (mirrors scripts/session-build.sh).
 WASM_RUST_SPECS=(
   Cargo.toml
   Cargo.lock
   .cargo
-  src
-  ':(exclude)src/main.rs'
-  ':(exclude)src/adapters.rs'
-  ':(exclude)src/adapters'
-  ':(exclude)src/controller.rs'
-  ':(exclude)src/controller'
-  ':(exclude)src/oidc.rs'
-  ':(exclude)src/oidc'
-  ':(exclude)src/plugins.rs'
-  ':(exclude)src/plugins'
-  ':(exclude)src/ports.rs'
-  ':(exclude)src/ports'
-  ':(exclude)src/seed.rs'
-  ':(exclude)src/seed'
-  ':(exclude)src/telemetry.rs'
-  ':(exclude)src/telemetry'
-  ':(exclude,glob)src/**/*.md'
-  crates
-  ':(exclude,glob)crates/**/*.md'
-  ':(exclude,glob)crates/*/tests/**'
-  ':(exclude)crates/planrs-plugins/src'
-  ':(exclude)crates/planrs-link-preview/src'
 )
+for _crate in "${WASM_CRATES[@]}"; do
+  WASM_RUST_SPECS+=(
+    "crates/$_crate"
+    ":(exclude,glob)crates/$_crate/**/*.md"
+    ":(exclude,glob)crates/$_crate/tests/**"
+  )
+done
+unset _crate
 
 # Compute a deterministic SHA-256 cache key for a single check.
 check_key() {
@@ -182,6 +182,10 @@ check_key() {
       script-test)
         printf 'bash=%s\n' "${BASH_VERSION:-unknown}"
         hash_pathspecs \
+          Cargo.toml \
+          Makefile \
+          Dockerfile \
+          .gitea/workflows/ci.yml \
           scripts/worktree-target.sh \
           scripts/worktree-env.sh \
           scripts/cargo \
@@ -268,6 +272,21 @@ changed_files() {
   } | LC_ALL=C sort -u | sed '/^$/d'
 }
 
+# True when any file was deleted or renamed relative to $base (committed,
+# staged, or unstaged), which can break relative Markdown links (T-M2).
+has_deleted_or_renamed_files() {
+  local base=$1 found=''
+  if git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
+    found=$(git diff --diff-filter=DR --name-only "$base...HEAD" 2>/dev/null || true)
+    [[ -n $found ]] && return 0
+  fi
+  found=$(git diff --diff-filter=DR --name-only 2>/dev/null || true)
+  [[ -n $found ]] && return 0
+  found=$(git diff --cached --diff-filter=DR --name-only 2>/dev/null || true)
+  [[ -n $found ]] && return 0
+  return 1
+}
+
 # Print checks affected by changes relative to $base, in canonical order.
 affected_checks() {
   local base=$1
@@ -286,15 +305,20 @@ affected_checks() {
     done
   }
 
+  if has_deleted_or_renamed_files "$base"; then
+    any=1
+    add_checks spec-check
+  fi
+
   while IFS= read -r file; do
     [[ -n $file ]] || continue
     any=1
     case "$file" in
-      *.spec.md | docs/* | AGENTS.md | scripts/check-specs.sh | scripts/check-fixtures.sh | scripts/check-fixtures.test.sh)
-        add_checks spec-check
-        ;;
-      README.md)
+      README.md | plugins/index/README.md | plugins/published/README.md)
         add_checks spec-check clippy test
+        ;;
+      *.md | docs/* | scripts/check-specs.sh | scripts/check-fixtures.sh | scripts/check-fixtures.test.sh)
+        add_checks spec-check
         ;;
       fixtures/*)
         add_checks spec-check clippy test web-test
@@ -323,18 +347,25 @@ affected_checks() {
       rustfmt.toml | .rustfmt.toml)
         add_checks fmt-check
         ;;
-      src/main.rs | src/adapters.rs | src/adapters/* | src/controller.rs | src/controller/* | \
-      src/oidc.rs | src/oidc/* | src/plugins.rs | src/plugins/* | src/ports.rs | src/ports/* | \
-      src/seed.rs | src/seed/* | src/telemetry.rs | src/telemetry/* | \
-      crates/*/tests/* | \
-      crates/planrs-plugins/src/* | \
-      crates/planrs-link-preview/src/* | \
+      src/* | crates/*/tests/* | \
+      crates/planrs-plugins/* | crates/planrs-link-preview/* | crates/planrs-net/* | \
       migrations/* | wit/* | tests/* | \
       plugins/index/* | plugins/published/* | plugins/fixture/dist/*)
         add_checks fmt-check clippy machete test
         ;;
-      Cargo.toml | Cargo.lock | .cargo/* | src/* | crates/*)
+      Cargo.toml)
+        add_checks fmt-check clippy machete script-test test web-check web-test web-build
+        ;;
+      Cargo.lock | .cargo/* | \
+      crates/authz/* | crates/planrs-api/* | crates/planrs-auth/* | \
+      crates/planrs-automation/* | crates/planrs-crdt/* | \
+      crates/planrs-local-graphql/* | crates/planrs-richtext/* | \
+      crates/planrs-wasm/*)
         add_checks fmt-check clippy machete test web-check web-test web-build
+        ;;
+      crates/*)
+        # Conservative fallback for any newly added crate until classified.
+        add_checks fmt-check clippy machete script-test test web-check web-test web-build
         ;;
       scripts/install.sh | scripts/install.test.sh | compose.yaml)
         add_checks install-test
@@ -352,7 +383,10 @@ affected_checks() {
       .opencode/*)
         add_checks script-test
         ;;
-      Dockerfile | .dockerignore | .gitea/* | .gitignore | .gitattributes | plugins/*)
+      Dockerfile | .gitea/*)
+        add_checks spec-check script-test
+        ;;
+      .dockerignore | .gitignore | .gitattributes | plugins/*)
         add_checks spec-check
         ;;
       *)

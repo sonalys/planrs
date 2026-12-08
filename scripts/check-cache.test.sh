@@ -45,7 +45,9 @@ main_wt="$tmp/repo"
 cache_dir="$tmp/check-cache"
 mkdir -p "$main_wt/scripts" "$main_wt/docs/specs" \
   "$main_wt/src/controller" "$main_wt/crates/planrs-api/src" \
-  "$main_wt/crates/planrs-api/tests" \
+  "$main_wt/crates/planrs-api/tests" "$main_wt/crates/planrs-plugins/src" \
+  "$main_wt/crates/planrs-wasm/src" \
+  "$main_wt/plugins/index" "$main_wt/plugins/published" \
   "$main_wt/web/src/lib/api" "$main_wt/web/src/test" "$main_wt/fixtures/rich-text/v1"
 cp "$repo_root/scripts/check-cache.sh" \
   "$repo_root/scripts/worktree-target.sh" \
@@ -62,7 +64,13 @@ printf 'pub fn ctrl() {}\n' >"$main_wt/src/controller/mod.rs"
 printf 'protocol v1\n' >"$main_wt/src/controller/websocket.protocol"
 printf 'pub const WIRE_VERSION: u32 = 1;\n' >"$main_wt/src/controller/ws_messages.rs"
 printf 'pub fn api() {}\n' >"$main_wt/crates/planrs-api/src/lib.rs"
+printf '# API\n' >"$main_wt/crates/planrs-api/README.md"
 printf '#[test] fn t() {}\n' >"$main_wt/crates/planrs-api/tests/it.rs"
+printf 'pub fn plugins() {}\n' >"$main_wt/crates/planrs-plugins/src/lib.rs"
+printf 'pub fn wasm() {}\n' >"$main_wt/crates/planrs-wasm/src/lib.rs"
+printf '# Web\n' >"$main_wt/web/README.md"
+printf '# Plugin Index\n' >"$main_wt/plugins/index/README.md"
+printf '# Published Plugins\n' >"$main_wt/plugins/published/README.md"
 printf '{"name":"web"}\n' >"$main_wt/web/package.json"
 printf 'lock\n' >"$main_wt/web/bun.lock"
 printf 'export const a = 1\n' >"$main_wt/web/src/app.ts"
@@ -94,19 +102,31 @@ assert_eq "docs-only affects only spec-check" \
   "spec-check"
 git -C "$wt" checkout -- docs/specs/README.md
 
-# 3. Server-only Rust edit -> Rust checks only (no web checks!).
+# 3. Server-only Rust edits (including src/lib.rs and server-only crates) -> Rust checks only!
 printf '\n// server edit\n' >>"$wt/src/controller/mod.rs"
 assert_eq "server-only Rust affects only Rust checks" \
   "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
   "fmt-check,machete,clippy,test,"
 git -C "$wt" checkout -- src/controller/mod.rs
 
+printf '\n// root lib edit\n' >>"$wt/src/lib.rs"
+assert_eq "root src/lib.rs edit affects only Rust checks" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
+  "fmt-check,machete,clippy,test,"
+git -C "$wt" checkout -- src/lib.rs
+
+printf '\n// server crate edit\n' >>"$wt/crates/planrs-plugins/src/lib.rs"
+assert_eq "server-only crate edit affects only Rust checks" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
+  "fmt-check,machete,clippy,test,"
+git -C "$wt" checkout -- crates/planrs-plugins/src/lib.rs
+
 # 4. Shared WASM Rust edit -> Rust + WASM-dependent web checks.
-printf '\n// shared edit\n' >>"$wt/src/lib.rs"
-assert_eq "shared Rust affects Rust + web-check/test/build" \
+printf '\n// wasm edit\n' >>"$wt/crates/planrs-wasm/src/lib.rs"
+assert_eq "WASM crate affects Rust + web-check/test/build" \
   "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
   "fmt-check,machete,clippy,web-check,test,web-test,web-build,"
-git -C "$wt" checkout -- src/lib.rs
+git -C "$wt" checkout -- crates/planrs-wasm/src/lib.rs
 
 # 5. Web-only edit -> web checks only (no Rust!).
 printf '\nexport const b = 2\n' >>"$wt/web/src/app.ts"
@@ -125,17 +145,66 @@ k_web_after=$(bash "$wt/scripts/check-cache.sh" key web-test)
 assert_eq "web spec edit does not invalidate web-test key" "$k_web_after" "$k_web_before"
 git -C "$wt" checkout -- web/src/app.spec.md
 
-# 7. Server-only edit does NOT change web-test key, while shared Rust edit DOES!
+# 7. Server-only edits (src/* and server-only crates) do NOT change web-test key, while WASM crate edits DO!
 k_before=$(bash "$wt/scripts/check-cache.sh" key web-test)
 printf '\n// server change\n' >>"$wt/src/controller/mod.rs"
 assert_eq "server-only edit preserves web-test key" \
   "$(bash "$wt/scripts/check-cache.sh" key web-test)" "$k_before"
 git -C "$wt" checkout -- src/controller/mod.rs
 
-printf '\n// wasm change\n' >>"$wt/src/lib.rs"
-assert_neq "WASM edit invalidates web-test key" \
+printf '\n// root lib change\n' >>"$wt/src/lib.rs"
+assert_eq "root src/lib.rs edit preserves web-test key" \
   "$(bash "$wt/scripts/check-cache.sh" key web-test)" "$k_before"
 git -C "$wt" checkout -- src/lib.rs
+
+printf '\n// server crate change\n' >>"$wt/crates/planrs-plugins/src/lib.rs"
+assert_eq "server-only crate edit preserves web-test key" \
+  "$(bash "$wt/scripts/check-cache.sh" key web-test)" "$k_before"
+git -C "$wt" checkout -- crates/planrs-plugins/src/lib.rs
+
+printf '\n// wasm change\n' >>"$wt/crates/planrs-wasm/src/lib.rs"
+assert_neq "WASM edit invalidates web-test key" \
+  "$(bash "$wt/scripts/check-cache.sh" key web-test)" "$k_before"
+git -C "$wt" checkout -- crates/planrs-wasm/src/lib.rs
+
+# 7b. T-M2: any *.md edit (including web/README.md and crates/*/README.md) and
+#     any file deletion or rename triggers spec-check.
+printf '\nmore web readme\n' >>"$wt/web/README.md"
+assert_eq "web/README.md affects only spec-check" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main)" \
+  "spec-check"
+git -C "$wt" checkout -- web/README.md
+
+printf '\nmore crate readme\n' >>"$wt/crates/planrs-api/README.md"
+assert_eq "crates/*/README.md affects only spec-check" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main)" \
+  "spec-check"
+git -C "$wt" checkout -- crates/planrs-api/README.md
+
+printf '\nmore plugin index readme\n' >>"$wt/plugins/index/README.md"
+assert_eq "plugins/index/README.md affects spec-check, clippy, and test" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
+  "spec-check,clippy,test,"
+git -C "$wt" checkout -- plugins/index/README.md
+
+printf '\nmore published plugin readme\n' >>"$wt/plugins/published/README.md"
+assert_eq "plugins/published/README.md affects spec-check, clippy, and test" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
+  "spec-check,clippy,test,"
+git -C "$wt" checkout -- plugins/published/README.md
+
+git -C "$wt" rm -q src/controller/mod.rs
+assert_contains "deleting a code file triggers spec-check" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main)" \
+  "spec-check"
+git -C "$wt" reset -q HEAD -- src/controller/mod.rs
+git -C "$wt" checkout -- src/controller/mod.rs
+
+git -C "$wt" mv src/controller/mod.rs src/controller/renamed.rs
+assert_contains "renaming a code file triggers spec-check" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main)" \
+  "spec-check"
+git -C "$wt" mv src/controller/renamed.rs src/controller/mod.rs
 
 # 8. Installer edit -> install-test only.
 printf '# change\n' >>"$wt/scripts/install.sh"
@@ -279,6 +348,86 @@ par_retry=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.s
 assert_contains "passing sibling cached, failing lane re-runs" "$par_retry" "1 cached, 1 run"
 assert_contains "web-cache hit from cache" "$par_retry" "HIT  web-cache"
 assert_contains "clippy re-ran after failure" "$par_retry" "PASS clippy"
+
+# 15. T-M1 parity: WASM crate lists stay identical across Makefile,
+#     scripts/session-build.sh, scripts/check-cache.sh, .gitea/workflows/ci.yml,
+#     and Dockerfile, and every Cargo.toml workspace crate is copied in Dockerfile.
+makefile_wasm=$(
+  awk -F':=' '/^WASM_CRATES[[:space:]]*:=/ { print $2 }' "$repo_root/Makefile" |
+    tr ' \t' '\n' | sed '/^$/d' | LC_ALL=C sort
+)
+session_wasm=$(
+  awk '/^WASM_CRATES=\(/ { inside=1; next } inside && /^\)/ { exit } inside { print }' \
+    "$repo_root/scripts/session-build.sh" |
+    tr -d ' \t' | sed '/^$/d' | LC_ALL=C sort
+)
+cache_wasm=$(
+  awk '/^WASM_CRATES=\(/ { inside=1; next } inside && /^\)/ { exit } inside { print }' \
+    "$repo_root/scripts/check-cache.sh" |
+    tr -d ' \t' | sed '/^$/d' | LC_ALL=C sort
+)
+cache_affected_wasm=$(
+  awk '/Cargo\.lock \| \.cargo\/\*/ { inside=1 } inside { print } inside && /\)/ { exit }' \
+    "$repo_root/scripts/check-cache.sh" |
+    grep -oE 'crates/[a-z0-9-]+/\*' | sed 's|^crates/||; s|/\*$||' | LC_ALL=C sort
+)
+ci_clippy_wasm=$(
+  awk '/name: Lint the WASM build/ { inside=1; next } inside && /--lib --target wasm32-unknown-unknown/ { exit } inside { print }' \
+    "$repo_root/.gitea/workflows/ci.yml" |
+    grep -oE -- '-p [a-z0-9-]+' | awk '{ print $2 }' | LC_ALL=C sort
+)
+ci_cache_src_wasm=$(
+  grep -E 'key:.*-wasm-.*hashFiles' "$repo_root/.gitea/workflows/ci.yml" |
+    grep -oE 'crates/[a-z0-9-]+/src/\*\*' | sed 's|^crates/||; s|/src/\*\*$||' | LC_ALL=C sort
+)
+ci_cache_toml_wasm=$(
+  grep -E 'key:.*-wasm-.*hashFiles' "$repo_root/.gitea/workflows/ci.yml" |
+    grep -oE 'crates/[a-z0-9-]+/Cargo\.toml' | sed 's|^crates/||; s|/Cargo\.toml$||' | LC_ALL=C sort
+)
+dockerfile_wasm=$(
+  awk '
+    /for p in / { block=$0; next }
+    block != "" {
+      block = block " " $0
+      if (/done/) {
+        if (block ~ /--profile wasm-release/) {
+          sub(/.*for p in /, "", block)
+          sub(/; do.*/, "", block)
+          gsub(/\\/, " ", block)
+          print block
+        }
+        block=""
+      }
+    }
+  ' "$repo_root/Dockerfile" |
+    tr ' \t' '\n' | sed '/^$/d' | LC_ALL=C sort
+)
+cargo_member_crates=$(
+  awk '/^members = \[/ { inside=1; next } inside && /^\]/ { exit } inside { print }' \
+    "$repo_root/Cargo.toml" |
+    grep -oE 'crates/[a-z0-9-]+' | sed 's|^crates/||' | LC_ALL=C sort
+)
+dockerfile_copied_crates=$(
+  grep -oE '^COPY crates/[a-z0-9-]+/Cargo\.toml' "$repo_root/Dockerfile" |
+    sed 's|^COPY crates/||; s|/Cargo\.toml$||' | LC_ALL=C sort
+)
+
+if [[ -z $makefile_wasm ]]; then
+  echo "FAIL [T-M1 Makefile WASM_CRATES non-empty]: parsed empty list" >&2
+  fail=1
+fi
+assert_eq "T-M1 session-build.sh matches Makefile WASM_CRATES" "$session_wasm" "$makefile_wasm"
+assert_eq "T-M1 check-cache.sh WASM_CRATES matches Makefile" "$cache_wasm" "$makefile_wasm"
+assert_eq "T-M1 check-cache.sh affected_checks matches Makefile" "$cache_affected_wasm" "$makefile_wasm"
+assert_eq "T-M1 ci.yml clippy matches Makefile WASM_CRATES" "$ci_clippy_wasm" "$makefile_wasm"
+assert_eq "T-M1 ci.yml wasm-cache src/** matches Makefile" "$ci_cache_src_wasm" "$makefile_wasm"
+assert_eq "T-M1 ci.yml wasm-cache Cargo.toml matches Makefile" "$ci_cache_toml_wasm" "$makefile_wasm"
+assert_eq "T-M1 Dockerfile wasm-release clean matches Makefile" "$dockerfile_wasm" "$makefile_wasm"
+assert_eq "T-M1 Dockerfile COPY manifests match Cargo.toml members" "$dockerfile_copied_crates" "$cargo_member_crates"
+assert_contains "T-M1 session-build.sh uses --out-name planrs" \
+  "$(cat "$repo_root/scripts/session-build.sh")" "--out-name planrs"
+assert_contains "T-M1 Dockerfile uses --out-name planrs" \
+  "$(cat "$repo_root/Dockerfile")" "--out-name planrs"
 
 if ((fail)); then
   exit 1

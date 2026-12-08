@@ -16,7 +16,7 @@ use planrs_local_graphql::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::crdt::{CrdtDocument, PAGES_BY_ID, STRUCTURAL_PROPERTY_KEYS};
+use planrs_crdt::{CrdtDocument, PAGES_BY_ID, STRUCTURAL_PROPERTY_KEYS};
 
 /// The keys of a blob's row that only the row holds, kept when the row is
 /// rebuilt from the document beside the structural keys: who refers to it
@@ -441,16 +441,20 @@ fn filter_documents(
 }
 
 #[cfg(target_arch = "wasm32")]
-mod wasm {
+pub mod wasm {
     use wasm_bindgen::prelude::*;
 
-    fn js_error(error: impl std::fmt::Display) -> JsValue {
-        JsValue::from_str(&error.to_string())
-    }
+    use crate::js_error;
 
     #[wasm_bindgen]
     pub struct WorkspaceCore {
         inner: super::WorkspaceCore,
+    }
+
+    impl Default for WorkspaceCore {
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
     #[wasm_bindgen]

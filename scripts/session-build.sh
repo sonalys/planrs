@@ -6,7 +6,7 @@
 # (scripts/worktree-env.sh, DR-0041). A checkout that still shares one,
 # such as the main checkout with `build.target-dir` in ~/.cargo/config.toml,
 # is protected as well: `debug/planrs` and
-# `wasm32-unknown-unknown/wasm-release/planrs.wasm` are single files there, so
+# `wasm32-unknown-unknown/wasm-release/planrs_wasm.wasm` are single files there, so
 # the build and the copy run under one lock, forcing a relink only when the
 # target directory is shared. The server binary is copied to a session-owned
 # path, so a later build does not replace a binary that is running.
@@ -40,32 +40,36 @@ cd "$root"
 wasm_dir=web/src/wasm
 wasm_bin=$wasm_dir/planrs_bg.wasm
 
-# Files that compile into planrs.wasm (matches src/lib.rs cfg(not(wasm32))
-# exclusions and workspace crates compiled for wasm32-unknown-unknown).
+# Workspace crates compiled into planrs_wasm.wasm (DR-0081).
+# Kept in lockstep with Makefile, scripts/check-cache.sh,
+# .gitea/workflows/ci.yml, and Dockerfile (enforced by script-test).
+WASM_CRATES=(
+  authz
+  planrs-api
+  planrs-auth
+  planrs-automation
+  planrs-crdt
+  planrs-local-graphql
+  planrs-richtext
+  planrs-wasm
+)
+
+# Files that compile into planrs_wasm.wasm (root manifests plus WASM crates;
+# server sources under src/ and server-only crates never affect WASM).
 wasm_input_files() {
-  local extra=()
+  local extra=() crate
   [[ -f Cargo.toml ]] && extra+=(Cargo.toml)
   [[ -f Cargo.lock ]] && extra+=(Cargo.lock)
   [[ -f .cargo/config.toml ]] && extra+=(.cargo/config.toml)
   {
     printf '%s\n' "${extra[@]}"
-    find src -type f \
-      ! -name '*.md' \
-      ! -path 'src/main.rs' \
-      ! -path 'src/adapters.rs' ! -path 'src/adapters/*' \
-      ! -path 'src/controller.rs' ! -path 'src/controller/*' \
-      ! -path 'src/oidc.rs' ! -path 'src/oidc/*' \
-      ! -path 'src/plugins.rs' ! -path 'src/plugins/*' \
-      ! -path 'src/ports.rs' ! -path 'src/ports/*' \
-      ! -path 'src/seed.rs' ! -path 'src/seed/*' \
-      ! -path 'src/telemetry.rs' ! -path 'src/telemetry/*' \
-      2>/dev/null || true
-    find crates -type f \
-      ! -name '*.md' \
-      ! -path 'crates/*/tests/*' \
-      ! -path 'crates/planrs-plugins/src/*' \
-      ! -path 'crates/planrs-link-preview/src/*' \
-      2>/dev/null || true
+    for crate in "${WASM_CRATES[@]}"; do
+      [[ -d "crates/$crate" ]] || continue
+      find "crates/$crate" -type f \
+        ! -name '*.md' \
+        ! -path "crates/$crate/tests/*" \
+        2>/dev/null || true
+    done
   } | LC_ALL=C sort -u
 }
 
@@ -292,10 +296,10 @@ build_wasm() {
     return 0
   fi
   if ! is_isolated_target; then
-    # Shared target directory: rebuild this checkout's crate so wasm-release/planrs.wasm is its own.
-    touch src/lib.rs
+    # Shared target directory: rebuild this checkout's crate so wasm-release/planrs_wasm.wasm is its own.
+    touch crates/planrs-wasm/src/lib.rs
   fi
-  cargo build -p planrs --target wasm32-unknown-unknown --lib --profile wasm-release
+  cargo build -p planrs-wasm --target wasm32-unknown-unknown --lib --profile wasm-release
   # Generate beside the output, then rename each file into place, the
   # binary last: a test run reading web/src/wasm meanwhile never sees a
   # half-written file, and a binary newer than the sources has its
@@ -304,8 +308,9 @@ build_wasm() {
   wasm_tmp=$(mktemp -d "$wasm_dir/.build.XXXXXX")
   trap '[[ -n ${wasm_tmp:-} ]] && rm -rf "$wasm_tmp"' EXIT
   wasm-bindgen --target web --typescript \
+    --out-name planrs \
     --remove-name-section --remove-producers-section \
-    "$target_dir/wasm32-unknown-unknown/wasm-release/planrs.wasm" \
+    "$target_dir/wasm32-unknown-unknown/wasm-release/planrs_wasm.wasm" \
     --out-dir "$wasm_tmp"
   if command -v wasm-opt >/dev/null 2>&1; then
     if wasm-opt -Oz \

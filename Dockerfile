@@ -17,31 +17,36 @@ COPY crates/authz/Cargo.toml ./crates/authz/Cargo.toml
 COPY crates/planrs-api/Cargo.toml ./crates/planrs-api/Cargo.toml
 COPY crates/planrs-auth/Cargo.toml ./crates/planrs-auth/Cargo.toml
 COPY crates/planrs-automation/Cargo.toml ./crates/planrs-automation/Cargo.toml
+COPY crates/planrs-crdt/Cargo.toml ./crates/planrs-crdt/Cargo.toml
 COPY crates/planrs-link-preview/Cargo.toml ./crates/planrs-link-preview/Cargo.toml
 COPY crates/planrs-local-graphql/Cargo.toml ./crates/planrs-local-graphql/Cargo.toml
 COPY crates/planrs-net/Cargo.toml ./crates/planrs-net/Cargo.toml
 COPY crates/planrs-plugins/Cargo.toml ./crates/planrs-plugins/Cargo.toml
 COPY crates/planrs-richtext/Cargo.toml ./crates/planrs-richtext/Cargo.toml
+COPY crates/planrs-wasm/Cargo.toml ./crates/planrs-wasm/Cargo.toml
 
 RUN mkdir -p src \
       crates/authz/src crates/planrs-api/src crates/planrs-auth/src \
-      crates/planrs-automation/src crates/planrs-link-preview/src \
-      crates/planrs-local-graphql/src crates/planrs-net/src \
-      crates/planrs-plugins/src/bin crates/planrs-richtext/src \
+      crates/planrs-automation/src crates/planrs-crdt/src \
+      crates/planrs-link-preview/src crates/planrs-local-graphql/src \
+      crates/planrs-net/src crates/planrs-plugins/src/bin \
+      crates/planrs-richtext/src crates/planrs-wasm/src \
     && printf 'fn main() {}\n' > src/main.rs \
     && printf '' > src/lib.rs \
     && printf 'fn main() {}\n' > crates/planrs-plugins/src/bin/planrs-plugin.rs \
-    && for c in authz planrs-api planrs-auth planrs-automation \
+    && for c in authz planrs-api planrs-auth planrs-automation planrs-crdt \
                 planrs-link-preview planrs-local-graphql planrs-net \
-                planrs-plugins planrs-richtext; do \
+                planrs-plugins planrs-richtext planrs-wasm; do \
          printf '' > "crates/$c/src/lib.rs"; \
        done \
     && cargo build --release --locked --bin planrs \
-    && cargo build --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
-    && for p in planrs authz planrs-api planrs-auth planrs-automation \
-                planrs-link-preview planrs-local-graphql planrs-net \
-                planrs-plugins planrs-richtext; do \
+    && cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
+    && for p in planrs authz planrs-api planrs-auth planrs-automation planrs-crdt \
+                planrs-link-preview planrs-net planrs-plugins planrs-richtext; do \
          cargo clean --release -p "$p"; \
+       done \
+    && for p in authz planrs-api planrs-auth planrs-automation planrs-crdt \
+                planrs-local-graphql planrs-richtext planrs-wasm; do \
          cargo clean --profile wasm-release --target wasm32-unknown-unknown -p "$p"; \
        done \
     && rm -rf src crates/*/src
@@ -55,10 +60,11 @@ COPY src ./src
 COPY wit ./wit
 
 RUN cargo build --release --locked --bin planrs
-RUN cargo build --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
+RUN cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
     && wasm-bindgen --target web --typescript \
+        --out-name planrs \
         --remove-name-section --remove-producers-section \
-        target/wasm32-unknown-unknown/wasm-release/planrs.wasm \
+        target/wasm32-unknown-unknown/wasm-release/planrs_wasm.wasm \
         --out-dir /wasm \
     && if command -v wasm-opt >/dev/null 2>&1; then \
         wasm-opt -Oz \

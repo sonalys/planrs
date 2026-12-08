@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const targets = [
-  ["rust", "src/workspace_core.rs"],
+  ["rust", "crates/planrs-wasm/src/workspace_core.rs"],
   ["typescript", "web/src/lib/api/chunks.ts"],
   ["svelte", "web/src/lib/components/auth/UserProfile.svelte"],
 ];

@@ -9,10 +9,6 @@
 //! planrs-plugin index-sign --index <index.json> --key <secret-key-file>
 //! ```
 
-#[cfg(target_arch = "wasm32")]
-fn main() {}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
     use std::io::Write as _;
 
@@ -26,7 +22,6 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod cli {
     use std::collections::BTreeMap;
     use std::io::Write as _;

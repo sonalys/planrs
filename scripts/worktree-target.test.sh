@@ -168,13 +168,14 @@ bash "$main_wt/scripts/worktree-target.sh" --gc 7 2>/dev/null
 [[ -d "$cargo_default/debug/build/planrs/newhash" ]] || { echo "FAIL: fresh build hash deleted" >&2; fail=1; }
 
 # 7. session-build.sh WASM cache hit restores web/src/wasm without calling cargo!
-mkdir -p "$wt_a/src/controller" "$wt_a/crates/planrs-api/src" "$wt_a/web"
+mkdir -p "$wt_a/src/controller" "$wt_a/crates/planrs-api/src" "$wt_a/crates/planrs-wasm/src" "$wt_a/web"
 printf '[workspace]\n' >"$wt_a/Cargo.toml"
 printf 'lock\n' >"$wt_a/Cargo.lock"
 printf 'pub fn core() {}\n' >"$wt_a/src/lib.rs"
 printf 'fn main() {}\n' >"$wt_a/src/main.rs"
 printf 'pub fn api() {}\n' >"$wt_a/src/controller/mod.rs"
 printf 'pub fn x() {}\n' >"$wt_a/crates/planrs-api/src/lib.rs"
+printf 'pub fn w() {}\n' >"$wt_a/crates/planrs-wasm/src/lib.rs"
 
 # Fake rustc/wasm-bindgen in PATH, and a failing cargo to prove cache hit skips cargo!
 fake_wasm_bin="$tmp/fake-wasm-bin"
@@ -196,7 +197,7 @@ wasm_key=$(
       printf "wasm-opt=%s\n" "none"
       printf "RUSTFLAGS=\nCARGO_ENCODED_RUSTFLAGS=\n"
       sha256sum scripts/session-build.sh
-      printf "%s\n" Cargo.lock Cargo.toml crates/planrs-api/src/lib.rs src/lib.rs | LC_ALL=C sort -u | xargs -d "\n" sha256sum
+      printf "%s\n" Cargo.lock Cargo.toml crates/planrs-api/src/lib.rs crates/planrs-wasm/src/lib.rs | LC_ALL=C sort -u | xargs -d "\n" sha256sum
     } | sha256sum | awk "{print \$1}"
   ' _ "$wt_a"
 )
@@ -215,9 +216,9 @@ assert_contains "session-build restores WASM from cache" "$restore_out" "restore
 assert_eq "restored wasm content" "$(cat "$wt_a/web/src/wasm/planrs_bg.wasm")" "fake-wasm-bytes"
 assert_eq "restored js content" "$(cat "$wt_a/web/src/wasm/planrs.js")" "export const ok = 1;"
 
-# Touching server-only src/controller/mod.rs or a crate .spec.md must NOT mark WASM stale!
+# Touching server-only src/lib.rs, src/controller/mod.rs, or a crate .spec.md must NOT mark WASM stale!
 sleep 1
-touch "$wt_a/src/controller/mod.rs"
+touch "$wt_a/src/lib.rs" "$wt_a/src/controller/mod.rs"
 printf 'Status: accepted\n' >"$wt_a/crates/planrs-api/api.spec.md"
 stale_out=$(
   PATH="$fake_wasm_bin:/usr/bin:/bin" \

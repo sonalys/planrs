@@ -1,5 +1,18 @@
 [workspace]
-members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-automation", "crates/planrs-link-preview", "crates/planrs-local-graphql", "crates/planrs-net", "crates/planrs-plugins", "crates/planrs-richtext"]
+members = [
+    ".",
+    "crates/authz",
+    "crates/planrs-api",
+    "crates/planrs-auth",
+    "crates/planrs-automation",
+    "crates/planrs-crdt",
+    "crates/planrs-link-preview",
+    "crates/planrs-local-graphql",
+    "crates/planrs-net",
+    "crates/planrs-plugins",
+    "crates/planrs-richtext",
+    "crates/planrs-wasm",
+]
 resolver = "3"
 
 [workspace.package]
@@ -15,6 +28,7 @@ authz = { path = "crates/authz", default-features = false }
 planrs-api = { path = "crates/planrs-api" }
 planrs-auth = { path = "crates/planrs-auth" }
 planrs-automation = { path = "crates/planrs-automation" }
+planrs-crdt = { path = "crates/planrs-crdt" }
 planrs-link-preview = { path = "crates/planrs-link-preview" }
 planrs-local-graphql = { path = "crates/planrs-local-graphql" }
 planrs-net = { path = "crates/planrs-net" }
@@ -46,6 +60,7 @@ tracing = "0.1.44"
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 wasm-bindgen = "0.2"
+yrs = "0.28.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -90,59 +105,31 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [dependencies]
-planrs-api.workspace = true
-planrs-auth.workspace = true
-# Document automations (DR-0062): the core runs them on its own writes and
-# the server's schedules.
-planrs-automation.workspace = true
-# The rich-text format (DR-0068): its parser, serializer, readers, and
-# validator, exported to the browser through WASM (`src/rich_text.rs`).
-planrs-richtext.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-postcard.workspace = true
-thiserror.workspace = true
-yrs = "0.28.2"
-# Update ids (DR-0051): an update that adds no items is named by its SHA-256,
-# the same way on the server and in the browser. Blob storage (DR-0042) keys
-# bytes by it too.
-sha2.workspace = true
-chrono = { workspace = true, features = ["serde"] }
-# Property ids (DR-0068 (l)): a create derives a UUIDv5 from the page and the
-# name, or builds a UUIDv4 from bytes `getrandom` draws, failing rather than
-# panicking, in the browser as on the server.
-uuid = { workspace = true, features = ["v5"] }
-getrandom.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 planrs-api = { workspace = true, features = ["graphql", "server"] }
+planrs-auth.workspace = true
+# Document automations (DR-0062): the server runs scheduled automations.
+planrs-automation.workspace = true
+planrs-crdt = { workspace = true, features = ["server"] }
+# Link previews (DR-0047): the scraper's rules, and an HTTP client of its own
+# whose resolver refuses addresses that are not public. Same reqwest and TLS
+# stack as the single sign-on client: rustls with ring and webpki roots.
+planrs-link-preview.workspace = true
+# WebAssembly plugins (DR-0072): signed indexes, encrypted secrets, the
+# network guard, and the Wasmtime sandbox; the server only.
+planrs-plugins.workspace = true
 async-trait.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
+base64.workspace = true
 bcrypt = "0.19.3"
 bon = "3.10.3"
-juniper.workspace = true
-rand = "0.10.4"
-sqlx = { workspace = true, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "chrono", "json"] }
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 # Blob storage (DR-0042): uploads and downloads stream through the blob store
 # in bounded chunks. The fake identity provider in the tests checks the PKCE
 # challenge with SHA-256 (FR-OIDC-010).
 bytes.workspace = true
+chrono = { workspace = true, features = ["serde"] }
 futures-util = "0.3.34"
-tokio-util = { version = "0.7.20", features = ["io"] }
-tracing.workspace = true
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
-opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "logs"] }
-opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "logs"] }
-opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "logs", "grpc-tonic"] }
-opentelemetry-appender-tracing = "0.33.1"
-tracing-opentelemetry = "0.34.0"
-base64.workspace = true
-tower-http = { version = "0.7", features = ["fs"] }
+juniper.workspace = true
 # Single sign-on (DR-0038): discovery, PKCE, and ID token verification. Its
 # reqwest client uses rustls with ring, like sqlx. The `accept-*` features
 # tolerate providers that send `"true"` or RFC 3339 dates in standard claims.
@@ -152,25 +139,28 @@ openidconnect = { version = "4.1.0", default-features = false, features = [
     "accept-rfc3339-timestamps",
     "accept-string-booleans",
 ] }
-# Link previews (DR-0047): the scraper's rules, and an HTTP client of its own
-# whose resolver refuses addresses that are not public. Same reqwest and TLS
-# stack as the single sign-on client: rustls with ring and webpki roots.
-planrs-link-preview.workspace = true
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "logs"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "logs"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "logs", "grpc-tonic"] }
+opentelemetry-appender-tracing = "0.33.1"
+rand = "0.10.4"
 reqwest = { workspace = true, features = ["rustls-tls"] }
-# WebAssembly plugins (DR-0072): signed indexes, encrypted secrets, the
-# network guard, and the Wasmtime sandbox; the server only.
-planrs-plugins.workspace = true
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-planrs-local-graphql.workspace = true
-wasm-bindgen.workspace = true
-# The browser's `crypto.getRandomValues` for property ids (DR-0068 (l)) and
-# `UUIDv7` generation in WASM.
-getrandom = { workspace = true, features = ["js"] }
-uuid = { workspace = true, features = ["js"] }
+serde.workspace = true
+serde_json.workspace = true
+# Blob storage (DR-0042) keys bytes by SHA-256.
+sha2.workspace = true
+sqlx = { workspace = true, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "chrono", "json"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+tower-http = { version = "0.7", features = ["fs"] }
+tracing.workspace = true
+tracing-opentelemetry = "0.34.0"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+uuid.workspace = true
+yrs.workspace = true
 
 [dev-dependencies]
-planrs-local-graphql.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 tokio-tungstenite = "0.30.0"
 

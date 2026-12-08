@@ -30,7 +30,7 @@
 
 use std::collections::BTreeMap;
 
-use planrs::crdt::{
+use planrs_crdt::{
     CrdtDocument, CrdtError, PropertyById, SectionType, SetSection, derived_property_id,
 };
 use serde_json::{Value, json};
