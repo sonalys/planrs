@@ -10,6 +10,9 @@ together.
 
 Implemented by: `web/src/lib/app/workspace/demoWorkspace.ts` (`planDemoWorkspace`,
 `findDemoFolders`, `isWorkspaceEmpty`, `addDemoContent`),
+`web/src/lib/app/workspace/demoWorkspace/pages.ts` (seed page and canvas part
+builders), `web/src/lib/app/workspace/demoWorkspace/automations.ts`
+(`seedGalleryAutomations`),
 `web/src/lib/collab/indexDocument.ts` (`addWorkspaceFolders`),
 `web/src/lib/app/workspace/workspaceSeed.svelte.ts` (`workspaceSeedState`,
 `seedDemoWorkspace`), `web/src/lib/app/workspace/workspaceIndex.svelte.ts`

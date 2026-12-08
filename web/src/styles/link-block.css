@@ -1,0 +1,826 @@
+/* FR-LINK-010, FR-LINK-016, FR-LINK-017, FR-PROP-066: a link's preview card.
+   The card is its own size container. Its text is always in the one explicit
+   column. In the stacked layout, and in the side layout while the card is
+   narrow, the image sits on top; in a wide side layout it moves to a column
+   before the text. Only a card with an image gets that column, and the image
+   reaches the card's edges. */
+/* The card's widest size, and a stacked card's with an image; a link block
+   in a page takes the same caps, so it is as wide as its card (FR-LINK-056). */
+:root {
+  --link-card-max-inline-size: 40rem;
+  --link-card-stacked-max-inline-size: 26rem;
+}
+
+.link-card {
+  --link-card-pad-block: 10px;
+  --link-card-pad-inline: 12px;
+  container-type: inline-size;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-columns: clamp(6rem, 32%, 13rem);
+  align-content: start;
+  column-gap: 12px;
+  row-gap: 2px;
+  max-inline-size: var(--link-card-max-inline-size);
+  padding: var(--link-card-pad-block) var(--link-card-pad-inline);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: 1.4;
+}
+
+/* A stacked card with an image is a picture first; a narrower card keeps the
+   image's height in proportion to the text below it. Without an image it is
+   the same card as in the side layout (FR-LINK-018). */
+.link-card[data-layout="stacked"]:has(> img) {
+  max-inline-size: var(--link-card-stacked-max-inline-size);
+}
+
+.link-card > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.link-card > p,
+.link-card > .link-card-skeleton {
+  grid-column: 1;
+}
+
+/* The image on top, across the card from edge to edge (FR-LINK-017). */
+.link-card > img {
+  display: block;
+  inline-size: calc(100% + 2 * var(--link-card-pad-inline));
+  aspect-ratio: 1.91 / 1;
+  max-block-size: 16rem;
+  margin-block: calc(-1 * var(--link-card-pad-block)) 8px;
+  margin-inline: calc(-1 * var(--link-card-pad-inline));
+  object-fit: cover;
+  border-radius: 7px 7px 0 0;
+  background: var(--code);
+}
+
+@container (min-width: 20rem) {
+  /* FR-LINK-016: the image in a column of its own before the text's
+     (`span 1 / 1` makes that column), from the card's top edge to its
+     bottom edge. The text sets the card's height; size containment keeps the
+     image from stretching the text's rows apart, and it fills their height
+     instead. */
+  .link-card:not([data-layout="stacked"]) > img {
+    grid-column: span 1 / 1;
+    grid-row: 1 / span 3;
+    align-self: stretch;
+    contain: size;
+    inline-size: calc(100% + var(--link-card-pad-inline));
+    block-size: auto;
+    min-block-size: 4.5rem;
+    max-block-size: none;
+    aspect-ratio: auto;
+    margin-block: calc(-1 * var(--link-card-pad-block));
+    margin-inline: calc(-1 * var(--link-card-pad-inline)) 0;
+    border-radius: 0;
+    border-start-start-radius: 7px;
+    border-end-start-radius: 7px;
+  }
+}
+
+.link-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-weight: 600;
+}
+
+.link-card .card-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* The title link's hit area covers the whole card. */
+.link-card .card-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.link-card .card-link:focus-visible {
+  outline: none;
+}
+
+.link-card:has(.card-link:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.link-card:has(.card-link:hover) {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.link-card-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted);
+}
+
+.link-card-site {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* FR-LINK-005: the description's place while the preview is asked for. */
+.link-card-skeleton {
+  display: block;
+  inline-size: 70%;
+  block-size: 0.9em;
+  margin-block: 0.25em;
+}
+
+/* --- Link property values (FR-PROP-066, FR-PROP-067) ---------------------
+   A card is a size container, so it has no width of its own: in a property
+   value or a table cell it takes the whole value and wraps its text there,
+   even where the value otherwise stays on one line. */
+.property-display > .link-card {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  margin-block: 4px;
+  white-space: normal;
+}
+
+/* The link's field with its Show preview toggle; the toggle moves below the
+   field when the editor is narrow. */
+.property-link-editor {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.property-link-editor > input[type="text"] {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.table-cell-editor .property-link-editor {
+  padding-inline-end: 6px;
+}
+
+button.property-link-toggle {
+  flex: none;
+  min-block-size: 24px;
+  white-space: nowrap;
+}
+
+/* Pressed is drawn with the border and a tint, which keep the toggle's size. */
+button.property-link-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* Forced colours drop the tint, so the pressed toggle is outlined. */
+@media (forced-colors: active) {
+  button.property-link-toggle[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+/* --- end link property values ------------------------------------------- */
+
+/* FR-LINK-010: a link block in a page. */
+.link-section {
+  padding: 4px 0;
+}
+
+/* FR-LINK-056: a link block in a page is as wide as its card, so its
+   highlight, the carets beside it, and the blank space beside it follow the
+   card, as an image block hugs its image (FR-IMAGE-010). The card is a size
+   container with no width of its own, so the block takes the card's widest
+   size rather than fitting its content; a narrower column still holds both
+   (FR-LINK-019). */
+.link-section-block.page-block {
+  max-inline-size: var(--link-card-max-inline-size);
+}
+
+.link-section-block.page-block:has(.link-card[data-layout="stacked"] > img) {
+  max-inline-size: var(--link-card-stacked-max-inline-size);
+}
+
+/* FR-LINK-056: the block sits at the left (the default), in the middle, or
+   at the right of the page column; the carets beside it follow. */
+.link-section-block.page-block[data-align="center"] {
+  margin-inline: auto;
+}
+
+.link-section-block.page-block[data-align="right"] {
+  margin-inline-start: auto;
+}
+
+/* FR-SECTION-050, FR-SECTION-089: the carets beside a link block are as
+   tall as its card, inside the block's padding. */
+.link-section-block > :is(.block-end-caret, .block-start-caret) {
+  top: 4px;
+  bottom: 4px;
+}
+
+/* FR-LINK-024–FR-LINK-027, FR-LINK-042: a writer's actions. They come after
+   the title link in the card, so they paint above its hit area and using one
+   never opens the link. The box itself takes no pointer; only its buttons
+   do, and only while they show.
+
+   Where the pointer can hover (FR-LINK-024, FR-LINK-025), the actions sit in
+   the card's bottom corner at the end of the line, where the short site line
+   usually leaves room, and show while the card is hovered or holds focus. */
+.link-card-actions {
+  position: absolute;
+  inset-block-end: 6px;
+  inset-inline-end: 6px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.link-card:is(:hover, :focus-within) > .link-card-actions,
+.link-card-actions:has(.link-copy-status:not(:empty)),
+.link-card-actions:has(> .link-align-panel:not([hidden])) {
+  opacity: 1;
+}
+
+.link-card:is(:hover, :focus-within) > .link-card-actions button,
+.link-card-actions:has(> .link-align-panel:not([hidden])) button {
+  pointer-events: auto;
+}
+
+/* FR-LINK-026: where nothing can hover, only More shows, after the card's
+   text at the end of the line, so it covers none of it; the other actions
+   are in the action sheet it opens (FR-LINK-052). It stays positioned, so
+   it still paints above the title link's hit area. In the side layout the
+   image reaches down beside it. */
+.link-card-more {
+  display: none;
+}
+
+@media (hover: none) {
+  .link-card-actions {
+    position: relative;
+    inset: auto;
+    grid-column: 1;
+    justify-self: end;
+    margin-block-start: 4px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    opacity: 1;
+    box-shadow: none;
+  }
+
+  .link-card-actions > :not(.link-card-more) {
+    display: none;
+  }
+
+  .link-card-actions > .link-card-more {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    margin: -6px -8px -8px 0;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    pointer-events: auto;
+  }
+
+  .link-card-more:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  @container (min-width: 20rem) {
+    .link-card:not([data-layout="stacked"]):has(> .link-card-actions) > img {
+      grid-row: 1 / span 4;
+    }
+  }
+
+  /* FR-LINK-050, FR-LINK-051: holding a card, or a link a writer can turn
+     into one, opens the action sheet, not the browser's own link callout. */
+  .link-card,
+  [data-flow-editor] .ProseMirror[contenteditable="true"] p a {
+    -webkit-touch-callout: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .link-card-actions {
+    transition: none;
+  }
+}
+
+/* The layout choice, set off by a rule from the buttons after it: Load
+   preview and Alignment. */
+.link-card-actions > .link-layout-choice:not(:last-child) {
+  padding-inline-end: 2px;
+  border-inline-end: 1px solid var(--border);
+}
+
+/* Load preview, a text button. */
+.link-card-actions > button {
+  min-block-size: 24px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .link-card-actions > button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.link-card-actions > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* FR-LINK-057: the Alignment button, an icon button among the actions that
+   draws the alignment in force. Only where the actions show (FR-LINK-024):
+   without hover the card offers More alone (FR-LINK-026), and its action
+   sheet the alignment (FR-LINK-060). */
+@media (hover: hover) {
+  .link-card-actions > .link-align-toggle {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 26px;
+    min-block-size: 26px;
+    padding: 0;
+  }
+}
+
+.link-card-actions > .link-align-toggle[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* FR-LINK-057: the panel the button expands, above the actions at their end
+   edge, drawn as an image's layout panel (FR-IMAGE-045). It takes the
+   pointer, so a press on it never reaches the card's link (FR-LINK-027). */
+.link-align-panel {
+  position: absolute;
+  inset-block-end: calc(100% + 6px);
+  inset-inline-end: -3px;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--text);
+  font-size: var(--text-md);
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.link-align-panel[hidden] {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .link-align-panel {
+    border-color: CanvasText;
+  }
+}
+
+/* FR-LINK-046, FR-LINK-047, FR-EDITOR-063: the popup under a link of the
+   page's text the mouse is over, its end edge at the end of the link's last
+   line (`left` is that end): truncated URL preview, copy, edit, remove, and
+   layout choices when previewable. */
+.rich-text-link-popup {
+  position: fixed;
+  z-index: var(--z-fullscreen);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  max-inline-size: min(260px, calc(100vw - 16px));
+  padding: 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+  translate: -100% 0;
+}
+
+.rich-text-link-url {
+  display: block;
+  max-inline-size: 156px;
+  min-inline-size: 0;
+  padding: 0 3px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rich-text-link-popup-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.rich-text-link-popup .link-layout-choice {
+  gap: 1px;
+}
+
+.rich-text-link-popup .link-copy-button,
+.rich-text-link-popup .link-popup-action,
+.rich-text-link-popup .link-layout-choice button {
+  inline-size: 24px;
+  block-size: 24px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+
+.link-popup-action {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .link-popup-action:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.link-popup-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* FR-SECTION-132: calm inline status when manual Load preview fails. */
+.link-preview-feedback {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+/* FR-LINK-047, FR-LINK-049: Copy link, on the link popup and on a link
+   block's card, with the outcome of its last copy. */
+.link-copy-button {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .link-copy-button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.link-copy-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.link-copy-button[data-copied] {
+  color: var(--accent);
+}
+
+.link-copy-button[data-failed] {
+  color: var(--warn);
+}
+
+@media (pointer: coarse) {
+  .link-copy-button {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+}
+
+/* The outcome, read out and shown beside the actions; empty and invisible
+   otherwise, kept in the page so it is announced. Under the link popup;
+   above a card's actions, which sit at the card's bottom. */
+.link-copy-status {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--text);
+  color: var(--page);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.link-card-actions .link-copy-status {
+  inset-block: auto calc(100% + 4px);
+}
+
+.link-copy-status:not(:empty) {
+  opacity: 1;
+}
+
+/* Sets Copy link apart from the ways to change the link. */
+.link-actions-divider {
+  align-self: stretch;
+  inline-size: 1px;
+  margin-inline: 2px;
+  background: var(--border);
+}
+
+/* FR-LINK-052: a link's action sheet, along the bottom of the screen, with
+   rows a thumb can hit; the page behind neither scrolls nor responds. */
+.link-sheet:modal {
+  inset-block: auto 0;
+  inset-inline: 0;
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 32rem;
+  max-block-size: min(80dvh, 100% - 16px);
+  margin: 0 auto;
+  padding: 6px 8px max(8px, env(safe-area-inset-bottom, 0px));
+  border: 1px solid var(--border);
+  border-block-end: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: 0 -8px 28px rgb(0 0 0 / 0.25);
+  overscroll-behavior: contain;
+}
+
+.link-sheet::backdrop {
+  background: rgb(0 0 0 / 0.4);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .link-sheet:modal {
+    transition: translate 200ms ease-out;
+  }
+
+  @starting-style {
+    .link-sheet:modal {
+      translate: 0 100%;
+    }
+  }
+}
+
+.link-sheet-header {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 6px 4px 8px 8px;
+  border-block-end: 1px solid var(--border);
+}
+
+.link-sheet-heading {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.link-sheet .link-sheet-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.link-sheet .link-sheet-href {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-sheet-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  margin: -6px -4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.link-sheet-rows {
+  display: flex;
+  flex-direction: column;
+  padding-block: 6px;
+}
+
+.link-sheet-rows + .link-sheet-rows {
+  border-block-start: 1px solid var(--border);
+}
+
+.link-sheet .link-sheet-section {
+  margin: 4px 12px 2px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.link-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-block-size: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-lg);
+  text-align: start;
+}
+
+.link-sheet-row > :first-child {
+  flex: none;
+  color: var(--muted);
+}
+
+.link-sheet-row:active {
+  background: var(--hover);
+}
+
+@media (hover: hover) {
+  .link-sheet-row:hover,
+  .link-sheet-close:hover {
+    background: var(--hover);
+  }
+}
+
+.link-sheet-row:focus-visible,
+.link-sheet-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.link-sheet-row[aria-pressed="true"] {
+  font-weight: 600;
+}
+
+.link-sheet-row > .link-sheet-current {
+  margin-inline-start: auto;
+  color: var(--accent);
+}
+
+/* FR-LINK-060: an alignment row's glyph, in the place a row's icon takes. */
+.link-sheet-glyph {
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.link-sheet-status {
+  margin-inline-start: auto;
+  color: var(--accent);
+  font-size: var(--text-base);
+}
+
+/* Shown with opacity, so the live region stays in the page and is read. */
+.link-sheet-status:empty {
+  opacity: 0;
+}
+
+/* FR-LINK-042: how a link is shown (link, image beside text, image on top),
+   one row of icon buttons on a link block's card and in the link editor of
+   a link in the text. */
+.link-layout-choice {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.link-layout-choice button {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .link-layout-choice button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.link-layout-choice button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Pressed is drawn with a tint and an inner ring in the accent colour,
+   which keep the button's size; the ring stands out where the tint alone
+   would not. */
+.link-layout-choice button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+}
+
+@media (forced-colors: active) {
+  .link-layout-choice button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+@media (pointer: coarse) {
+  .link-card-actions > button {
+    min-block-size: 32px;
+  }
+
+  .link-layout-choice button {
+    inline-size: 32px;
+    block-size: 32px;
+  }
+
+  .link-card-actions > .link-align-toggle {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+}
+
+.link-section-unavailable {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  color: var(--muted);
+}

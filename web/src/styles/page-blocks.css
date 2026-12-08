@@ -1,0 +1,443 @@
+.page-loading {
+  padding: 30px 0;
+  color: var(--muted);
+}
+
+.block {
+  margin: 0 0 var(--section-gap);
+}
+
+.new-block-draft {
+  position: relative;
+  margin: 8px 0;
+}
+
+.new-block-input {
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.96875rem;
+  line-height: 1.65;
+  outline: none;
+}
+
+.new-block-input::placeholder {
+  color: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+
+.new-block-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  width: 240px;
+  max-height: 220px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+}
+
+.new-block-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.new-block-menu button:hover,
+.new-block-menu button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.new-block-menu-icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.new-block-empty {
+  padding: 8px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.page-block {
+  --rail-size: 24px;
+  --rail-gap: 6px;
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 1lh;
+}
+
+/* Re-bind a view to another source (FR-SECTION-020, FR-SECTION-128).
+   Keep a subtle resting affordance so writers can spot live view controls
+   without hovering first. */
+.view-source-link {
+  position: absolute;
+  /* Keep the action in the page gutter, never over the view's content. The
+     left gutter is empty for a view: it has no row grips. */
+  top: 2px;
+  left: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  right: auto;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: var(--rail-size);
+  height: var(--rail-size);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.view-block:hover .view-source-link,
+.view-block:focus-within .view-source-link,
+.view-source-link:focus-visible {
+  opacity: 1;
+}
+
+.view-source-link:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* Touch has no hover to reveal the control. */
+@media (hover: none), (pointer: coarse) {
+  .view-source-link {
+    opacity: 1;
+  }
+}
+
+/* FR-SECTION-128: keep the view source button inside the block bounds on narrow
+   screens (390px mobile) so it never clips past the left viewport edge. */
+@media (max-width: 560px) {
+  .view-source-link {
+    top: 2px;
+    right: 2px;
+    left: auto;
+    border-color: var(--border);
+    background: var(--page);
+  }
+}
+
+.view-source-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* FR-SECTION-128: subtle resting live-view source indicator and "Open source
+   page" link shown above every live view's content. */
+.view-block-source {
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+  min-width: 0;
+  user-select: none;
+}
+
+@media (max-width: 560px) {
+  .view-block-source {
+    padding-inline-end: 30px;
+  }
+}
+
+.view-open-source,
+.view-source-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  padding: 1px 6px 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.view-open-source {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .view-open-source:hover {
+    background: var(--hover);
+    color: var(--accent);
+  }
+}
+
+.view-open-source:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.view-source-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-source-open-hint {
+  flex: none;
+  opacity: 0.7;
+}
+
+/* FR-SECTION-129: suppress editing cues inside read-only live views. */
+.view-block .table-column-resizer {
+  display: none;
+}
+
+.view-block .check-row:hover {
+  background: transparent;
+}
+
+/* The caret position after a block: Backspace there removes the block. It
+   stands just past the block's content, as tall as the block. The caret
+   before a block (FR-SECTION-089) is the same on the other side, where Delete
+   removes the block. Each is an empty editing host, so with focus it shows
+   the browser's own caret (FR-SECTION-097), which blinks as the caret in text
+   does; blockCaret.ts sizes its font so that caret is the block's height. */
+.block-end-caret,
+.block-start-caret {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(100% + 3px);
+  z-index: 4;
+  width: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 1px;
+  /* A browser that widens a tall caret (Firefox on Linux, in proportion to
+     its height) shows no more of it than the 2px the bar has always had.
+     Firefox paints the caret where an element's own overflow clip does not
+     reach, so the clip path, which cuts everything the element paints,
+     does it. */
+  overflow: clip;
+  clip-path: inset(0);
+  white-space: pre;
+  background: transparent;
+  /* The caret takes this color, as the caret in the page's text does. */
+  color: var(--text);
+  cursor: text;
+  outline: none;
+}
+
+.block-start-caret {
+  right: calc(100% + 3px);
+  left: auto;
+}
+
+/* Hovering shows where a press puts the caret. */
+.block-end-caret:hover:not(:focus),
+.block-start-caret:hover:not(:focus) {
+  background: var(--text);
+}
+
+/* FR-SECTION-050: forced colors repaint the background, so the hover bar is
+   drawn as a border in the system text color instead, as wide as before. */
+@media (forced-colors: active) {
+  .block-end-caret:hover:not(:focus),
+  .block-start-caret:hover:not(:focus) {
+    width: 0;
+    border-inline-start: 2px solid CanvasText;
+  }
+}
+
+/* Reorder mode reserves matching grip and action lanes on both sides. */
+.page.reordering {
+  padding-left: 52px;
+  padding-right: 52px;
+}
+
+.page.reordering .page-block {
+  --rail-size: 44px;
+  --rail-gap: 8px;
+}
+
+/* Arrange mode reorders whole sections, so the inner checklist and table
+   grips do not need their reserved gutters. */
+.page.reordering .checklist,
+.page.reordering .data-table-wrap {
+  width: 100%;
+  margin-right: 0;
+  padding-right: 0;
+}
+
+.page.reordering .check-drag,
+.page.reordering .table-row-drag,
+.page.reordering .table-row-drag-outside {
+  display: none;
+}
+
+.page-block-arrange-frame {
+  position: absolute;
+  top: 50%;
+  right: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  left: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  /* Grow past the section so the delete action sits inside the card, but keep
+     short sections large enough for that action. */
+  height: max(calc(100% + 16px), 48px);
+  transform: translateY(-50%);
+  z-index: 1;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
+  pointer-events: none;
+}
+
+.page-block-rail-right {
+  position: absolute;
+  top: -4px;
+  right: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  width: var(--rail-size);
+}
+
+.page-block-arrange-delete {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.page-block-arrange-delete:hover {
+  background: var(--hover);
+  color: var(--bad);
+}
+
+.page-block-arrange-delete:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .page-block-arrange-delete {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+.page-block.view-block {
+  padding-left: 12px;
+  border-radius: 2px;
+}
+
+/* Match the shape of the rich-text blockquote bar: rounded, inset from the
+   block edges, with padding between the bar and the view content. The bar is
+   a neutral grey so it marks the block as a view without reading as a link or
+   a selection, and stands out more than the blockquote bar so the two differ. */
+.page-block.view-block::before {
+  content: "";
+  position: absolute;
+  top: 0.2em;
+  bottom: 0.2em;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--muted);
+}
+
+.view-source-draft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-source-draft:hover,
+.view-source-draft:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+  outline: none;
+}
+
+/* FR-SECTION-081: why a view has nothing to show. */
+.view-block-message {
+  margin: 0;
+  padding: 4px 0;
+  color: var(--muted);
+}
+
+/* FR-SECTION-118, FR-SECTION-119, FR-CHECK-074, FR-CHECK-075: what stands in
+   for a block or a row the page cannot draw. */
+.block-placeholder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.block-placeholder-text {
+  flex: 1 1 12em;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.block-placeholder-remove {
+  flex: none;
+}
+
+.check-row-content > .block-placeholder {
+  flex: 1 1 auto;
+  padding-block: 2px;
+}
+
+/* FR-CHECK-075: a row that could not be drawn has no tick to offer. */
+.check-row:has(> .check-row-content > .block-placeholder) > label {
+  visibility: hidden;
+}
