@@ -1,51 +1,19 @@
 import init, {
-  analyzeAutomation,
-  automationColumnName,
-  automationOtherPages,
-  automationFunctions,
-  automationNextRun,
-  checkExpression,
-  checkExpressionDocument,
-  checkRuleExpressionDocument,
-  completeExpression,
-  completeExpressionDocument,
-  completeRuleExpressionDocument,
   derivedPropertyId,
-  expressionFromPm,
-  expressionRhai,
-  expressionToPm,
-  importExpression,
+  localCredentialVerifier,
   pagesById,
-  richTextConform,
-  richTextFromPmJson,
-  richTextIsCanonicalV1,
-  richTextNames as wasmRichTextNames,
-  richTextParse,
-  richTextPlain as wasmRichTextPlain,
-  richTextSerialize,
-  richTextToPmJson,
-  resolveAutomation,
-  runAutomation,
-  scheduleNextRuns,
-  setPluginCatalog,
   trimPropertyName,
   updateId,
+  verifyLocalCredential,
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,
-  localCredentialVerifier,
-  verifyLocalCredential,
 } from '@/wasm/planrs.js'
 import type {
   CoreBlock,
   PagePropertyById,
   Snapshot,
 } from '@/lib/models/types'
-import type {
-  Checked,
-  Completion,
-  DslType,
-} from '@/lib/models/automations/automations'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -66,54 +34,6 @@ export function isWasmLoaded(): boolean {
 }
 
 export {
-  /**
-   * FR-AUTO-004–FR-AUTO-008: what an automation watches, reads, and writes,
-   * whether it runs offline, its problems, and its listing, as JSON.
-   */
-  analyzeAutomation,
-  /**
-   * DR-0063: the automation DSL's language service. `automationFunctions`
-   * is its catalog; `checkExpression` types an expression and says what is
-   * wrong with it, by position; `completeExpression` says what can be
-   * written at a cursor; `runAutomation` runs one against values gathered
-   * from several documents, a page's block's field named by `block` (an
-   * entry's label read as plain text), with the members its lists hold
-   * now and held before the change (DR-0066). All take and return JSON.
-   */
-  automationFunctions,
-  checkExpression,
-  completeExpression,
-  runAutomation,
-  /**
-   * DR-0074 package E4a: an automation stored with rules as a device's run
-   * gathers its values, its values and WHEN derived from its rules and the
-   * handles the device found (`automationHandles` of each document it
-   * holds), in the shape of one stored with WHEN, IF, and THEN.
-   */
-  resolveAutomation,
-  /**
-   * DR-0074 package P2b: a table row's field name by its column id (`v_col_<id>`).
-   */
-  automationColumnName,
-  /**
-   * DR-0074 package P2d (FR-AUTO-222): the pages other than the given one
-   * an automation's rules name properties of, each with those properties'
-   * generated names (`{ <page>: [<name>, …] }`), which the device resolves
-   * from each page's own document.
-   */
-  automationOtherPages,
-  /**
-   * FR-AUTO-130, FR-AUTO-134 (DR-0073): the plugins' catalog every check,
-   * completion, and analysis reads, as `GET /api/plugins/catalog` gives it.
-   */
-  setPluginCatalog,
-  /**
-   * FR-AUTO-070 (DR-0064): the next times a schedule runs after a time, or
-   * why it cannot, by the function the server runs it by, offline too.
-   */
-  scheduleNextRuns,
-  /** FR-AUTO-025: when the server runs an automation next, by its function. */
-  automationNextRun,
   /**
    * FR-COLLAB-018: the id the server names an update by in its answer,
    * computed from the update's bytes by the same Rust code.
@@ -139,6 +59,49 @@ export {
   verifyLocalCredential,
 }
 
+export {
+  conformRichText,
+  isCanonicalV1,
+  parseRichText,
+  richTextFromPm,
+  richTextNames,
+  richTextPlain,
+  richTextToPm,
+  serializeRichText,
+  type RichTextLimits,
+  type RichTextNode,
+  type RichTextScope,
+} from './wasmRichText'
+
+export {
+  analyzeAutomation,
+  automationColumnName,
+  automationFunctions,
+  automationNextRun,
+  automationOtherPages,
+  checkExpression,
+  checkExpressionDoc,
+  completeExpression,
+  completeExpressionDoc,
+  expressionPmFromXml,
+  expressionRhaiOf,
+  expressionXmlFromPm,
+  importExpressionText,
+  resolveAutomation,
+  runAutomation,
+  scheduleNextRuns,
+  setPluginCatalog,
+  type ExpressionCaretPlace,
+  type ExpressionContext,
+  type ExpressionDocumentCheck,
+  type ExpressionDocumentCompletions,
+  type ExpressionImport,
+  type ExpressionLabels,
+  type ExpressionPmError,
+  type ExpressionPmNode,
+  type ExpressionRule,
+  type ExpressionValueRead,
+} from './wasmExpressions'
 
 /**
  * DR-0068 5d-1: the entry `id`'s label in `text:labels` as its XML text form
@@ -339,319 +302,6 @@ export function setBlocksFields(
   return document.setBlocksFields(JSON.stringify(updates))
 }
 
-/**
- * DR-0068: a rich-text value's tree as stored, as its JSON spells it: an
- * element with its attributes and children, or a Yjs text, its runs each
- * with its marks.
- */
-export type RichTextNode =
-  | {
-      element: string
-      attrs?: Record<string, unknown>
-      children?: RichTextNode[]
-    }
-  | { text: { insert: string; attributes?: Record<string, unknown> }[] }
-
-/**
- * DR-0068 (b): what holds a value, and so how deep it may nest: nothing (a
- * root's own tree), a body's `section`, or a label's `doc` (the keys of
- * `names.json`'s `depth`).
- */
-export type RichTextLimits = 'root' | 'body' | 'label'
-
-/** DR-0068 (b): where a tree lies: a value, a body root, or a labels root. */
-export type RichTextScope = 'value' | 'body' | 'labels'
-
-/** Why a tree's JSON text is not read: not a tree, or nested too deep. */
-type RichTextTreeError = { error: 'malformed' | 'tooDeep' }
-
-/** A node of the editor's ProseMirror JSON, with the format's names. */
-type RichTextPmNode = {
-  type: string
-  attrs?: Record<string, unknown>
-  content?: RichTextPmNode[]
-  text?: string
-  marks?: { type: string; attrs?: Record<string, unknown> }[]
-}
-
-/** DR-0068 (i): an attribute as `names.json` lists it. */
-type RichTextAttribute = {
-  type: string
-  default: unknown
-  required: boolean
-  alwaysStored: boolean
-  [constraint: string]: unknown
-}
-
-/** DR-0068 (i): the vocabulary, as `names.json` freezes it. */
-type RichTextNames = {
-  elements: Record<
-    string,
-    {
-      kind: string
-      holds: string
-      attributes: Record<string, RichTextAttribute>
-    }
-  >
-  marks: Record<
-    string,
-    { keys: Record<string, { type: string; [constraint: string]: unknown }> }
-  >
-  markOrder: string[]
-  excludes: Record<string, string>
-  [key: string]: unknown
-}
-
-/*
- * DR-0068 (b): the rich-text format, read and written by the core's one
- * implementation (the crate `planrs-richtext`) through WASM; there is no
- * TypeScript parser or serializer. Each wrapper is one call into the core
- * per string, tree, or document, never per node. A tree goes in as its JSON
- * text (`JSON.stringify` of a `RichTextNode[]`), read by the core's bounded
- * reader; what a member hands is answered, never thrown: only a name of no
- * limits or scope throws.
- */
-
-/**
- * What a string a writer hands reads as under `limits`: rich text when it is
- * a `<rich-text v="1">` document, literal text otherwise (its text and the
- * value a writer stores for it), or refused, nothing to be stored, when it
- * is past the size limit or the mark budget.
- */
-export function parseRichText(
-  input: string,
-  limits: RichTextLimits,
-):
-  | { kind: 'richText'; tree: RichTextNode[] }
-  | { kind: 'literal'; text: string; tree: RichTextNode[] }
-  | { kind: 'refused' } {
-  return JSON.parse(richTextParse(input, limits)) as
-    | { kind: 'richText'; tree: RichTextNode[] }
-    | { kind: 'literal'; text: string; tree: RichTextNode[] }
-    | { kind: 'refused' }
-}
-
-/** A tree's XML text form: canonical when the tree is. */
-export function serializeRichText(
-  tree: string,
-): { xml: string } | RichTextTreeError {
-  return JSON.parse(richTextSerialize(tree)) as
-    | { xml: string }
-    | RichTextTreeError
-}
-
-/** What a tree reads as in the format, as the core writes it: canonical. */
-export function conformRichText(
-  tree: string,
-): { tree: RichTextNode[] } | RichTextTreeError {
-  return JSON.parse(richTextConform(tree)) as
-    | { tree: RichTextNode[] }
-    | RichTextTreeError
-}
-
-/**
- * Whether a tree lying where `scope` says is the format, version 1,
- * exactly; one that is not read, or holds an embed, is not.
- */
-export function isCanonicalV1(tree: string, scope: RichTextScope): boolean {
-  return richTextIsCanonicalV1(tree, scope)
-}
-
-/** A tree's plain text, a line break between blocks and at each `br`. */
-export function richTextPlain(
-  tree: string,
-): { text: string } | RichTextTreeError {
-  return JSON.parse(wasmRichTextPlain(tree)) as
-    | { text: string }
-    | RichTextTreeError
-}
-
-/**
- * A tree's ProseMirror JSON: what it reads as, every attribute an element
- * declares present, with the format's names.
- */
-export function richTextToPm(
-  tree: string,
-): { doc: RichTextPmNode } | RichTextTreeError {
-  return JSON.parse(richTextToPmJson(tree)) as
-    | { doc: RichTextPmNode }
-    | RichTextTreeError
-}
-
-/**
- * ProseMirror JSON text read as a tree under `limits`, as its XML spelling
- * reads, or why it is not.
- */
-export function richTextFromPm(
-  json: string,
-  limits: RichTextLimits,
-): { tree: RichTextNode[] } | { error: 'malformed' | 'tooDeep' | 'tooLarge' } {
-  return JSON.parse(richTextFromPmJson(json, limits)) as
-    | { tree: RichTextNode[] }
-    | { error: 'malformed' | 'tooDeep' | 'tooLarge' }
-}
-
-/** DR-0068 (i): the vocabulary, as `names.json` freezes it. */
-export function richTextNames(): RichTextNames {
-  return JSON.parse(wasmRichTextNames()) as RichTextNames
-}
-
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-// ---------------------------------------------------------------------------
-// Expression documents (DR-0074): the field's ProseMirror JSON, the stored
-// XML, and the language service in positions, one call per change.
-// ---------------------------------------------------------------------------
-
-/** A node of an expression field's ProseMirror JSON (DR-0074 decision 7). */
-export interface ExpressionPmNode {
-  type: string
-  attrs?: Record<string, unknown>
-  content?: ExpressionPmNode[]
-  text?: string
-}
-
-/** Why the field's JSON is not read. */
-export interface ExpressionPmError {
-  error: 'tooLarge' | 'malformed'
-}
-
-/** Each generated name (`v_…`) to the name the writer knows it by. */
-export type ExpressionLabels = Record<string, string>
-
-/** Where a caret stands: what `#` and `@` typed there can pick. */
-export type ExpressionCaretPlace = 'code' | 'template' | 'text'
-
-/** A value a document reads: its node's attributes and its generated name. */
-export interface ExpressionValueRead {
-  value: Record<string, string>
-  name: string
-}
-
-/** What checking a field's document found, every range in positions. */
-export interface ExpressionDocumentCheck extends Checked {
-  xml: string
-  /** The canonical document when it differs from the field's. */
-  canonical: ExpressionPmNode | null
-  values: ExpressionValueRead[]
-}
-
-/** What can be written at a caret, every range in positions. */
-export interface ExpressionDocumentCompletions {
-  place: ExpressionCaretPlace
-  completions: Completion[]
-  canonical: ExpressionPmNode | null
-}
-
-/** Pasted text read into a document, or why it is not. */
-export type ExpressionImport =
-  | { xml: string; doc: ExpressionPmNode }
-  | { template: null }
-  | { error: 'tooLarge' | 'itemName' }
-  | { error: 'forbidden'; character: string; at: number; message: string }
-
-/**
- * How a rule reads a field (DR-0074 package P3): as the rule's header, as a
- * formula's body, or as a part of a rule read in the scope its header gives
- * (`on`, the header's stored XML; empty for a rule with no header yet).
- */
-export type ExpressionRule =
-  | { header: true; page: string; now: number }
-  | { formula: true; page: string; now: number }
-  | { on: string; page: string; now: number; call?: boolean }
-
-/** The language service's context for one field. */
-export interface ExpressionContext {
-  /** Each value's generated name to its type. */
-  env: Record<string, DslType>
-  expected: DslType | null
-  /** The For each's item name; empty outside one. */
-  item: string
-  labels: ExpressionLabels
-  /** The rule the field is of; none for a field of no rule. */
-  rule?: ExpressionRule | null
-}
-
-/** The field's JSON as the stored XML, and the canonical JSON if it differs. */
-export function expressionXmlFromPm(
-  doc: ExpressionPmNode,
-): { xml: string; canonical: ExpressionPmNode | null } | ExpressionPmError {
-  return JSON.parse(expressionFromPm(JSON.stringify(doc))) as
-    | { xml: string; canonical: ExpressionPmNode | null }
-    | ExpressionPmError
-}
-
-/** Stored XML as the field's JSON, or why it is not read (FR-AUTO-208). */
-export function expressionPmFromXml(
-  xml: string,
-):
-  | { doc: ExpressionPmNode }
-  | { error: 'tooLarge' }
-  | { error: 'newer' | 'damaged'; wording: string } {
-  return JSON.parse(expressionToPm(xml)) as
-    | { doc: ExpressionPmNode }
-    | { error: 'tooLarge' }
-    | { error: 'newer' | 'damaged'; wording: string }
-}
-
-/** DR-0074 decision 9: the field's document checked; messages use `labels`. */
-export function checkExpressionDoc(
-  doc: ExpressionPmNode,
-  context: ExpressionContext,
-): ExpressionDocumentCheck | ExpressionPmError | { error: 'itemName' } {
-  const args = [
-    JSON.stringify(doc),
-    JSON.stringify(context.env),
-    JSON.stringify(context.expected),
-    context.item,
-    JSON.stringify(context.labels),
-  ] as const
-  return JSON.parse(
-    context.rule
-      ? checkRuleExpressionDocument(...args, JSON.stringify(context.rule))
-      : checkExpressionDocument(...args),
-  ) as ExpressionDocumentCheck | ExpressionPmError | { error: 'itemName' }
-}
-
-/** DR-0074 decision 7: what can be written at `position`, and where it is. */
-export function completeExpressionDoc(
-  doc: ExpressionPmNode,
-  position: number,
-  context: ExpressionContext,
-): ExpressionDocumentCompletions | ExpressionPmError | { error: 'itemName' } {
-  const args = [
-    JSON.stringify(doc),
-    position,
-    JSON.stringify(context.env),
-    JSON.stringify(context.expected),
-    context.item,
-    JSON.stringify(context.labels),
-  ] as const
-  return JSON.parse(
-    context.rule
-      ? completeRuleExpressionDocument(...args, JSON.stringify(context.rule))
-      : completeExpressionDocument(...args),
-  ) as ExpressionDocumentCompletions | ExpressionPmError | { error: 'itemName' }
-}
-
-/**
- * DR-0074 decisions 4 and 7: the Rhai the field's document generates, what
- * copying writes as plain text; null when the core read no document.
- */
-export function expressionRhaiOf(doc: ExpressionPmNode, item: string): string | null {
-  const answer = JSON.parse(expressionRhai(JSON.stringify(doc), item)) as
-    | { rhai: string }
-    | { error: string }
-  return 'rhai' in answer ? answer.rhai : null
-}
-
-/** DR-0074 decision 6: pasted Rhai read into a document (FR-AUTO-209, 220). */
-export function importExpressionText(
-  text: string,
-  item: string,
-  template: boolean,
-): ExpressionImport {
-  return JSON.parse(importExpression(text, item, template)) as ExpressionImport
 }

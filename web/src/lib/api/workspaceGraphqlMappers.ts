@@ -1,0 +1,564 @@
+import {
+  accessObjectId,
+  documentId,
+  subjectId,
+  userId,
+  type DocumentId,
+  type FolderKey,
+  type SubjectId,
+  type UserId,
+} from '@/lib/models/ids'
+import type {
+  AccessGrant,
+  AccessRelation,
+  DocumentActivity,
+  DocumentSummary,
+  HistoryEvent,
+  Page,
+  UserActivityEntry,
+  UserMentionEntry,
+} from '@/lib/models/types'
+import { graphqlRequest } from './graphql'
+import { cacheJson } from './offline'
+import {
+  compactFilter,
+  toBase64,
+  TRASH_CACHE_KEY,
+  type DocumentBatchOperation,
+  type DocumentFilter,
+  type WorkspaceSocket,
+} from './workspaceCache'
+import { cacheObjectRelations, type RelationMutation } from './workspaceQueue'
+
+/**
+ * GraphQL DTO parsers and the remote `/api/graphql` implementation of
+ * `WorkspaceSocket`.
+ */
+
+interface GraphqlDocument {
+  id: string
+  createdAt: string
+  updatedAt: string
+  deletedAt: string | null
+  deletedBy: string | null
+  properties: string
+}
+
+interface GraphqlDocumentPage {
+  items: GraphqlDocument[]
+  nextCursor: string | null
+}
+
+interface GraphqlRelation {
+  subjectId: string
+  objectType: 'document' | 'folder'
+  objectId: string
+  relation: AccessGrant
+}
+
+interface GraphqlUserActivityEntry {
+  document: GraphqlDocument
+  lastActivityAt: string
+  activityCount: number
+}
+
+interface GraphqlUserMentionEntry {
+  document: GraphqlDocument
+  mentionedAt: string
+}
+
+const DOCUMENT_FIELDS = `
+  id
+  createdAt
+  updatedAt
+  deletedAt
+  deletedBy
+  properties
+`
+
+function fromGraphqlDocument(document: GraphqlDocument): DocumentSummary {
+  let properties: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(document.properties)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      properties = parsed as Record<string, unknown>
+    }
+  } catch {
+    // A malformed local record still has a stable id and timestamps.
+  }
+  return {
+    id: documentId(document.id),
+    created_at: document.createdAt,
+    updated_at: document.updatedAt,
+    deleted_at: document.deletedAt,
+    deleted_by: document.deletedBy ? userId(document.deletedBy) : null,
+    properties,
+  }
+}
+
+function fromGraphqlPage(page: GraphqlDocumentPage): Page<DocumentSummary> {
+  return {
+    items: page.items.map(fromGraphqlDocument),
+    next_cursor: page.nextCursor,
+  }
+}
+
+function fromGraphqlRelation(relation: GraphqlRelation): AccessRelation {
+  return {
+    subject_id: subjectId(relation.subjectId),
+    object_type: relation.objectType,
+    object_id: accessObjectId(relation.objectId),
+    relation: relation.relation,
+  }
+}
+
+function parseActivityPerson(
+  value: {
+    id: string
+    username: string | null
+  } | null,
+): { id: UserId; username: string | null } | null {
+  return value ? { id: userId(value.id), username: value.username } : null
+}
+
+export class RemoteWorkspaceSocket implements WorkspaceSocket {
+  readonly kind = 'remote' as const
+
+  async listDocuments(
+    filter: DocumentFilter,
+    before: DocumentId | null,
+    limit: number,
+    trashed = false,
+  ): Promise<Page<DocumentSummary>> {
+    const data = await graphqlRequest<{ documents: GraphqlDocumentPage }>(
+      `query Documents(
+        $filterJson: String
+        $before: String
+        $limit: Int
+        $trashed: Boolean
+      ) {
+        documents(
+          filterJson: $filterJson
+          before: $before
+          limit: $limit
+          trashed: $trashed
+        ) {
+          items { ${DOCUMENT_FIELDS} }
+          nextCursor
+        }
+      }`,
+      {
+        filterJson: JSON.stringify(compactFilter(filter)),
+        before,
+        limit,
+        trashed,
+      },
+    )
+    const page = fromGraphqlPage(data.documents)
+    // Kept so the trash can be shown, and a page restored, without a
+    // connection (DR-0022).
+    if (trashed && before === null) cacheJson(TRASH_CACHE_KEY, page.items)
+    return page
+  }
+
+  async getDocument(id: DocumentId): Promise<DocumentSummary | null> {
+    const data = await graphqlRequest<{ document: GraphqlDocument | null }>(
+      `query Document($id: String!) {
+        document(id: $id) { ${DOCUMENT_FIELDS} }
+      }`,
+      { id },
+    )
+    return data.document ? fromGraphqlDocument(data.document) : null
+  }
+
+  async createDocument(
+    properties: Record<string, unknown>,
+    id?: DocumentId,
+  ): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{ createDocument: GraphqlDocument }>(
+      `mutation CreateDocument($propertiesJson: String!, $id: String) {
+        createDocument(propertiesJson: $propertiesJson, id: $id) { ${DOCUMENT_FIELDS} }
+      }`,
+      { propertiesJson: JSON.stringify(properties), id: id ?? null },
+    )
+    return fromGraphqlDocument(data.createDocument)
+  }
+
+  async cloneDocument(
+    sourceId: DocumentId,
+    properties: Record<string, unknown>,
+    id?: DocumentId,
+  ): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{ cloneDocument: GraphqlDocument }>(
+      `mutation CloneDocument($sourceId: String!, $propertiesJson: String!, $id: String) {
+        cloneDocument(sourceId: $sourceId, propertiesJson: $propertiesJson, id: $id) {
+          ${DOCUMENT_FIELDS}
+        }
+      }`,
+      { sourceId, propertiesJson: JSON.stringify(properties), id: id ?? null },
+    )
+    return fromGraphqlDocument(data.cloneDocument)
+  }
+
+  async cloneDocuments(
+    sourceIds: readonly DocumentId[],
+    properties: Record<string, unknown>,
+    ids?: readonly DocumentId[],
+  ): Promise<Array<DocumentSummary | null>> {
+    if (sourceIds.length === 0) return []
+    // One aliased field per source: a single round trip however many entries
+    // a pasted checklist has.
+    const variables: Record<string, string | null> = {
+      propertiesJson: JSON.stringify(properties),
+    }
+    const fields = sourceIds.map((sourceId, index) => {
+      variables[`source${index}`] = sourceId
+      variables[`id${index}`] = ids?.[index] ?? null
+      return `clone${index}: cloneDocument(sourceId: $source${index}, propertiesJson: $propertiesJson, id: $id${index}) { ${DOCUMENT_FIELDS} }`
+    })
+    const declared = sourceIds
+      .map((_, index) => `$source${index}: String!, $id${index}: String`)
+      .join(', ')
+    const data = await graphqlRequest<Record<string, GraphqlDocument | null>>(
+      `mutation CloneDocuments($propertiesJson: String!, ${declared}) {
+        ${fields.join('\n')}
+      }`,
+      variables,
+    )
+    return sourceIds.map((_, index) => {
+      const clone = data[`clone${index}`]
+      return clone ? fromGraphqlDocument(clone) : null
+    })
+  }
+
+  async applyDocumentBatch(
+    operations: readonly DocumentBatchOperation[],
+  ): Promise<DocumentSummary[]> {
+    if (operations.length === 0) return []
+    const data = await graphqlRequest<{
+      applyDocumentBatch: GraphqlDocument[]
+    }>(
+      `mutation ApplyDocumentBatch($operations: [DocumentBatchOperation!]!) {
+        applyDocumentBatch(operations: $operations) { ${DOCUMENT_FIELDS} }
+      }`,
+      {
+        operations: operations.map((operation) => ({
+          id: operation.id,
+          sourceId: operation.sourceId ?? null,
+          propertiesJson: JSON.stringify(operation.properties),
+          updateBase64: operation.update ? toBase64(operation.update) : null,
+        })),
+      },
+    )
+    return data.applyDocumentBatch.map(fromGraphqlDocument)
+  }
+
+  async updateDocumentProperties(
+    id: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{
+      updateDocumentProperties: GraphqlDocument
+    }>(
+      `mutation UpdateDocumentProperties(
+        $id: String!
+        $propertiesJson: String!
+      ) {
+        updateDocumentProperties(id: $id, propertiesJson: $propertiesJson) {
+          ${DOCUMENT_FIELDS}
+        }
+      }`,
+      { id, propertiesJson: JSON.stringify(properties) },
+    )
+    return fromGraphqlDocument(data.updateDocumentProperties)
+  }
+
+  async deleteDocument(id: DocumentId): Promise<void> {
+    await graphqlRequest(
+      `mutation DeleteDocument($id: String!) { deleteDocument(id: $id) }`,
+      { id },
+    )
+  }
+
+  async restoreDocument(id: DocumentId): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{ restoreDocument: GraphqlDocument }>(
+      `mutation RestoreDocument($id: String!) {
+        restoreDocument(id: $id) { ${DOCUMENT_FIELDS} }
+      }`,
+      { id },
+    )
+    return fromGraphqlDocument(data.restoreDocument)
+  }
+
+  async documentActivity(id: DocumentId): Promise<DocumentActivity> {
+    const data = await graphqlRequest<{
+      documentActivity: {
+        author: { id: string; username: string | null } | null
+        authorAt: string | null
+        lastEditor: { id: string; username: string | null } | null
+        lastEditorAt: string | null
+        deletedBy: { id: string; username: string | null } | null
+        deletedAt: string | null
+      }
+    }>(
+      `query DocumentActivity($id: String!) {
+        documentActivity(id: $id) {
+          author { id username }
+          authorAt
+          lastEditor { id username }
+          lastEditorAt
+          deletedBy { id username }
+          deletedAt
+        }
+      }`,
+      { id },
+    )
+    return {
+      author: parseActivityPerson(data.documentActivity.author),
+      author_at: data.documentActivity.authorAt,
+      last_editor: parseActivityPerson(data.documentActivity.lastEditor),
+      last_editor_at: data.documentActivity.lastEditorAt,
+      deleted_by: parseActivityPerson(data.documentActivity.deletedBy),
+      deleted_at: data.documentActivity.deletedAt,
+    }
+  }
+
+  async documentEvents(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<HistoryEvent>> {
+    const data = await graphqlRequest<{
+      documentEvents: {
+        items: Array<{
+          id: string
+          actorId: string
+          createdAt: string
+          updateBase64: string
+        }>
+        nextCursor: string | null
+      }
+    }>(
+      `query DocumentEvents($id: String!, $before: String, $limit: Int) {
+        documentEvents(id: $id, before: $before, limit: $limit) {
+          items { id actorId createdAt updateBase64 }
+          nextCursor
+        }
+      }`,
+      { id, before, limit },
+    )
+    return {
+      items: data.documentEvents.items.map((event) => ({
+        id: Number(event.id),
+        actor_id: userId(event.actorId),
+        created_at: event.createdAt,
+        update_base64: event.updateBase64,
+      })),
+      next_cursor: data.documentEvents.nextCursor,
+    }
+  }
+
+  async relations(): Promise<AccessRelation[]> {
+    const data = await graphqlRequest<{ relations: GraphqlRelation[] }>(
+      `query Relations {
+        relations { subjectId objectType objectId relation }
+      }`,
+    )
+    return data.relations.map(fromGraphqlRelation)
+  }
+
+  async objectRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    const data = await graphqlRequest<{
+      objectRelations: GraphqlRelation[]
+    }>(
+      `query ObjectRelations($objectType: String!, $objectId: String!) {
+        objectRelations(objectType: $objectType, objectId: $objectId) {
+          subjectId objectType objectId relation
+        }
+      }`,
+      { objectType, objectId },
+    )
+    const relations = data.objectRelations.map(fromGraphqlRelation)
+    cacheObjectRelations(objectType, objectId, relations)
+    return relations
+  }
+
+  async folderRelations(keys: FolderKey[]): Promise<AccessRelation[]> {
+    if (keys.length === 0) return []
+    const data = await graphqlRequest<{
+      folderRelations: GraphqlRelation[]
+    }>(
+      `query FolderRelations($keys: [String!]!) {
+        folderRelations(keys: $keys) {
+          subjectId objectType objectId relation
+        }
+      }`,
+      { keys },
+    )
+    const relations = data.folderRelations.map(fromGraphqlRelation)
+    for (const key of keys) {
+      cacheObjectRelations(
+        'folder',
+        key,
+        relations.filter((relation) => relation.object_id === key),
+      )
+    }
+    return relations
+  }
+
+  async setRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+    relation: AccessGrant,
+  ): Promise<void> {
+    await graphqlRequest(
+      `mutation SetRelation(
+        $subjectId: String!
+        $objectType: String!
+        $objectId: String!
+        $relation: String!
+      ) {
+        setRelation(
+          subjectId: $subjectId
+          objectType: $objectType
+          objectId: $objectId
+          relation: $relation
+        )
+      }`,
+      { subjectId, objectType, objectId, relation },
+    )
+  }
+
+  async deleteRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<void> {
+    await graphqlRequest(
+      `mutation DeleteRelation(
+        $subjectId: String!
+        $objectType: String!
+        $objectId: String!
+      ) {
+        deleteRelation(
+          subjectId: $subjectId
+          objectType: $objectType
+          objectId: $objectId
+        )
+      }`,
+      { subjectId, objectType, objectId },
+    )
+  }
+
+  async applyRelationChanges(changes: RelationMutation[]): Promise<void> {
+    if (changes.length === 0) return
+    await graphqlRequest(
+      `mutation ApplyRelationChanges($changes: [RelationChangeInput!]!) {
+        applyRelationChanges(changes: $changes)
+      }`,
+      {
+        changes: changes.map((change) => ({
+          subjectId: change.subject_id,
+          objectType: change.object_type,
+          objectId: change.object_id,
+          relation: change.kind === 'set_relation' ? change.relation : null,
+        })),
+      },
+    )
+  }
+
+  async userActivity(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserActivityEntry>> {
+    const data = await graphqlRequest<{
+      userActivity: {
+        items: GraphqlUserActivityEntry[]
+        nextCursor: string | null
+      }
+    }>(
+      `query UserActivity($userId: String!, $before: String, $limit: Int) {
+        userActivity(userId: $userId, before: $before, limit: $limit) {
+          items {
+            document { ${DOCUMENT_FIELDS} }
+            lastActivityAt
+            activityCount
+          }
+          nextCursor
+        }
+      }`,
+      { userId, before, limit },
+    )
+    const page: Page<UserActivityEntry> = {
+      items: data.userActivity.items.map((entry) => ({
+        document: fromGraphqlDocument(entry.document),
+        last_activity_at: entry.lastActivityAt,
+        activity_count: entry.activityCount,
+      })),
+      next_cursor: data.userActivity.nextCursor,
+    }
+    if (before === null) cacheJson(`profileActivity:${userId}`, page)
+    return page
+  }
+
+  async userDocuments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSummary>> {
+    const data = await graphqlRequest<{
+      userDocuments: GraphqlDocumentPage
+    }>(
+      `query UserDocuments($userId: String!, $before: String, $limit: Int) {
+        userDocuments(userId: $userId, before: $before, limit: $limit) {
+          items { ${DOCUMENT_FIELDS} }
+          nextCursor
+        }
+      }`,
+      { userId, before, limit },
+    )
+    const page = fromGraphqlPage(data.userDocuments)
+    if (before === null) cacheJson(`profileDocuments:${userId}`, page)
+    return page
+  }
+
+  /**
+   * FR-PROFILE-005: the server's list. Not cached: offline, the device's
+   * own projection answers (FR-PROFILE-006).
+   */
+  async userMentions(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserMentionEntry>> {
+    const data = await graphqlRequest<{
+      userMentions: {
+        items: GraphqlUserMentionEntry[]
+        nextCursor: string | null
+      }
+    }>(
+      `query UserMentions($userId: String!, $before: String, $limit: Int) {
+        userMentions(userId: $userId, before: $before, limit: $limit) {
+          items {
+            document { ${DOCUMENT_FIELDS} }
+            mentionedAt
+          }
+          nextCursor
+        }
+      }`,
+      { userId, before, limit },
+    )
+    return {
+      items: data.userMentions.items.map((entry) => ({
+        document: fromGraphqlDocument(entry.document),
+        mentioned_at: entry.mentionedAt,
+      })),
+      next_cursor: data.userMentions.nextCursor,
+    }
+  }
+}

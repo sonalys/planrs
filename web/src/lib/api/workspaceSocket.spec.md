@@ -8,8 +8,9 @@ Scope: the client relation transport shared by the online GraphQL socket and the
 offline WASM core, including relation reads, batched saves, per-object caching,
 and the offline outbox.
 
-Implemented by: `workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, and
-`workspaceQueue.ts`.
+Implemented by: `workspaceSocket.ts` (facade), `workspaceCache.ts`,
+`workspaceGraphqlMappers.ts`, `workspaceClient.ts`, `workspaceCore.ts`,
+`graphql.ts`, and `workspaceQueue.ts`.
 
 Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
 (server contract), [ShareDialog.spec.md](../components/auth/ShareDialog.spec.md)
