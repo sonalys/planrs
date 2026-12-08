@@ -1,12 +1,12 @@
 <script lang="ts">
   import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
-  import { accessState, checklistItemCanWrite } from '@/lib/app/access.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
+  import { accessState, checklistItemCanWrite } from '@/lib/app/core/access.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
   import {
     blockChecklistItems,
     linkedChecklistPage,
-  } from '@/lib/app/blockChecklists.svelte'
-  import { retainViewSource } from '@/lib/app/viewSources.svelte'
+  } from '@/lib/app/page/blockChecklists.svelte'
+  import { retainViewSource } from '@/lib/app/page/viewSources.svelte'
   import {
     backspaceEmptyChecklistEntry,
     beginChecklistDraft,
@@ -17,15 +17,15 @@
     indentChecklistDraft,
     navigateChecklistDraft,
     setChecklistDraftLabel,
-  } from '@/lib/app/checklistEntries.svelte'
+  } from '@/lib/app/page/checklistEntries.svelte'
   import {
     addChecklistItemAfter,
     checklistItemsState,
     cutChecklistSelection,
     removeChecklistItem,
     toggleChecklist,
-  } from '@/lib/app/checklistItems.svelte'
-  import { pasteChecklistEntries } from '@/lib/app/checklistPaste'
+  } from '@/lib/app/page/checklistItems.svelte'
+  import { pasteChecklistEntries } from '@/lib/app/page/checklistPaste'
   import {
     beginChecklistDrag,
     checklistReorderState,
@@ -34,24 +34,24 @@
     endChecklistDrag,
     handleChecklistReorderKeydown,
     indentChecklistItem,
-  } from '@/lib/app/checklistReorder.svelte'
-  import { membersState } from '@/lib/app/members.svelte'
+  } from '@/lib/app/page/checklistReorder.svelte'
+  import { membersState } from '@/lib/app/workspace/members.svelte'
   import {
     collaborationFor,
     pageDocumentState,
-  } from '@/lib/app/pageDocument.svelte'
+  } from '@/lib/app/page/pageDocument.svelte'
   import {
     loadReferenceTarget,
     referencesState,
     resolveReferencePropertyValue,
     resolveReferenceValue,
     updateRichTextReferences,
-  } from '@/lib/app/references.svelte'
+  } from '@/lib/app/page/references.svelte'
   import {
     openDocumentReference,
     openUserProfile,
-  } from '@/lib/app/routing.svelte'
-  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  } from '@/lib/app/core/routing.svelte'
+  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
   import { keepWheelInContent } from './embedScroll'
 
   /**

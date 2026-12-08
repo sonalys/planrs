@@ -9,8 +9,8 @@
     noticesState,
     releaseNotices,
     type NoticeTone,
-  } from '@/lib/app/notices.svelte'
-  import { UPDATE_NOTICE_MESSAGE } from '@/lib/app/appUpdate.svelte'
+  } from '@/lib/app/core/notices.svelte'
+  import { UPDATE_NOTICE_MESSAGE } from '@/lib/app/core/appUpdate.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
 

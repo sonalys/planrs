@@ -18,7 +18,7 @@
     type FlowGraph,
     flowTypeLabel,
     type InsertableStep,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
   import type { FlowIconName } from './FlowIcon.svelte'
 
   export interface FlowPaletteOption {

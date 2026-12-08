@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { RoleAction } from '@/lib/app/members.svelte'
   import type { RoleSummary } from '@/lib/models/types'
+  import type { RoleAction } from '@/lib/models/workspace/users'
 
   /*
    * The settings members tab's role list (FR-MEMBER-011): each role's level

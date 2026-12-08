@@ -7,7 +7,7 @@ import {
   tryTableRowKey,
   tryUserId,
 } from '@/lib/models/ids'
-import { linkHref, parseLinkValue } from '@/lib/models/link'
+import { linkHref, parseLinkValue } from '@/lib/models/page/link'
 import {
   defaultTablePropertyValue,
   parsePropertyValue,
@@ -15,7 +15,7 @@ import {
   propertyInputValue,
   propertyValueHtml,
   tableColumnType,
-} from '@/lib/models/properties'
+} from '@/lib/models/page/properties'
 import type {
   TableColumnConfig,
   TableSectionConfig,

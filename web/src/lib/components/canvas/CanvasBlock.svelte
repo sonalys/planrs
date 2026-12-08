@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import type { Viewport } from '@/lib/models/canvas'
+  import type { Viewport } from '@/lib/models/canvas/canvas'
 
   // FR-CANVAS-022: where a canvas is scrolled and zoomed to is kept on the
   // device, for as long as the app stays open.
@@ -99,7 +99,7 @@
     revealViewport,
     zoomAt,
     atLeastSize,
-  } from '@/lib/models/canvas'
+  } from '@/lib/models/canvas/canvas'
   import {
     CANVAS_BLOCK_KINDS,
     CANVAS_BLOCK_LABELS,
@@ -114,10 +114,10 @@
     canvasImageFit,
     canvasLinkLayout,
     inCanvasBlockContent,
-  } from '@/lib/models/canvasBlock'
+  } from '@/lib/models/canvas/canvasBlock'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-  import { loneLink } from '@/lib/models/link'
-  import { propertyEntry } from '@/lib/models/properties'
+  import { loneLink } from '@/lib/models/page/link'
+  import { propertyEntry } from '@/lib/models/page/properties'
   import { htmlIsLoneLink } from '@/lib/editor/clipboardHtml'
   import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
 

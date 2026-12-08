@@ -5,11 +5,11 @@ import { tick } from 'svelte'
 import { userEvent } from 'vitest/browser'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type ExpressionPmNode, expressionXmlFromPm, initWasm } from '@/lib/api/wasm'
-import type { PageVariable } from '@/lib/models/automations'
+import type { PageVariable } from '@/lib/models/automations/automations'
 import { userId } from '@/lib/models/ids'
 import vectorsText from '../../../../../../crates/planrs-automation/tests/document-vectors.json?raw'
 import ExpressionDocumentField from './ExpressionDocumentField.svelte'
-import type { ExpressionValues } from '@/lib/models/expressionValues'
+import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 
 /*
  * DR-0074 decisions 3 and 7 (package E3) in Chromium: what jsdom cannot

@@ -1,10 +1,10 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
-import { normalizePageBlock } from '@/lib/models/blockFields'
+import { normalizePageBlock } from '@/lib/models/page/blockFields'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
-import type { PreviewLimits, PreviewMark } from '@/lib/app/viewPreviews'
+import type { PreviewLimits, PreviewMark } from '@/lib/app/page/viewPreviews'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
 
 /*
@@ -23,13 +23,13 @@ const source = vi.hoisted(() => ({
   states: new Map<string, Uint8Array>(),
 }))
 
-vi.mock('@/lib/app/viewSources.svelte', () => ({
+vi.mock('@/lib/app/page/viewSources.svelte', () => ({
   viewSourceSectionContent: () => null,
   viewSourceBlocksInside: (_page: string, block: string) =>
     source.inside.get(block) ?? [],
 }))
 
-vi.mock('@/lib/app/access.svelte', () => ({
+vi.mock('@/lib/app/core/access.svelte', () => ({
   accessState: { hydratedDocuments: {} },
   canReadReference: () => true,
   ensureReferenceMetadata: () => {},
@@ -37,7 +37,7 @@ vi.mock('@/lib/app/access.svelte', () => ({
   referenceVisible: () => ({ visible: true, request: false, offline: false }),
 }))
 
-vi.mock('@/lib/app/connection.svelte', () => ({
+vi.mock('@/lib/app/core/connection.svelte', () => ({
   connectionState: { networkOnline: true },
 }))
 

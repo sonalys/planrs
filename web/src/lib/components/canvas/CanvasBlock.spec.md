@@ -14,19 +14,19 @@ moved, and removed among the other blocks of a page stays in
 
 Implemented by: `CanvasBlock.svelte` (drawing surface and controls),
 `CanvasLinkPanel.svelte` (the form that links a property),
-`web/src/lib/models/canvas.ts` (values, references, geometry),
-`web/src/lib/app/canvas.svelte.ts` (object documents, writes, history, and
+`web/src/lib/models/canvas/canvas.ts` (values, references, geometry),
+`web/src/lib/app/canvas/canvas.svelte.ts` (object documents, writes, history, and
 the style remembered on the device),
-`web/src/lib/app/tableData.svelte.ts` (the objects' subscriptions, and
+`web/src/lib/app/page/tableData.svelte.ts` (the objects' subscriptions, and
 writes still on their way drawn over what they hear),
 `web/src/lib/components/app/PageCanvas.svelte` (binding to the open page),
 `PageSections.svelte` and `web/src/lib/editor/virtualSections.ts` (the block
 in the page), `web/src/lib/collab/awareness.ts` and
-`web/src/lib/app/pageDocument.svelte.ts` (pointers and selections),
+`web/src/lib/app/page/pageDocument.svelte.ts` (pointers and selections),
 `PresenceAvatars.svelte` (avatars in full screen), `deepClone.ts` and
 `pageClipboard.ts` (copies), and the `.canvas-*` rules in `web/src/app.css`.
-Block objects (DR-0057): `web/src/lib/models/canvasBlock.ts` (the `block`
-value), `web/src/lib/app/canvasBlocks.ts` (the Insert menu's kinds),
+Block objects (DR-0057): `web/src/lib/models/canvas/canvasBlock.ts` (the `block`
+value), `web/src/lib/app/canvas/canvasBlocks.ts` (the Insert menu's kinds),
 `canvasMediaObjects.ts` (images and links),
 `canvasSections.svelte.ts` (table, checklist, and view objects as sections of
 their own), `canvasViewObjects.svelte.ts` (the view object's picker and new
@@ -34,10 +34,10 @@ lists and dictionaries), and `components/app/canvas/` (each kind's
 content).
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
-(`FR-DOC`, `FR-ACCESS`), [`properties.spec.md`](../../models/properties.spec.md)
+(`FR-DOC`, `FR-ACCESS`), [`properties.spec.md`](../../models/page/properties.spec.md)
 (`FR-PROP`) for typed property values,
 [`awareness.spec.md`](../../collab/awareness.spec.md) (`FR-PRESENCE`) for
-presence, and [`workspaceSeed.spec.md`](../../app/workspaceSeed.spec.md) (`FR-SEED-008`)
+presence, and [`workspaceSeed.spec.md`](../../app/workspace/workspaceSeed.spec.md) (`FR-SEED-008`)
 for the demo canvas. Design:
 [DR-0029](../../../../../docs/design/0029-canvas-objects-are-documents.md),
 [DR-0030](../../../../../docs/design/0030-canvas-arrows-and-looks.md)
@@ -1170,7 +1170,7 @@ style panel for the selection, and zoom controls in a corner.
   and `row` blocks under the copy's object id (`canvasTableCopy`) so original
   and copy edit independently, while sharing the image, link, and viewed
   block.
-- `FR-CANVAS-221`–`FR-CANVAS-223` — `web/src/lib/app/tableBlocks.test.ts`:
+- `FR-CANVAS-221`–`FR-CANVAS-223` — `web/src/lib/app/page/tableBlocks.test.ts`:
   `reads a linked table object owned by another page read-only and writes
   nothing` (`FR-CANVAS-221`, with `CanvasTableEmbed.test.ts` and
   `canvasSections.svelte.test.ts`), `refuses editing a canvas table whose

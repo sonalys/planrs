@@ -10,7 +10,7 @@ import {
   type FolderBlock,
   type IndexNode,
   workspaceChildKey,
-} from '@/lib/models/indexTree'
+} from '@/lib/models/workspace/indexTree'
 import {
   addFolders,
   addWorkspaceFolders,

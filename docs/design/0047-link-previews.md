@@ -31,7 +31,7 @@ blob store, readable through the documents that refer to it (DR-0042). The
 behavior is specified in
 [`link_previews.spec.md`](../../src/controller/link_previews.spec.md)
 (`FR-UNFURL`), [`LinkBlock.spec.md`](../../web/src/lib/components/media/LinkBlock.spec.md)
-(`FR-LINK`), and [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
+(`FR-LINK`), and [`properties.spec.md`](../../web/src/lib/models/page/properties.spec.md)
 (`FR-PROP`).
 
 ## Decision

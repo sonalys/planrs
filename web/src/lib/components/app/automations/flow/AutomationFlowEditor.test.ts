@@ -93,15 +93,15 @@ const MOCK_EXPRESSION_VALUES = {
   ],
 }
 
-vi.mock('@/lib/app/pluginCatalog.svelte', async (importOriginal) => {
+vi.mock('@/lib/app/plugins/pluginCatalog.svelte', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@/lib/app/pluginCatalog.svelte')>()
+    await importOriginal<typeof import('@/lib/app/plugins/pluginCatalog.svelte')>()
   return { ...actual, refreshPluginCatalog: vi.fn(async () => {}) }
 })
 
-vi.mock('@/lib/app/automationValues', async (importOriginal) => {
+vi.mock('@/lib/app/automations/automationValues', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@/lib/app/automationValues')>()
+    await importOriginal<typeof import('@/lib/app/automations/automationValues')>()
   return {
     ...actual,
     pageExpressionValues: vi.fn(() => MOCK_EXPRESSION_VALUES),
@@ -110,16 +110,16 @@ vi.mock('@/lib/app/automationValues', async (importOriginal) => {
 })
 
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
-import { pageExpressionValues } from '@/lib/app/automationValues'
-import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
-import { pluginCatalogState } from '@/lib/app/pluginCatalog.svelte'
-import { presenceState } from '@/lib/app/presence'
+import { pageExpressionValues } from '@/lib/app/automations/automationValues'
+import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+import { pluginCatalogState } from '@/lib/app/plugins/pluginCatalog.svelte'
+import { presenceState } from '@/lib/app/page/presence'
 import {
   FLOW_POINTER_FIELD,
   FLOW_SELECTION_FIELD,
   FLOW_VIEW_FIELD,
 } from '@/lib/collab/awareness'
-import type { AutomationReport, DslType } from '@/lib/models/automations'
+import type { AutomationReport, DslType } from '@/lib/models/automations/automations'
 import type { UserId } from '@/lib/models/ids'
 import {
   automationFromRulesDraft,
@@ -127,7 +127,7 @@ import {
   type RulesDraft,
   untargeted,
   withTargetsOnly,
-} from '@/lib/models/rulesDraft'
+} from '@/lib/models/automations/rulesDraft'
 import AutomationFlowEditor from './AutomationFlowEditor.svelte'
 
 beforeAll(async () => {

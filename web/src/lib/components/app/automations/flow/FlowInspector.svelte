@@ -13,14 +13,14 @@
   import { onMount } from 'svelte'
   import type { PluginCatalog } from '@/lib/api/plugins'
   import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
-  import type { ExpressionValues } from '@/lib/models/expressionValues'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type {
     AutomationProblem,
     DslType,
     SchedulePreview,
     ScheduleTrigger,
-  } from '@/lib/models/automations'
+  } from '@/lib/models/automations/automations'
   import {
     availableDataPills,
     canMoveActionNode,
@@ -49,7 +49,7 @@
     upstreamTriggerIds,
     type ValueRef,
     valueSourceDisplayLabel,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
   import ActionNodeForm from './ActionNodeForm.svelte'
   import ConditionNodeForm from './ConditionNodeForm.svelte'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'

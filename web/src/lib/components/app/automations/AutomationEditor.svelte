@@ -3,12 +3,12 @@
   import ExpressionField from './ExpressionField.svelte'
   import ScheduleField from './ScheduleField.svelte'
   import ValueTreePicker from './ValueTreePicker.svelte'
-  import { referenceDisplayAccess } from '@/lib/app/access.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
-  import { pageBlock } from '@/lib/app/automationValues'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
-  import { hasPluginCommands, refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
-  import { referencesState } from '@/lib/app/references.svelte'
+  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
+  import { pageBlock } from '@/lib/app/automations/automationValues'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
+  import { hasPluginCommands, refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
+  import { referencesState } from '@/lib/app/page/references.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import {
@@ -39,7 +39,7 @@
     scheduleDescription,
     variableDescription,
     variableKey,
-  } from '@/lib/models/automations'
+  } from '@/lib/models/automations/automations'
 
   interface Props {
     draft: AutomationDraft

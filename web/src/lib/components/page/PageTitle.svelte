@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { splitPageName } from '@/lib/models/pageModel'
+  import { splitPageName } from '@/lib/models/page/pageModel'
   import {
     isEmojiShortcut,
     titleAfterInput,
     withoutShortcutColon,
-  } from '@/lib/models/pageTitle'
+  } from '@/lib/models/page/pageTitle'
 
   interface Props {
     value: string

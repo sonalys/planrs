@@ -1,21 +1,21 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { accessState } from '@/lib/app/access.svelte'
+import { accessState } from '@/lib/app/core/access.svelte'
 import {
   linkBlockAdded,
   requestLinkBlockPreview,
   setLinkBlockAlign,
   setLinkBlockLayout,
   showLinkBlockAsLink,
-} from '@/lib/app/linkBlocks'
-import { linkPreviewPending } from '@/lib/app/linkPreviews'
+} from '@/lib/app/page/linkBlocks'
+import { linkPreviewPending } from '@/lib/app/page/linkPreviews'
 import {
   type ClipboardContent,
   setClipboardAccess,
 } from '@/lib/editor/clipboardCommands'
-import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
-import { routingState } from '@/lib/app/routing.svelte'
+import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 import { documentId, newSectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'

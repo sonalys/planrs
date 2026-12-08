@@ -3,15 +3,15 @@
   import {
     viewSourceBlocksInside,
     viewSourceSectionContent,
-  } from '@/lib/app/viewSources.svelte'
+  } from '@/lib/app/page/viewSources.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
   import { richTextToPlainText } from '@/lib/editor/richText'
-  import { canvasPaint, pathSegments } from '@/lib/models/canvas'
+  import { canvasPaint, pathSegments } from '@/lib/models/canvas/canvas'
   import {
     CANVAS_BLOCK_BAR_HEIGHT,
     CANVAS_BLOCK_LABELS,
-  } from '@/lib/models/canvasBlock'
+  } from '@/lib/models/canvas/canvasBlock'
   import type { DocumentId } from '@/lib/models/ids'
   import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
   import {
@@ -26,7 +26,7 @@
     type PreviewMark,
     type TablePreview,
     textPreviewLines,
-  } from '@/lib/app/viewPreviews'
+  } from '@/lib/app/page/viewPreviews'
 
   /**
    * FR-SECTION-078: a block of a view's source page drawn small, with what it

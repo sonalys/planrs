@@ -2,35 +2,35 @@
   import { lazyShareDialog } from './lazyRoutes'
   import AppContextMenu from './AppContextMenu.svelte'
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
-  import EmojiPickerHost from '@/lib/components/common/EmojiPickerHost.svelte'
+  import EmojiPickerHost from './EmojiPickerHost.svelte'
   import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
   import { roleSubject } from '@/lib/models/ids'
-  import { contextMenuTitle } from '@/lib/models/contextTarget'
+  import { contextMenuTitle } from '@/lib/models/workspace/contextTarget'
   import {
     canCreateFolderKey,
     canCreateInPageFolder,
     canDuplicateSelection,
     canWriteReference,
-  } from '@/lib/app/access.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
+  } from '@/lib/app/core/access.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
   import {
     closeConfirm,
     closeContextMenu,
     dialogsState,
     emojiDrawer,
     runConfirm,
-  } from '@/lib/app/dialogs.svelte'
+  } from '@/lib/app/core/dialogs.svelte'
   import {
     duplicateFolders,
     duplicatePages,
     duplicateSelection,
-  } from '@/lib/app/duplicate'
-  import { loadShareUsers, membersState } from '@/lib/app/members.svelte'
-  import { offlinePolicyFor, setOfflinePolicy } from '@/lib/app/offline.svelte'
-  import { newPage, pageCreateState } from '@/lib/app/pageCreate.svelte'
-  import { chooseEmoji } from '@/lib/app/pageTitle.svelte'
-  import { openUserProfile } from '@/lib/app/routing.svelte'
-  import { openSettings } from '@/lib/app/settings.svelte'
+  } from '@/lib/app/workspace/duplicate'
+  import { loadShareUsers, membersState } from '@/lib/app/workspace/members.svelte'
+  import { offlinePolicyFor, setOfflinePolicy } from '@/lib/app/core/offline.svelte'
+  import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
+  import { chooseEmoji } from '@/lib/app/page/pageTitle.svelte'
+  import { openUserProfile } from '@/lib/app/core/routing.svelte'
+  import { openSettings } from '@/lib/app/workspace/settings.svelte'
   import {
     canSharePage,
     closeShare,
@@ -40,7 +40,7 @@
     shareFolder,
     sharePageById,
     shareState,
-  } from '@/lib/app/share.svelte'
+  } from '@/lib/app/workspace/share.svelte'
   import {
     confirmDeleteFolder,
     confirmDeleteFolders,
@@ -48,22 +48,22 @@
     confirmTrashPage,
     confirmTrashPages,
     sidebarActionsState,
-  } from '@/lib/app/sidebarActions.svelte'
+  } from '@/lib/app/workspace/sidebarActions.svelte'
   import {
     clearSelection,
     selectAllItems,
     selectionCountLabel,
     sidebarSelectionState,
-  } from '@/lib/app/sidebarSelection.svelte'
-  import { workspaceIndexState } from '@/lib/app/workspaceIndex.svelte'
-  import { refreshWorkspace } from '@/lib/app/workspaceLoad'
+  } from '@/lib/app/workspace/sidebarSelection.svelte'
+  import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
+  import { refreshWorkspace } from '@/lib/app/workspace/workspaceLoad'
   import {
     newPageInFolder,
     startCreateFolder,
     startFolderRename,
     startPageRename,
     workspaceTreeState,
-  } from '@/lib/app/workspaceTree.svelte'
+  } from '@/lib/app/workspace/workspaceTree.svelte'
 </script>
 
 {#if authState.session && (sidebarSelectionState.selectedPageIds.length > 0 || sidebarSelectionState.selectedFolderIds.length > 0)}

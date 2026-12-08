@@ -1,5 +1,5 @@
 import * as Y from 'yjs'
-import { APP_BLOCK_KEYS, normalizePageBlock } from '@/lib/models/blockFields'
+import { APP_BLOCK_KEYS, normalizePageBlock } from '@/lib/models/page/blockFields'
 import { sameValue } from '@/lib/utils/equality'
 import {
   addEntryLabel,

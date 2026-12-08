@@ -1,0 +1,545 @@
+/**
+ * The administrator's plugins tab (`src/controller/plugins.spec.md`,
+ * DR-0072): installations, indexes, the store, and an installation's log.
+ */
+import { ApiError, NetworkError } from '@/lib/api/client'
+import {
+  type FieldProblem,
+  type Grant,
+  type Installation,
+  type InstallationPatch,
+  type InstallRequest,
+  type Inspection,
+  LIMIT_DEFAULTS,
+  LIMIT_MAXIMA,
+  type Limits,
+  type LogLine,
+  type PluginIndex,
+  type PluginManifest,
+  type PluginSetting,
+  PluginProblemsError,
+  PluginsOffError,
+  type SandboxRequest,
+  type SettingValue,
+  type StoreIndex,
+  pluginsApi,
+} from '@/lib/api/plugins'
+import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
+import { refreshPluginCatalog } from './pluginCatalog.svelte'
+
+function messageOf(error: unknown): string {
+  if (error instanceof NetworkError) return 'No connection to the server.'
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+class PluginsState {
+  loading = $state(false)
+  loaded = $state(false)
+  /** Plugins are turned off on the server (FR-PLUGIN-001). */
+  off = $state(false)
+  error = $state('')
+  notice = $state('')
+  /** Whether secrets can be saved (FR-PLUGIN-032). */
+  secretKey = $state(false)
+  installations = $state<Installation[]>([])
+  indexes = $state<PluginIndex[]>([])
+  store = $state<StoreIndex[] | null>(null)
+  storeLoading = $state(false)
+  storeError = $state('')
+  /** What is being done now: an installation's or index's id. */
+  busy = $state<string | null>(null)
+}
+
+export const pluginsState = new PluginsState()
+
+function failed(error: unknown): void {
+  if (error instanceof PluginsOffError) {
+    pluginsState.off = true
+    return
+  }
+  pluginsState.error = messageOf(error)
+}
+
+/** FR-PLUGIN-023: installations and indexes, read again. */
+export async function loadPlugins(): Promise<void> {
+  pluginsState.loading = true
+  pluginsState.error = ''
+  try {
+    const [list, indexes] = await Promise.all([
+      pluginsApi.installations(),
+      pluginsApi.indexes(),
+    ])
+    pluginsState.off = false
+    pluginsState.secretKey = list.secret_key
+    pluginsState.installations = list.installations
+    pluginsState.indexes = indexes
+    pluginsState.loaded = true
+  } catch (error) {
+    failed(error)
+  } finally {
+    pluginsState.loading = false
+  }
+}
+
+/** FR-PLUGIN-004: every index's plugins, read again. */
+export async function loadStore(): Promise<void> {
+  pluginsState.storeLoading = true
+  pluginsState.storeError = ''
+  try {
+    pluginsState.store = await pluginsApi.store()
+  } catch (error) {
+    if (error instanceof PluginsOffError) pluginsState.off = true
+    else pluginsState.storeError = messageOf(error)
+  } finally {
+    pluginsState.storeLoading = false
+  }
+}
+
+/** FR-PLUGIN-002: why it was not added, or `null` once it is. */
+export async function addIndex(url: string, publicKey: string): Promise<string | null> {
+  pluginsState.busy = 'index'
+  try {
+    const index = await pluginsApi.addIndex(url.trim(), publicKey.trim())
+    pluginsState.indexes = [...pluginsState.indexes, index]
+    pluginsState.notice = `Added the index ${index.name || index.url}.`
+    void loadStore()
+    return null
+  } catch (error) {
+    if (error instanceof PluginProblemsError) return error.message
+    return messageOf(error)
+  } finally {
+    pluginsState.busy = null
+  }
+}
+
+/** FR-PLUGIN-005: its installations stay. */
+export function removeIndex(index: PluginIndex): void {
+  requestConfirm({
+    title: 'Remove this index?',
+    message: `The store stops listing the plugins of ${index.name || index.url}. Plugins installed from it stay installed.`,
+    confirmLabel: 'Remove index',
+    action: async () => {
+      try {
+        await pluginsApi.removeIndex(index.id)
+        pluginsState.indexes = pluginsState.indexes.filter((entry) => entry.id !== index.id)
+        pluginsState.notice = `Removed the index ${index.name || index.url}.`
+        if (pluginsState.store) void loadStore()
+      } catch (error) {
+        failed(error)
+      }
+    },
+  })
+}
+
+function replace(installation: Installation): void {
+  const index = pluginsState.installations.findIndex((entry) => entry.id === installation.id)
+  if (index === -1) pluginsState.installations = [...pluginsState.installations, installation]
+  else pluginsState.installations[index] = installation
+}
+
+/** FR-PLUGIN-022: turning one on loads it; it stays off with why when that fails. */
+export async function setEnabled(installation: Installation, enabled: boolean): Promise<void> {
+  pluginsState.busy = installation.id
+  pluginsState.error = ''
+  try {
+    const next = await pluginsApi.update(installation.id, { enabled })
+    replace(next)
+    pluginsState.notice =
+      enabled && !next.enabled
+        ? `${next.name} could not be turned on: it failed to load.`
+        : `${next.name} is ${next.enabled ? 'on' : 'off'}.`
+    void refreshPluginCatalog()
+  } catch (error) {
+    failed(error)
+  } finally {
+    pluginsState.busy = null
+  }
+}
+
+/** FR-PLUGIN-058. */
+export function emptyStorage(installation: Installation): void {
+  requestConfirm({
+    title: `Empty ${installation.name}'s storage?`,
+    message: `Everything ${installation.alias} stored is deleted. It cannot be undone.`,
+    confirmLabel: 'Empty storage',
+    action: async () => {
+      try {
+        await pluginsApi.emptyStorage(installation.id)
+        replace({ ...installation, storage: { ...installation.storage, used: 0 } })
+        pluginsState.notice = `Emptied ${installation.alias}'s storage.`
+      } catch (error) {
+        failed(error)
+      }
+    },
+  })
+}
+
+/** FR-PLUGIN-017. */
+export function removeInstallation(installation: Installation): void {
+  requestConfirm({
+    title: `Remove ${installation.name}?`,
+    message: `Its settings, secrets, storage, and log are deleted. Automations that call ${installation.alias} stop working.`,
+    confirmLabel: 'Remove plugin',
+    action: async () => {
+      try {
+        await pluginsApi.remove(installation.id)
+        pluginsState.installations = pluginsState.installations.filter(
+          (entry) => entry.id !== installation.id,
+        )
+        pluginsState.notice = `Removed ${installation.alias}.`
+        void refreshPluginCatalog()
+      } catch (error) {
+        failed(error)
+      }
+    },
+  })
+}
+
+/** What saving or installing answered: the installation, or why not. */
+export type SaveOutcome =
+  | { ok: true; installation: Installation }
+  | { ok: false; problems: FieldProblem[]; message: string }
+
+async function saving(action: () => Promise<Installation>): Promise<SaveOutcome> {
+  try {
+    const installation = await action()
+    replace(installation)
+    void refreshPluginCatalog()
+    return { ok: true, installation }
+  } catch (error) {
+    if (error instanceof PluginProblemsError) {
+      return { ok: false, problems: error.problems, message: error.message }
+    }
+    if (error instanceof PluginsOffError) pluginsState.off = true
+    return { ok: false, problems: [], message: messageOf(error) }
+  }
+}
+
+/** FR-PLUGIN-016: installs it with the settings, grants, and limits chosen. */
+export function installPlugin(request: InstallRequest): Promise<SaveOutcome> {
+  return saving(async () => {
+    const installation = await pluginsApi.install(request)
+    // The store names which aliases install each plugin.
+    if (pluginsState.store) void loadStore()
+    return installation
+  })
+}
+
+/** FR-PLUGIN-018. */
+export function saveInstallation(id: string, patch: InstallationPatch): Promise<SaveOutcome> {
+  return saving(() => pluginsApi.update(id, patch))
+}
+
+export function inspectVersion(
+  indexId: string,
+  pluginId: string,
+  version: string,
+): Promise<Inspection> {
+  return pluginsApi.inspect(indexId, pluginId, version)
+}
+
+// ---------------------------------------------------------------------------
+// State, settings, grants, limits
+// ---------------------------------------------------------------------------
+
+/** FR-PLUGIN-023: on, turned off by an administrator, or failed to load. */
+export type InstallationStatus =
+  | { kind: 'on' }
+  | { kind: 'off' }
+  | { kind: 'failed'; step: string; message: string; at: string | null }
+
+export function installationStatus(installation: Installation): InstallationStatus {
+  if (installation.enabled) return { kind: 'on' }
+  if (installation.disabled_reason === 'load_failed' || installation.load_error) {
+    return {
+      kind: 'failed',
+      step: installation.load_error?.step ?? 'load',
+      message: installation.load_error?.message ?? 'It failed to load.',
+      at: installation.load_error?.at ?? null,
+    }
+  }
+  return { kind: 'off' }
+}
+
+/** A setting's value as the form starts with it: the current, else its default. */
+export function initialSettingValue(
+  setting: PluginSetting,
+  current: SettingValue | undefined,
+): SettingValue {
+  const value = current ?? (setting.default as SettingValue | undefined)
+  switch (setting.kind) {
+    case 'boolean':
+      return value === true
+    case 'integer':
+    case 'number':
+      return typeof value === 'number' ? value : ''
+    case 'texts':
+      return Array.isArray(value) ? value.map(String) : []
+    default:
+      return typeof value === 'string' ? value : ''
+  }
+}
+
+/**
+ * The settings as the server takes them: an empty optional value left out,
+ * numbers as numbers, and secrets never (they go apart, FR-PLUGIN-031).
+ */
+export function settingsPayload(
+  settings: readonly PluginSetting[],
+  values: Record<string, SettingValue>,
+): Record<string, SettingValue> {
+  const payload: Record<string, SettingValue> = {}
+  for (const setting of settings) {
+    if (setting.kind === 'secret') continue
+    const value = values[setting.key]
+    if (value === undefined || value === '') continue
+    if (setting.kind === 'texts' && Array.isArray(value)) {
+      const texts = value.map((text) => text.trim()).filter((text) => text !== '')
+      if (texts.length > 0 || setting.required) payload[setting.key] = texts
+      continue
+    }
+    if (setting.kind === 'integer' || setting.kind === 'number') {
+      const number = typeof value === 'number' ? value : Number(value)
+      if (Number.isFinite(number)) payload[setting.key] = number
+      continue
+    }
+    payload[setting.key] = value
+  }
+  return payload
+}
+
+/** A grant to the origin of `url`, or `null` for no `http(s)` URL. */
+export function grantFromUrl(url: string): Grant | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  const scheme = parsed.protocol.replace(/:$/, '')
+  if (scheme !== 'https' && scheme !== 'http') return null
+  return {
+    scheme,
+    host: parsed.hostname,
+    port: parsed.port === '' ? null : Number(parsed.port),
+    allow_private: false,
+  }
+}
+
+export function sameGrant(left: Grant, right: Grant): boolean {
+  return (
+    left.scheme === right.scheme &&
+    left.host.toLowerCase() === right.host.toLowerCase() &&
+    (left.port ?? null) === (right.port ?? null)
+  )
+}
+
+export function grantLabel(grant: Grant): string {
+  return `${grant.scheme}://${grant.host}${grant.port === null ? '' : `:${grant.port}`}`
+}
+
+/** One destination the manifest asks for (FR-PLUGIN-016). */
+export interface RequestedDestination {
+  /** How it is asked for: its URL, or the setting it is read from. */
+  source: string
+  grant: Grant | null
+}
+
+/** The destinations the manifest asks for, a link setting's from its value. */
+export function requestedDestinations(
+  manifest: PluginManifest | null,
+  values: Record<string, SettingValue>,
+): RequestedDestination[] {
+  return (manifest?.sandbox?.network ?? []).map((request) => {
+    if (request.url) return { source: request.url, grant: grantFromUrl(request.url) }
+    const key = request.from_config ?? ''
+    const label = manifest?.config?.find((setting) => setting.key === key)?.label ?? key
+    const value = values[key]
+    return {
+      source: `the origin of “${label}”`,
+      grant: typeof value === 'string' && value !== '' ? grantFromUrl(value) : null,
+    }
+  })
+}
+
+/** The limits the manifest asks for, capped at the maxima (FR-PLUGIN-016). */
+export function requestedLimits(sandbox: SandboxRequest | undefined): Limits {
+  const limits = { ...LIMIT_DEFAULTS }
+  for (const key of Object.keys(limits) as Array<keyof Limits>) {
+    const asked = sandbox?.[key]
+    if (typeof asked === 'number' && Number.isFinite(asked)) {
+      limits[key] = Math.min(asked, LIMIT_MAXIMA[key])
+    }
+  }
+  return limits
+}
+
+/** FR-PLUGIN-014: a lower-case identifier of at most 32 characters. */
+export const ALIAS_PATTERN = '[a-z][a-z0-9_]{0,31}'
+
+/** An alias for a plugin id that no installation has yet. */
+export function aliasFor(pluginId: string, taken: readonly string[]): string {
+  const last = pluginId.split('.').pop() ?? pluginId
+  let base = last
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^[^a-z]+/, '')
+    .replace(/_+$/, '')
+    .slice(0, 32)
+  if (base === '') base = 'plugin'
+  if (!taken.includes(base)) return base
+  for (let suffix = 2; ; suffix += 1) {
+    const candidate = `${base.slice(0, 32 - String(suffix).length - 1)}_${suffix}`
+    if (!taken.includes(candidate)) return candidate
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The log (FR-PLUGIN-064)
+// ---------------------------------------------------------------------------
+
+/** How often an open log asks for new lines. */
+export const LOG_POLL_MS = 3000
+const LOG_PAGE = 200
+
+/**
+ * An installation's log while it is shown: the newest page, earlier pages
+ * on request, and new lines every 3 seconds while the document is visible
+ * (efficient background processing: nothing is asked of a hidden tab).
+ */
+export class PluginLogFeed {
+  lines = $state<LogLine[]>([])
+  level = $state('')
+  loading = $state(false)
+  loadingEarlier = $state(false)
+  /** Whether earlier lines may be there. */
+  hasEarlier = $state(false)
+  error = $state('')
+  /** How many lines the last polls added; reset by whoever reads it. */
+  added = $state(0)
+
+  readonly #id: string
+  #timer: ReturnType<typeof setTimeout> | null = null
+  #running = false
+  #generation = 0
+  #polling = false
+
+  constructor(id: string) {
+    this.#id = id
+  }
+
+  #lastId(): number | undefined {
+    return this.lines.at(-1)?.id
+  }
+
+  /** Shows the newest page and starts asking for new lines. */
+  async start(): Promise<void> {
+    this.#running = true
+    document.addEventListener('visibilitychange', this.#onVisibility)
+    await this.#reload()
+    this.#schedule()
+  }
+
+  stop(): void {
+    this.#running = false
+    this.#generation += 1
+    document.removeEventListener('visibilitychange', this.#onVisibility)
+    if (this.#timer !== null) clearTimeout(this.#timer)
+    this.#timer = null
+  }
+
+  /** Shows only lines of `level` (and above, as the server reads it). */
+  async setLevel(level: string): Promise<void> {
+    this.level = level
+    await this.#reload()
+  }
+
+  async #reload(): Promise<void> {
+    const generation = ++this.#generation
+    this.loading = true
+    this.error = ''
+    try {
+      const lines = await pluginsApi.logs(this.#id, this.#query({ limit: LOG_PAGE }))
+      if (generation !== this.#generation) return
+      this.lines = lines
+      this.hasEarlier = lines.length >= LOG_PAGE
+      this.added = 0
+    } catch (error) {
+      if (generation === this.#generation) this.error = messageOf(error)
+    } finally {
+      if (generation === this.#generation) this.loading = false
+    }
+  }
+
+  #query(extra: { after?: number; before?: number; limit?: number }) {
+    return this.level ? { ...extra, level: this.level } : extra
+  }
+
+  /** The page before the first line shown. */
+  async loadEarlier(): Promise<void> {
+    const first = this.lines[0]?.id
+    if (first === undefined) return
+    const generation = this.#generation
+    this.loadingEarlier = true
+    try {
+      const lines = await pluginsApi.logs(
+        this.#id,
+        this.#query({ before: first, limit: LOG_PAGE }),
+      )
+      if (generation !== this.#generation) return
+      this.lines = [...lines, ...this.lines]
+      this.hasEarlier = lines.length >= LOG_PAGE
+    } catch (error) {
+      this.error = messageOf(error)
+    } finally {
+      this.loadingEarlier = false
+    }
+  }
+
+  /** Asks for the lines after the last one shown. */
+  async poll(): Promise<void> {
+    if (this.#polling || this.loading) return
+    const generation = this.#generation
+    this.#polling = true
+    try {
+      const lines = await pluginsApi.logs(
+        this.#id,
+        this.#query({ after: this.#lastId(), limit: LOG_PAGE }),
+      )
+      if (generation !== this.#generation || lines.length === 0) return
+      const last = this.#lastId() ?? -Infinity
+      const fresh = lines.filter((line) => line.id > last)
+      this.lines = [...this.lines, ...fresh]
+      this.added += fresh.length
+      this.error = ''
+    } catch (error) {
+      if (generation === this.#generation && !(error instanceof ApiError && error.status === 404)) {
+        this.error = messageOf(error)
+      }
+    } finally {
+      this.#polling = false
+    }
+  }
+
+  #schedule(): void {
+    if (this.#timer !== null) clearTimeout(this.#timer)
+    this.#timer = null
+    if (!this.#running || document.visibilityState !== 'visible') return
+    this.#timer = setTimeout(() => {
+      this.#timer = null
+      void this.poll().finally(() => this.#schedule())
+    }, LOG_POLL_MS)
+  }
+
+  #onVisibility = (): void => {
+    if (!this.#running) return
+    if (document.visibilityState === 'visible') {
+      // Back in view: catch up at once, then every 3 seconds.
+      void this.poll().finally(() => this.#schedule())
+    } else if (this.#timer !== null) {
+      clearTimeout(this.#timer)
+      this.#timer = null
+    }
+  }
+}

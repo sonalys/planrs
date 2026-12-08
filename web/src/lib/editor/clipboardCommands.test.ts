@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { noticesState } from '@/lib/app/notices.svelte'
+import { noticesState } from '@/lib/app/core/notices.svelte'
 import {
   COPY_FAILED_WARNING,
   ClipboardContent,

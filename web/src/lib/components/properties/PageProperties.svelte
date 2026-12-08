@@ -13,8 +13,8 @@
     propertyRowLabels,
     type NewPropertyProblem,
     type PropertyType,
-  } from '@/lib/models/properties'
-  import type { ReferenceTargetDetails } from '@/lib/models/referencePicker'
+  } from '@/lib/models/page/properties'
+  import type { ReferenceTargetDetails } from '@/lib/models/page/referencePicker'
   import { isImeEnter } from '@/lib/utils/keyboard'
 
   /**

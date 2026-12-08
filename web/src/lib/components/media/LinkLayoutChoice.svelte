@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
-  import type { LinkShownAs } from '@/lib/models/link'
+  import type { LinkShownAs } from '@/lib/models/page/link'
 
   interface Props {
     /** How the link is shown now; that choice is reported as pressed. */

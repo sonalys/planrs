@@ -1,7 +1,7 @@
 import { COLLAB_COLORS } from '@/lib/utils/avatar'
 import { tryDocumentId, tryUserId } from '@/lib/models/ids'
 import type { DocumentId, UserId } from '@/lib/models/ids'
-import { safeAvatarUrl } from '@/lib/models/users'
+import { safeAvatarUrl } from '@/lib/models/workspace/users'
 
 /**
  * The identity a client publishes in its awareness `user` field: the

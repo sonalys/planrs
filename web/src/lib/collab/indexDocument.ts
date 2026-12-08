@@ -9,7 +9,7 @@ import {
   workspaceFolderOf,
   type FolderBlock,
   type IndexTree,
-} from '@/lib/models/indexTree'
+} from '@/lib/models/workspace/indexTree'
 
 /**
  * The workspace index document as blocks (DR-0060). A folder is a block of

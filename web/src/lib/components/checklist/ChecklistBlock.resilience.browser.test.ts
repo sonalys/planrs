@@ -1,7 +1,7 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import ChecklistBlock from './ChecklistBlock.svelte'
 import { checklistDocument } from '@/test/checklistLabels'

@@ -6,7 +6,7 @@
    * line by line.
    */
   import { onMount, tick } from 'svelte'
-  import { PluginLogFeed } from '@/lib/app/plugins.svelte'
+  import { PluginLogFeed } from '@/lib/app/plugins/plugins.svelte'
 
   interface Props {
     installationId: string

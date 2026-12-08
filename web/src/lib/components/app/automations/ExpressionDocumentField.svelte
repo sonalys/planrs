@@ -7,19 +7,19 @@
     type ExpressionRule,
     expressionPmFromXml,
   } from '@/lib/api/wasm'
-  import { announceStatus, clearStatus } from '@/lib/app/notices.svelte'
+  import { announceStatus, clearStatus } from '@/lib/app/core/notices.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import type { Completion, Diagnostic, DslType } from '@/lib/models/automations'
+  import type { Completion, Diagnostic, DslType } from '@/lib/models/automations/automations'
   import {
     hasFullName,
     type MentionUser,
     memberDisplayName,
     userMentionOptions,
-  } from '@/lib/models/users'
+  } from '@/lib/models/workspace/users'
   import type { ExpressionDocumentEditor, ValueQuery } from './expressionDocumentEditor'
   import { loadExpressionDocumentEditor } from './expressionDocumentEditorLoader'
-  import type { ExpressionNames, NodeAttrs } from '@/lib/models/expressionSchema'
-  import { type ExpressionValue, type ExpressionValues, matchingValues } from '@/lib/models/expressionValues'
+  import type { ExpressionNames, NodeAttrs } from '@/lib/models/automations/expressionSchema'
+  import { type ExpressionValue, type ExpressionValues, matchingValues } from '@/lib/models/automations/expressionValues'
   import ValueTreePicker from './ValueTreePicker.svelte'
 
   /*

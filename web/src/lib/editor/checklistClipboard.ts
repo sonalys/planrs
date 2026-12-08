@@ -1,4 +1,4 @@
-import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
+import { normalizeChecklistIndents } from '@/lib/models/page/checklistIndent'
 import type { DocumentId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import { richTextToPlainText } from './richText'

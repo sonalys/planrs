@@ -4,7 +4,12 @@
  * catalog every signed-in member reads (FR-PLUGIN-070).
  */
 import { ApiError, NetworkError, UnexpectedResponseError } from './client'
-import type { DslType } from '@/lib/models/automations'
+import type {
+  PluginCatalog,
+  PluginFunction,
+} from '@/lib/models/automations/automations'
+
+export type { PluginCatalog, PluginFunction }
 
 // ---------------------------------------------------------------------------
 // The manifest (`crates/planrs-plugins/src/manifest.rs`)
@@ -64,39 +69,6 @@ export interface PluginManifest {
   config?: PluginSetting[]
   sandbox?: SandboxRequest
   docs?: unknown
-}
-
-// ---------------------------------------------------------------------------
-// The catalog (`crates/planrs-automation/src/plugins.rs`)
-// ---------------------------------------------------------------------------
-
-interface PluginParam {
-  name: string
-  type: DslType
-  about?: string
-}
-
-/** A plugin's function as automations call it (FR-PLUGIN-071). */
-export interface PluginFunction {
-  name: string
-  wit_name: string
-  kind: 'query' | 'command'
-  about?: string
-  params: PluginParam[]
-  returns: DslType
-  fields?: Record<string, string>
-}
-
-interface CatalogPlugin {
-  alias: string
-  name: string
-  summary?: string
-  functions: PluginFunction[]
-}
-
-/** What automations may call (FR-PLUGIN-070, FR-AUTO-130). */
-export interface PluginCatalog {
-  plugins: CatalogPlugin[]
 }
 
 // ---------------------------------------------------------------------------

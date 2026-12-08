@@ -6,8 +6,8 @@ import {
   type CanvasObject,
   type CanvasStyle,
   type Point,
-} from '@/lib/models/canvas'
-import type { CanvasBlockValue, CanvasEmbedContext } from '@/lib/models/canvasBlock'
+} from '@/lib/models/canvas/canvas'
+import type { CanvasBlockValue, CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import { documentId, type DocumentId, userId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 

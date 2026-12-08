@@ -14,7 +14,7 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
     },
   }
 })
-vi.mock('@/lib/app/pluginCatalog.svelte', () => ({
+vi.mock('@/lib/app/plugins/pluginCatalog.svelte', () => ({
   refreshPluginCatalog: vi.fn(async () => {}),
 }))
 

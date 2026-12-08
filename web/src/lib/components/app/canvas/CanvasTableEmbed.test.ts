@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/svelte'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
-import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import {
   newColumnId,
   newDocumentId,
@@ -23,7 +23,7 @@ const CANVAS_ID = newSectionId()
 const COLUMN = newColumnId()
 const ROW = newRowId()
 
-vi.mock('@/lib/app/canvas.svelte', () => ({
+vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
   canvasBlockObjects: () => [
     {
       sectionId: CANVAS_ID,
@@ -37,10 +37,10 @@ vi.mock('@/lib/app/canvas.svelte', () => ({
 }))
 
 const { pageDocumentState, refreshSnapshot } = await import(
-  '@/lib/app/pageDocument.svelte'
+  '@/lib/app/page/pageDocument.svelte'
 )
-const { pageSectionsState } = await import('@/lib/app/pageSections.svelte')
-const { routingState } = await import('@/lib/app/routing.svelte')
+const { pageSectionsState } = await import('@/lib/app/page/pageSections.svelte')
+const { routingState } = await import('@/lib/app/core/routing.svelte')
 
 let crdt: WasmCrdtDocument | null = null
 

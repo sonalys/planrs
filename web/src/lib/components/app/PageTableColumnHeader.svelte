@@ -1,13 +1,13 @@
 <script lang="ts">
   import type { HeaderContext } from '@tanstack/svelte-table'
   import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
-  import { accessState } from '@/lib/app/access.svelte'
-  import { tableCellsState, tableFeatureSet } from '@/lib/app/tableCells.svelte'
+  import { accessState } from '@/lib/app/core/access.svelte'
+  import { tableCellsState, tableFeatureSet } from '@/lib/app/page/tableCells.svelte'
   import {
     handleTableColumnHeaderKeydown,
     tableColumnsState,
     toggleTableColumnMenu,
-  } from '@/lib/app/tableColumns.svelte'
+  } from '@/lib/app/page/tableColumns.svelte'
 
   let {
     config,

@@ -13,8 +13,8 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import type { NodePort } from '@/lib/models/flowGraph'
-  import { LOOP_HEADER_HEIGHT, LOOP_PORT_Y } from '@/lib/models/flowLayout'
+  import type { NodePort } from '@/lib/models/automations/flowGraph'
+  import { LOOP_HEADER_HEIGHT, LOOP_PORT_Y } from '@/lib/models/automations/flowLayout'
   import FlowIcon from './FlowIcon.svelte'
   import type { FlowPortVisualState, FlowRemoteSelector } from './FlowNodeCard.svelte'
   import FlowPort from './FlowPort.svelte'

@@ -7,7 +7,7 @@
     PROPERTY_TYPE_OPTIONS,
     type PropertyType,
     tableColumnType,
-  } from '@/lib/models/properties'
+  } from '@/lib/models/page/properties'
   import {
     type TableColumnTypeChange,
     type TableColumnTypeChangeChoice,

@@ -6,7 +6,7 @@
     linkImageBlob,
     type LinkCardLayout,
     type LinkValue,
-  } from '@/lib/models/link'
+  } from '@/lib/models/page/link'
 
   interface Props {
     /** The link and the preview stored with it (DR-0047). */

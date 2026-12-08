@@ -45,7 +45,7 @@ import type {
   Checked,
   Completion,
   DslType,
-} from '@/lib/models/automations'
+} from '@/lib/models/automations/automations'
 
 let ready: Promise<void> | null = null
 let loaded = false

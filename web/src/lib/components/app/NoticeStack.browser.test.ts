@@ -11,7 +11,7 @@ import {
   showError,
   showNotice,
   showWarning,
-} from '@/lib/app/notices.svelte'
+} from '@/lib/app/core/notices.svelte'
 import NoticeStackHarness from '@/test/NoticeStackHarness.svelte'
 
 /*

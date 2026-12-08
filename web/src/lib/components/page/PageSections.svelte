@@ -44,10 +44,10 @@
   import { isRichTextEmpty } from '@/lib/editor/richText'
   import { shownImage } from '@/lib/editor/shownImages'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
-  import type { Draft } from '@/lib/components/forms/draft.svelte'
-  import type { ChecklistItemState } from '@/lib/models/checklist'
+  import type { Draft } from '@/lib/utils/draft.svelte'
+  import type { ChecklistItemState } from '@/lib/models/page/checklist'
   import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
-  import type { PageReference } from '@/lib/models/references'
+  import type { PageReference } from '@/lib/models/page/references'
   import {
     clearBlockCaret,
     hideBlockCaret,
@@ -66,28 +66,26 @@
     stepSelectionPoint,
     type SelectionPoint,
   } from '@/lib/editor/selectionStops'
-  import type { SectionCommand, SectionCommandId } from '@/lib/models/sectionCommands'
-  import { EMPTY_TABLE_CONFIG } from '@/lib/models/tableView'
+  import type { SectionCommand, SectionCommandId } from '@/lib/models/page/sectionCommands'
+  import { EMPTY_TABLE_CONFIG } from '@/lib/models/page/tableView'
   import type {
     PageSectionEntry,
     Snapshot,
     TableSectionConfig,
     ViewBlockConfig,
+    ViewTarget,
   } from '@/lib/models/types'
-  import type {
-    LinkBlockEditor,
-    LinkBlockEditorSource,
-  } from '@/lib/app/linkBlocks'
-  import type { ViewTarget } from '@/lib/app/viewSource.svelte'
-  import {
-    linkBlockAlign,
-    type LinkCardAlign,
-    type LinkCardLayout,
-  } from '@/lib/models/link'
   import type {
     ImageBlockEditorSource,
     ImageLayout,
-  } from '@/lib/app/imageBlocks'
+  } from '@/lib/models/page/image'
+  import {
+    type LinkBlockEditor,
+    type LinkBlockEditorSource,
+    linkBlockAlign,
+    type LinkCardAlign,
+    type LinkCardLayout,
+  } from '@/lib/models/page/link'
   import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import type LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'

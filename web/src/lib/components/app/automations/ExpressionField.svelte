@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import type { Checked, Completion, Diagnostic, DslType } from '@/lib/models/automations'
-  import { expressionSegments, mentionQueryAt, userCall } from '@/lib/models/expressionDocument'
+  import type { Checked, Completion, Diagnostic, DslType } from '@/lib/models/automations/automations'
+  import { expressionSegments, mentionQueryAt, userCall } from '@/lib/models/automations/expressionDocument'
   import {
     hasFullName,
     type MentionUser,
     memberDisplayName,
     userMentionOptions,
-  } from '@/lib/models/users'
+  } from '@/lib/models/workspace/users'
   import type { ExpressionEditor } from './expressionEditor'
   import { loadExpressionEditor } from './expressionEditorLoader'
 

@@ -11,7 +11,7 @@
   - Consistent accessible names and interaction hints
 -->
 <script lang="ts">
-  import { flowTypeLabel, type NodePort } from '@/lib/models/flowGraph'
+  import { flowTypeLabel, type NodePort } from '@/lib/models/automations/flowGraph'
   import type { FlowPortVisualState } from './FlowNodeCard.svelte'
 
   interface Props {

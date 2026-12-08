@@ -13,7 +13,7 @@ import {
   expressionXmlFromPm,
   importExpressionText,
   initWasm,
-} from '@/lib/api/wasm'
+} from './wasm'
 
 const DOC = '0190a000-0000-7000-8000-00000000d0c1'
 const STATUS = '0190a000-0000-7000-8000-00000000a001'

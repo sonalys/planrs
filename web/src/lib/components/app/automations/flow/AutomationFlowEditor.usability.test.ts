@@ -14,11 +14,11 @@ import {
   setPluginCatalog,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
+import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import {
   presenceState,
   resetFlowAwarenessTimers,
-} from '@/lib/app/presence'
+} from '@/lib/app/page/presence'
 import {
   type AwarenessFlowPointer,
   type AwarenessFlowSelection,
@@ -32,7 +32,7 @@ import {
 import {
   type ExpressionValues,
   expressionValues,
-} from '@/lib/models/expressionValues'
+} from '@/lib/models/automations/expressionValues'
 import {
   type Automation,
   type AutomationHandle,
@@ -41,9 +41,9 @@ import {
   type DslType,
   handleType,
   type PageVariable,
-} from '@/lib/models/automations'
-import { compileFlowToRules } from '@/lib/models/flowCompile'
-import { hydrateFlowGraph } from '@/lib/models/flowDecompile'
+} from '@/lib/models/automations/automations'
+import { compileFlowToRules } from '@/lib/models/automations/flowCompile'
+import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
 import {
   addNode,
   availableDataPills,
@@ -59,14 +59,14 @@ import {
   setNodePosition,
   spawnValueForPort,
   updateNode,
-} from '@/lib/models/flowGraph'
+} from '@/lib/models/automations/flowGraph'
 import {
   automationFromRulesDraft,
   type RulesDraft,
   rulesDraftFromAutomation,
   untargeted,
   withTargetsOnly,
-} from '@/lib/models/rulesDraft'
+} from '@/lib/models/automations/rulesDraft'
 
 // ---------------------------------------------------------------------------
 // Realistic multi-type page schema backed by a real WasmCrdtDocument
@@ -320,15 +320,15 @@ const TEST_PLUGIN_CATALOG: PluginCatalog = {
   ],
 }
 
-vi.mock('@/lib/app/pluginCatalog.svelte', async (importOriginal) => {
+vi.mock('@/lib/app/plugins/pluginCatalog.svelte', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@/lib/app/pluginCatalog.svelte')>()
+    await importOriginal<typeof import('@/lib/app/plugins/pluginCatalog.svelte')>()
   return { ...actual, refreshPluginCatalog: vi.fn(async () => {}) }
 })
 
-vi.mock('@/lib/app/automationValues', async (importOriginal) => {
+vi.mock('@/lib/app/automations/automationValues', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@/lib/app/automationValues')>()
+    await importOriginal<typeof import('@/lib/app/automations/automationValues')>()
   return {
     ...actual,
     pageExpressionValues: vi.fn((forEach: string | null) =>
@@ -338,7 +338,7 @@ vi.mock('@/lib/app/automationValues', async (importOriginal) => {
   }
 })
 
-import { pluginCatalogState } from '@/lib/app/pluginCatalog.svelte'
+import { pluginCatalogState } from '@/lib/app/plugins/pluginCatalog.svelte'
 import AutomationFlowEditor from './AutomationFlowEditor.svelte'
 
 function newSeededCrdt(): WasmCrdtDocument {

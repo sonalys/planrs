@@ -7,38 +7,38 @@
   import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
   import ViewBlockPreview from '@/lib/components/app/view/ViewBlockPreview.svelte'
   import ViewTextContent from '@/lib/components/page/ViewTextContent.svelte'
-  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
   import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
-  import { authState } from '@/lib/app/auth.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
   import {
     blockChecklistForSection,
     blockChecklistItems,
-  } from '@/lib/app/blockChecklists.svelte'
+  } from '@/lib/app/page/blockChecklists.svelte'
   import {
     closeCanvasViewPicker,
     openCanvasViewPicker,
-  } from '@/lib/app/canvasViewObjects.svelte'
+  } from '@/lib/app/canvas/canvasViewObjects.svelte'
   import { keepWheelInContent } from './embedScroll'
-  import { checklistItemsState } from '@/lib/app/checklistItems.svelte'
-  import { membersState } from '@/lib/app/members.svelte'
+  import { checklistItemsState } from '@/lib/app/page/checklistItems.svelte'
+  import { membersState } from '@/lib/app/workspace/members.svelte'
   import {
     collaborationFor,
     pageDocumentState,
-  } from '@/lib/app/pageDocument.svelte'
+  } from '@/lib/app/page/pageDocument.svelte'
   import {
     loadReferenceTarget,
     referencesState,
     resolveReferencePropertyValue,
     resolveReferenceValue,
-  } from '@/lib/app/references.svelte'
+  } from '@/lib/app/page/references.svelte'
   import {
     openDocumentReference,
     openUserProfile,
-  } from '@/lib/app/routing.svelte'
-  import { tableFeatureSet } from '@/lib/app/tableCells.svelte'
-  import { tableDataState } from '@/lib/app/tableData.svelte'
-  import { resolveViewTarget } from '@/lib/app/viewSource.svelte'
-  import { retainViewSource } from '@/lib/app/viewSources.svelte'
+  } from '@/lib/app/core/routing.svelte'
+  import { tableFeatureSet } from '@/lib/app/page/tableCells.svelte'
+  import { tableDataState } from '@/lib/app/page/tableData.svelte'
+  import { resolveViewTarget } from '@/lib/app/page/viewSource.svelte'
+  import { retainViewSource } from '@/lib/app/page/viewSources.svelte'
 
   /**
    * The content of a view block object on a canvas (FR-CANVAS-183,

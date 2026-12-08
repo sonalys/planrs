@@ -14,7 +14,7 @@ import {
   parseChecklistClipboard,
   serializeChecklistClipboard,
 } from '@/lib/editor/checklistClipboard'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import { copiedContent } from '@/test/clipboard'
 import ChecklistBlock from './ChecklistBlock.svelte'

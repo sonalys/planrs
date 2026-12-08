@@ -6,8 +6,8 @@
     type ReferenceDocumentOption,
     type ReferenceTargetDetails,
     type ReferenceValue,
-  } from '@/lib/models/referencePicker'
-  import { propertyLabel } from '@/lib/models/properties'
+  } from '@/lib/models/page/referencePicker'
+  import { propertyLabel } from '@/lib/models/page/properties'
 
   interface Props {
     value: unknown

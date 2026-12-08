@@ -1,10 +1,10 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
-import { imageUploadState, pasteImageFiles } from '@/lib/app/imageUpload.svelte'
-import { clearNotices, noticesState } from '@/lib/app/notices.svelte'
-import { routingState } from '@/lib/app/routing.svelte'
-import { applyTextSectionCommand } from '@/lib/app/sectionCommands.svelte'
+import { imageUploadState, pasteImageFiles } from '@/lib/app/page/imageUpload.svelte'
+import { clearNotices, noticesState } from '@/lib/app/core/notices.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
+import { applyTextSectionCommand } from '@/lib/app/page/sectionCommands.svelte'
 import { packClipboardHtml } from '@/lib/editor/clipboardCommands'
 import {
   PAGE_CLIPBOARD_MIME,
@@ -18,8 +18,8 @@ import {
   newDocumentId,
   newSectionId,
 } from '@/lib/models/ids'
-import type { ChecklistItemState } from '@/lib/models/checklist'
-import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
+import { SECTION_COMMANDS } from '@/lib/models/page/sectionCommands'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { copiedContent, useTestClipboard } from '@/test/clipboard'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'

@@ -10,7 +10,7 @@
   import type {
     ChecklistDraft,
     ChecklistItemState,
-  } from '@/lib/models/checklist'
+  } from '@/lib/models/page/checklist'
   import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
@@ -33,7 +33,7 @@
   } from '@/lib/editor/richTextSelection'
   import { PLANRS_CLIPBOARD_MIME } from '@/lib/editor/richTextClipboard'
   import { checklistListHTML } from '@/lib/editor/checklistList'
-  import { MAX_CHECKLIST_INDENT } from '@/lib/models/checklistIndent'
+  import { MAX_CHECKLIST_INDENT } from '@/lib/models/page/checklistIndent'
   import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
   import BlockPlaceholder, { reportBlockError } from '@/lib/components/page/BlockPlaceholder.svelte'
   import ChecklistDraftContent from './ChecklistDraftContent.svelte'

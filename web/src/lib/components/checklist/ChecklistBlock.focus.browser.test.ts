@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { initWasm } from '@/lib/api/wasm'
 import { LABELS_ROOT } from '@/lib/collab/entryLabels.svelte'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import {
   checklistDocument,

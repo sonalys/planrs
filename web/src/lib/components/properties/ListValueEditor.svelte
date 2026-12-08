@@ -12,12 +12,12 @@
     moveListItem,
     parseListItems,
     splitPastedLines,
-  } from '@/lib/models/compoundValues'
-  import { parsePropertyValue, type ListItemType } from '@/lib/models/properties'
+  } from '@/lib/models/page/compoundValues'
+  import { parsePropertyValue, type ListItemType } from '@/lib/models/page/properties'
   import type {
     ReferenceTargetDetails,
     ReferenceValue,
-  } from '@/lib/models/referencePicker'
+  } from '@/lib/models/page/referencePicker'
   import { altArrowMovesByWord, isImeEnter } from '@/lib/utils/keyboard'
 
   interface UserOption {

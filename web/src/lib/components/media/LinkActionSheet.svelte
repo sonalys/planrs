@@ -3,7 +3,7 @@
   import type { IconName } from '@/lib/components/common/icons'
   import { modalDialog } from '@/lib/components/common/modalDialog'
   import { copyContent } from '@/lib/editor/clipboardCommands'
-  import type { LinkCardAlign, LinkShownAs } from '@/lib/models/link'
+  import type { LinkCardAlign, LinkShownAs } from '@/lib/models/page/link'
   import { linkCopyContent } from './linkCopy'
 
   interface Props {

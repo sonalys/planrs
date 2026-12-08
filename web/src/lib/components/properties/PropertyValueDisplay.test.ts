@@ -7,7 +7,7 @@ import {
   REDACTED_REASON,
   REDACTED_REFERENCE,
   referenceValueKey,
-} from '@/lib/models/references'
+} from '@/lib/models/page/references'
 
 const READABLE = documentId('0190a000-0000-7000-8000-000000000101')
 const UNREADABLE = documentId('0190a000-0000-7000-8000-000000000102')

@@ -5,7 +5,7 @@
     roleLabel,
     validUsername,
     type AccountControls,
-  } from '@/lib/models/users'
+  } from '@/lib/models/workspace/users'
   import { focusFirstInvalidField } from './authForm'
 
   interface Props extends AccountControls {

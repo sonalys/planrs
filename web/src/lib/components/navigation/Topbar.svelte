@@ -3,7 +3,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
   import type { AwarenessPresence } from '@/lib/collab/awareness'
-  import type { ResolvedFolder } from '@/lib/models/folders'
+  import type { ResolvedFolder } from '@/lib/models/workspace/folders'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { WhoAmI } from '@/lib/models/types'
 

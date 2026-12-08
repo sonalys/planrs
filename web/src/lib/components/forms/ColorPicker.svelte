@@ -6,8 +6,8 @@
     parseHexColor,
     rgbToHsv,
     type Hsv,
-  } from '@/lib/models/colorSpace'
-  import { isColorValue, normalizeColor } from '@/lib/models/properties'
+  } from '@/lib/models/page/colorSpace'
+  import { isColorValue, normalizeColor } from '@/lib/models/page/properties'
   import { isImeEnter } from '@/lib/utils/keyboard'
 
   interface Props {

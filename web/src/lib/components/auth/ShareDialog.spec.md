@@ -8,7 +8,7 @@ Scope: loading, editing, saving, and explaining document and folder sharing
 access through the share dialog.
 
 Implemented by: `ShareDialog.svelte`, `ShareOptions.svelte`, and the share
-orchestration in `web/src/lib/app/share.svelte.ts`; `AppOverlays.svelte` renders
+orchestration in `web/src/lib/app/workspace/share.svelte.ts`; `AppOverlays.svelte` renders
 the dialog.
 
 Related specs: [relations.spec.md](../../../../../src/controller/relations.spec.md)

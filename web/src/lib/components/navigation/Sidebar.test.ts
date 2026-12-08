@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Sidebar from './Sidebar.svelte'
-import type { ResolvedFolder } from '@/lib/models/folders'
+import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import type { DocumentSummary } from '@/lib/models/types'
 import { tryDocumentId, userId } from '@/lib/models/ids'
 import {
@@ -11,7 +11,7 @@ import {
   setThemePreference,
   syncThemeFromStorage,
   themeState,
-} from '@/lib/app/theme.svelte'
+} from '@/lib/app/core/theme.svelte'
 
 /*
  * Requirements: the sidebar shows the "New page" action only when the selected

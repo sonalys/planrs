@@ -3,8 +3,8 @@ import { Document } from '@tiptap/extension-document'
 import { Paragraph } from '@tiptap/extension-paragraph'
 import { Text } from '@tiptap/extension-text'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
-import type { ChecklistItemState } from '@/lib/models/checklist'
-import { MAX_CHECKLIST_INDENT } from '@/lib/models/checklistIndent'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
+import { MAX_CHECKLIST_INDENT } from '@/lib/models/page/checklistIndent'
 
 /**
  * Task items in a checklist list carry the referenced document id and the row

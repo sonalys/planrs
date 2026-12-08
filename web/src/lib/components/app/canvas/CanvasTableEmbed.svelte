@@ -10,20 +10,20 @@
   import {
     blockTableConfig,
     linkedTablePage,
-  } from '@/lib/app/blockTables.svelte'
-  import { retainViewSource } from '@/lib/app/viewSources.svelte'
+  } from '@/lib/app/page/blockTables.svelte'
+  import { retainViewSource } from '@/lib/app/page/viewSources.svelte'
   import {
     activateTableSection,
     tableCellsState,
     tableFeatureSet,
-  } from '@/lib/app/tableCells.svelte'
+  } from '@/lib/app/page/tableCells.svelte'
   import {
     beginTableColumnDrag,
     dragOverTableColumn,
     dropTableColumn,
     endTableColumnDrag,
     tableColumnsState,
-  } from '@/lib/app/tableColumns.svelte'
+  } from '@/lib/app/page/tableColumns.svelte'
   import {
     addTableRow,
     beginTableRowDrag,
@@ -31,8 +31,8 @@
     dropTableRow,
     endTableRowDrag,
     tableRowsState,
-  } from '@/lib/app/tableRows.svelte'
-  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  } from '@/lib/app/page/tableRows.svelte'
+  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
   import type { ColumnId } from '@/lib/models/ids'
   import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
   import { keepWheelInContent } from './embedScroll'

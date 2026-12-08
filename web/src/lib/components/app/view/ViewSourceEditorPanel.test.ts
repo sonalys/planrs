@@ -1,19 +1,21 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ViewSourceState } from '@/lib/app/viewSources.svelte'
 import ViewSourceEditorPanel from './ViewSourceEditorPanel.svelte'
 import type { DocumentId, SectionId } from '@/lib/models/ids'
-import type { PageSectionEntry } from '@/lib/models/types'
-import type { ViewSourceEditorState } from '@/lib/table/tableEditors'
+import type {
+  PageSectionEntry,
+  ViewSourceEditorState,
+  ViewSourceState,
+} from '@/lib/models/types'
 
-vi.mock('@/lib/app/viewSources.svelte', () => ({
+vi.mock('@/lib/app/page/viewSources.svelte', () => ({
   viewSourceSectionContent: () => null,
   viewSourceBlocksInside: () => [],
 }))
 
-vi.mock('@/lib/app/viewPreviews', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/app/viewPreviews')>()),
+vi.mock('@/lib/app/page/viewPreviews', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/app/page/viewPreviews')>()),
   loadTablePreview: vi.fn(() => new Promise(() => {})),
   loadCanvasPreview: vi.fn(() => new Promise(() => {})),
 }))

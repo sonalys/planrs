@@ -11,7 +11,7 @@ profile route shape are out of scope.
 
 Implemented by: `UserProfile.svelte`, `AccountSettings.svelte`,
 `SettingsPage.svelte`, `Sidebar.svelte`, `MemberAvatar.svelte`, `users.ts`, and the profile orchestration in
-`web/src/lib/app/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`; the
+`web/src/lib/app/workspace/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`; the
 tagged list by `userMentions` in `web/src/lib/api/workspaceSocket.ts` (the
 server's `userMentions` online, the device's `mentions` store in `offline.ts`
 offline) and `user_mentions` in `src/controller/workspace.rs` (DR-0061).

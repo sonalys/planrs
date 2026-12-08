@@ -2,13 +2,13 @@ import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
-import { routingState } from '@/lib/app/routing.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 import { activeSelectionReport } from '@/lib/collab/textSelectionState'
 import {
   CHECKLIST_CLIPBOARD_MIME,
   serializeChecklistClipboard,
 } from '@/lib/editor/checklistClipboard'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import {
   documentId,
   newColumnId,

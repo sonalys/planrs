@@ -9,12 +9,12 @@
   import {
     type ReferencePropertyOption,
     type ReferenceTargetDetails,
-  } from '@/lib/models/referencePicker'
+  } from '@/lib/models/page/referencePicker'
   import {
     linkDisplay,
     type LinkDisplay,
     type LinkValue,
-  } from '@/lib/models/link'
+  } from '@/lib/models/page/link'
   import {
     editedLink,
     parsePropertyValue,
@@ -23,7 +23,7 @@
     propertyInputValue,
     type PropertyType,
     urlPropertyLink,
-  } from '@/lib/models/properties'
+  } from '@/lib/models/page/properties'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import { isImeEnter } from '@/lib/utils/keyboard'
 

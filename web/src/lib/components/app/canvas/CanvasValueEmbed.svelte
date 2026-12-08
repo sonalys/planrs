@@ -3,27 +3,27 @@
   import DictValueEditor from '@/lib/components/properties/DictValueEditor.svelte'
   import ListValueEditor from '@/lib/components/properties/ListValueEditor.svelte'
   import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
-  import { canvasLink } from '@/lib/models/canvas'
-  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  import { canvasLink } from '@/lib/models/canvas/canvas'
+  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
   import type { DocumentId } from '@/lib/models/ids'
-  import { type ListItemType, propertyEntry } from '@/lib/models/properties'
+  import { type ListItemType, propertyEntry } from '@/lib/models/page/properties'
   import {
     canWriteReference,
     referenceDisplayAccess,
-  } from '@/lib/app/access.svelte'
-  import { setCanvasTextValue } from '@/lib/app/canvas.svelte'
+  } from '@/lib/app/core/access.svelte'
+  import { setCanvasTextValue } from '@/lib/app/canvas/canvas.svelte'
   import { keepWheelInContent } from './embedScroll'
-  import { noticesState } from '@/lib/app/notices.svelte'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  import { noticesState } from '@/lib/app/core/notices.svelte'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import {
     loadReferenceTarget,
     referencesState,
-  } from '@/lib/app/references.svelte'
+  } from '@/lib/app/page/references.svelte'
   import {
     openDocumentReference,
     openUserProfile,
-  } from '@/lib/app/routing.svelte'
-  import { tableDataState } from '@/lib/app/tableData.svelte'
+  } from '@/lib/app/core/routing.svelte'
+  import { tableDataState } from '@/lib/app/page/tableData.svelte'
 
   /**
    * The content of a list or dictionary block object on a canvas

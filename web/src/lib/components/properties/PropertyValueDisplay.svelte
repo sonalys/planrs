@@ -7,12 +7,12 @@
     linkText,
     parseLinkValue,
     type LinkValue,
-  } from '@/lib/models/link'
+  } from '@/lib/models/page/link'
   import {
     isColorValue,
     normalizeColor,
     propertyLabel,
-  } from '@/lib/models/properties'
+  } from '@/lib/models/page/properties'
   import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from '@/lib/editor/offlinePlaceholder'
   import {
     CIRCULAR_REFERENCE,
@@ -21,7 +21,7 @@
     REDACTED_REASON,
     REDACTED_REFERENCE,
     referenceValueKey,
-  } from '@/lib/models/references'
+  } from '@/lib/models/page/references'
 
   interface DocumentOption {
     id: DocumentId

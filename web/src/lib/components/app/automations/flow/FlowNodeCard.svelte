@@ -13,14 +13,14 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import { compactTypeLabel, flowTypeLabel, type NodePort } from '@/lib/models/flowGraph'
+  import { compactTypeLabel, flowTypeLabel, type NodePort } from '@/lib/models/automations/flowGraph'
   import {
     GATE_HEADER_HEIGHT,
     NODE_HEADER_HEIGHT,
     NODE_PAD_BOTTOM,
     NODE_PORT_Y,
     PORT_ROW_HEIGHT,
-  } from '@/lib/models/flowLayout'
+  } from '@/lib/models/automations/flowLayout'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
   import FlowPort from './FlowPort.svelte'
   import FlowRefText from './FlowRefText.svelte'

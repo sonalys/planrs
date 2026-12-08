@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { ScheduleMode } from '@/lib/models/automations'
+  import type { ScheduleMode } from '@/lib/models/automations/automations'
 
   /**
    * How long a schedule rests unchanged before its next runs are shown, so
@@ -74,7 +74,7 @@
     scheduleProblem,
     scheduleTrigger,
     weekdayName,
-  } from '@/lib/models/automations'
+  } from '@/lib/models/automations/automations'
 
   interface Props {
     schedule: ScheduleBlock

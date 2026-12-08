@@ -4,7 +4,7 @@
   import PluginsTab from '@/lib/components/app/plugins/PluginsTab.svelte'
   import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
   import RoleManager from '@/lib/components/auth/RoleManager.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import {
     createRole,
@@ -12,8 +12,8 @@
     membersState,
     roleMemberCounts,
     setRoleLevel,
-  } from '@/lib/app/members.svelte'
-  import { setThemePreference, themeState } from '@/lib/app/theme.svelte'
+  } from '@/lib/app/workspace/members.svelte'
+  import { setThemePreference, themeState } from '@/lib/app/core/theme.svelte'
   import { avatarColor } from '@/lib/utils/avatar'
   import { formatBytes, formatTime } from '@/lib/utils/format'
   import {
@@ -36,7 +36,7 @@
     memberDisplayName,
     roleLabel,
     type UserEditState,
-  } from '@/lib/models/users'
+  } from '@/lib/models/workspace/users'
 
   interface OfflineStorageRow extends OfflineDocumentUsage {
     accessedAt: number

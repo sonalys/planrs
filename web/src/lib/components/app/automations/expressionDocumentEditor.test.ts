@@ -13,7 +13,7 @@ import {
   createExpressionDocumentEditor,
   type ExpressionDocumentEditor,
 } from './expressionDocumentEditor'
-import { NO_NAMES } from '@/lib/models/expressionSchema'
+import { NO_NAMES } from '@/lib/models/automations/expressionSchema'
 
 vi.mock('@/lib/api/wasm', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/wasm')>()

@@ -11,14 +11,14 @@
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
   import SidebarMenuButton from './SidebarMenuButton.svelte'
-  import type { ContextTarget } from '@/lib/models/contextTarget'
+  import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
   import { avatarColor } from '@/lib/utils/avatar'
   import { formatTime } from '@/lib/utils/format'
-  import type { ResolvedFolder, SidebarRow } from '@/lib/models/folders'
+  import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type { DocumentSummary, WhoAmI } from '@/lib/models/types'
-  import { themeState, toggleThemePreference } from '@/lib/app/theme.svelte'
+  import { themeState, toggleThemePreference } from '@/lib/app/core/theme.svelte'
 
   const TRASH_RETENTION_DAYS = 30
 

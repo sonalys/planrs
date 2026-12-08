@@ -1,4 +1,4 @@
-import { tableColumnType } from '@/lib/models/properties'
+import { tableColumnType } from '@/lib/models/page/properties'
 
 export interface SurfaceBox {
   left: number

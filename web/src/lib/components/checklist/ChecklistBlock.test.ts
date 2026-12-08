@@ -8,12 +8,12 @@ import {
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
-import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/page/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import {
   REDACTED_REASON,
   REDACTED_REFERENCE,
-} from '@/lib/models/references'
+} from '@/lib/models/page/references'
 import ChecklistBlock from './ChecklistBlock.svelte'
 import { checklistDocument } from '@/test/checklistLabels'
 

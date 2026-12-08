@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatTime } from '@/lib/utils/format'
-  import type { ResolvedFolder } from '@/lib/models/folders'
+  import type { ResolvedFolder } from '@/lib/models/workspace/folders'
   import type { DocumentId } from '@/lib/models/ids'
 
   interface Props {

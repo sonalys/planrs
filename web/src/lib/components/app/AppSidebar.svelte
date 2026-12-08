@@ -3,15 +3,15 @@
   import {
     canCreateFolderKey,
     canWriteReference,
-  } from '@/lib/app/access.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
+  } from '@/lib/app/core/access.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
   import {
     connectionState,
     handleConnectionToggle,
     syncProgress,
-  } from '@/lib/app/connection.svelte'
-  import { closeContextMenu, openContextMenu } from '@/lib/app/dialogs.svelte'
-  import { pageTitle } from '@/lib/app/documents.svelte'
+  } from '@/lib/app/core/connection.svelte'
+  import { closeContextMenu, openContextMenu } from '@/lib/app/core/dialogs.svelte'
+  import { pageTitle } from '@/lib/app/core/documents.svelte'
   import {
     beginSidebarResize,
     endSidebarResize,
@@ -19,13 +19,13 @@
     layoutState,
     moveSidebarResize,
     resetSidebarWidth,
-  } from '@/lib/app/layout.svelte'
-  import { newPage, pageCreateState } from '@/lib/app/pageCreate.svelte'
-  import { displayUsername } from '@/lib/app/pageDocument.svelte'
-  import { openFolderIconPicker } from '@/lib/app/pageTitle.svelte'
-  import { openUserProfile, routingState } from '@/lib/app/routing.svelte'
-  import { requestSignOut, sessionState } from '@/lib/app/session.svelte'
-  import { openSettings, settingsState } from '@/lib/app/settings.svelte'
+  } from '@/lib/app/core/layout.svelte'
+  import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
+  import { displayUsername } from '@/lib/app/page/pageDocument.svelte'
+  import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
+  import { openUserProfile, routingState } from '@/lib/app/core/routing.svelte'
+  import { requestSignOut, sessionState } from '@/lib/app/core/session.svelte'
+  import { openSettings, settingsState } from '@/lib/app/workspace/settings.svelte'
   import {
     beginFolderDrag,
     beginPageDrag,
@@ -36,7 +36,7 @@
     dropOnPage,
     dropOnRoot,
     sidebarDragState,
-  } from '@/lib/app/sidebarDrag.svelte'
+  } from '@/lib/app/workspace/sidebarDrag.svelte'
   import {
     clearDocumentSearch,
     clearSelection,
@@ -47,16 +47,16 @@
     openPageContextMenu,
     pageMenuVisible,
     sidebarSelectionState,
-  } from '@/lib/app/sidebarSelection.svelte'
+  } from '@/lib/app/workspace/sidebarSelection.svelte'
   import {
     documentDisplayTitle,
     openTrashedPage,
     restoreTrashedPage,
     toggleTrash,
     trashState,
-  } from '@/lib/app/trash.svelte'
-  import { workspaceIndexState } from '@/lib/app/workspaceIndex.svelte'
-  import { leavePublicMode } from '@/lib/app/workspaceLoad'
+  } from '@/lib/app/workspace/trash.svelte'
+  import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
+  import { leavePublicMode } from '@/lib/app/workspace/workspaceLoad'
   import {
     cancelFolderEdit,
     cancelPageRename,
@@ -68,7 +68,7 @@
     startPageRename,
     toggleSidebarFolder,
     workspaceTreeState,
-  } from '@/lib/app/workspaceTree.svelte'
+  } from '@/lib/app/workspace/workspaceTree.svelte'
 </script>
 
 <Sidebar

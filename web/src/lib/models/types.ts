@@ -1,3 +1,4 @@
+import type { JSONContent } from '@tiptap/core'
 import type {
   ColumnId,
   DocumentId,
@@ -480,3 +481,68 @@ export interface PageTemplateOptions {
   properties?: Record<string, string>
   userProperties?: Record<string, unknown>
 }
+
+/** A heading's level: 1 to 6, the format's (DR-0068 (a)). */
+type SectionHeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
+
+/**
+ * What one text or heading block of a page holds, read from the page's text
+ * so it can be shown elsewhere (FR-SECTION-077).
+ */
+export type SectionContent =
+  | {
+      kind: 'text'
+      /**
+       * A ProseMirror document whose blocks are the section's own blocks.
+       * A string is the block's stored HTML instead: the page's text has
+       * never been opened in an editor, so only `page_blocks` holds it.
+       */
+      doc: JSONContent | string
+    }
+  | { kind: 'heading'; level: SectionHeadingLevel; text: string }
+
+/**
+ * Live, read-only copies of the pages that views show (DR-0037).
+ */
+export interface ViewSourceState {
+  status: 'loading' | 'ready' | 'error'
+  /** What to say in place of the content; empty unless `status` is error. */
+  error: string
+  /** The page's blocks in page order, each canvas with its list applied. */
+  blocks: PageSectionEntry[]
+  /**
+   * Counts the changes to the page's status and blocks. A change to the text
+   * alone leaves this state as it is and is told to text readers only
+   * (`viewSourceSectionContent`, FR-SECTION-079); so is a change to what
+   * lies inside a block alone, a checklist's entries, told to the readers of
+   * that block's entries (`viewSourceBlocksInside`).
+   */
+  revision: number
+}
+
+export interface ViewSourceEditorState {
+  anchor: string
+  /** The view block being edited. */
+  sectionId: string
+  /** The chosen source page. */
+  docId: DocumentId | null
+  /** The chosen block id on that page. */
+  block: string | null
+  /** Saving. */
+  loading: boolean
+  error: string
+}
+
+/**
+ * What a view shows (DR-0037): its block while its page is read, or why
+ * there is nothing to show (FR-SECTION-081).
+ */
+export type ViewTarget =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | {
+      status: 'ready'
+      block: PageSectionEntry
+      /** A text or heading block's current content, read from its page. */
+      content: SectionContent | null
+    }

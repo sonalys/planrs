@@ -2,7 +2,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import { formatTime } from '@/lib/utils/format'
   import type { InvitationSummary } from '@/lib/models/types'
-  import { roleLabel } from '@/lib/models/users'
+  import { roleLabel } from '@/lib/models/workspace/users'
 
   interface Props {
     invitation: InvitationSummary

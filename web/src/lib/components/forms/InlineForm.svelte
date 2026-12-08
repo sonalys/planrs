@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import { createDraft } from './draft.svelte'
+  import { createDraft } from '@/lib/utils/draft.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
 
   interface Props {

@@ -37,18 +37,18 @@
     watchBlobQueue,
   } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
-  import { connectionState } from '@/lib/app/connection.svelte'
+  import { connectionState } from '@/lib/app/core/connection.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import type { ImageLayout } from '@/lib/app/imageBlocks'
   import { rememberShownImage } from '@/lib/editor/shownImages'
   import {
+    type ImageLayout,
     MIN_IMAGE_DISPLAY_WIDTH,
     imageAlign,
     imageDimension,
     imageDisplayWidth,
-  } from '@/lib/models/image'
+  } from '@/lib/models/page/image'
   import { isDocumentId } from '@/lib/models/ids'
-  import { REDACTED_REFERENCE } from '@/lib/models/references'
+  import { REDACTED_REFERENCE } from '@/lib/models/page/references'
   import type { ImageBlockConfig } from '@/lib/models/types'
 
   interface Props {

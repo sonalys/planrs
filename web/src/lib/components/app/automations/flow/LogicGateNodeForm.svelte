@@ -5,7 +5,7 @@
   list with Disconnect, and "+ Add new condition" action.
 -->
 <script lang="ts">
-  import type { ExpressionValues } from '@/lib/models/expressionValues'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     type FlowGraph,
@@ -13,7 +13,7 @@
     type LogicGateNode,
     type LogicGateOp,
     nodeSummary,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
   import FlowRefText from './FlowRefText.svelte'
 
   interface Props {

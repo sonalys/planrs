@@ -7,11 +7,11 @@ import {
   OFFLINE_REFERENCE,
   REDACTED_REFERENCE,
   referenceValueKey,
-} from '@/lib/models/references'
+} from '@/lib/models/page/references'
 import {
   referenceAccessKind,
   referenceVisibility,
-} from '@/lib/models/referenceAccess'
+} from '@/lib/models/page/referenceAccess'
 import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 import {
   tableCellReferenceTarget,

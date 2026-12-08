@@ -9,7 +9,7 @@ import {
   type ColumnId,
   type SectionId,
 } from '@/lib/models/ids'
-import { tableFromBlocks } from '@/lib/models/tableView'
+import { tableFromBlocks } from '@/lib/models/page/tableView'
 import type { CoreBlock, TableSectionConfig } from '@/lib/models/types'
 import {
   pageClipboardHasStructure,

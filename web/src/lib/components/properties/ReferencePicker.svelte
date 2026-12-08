@@ -4,7 +4,7 @@
   import type {
     ReferenceDocumentOption,
     ReferencePickerRow,
-  } from '@/lib/models/referencePicker'
+  } from '@/lib/models/page/referencePicker'
 
   interface Anchor {
     left: number

@@ -1,0 +1,4496 @@
+// DR-0077 (FR-AUTO-229–FR-AUTO-237, FR-AUTO-130–FR-AUTO-138):
+// End-to-end Graph-First one-way compilation -> real Rust WASM canonical XML &
+// `analyzeAutomation` -> `StoredRules.flow` lossless CRDT persistence ->
+// `hydrateFlowGraph` + legacy one-time import tests covering:
+// - Spliced Trigger 1 -> Action 0 -> Action 1 (When: Match All) + Trigger 2 -> Action 1
+// - Lossless `StoredRules.flow` persistence through real `WasmCrdtDocument`
+//   (unconnected draft cards, fan-out, per-action guards, exact node IDs & coords)
+// - Legacy shape-2 automations without `flow` importing cleanly (with `ui.nodes` migration)
+// - Nested boolean trees `(A && B) || C`, `!(A || B)`, `!(A)`
+// - Bidirectional spliced transforms (`string_op`, `math`/`clamp`, `date_calc`, `logic_gate`)
+// - First-class Plugin Queries (`weather.current(city).temperature`) + Plugin Commands (`slack.post`)
+// - Multi-trigger converging shared branches, independent exclusive branches, and same-value multi-events
+// - Stage 3 CRDT block table `#Table.#Col.changed` + `#Table.#Amount.sum()` native execution
+// - All 16 `column_aggregate` ops + `Filter Rows`, `For-Each`, Templates, `If/Else`, Clear `()`,
+//   Formula mode, lossless arbitrary Rhai, and calm new-flow onboarding.
+import { beforeAll, describe, expect, it } from 'vitest'
+import { writePageProperty } from '@/lib/api/pagePropertyWrites'
+import type { PluginCatalog } from '@/lib/api/plugins'
+import {
+  analyzeAutomation,
+  automationColumnName,
+  declarePage,
+  expressionPmFromXml,
+  expressionXmlFromPm,
+  initWasm,
+  parseSnapshot,
+  propertiesById,
+  readBlocksInside,
+  setPluginCatalog,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
+import type { ExpressionValues } from './expressionValues'
+import {
+  type AutomationHandle,
+  type AutomationReport,
+  automationLabels,
+  type PageVariable,
+  parseAutomationRuns,
+  parseAutomations,
+  scheduleFromTrigger,
+} from './automations'
+import {
+  compileFlowToRules,
+  compileFlowWithMap,
+  compileHeaderToXml,
+  compileSlotToXml,
+} from './flowCompile'
+import { decompileHeader, hydrateFlowGraph } from './flowDecompile'
+import {
+  type AggregateOp,
+  addNode,
+  availableDataPills,
+  CHECKLIST_ENTRY_TYPE,
+  canConnectPorts,
+  connectPorts,
+  createEmptyFlowGraph,
+  type FlowGraph,
+  findLoopEndNode,
+  findLoopStartNode,
+  graphProblems,
+  insertableStepsBetween,
+  insertStepOnEdge,
+  isTypeCompatible,
+  mapProblemsToNodes,
+  nodeSummary,
+  reachingTriggers,
+  resolveMapListOutputType,
+  setNodePosition,
+  spawnConstantForPort,
+  spawnValueForPort,
+  type TriggerEvent,
+  tidyFlowLayout,
+  triggerScopeOf,
+  updateNode,
+  visibleFlowProblems,
+} from './flowGraph'
+import { newRowId, newSectionId } from '@/lib/models/ids'
+import {
+  automationFromRulesDraft,
+  type RulesDraft,
+  rulesDraftFromAutomation,
+} from './rulesDraft'
+
+const DOC = '0190a000-0000-7000-8000-000000000001'
+const PROP_STATUS = '0190a000-0000-7000-8000-000000000010'
+const PROP_PROGRESS = '0190a000-0000-7000-8000-000000000011'
+const PROP_TOTAL = '0190a000-0000-7000-8000-000000000012'
+const PROP_TAGS = '0190a000-0000-7000-8000-000000000013'
+const PROP_DUE = '0190a000-0000-7000-8000-000000000014'
+const PROP_OWNER = '0190a000-0000-7000-8000-000000000015'
+const PROP_META = '0190a000-0000-7000-8000-000000000016'
+const PROP_CONFIDENCE = '0190a000-0000-7000-8000-000000000017'
+const TABLE_EXPENSES = '0190a000-0000-7000-8000-00000000b001'
+const COL_AMOUNT = '0190a000-0000-7000-8000-00000000c001'
+const COL_CATEGORY = '0190a000-0000-7000-8000-00000000c002'
+const CHECKLIST_TASKS = '0190a000-0000-7000-8000-00000000b002'
+const USER_ADA = '0190a000-0000-7000-8000-00000000a001'
+
+function must<T>(value: T | null | undefined): T {
+  expect(value).not.toBeNull()
+  expect(value).not.toBeUndefined()
+  return value as T
+}
+
+function vProp(propId: string): string {
+  return `v_${DOC.replaceAll('-', '_')}_prop_${propId.replaceAll('-', '_')}`
+}
+function vBlock(blockId: string): string {
+  return `v_${DOC.replaceAll('-', '_')}_blk_${blockId.replaceAll('-', '_')}`
+}
+
+/** Verifies an emitted `<expression v="1">` XML is 100% canonical in Rust WASM `planrs-richtext`. */
+function assertCanonicalWasmXml(xml: string): void {
+  if (xml === '') return
+  const pm = expressionPmFromXml(xml)
+  expect(pm, `expected valid XML: ${xml}`).toHaveProperty('doc')
+  if (!('doc' in pm)) return
+  const round = expressionXmlFromPm(pm.doc)
+  expect(round, `expected canonical round-trip: ${xml}`).toHaveProperty('xml')
+  if ('xml' in round) {
+    expect(round.xml).toBe(xml)
+  }
+}
+
+function assertAllDraftXmlCanonical(draft: RulesDraft): void {
+  const walk = (actions: RulesDraft['rules'][number]['actions']): void => {
+    for (const act of actions) {
+      if (act.kind === 'for_each') {
+        assertCanonicalWasmXml(act.list)
+        walk(act.actions)
+      } else if (act.kind === 'if') {
+        assertCanonicalWasmXml(act.condition)
+        walk(act.actions)
+        if (act.elseActions) walk(act.elseActions)
+      } else if (act.kind === 'invoke') {
+        expect(act.function).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/)
+      } else {
+        assertCanonicalWasmXml(act.value)
+      }
+    }
+  }
+  for (const fn of draft.functions ?? []) {
+    walk(fn.actions)
+  }
+  for (const rule of draft.rules) {
+    assertCanonicalWasmXml(rule.on)
+    for (const cond of rule.if) assertCanonicalWasmXml(cond)
+    walk(rule.actions)
+  }
+}
+
+function pageExpressionValues(): ExpressionValues {
+  const mkProp = (
+    key: string,
+    name: string,
+    type: 'string' | 'integer' | 'float' | 'date',
+    propId: string,
+  ): { variable: PageVariable; value: ExpressionValues['values'][number] } => ({
+    variable: {
+      key,
+      label: name,
+      description: `Page property · ${type}`,
+      path: ['Properties'],
+      name,
+      handle: {
+        kind: 'property',
+        name,
+        type,
+        source: { kind: 'property', label: name },
+      },
+    },
+    value: {
+      node: 'value',
+      attrs: { doc: DOC, property: propId },
+      name,
+      path: ['Properties'],
+      type,
+      key,
+    },
+  })
+  const entries = [
+    mkProp('prop:status', 'Status', 'string', PROP_STATUS),
+    mkProp('prop:progress', 'Progress', 'integer', PROP_PROGRESS),
+    mkProp('prop:confidence', 'Confidence', 'integer', PROP_CONFIDENCE),
+    mkProp('prop:total', 'Total', 'float', PROP_TOTAL),
+    mkProp('prop:due', 'Due', 'date', PROP_DUE),
+  ]
+  const tasksVariable: PageVariable = {
+    key: 'list:tasks',
+    label: 'Tasks',
+    description: 'Checklist · entries',
+    path: [],
+    name: 'Tasks',
+    place: { block: CHECKLIST_TASKS },
+    handle: {
+      kind: 'list',
+      block: CHECKLIST_TASKS,
+      in_page: true,
+      fields: {
+        checked: { name: 'checked', type: 'boolean' },
+        label: { name: 'label', type: 'string' },
+      },
+      source: {
+        kind: 'checklist',
+        label: 'Tasks',
+        block: CHECKLIST_TASKS,
+        fields: { checked: 'checked', label: 'label' },
+      },
+    },
+  }
+  const tasksValue: ExpressionValues['values'][number] = {
+    node: 'value',
+    attrs: { doc: DOC, block: CHECKLIST_TASKS },
+    name: 'Tasks',
+    path: [],
+    type: 'list',
+    key: 'list:tasks',
+  }
+  return {
+    variables: [...entries.map((e) => e.variable), tasksVariable],
+    values: [...entries.map((e) => e.value), tasksValue],
+    columns: [],
+  }
+}
+
+function analyzeWithPageHandles(draft: RulesDraft): AutomationReport {
+  const auto = automationFromRulesDraft(draft)
+  const handles = {
+    [vProp(PROP_STATUS)]: { kind: 'property', name: 'Status', type: 'string' },
+    [vProp(PROP_PROGRESS)]: {
+      kind: 'property',
+      name: 'Progress',
+      type: 'integer',
+    },
+    [vProp(PROP_CONFIDENCE)]: {
+      kind: 'property',
+      name: 'Confidence',
+      type: 'integer',
+    },
+    [vProp(PROP_TOTAL)]: { kind: 'property', name: 'Total', type: 'float' },
+    [vProp(PROP_TAGS)]: {
+      kind: 'property',
+      name: 'Tags',
+      type: 'list',
+      item_type: 'string',
+    },
+    [vProp(PROP_DUE)]: { kind: 'property', name: 'Due', type: 'date' },
+    [vProp(PROP_OWNER)]: { kind: 'property', name: 'Owner', type: 'user' },
+    [vProp(PROP_META)]: { kind: 'property', name: 'Meta', type: 'dict' },
+    [vBlock(CHECKLIST_TASKS)]: {
+      kind: 'list',
+      block: CHECKLIST_TASKS,
+      in_page: true,
+      fields: {
+        checked: { name: 'checked', type: 'boolean' },
+        label: { name: 'label', type: 'string' },
+      },
+    },
+  }
+  return JSON.parse(
+    analyzeAutomation(
+      JSON.stringify(auto),
+      DOC,
+      JSON.stringify(handles),
+      JSON.stringify({}),
+      JSON.stringify([]),
+    ),
+  ) as AutomationReport
+}
+
+beforeAll(async () => {
+  await initWasm()
+})
+
+describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless StoredRules.flow persistence in real Rust WASM', () => {
+  it('splicing + on Trigger 1 -> Set Value while Trigger 2 & Match All exist compiles cleanly into 2 exact WASM-valid shape-2 rules', () => {
+    const values = pageExpressionValues()
+    let g = createEmptyFlowGraph('splice-wasm', 'rules')
+    g.name = 'Spliced branch with shared guard'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const t2 = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_CONFIDENCE },
+            event: 'changed',
+          },
+        ],
+        values,
+      }),
+    )
+    const c1 = must(addNode(t2.graph, 'condition', { values }))
+    const c2 = must(addNode(c1.graph, 'condition', { values }))
+    const gate = must(
+      addNode(c2.graph, 'logic_gate', { gateOp: 'and', values }),
+    )
+    const setB = must(addNode(gate.graph, 'set', { values }))
+    g = updateNode(setB.graph, setB.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_TOTAL },
+            value: { kind: 'literal', valueType: 'float', value: 99 },
+          }
+        : n,
+    )
+    g = updateNode(g, c1.nodeId, (n) =>
+      n.kind === 'condition' && n.row.kind === 'compare'
+        ? {
+            ...n,
+            row: {
+              ...n.row,
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+            },
+          }
+        : n,
+    )
+    g = updateNode(g, c2.nodeId, (n) =>
+      n.kind === 'condition' && n.row.kind === 'compare'
+        ? {
+            ...n,
+            row: {
+              ...n.row,
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 50 },
+            },
+          }
+        : n,
+    )
+    const sp1 = must(
+      spawnValueForPort(
+        g,
+        c1.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    )
+    const sp2 = must(
+      spawnValueForPort(
+        sp1.graph,
+        c2.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_CONFIDENCE } },
+        undefined,
+        values,
+      ),
+    )
+    g = sp2.graph
+    g = connectPorts(g, c1.nodeId, 'out', gate.nodeId, 'in:0', values)
+    g = connectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values)
+    g = connectPorts(g, gate.nodeId, 'out', setB.nodeId, 'gate', values)
+    g = connectPorts(g, 'n1', 'out', setB.nodeId, 'gate', values)
+    g = connectPorts(g, t2.nodeId, 'out', setB.nodeId, 'gate', values)
+
+    // Splice `Set A (#Progress = 1)` onto `Trigger 1 -> Set B`!
+    const t1Edge = must(
+      g.edges.find(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === 'n1' &&
+          e.toNodeId === setB.nodeId,
+      ),
+    )
+    const setStep = must(
+      insertableStepsBetween(g, t1Edge.id, values).find(
+        (s) => s.kind === 'set',
+      ),
+    )
+    const spliced = must(insertStepOnEdge(g, t1Edge.id, setStep, values))
+    g = updateNode(spliced.graph, spliced.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 1 },
+          }
+        : n,
+    )
+
+    // Under DR-0078 (`FR-AUTO-241`–`FR-AUTO-243`), each trigger has its own single `on` block,
+    // and the shared converged branch `setB` (reached by both triggers while `spliced` is only
+    // under T1) is extracted into a reusable non-recursive helper `fn branch_1()`:
+    // fn branch_1() { if #Status == "Ready" && #Confidence >= 50 { #Total = 99; } }
+    // on #Status.changed { #Progress = 1; branch_1(); }
+    // on #Confidence.changed { branch_1(); }
+    const { draft, ruleNodeMap, functionNodeMap } = compileFlowWithMap(
+      g,
+      values,
+    )
+    assertAllDraftXmlCanonical(draft)
+    expect(draft.functions).toHaveLength(1)
+    expect(draft.functions?.[0].name).toBe('branch_1')
+    expect(functionNodeMap.branch_1.entryNodeId).toBe(setB.nodeId)
+
+    expect(draft.rules).toHaveLength(2)
+    expect(draft.rules[0].if).toEqual([])
+    expect(draft.rules[0].actions).toHaveLength(2)
+    expect(draft.rules[0].actions[1]).toEqual({
+      kind: 'invoke',
+      function: 'branch_1',
+    })
+    expect(ruleNodeMap[0].triggerIds).toEqual(['n1'])
+    expect(ruleNodeMap[0].actionIds).toEqual([spliced.nodeId, setB.nodeId])
+
+    expect(draft.rules[1].if).toEqual([])
+    expect(draft.rules[1].actions).toEqual([
+      { kind: 'invoke', function: 'branch_1' },
+    ])
+    expect(ruleNodeMap[1].triggerIds).toEqual([t2.nodeId])
+    expect(ruleNodeMap[1].actionIds).toEqual([setB.nodeId])
+
+    // Passes real Rust WASM analysis with 0 problems (and 0 false FR-AUTO-198 conflicts)!
+    const report = analyzeWithPageHandles(draft)
+    expect(report.unread).toBeUndefined()
+    expect(report.problems).toEqual([])
+    expect(report.listing).toContain('fn branch_1() {')
+    expect(report.listing).toContain('branch_1();')
+    expect(graphProblems(g, values)).toEqual([])
+  })
+
+  it('persists unconnected draft blocks, custom fan-out, and per-action guards losslessly through WasmCrdtDocument without code-to-graph reconstruction', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    writePageProperty(page, DOC, 'Total', { type: 'float', value: 0 })
+    writePageProperty(page, DOC, 'Progress', { type: 'integer', value: 0 })
+
+    const props = propertiesById(page)
+    const statusId = must(props.find((p) => p.name === 'Status')?.id)
+    const totalId = must(props.find((p) => p.name === 'Total')?.id)
+    const progressId = must(props.find((p) => p.name === 'Progress')?.id)
+
+    // Build custom fan-out + per-action guards:
+    // T1 (#Status changed) -> Set #Total (When: C1) -> Set #Progress (When: C2)
+    // PLUS unconnected draft blocks (ValueSource, empty Condition, empty LogicGate, empty Set, empty Trigger)
+    let g = createEmptyFlowGraph('crdt-flow-persist', 'rules')
+    g.name = 'Custom fan-out + drafts'
+    g = setNodePosition(g, 'n1', { x: 60, y: 80 })
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const valStatus = must(
+      addNode(g, 'value_source', {
+        pos: { x: 60, y: 240 },
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: statusId } },
+      }),
+    )
+    const c1 = must(
+      addNode(valStatus.graph, 'condition', {
+        pos: { x: 340, y: 240 },
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Done' },
+        },
+      }),
+    )
+    const c2 = must(
+      addNode(c1.graph, 'condition', {
+        pos: { x: 340, y: 400 },
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'neq',
+          right: { kind: 'literal', valueType: 'string', value: '' },
+        },
+      }),
+    )
+    const a1 = must(
+      addNode(c2.graph, 'set', {
+        pos: { x: 660, y: 80 },
+        afterNodeId: 'n1',
+      }),
+    )
+    const a2 = must(
+      addNode(a1.graph, 'set', {
+        pos: { x: 1000, y: 80 },
+        afterNodeId: a1.nodeId,
+      }),
+    )
+    g = updateNode(a2.graph, a1.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: totalId },
+            value: { kind: 'literal', valueType: 'float', value: 100 },
+          }
+        : n,
+    )
+    g = updateNode(g, a2.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: progressId },
+            value: { kind: 'literal', valueType: 'integer', value: 100 },
+          }
+        : n,
+    )
+    g = connectPorts(g, valStatus.nodeId, 'out', c1.nodeId, 'left')
+    g = connectPorts(g, valStatus.nodeId, 'out', c2.nodeId, 'left')
+    g = connectPorts(g, c1.nodeId, 'out', a1.nodeId, 'gate')
+    g = connectPorts(g, c2.nodeId, 'out', a2.nodeId, 'gate')
+
+    // Unconnected draft cards on the canvas!
+    const draftCond = must(addNode(g, 'condition', { pos: { x: 40, y: 560 } }))
+    const draftGate = must(
+      addNode(draftCond.graph, 'logic_gate', {
+        pos: { x: 460, y: 560 },
+        gateOp: 'or',
+      }),
+    )
+    const draftSet = must(
+      addNode(draftGate.graph, 'set', { pos: { x: 760, y: 560 } }),
+    )
+    const draftTrig = must(
+      addNode(draftSet.graph, 'trigger', { pos: { x: 40, y: 720 } }),
+    )
+    g = draftTrig.graph
+
+    // Client checks pass with 0 problems despite unconnected draft cards!
+    expect(graphProblems(g)).toEqual([])
+
+    const compiled = compileFlowToRules(g)
+    assertAllDraftXmlCanonical(compiled)
+    // Under DR-0078 (`FR-AUTO-240`), per-action guard chain from ONE trigger compiles
+    // cleanly into ONE single `on #Status.changed` rule with nested `if`:
+    // on #Status.changed { if C1 { Set Total = 100; if C2 { Set Progress = 100; } } }
+    expect(compiled.rules).toHaveLength(1)
+    expect(compiled.rules[0].if).toHaveLength(1)
+    expect(compiled.rules[0].actions).toHaveLength(2)
+    expect(compiled.rules[0].actions[0].kind).toBe('set')
+    expect(compiled.rules[0].actions[1].kind).toBe('if')
+    expect(compiled.flow?.v).toBe(1)
+    expect(compiled.flow?.nodes).toHaveLength(Object.keys(g.nodes).length)
+
+    // Save into REAL WasmCrdtDocument -> analyze -> reload -> hydrate!
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        '{}',
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.unread).toBeUndefined()
+    expect(report.problems).toEqual([])
+
+    page.setAutomation('crdt-flow-persist', JSON.stringify(stored))
+    const reloadedAuto = must(
+      parseAutomations(page.automations()).find(
+        ([id]) => id === 'crdt-flow-persist',
+      )?.[1],
+    )
+    const reloadedDraft = rulesDraftFromAutomation(
+      'crdt-flow-persist',
+      reloadedAuto,
+    )
+    expect(reloadedDraft.flow).toBeDefined()
+
+    const hydrated = hydrateFlowGraph(reloadedDraft)
+    // Exact lossless restoration: EVERY node ID, EVERY coordinate, EVERY edge, AND EVERY unconnected draft card!
+    expect(hydrated.nextId).toBe(g.nextId)
+    expect(hydrated.nodes).toEqual(g.nodes)
+    expect(hydrated.edges).toEqual(g.edges)
+    expect(hydrated.nodes[draftCond.nodeId]?.pos).toEqual(
+      g.nodes[draftCond.nodeId]?.pos,
+    )
+    expect(hydrated.nodes[draftGate.nodeId]?.pos).toEqual(
+      g.nodes[draftGate.nodeId]?.pos,
+    )
+    expect(hydrated.nodes[draftSet.nodeId]?.pos).toEqual(
+      g.nodes[draftSet.nodeId]?.pos,
+    )
+    expect(hydrated.nodes[draftTrig.nodeId]?.pos).toEqual(
+      g.nodes[draftTrig.nodeId]?.pos,
+    )
+    expect(compileFlowToRules(hydrated)).toEqual(compiled)
+  })
+
+  it('compiles unified When (bool) topologies (Trigger->Condition->Action, AND(Trigger,Cond), OR(T1,T2), Action->Cond->Action) through real Rust WASM', () => {
+    const values = pageExpressionValues()
+
+    // 1. Linear Trigger (When) -> Condition (When) -> Set Value (When)
+    let linear = createEmptyFlowGraph('when-linear', 'rules')
+    linear.name = 'Linear When chain'
+    linear = updateNode(linear, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const cond1 = must(addNode(linear, 'condition', { values }))
+    linear = updateNode(cond1.graph, cond1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'empty' },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Done' },
+            },
+          }
+        : n,
+    )
+    linear = must(
+      spawnValueForPort(
+        linear,
+        cond1.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const set1 = must(addNode(linear, 'set', { values }))
+    linear = updateNode(set1.graph, set1.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 100 },
+          }
+        : n,
+    )
+    linear = connectPorts(linear, 'n1', 'out', cond1.nodeId, 'gate', values)
+    linear = connectPorts(
+      linear,
+      cond1.nodeId,
+      'out',
+      set1.nodeId,
+      'gate',
+      values,
+    )
+    const compiledLinear = compileFlowToRules(linear, values)
+    assertAllDraftXmlCanonical(compiledLinear)
+    expect(compiledLinear.rules).toHaveLength(1)
+    expect(compiledLinear.rules[0].if).toHaveLength(1)
+    expect(compiledLinear.rules[0].actions).toHaveLength(1)
+    expect(analyzeWithPageHandles(compiledLinear).problems).toEqual([])
+
+    // 2. Trigger + Condition -> AND Gate -> Set Value (When)
+    let andFlow = createEmptyFlowGraph('when-and', 'rules')
+    andFlow.name = 'AND Trigger + Condition'
+    andFlow = updateNode(andFlow, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const cAnd = must(addNode(andFlow, 'condition', { values }))
+    andFlow = updateNode(cAnd.graph, cAnd.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'empty' },
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 80 },
+            },
+          }
+        : n,
+    )
+    andFlow = must(
+      spawnValueForPort(
+        andFlow,
+        cAnd.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_CONFIDENCE } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const gateAnd = must(
+      addNode(andFlow, 'logic_gate', { gateOp: 'and', values }),
+    )
+    const setAnd = must(addNode(gateAnd.graph, 'set', { values }))
+    andFlow = updateNode(setAnd.graph, setAnd.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 100 },
+          }
+        : n,
+    )
+    andFlow = connectPorts(andFlow, 'n1', 'out', gateAnd.nodeId, 'in:0', values)
+    andFlow = connectPorts(
+      andFlow,
+      cAnd.nodeId,
+      'out',
+      gateAnd.nodeId,
+      'in:1',
+      values,
+    )
+    andFlow = connectPorts(
+      andFlow,
+      gateAnd.nodeId,
+      'out',
+      setAnd.nodeId,
+      'gate',
+      values,
+    )
+    const compiledAnd = compileFlowToRules(andFlow, values)
+    assertAllDraftXmlCanonical(compiledAnd)
+    expect(compiledAnd.rules).toHaveLength(1)
+    expect(compiledAnd.rules[0].if).toHaveLength(1)
+    expect(analyzeWithPageHandles(compiledAnd).problems).toEqual([])
+
+    // 3. Trigger 1 + Trigger 2 -> OR Gate -> Set Value (When)
+    let orFlow = createEmptyFlowGraph('when-or-triggers', 'rules')
+    orFlow.name = 'OR Triggers'
+    orFlow = updateNode(orFlow, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const tOr2 = must(
+      addNode(orFlow, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_CONFIDENCE },
+            event: 'changed',
+          },
+        ],
+        values,
+      }),
+    )
+    const gateOr = must(
+      addNode(tOr2.graph, 'logic_gate', { gateOp: 'or', values }),
+    )
+    const setOr = must(addNode(gateOr.graph, 'set', { values }))
+    orFlow = updateNode(setOr.graph, setOr.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 50 },
+          }
+        : n,
+    )
+    orFlow = connectPorts(orFlow, 'n1', 'out', gateOr.nodeId, 'in:0', values)
+    orFlow = connectPorts(
+      orFlow,
+      tOr2.nodeId,
+      'out',
+      gateOr.nodeId,
+      'in:1',
+      values,
+    )
+    orFlow = connectPorts(
+      orFlow,
+      gateOr.nodeId,
+      'out',
+      setOr.nodeId,
+      'gate',
+      values,
+    )
+    const compiledOr = compileFlowToRules(orFlow, values)
+    assertAllDraftXmlCanonical(compiledOr)
+    expect(compiledOr.rules).toHaveLength(1)
+    expect(compiledOr.rules[0].if).toHaveLength(0)
+    expect(compiledOr.rules[0].actions).toHaveLength(1)
+    expect(analyzeWithPageHandles(compiledOr).problems).toEqual([])
+  })
+
+  it('imports legacy shape-2 automations without `flow` (Cron example + legacy ui.nodes migration) cleanly and upgrades on save', () => {
+    const values = pageExpressionValues()
+    const cronDraft: RulesDraft = {
+      id: 'cron-legacy',
+      name: 'Weekday review',
+      enabled: true,
+      rules: [
+        {
+          on: '<expression v="1">schedule(&quot;0 9 * * 1-5&quot;, &quot;Europe/Berlin&quot;)</expression>',
+          if: [
+            `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/> == &quot;Ready&quot; &amp;&amp; <value doc="${DOC}" property="${PROP_CONFIDENCE}"/> &gt;= 50</expression>`,
+          ],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_STATUS },
+              value: '<expression v="1">&quot;Reviewed&quot;</expression>',
+            },
+          ],
+        },
+      ],
+      ui: {
+        nodes: {
+          'r0:gate:0': { x: 760, y: 260 },
+        },
+      },
+    }
+
+    assertAllDraftXmlCanonical(cronDraft)
+    const imported = hydrateFlowGraph(cronDraft, values)
+
+    const triggers = Object.values(imported.nodes).filter(
+      (n) => n.kind === 'trigger',
+    )
+    const vals = Object.values(imported.nodes).filter(
+      (n) => n.kind === 'value_source',
+    )
+    const conds = Object.values(imported.nodes).filter(
+      (n) => n.kind === 'condition',
+    )
+    const gates = Object.values(imported.nodes).filter(
+      (n) => n.kind === 'logic_gate',
+    )
+    const sets = Object.values(imported.nodes).filter((n) => n.kind === 'set')
+
+    expect(triggers).toHaveLength(1)
+    // `#Status` (shared by Cond 1 and Set:target), `#Confidence`, and `"Reviewed"` (Set:value).
+    expect(vals).toHaveLength(3)
+    expect(conds).toHaveLength(2)
+    expect(gates).toHaveLength(1)
+    expect(sets).toHaveLength(1)
+    // Legacy `ui.nodes['r0:gate:0']` migrated cleanly onto the imported gate!
+    expect(gates[0].pos).toEqual({ x: 760, y: 260 })
+    expect(nodeSummary(conds[0], values, imported)).toBe('equals "Ready"')
+    expect(nodeSummary(conds[1], values, imported)).toBe('greater or equal 50')
+    expect(nodeSummary(gates[0], values, imported)).toBe('Match All (AND)')
+
+    const compiled = compileFlowToRules(imported, values)
+    assertAllDraftXmlCanonical(compiled)
+    expect(compiled.rules[0].if).toHaveLength(2)
+    expect(compiled.flow?.v).toBe(1)
+    expect(analyzeWithPageHandles(compiled).problems).toEqual([])
+
+    // Saving & reloading now hydrates directly from `flow`!
+    const stored = automationFromRulesDraft(compiled)
+    const back = hydrateFlowGraph(
+      rulesDraftFromAutomation('cron-legacy', stored),
+      values,
+    )
+    expect(back.nodes).toEqual(imported.nodes)
+    expect(back.edges).toEqual(imported.edges)
+    expect(compileFlowToRules(back, values)).toEqual(compiled)
+  })
+})
+
+describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-AUTO-229–FR-AUTO-237)', () => {
+  it('round-trips nested boolean trees ((A && B) || C, !(A || B), !(A)) with 0 WASM problems', () => {
+    const values = pageExpressionValues()
+    const statusAttr = { doc: DOC, property: PROP_STATUS }
+    const progAttr = { doc: DOC, property: PROP_PROGRESS }
+
+    const buildBase = (id: string) => {
+      let g = createEmptyFlowGraph(id, 'rules')
+      g.name = id
+      g = updateNode(g, 'n1', (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                { kind: 'value_change', attrs: statusAttr, event: 'changed' },
+              ],
+            }
+          : n,
+      )
+      const act = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+      g = updateNode(act.graph, act.nodeId, (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_TOTAL },
+              value: { kind: 'literal', valueType: 'float', value: 1 },
+            }
+          : n,
+      )
+      return { graph: g, actId: act.nodeId }
+    }
+
+    // 1. (A && B) || C
+    const b1 = buildBase('bool-or-and')
+    let g1 = b1.graph
+    const vStatus = must(
+      addNode(g1, 'value_source', {
+        ref: { kind: 'page_value', attrs: statusAttr },
+        values,
+      }),
+    )
+    const vProg = must(
+      addNode(vStatus.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: progAttr },
+        values,
+      }),
+    )
+    const cA = must(
+      addNode(vProg.graph, 'condition', {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+        },
+        values,
+      }),
+    )
+    const cB = must(
+      addNode(cA.graph, 'condition', {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'gte',
+          right: { kind: 'literal', valueType: 'integer', value: 50 },
+        },
+        values,
+      }),
+    )
+    const cC = must(
+      addNode(cB.graph, 'condition', {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Override' },
+        },
+        values,
+      }),
+    )
+    const andGate = must(
+      addNode(cC.graph, 'logic_gate', { gateOp: 'and', values }),
+    )
+    const orGate = must(
+      addNode(andGate.graph, 'logic_gate', { gateOp: 'or', values }),
+    )
+    g1 = orGate.graph
+    g1 = connectPorts(g1, vStatus.nodeId, 'out', cA.nodeId, 'left', values)
+    g1 = connectPorts(g1, vProg.nodeId, 'out', cB.nodeId, 'left', values)
+    g1 = connectPorts(g1, vStatus.nodeId, 'out', cC.nodeId, 'left', values)
+    g1 = connectPorts(g1, cA.nodeId, 'out', andGate.nodeId, 'in:0', values)
+    g1 = connectPorts(g1, cB.nodeId, 'out', andGate.nodeId, 'in:1', values)
+    g1 = connectPorts(g1, andGate.nodeId, 'out', orGate.nodeId, 'in:0', values)
+    g1 = connectPorts(g1, cC.nodeId, 'out', orGate.nodeId, 'in:1', values)
+    g1 = connectPorts(g1, orGate.nodeId, 'out', b1.actId, 'gate', values)
+
+    const comp1 = compileFlowToRules(g1, values)
+    assertAllDraftXmlCanonical(comp1)
+    expect(comp1.rules[0].if).toHaveLength(1)
+    expect(comp1.rules[0].if[0]).toContain('&amp;&amp;')
+    expect(comp1.rules[0].if[0]).toContain(' || ')
+    expect(analyzeWithPageHandles(comp1).problems).toEqual([])
+    // Verify BOTH lossless `flow` hydration AND legacy one-time import (without `flow`)!
+    expect(compileFlowToRules(hydrateFlowGraph(comp1, values), values)).toEqual(
+      comp1,
+    )
+    const legacy1 = hydrateFlowGraph({ ...comp1, flow: undefined }, values)
+    expect(
+      Object.values(legacy1.nodes).filter((n) => n.kind === 'condition'),
+    ).toHaveLength(3)
+    expect(
+      Object.values(legacy1.nodes).filter((n) => n.kind === 'logic_gate'),
+    ).toHaveLength(2)
+    expect(compileFlowToRules(legacy1, values).rules).toEqual(comp1.rules)
+
+    // 2. !(A || B)
+    const b2 = buildBase('bool-not-or')
+    let g2 = b2.graph
+    const v2 = must(
+      addNode(g2, 'value_source', {
+        ref: { kind: 'page_value', attrs: statusAttr },
+        values,
+      }),
+    )
+    const n1 = must(
+      addNode(v2.graph, 'condition', {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Done' },
+        },
+        values,
+      }),
+    )
+    const n2 = must(
+      addNode(n1.graph, 'condition', {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Archived' },
+        },
+        values,
+      }),
+    )
+    const or2 = must(addNode(n2.graph, 'logic_gate', { gateOp: 'or', values }))
+    const not2 = must(
+      addNode(or2.graph, 'logic_gate', { gateOp: 'not', values }),
+    )
+    g2 = connectPorts(not2.graph, v2.nodeId, 'out', n1.nodeId, 'left', values)
+    g2 = connectPorts(g2, v2.nodeId, 'out', n2.nodeId, 'left', values)
+    g2 = connectPorts(g2, n1.nodeId, 'out', or2.nodeId, 'in:0', values)
+    g2 = connectPorts(g2, n2.nodeId, 'out', or2.nodeId, 'in:1', values)
+    g2 = connectPorts(g2, or2.nodeId, 'out', not2.nodeId, 'in:0', values)
+    g2 = connectPorts(g2, not2.nodeId, 'out', b2.actId, 'gate', values)
+    const comp2 = compileFlowToRules(g2, values)
+    assertAllDraftXmlCanonical(comp2)
+    expect(comp2.rules[0].if[0]).toContain('!(')
+    expect(analyzeWithPageHandles(comp2).problems).toEqual([])
+    expect(
+      compileFlowToRules(
+        hydrateFlowGraph({ ...comp2, flow: undefined }, values),
+        values,
+      ).rules,
+    ).toEqual(comp2.rules)
+  })
+
+  it('splices bidirectional string_op and math/clamp steps onto wires and passes real Rust WASM with 0 problems', () => {
+    const values = pageExpressionValues()
+
+    for (const opId of ['str:trim', 'str:lower', 'str:upper'] as const) {
+      let g = createEmptyFlowGraph(`splice-${opId}`, 'rules')
+      g.name = `Splice ${opId}`
+      g = updateNode(g, 'n1', (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      )
+      const act = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+      g = updateNode(act.graph, act.nodeId, (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_STATUS } }
+          : n,
+      )
+      const sp = must(
+        spawnValueForPort(
+          g,
+          act.nodeId,
+          'value',
+          { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+          undefined,
+          values,
+        ),
+      )
+      const step = must(
+        insertableStepsBetween(sp.graph, sp.edgeId, values).find(
+          (s) => s.id === opId,
+        ),
+      )
+      const spliced = must(insertStepOnEdge(sp.graph, sp.edgeId, step, values))
+      const compiled = compileFlowToRules(spliced.graph, values)
+      assertAllDraftXmlCanonical(compiled)
+      expect(analyzeWithPageHandles(compiled).problems).toEqual([])
+      expect(
+        compileFlowToRules(
+          hydrateFlowGraph({ ...compiled, flow: undefined }, values),
+          values,
+        ).rules,
+      ).toEqual(compiled.rules)
+    }
+
+    for (const opId of [
+      'math:add',
+      'math:round',
+      'math:abs',
+      'math:clamp',
+    ] as const) {
+      let gm = createEmptyFlowGraph(`splice-${opId}`, 'rules')
+      gm.name = `Splice ${opId}`
+      gm = updateNode(gm, 'n1', (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_CONFIDENCE },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      )
+      const setM = must(addNode(gm, 'set', { afterNodeId: 'n1', values }))
+      gm = updateNode(setM.graph, setM.nodeId, (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_PROGRESS } }
+          : n,
+      )
+      const sp = must(
+        spawnValueForPort(
+          gm,
+          setM.nodeId,
+          'value',
+          {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: PROP_CONFIDENCE },
+          },
+          undefined,
+          values,
+        ),
+      )
+      const step = must(
+        insertableStepsBetween(sp.graph, sp.edgeId, values).find(
+          (s) => s.id === opId,
+        ),
+      )
+      const spliced = must(insertStepOnEdge(sp.graph, sp.edgeId, step, values))
+      const compiled = compileFlowToRules(spliced.graph, values)
+      assertAllDraftXmlCanonical(compiled)
+      expect(analyzeWithPageHandles(compiled).problems).toEqual([])
+      expect(
+        compileFlowToRules(
+          hydrateFlowGraph({ ...compiled, flow: undefined }, values),
+          values,
+        ).rules,
+      ).toEqual(compiled.rules)
+    }
+  })
+
+  it('round-trips shared converging triggers, same-value multi-events, and independent exclusive branches in real Rust WASM (FR-AUTO-236)', () => {
+    const values = pageExpressionValues()
+
+    // 1. Shared branch: 2 triggers converging onto 1 action
+    let shared = createEmptyFlowGraph('shared-branch', 'rules')
+    shared.name = 'Shared trigger branch'
+    shared = updateNode(shared, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const t2 = must(
+      addNode(shared, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_PROGRESS },
+            event: 'changed',
+          },
+        ],
+        values,
+      }),
+    )
+    const act = must(addNode(t2.graph, 'set', { afterNodeId: 'n1', values }))
+    shared = connectPorts(
+      act.graph,
+      t2.nodeId,
+      'out',
+      act.nodeId,
+      'gate',
+      values,
+    )
+    shared = updateNode(shared, act.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_TOTAL },
+            value: { kind: 'literal', valueType: 'float', value: 42 },
+          }
+        : n,
+    )
+
+    const compiledShared = compileFlowToRules(shared, values)
+    assertAllDraftXmlCanonical(compiledShared)
+    expect(compiledShared.rules).toHaveLength(1)
+    expect(analyzeWithPageHandles(compiledShared).problems).toEqual([])
+
+    const legacyShared = hydrateFlowGraph(
+      { ...compiledShared, flow: undefined },
+      values,
+    )
+    const legacyAct = must(
+      Object.values(legacyShared.nodes).find((n) => n.kind === 'set'),
+    )
+    expect(reachingTriggers(legacyShared, legacyAct.id)).toHaveLength(2)
+    expect(compileFlowToRules(legacyShared, values).rules).toEqual(
+      compiledShared.rules,
+    )
+
+    // 2. Same-value multi-event header (`#Tasks.added, #Tasks.removed` + `added(#Tasks)`)
+    const sameValueDraft: RulesDraft = {
+      id: 'same-val-multi',
+      name: 'Checklist delta',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value block="${CHECKLIST_TASKS}" doc="${DOC}"/>.added, <value block="${CHECKLIST_TASKS}" doc="${DOC}"/>.removed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_PROGRESS },
+              value: `<expression v="1"><value block="${CHECKLIST_TASKS}" doc="${DOC}" of="added"/>.count()</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+    assertAllDraftXmlCanonical(sameValueDraft)
+    expect(analyzeWithPageHandles(sameValueDraft).problems).toEqual([])
+    const sameValGraph = hydrateFlowGraph(sameValueDraft, values)
+    const svAct = must(
+      Object.values(sameValGraph.nodes).find((n) => n.kind === 'set'),
+    )
+    expect(reachingTriggers(sameValGraph, svAct.id)).toHaveLength(2)
+    expect(triggerScopeOf(sameValGraph, svAct.id, values)).not.toBeNull()
+    expect(graphProblems(sameValGraph, values)).toEqual([])
+    expect(
+      availableDataPills(sameValGraph, svAct.id, values)
+        .filter((p) => p.group === 'trigger')
+        .map((p) => p.label),
+    ).toContain('added(#Tasks)')
+    expect(compileFlowToRules(sameValGraph, values).rules).toEqual(
+      sameValueDraft.rules,
+    )
+  })
+
+  it('round-trips schedules, Stage 3 column/field/dict triggers, Filter Rows + all 16 column aggregations, For-Each, Templates, If/Else, Clear (), Formula mode, and lossless Rhai', () => {
+    // 1. All schedule modes
+    const schedules = [
+      scheduleFromTrigger({ kind: 'schedule', every_minutes: 60 }),
+      scheduleFromTrigger({ kind: 'schedule', every_minutes: 1440 }),
+      scheduleFromTrigger({
+        kind: 'schedule',
+        cron: '0 9 * * *',
+        time_zone: 'UTC',
+      }),
+      scheduleFromTrigger({
+        kind: 'schedule',
+        cron: '30 8 * * 1-5',
+        time_zone: 'Europe/Paris',
+      }),
+      scheduleFromTrigger({
+        kind: 'schedule',
+        at: '2027-01-15T10:00',
+        time_zone: 'Europe/Lisbon',
+      }),
+    ]
+    for (const schedule of schedules) {
+      const xml = compileHeaderToXml([{ kind: 'schedule', schedule }])
+      assertCanonicalWasmXml(xml)
+      const back = decompileHeader(xml)
+      expect(back).toHaveLength(1)
+      expect(compileHeaderToXml(back)).toBe(xml)
+    }
+
+    // 2. Stage 3 column/field/dict triggers
+    const events: TriggerEvent[] = [
+      {
+        kind: 'value_change',
+        attrs: { doc: DOC, block: TABLE_EXPENSES },
+        column: COL_AMOUNT,
+        event: 'changed',
+      },
+      {
+        kind: 'value_change',
+        attrs: { doc: DOC, block: CHECKLIST_TASKS },
+        field: 'checked',
+        event: 'changed',
+      },
+      {
+        kind: 'value_change',
+        attrs: { doc: DOC, property: PROP_META },
+        keys: ['owner', 'email'],
+        event: 'changed',
+      },
+    ]
+    const evXml = compileHeaderToXml(events)
+    assertCanonicalWasmXml(evXml)
+    expect(decompileHeader(evXml)).toEqual(events)
+
+    // 3. Filter Rows + all 16 column aggregations via explicit data wires!
+    const ops: Array<{ op: AggregateOp; param?: string | number }> = [
+      { op: 'sum' },
+      { op: 'avg' },
+      { op: 'min' },
+      { op: 'max' },
+      { op: 'median' },
+      { op: 'percentile', param: 90 },
+      { op: 'count' },
+      { op: 'unique' },
+      { op: 'join', param: ', ' },
+      { op: 'first' },
+      { op: 'last' },
+      { op: 'sort' },
+      { op: 'reverse' },
+      { op: 'take', param: 5 },
+      { op: 'all' },
+      { op: 'any' },
+    ]
+    for (const { op, param } of ops) {
+      let g = createEmptyFlowGraph(`agg-${op}`, 'rules')
+      g.name = `Aggregate ${op}`
+      g = updateNode(g, 'n1', (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, block: TABLE_EXPENSES },
+                  column: COL_AMOUNT,
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      )
+      const valExp = must(
+        addNode(g, 'value_source', {
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, block: TABLE_EXPENSES },
+          },
+        }),
+      )
+      const filter = must(
+        addNode(valExp.graph, 'filter_rows', {
+          transformConfig: {
+            kind: 'filter_rows',
+            source: null,
+            itemName: 'row',
+            predicate: {
+              combinator: 'and',
+              rows: [
+                {
+                  kind: 'compare',
+                  id: 'row-0',
+                  left: {
+                    kind: 'ref',
+                    ref: {
+                      kind: 'item_field',
+                      item: 'row',
+                      column: COL_CATEGORY,
+                    },
+                  },
+                  operator: 'eq',
+                  right: {
+                    kind: 'literal',
+                    valueType: 'string',
+                    value: 'Travel',
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      )
+      const agg = must(
+        addNode(filter.graph, 'column_aggregate', {
+          transformConfig: {
+            kind: 'column_aggregate',
+            source: null,
+            column: COL_AMOUNT,
+            op,
+            ...(param !== undefined ? { param } : {}),
+          },
+        }),
+      )
+      const set = must(addNode(agg.graph, 'set', { afterNodeId: 'n1' }))
+      g = updateNode(set.graph, set.nodeId, (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TOTAL } }
+          : n,
+      )
+      g = connectPorts(g, valExp.nodeId, 'out', filter.nodeId, 'source')
+      g = connectPorts(g, filter.nodeId, 'out', agg.nodeId, 'source')
+      g = connectPorts(g, agg.nodeId, 'out', set.nodeId, 'value')
+
+      const compiled = compileFlowToRules(g)
+      assertAllDraftXmlCanonical(compiled)
+      const legacy = hydrateFlowGraph({ ...compiled, flow: undefined })
+      expect(
+        Object.values(legacy.nodes).filter((n) => n.kind === 'transform'),
+      ).toHaveLength(2)
+      expect(compileFlowToRules(legacy).rules).toEqual(compiled.rules)
+    }
+
+    // 4. Lossless arbitrary multi-statement Rhai + Formula mode + empty template
+    const customXml = `<expression v="1">let x = <value doc="${DOC}" property="${PROP_PROGRESS}"/> * 2; x + 1</expression>`
+    const customCondXml = `<expression v="1">let rem = <value doc="${DOC}" property="${PROP_PROGRESS}"/> % 2; rem == 0</expression>`
+    const customDraft: RulesDraft = {
+      id: 'custom-1',
+      name: 'Handwritten Rhai',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_PROGRESS}"/>.changed</expression>`,
+          if: [customCondXml],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_TOTAL },
+              value: customXml,
+            },
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_OWNER },
+              value: `<expression v="1"><user id="${USER_ADA}"/></expression>`,
+            },
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_DUE },
+              value: '<expression v="1">()</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    assertAllDraftXmlCanonical(customDraft)
+    const importedCustom: FlowGraph = hydrateFlowGraph(customDraft)
+    expect(compileFlowToRules(importedCustom).rules).toEqual(customDraft.rules)
+
+    const formulaDraft: RulesDraft = {
+      id: 'formula-1',
+      name: 'Auto total',
+      enabled: true,
+      rules: [
+        {
+          on: '',
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_TOTAL },
+              value: `<expression v="1"><value doc="${DOC}" property="${PROP_PROGRESS}"/></expression>`,
+            },
+          ],
+        },
+      ],
+    }
+    const formulaGraph = hydrateFlowGraph(formulaDraft, undefined, ['Progress'])
+    expect(formulaGraph.mode).toBe('formula')
+    expect(
+      Object.values(formulaGraph.nodes).some(
+        (n) => n.kind === 'formula_source',
+      ),
+    ).toBe(true)
+    expect(compileFlowToRules(formulaGraph).rules).toEqual(formulaDraft.rules)
+
+    const emptyTplXml = compileSlotToXml(
+      { kind: 'template', segments: [] },
+      formulaGraph,
+    )
+    assertCanonicalWasmXml(emptyTplXml)
+    expect(emptyTplXml).toBe('<expression v="1"><template/></expression>')
+  })
+
+  it('round-trips first-class Plugin Queries (weather.current(city).temperature) + Plugin Commands (slack.post) with real Rust WASM (FR-AUTO-130–FR-AUTO-138)', () => {
+    const catalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Current weather for a city',
+              params: [{ name: 'city', type: { type: 'string' } }],
+              returns: {
+                type: 'record',
+                fields: {
+                  temperature: { type: 'float' },
+                  summary: { type: 'string' },
+                },
+              },
+            },
+          ],
+        },
+        {
+          alias: 'slack',
+          name: 'Slack',
+          functions: [
+            {
+              name: 'post',
+              wit_name: 'post',
+              kind: 'command',
+              about: 'Post a message to a channel',
+              params: [
+                { name: 'channel', type: { type: 'string' } },
+                { name: 'text', type: { type: 'string' } },
+              ],
+              returns: {
+                type: 'record',
+                fields: { ts: { type: 'string' } },
+              },
+            },
+          ],
+        },
+      ],
+    }
+    setPluginCatalog(JSON.stringify(catalog))
+    const values = pageExpressionValues()
+
+    let g = createEmptyFlowGraph('plugin-query-and-cmd', 'rules')
+    g.name = 'Morning weather alert'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: scheduleFromTrigger({
+                  kind: 'schedule',
+                  every_minutes: 1440,
+                }),
+              },
+            ],
+          }
+        : n,
+    )
+
+    // Value(#Status) -> weather.current(city).temperature -> Condition (>= 25) -> slack.post -> Set #Total & Set #Status
+    const cityVal = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const tempQuery = must(
+      addNode(cityVal.graph, 'plugin_query', {
+        transformConfig: {
+          kind: 'plugin_query',
+          pluginAlias: 'weather',
+          functionName: 'current',
+          args: [{ kind: 'empty' }],
+          field: 'temperature',
+        },
+        values,
+        catalog,
+      }),
+    )
+    const hotCond = must(
+      addNode(tempQuery.graph, 'condition', {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'gte',
+          right: { kind: 'literal', valueType: 'float', value: 25 },
+        },
+        values,
+      }),
+    )
+    const slackCall = must(
+      addNode(hotCond.graph, 'call', {
+        afterNodeId: 'n1',
+        values,
+        catalog,
+      }),
+    )
+    g = updateNode(
+      slackCall.graph,
+      slackCall.nodeId,
+      (n) =>
+        n.kind === 'call'
+          ? {
+              ...n,
+              pluginAlias: 'slack',
+              functionName: 'post',
+              args: [
+                { kind: 'literal', valueType: 'string', value: '#ops' },
+                { kind: 'literal', valueType: 'string', value: 'Heat alert' },
+              ],
+              as: 'reply',
+            }
+          : n,
+      values,
+      catalog,
+    )
+    const setTotal = must(
+      addNode(g, 'set', { afterNodeId: slackCall.nodeId, values }),
+    )
+    const setStatus = must(
+      addNode(setTotal.graph, 'set', { afterNodeId: setTotal.nodeId, values }),
+    )
+    g = updateNode(setStatus.graph, setTotal.nodeId, (n) =>
+      n.kind === 'set'
+        ? { ...n, target: { doc: DOC, property: PROP_TOTAL } }
+        : n,
+    )
+    g = updateNode(g, setStatus.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_STATUS },
+            value: {
+              kind: 'ref',
+              ref: { kind: 'call_result', alias: 'reply', field: 'ts' },
+            },
+          }
+        : n,
+    )
+    g = connectPorts(
+      g,
+      cityVal.nodeId,
+      'out',
+      tempQuery.nodeId,
+      'arg:0',
+      values,
+      catalog,
+    )
+    g = connectPorts(
+      g,
+      tempQuery.nodeId,
+      'out',
+      hotCond.nodeId,
+      'left',
+      values,
+      catalog,
+    )
+    g = connectPorts(
+      g,
+      hotCond.nodeId,
+      'out',
+      slackCall.nodeId,
+      'gate',
+      values,
+      catalog,
+    )
+    g = connectPorts(
+      g,
+      tempQuery.nodeId,
+      'out',
+      setTotal.nodeId,
+      'value',
+      values,
+      catalog,
+    )
+
+    expect(graphProblems(g, values, catalog)).toEqual([])
+    const compiled = compileFlowToRules(g, values, catalog)
+    assertAllDraftXmlCanonical(compiled)
+    expect(compiled.rules[0].if[0]).toContain(
+      `weather.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature &gt;= 25`,
+    )
+    expect(compiled.rules[0].actions[1]).toMatchObject({
+      kind: 'set',
+      value: `<expression v="1">weather.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature</expression>`,
+    })
+
+    const report = analyzeWithPageHandles(compiled)
+    expect(report.unread).toBeUndefined()
+    expect(report.problems).toEqual([])
+    expect(report.analysis?.needs_server).toBe(true)
+    expect(report.analysis?.runs_offline).toBe(false)
+
+    // Both lossless `flow` hydration AND legacy one-time import preserve `plugin_query`!
+    const fromFlow = hydrateFlowGraph(compiled, values, [], catalog)
+    expect(fromFlow.nodes[tempQuery.nodeId]?.category).toBe('plugin')
+    expect(compileFlowToRules(fromFlow, values, catalog)).toEqual(compiled)
+
+    const fromLegacy = hydrateFlowGraph(
+      { ...compiled, flow: undefined },
+      values,
+      [],
+      catalog,
+    )
+    const legacyPq = Object.values(fromLegacy.nodes).find(
+      (n) => n.kind === 'transform' && n.config.kind === 'plugin_query',
+    )
+    expect(legacyPq?.category).toBe('plugin')
+    expect(compileFlowToRules(fromLegacy, values, catalog).rules).toEqual(
+      compiled.rules,
+    )
+
+    // Switching trigger to value-change fails BOTH `graphProblems` AND real Rust WASM (`FR-AUTO-133`)!
+    const nonSched = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    expect(
+      graphProblems(nonSched, values, catalog).some(
+        (p) =>
+          p.nodeId === tempQuery.nodeId &&
+          p.message.includes('Plugin queries require a scheduled trigger'),
+      ),
+    ).toBe(true)
+    expect(
+      analyzeWithPageHandles(compileFlowToRules(nonSched, values, catalog))
+        .problems.length,
+    ).toBeGreaterThan(0)
+  })
+
+  // FR-AUTO-223, FR-AUTO-225, FR-AUTO-226, FR-AUTO-227, FR-AUTO-231, FR-AUTO-237:
+  it('runs a Graph-First Stage 3 CRDT block table #Table.#Col.changed + #Table.#Amount.sum() flow natively in WasmCrdtDocument with persisted `flow`', () => {
+    const page = new WasmCrdtDocument()
+    const headingId = newSectionId()
+    const row1 = newRowId()
+    const row2 = newRowId()
+    const integer = (value: number) => ({ type: 'integer', value })
+
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Total', integer(0))
+    const totalId = must(
+      propertiesById(page).find((prop) => prop.name === 'Total')?.id,
+    )
+
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: headingId, type: 'heading', level: 2, value: '<p>Expenses</p>' },
+        { id: TABLE_EXPENSES, type: 'table' },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: COL_AMOUNT,
+            type: 'column',
+            name: 'Amount',
+            columnType: 'integer',
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: COL_CATEGORY,
+            type: 'column',
+            name: 'Category',
+            columnType: 'string',
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: row1,
+            type: 'row',
+            [COL_AMOUNT]: integer(40),
+            [COL_CATEGORY]: { type: 'string', value: 'Travel' },
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: row2,
+            type: 'row',
+            [COL_AMOUNT]: integer(15),
+            [COL_CATEGORY]: { type: 'string', value: 'Meals' },
+          },
+          parent: TABLE_EXPENSES,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    let g = createEmptyFlowGraph('live-table-sum', 'rules')
+    g.name = 'Sum expenses'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: TABLE_EXPENSES },
+                column: COL_AMOUNT,
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const valTable = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+      }),
+    )
+    const agg = must(
+      addNode(valTable.graph, 'column_aggregate', {
+        transformConfig: {
+          kind: 'column_aggregate',
+          source: null,
+          column: COL_AMOUNT,
+          op: 'sum',
+        },
+      }),
+    )
+    const set = must(addNode(agg.graph, 'set', { afterNodeId: 'n1' }))
+    g = updateNode(set.graph, set.nodeId, (n) =>
+      n.kind === 'set' ? { ...n, target: { doc: DOC, property: totalId } } : n,
+    )
+    g = connectPorts(g, valTable.nodeId, 'out', agg.nodeId, 'source')
+    g = connectPorts(g, agg.nodeId, 'out', set.nodeId, 'value')
+    g = tidyFlowLayout(g)
+
+    const compiled = compileFlowToRules(g)
+    assertAllDraftXmlCanonical(compiled)
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const tableHandle = handles[vBlock(TABLE_EXPENSES)]
+    const amountKey = automationColumnName(COL_AMOUNT)
+    expect(tableHandle).toMatchObject({
+      kind: 'list',
+      block: TABLE_EXPENSES,
+      in_page: true,
+      source: { kind: 'table' },
+    })
+    const labels = automationLabels(handles)
+    expect(labels[amountKey]).toBe('Amount')
+
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(report.analysis?.runs_offline).toBe(true)
+    expect(report.analysis?.watches).toContainEqual({
+      list: TABLE_EXPENSES,
+      property: COL_AMOUNT,
+    })
+
+    page.setAutomation('live-table-sum', JSON.stringify(stored))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    page.setBlockFields(row1, JSON.stringify({ [COL_AMOUNT]: integer(85) }))
+    const runs = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      automation: 'live-table-sum',
+      result: 'rules',
+    })
+    expect(parseSnapshot(page).properties.Total).toEqual(integer(100))
+
+    // Editing an unwatched column does not fire `#Table.#Amount.changed`.
+    page.setBlockFields(
+      row1,
+      JSON.stringify({ [COL_CATEGORY]: { type: 'string', value: 'Flights' } }),
+    )
+    expect(parseAutomationRuns(page.takeAutomationRuns())).toEqual([])
+
+    // Stored CRDT automation retained `flow` losslessly!
+    const reloaded = rulesDraftFromAutomation(
+      'live-table-sum',
+      must(
+        parseAutomations(page.automations()).find(
+          ([id]) => id === 'live-table-sum',
+        )?.[1],
+      ),
+    )
+    expect(reloaded.flow?.v).toBe(1)
+    expect(hydrateFlowGraph(reloaded).nodes).toEqual(g.nodes)
+  })
+
+  it('calm new-flow onboarding hides incomplete notices before Save while surfacing real semantic WASM errors immediately', () => {
+    const values = pageExpressionValues()
+    const fresh = createEmptyFlowGraph('new-calm', 'rules')
+    const freshCombined = [
+      ...analyzeWithPageHandles(compileFlowToRules(fresh, values)).problems,
+      ...graphProblems(fresh, values),
+    ]
+    expect(freshCombined.length).toBeGreaterThan(0)
+    expect(
+      visibleFlowProblems(freshCombined, { isNew: true, saveAttempted: false }),
+    ).toEqual([])
+    expect(
+      visibleFlowProblems(freshCombined, {
+        isNew: true,
+        saveAttempted: true,
+      }).some((p) => p.nodeId === 'n1'),
+    ).toBe(true)
+
+    // Real semantic error (assigning string literal to integer #Progress) surfaces IMMEDIATELY!
+    let mismatched = updateNode(fresh, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const badAct = must(
+      addNode(mismatched, 'set', { afterNodeId: 'n1', values }),
+    )
+    mismatched = updateNode(badAct.graph, badAct.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'string', value: 'not-a-num' },
+          }
+        : n,
+    )
+    const mismatchCombined = [
+      ...analyzeWithPageHandles(compileFlowToRules(mismatched, values))
+        .problems,
+      ...graphProblems(mismatched, values),
+    ]
+    expect(
+      visibleFlowProblems(mismatchCombined, {
+        isNew: true,
+        saveAttempted: false,
+      }).length,
+    ).toBeGreaterThan(0)
+  })
+
+  // FR-AUTO-238: Checklist append with exact `{ label, checked }` entry shape,
+  // real WASM analysis, and live `WasmCrdtDocument` checklist entry creation.
+  it('FR-AUTO-238: wires an own-page checklist into Add to List with a { label, checked } record block, passes real WASM, and appends the entry in WasmCrdtDocument', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    const statusPropId = must(
+      propertiesById(page).find((prop) => prop.name === 'Status')?.id,
+    )
+    const checklistId = newSectionId()
+    const initialEntryId = newSectionId()
+    page.setPageBlocks(JSON.stringify([{ id: checklistId, type: 'checklist' }]))
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: initialEntryId,
+            type: 'checklist_entry',
+            checked: false,
+            label: 'Existing task',
+          },
+          parent: checklistId,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const values: ExpressionValues = {
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: statusPropId },
+          name: 'Status',
+          path: ['Properties'],
+          type: 'string',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: checklistId },
+          name: 'Tasks',
+          path: ['Tasks'],
+          type: 'checklist',
+        },
+      ],
+      columns: [],
+      variables: [
+        {
+          key: `prop:${statusPropId}`,
+          label: 'Status',
+          description: 'Property · text',
+          path: ['Properties'],
+          name: 'Status',
+          handle: { kind: 'property', name: 'Status', type: 'string' },
+        },
+        {
+          key: `checklist:${checklistId}`,
+          label: 'Tasks',
+          description: 'Checklist · list of entries',
+          path: ['Tasks'],
+          name: 'Tasks',
+          handle: {
+            kind: 'list',
+            block: checklistId,
+            in_page: true,
+            source: { kind: 'checklist', label: 'Tasks', block: checklistId },
+            fields: {
+              checked: { name: 'checked', type: 'boolean' },
+              label: { name: 'label', type: 'string' },
+            },
+          },
+        },
+      ],
+    }
+
+    let g = createEmptyFlowGraph('checklist-append', 'rules')
+    g.name = 'Add task to checklist'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusPropId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const appRes = must(addNode(g, 'append', { afterNodeId: 'n1', values }))
+    g = appRes.graph
+
+    // Wire own-page checklist `#Tasks` into Add to List:List (`target`)
+    const listWire = must(
+      spawnValueForPort(
+        g,
+        appRes.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, block: checklistId } },
+        undefined,
+        values,
+      ),
+    )
+    g = listWire.graph
+
+    // Wire `{ label, checked }` checklist entry record Value block into Add to List:Item (`value`),
+    // with `#Status` wired into `field:label`!
+    const recWire = must(
+      spawnConstantForPort(
+        g,
+        appRes.nodeId,
+        'value',
+        {
+          kind: 'record',
+          fields: {
+            label: { kind: 'literal', valueType: 'string', value: '' },
+            checked: { kind: 'literal', valueType: 'boolean', value: false },
+          },
+        },
+        { values, recordType: CHECKLIST_ENTRY_TYPE },
+      ),
+    )
+    g = recWire.graph
+    const statusWire = must(
+      spawnValueForPort(
+        g,
+        recWire.nodeId,
+        'field:label',
+        { kind: 'page_value', attrs: { doc: DOC, property: statusPropId } },
+        undefined,
+        values,
+      ),
+    )
+    g = statusWire.graph
+
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    expect(compiled.rules[0].actions[0]).toMatchObject({
+      kind: 'append',
+      target: { doc: DOC, block: checklistId },
+    })
+
+    // Analyze with real Rust WASM against the live CRDT snapshot
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(report.analysis?.runs_offline).toBe(true)
+
+    // Persist into WasmCrdtDocument and trigger the automation -> appends the entry!
+    page.setAutomation('checklist-append', JSON.stringify(stored))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    writePageProperty(page, DOC, 'Status', {
+      type: 'string',
+      value: 'Follow up with QA',
+    })
+    const entries = readBlocksInside(page, checklistId)
+    expect(entries).toHaveLength(2)
+    expect(JSON.stringify(entries)).toContain('Existing task')
+    expect(JSON.stringify(entries)).toContain('Follow up with QA')
+
+    // Wrong item shape (plain string into checklist) MUST be rejected by Rust WASM!
+    const badDraft: RulesDraft = {
+      ...compiled,
+      flow: undefined,
+      rules: [
+        {
+          ...compiled.rules[0],
+          actions: [
+            {
+              kind: 'append',
+              target: { doc: DOC, block: checklistId },
+              value: '<expression v="1">&quot;Plain text&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const badStored = automationFromRulesDraft(badDraft)
+    const badHandles = JSON.parse(
+      page.automationHandles(JSON.stringify(badStored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const badReport = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(badStored),
+        DOC,
+        JSON.stringify(badHandles),
+        JSON.stringify(automationLabels(badHandles)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(badReport.problems.length).toBeGreaterThan(0)
+    page.free()
+  })
+
+  // FR-AUTO-239: Get List Item (`first`/`last`/`nth`) and Object Transform
+  // (single object `object`/`merge`/`extract` + automatic `list.map` on lists).
+  it('FR-AUTO-239: compiles Get List Item (first/last/nth) and Object Transform (single + automatic list.map) cleanly through real Rust WASM', () => {
+    const values = pageExpressionValues()
+    let g2 = createEmptyFlowGraph('list-item-object-clean', 'rules')
+    g2.name = 'List item & object transform'
+    g2 = updateNode(g2, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const m2 = must(
+      addNode(g2, 'object_transform', {
+        values,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [
+            {
+              id: 'f1',
+              key: 'checked',
+              value: { kind: 'literal', valueType: 'boolean', value: true },
+            },
+          ],
+        },
+      }),
+    )
+    g2 = must(
+      spawnValueForPort(
+        m2.graph,
+        m2.nodeId,
+        'source',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const nth2 = must(
+      addNode(g2, 'list_item', {
+        values,
+        transformConfig: {
+          kind: 'list_item',
+          source: null,
+          mode: 'index',
+          index: { kind: 'literal', valueType: 'integer', value: 0 },
+        },
+      }),
+    )
+    g2 = connectPorts(
+      nth2.graph,
+      m2.nodeId,
+      'out',
+      nth2.nodeId,
+      'source',
+      values,
+    )
+    const pick2 = must(
+      addNode(g2, 'object_transform', {
+        values,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'extract',
+          extractField: 'label',
+          fields: [],
+        },
+      }),
+    )
+    g2 = connectPorts(
+      pick2.graph,
+      nth2.nodeId,
+      'out',
+      pick2.nodeId,
+      'source',
+      values,
+    )
+    const app2 = must(addNode(g2, 'append', { afterNodeId: 'n1', values }))
+    g2 = must(
+      spawnValueForPort(
+        app2.graph,
+        app2.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    g2 = connectPorts(g2, pick2.nodeId, 'out', app2.nodeId, 'value', values)
+
+    const compiled = compileFlowToRules(g2, values)
+    assertAllDraftXmlCanonical(compiled)
+    const act = compiled.rules[0].actions[0]
+    expect(act.kind).toBe('append')
+    if (act.kind === 'append') {
+      expect(act.value).toContain('.map(|entry|')
+      expect(act.value).toContain('.nth(0)')
+      expect(act.value).toContain('.label')
+    }
+    const report = analyzeWithPageHandles(compiled)
+    expect(report.problems).toEqual([])
+  })
+
+  // FR-AUTO-229, FR-AUTO-236, FR-AUTO-198:
+  // 1) 2-output Condition (`Match` / `Not match`) targeting the same property merges into 1 `if/else` rule.
+  // 2) Forking from 1 Trigger into 2 different Conditions converging on 1 Action merges into 1 schedule rule with `C1 || C2`.
+  // 3) List/Checklist `contains`, `any` (`.any(...)`), and `all` (`.all(...)`) pass real Rust WASM.
+  it('compiles 2-out Condition Match/Not match, converging trigger-fork diamond (C1 || C2 in 1 schedule), and checklist contains/any/all cleanly through real Rust WASM', () => {
+    const values = pageExpressionValues()
+
+    // Part A: Fork from ONE schedule trigger -> 2 conditions (including checklist `.any(...)`) -> SAME Set Value -> ONE schedule rule (`C1 || C2`)!
+    let fork = createEmptyFlowGraph('diamond-fork', 'rules')
+    fork.name = 'Diamond fork'
+    fork = updateNode(fork, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: scheduleFromTrigger({
+                  kind: 'schedule',
+                  cron: '0 9 * * *',
+                  time_zone: 'Europe/Berlin',
+                }),
+              },
+            ],
+          }
+        : n,
+    )
+    const c1 = must(addNode(fork, 'condition', { values }))
+    fork = updateNode(c1.graph, c1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r1',
+              kind: 'compare',
+              left: { kind: 'empty' },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+            },
+          }
+        : n,
+    )
+    fork = must(
+      spawnValueForPort(
+        fork,
+        c1.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    ).graph
+
+    const c2 = must(addNode(fork, 'condition', { values }))
+    fork = updateNode(c2.graph, c2.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r2',
+              kind: 'compare',
+              left: { kind: 'empty' },
+              operator: 'list_any',
+              right: { kind: 'empty' },
+              itemPredicate: {
+                combinator: 'and',
+                rows: [
+                  {
+                    id: 'p1',
+                    kind: 'compare',
+                    left: {
+                      kind: 'ref',
+                      ref: {
+                        kind: 'item_field',
+                        item: 'entry',
+                        field: 'checked',
+                      },
+                    },
+                    operator: 'eq',
+                    right: {
+                      kind: 'literal',
+                      valueType: 'boolean',
+                      value: true,
+                    },
+                  },
+                ],
+              },
+            },
+          }
+        : n,
+    )
+    fork = must(
+      spawnValueForPort(
+        fork,
+        c2.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+
+    const setFork = must(addNode(fork, 'set', { values }))
+    fork = must(
+      spawnValueForPort(
+        setFork.graph,
+        setFork.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_PROGRESS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    fork = must(
+      spawnConstantForPort(
+        fork,
+        setFork.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'integer', value: 100 },
+        { values },
+      ),
+    ).graph
+
+    // Wire Trigger -> Cond 1 -> Set AND Trigger -> Cond 2 -> Set!
+    fork = connectPorts(fork, 'n1', 'out', c1.nodeId, 'gate', values)
+    fork = connectPorts(fork, 'n1', 'out', c2.nodeId, 'gate', values)
+    fork = connectPorts(fork, c1.nodeId, 'out', setFork.nodeId, 'gate', values)
+    fork = connectPorts(fork, c2.nodeId, 'out', setFork.nodeId, 'gate', values)
+
+    const compiledFork = compileFlowToRules(fork, values)
+    assertAllDraftXmlCanonical(compiledFork)
+    // Strictly ONE schedule rule (DR-0078, FR-AUTO-240–243) with shared converged
+    // action extracted to `fn branch_1()` called from both `if` branches (and runs once)!
+    expect(compiledFork.rules).toHaveLength(1)
+    expect(compiledFork.functions).toHaveLength(1)
+    expect(compiledFork.functions?.[0].name).toBe('branch_1')
+    expect(compiledFork.rules[0].actions).toHaveLength(2)
+    expect(compiledFork.rules[0].actions[0].kind).toBe('if')
+    expect(compiledFork.rules[0].actions[1].kind).toBe('if')
+    const forkReport = analyzeWithPageHandles(compiledFork)
+    expect(forkReport.problems).toEqual([])
+    expect(forkReport.listing?.match(/on schedule\(/g)?.length).toBe(1)
+    expect(forkReport.listing).toContain('fn branch_1() {')
+    expect(forkReport.listing).toContain('.any(|entry|')
+
+    // Part B: 2-output Condition (`Match` -> Set #Progress = 100, `Not match` -> Set #Progress = 0)
+    // merges into 1 rule `if (C) { 100 } else { 0 }` (zero FR-AUTO-198 conflict!)
+    let branch = createEmptyFlowGraph('cond-match-notmatch', 'rules')
+    branch.name = 'Match vs Not match'
+    branch = updateNode(branch, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const condB = must(addNode(branch, 'condition', { values }))
+    branch = updateNode(condB.graph, condB.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r3',
+              kind: 'compare',
+              left: { kind: 'empty' },
+              operator: 'list_all',
+              right: { kind: 'empty' },
+              itemPredicate: {
+                combinator: 'and',
+                rows: [
+                  {
+                    id: 'p2',
+                    kind: 'compare',
+                    left: {
+                      kind: 'ref',
+                      ref: {
+                        kind: 'item_field',
+                        item: 'entry',
+                        field: 'checked',
+                      },
+                    },
+                    operator: 'eq',
+                    right: {
+                      kind: 'literal',
+                      valueType: 'boolean',
+                      value: true,
+                    },
+                  },
+                ],
+              },
+            },
+          }
+        : n,
+    )
+    branch = must(
+      spawnValueForPort(
+        branch,
+        condB.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    branch = connectPorts(branch, 'n1', 'out', condB.nodeId, 'gate', values)
+
+    const setYes = must(addNode(branch, 'set', { values }))
+    branch = must(
+      spawnValueForPort(
+        setYes.graph,
+        setYes.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_PROGRESS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    branch = must(
+      spawnConstantForPort(
+        branch,
+        setYes.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'integer', value: 100 },
+        { values },
+      ),
+    ).graph
+    branch = connectPorts(
+      branch,
+      condB.nodeId,
+      'out',
+      setYes.nodeId,
+      'gate',
+      values,
+    )
+
+    const setNo = must(addNode(branch, 'set', { values }))
+    branch = must(
+      spawnValueForPort(
+        setNo.graph,
+        setNo.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_PROGRESS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    branch = must(
+      spawnConstantForPort(
+        branch,
+        setNo.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'integer', value: 0 },
+        { values },
+      ),
+    ).graph
+    branch = connectPorts(
+      branch,
+      condB.nodeId,
+      'else',
+      setNo.nodeId,
+      'gate',
+      values,
+    )
+
+    const compiledBranch = compileFlowToRules(branch, values)
+    assertAllDraftXmlCanonical(compiledBranch)
+    // Under DR-0078 (`FR-AUTO-240`), 2-output Condition compiles directly into structured
+    // `if <cond> { #Progress = 100; } else { #Progress = 0; }` inside ONE `on` block!
+    expect(compiledBranch.rules).toHaveLength(1)
+    expect(compiledBranch.rules[0].actions).toHaveLength(1)
+    const branchAct = compiledBranch.rules[0].actions[0]
+    expect(branchAct.kind).toBe('if')
+    if (branchAct.kind === 'if') {
+      expect(branchAct.condition).toContain('.all(|entry|')
+      expect(branchAct.actions).toHaveLength(1)
+      expect(branchAct.elseActions).toHaveLength(1)
+    }
+    const branchReport = analyzeWithPageHandles(compiledBranch)
+    expect(branchReport.problems).toEqual([])
+    expect(branchReport.listing).toContain('} else {')
+  })
+
+  // FR-AUTO-240, FR-AUTO-241, FR-AUTO-242, FR-AUTO-243 (DR-0078):
+  // 1) Forked paths from one schedule trigger compile under ONE `on schedule(...)` block with structured `if`s.
+  // 2) Two triggers with partial sharing extract the converged branch into `fn branch_1()`, pass FR-AUTO-198,
+  //    execute ONCE per snapshot in real `WasmCrdtDocument` (no duplicate append!), and round-trip via legacy import.
+  // 3) Recursive/cyclic functions are statically refused by real Rust WASM `analyzeAutomation`.
+  // 4) `mapProblemsToNodes` routes function-scoped diagnostics directly onto the shared canvas node.
+  it('compiles DAG-native single-on forks, shared-branch non-recursive functions running once per snapshot in WasmCrdtDocument, legacy import, and cycle refusal (FR-AUTO-240–FR-AUTO-243)', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    writePageProperty(page, DOC, 'Progress', { type: 'integer', value: 0 })
+    writePageProperty(page, DOC, 'Total', { type: 'float', value: 0 })
+    writePageProperty(page, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: [],
+    })
+
+    const props = propertiesById(page)
+    const statusId = must(props.find((p) => p.name === 'Status')?.id)
+    const progressId = must(props.find((p) => p.name === 'Progress')?.id)
+    const totalId = must(props.find((p) => p.name === 'Total')?.id)
+    const tagsId = must(props.find((p) => p.name === 'Tags')?.id)
+
+    const liveValues = pageExpressionValues()
+    // Build a graph matching real page property IDs:
+    // T1 (#Status.changed) -> Set #Total = 1  AND  T1 -> Cond 1 (#Status == "Done") -> SharedAppend (#Tags.push("hit")) -> SharedSet (#Progress = 100)
+    // T2 (#Total.changed)  -> Cond 2 (#Total > 0) -> SharedAppend (#Tags.push("hit")) -> SharedSet (#Progress = 100)
+    //Wait: T1 writes #Total so use T2 on a separate property (or diamond on T1!) so FR-AUTO-063 (self-watch) isn't triggered!
+    // Let's add a separate `TriggerB` property on `page` for T2!
+    writePageProperty(page, DOC, 'Confidence', { type: 'integer', value: 0 })
+    const props2 = propertiesById(page)
+    const confId = must(props2.find((p) => p.name === 'Confidence')?.id)
+
+    let g = createEmptyFlowGraph('dag-shared-fn', 'rules')
+    g.name = 'Shared branch DAG'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const t2 = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: confId },
+            event: 'changed',
+          },
+        ],
+      }),
+    )
+    const setOnlyT1 = must(addNode(t2.graph, 'set'))
+    g = updateNode(setOnlyT1.graph, setOnlyT1.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: totalId },
+            value: { kind: 'literal', valueType: 'float', value: 5 },
+          }
+        : n,
+    )
+    const c1 = must(addNode(g, 'condition'))
+    g = updateNode(c1.graph, c1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r1',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: statusId },
+                },
+              },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Done' },
+            },
+          }
+        : n,
+    )
+    const c2 = must(addNode(g, 'condition'))
+    g = updateNode(c2.graph, c2.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r2',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: confId },
+                },
+              },
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 50 },
+            },
+          }
+        : n,
+    )
+    const sharedAppend = must(addNode(g, 'append'))
+    g = updateNode(sharedAppend.graph, sharedAppend.nodeId, (n) =>
+      n.kind === 'append'
+        ? {
+            ...n,
+            target: { doc: DOC, property: tagsId },
+            value: { kind: 'literal', valueType: 'string', value: 'hit' },
+          }
+        : n,
+    )
+    const sharedSet = must(addNode(g, 'set'))
+    g = updateNode(sharedSet.graph, sharedSet.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: progressId },
+            value: { kind: 'literal', valueType: 'integer', value: 100 },
+          }
+        : n,
+    )
+
+    // Wire yellow control flow:
+    // T1 -> setOnlyT1, T1 -> c1 -> sharedAppend -> sharedSet
+    // T2 -> c2 -> sharedAppend -> sharedSet
+    g = connectPorts(g, 'n1', 'out', setOnlyT1.nodeId, 'gate')
+    g = connectPorts(g, 'n1', 'out', c1.nodeId, 'gate')
+    g = connectPorts(g, c1.nodeId, 'out', sharedAppend.nodeId, 'gate')
+    g = connectPorts(g, t2.nodeId, 'out', c2.nodeId, 'gate')
+    g = connectPorts(g, c2.nodeId, 'out', sharedAppend.nodeId, 'gate')
+    g = connectPorts(g, sharedAppend.nodeId, 'then', sharedSet.nodeId, 'gate')
+
+    const { draft, ruleNodeMap, functionNodeMap } = compileFlowWithMap(g)
+    assertAllDraftXmlCanonical(draft)
+    expect(draft.functions).toHaveLength(1)
+    expect(draft.functions?.[0].name).toBe('branch_1')
+    expect(draft.functions?.[0].actions).toHaveLength(2)
+    expect(draft.rules).toHaveLength(2)
+    expect(graphProblems(g)).toEqual([])
+
+    // Verify in real Rust WASM analyzer & real WasmCrdtDocument!
+    const stored = automationFromRulesDraft(draft)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(report.listing).toContain('fn branch_1() {')
+    expect(report.listing).toContain('on #Status.changed {')
+    expect(report.listing).toContain('on #Confidence.changed {')
+    expect(report.listing?.match(/branch_1\(\);/g)?.length).toBe(2)
+
+    // Execute inside real WasmCrdtDocument!
+    // 1) Fire T1 (`#Status.changed` -> Status = "Done"): runs `#Total = 5` AND `branch_1()` once!
+    page.setAutomation('dag-shared-fn', JSON.stringify(stored))
+    page.takeAutomationRuns()
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Done' })
+    const runs1 = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs1).toHaveLength(1)
+    expect(runs1[0].result).toBe('rules')
+    const snap1 = parseSnapshot(page)
+    expect(snap1.properties.Total).toEqual({ type: 'float', value: 5 })
+    expect(snap1.properties.Progress).toEqual({ type: 'integer', value: 100 })
+    expect(snap1.properties.Tags).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['hit'],
+    })
+
+    // 2) Diamond inside ONE trigger (`T1 -> Cond A -> fn branch_1()` AND `T1 -> Cond B -> fn branch_1()`):
+    // when BOTH conditions hold on the same snapshot, `branch_1()` MUST append ONLY ONCE (`FR-AUTO-242`)!
+    let diamond = createEmptyFlowGraph('dag-diamond-once', 'rules')
+    diamond.name = 'Diamond run-once'
+    diamond = updateNode(diamond, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: confId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const dC1 = must(addNode(diamond, 'condition'))
+    diamond = updateNode(dC1.graph, dC1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'dc1',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: confId },
+                },
+              },
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 50 },
+            },
+          }
+        : n,
+    )
+    const dC2 = must(addNode(diamond, 'condition'))
+    diamond = updateNode(dC2.graph, dC2.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'dc2',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: confId },
+                },
+              },
+              operator: 'lte',
+              right: { kind: 'literal', valueType: 'integer', value: 100 },
+            },
+          }
+        : n,
+    )
+    const dAppend = must(addNode(diamond, 'append'))
+    diamond = updateNode(dAppend.graph, dAppend.nodeId, (n) =>
+      n.kind === 'append'
+        ? {
+            ...n,
+            target: { doc: DOC, property: tagsId },
+            value: { kind: 'literal', valueType: 'string', value: 'diamond' },
+          }
+        : n,
+    )
+    diamond = connectPorts(diamond, 'n1', 'out', dC1.nodeId, 'gate')
+    diamond = connectPorts(diamond, 'n1', 'out', dC2.nodeId, 'gate')
+    diamond = connectPorts(diamond, dC1.nodeId, 'out', dAppend.nodeId, 'gate')
+    diamond = connectPorts(diamond, dC2.nodeId, 'out', dAppend.nodeId, 'gate')
+    const diamondDraft = compileFlowToRules(diamond)
+    expect(diamondDraft.rules).toHaveLength(1)
+    expect(diamondDraft.functions).toHaveLength(1)
+    page.removeAutomation('dag-shared-fn')
+    page.setAutomation(
+      'dag-diamond-once',
+      JSON.stringify(automationFromRulesDraft(diamondDraft)),
+    )
+    page.takeAutomationRuns()
+    writePageProperty(page, DOC, 'Confidence', { type: 'integer', value: 80 })
+    expect(parseAutomationRuns(page.takeAutomationRuns())).toHaveLength(1)
+    expect(parseSnapshot(page).properties.Tags).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['hit', 'diamond'],
+    })
+
+    // Legacy import without `flow` reconstructs the converged DAG cleanly!
+    const legacy = hydrateFlowGraph({ ...draft, flow: undefined })
+    const recompiled = compileFlowToRules(legacy)
+    expect(recompiled.functions).toHaveLength(1)
+    expect(recompiled.rules).toHaveLength(2)
+
+    // Function-scoped diagnostic maps directly to `sharedSet` via `functionNodeMap`!
+    const fnMapped = mapProblemsToNodes(
+      g,
+      [
+        {
+          part: 'action',
+          index: 1,
+          function: 'branch_1',
+          message: 'Simulated error in shared branch',
+        },
+      ],
+      ruleNodeMap,
+      functionNodeMap,
+    )
+    expect(fnMapped.byNode[sharedSet.nodeId]).toHaveLength(1)
+
+    // Recursive/cyclic functions are refused statically by real Rust WASM (`FR-AUTO-241`).
+    const cyclicDraft: RulesDraft = {
+      id: 'cyclic',
+      name: 'Cyclic fn',
+      enabled: true,
+      functions: [
+        { name: 'a', actions: [{ kind: 'invoke', function: 'b' }] },
+        { name: 'b', actions: [{ kind: 'invoke', function: 'a' }] },
+      ],
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [{ kind: 'invoke', function: 'a' }],
+        },
+      ],
+    }
+    const cyclicReport = analyzeWithPageHandles(cyclicDraft)
+    expect(
+      cyclicReport.problems.some((p) => /recursive/i.test(p.message)),
+    ).toBe(true)
+
+    // Single schedule trigger with two separate condition branches stays under ONE `on schedule(...)` block!
+    let sched = createEmptyFlowGraph('single-sched-fork', 'rules')
+    sched.name = 'Single schedule fork'
+    sched = updateNode(sched, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: scheduleFromTrigger({
+                  kind: 'schedule',
+                  cron: '0 9 * * *',
+                  time_zone: 'Europe/Berlin',
+                }),
+              },
+            ],
+          }
+        : n,
+    )
+    const sc1 = must(addNode(sched, 'condition', { values: liveValues }))
+    sched = updateNode(sc1.graph, sc1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 's1',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                },
+              },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Open' },
+            },
+          }
+        : n,
+    )
+    const sc2 = must(addNode(sched, 'condition', { values: liveValues }))
+    sched = updateNode(sc2.graph, sc2.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 's2',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: PROP_CONFIDENCE },
+                },
+              },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 10 },
+            },
+          }
+        : n,
+    )
+    const sSet1 = must(addNode(sched, 'set', { values: liveValues }))
+    sched = updateNode(sSet1.graph, sSet1.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 10 },
+          }
+        : n,
+    )
+    const sSet2 = must(addNode(sched, 'set', { values: liveValues }))
+    sched = updateNode(sSet2.graph, sSet2.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_TOTAL },
+            value: { kind: 'literal', valueType: 'float', value: 20 },
+          }
+        : n,
+    )
+    sched = connectPorts(sched, 'n1', 'out', sc1.nodeId, 'gate', liveValues)
+    sched = connectPorts(sched, 'n1', 'out', sc2.nodeId, 'gate', liveValues)
+    sched = connectPorts(
+      sched,
+      sc1.nodeId,
+      'out',
+      sSet1.nodeId,
+      'gate',
+      liveValues,
+    )
+    sched = connectPorts(
+      sched,
+      sc2.nodeId,
+      'out',
+      sSet2.nodeId,
+      'gate',
+      liveValues,
+    )
+    const schedDraft = compileFlowToRules(sched, liveValues)
+    assertAllDraftXmlCanonical(schedDraft)
+    expect(schedDraft.rules).toHaveLength(1)
+    expect(schedDraft.functions).toBeUndefined()
+    expect(schedDraft.rules[0].actions).toHaveLength(2)
+    const schedReport = analyzeWithPageHandles(schedDraft)
+    expect(schedReport.problems).toEqual([])
+    expect(
+      schedReport.listing?.match(
+        /on schedule\("0 9 \* \* \*", "Europe\/Berlin"\) \{/g,
+      )?.length,
+    ).toBe(1)
+  })
+
+  // FR-AUTO-246: per-field Transform outputs + dynamic Compose Object / Compose List compiled & verified in real Rust WASM
+  it('compiles per-field Transform outputs and dynamic drop-in Compose Object / List blocks cleanly in real Rust WASM', () => {
+    const values = pageExpressionValues()
+
+    // 1. Get List Item (#Tasks.first()) -> field_out:label & field_out:checked -> Compose Object (via field:__add__ drops) -> Append to #Tasks!
+    let g = createEmptyFlowGraph('compose-object-wasm')
+    g.name = 'Compose Checklist Entry'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const firstItem = must(
+      addNode(g, 'list_item', {
+        values,
+        transformConfig: {
+          kind: 'list_item',
+          source: null,
+          mode: 'first',
+          index: { kind: 'literal', valueType: 'integer', value: 0 },
+        },
+      }),
+    )
+    g = must(
+      spawnValueForPort(
+        firstItem.graph,
+        firstItem.nodeId,
+        'source',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const composeObj = must(addNode(g, 'compose', { values }))
+    // Drop `field_out:label` and `field_out:checked` into persistent topmost `field:__add__`!
+    g = connectPorts(
+      composeObj.graph,
+      firstItem.nodeId,
+      'field_out:label',
+      composeObj.nodeId,
+      'field:__add__',
+      values,
+    )
+    g = connectPorts(
+      g,
+      firstItem.nodeId,
+      'field_out:checked',
+      composeObj.nodeId,
+      'field:__add__',
+      values,
+    )
+    const app = must(addNode(g, 'append', { afterNodeId: 'n1', values }))
+    g = must(
+      spawnValueForPort(
+        app.graph,
+        app.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    g = connectPorts(g, composeObj.nodeId, 'out', app.nodeId, 'value', values)
+
+    const compiledObj = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiledObj)
+    const act = compiledObj.rules[0].actions[0]
+    expect(act.kind).toBe('append')
+    if (act.kind === 'append') {
+      expect(act.value).toContain('.first().label')
+      expect(act.value).toContain('.first().checked')
+      expect(act.value).toContain('#{ label:')
+    }
+    const objReport = analyzeWithPageHandles(compiledObj)
+    expect(objReport.problems).toEqual([])
+
+    // 2. Compose List (`mode: 'list'`) dropping two text values onto `field:__add__` -> Set #Tags ([]string)
+    let lg = createEmptyFlowGraph('compose-list-wasm')
+    lg.name = 'Compose Tag List'
+    lg = updateNode(lg, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const composeList = must(
+      addNode(lg, 'compose', {
+        values,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'list',
+          fields: [],
+        },
+      }),
+    )
+    lg = must(
+      spawnValueForPort(
+        composeList.graph,
+        composeList.nodeId,
+        'field:__add__',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    lg = must(
+      spawnConstantForPort(
+        lg,
+        composeList.nodeId,
+        'field:__add__',
+        { kind: 'literal', valueType: 'string', value: 'urgent' },
+        { values },
+      ),
+    ).graph
+    const setTags = must(addNode(lg, 'set', { afterNodeId: 'n1', values }))
+    lg = must(
+      spawnValueForPort(
+        setTags.graph,
+        setTags.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    lg = connectPorts(
+      lg,
+      composeList.nodeId,
+      'out',
+      setTags.nodeId,
+      'value',
+      values,
+    )
+
+    const compiledList = compileFlowToRules(lg, values)
+    assertAllDraftXmlCanonical(compiledList)
+    const listAct = compiledList.rules[0].actions[0]
+    expect(listAct.kind).toBe('set')
+    if (listAct.kind === 'set') {
+      expect(listAct.value).toMatch(/\[<value[^>]+>, &quot;urgent&quot;\]/)
+    }
+    const listReport = analyzeWithPageHandles(compiledList)
+    expect(listReport.problems).toEqual([])
+  })
+
+  // FR-AUTO-248 (DR-0079): Modifying an input and saving back to that same input
+  // (e.g. checking all entries in a checklist via `#Checklist -> Update Object
+  // (checked: true) -> Set Value (#Checklist)`) compiles cleanly, passes real
+  // Rust WASM analysis & conflict checks, and executes once in `WasmCrdtDocument`
+  // with zero looping (FR-AUTO-013); also verifies `isTypeCompatible(record, dict)`.
+  it('FR-AUTO-248: modifies all checklist entries via Update Object and saves back to the own checklist in WasmCrdtDocument without looping', () => {
+    // Polish Fix B: structured record fits a dictionary target (matches Rust `check.rs:fits`).
+    expect(
+      isTypeCompatible(
+        { type: 'record', fields: { checked: { type: 'boolean' } } },
+        { type: 'dict' },
+      ),
+    ).toBe(true)
+
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    const checklistId = newSectionId()
+    const e1 = newSectionId()
+    const e2 = newSectionId()
+    const e3 = newSectionId()
+    page.setPageBlocks(JSON.stringify([{ id: checklistId, type: 'checklist' }]))
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: e1,
+            type: 'entry',
+            checked: false,
+            label: 'Alpha',
+            indent: 0,
+          },
+          parent: checklistId,
+        },
+        {
+          block: {
+            id: e2,
+            type: 'entry',
+            checked: false,
+            label: 'Beta',
+            indent: 1,
+          },
+          parent: checklistId,
+        },
+        {
+          block: {
+            id: e3,
+            type: 'entry',
+            checked: false,
+            label: 'Gamma',
+            indent: 0,
+          },
+          parent: checklistId,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const values: ExpressionValues = {
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: checklistId },
+          name: 'Tasks',
+          path: ['Tasks'],
+          type: 'checklist',
+        },
+      ],
+      columns: [],
+      variables: [
+        {
+          key: `checklist:${checklistId}`,
+          label: 'Tasks',
+          description: 'Checklist · list of entries',
+          path: ['Tasks'],
+          name: 'Tasks',
+          handle: {
+            kind: 'list',
+            block: checklistId,
+            in_page: true,
+            source: { kind: 'checklist', label: 'Tasks', block: checklistId },
+            fields: {
+              checked: { name: 'checked', type: 'boolean' },
+              label: { name: 'label', type: 'string' },
+            },
+          },
+        },
+      ],
+    }
+
+    // Flow: Trigger (#Tasks changed) -> Set Value (Target: #Tasks, Value: #Tasks -> Update Object (checked = true))
+    let g = createEmptyFlowGraph('check-all-checklist', 'rules')
+    g.name = 'Check all checklist entries'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: checklistId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const checklistVal = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: checklistId } },
+        values,
+      }),
+    )
+    const updateObj = must(
+      addNode(checklistVal.graph, 'object_transform', {
+        values,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [],
+        },
+      }),
+    )
+    g = connectPorts(
+      updateObj.graph,
+      checklistVal.nodeId,
+      'out',
+      updateObj.nodeId,
+      'source',
+      values,
+    )
+    // Drop boolean constant `true` onto `+ Drop field` and name it `checked`
+    const spawned = must(
+      spawnConstantForPort(
+        g,
+        updateObj.nodeId,
+        'field:__add__',
+        { kind: 'literal', valueType: 'boolean', value: true },
+        { values },
+      ),
+    )
+    g = updateNode(spawned.graph, updateObj.nodeId, (n) =>
+      n.kind === 'transform' && n.config.kind === 'object_transform'
+        ? {
+            ...n,
+            config: {
+              ...n.config,
+              fields: n.config.fields.map((f) => ({ ...f, key: 'checked' })),
+            },
+          }
+        : n,
+    )
+    const setAct = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+    g = setAct.graph
+
+    // Verify wiring `#Tasks` back into `Set Value.Target` AND `Update Object` into `Set Value.Value` are both allowed.
+    expect(
+      canConnectPorts(
+        g,
+        checklistVal.nodeId,
+        'out',
+        setAct.nodeId,
+        'target',
+        values,
+      ),
+    ).toEqual({ ok: true })
+    g = connectPorts(
+      g,
+      checklistVal.nodeId,
+      'out',
+      setAct.nodeId,
+      'target',
+      values,
+    )
+    expect(
+      canConnectPorts(
+        g,
+        updateObj.nodeId,
+        'out',
+        setAct.nodeId,
+        'value',
+        values,
+      ),
+    ).toEqual({ ok: true })
+    g = connectPorts(g, updateObj.nodeId, 'out', setAct.nodeId, 'value', values)
+
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    const action = compiled.rules[0].actions[0]
+    expect(action).toMatchObject({
+      kind: 'set',
+      target: { doc: DOC, block: checklistId },
+    })
+    if (action.kind === 'set') {
+      expect(action.value).toContain(
+        '.map(|entry| (entry + #{ checked: true }))',
+      )
+    }
+
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(
+      JSON.parse(
+        page.automationConflicts('check-all-checklist', JSON.stringify(stored)),
+      ),
+    ).toEqual([])
+
+    // Save in WasmCrdtDocument, tick entry 1 -> checks ALL 3 entries in place once with zero loop!
+    page.setAutomation('check-all-checklist', JSON.stringify(stored))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    page.setBlockFields(e1, JSON.stringify({ checked: true }))
+    const runs = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs).toHaveLength(1)
+    expect(runs[0].result).toBe('rules')
+    expect(parseAutomationRuns(page.takeAutomationRuns())).toEqual([])
+
+    const after = readBlocksInside(page, checklistId) as Array<{
+      id: string
+      checked?: boolean
+      label?: string
+      indent?: number
+    }>
+    expect(after).toHaveLength(3)
+    expect(after.map((item) => item.id)).toEqual([e1, e2, e3])
+    expect(after.every((item) => item.checked === true)).toBe(true)
+    expect(after[1].indent).toBe(1)
+  })
+
+  // FR-AUTO-251: Real Rust WASM check passes for a spawned `{ lat, lng }` place
+  // record wired into `weather.current(at: place)` and for a custom-modeled
+  // arbitrary nested object assigned to a `dict` property.
+  it('compiles and passes real WASM analysis for a `{ lat, lng }` place object in weather.current and a custom nested object in a dict property', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Summary', { type: 'string', value: '' })
+    writePageProperty(page, DOC, 'Meta', { type: 'dict', value: {} })
+    const props = propertiesById(page)
+    const SUMMARY_PROP = must(props.find((p) => p.name === 'Summary')?.id)
+    const META_PROP = must(props.find((p) => p.name === 'Meta')?.id)
+
+    const values: ExpressionValues = {
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: SUMMARY_PROP },
+          name: 'Summary',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:summary',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: META_PROP },
+          name: 'Meta',
+          path: ['Properties'],
+          type: 'dict',
+          key: 'prop:meta',
+        },
+      ],
+      columns: [],
+      variables: [
+        {
+          key: 'prop:summary',
+          label: 'Summary',
+          description: 'Summary',
+          path: ['Properties'],
+          name: 'Summary',
+          handle: { kind: 'property', name: 'Summary', type: 'string' },
+        },
+        {
+          key: 'prop:meta',
+          label: 'Meta',
+          description: 'Meta',
+          path: ['Properties'],
+          name: 'Meta',
+          handle: { kind: 'property', name: 'Meta', type: 'dict' },
+        },
+      ],
+    }
+
+    const weatherCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Current weather at a place',
+              params: [{ name: 'at', type: { type: 'coordinates' } }],
+              returns: {
+                type: 'record',
+                fields: {
+                  summary: { type: 'string' },
+                  temperature: { type: 'float' },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    let g = createEmptyFlowGraph('weather-and-custom-obj', 'rules')
+    g.name = 'Weather and custom object'
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: scheduleFromTrigger({
+                    kind: 'schedule',
+                    every_minutes: 60,
+                  }),
+                },
+              ],
+            }
+          : n,
+      values,
+      weatherCatalog,
+    )
+    const pq = must(
+      addNode(g, 'plugin_query', { values, catalog: weatherCatalog }),
+    )
+    const placeVal = must(
+      spawnConstantForPort(
+        pq.graph,
+        pq.nodeId,
+        'arg:0',
+        {
+          kind: 'record',
+          fields: {
+            lat: { kind: 'literal', valueType: 'float', value: 52.37 },
+            lng: { kind: 'literal', valueType: 'float', value: 4.9 },
+          },
+        },
+        {
+          recordType: {
+            type: 'record',
+            fields: { lat: { type: 'float' }, lng: { type: 'float' } },
+          },
+          values,
+          catalog: weatherCatalog,
+        },
+      ),
+    )
+    const setSummary = must(
+      addNode(placeVal.graph, 'set', {
+        afterNodeId: 'n1',
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    g = setSummary.graph
+    const summaryTarget = must(
+      spawnValueForPort(
+        g,
+        setSummary.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: SUMMARY_PROP } },
+        undefined,
+        values,
+        weatherCatalog,
+      ),
+    )
+    g = connectPorts(
+      summaryTarget.graph,
+      pq.nodeId,
+      'field_out:summary',
+      setSummary.nodeId,
+      'value',
+      values,
+      weatherCatalog,
+    )
+
+    // Second action: write a custom-modeled nested object into `#Meta` (dict)
+    const setMeta = must(
+      addNode(g, 'set', {
+        afterNodeId: setSummary.nodeId,
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    g = setMeta.graph
+    const metaTarget = must(
+      spawnValueForPort(
+        g,
+        setMeta.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: META_PROP } },
+        undefined,
+        values,
+        weatherCatalog,
+      ),
+    )
+    const customObj = must(
+      spawnConstantForPort(
+        metaTarget.graph,
+        setMeta.nodeId,
+        'value',
+        {
+          kind: 'record',
+          fields: {
+            host: {
+              kind: 'literal',
+              valueType: 'string',
+              value: 'api.planrs.app',
+            },
+            port: { kind: 'literal', valueType: 'integer', value: 443 },
+            tls: { kind: 'literal', valueType: 'boolean', value: true },
+            nested: {
+              kind: 'record',
+              fields: {
+                region: { kind: 'literal', valueType: 'string', value: 'eu' },
+              },
+            },
+          },
+        },
+        { values, catalog: weatherCatalog },
+      ),
+    )
+    g = customObj.graph
+
+    const compiled = compileFlowToRules(g, values, weatherCatalog)
+    assertAllDraftXmlCanonical(compiled)
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    setPluginCatalog(JSON.stringify(weatherCatalog))
+    try {
+      const report = JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(stored),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(labels),
+          '[]',
+        ),
+      ) as AutomationReport
+      expect(report.problems).toEqual([])
+    } finally {
+      setPluginCatalog('{"plugins":[]}')
+    }
+  })
+
+  // FR-AUTO-253
+  it('compiles, analyzes, persists in WasmCrdtDocument, and legacy-hydrates For Each with anchored Loop Start & Loop End', () => {
+    const page = new WasmCrdtDocument()
+    const tasksBlock = CHECKLIST_TASKS
+    const entry1 = newRowId()
+    const entry2 = newRowId()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    const statusProp = must(
+      propertiesById(page).find((p) => p.name === 'Status')?.id,
+    )
+    page.setPageBlocks(JSON.stringify([{ id: tasksBlock, type: 'checklist' }]))
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: entry1,
+            type: 'entry',
+            label: 'Draft',
+            checked: false,
+            indent: 0,
+          },
+          parent: tasksBlock,
+        },
+        {
+          block: {
+            id: entry2,
+            type: 'entry',
+            label: 'Review',
+            checked: false,
+            indent: 0,
+          },
+          parent: tasksBlock,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const baseVals = pageExpressionValues()
+    const values: ExpressionValues = {
+      variables: [
+        ...baseVals.variables.filter((v) => v.key !== 'prop:status'),
+        {
+          key: 'prop:status',
+          label: 'Status',
+          description: 'Page property · string',
+          path: ['Properties'],
+          name: 'Status',
+          handle: {
+            kind: 'property',
+            name: 'Status',
+            type: 'string',
+            source: { kind: 'property', label: 'Status' },
+          },
+        },
+      ],
+      values: [
+        ...baseVals.values.filter((v) => v.key !== 'prop:status'),
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: statusProp },
+          name: 'Status',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:status',
+        },
+      ],
+      columns: [],
+    }
+
+    let g = createEmptyFlowGraph('loop-anchors-wasm', 'rules')
+    g.name = 'Check all tasks'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusProp },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const loopRes = must(addNode(g, 'for_each', { afterNodeId: 'n1', values }))
+    const tasksVal = must(
+      addNode(loopRes.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: tasksBlock } },
+        values,
+      }),
+    )
+    g = connectPorts(
+      tasksVal.graph,
+      tasksVal.nodeId,
+      'out',
+      loopRes.nodeId,
+      'list',
+      values,
+    )
+    const startNode = must(findLoopStartNode(g, loopRes.nodeId))
+    const endNode = must(findLoopEndNode(g, loopRes.nodeId))
+    const innerSet = must(
+      addNode(g, 'set', { parentLoopId: loopRes.nodeId, values }),
+    )
+    g = connectPorts(
+      innerSet.graph,
+      startNode.id,
+      'field_out:checked',
+      innerSet.nodeId,
+      'target',
+      values,
+    )
+    const constTrue = must(
+      spawnConstantForPort(
+        g,
+        innerSet.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'boolean', value: true },
+        { values },
+      ),
+    )
+    g = constTrue.graph
+    expect(graphProblems(g, values)).toEqual([])
+
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+
+    // Persist in real WasmCrdtDocument and verify lossless StoredFlowGraph round-trip
+    page.setAutomation(g.id, JSON.stringify(stored))
+    const reloadedAuto = must(
+      parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
+    )
+    const reloadedDraft = rulesDraftFromAutomation(g.id, reloadedAuto)
+    const fromFlow = hydrateFlowGraph(reloadedDraft, values)
+    expect(fromFlow.nodes).toEqual(g.nodes)
+    expect(fromFlow.edges).toEqual(g.edges)
+    expect(findLoopStartNode(fromFlow, loopRes.nodeId)?.id).toBe(startNode.id)
+    expect(findLoopEndNode(fromFlow, loopRes.nodeId)?.id).toBe(endNode.id)
+
+    // Legacy hydration (without `flow`) creates `loop_start` & `loop_end` and wires item fields directly from `loop_start`
+    const fromLegacy = hydrateFlowGraph(
+      { ...reloadedDraft, flow: undefined },
+      values,
+    )
+    const legLoop = must(
+      Object.values(fromLegacy.nodes).find((n) => n.kind === 'for_each'),
+    )
+    const legStart = must(findLoopStartNode(fromLegacy, legLoop.id))
+    const legEnd = must(findLoopEndNode(fromLegacy, legLoop.id))
+    const legSet = must(
+      Object.values(fromLegacy.nodes).find(
+        (n) => n.kind === 'set' && n.parentLoopId === legLoop.id,
+      ),
+    )
+    expect(
+      fromLegacy.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === legStart.id &&
+          e.fromPortId === 'run' &&
+          e.toNodeId === legSet.id &&
+          e.toPortId === 'gate',
+      ),
+    ).toBe(true)
+    expect(
+      fromLegacy.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === legSet.id &&
+          e.fromPortId === 'then' &&
+          e.toNodeId === legEnd.id &&
+          e.toPortId === 'done',
+      ),
+    ).toBe(true)
+    expect(
+      fromLegacy.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === legStart.id &&
+          e.fromPortId === 'field_out:checked' &&
+          e.toNodeId === legSet.id &&
+          e.toPortId === 'target',
+      ),
+    ).toBe(true)
+    expect(compileFlowToRules(fromLegacy, values).rules).toEqual(compiled.rules)
+  })
+
+  // FR-AUTO-254
+  it('compiles, analyzes, executes, and round-trips Map List in WasmCrdtDocument across []string -> []string, []string -> []object, table rows, and formula mode', () => {
+    const page = new WasmCrdtDocument()
+    const tasksBlock = CHECKLIST_TASKS
+    const row1 = newRowId()
+    const row2 = newRowId()
+
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Draft' })
+    writePageProperty(page, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: [],
+    })
+    writePageProperty(page, DOC, 'UpperTags', {
+      type: 'list',
+      item_type: 'string',
+      value: [],
+    })
+    writePageProperty(page, DOC, 'Total', { type: 'float', value: 0 })
+    writePageProperty(page, DOC, 'Summary', { type: 'string', value: '' })
+
+    const pageProps = propertiesById(page)
+    const statusProp = must(pageProps.find((p) => p.name === 'Status')?.id)
+    const tagsProp = must(pageProps.find((p) => p.name === 'Tags')?.id)
+    const upperTagsProp = must(
+      pageProps.find((p) => p.name === 'UpperTags')?.id,
+    )
+    const totalProp = must(pageProps.find((p) => p.name === 'Total')?.id)
+    const summaryProp = must(pageProps.find((p) => p.name === 'Summary')?.id)
+
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: tasksBlock, type: 'checklist' },
+        { id: TABLE_EXPENSES, type: 'table' },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: COL_AMOUNT,
+            type: 'column',
+            name: 'Amount',
+            columnType: 'float',
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: COL_CATEGORY,
+            type: 'column',
+            name: 'Category',
+            columnType: 'string',
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: row1,
+            type: 'row',
+            [COL_AMOUNT]: { type: 'float', value: 10 },
+            [COL_CATEGORY]: { type: 'string', value: 'Travel' },
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: row2,
+            type: 'row',
+            [COL_AMOUNT]: { type: 'float', value: 20 },
+            [COL_CATEGORY]: { type: 'string', value: 'Meals' },
+          },
+          parent: TABLE_EXPENSES,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const baseVals = pageExpressionValues()
+    const statusVar: PageVariable = {
+      key: 'prop:status',
+      label: 'Status',
+      description: 'Page property · string',
+      path: ['Properties'],
+      name: 'Status',
+      handle: {
+        kind: 'property',
+        name: 'Status',
+        type: 'string',
+        source: { kind: 'property', label: 'Status' },
+      },
+    }
+    const totalVar: PageVariable = {
+      key: 'prop:total',
+      label: 'Total',
+      description: 'Page property · float',
+      path: ['Properties'],
+      name: 'Total',
+      handle: {
+        kind: 'property',
+        name: 'Total',
+        type: 'float',
+        source: { kind: 'property', label: 'Total' },
+      },
+    }
+    const tagsVar: PageVariable = {
+      key: 'prop:tags',
+      label: 'Tags',
+      description: 'Page property · []string',
+      path: ['Properties'],
+      name: 'Tags',
+      handle: {
+        kind: 'property',
+        name: 'Tags',
+        type: 'list',
+        item_type: 'string',
+        source: { kind: 'property', label: 'Tags' },
+      },
+    }
+    const upperTagsVar: PageVariable = {
+      key: 'prop:upperTags',
+      label: 'UpperTags',
+      description: 'Page property · []string',
+      path: ['Properties'],
+      name: 'UpperTags',
+      handle: {
+        kind: 'property',
+        name: 'UpperTags',
+        type: 'list',
+        item_type: 'string',
+        source: { kind: 'property', label: 'UpperTags' },
+      },
+    }
+    const summaryVar: PageVariable = {
+      key: 'prop:summary',
+      label: 'Summary',
+      description: 'Page property · string',
+      path: ['Properties'],
+      name: 'Summary',
+      handle: {
+        kind: 'property',
+        name: 'Summary',
+        type: 'string',
+        source: { kind: 'property', label: 'Summary' },
+      },
+    }
+    const expensesVar: PageVariable = {
+      key: `list:${TABLE_EXPENSES}`,
+      label: 'Expenses',
+      description: 'Table',
+      path: [],
+      name: 'Expenses',
+      place: { block: TABLE_EXPENSES },
+      handle: {
+        kind: 'list',
+        block: TABLE_EXPENSES,
+        in_page: true,
+        fields: {
+          [automationColumnName(COL_AMOUNT)]: {
+            name: COL_AMOUNT,
+            type: 'float',
+          },
+          [automationColumnName(COL_CATEGORY)]: {
+            name: COL_CATEGORY,
+            type: 'string',
+          },
+        },
+        source: {
+          kind: 'table',
+          label: 'Expenses',
+          fields: {
+            [automationColumnName(COL_AMOUNT)]: 'Amount',
+            [automationColumnName(COL_CATEGORY)]: 'Category',
+          },
+          columns: {
+            [automationColumnName(COL_AMOUNT)]: COL_AMOUNT,
+            [automationColumnName(COL_CATEGORY)]: COL_CATEGORY,
+          },
+        },
+      },
+    }
+    const values: ExpressionValues = {
+      variables: [
+        ...baseVals.variables.filter(
+          (v) => v.key !== 'prop:status' && v.key !== 'prop:total',
+        ),
+        statusVar,
+        totalVar,
+        tagsVar,
+        upperTagsVar,
+        summaryVar,
+        expensesVar,
+      ],
+      values: [
+        ...baseVals.values.filter(
+          (v) => v.key !== 'prop:status' && v.key !== 'prop:total',
+        ),
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: statusProp },
+          name: 'Status',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:status',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: totalProp },
+          name: 'Total',
+          path: ['Properties'],
+          type: 'float',
+          key: 'prop:total',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: tagsProp },
+          name: 'Tags',
+          path: ['Properties'],
+          type: 'list',
+          key: 'prop:tags',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: upperTagsProp },
+          name: 'UpperTags',
+          path: ['Properties'],
+          type: 'list',
+          key: 'prop:upperTags',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: summaryProp },
+          name: 'Summary',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:summary',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: TABLE_EXPENSES },
+          name: 'Expenses',
+          path: [],
+          type: 'table',
+          key: `list:${TABLE_EXPENSES}`,
+        },
+      ],
+      columns: [
+        {
+          node: 'column',
+          attrs: { id: COL_AMOUNT },
+          name: 'Amount',
+          path: ['Expenses'],
+          type: 'float',
+          table: TABLE_EXPENSES,
+        },
+        {
+          node: 'column',
+          attrs: { id: COL_CATEGORY },
+          name: 'Category',
+          path: ['Expenses'],
+          type: 'string',
+          table: TABLE_EXPENSES,
+        },
+      ],
+    }
+
+    const verifyAndPersist = (graph: FlowGraph): FlowGraph => {
+      expect(graphProblems(graph, values)).toEqual([])
+      const compiled = compileFlowToRules(graph, values)
+      assertAllDraftXmlCanonical(compiled)
+      const stored = automationFromRulesDraft(compiled)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(stored), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      const labels = automationLabels(handles)
+      const report = JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(stored),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(labels),
+          '[]',
+        ),
+      ) as AutomationReport
+      expect(report.problems).toEqual([])
+
+      page.setAutomation(graph.id, JSON.stringify(stored))
+      const reloadedAuto = must(
+        parseAutomations(page.automations()).find(
+          ([id]) => id === graph.id,
+        )?.[1],
+      )
+      const reloadedDraft = rulesDraftFromAutomation(graph.id, reloadedAuto)
+      expect(reloadedDraft.flow).toBeDefined()
+      const hydrated = hydrateFlowGraph(reloadedDraft, values)
+      expect(hydrated.nodes).toEqual(graph.nodes)
+      expect(hydrated.edges).toEqual(graph.edges)
+      expect(compileFlowToRules(hydrated, values).rules).toEqual(compiled.rules)
+      return hydrated
+    }
+
+    // 1. `[]string -> []string` via `+` spliced Uppercase inside Map List
+    let g1 = createEmptyFlowGraph('map-upper-wasm', 'rules')
+    g1.name = 'Uppercase tags'
+    g1 = updateNode(g1, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: tagsProp },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const vTags = must(
+      addNode(g1, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: tagsProp } },
+        values,
+      }),
+    )
+    const map1 = must(addNode(vTags.graph, 'map_list', { values }))
+    g1 = connectPorts(
+      map1.graph,
+      vTags.nodeId,
+      'out',
+      map1.nodeId,
+      'list',
+      values,
+    )
+    const s1 = must(findLoopStartNode(g1, map1.nodeId))
+    const e1 = must(findLoopEndNode(g1, map1.nodeId))
+    const idEdge1 = must(
+      g1.edges.find((e) => e.fromNodeId === s1.id && e.toNodeId === e1.id),
+    )
+    const upperStep = must(
+      insertableStepsBetween(g1, idEdge1.id, values).find(
+        (s) => s.preset?.stringOp === 'upper',
+      ),
+    )
+    g1 = must(insertStepOnEdge(g1, idEdge1.id, upperStep, values)).graph
+    const setUpper = must(addNode(g1, 'set', { afterNodeId: 'n1', values }))
+    g1 = updateNode(setUpper.graph, setUpper.nodeId, (n) =>
+      n.kind === 'set'
+        ? { ...n, target: { doc: DOC, property: upperTagsProp } }
+        : n,
+    )
+    g1 = connectPorts(g1, map1.nodeId, 'out', setUpper.nodeId, 'value', values)
+    verifyAndPersist(g1)
+
+    // 2. `[]string -> []object` (checklist entries `{ label: item.upper(), checked: false }`)
+    let g2 = createEmptyFlowGraph('map-obj-wasm', 'rules')
+    g2.name = 'Tags to checklist'
+    g2 = updateNode(g2, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusProp },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const vTags2 = must(
+      addNode(g2, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: tagsProp } },
+        values,
+      }),
+    )
+    const map2 = must(addNode(vTags2.graph, 'map_list', { values }))
+    g2 = connectPorts(
+      map2.graph,
+      vTags2.nodeId,
+      'out',
+      map2.nodeId,
+      'list',
+      values,
+    )
+    const s2 = must(findLoopStartNode(g2, map2.nodeId))
+    const e2 = must(findLoopEndNode(g2, map2.nodeId))
+    const upper2 = must(
+      addNode(g2, 'string_op', {
+        parentLoopId: map2.nodeId,
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    const comp2 = must(
+      addNode(upper2.graph, 'compose', {
+        parentLoopId: map2.nodeId,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'object',
+          fields: [
+            { id: 'f1', key: 'label', value: { kind: 'empty' } },
+            {
+              id: 'f2',
+              key: 'checked',
+              value: { kind: 'literal', valueType: 'boolean', value: false },
+            },
+          ],
+        },
+        values,
+      }),
+    )
+    g2 = connectPorts(
+      comp2.graph,
+      s2.id,
+      'item',
+      upper2.nodeId,
+      'input',
+      values,
+    )
+    g2 = connectPorts(
+      g2,
+      upper2.nodeId,
+      'out',
+      comp2.nodeId,
+      'field:f1',
+      values,
+    )
+    g2 = connectPorts(g2, comp2.nodeId, 'out', e2.id, 'result', values)
+    const map2Node = g2.nodes[map2.nodeId]
+    expect(map2Node?.kind).toBe('map_list')
+    if (map2Node?.kind === 'map_list') {
+      expect(resolveMapListOutputType(map2Node, g2, values)).toEqual({
+        type: 'list',
+        item: CHECKLIST_ENTRY_TYPE,
+      })
+    }
+    const setTasks2 = must(addNode(g2, 'set', { afterNodeId: 'n1', values }))
+    g2 = updateNode(setTasks2.graph, setTasks2.nodeId, (n) =>
+      n.kind === 'set' ? { ...n, target: { doc: DOC, block: tasksBlock } } : n,
+    )
+    g2 = connectPorts(g2, map2.nodeId, 'out', setTasks2.nodeId, 'value', values)
+    verifyAndPersist(g2)
+
+    // 3. Table row mapping (`#Expenses.map(|row| (row.#Amount * 1.1)).sum()`) -> `#Total`
+    let g3 = createEmptyFlowGraph('map-table-wasm', 'rules')
+    g3.name = 'Taxed total'
+    g3 = updateNode(g3, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: TABLE_EXPENSES },
+                column: COL_AMOUNT,
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const vExp = must(
+      addNode(g3, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        values,
+      }),
+    )
+    const map3 = must(
+      addNode(vExp.graph, 'map_list', { itemName: 'row', values }),
+    )
+    g3 = connectPorts(
+      map3.graph,
+      vExp.nodeId,
+      'out',
+      map3.nodeId,
+      'list',
+      values,
+    )
+    const s3 = must(findLoopStartNode(g3, map3.nodeId))
+    const e3 = must(findLoopEndNode(g3, map3.nodeId))
+    const mul3 = must(
+      addNode(g3, 'math', {
+        parentLoopId: map3.nodeId,
+        transformConfig: {
+          kind: 'math',
+          op: 'mul',
+          left: { kind: 'empty' },
+          right: { kind: 'literal', valueType: 'float', value: 1.1 },
+        },
+        values,
+      }),
+    )
+    g3 = connectPorts(
+      mul3.graph,
+      s3.id,
+      `col_out:${COL_AMOUNT}`,
+      mul3.nodeId,
+      'left',
+      values,
+    )
+    g3 = connectPorts(g3, mul3.nodeId, 'out', e3.id, 'result', values)
+    const sum3 = must(
+      addNode(g3, 'column_aggregate', {
+        transformConfig: { kind: 'column_aggregate', source: null, op: 'sum' },
+        values,
+      }),
+    )
+    const setTot3 = must(
+      addNode(sum3.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    g3 = updateNode(setTot3.graph, setTot3.nodeId, (n) =>
+      n.kind === 'set'
+        ? { ...n, target: { doc: DOC, property: totalProp } }
+        : n,
+    )
+    g3 = connectPorts(g3, map3.nodeId, 'out', sum3.nodeId, 'source', values)
+    g3 = connectPorts(g3, sum3.nodeId, 'out', setTot3.nodeId, 'value', values)
+    verifyAndPersist(g3)
+
+    // 4. Formula mode with Map List (`#Tags.map(|item| item.upper()).join(", ") -> #Summary`)
+    let g4 = createEmptyFlowGraph('map-formula-wasm', 'formula')
+    g4.name = 'Tag summary formula'
+    const vTags4 = must(
+      addNode(g4, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: tagsProp } },
+        values,
+      }),
+    )
+    const map4 = must(addNode(vTags4.graph, 'map_list', { values }))
+    g4 = connectPorts(
+      map4.graph,
+      vTags4.nodeId,
+      'out',
+      map4.nodeId,
+      'list',
+      values,
+    )
+    const s4 = must(findLoopStartNode(g4, map4.nodeId))
+    const e4 = must(findLoopEndNode(g4, map4.nodeId))
+    const idEdge4 = must(
+      g4.edges.find((e) => e.fromNodeId === s4.id && e.toNodeId === e4.id),
+    )
+    const upperStep4 = must(
+      insertableStepsBetween(g4, idEdge4.id, values).find(
+        (s) => s.preset?.stringOp === 'upper',
+      ),
+    )
+    g4 = must(insertStepOnEdge(g4, idEdge4.id, upperStep4, values)).graph
+    const join4 = must(
+      addNode(g4, 'column_aggregate', {
+        transformConfig: {
+          kind: 'column_aggregate',
+          source: null,
+          op: 'join',
+          param: ', ',
+        },
+        values,
+      }),
+    )
+    const setSum4 = must(
+      addNode(join4.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    g4 = updateNode(setSum4.graph, setSum4.nodeId, (n) =>
+      n.kind === 'set'
+        ? { ...n, target: { doc: DOC, property: summaryProp } }
+        : n,
+    )
+    g4 = connectPorts(g4, map4.nodeId, 'out', join4.nodeId, 'source', values)
+    g4 = connectPorts(g4, join4.nodeId, 'out', setSum4.nodeId, 'value', values)
+    verifyAndPersist(g4)
+
+    // Execute saved Map List automations live in real WasmCrdtDocument!
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    writePageProperty(page, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: ['alpha', 'beta'],
+    })
+    const runs = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs.length).toBeGreaterThanOrEqual(1)
+    const snap = parseSnapshot(page)
+    expect(snap.properties.UpperTags).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['ALPHA', 'BETA'],
+    })
+    expect(snap.properties.Summary).toEqual({
+      type: 'string',
+      value: 'ALPHA, BETA',
+    })
+  })
+})

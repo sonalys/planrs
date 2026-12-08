@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { nameInitial, safeAvatarUrl } from '@/lib/models/users'
+  import { nameInitial, safeAvatarUrl } from '@/lib/models/workspace/users'
 
   /*
    * The inside of a member's avatar bubble: the account's picture, or the

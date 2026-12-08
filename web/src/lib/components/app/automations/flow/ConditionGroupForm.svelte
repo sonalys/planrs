@@ -6,14 +6,14 @@
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
-  import { authState } from '@/lib/app/auth.svelte'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
-  import { type ExpressionValues, valueNames } from '@/lib/models/expressionValues'
+  import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
-  import type { DslType } from '@/lib/models/automations'
-  import { compileSlotToXml } from '@/lib/models/flowCompile'
+  import type { DslType } from '@/lib/models/automations/automations'
+  import { compileSlotToXml } from '@/lib/models/automations/flowCompile'
   import {
     type ConditionGroup,
     type ConditionOperator,
@@ -26,7 +26,7 @@
     operatorsForType,
     resolveSlotValueType,
     type SlotValue,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
 
   export interface RowFieldOption {

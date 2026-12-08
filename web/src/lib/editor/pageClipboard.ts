@@ -6,12 +6,12 @@ import {
 } from './checklistClipboard'
 import { clipboardEntryNewBlocks } from './entryLabelXml'
 import { inertHtml } from './richText'
-import { parseImageConfig } from '@/lib/models/image'
+import { parseImageConfig } from '@/lib/models/page/image'
 import {
   linkBlockAlign,
   linkBlockLayout,
   parseLinkValue,
-} from '@/lib/models/link'
+} from '@/lib/models/page/link'
 import {
   type ColumnId,
   newColumnId,
@@ -23,8 +23,8 @@ import {
   trySectionId,
   tryTableRowKey,
 } from '@/lib/models/ids'
-import { tableColumnType } from '@/lib/models/properties'
-import { tableConfigToBlocks } from '@/lib/models/tableView'
+import { tableColumnType } from '@/lib/models/page/properties'
+import { tableConfigToBlocks } from '@/lib/models/page/tableView'
 import type {
   CanvasSectionConfig,
   ImageBlockConfig,

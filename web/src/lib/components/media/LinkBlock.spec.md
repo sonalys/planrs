@@ -12,9 +12,9 @@ undo, copy and paste, duplication).
 
 Implemented by: `LinkBlock.svelte` (the block, its actions, and its
 alignment button and panel), `LinkPreviewCard.svelte` (the card and its
-layouts, shared with property values), `models/link.ts` (the link value, its
+layouts, shared with property values), `models/page/link.ts` (the link value, its
 validation, `linkBlockLayout`, and `linkBlockAlign`),
-`app/linkPreviews.ts` (asking for previews), `app/linkBlocks.ts`
+`app/page/linkPreviews.ts` (asking for previews), `app/page/linkBlocks.ts`
 (writing previews, layouts, and alignments into the block and switching
 between link and block), `client.ts` (`requestLinkPreview`),
 `icons.ts` (the layout icons),
@@ -42,7 +42,7 @@ Related specs: [`link_previews.spec.md`](../../../../../src/controller/link_prev
 [`ImageBlock.spec.md`](ImageBlock.spec.md) (`FR-IMAGE`, the block this one
 follows), [`PageSections.spec.md`](../page/PageSections.spec.md) (`FR-SECTION`),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`,
-links in text), [`properties.spec.md`](../../models/properties.spec.md)
+links in text), [`properties.spec.md`](../../models/page/properties.spec.md)
 (`FR-PROP`, links in properties and table cells), DR-0047, DR-0048 (the
 stored card layout), DR-0049 (block alignment, as images have it), and
 DR-0059 (the stored card alignment).
@@ -313,7 +313,7 @@ at the left of the page column.
 
 ## Acceptance criteria
 
-- `FR-LINK-059` — `web/src/lib/models/link.test.ts` reads `center` and
+- `FR-LINK-059` — `web/src/lib/models/page/link.test.ts` reads `center` and
   `right` and any other alignment as left (`linkBlockAlign`);
   `web/src/lib/editor/pageClipboard.test.ts` pastes a link block with its
   alignment and drops an invalid one. A duplicated page is cloned from its
@@ -321,7 +321,7 @@ at the left of the page column.
   `duplicate.ts`), so the alignment is kept as every other field of the
   block's value is; no test of its own covers duplication.
 - `FR-LINK-058`, `FR-LINK-059`, `FR-LINK-023` —
-  `web/src/lib/app/linkBlocks.test.ts` stores centre and right through the
+  `web/src/lib/app/page/linkBlocks.test.ts` stores centre and right through the
   page editor and left by leaving `align` out, writes nothing for the
   alignment in force or for a reader, records one step of the page's
   history without an editor, and keeps the alignment when a preview is
@@ -354,7 +354,7 @@ at the left of the page column.
   right-aligned card fills the column.
 
 - `FR-LINK-003`, `FR-LINK-004`, `FR-LINK-014`, `FR-LINK-022`, `FR-LINK-023` —
-  `web/src/lib/app/linkBlocks.test.ts` asks with the page as `document` and
+  `web/src/lib/app/page/linkBlocks.test.ts` asks with the page as `document` and
   the block id as the pending key, stores an answered preview only into a
   block that still holds the same link, keeps the block on failures and a
   left page, asks nothing for a reader, and records the stored preview as one
@@ -404,11 +404,11 @@ at the left of the page column.
 - `FR-PROP-066` — `web/src/lib/components/properties/PropertyValueDisplay.test.ts`
   shows a `url` value's card in the side layout without actions.
 - `FR-LINK-040`, `FR-LINK-041`, `FR-LINK-043`, `FR-LINK-045` —
-  `web/src/lib/app/linkBlocks.test.ts` stores
+  `web/src/lib/app/page/linkBlocks.test.ts` stores
   the layout through the page editor (side by leaving it out), writes
   nothing for the layout in use or for a reader, records one step of the
   page's history without an editor, and keeps the layout when a preview is
-  stored; `web/src/lib/models/link.test.ts` and
+  stored; `web/src/lib/models/page/link.test.ts` and
   `web/src/lib/editor/pageClipboard.test.ts` keep `stacked` and read any
   other layout as side.
 - `FR-LINK-040`–`FR-LINK-042`, `FR-LINK-021`, `FR-LINK-046`–`FR-LINK-048` —
@@ -430,12 +430,12 @@ at the left of the page column.
   link's own `rel` and `target`.
 - `FR-LINK-001`, `FR-LINK-002` — `web/src/lib/editor/clipboardHtml.test.ts`
   takes pasted HTML as a lone link only when it holds nothing but that link.
-- `FR-LINK-031` — `web/src/lib/models/link.test.ts` and
+- `FR-LINK-031` — `web/src/lib/models/page/link.test.ts` and
   `web/src/lib/editor/pageClipboard.test.ts` keep valid link blocks and drop
   invalid links and preview parts.
-- `FR-LINK-032` — `web/src/lib/app/imageUpload.test.ts` adds each thumbnail's
+- `FR-LINK-032` — `web/src/lib/app/page/imageUpload.test.ts` adds each thumbnail's
   reference once.
-- `FR-LINK-015` — `web/src/lib/app/viewSource.test.ts` leaves link blocks out
+- `FR-LINK-015` — `web/src/lib/app/page/viewSource.test.ts` leaves link blocks out
   of the view source candidates and refuses them as a view target.
 - `FR-LINK-001`, `FR-LINK-002`, `FR-LINK-005`, `FR-LINK-020`, `FR-LINK-021`,
   `FR-LINK-023`, `FR-LINK-030` —

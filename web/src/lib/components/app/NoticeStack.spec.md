@@ -12,8 +12,8 @@ covers where they appear, how several messages stack, how each one looks and
 moves, how long it stays, how it is dismissed, and how it reaches assistive
 technology. What each feature reports stays in that feature's spec.
 
-Implemented by: `web/src/lib/app/notices.svelte.ts` (the queue, its timers,
-and the announcements), `web/src/lib/app/appUpdate.svelte.ts` (build-update
+Implemented by: `web/src/lib/app/core/notices.svelte.ts` (the queue, its timers,
+and the announcements), `web/src/lib/app/core/appUpdate.svelte.ts` (build-update
 detection and reload handoff), `web/src/lib/components/app/NoticeStack.svelte`,
 the `alert-triangle`, `alert-circle`, `refresh`, and `ring` icons in `icons.ts`,
 `.notice-*` in `web/src/styles/notices.css`, `App.svelte` (mounts the stack),
@@ -155,7 +155,7 @@ and popovers.
 ## Acceptance criteria
 
 - `FR-NOTICE-001`–`FR-NOTICE-003`, `FR-NOTICE-009`–`FR-NOTICE-012`,
-  `FR-NOTICE-016`, `FR-NOTICE-019` — `web/src/lib/app/notices.test.ts` covers stacking order,
+  `FR-NOTICE-016`, `FR-NOTICE-019` — `web/src/lib/app/core/notices.test.ts` covers stacking order,
   the four-notice limit, repeats, the 5-second timers (errors assigned to
   `editorError` included), the exit before removal, pausing and resuming with
   the time left, clearing on page change, and the announcements (`ariaNotify`
@@ -173,7 +173,7 @@ and popovers.
   a notice appears, and focus moving to the next notice or back after a
   dismissal, after the limit pushes out the focused notice, and after
   `editorError` is cleared.
-- `FR-NOTICE-021` — `web/src/lib/app/appUpdate.svelte.test.ts` covers waiting
+- `FR-NOTICE-021` — `web/src/lib/app/core/appUpdate.svelte.test.ts` covers waiting
   service worker detection, `/sw-assets.json` version checks (on visibility
   with throttling, online reconnect, periodic polling, and `vite:preloadError`),
   activating a waiting service worker via `SKIP_WAITING` with single-reload

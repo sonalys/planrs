@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import PageProperties from '@/lib/components/properties/PageProperties.svelte'
-  import { parsePropertyValue, type PropertyType } from '@/lib/models/properties'
+  import { parsePropertyValue, type PropertyType } from '@/lib/models/page/properties'
 
   /*
    * Owns the state the page keeps for the properties table, so tests can
