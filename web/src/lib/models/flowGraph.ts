@@ -52,7 +52,6 @@ import {
   type InsertableStep,
   incomingDataEdge,
   isItemTarget,
-  isSharedTriggerBranch,
   isTriggerSpecificRef,
   isTypeCompatible,
   isXmlEmpty,
@@ -100,8 +99,10 @@ import {
   computeNodePorts,
   computeTidyPositions,
   findFreeNodePosition,
+  GATE_NODE_HEIGHT,
   GATE_NODE_WIDTH,
   NODE_HEIGHT,
+  NODE_PORT_Y,
   NODE_WIDTH,
   snapToFlowGrid,
   VALUE_NODE_HEIGHT,
@@ -685,7 +686,7 @@ export function addNode(
         category: 'trigger',
         kind: 'trigger',
         pos,
-        events: opts?.events ? [...opts.events] : [],
+        events: opts?.events ? opts.events.slice(0, 1) : [],
       }
       break
     case 'value_source':
@@ -1176,13 +1177,17 @@ export function canConnectPorts(
     ) {
       return { ok: false, reason: 'NOT gate accepts only 1 condition input' }
     }
-    // FR-AUTO-236: refuse wiring a trigger-specific boolean tree onto an already-shared branch
+    // FR-AUTO-236: refuse wiring a trigger-specific boolean tree onto a branch without a single watched value scope
     const specRefs = upstreamTriggerSpecificRefs(graph, fromNodeId)
-    if (specRefs.length > 0 && isSharedTriggerBranch(graph, toNodeId)) {
+    if (
+      specRefs.length > 0 &&
+      upstreamTriggerIds(graph, toNodeId).length > 0 &&
+      !triggerScopeOf(graph, toNodeId, values)
+    ) {
       return {
         ok: false,
         reason:
-          'Trigger-specific outputs (old/added/removed/edited) require a single trigger',
+          'Trigger-specific outputs (old/added/removed/edited) require a single trigger (or triggers watching the same value)',
       }
     }
     return { ok: true }
@@ -1273,24 +1278,19 @@ export function canConnectPorts(
     }
   }
 
-  // FR-AUTO-236 shared-trigger gating for trigger-specific outputs
+  // FR-AUTO-236 trigger-scope gating for trigger-specific outputs
   const triggerSpecRefs = upstreamTriggerSpecificRefs(graph, fromNodeId)
   if (triggerSpecRefs.length > 0) {
     const targetTriggers = upstreamTriggerIds(graph, toNodeId)
-    if (targetTriggers.length > 1) {
-      return {
-        ok: false,
-        reason:
-          'Trigger-specific outputs (old/added/removed/edited) require a single trigger',
-      }
-    }
-    if (targetTriggers.length === 1) {
+    if (targetTriggers.length > 0) {
       const scope = triggerScopeOf(graph, toNodeId, values)
       if (!scope) {
         return {
           ok: false,
           reason:
-            'Trigger-specific outputs require a single watched value trigger',
+            targetTriggers.length > 1
+              ? 'Trigger-specific outputs (old/added/removed/edited) require a single trigger (or triggers watching the same value)'
+              : 'Trigger-specific outputs require a single trigger watching a value',
         }
       }
       for (const sr of triggerSpecRefs) {
@@ -1578,8 +1578,13 @@ export function updateNode(
 ): FlowGraph {
   const existing = graph.nodes[nodeId]
   if (!existing) return graph
-  const updated = updater(existing)
-  if (updated === existing) return graph
+  const rawUpdated = updater(existing)
+  if (rawUpdated === existing) return graph
+  // Enforce strictly one trigger event per Trigger block
+  const updated: FlowNode =
+    rawUpdated.kind === 'trigger' && rawUpdated.events.length > 1
+      ? { ...rawUpdated, events: rawUpdated.events.slice(0, 1) }
+      : rawUpdated
 
   const nextNodes: Record<string, FlowNode> = {
     ...graph.nodes,
@@ -2878,9 +2883,13 @@ export function insertBridgeConditionBetween(
     return null
   }
 
-  // FR-AUTO-236: refuse bridging trigger-specific data onto a shared branch
+  // FR-AUTO-236: refuse bridging trigger-specific data onto a branch without a single watched value scope
   const triggerSpecRefs = upstreamTriggerSpecificRefs(graph, fromNodeId)
-  if (triggerSpecRefs.length > 0 && isSharedTriggerBranch(graph, toNodeId)) {
+  if (
+    triggerSpecRefs.length > 0 &&
+    upstreamTriggerIds(graph, toNodeId).length > 0 &&
+    !triggerScopeOf(graph, toNodeId, opts?.values)
+  ) {
     return null
   }
 
@@ -2936,6 +2945,566 @@ export function insertBridgeConditionBetween(
 }
 
 // ---------------------------------------------------------------------------
+// Wire-drop-to-empty-canvas contextual creation (`FR-AUTO-233`, DR-0077)
+// ---------------------------------------------------------------------------
+
+/** One contextually valid block offered when dragging a wire into empty canvas space. */
+export interface DroppableStep {
+  id: string
+  kind: AddableNodeKind
+  gateOp?: LogicGateOp
+  pluginAlias?: string
+  functionName?: string
+  /** Port ID on the newly spawned node that wires to the dragged anchor port. */
+  connectPortId: string
+  group: 'Inputs & Logic' | 'Transforms' | 'Actions' | 'Plugins'
+  category:
+    | 'trigger'
+    | 'value_source'
+    | 'condition'
+    | 'logic_gate'
+    | 'transform'
+    | 'loop'
+    | 'action'
+    | 'plugin'
+  title: string
+  description: string
+  disabledReason: string | null
+}
+
+/**
+ * Returns type- and mode-filtered blocks that can be created and immediately
+ * wired when dragging a wire out from `anchorNodeId:anchorPortId` and dropping
+ * it in empty canvas space (`FR-AUTO-233`, DR-0077).
+ */
+export function droppableStepsForPort(
+  graph: FlowGraph,
+  anchorNodeId: string,
+  anchorPortId: string,
+  direction: 'out' | 'in',
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): DroppableStep[] {
+  const anchorNode = graph.nodes[anchorNodeId]
+  if (!anchorNode) return []
+  const port = computeNodePorts(anchorNode, graph, values, catalog).find(
+    (p) => p.side === direction && p.id === anchorPortId,
+  )
+  if (!port) return []
+
+  const parentLoopId = anchorNode.parentLoopId
+  const outSteps: DroppableStep[] = []
+  const addKindOption = (
+    spec: Omit<DroppableStep, 'disabledReason'>,
+    opts?: { afterNodeId?: string },
+  ) => {
+    const check = canAddNodeKind(graph, spec.kind, {
+      parentLoopId,
+      afterNodeId: opts?.afterNodeId,
+      catalog,
+    })
+    outSteps.push({
+      ...spec,
+      disabledReason: check.allowed ? null : check.reason,
+    })
+  }
+
+  if (direction === 'out') {
+    if (port.kind === 'exec') {
+      addKindOption(
+        {
+          id: 'drop:set',
+          kind: 'set',
+          connectPortId: 'exec',
+          group: 'Actions',
+          category: 'action',
+          title: 'Set Value',
+          description: 'Write a literal, Data Pill, text template, or clear.',
+        },
+        { afterNodeId: anchorNodeId },
+      )
+      addKindOption(
+        {
+          id: 'drop:append',
+          kind: 'append',
+          connectPortId: 'exec',
+          group: 'Actions',
+          category: 'action',
+          title: 'Add to List',
+          description: 'Append a typed item to a list property or cell.',
+        },
+        { afterNodeId: anchorNodeId },
+      )
+      addKindOption(
+        {
+          id: 'drop:for_each',
+          kind: 'for_each',
+          connectPortId: 'exec',
+          group: 'Actions',
+          category: 'loop',
+          title: 'For Each Loop',
+          description: 'Run actions for every row or entry in a list.',
+        },
+        { afterNodeId: anchorNodeId },
+      )
+      addKindOption(
+        {
+          id: 'drop:call',
+          kind: 'call',
+          connectPortId: 'exec',
+          group: 'Plugins',
+          category: 'plugin',
+          title: 'Plugin Call',
+          description: 'Run an installed plugin command (scheduled flows).',
+        },
+        { afterNodeId: anchorNodeId },
+      )
+      return outSteps
+    }
+
+    if (port.kind === 'bool') {
+      addKindOption({
+        id: 'drop:gate:and',
+        kind: 'logic_gate',
+        gateOp: 'and',
+        connectPortId: 'in:0',
+        group: 'Inputs & Logic',
+        category: 'logic_gate',
+        title: 'Match All (AND)',
+        description: 'Require every connected condition to hold.',
+      })
+      addKindOption({
+        id: 'drop:gate:or',
+        kind: 'logic_gate',
+        gateOp: 'or',
+        connectPortId: 'in:0',
+        group: 'Inputs & Logic',
+        category: 'logic_gate',
+        title: 'Match Any (OR)',
+        description: 'Pass when any connected condition holds.',
+      })
+      addKindOption({
+        id: 'drop:gate:not',
+        kind: 'logic_gate',
+        gateOp: 'not',
+        connectPortId: 'in:0',
+        group: 'Inputs & Logic',
+        category: 'logic_gate',
+        title: 'NOT',
+        description: 'Invert the connected condition.',
+      })
+      addKindOption({
+        id: 'drop:set:gate',
+        kind: 'set',
+        connectPortId: 'gate',
+        group: 'Actions',
+        category: 'action',
+        title: 'Set Value',
+        description: 'Guard a Set Value step with this condition.',
+      })
+      addKindOption({
+        id: 'drop:append:gate',
+        kind: 'append',
+        connectPortId: 'gate',
+        group: 'Actions',
+        category: 'action',
+        title: 'Add to List',
+        description: 'Guard an Add to List step with this condition.',
+      })
+      addKindOption({
+        id: 'drop:for_each:gate',
+        kind: 'for_each',
+        connectPortId: 'gate',
+        group: 'Actions',
+        category: 'loop',
+        title: 'For Each Loop',
+        description: 'Guard a For Each Loop with this condition.',
+      })
+      addKindOption({
+        id: 'drop:call:gate',
+        kind: 'call',
+        connectPortId: 'gate',
+        group: 'Plugins',
+        category: 'plugin',
+        title: 'Plugin Call',
+        description: 'Guard a Plugin Call step with this condition.',
+      })
+      return outSteps
+    }
+
+    // `data` output -> offer type-compatible Conditions, Transforms, Actions, and Plugins
+    const outType = resolvePortOutputType(
+      anchorNode,
+      anchorPortId,
+      graph,
+      values,
+      catalog,
+    )
+    const isAny = !outType || outType.type === 'any'
+
+    if (!parentLoopId && graph.mode === 'rules') {
+      addKindOption({
+        id: 'drop:condition',
+        kind: 'condition',
+        connectPortId: 'left',
+        group: 'Inputs & Logic',
+        category: 'condition',
+        title: 'Condition',
+        description: 'Compare this value and output a boolean check.',
+      })
+    }
+
+    if (!parentLoopId) {
+      if (isAny || outType.type === 'list') {
+        addKindOption({
+          id: 'drop:filter_rows',
+          kind: 'filter_rows',
+          connectPortId: 'source',
+          group: 'Transforms',
+          category: 'transform',
+          title: 'Filter Rows / Entries',
+          description:
+            'Keep table rows or checklist items matching a predicate.',
+        })
+        addKindOption({
+          id: 'drop:column_aggregate',
+          kind: 'column_aggregate',
+          connectPortId: 'source',
+          group: 'Transforms',
+          category: 'transform',
+          title: 'Column Aggregate',
+          description: 'Sum, average, count, min, max, unique, or join a list.',
+        })
+      }
+      if (
+        isAny ||
+        outType.type === 'integer' ||
+        outType.type === 'float' ||
+        outType.type === 'duration'
+      ) {
+        addKindOption({
+          id: 'drop:math',
+          kind: 'math',
+          connectPortId: 'left',
+          group: 'Transforms',
+          category: 'transform',
+          title: 'Math',
+          description: 'Add, subtract, multiply, divide, round, abs, or clamp.',
+        })
+      }
+      if (isAny || outType.type === 'time') {
+        addKindOption({
+          id: 'drop:date_calc',
+          kind: 'date_calc',
+          connectPortId: 'base',
+          group: 'Transforms',
+          category: 'transform',
+          title: 'Date / Time',
+          description: 'Offset a date by days or hours, or format it.',
+        })
+      }
+      if (isAny || outType.type === 'string') {
+        addKindOption({
+          id: 'drop:string_op',
+          kind: 'string_op',
+          connectPortId: 'input',
+          group: 'Transforms',
+          category: 'transform',
+          title: 'Text Transform',
+          description: 'Trim whitespace, lowercase, uppercase, or length.',
+        })
+      }
+    }
+
+    addKindOption({
+      id: 'drop:set:val',
+      kind: 'set',
+      connectPortId: 'value',
+      group: 'Actions',
+      category: 'action',
+      title: 'Set Value',
+      description: 'Write this value into a page property or cell.',
+    })
+    if (graph.mode === 'rules') {
+      addKindOption({
+        id: 'drop:append:val',
+        kind: 'append',
+        connectPortId: 'value',
+        group: 'Actions',
+        category: 'action',
+        title: 'Add to List',
+        description: 'Append this value onto a list property or cell.',
+      })
+    }
+    if (
+      !parentLoopId &&
+      graph.mode === 'rules' &&
+      (isAny || outType.type === 'list')
+    ) {
+      addKindOption({
+        id: 'drop:for_each:list',
+        kind: 'for_each',
+        connectPortId: 'list',
+        group: 'Actions',
+        category: 'loop',
+        title: 'For Each Loop',
+        description: 'Loop over every item in this list.',
+      })
+    }
+
+    // Compatible installed Plugin Queries & Commands accepting `outType` as param 0
+    if (catalog && graph.mode === 'rules' && !parentLoopId) {
+      const pqCheck = canAddNodeKind(graph, 'plugin_query', { catalog })
+      const callCheck = canAddNodeKind(graph, 'call', { catalog })
+      for (const plugin of catalog.plugins) {
+        for (const fn of plugin.functions) {
+          if (fn.params.length === 0) continue
+          const p0 = fn.params[0]
+          if (!isAny && !isTypeCompatible(outType, p0.type)) continue
+          if (fn.kind === 'query') {
+            outSteps.push({
+              id: `drop:pq:${plugin.alias}.${fn.name}`,
+              kind: 'plugin_query',
+              pluginAlias: plugin.alias,
+              functionName: fn.name,
+              connectPortId: 'arg:0',
+              group: 'Plugins',
+              category: 'plugin',
+              title: `${plugin.name}: ${fn.name}(${p0.name})`,
+              description:
+                fn.about ||
+                `Call ${plugin.alias}.${fn.name} and use its ${typeLabel(fn.returns)} result.`,
+              disabledReason: pqCheck.allowed ? null : pqCheck.reason,
+            })
+          } else if (fn.kind === 'command') {
+            outSteps.push({
+              id: `drop:call:${plugin.alias}.${fn.name}`,
+              kind: 'call',
+              pluginAlias: plugin.alias,
+              functionName: fn.name,
+              connectPortId: 'arg:0',
+              group: 'Plugins',
+              category: 'plugin',
+              title: `${plugin.name}: ${fn.name}(${p0.name})`,
+              description:
+                fn.about || `Run ${plugin.alias}.${fn.name} command.`,
+              disabledReason: callCheck.allowed ? null : callCheck.reason,
+            })
+          }
+        }
+      }
+    }
+    return outSteps
+  }
+
+  // `direction === 'in'`: dragging backward from a `bool` or `exec` input port
+  if (port.kind === 'bool') {
+    addKindOption({
+      id: 'drop:in:condition',
+      kind: 'condition',
+      connectPortId: 'out',
+      group: 'Inputs & Logic',
+      category: 'condition',
+      title: 'Condition',
+      description: 'Compare a value and wire its match into this port.',
+    })
+    addKindOption({
+      id: 'drop:in:gate:and',
+      kind: 'logic_gate',
+      gateOp: 'and',
+      connectPortId: 'out',
+      group: 'Inputs & Logic',
+      category: 'logic_gate',
+      title: 'Match All (AND)',
+      description: 'Combine multiple conditions with AND.',
+    })
+    addKindOption({
+      id: 'drop:in:gate:or',
+      kind: 'logic_gate',
+      gateOp: 'or',
+      connectPortId: 'out',
+      group: 'Inputs & Logic',
+      category: 'logic_gate',
+      title: 'Match Any (OR)',
+      description: 'Combine multiple conditions with OR.',
+    })
+    addKindOption({
+      id: 'drop:in:gate:not',
+      kind: 'logic_gate',
+      gateOp: 'not',
+      connectPortId: 'out',
+      group: 'Inputs & Logic',
+      category: 'logic_gate',
+      title: 'NOT',
+      description: 'Invert a condition before wiring here.',
+    })
+    return outSteps
+  }
+
+  if (port.kind === 'exec') {
+    if (!parentLoopId && graph.mode === 'rules') {
+      addKindOption({
+        id: 'drop:in:trigger',
+        kind: 'trigger',
+        connectPortId: 'exec',
+        group: 'Inputs & Logic',
+        category: 'trigger',
+        title: 'Trigger',
+        description: 'Start this branch from a value change or schedule.',
+      })
+    }
+    addKindOption({
+      id: 'drop:in:set',
+      kind: 'set',
+      connectPortId: 'exec',
+      group: 'Actions',
+      category: 'action',
+      title: 'Set Value',
+      description: 'Run a Set Value step right before this block.',
+    })
+    addKindOption({
+      id: 'drop:in:append',
+      kind: 'append',
+      connectPortId: 'exec',
+      group: 'Actions',
+      category: 'action',
+      title: 'Add to List',
+      description: 'Run an Add to List step right before this block.',
+    })
+    addKindOption({
+      id: 'drop:in:for_each',
+      kind: 'for_each',
+      connectPortId: 'exec',
+      group: 'Actions',
+      category: 'loop',
+      title: 'For Each Loop',
+      description: 'Run a For Each Loop right before this block.',
+    })
+    addKindOption({
+      id: 'drop:in:call',
+      kind: 'call',
+      connectPortId: 'exec',
+      group: 'Plugins',
+      category: 'plugin',
+      title: 'Plugin Call',
+      description: 'Run a Plugin Call step right before this block.',
+    })
+    return outSteps
+  }
+
+  return outSteps
+}
+
+/**
+ * Spawns a new block from `step` at grid-snapped `dropPos` and immediately
+ * wires it to `anchorNodeId:anchorPortId` without shifting any existing cards.
+ */
+export function createNodeFromWireDrop(
+  graph: FlowGraph,
+  anchorNodeId: string,
+  anchorPortId: string,
+  direction: 'out' | 'in',
+  step: DroppableStep,
+  dropPos: NodePosition,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): { graph: FlowGraph; nodeId: string } | null {
+  const anchorNode = graph.nodes[anchorNodeId]
+  if (!anchorNode || step.disabledReason) return null
+
+  const cardWidth =
+    step.kind === 'logic_gate'
+      ? GATE_NODE_WIDTH
+      : step.kind === 'value_source'
+        ? VALUE_NODE_WIDTH
+        : NODE_WIDTH
+  const portY =
+    step.kind === 'logic_gate'
+      ? Math.round(GATE_NODE_HEIGHT / 2)
+      : step.kind === 'value_source'
+        ? Math.round(VALUE_NODE_HEIGHT / 2)
+        : NODE_PORT_Y
+  const preferredPos = snapToFlowGrid({
+    x: direction === 'out' ? dropPos.x : dropPos.x - cardWidth,
+    y: dropPos.y - portY,
+  })
+
+  let transformConfig: TransformConfig | undefined
+  if (step.kind === 'plugin_query' && step.pluginAlias && step.functionName) {
+    const fn = catalog?.plugins
+      .find((p) => p.alias === step.pluginAlias)
+      ?.functions.find(
+        (f) => f.name === step.functionName && f.kind === 'query',
+      )
+    transformConfig = {
+      kind: 'plugin_query',
+      pluginAlias: step.pluginAlias,
+      functionName: step.functionName,
+      args: Array.from({ length: fn?.params.length ?? 1 }, () => ({
+        kind: 'empty' as const,
+      })),
+    }
+  }
+
+  const created = addNode(graph, step.kind, {
+    pos: preferredPos,
+    gateOp: step.gateOp,
+    parentLoopId: anchorNode.parentLoopId,
+    transformConfig,
+    values,
+    catalog,
+  })
+  if (!created) return null
+
+  let next = created.graph
+  if (step.kind === 'call' && step.pluginAlias && step.functionName) {
+    const fn = catalog?.plugins
+      .find((p) => p.alias === step.pluginAlias)
+      ?.functions.find((f) => f.name === step.functionName)
+    next = updateNode(
+      next,
+      created.nodeId,
+      (n) =>
+        n.kind === 'call'
+          ? {
+              ...n,
+              pluginAlias: step.pluginAlias ?? '',
+              functionName: step.functionName ?? '',
+              args: Array.from({ length: fn?.params.length ?? 1 }, () => ({
+                kind: 'empty' as const,
+              })),
+            }
+          : n,
+      values,
+      catalog,
+    )
+  }
+
+  const wired =
+    direction === 'out'
+      ? connectPorts(
+          next,
+          anchorNodeId,
+          anchorPortId,
+          created.nodeId,
+          step.connectPortId,
+          values,
+          catalog,
+        )
+      : connectPorts(
+          next,
+          created.nodeId,
+          step.connectPortId,
+          anchorNodeId,
+          anchorPortId,
+          values,
+          catalog,
+        )
+
+  return { graph: wired, nodeId: created.nodeId }
+}
+
+// ---------------------------------------------------------------------------
 // Available Data Pills (Connect-a-Value popover & slot pickers)
 // ---------------------------------------------------------------------------
 
@@ -2987,7 +3556,7 @@ export function availableDataPills(
     }
   }
 
-  if (scope && !isSharedTriggerBranch(graph, nodeId)) {
+  if (scope) {
     const { attrs, label, parts, type, triggerNodeId } = scope
     pills.push({
       id: 'trigger:current',
@@ -3935,7 +4504,7 @@ export function graphProblems(
       if (directRefs.length > 0) {
         const triggers = upstreamTriggerIds(graph, node.id)
         const scope = triggerScopeOf(graph, node.id, values)
-        if (triggers.length > 1 || (triggers.length === 1 && !scope)) {
+        if (triggers.length > 0 && !scope) {
           problems.push({
             part:
               node.kind === 'condition'

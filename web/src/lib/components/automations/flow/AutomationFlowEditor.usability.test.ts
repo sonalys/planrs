@@ -1128,16 +1128,29 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       }),
     ).toBeInTheDocument()
 
-    // Go to Trigger node and add a SECOND watched value (#Progress) -> invalidates scope!
+    // Go to Trigger node and add a SECOND converging Trigger block watching #Progress -> invalidates scope!
     const trigNode = firstNodeEl(container, '[data-category="trigger"]')
     await fireEvent.click(trigNode)
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
     await fireEvent.click(
-      within(trigInspector).getByRole('button', { name: /Watch a value/ }),
+      within(trigInspector).getByRole('button', {
+        name: /Add converging trigger/,
+      }),
+    )
+    const trig2Inspector = screen.getByRole('complementary', {
+      name: /Inspector: Trigger/,
+    })
+    await fireEvent.click(
+      within(trig2Inspector).getByRole('button', { name: /Watch a value/ }),
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Progress')
+    const allTriggers = container.querySelectorAll<HTMLElement>(
+      '[data-category="trigger"]',
+    )
+    expect(allTriggers).toHaveLength(2)
+    const trig2Node = allTriggers[1]
 
     // 1. Affected Set node shows error badge from live WASM without crashing or erasing `old(#Status)`!
     expect(setNode).toHaveClass('has-error')
@@ -1161,13 +1174,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     expect(onsave).not.toHaveBeenCalled()
 
-    // 4. Removing the 2nd trigger event recovers cleanly to 0 problems & Save succeeds!
-    await fireEvent.click(trigNode)
+    // 4. Removing the 2nd Trigger block recovers cleanly to 0 problems & Save succeeds!
+    await fireEvent.click(trig2Node)
     const trigInspector2 = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
     await fireEvent.click(
-      within(trigInspector2).getByRole('button', { name: 'Remove trigger 2' }),
+      within(trigInspector2).getByRole('button', { name: 'Delete Trigger' }),
     )
     expect(setNode).not.toHaveClass('has-error')
     await fireEvent.click(
@@ -2133,19 +2146,45 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
   it('1l. Limits (MAX_RULES = 16, MAX_EVENTS = 8, MAX_FLOW_NODES = 120): enforces limits cleanly with clear affordance and no crash', async () => {
     let g = createEmptyFlowGraph('limits-test', 'rules')
     g.name = 'Maxed out'
-    const eightEvents = Array.from({ length: MAX_EVENTS }, () => ({
-      kind: 'value_change' as const,
-      attrs: { doc: DOC, property: PROP_STATUS },
-      event: 'changed' as const,
-    }))
     const trig0Id = firstTriggerId(g)
     g = updateNode(g, trig0Id, (n) =>
-      n.kind === 'trigger' ? { ...n, events: eightEvents } : n,
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change' as const,
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed' as const,
+              },
+            ],
+          }
+        : n,
     )
-    // Build 17 independent trigger -> set rules to verify MAX_RULES = 16 guardrail
+    // Build first branch with MAX_EVENTS = 8 converging 1-event Trigger blocks wired to `firstAct`
     const firstAct = addNode(g, 'set', { afterNodeId: trig0Id })
     if (!firstAct) throw new Error('expected firstAct')
     g = firstAct.graph
+    for (let i = 1; i < MAX_EVENTS; i += 1) {
+      const extraTrig = addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change' as const,
+            attrs: { doc: DOC, property: PROP_STATUS },
+            event: 'changed' as const,
+          },
+        ],
+      })
+      if (!extraTrig) throw new Error(`failed adding converging trigger ${i}`)
+      g = connectPorts(
+        extraTrig.graph,
+        extraTrig.nodeId,
+        'exec',
+        firstAct.nodeId,
+        'exec',
+      )
+    }
+    // Build 17 independent trigger -> set rules to verify MAX_RULES = 16 guardrail
     for (let i = 1; i < MAX_RULES + 1; i += 1) {
       const t = addNode(g, 'trigger')
       if (!t) throw new Error(`failed adding trigger ${i}`)
@@ -2184,16 +2223,12 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       name: /Inspector: Trigger/,
     })
     expect(trigInspector).toHaveTextContent(
-      `Trigger Events (${MAX_EVENTS}/${MAX_EVENTS})`,
+      `Trigger (${MAX_EVENTS}/${MAX_EVENTS})`,
     )
     expect(
-      within(trigInspector).getByRole('button', { name: /Watch a value/ }),
-    ).toBeDisabled()
-    expect(
-      within(trigInspector).getByRole('button', { name: /Add schedule/ }),
-    ).toBeDisabled()
-    expect(
-      within(trigInspector).getByRole('button', { name: 'Expression' }),
+      within(trigInspector).getByRole('button', {
+        name: /Add converging trigger/,
+      }),
     ).toBeDisabled()
 
     const addTriggerBtn = screen.queryByRole('button', { name: 'Add Trigger' })
@@ -5175,8 +5210,11 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     )
     expect(
       nodesOfKind(reloadedSameVal, 'trigger'),
-      'Two events watching the SAME value belong on one exclusive Trigger so added(#Tasks) stays valid across reload!',
-    ).toHaveLength(1)
+      'One trigger per block: two events watching the SAME value become two 1-event Trigger blocks that preserve added(#Tasks) scope across reload!',
+    ).toHaveLength(2)
+    expect(
+      graphProblems(reloadedSameVal, buildPageExpressionValues(null)),
+    ).toEqual([])
   })
 })
 
@@ -6115,5 +6153,232 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     const pluginPalette = screen.getByRole('dialog', { name: 'Add step' })
     expect(within(pluginPalette).getByText(/Plugin Query/)).toBeInTheDocument()
     expect(within(pluginPalette).getByText(/Plugin Call/)).toBeInTheDocument()
+  })
+
+  it('8k. Pressing Enter in the focused Name input renames the draft calmly without submitting or showing errors (FR-AUTO-234)', async () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-name-enter',
+      name: '',
+      enabled: true,
+      rules: [],
+    }
+    const onsave = vi.fn(() => true)
+    const onchange = vi.fn()
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        creating: true,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    const nameInput = screen.getByLabelText('Name') as HTMLInputElement
+    expect(document.activeElement).toBe(nameInput)
+
+    // Pressing Enter while empty MUST NOT submit or show any error alert / badge
+    await fireEvent.keyDown(nameInput, { key: 'Enter' })
+    expect(onsave).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(container.querySelectorAll('.has-error')).toHaveLength(0)
+
+    // Typing a name and pressing Enter commits the rename in the draft, blurs calmly, and shows zero errors
+    nameInput.focus()
+    await fireEvent.input(nameInput, { target: { value: 'Daily triage' } })
+    await fireEvent.keyDown(nameInput, { key: 'Enter' })
+    expect(nameInput.value).toBe('Daily triage')
+    expect(onsave).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(container.querySelectorAll('.has-error')).toHaveLength(0)
+    expect(
+      onchange.mock.calls.some(
+        (call) => (call[0] as RulesDraft).name === 'Daily triage',
+      ),
+    ).toBe(true)
+
+    // IME composing Enter MUST NOT blur the input prematurely
+    nameInput.focus()
+    await fireEvent.keyDown(nameInput, { key: 'Enter', isComposing: true })
+    expect(document.activeElement).toBe(nameInput)
+    expect(onsave).not.toHaveBeenCalled()
+  })
+
+  it('8l. Trigger blocks hold strictly one trigger event (switching replaces in-place; converging trigger spawns a 2nd Trigger card) (FR-AUTO-236)', async () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-single-trigger-block',
+      name: 'One trigger per block',
+      enabled: true,
+      rules: [],
+    }
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const trigInspector = screen.getByRole('complementary', {
+      name: /Inspector: Trigger/,
+    })
+    // Configure as Watch #Status
+    await fireEvent.click(
+      within(trigInspector).getByRole('button', { name: /Watch a value/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
+    expect(
+      within(trigInspector).getAllByRole('button', { name: 'Remove trigger' }),
+    ).toHaveLength(1)
+
+    // Switching to Schedule replaces the single trigger in-place (still 1 trigger card, 1 event!)
+    await fireEvent.click(
+      within(trigInspector).getByRole('button', { name: /Schedule/ }),
+    )
+    expect(
+      container.querySelectorAll('[data-category="trigger"]'),
+    ).toHaveLength(1)
+    expect(
+      within(trigInspector).getAllByRole('button', { name: 'Remove trigger' }),
+    ).toHaveLength(1)
+    expect(within(trigInspector).queryByText('#Status')).toBeNull()
+
+    // Clicking Add converging trigger creates a SEPARATE Trigger card on canvas
+    await fireEvent.click(
+      within(trigInspector).getByRole('button', {
+        name: /Add converging trigger/,
+      }),
+    )
+    expect(
+      container.querySelectorAll('[data-category="trigger"]'),
+    ).toHaveLength(2)
+  })
+
+  it('8m. Dragging a wire from a block into empty canvas space opens Connect new block, spawns at drop point, wires it, and shifts existing cards 0px (FR-AUTO-233, FR-AUTO-237)', async () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-wire-drop-create',
+      name: 'Wire drop create',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [],
+        },
+      ],
+    }
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const surface = firstNodeEl(container, '.flow-canvas-surface')
+    const trigCard = firstNodeEl(container, '[data-category="trigger"]')
+    const trigId = nodeIdOf(trigCard)
+    const trigPosBefore = {
+      left: trigCard.style.left,
+      top: trigCard.style.top,
+    }
+
+    // 1. Drag from Trigger `exec` output port into empty canvas space
+    const execOut = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${trigId}"][data-port-side="out"][data-port-id="exec"]`,
+    )
+    if (!execOut) throw new Error('expected Trigger exec output port')
+    await fireEvent.pointerDown(execOut, {
+      button: 0,
+      pointerId: 51,
+      clientX: 300,
+      clientY: 110,
+    })
+    await fireEvent.pointerMove(surface, {
+      pointerId: 51,
+      buttons: 1,
+      pointerType: 'mouse',
+      clientX: 520,
+      clientY: 180,
+    })
+    await fireEvent.pointerUp(surface, {
+      pointerId: 51,
+      pointerType: 'mouse',
+      clientX: 520,
+      clientY: 180,
+    })
+
+    const dropDialog = screen.getByRole('dialog', {
+      name: 'Connect new block',
+    })
+    await fireEvent.click(
+      within(dropDialog).getByRole('button', { name: /Set Value/ }),
+    )
+
+    // Set Value spawned and wired to Trigger:exec; Trigger moved 0px!
+    const setCard = firstNodeEl(container, '[data-category="action"]')
+    const setId = nodeIdOf(setCard)
+    expect(trigCard.style.left).toBe(trigPosBefore.left)
+    expect(trigCard.style.top).toBe(trigPosBefore.top)
+    expect(
+      container.querySelector(
+        `[data-edge-id*="${trigId}:exec->${setId}:exec"]`,
+      ),
+    ).not.toBeNull()
+
+    // 2. Drag backward from Set Value `When` (`gate`) bool input into empty space -> create Condition wired to Set:gate!
+    const setPosBefore = { left: setCard.style.left, top: setCard.style.top }
+    const gateIn = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${setId}"][data-port-side="in"][data-port-id="gate"]`,
+    )
+    if (!gateIn) throw new Error('expected Set Value gate input port')
+    await fireEvent.pointerDown(gateIn, {
+      button: 0,
+      pointerId: 52,
+      clientX: 480,
+      clientY: 200,
+    })
+    await fireEvent.pointerMove(surface, {
+      pointerId: 52,
+      buttons: 1,
+      pointerType: 'mouse',
+      clientX: 280,
+      clientY: 260,
+    })
+    await fireEvent.pointerUp(surface, {
+      pointerId: 52,
+      pointerType: 'mouse',
+      clientX: 280,
+      clientY: 260,
+    })
+
+    const boolDropDialog = screen.getByRole('dialog', {
+      name: 'Connect new block',
+    })
+    await fireEvent.click(
+      within(boolDropDialog).getByRole('button', { name: /Condition/ }),
+    )
+    const condCard = firstNodeEl(container, '[data-category="condition"]')
+    const condId = nodeIdOf(condCard)
+    expect(setCard.style.left).toBe(setPosBefore.left)
+    expect(setCard.style.top).toBe(setPosBefore.top)
+    expect(
+      container.querySelector(`[data-edge-id*="${condId}:out->${setId}:gate"]`),
+    ).not.toBeNull()
   })
 })

@@ -1759,10 +1759,12 @@ then they stand as written.
   reachable upstream and page values (each displaying its type) for
   data-binding nodes (omitting Available Data on Condition cards, whose
   inputs are wired from Value blocks on the canvas or spawned by pulling out
-  from or clicking the Condition's input port into a searchable Connect a
-  Value popover), highlight type-compatible pills for the active input, and
-  insert a pill on click or drag-and-drop as well as offering the full page
-  value tree.
+  from or clicking any unconnected data input port into a searchable Connect a
+  Value popover, while pulling a wire from any other output or input port and
+  releasing it in empty canvas space opens a contextual type-filtered block
+  creation menu that spawns and wires the chosen block at the drop point),
+  highlight type-compatible pills for the active input, and insert a pill on
+  click or drag-and-drop as well as offering the full page value tree.
 - **FR-AUTO-234** (DR-0076, DR-0077) The flow canvas shall remain fully
   operable by keyboard and assistive technology with no drag-only controls
   (roving focus in topological order, Canvas-aligned single-key keyboard
@@ -1772,7 +1774,9 @@ then they stand as written.
   action reordering, click-to-insert data pills, keyboard-accessible port
   wiring, input-port Value block spawning, and wire splicing, calm new-flow
   onboarding opening the Trigger inspector with incomplete notices deferred
-  until Save is attempted and omitting the trailing Add step control while a
+  until Save is attempted (pressing `Enter` in the automation Name input or
+  other editor text inputs renames/commits the draft calmly without submitting
+  or surfacing premature errors) and omitting the trailing Add step control while a
   branch contains only an empty unconfigured Trigger card while live semantic
   errors surface immediately, live per-node validation badges, distinct
   WCAG-verified color-coding per data type paired with explicit type labels
@@ -1800,11 +1804,14 @@ then they stand as written.
   accepts the upstream block's output type and whose resulting output type is
   compatible with the downstream port (splicing the chosen step strictly on
   that one wire `A -> New -> B` without moving existing cards or altering any
-  other card's edges); when two or more Trigger blocks reach a block via
-  explicit execution edges, the system shall withhold and refuse
-  trigger-specific outputs (`old`, `added`, `removed`, `edited`,
-  `old(item.*)`) across data pills, port connections, and live node
-  diagnostics while blocks reached by a single Trigger retain full access to
+  other card's edges); each Trigger block shall hold at most one trigger event
+  (composing multi-trigger headers by connecting multiple Trigger blocks to
+  downstream actions), and when two or more Trigger blocks with differing
+  watched values, schedules, or unconfigured events reach a block via explicit
+  execution edges, the system shall withhold and refuse trigger-specific
+  outputs (`old`, `added`, `removed`, `edited`, `old(item.*)`) across data
+  pills, port connections, and live node diagnostics while blocks whose
+  reaching Trigger block(s) watch a single shared value retain full access to
   that trigger's outputs.
 - **FR-AUTO-237** (DR-0077) When a member authors an automation on the visual
   flow canvas, the system shall maintain an explicit graph of immutable
@@ -2517,7 +2524,7 @@ by their installation's alias.
   Query & Plugin Call, and `FR-AUTO-235` presence strip, Follow/Stop
   following, and cleanup);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
-  (53 end-to-end real-DOM + real-WASM adversarial usability scenarios
+  (56 end-to-end real-DOM + real-WASM adversarial usability scenarios
   covering type-mismatch guardrails, accessible `.incompatible` Data Pills,
   bound ref compatibility & target-switch literal reconciliation,
   `FR-AUTO-162`–`168` out-of-scope change functions, `FR-AUTO-169`
@@ -2541,14 +2548,16 @@ by their installation's alias.
   round-trips `5a`–`5b`, multi-trigger shared-vs-exclusive branch gating &
   zero Rule chrome `6a`–`6d`, `FR-AUTO-234` calm new-automation onboarding
   `7a`–`7b`, and `FR-AUTO-231`/`FR-AUTO-233`/`FR-AUTO-234`/`FR-AUTO-237`
-  DR-0077 Graph-First suite `8a`–`8j`: 0px card shift on add/connect/
+  DR-0077 Graph-First suite `8a`–`8m`: 0px card shift on add/connect/
   disconnect/splice, `+` splicing on `Trigger -> Action` preserving sibling
   triggers and `When` guards, empty Trigger hiding `+ Add step`, Condition
   inspector omitting Available Data + pull-to-spawn Value picker, 20px grid
   snap + `Alt` bypass, Canvas shortcuts, Plugin Query + Plugin Call scheduled
   flow, single non-redundant `Tidy` button, roving-focus Delete & native
-  `<dialog>` shortcut isolation, and click-to-connect on any unconnected data
-  input port plus calm `+ Plugin` empty state);
+  `<dialog>` shortcut isolation, click-to-connect on any unconnected data
+  input port plus calm `+ Plugin` empty state, IME-safe Name `Enter` rename
+  without submit/errors, strictly 1 trigger per Trigger block, and
+  wire-drop-to-empty-space contextual block creation);
   `web/src/lib/components/automations/AutomationsPage.test.ts`
   (`.automations-page.flow-open` mounting `AutomationFlowEditor`);
   `web/src/lib/collab/awareness.test.ts` and

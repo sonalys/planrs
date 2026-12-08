@@ -2104,9 +2104,9 @@ export function isSharedTriggerBranch(
 }
 
 /**
- * Computes the exclusive single-trigger watched value scope for `nodeId`
- * (non-null ONLY when exactly 1 Trigger reaches `nodeId` and every event on
- * that Trigger watches the same value with no schedule; mirrors `Header::scope`).
+ * Computes the single watched value scope for `nodeId` (non-null when 1+
+ * reaching Trigger blocks ALL watch the exact same page value with no schedule
+ * or empty trigger; mirrors Rust `Header::scope`).
  */
 export function triggerScopeOf(
   graph: FlowGraph,
@@ -2115,8 +2115,14 @@ export function triggerScopeOf(
 ): TriggerScope | null {
   if (graph.mode === 'formula') return null
   const triggerIds = upstreamTriggerIds(graph, nodeId)
-  if (triggerIds.length !== 1) return null
-  return singleTriggerScope(graph.nodes[triggerIds[0]], values)
+  if (triggerIds.length === 0) return null
+  const first = singleTriggerScope(graph.nodes[triggerIds[0]], values)
+  if (!first) return null
+  for (let i = 1; i < triggerIds.length; i += 1) {
+    const other = singleTriggerScope(graph.nodes[triggerIds[i]], values)
+    if (!other || !sameValueAttrs(other.attrs, first.attrs)) return null
+  }
+  return first
 }
 
 /** Helper computing the lexical scope of a single `TriggerNode` directly. */
@@ -2798,6 +2804,45 @@ export function deserializeFlowGraph(
       toNodeId: e.toNodeId,
       toPortId: e.toPortId,
     }))
+
+  // Enforce 1 trigger event per Trigger block: if an older persisted `flow` stored >1
+  // event on one Trigger node, split extra events into sibling Trigger blocks wired identically.
+  for (const node of Object.values(nodes)) {
+    if (node.kind !== 'trigger' || node.events.length <= 1) continue
+    const extraEvents = node.events.slice(1)
+    node.events = [node.events[0]]
+    const outgoingExec = edges.filter(
+      (e) => e.kind === 'exec' && e.fromNodeId === node.id,
+    )
+    extraEvents.forEach((ev, idx) => {
+      maxId += 1
+      const siblingId = `n${maxId}`
+      nodes[siblingId] = {
+        id: siblingId,
+        category: 'trigger',
+        kind: 'trigger',
+        pos: { x: node.pos.x, y: node.pos.y + 140 * (idx + 1) },
+        events: [ev],
+      }
+      for (const oe of outgoingExec) {
+        edges.push({
+          id: makeEdgeId(
+            'exec',
+            siblingId,
+            oe.fromPortId,
+            oe.toNodeId,
+            oe.toPortId,
+            edges,
+          ),
+          kind: 'exec',
+          fromNodeId: siblingId,
+          fromPortId: oe.fromPortId,
+          toNodeId: oe.toNodeId,
+          toPortId: oe.toPortId,
+        })
+      }
+    })
+  }
 
   const graph: FlowGraph = {
     id,

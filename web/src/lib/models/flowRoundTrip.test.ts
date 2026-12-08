@@ -1019,7 +1019,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const svAct = must(
       Object.values(sameValGraph.nodes).find((n) => n.kind === 'set'),
     )
-    expect(reachingTriggers(sameValGraph, svAct.id)).toHaveLength(1)
+    expect(reachingTriggers(sameValGraph, svAct.id)).toHaveLength(2)
     expect(triggerScopeOf(sameValGraph, svAct.id, values)).not.toBeNull()
     expect(graphProblems(sameValGraph, values)).toEqual([])
     expect(

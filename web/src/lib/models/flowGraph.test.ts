@@ -20,8 +20,10 @@ import {
   connectPorts,
   convertFormulaToRules,
   createEmptyFlowGraph,
+  createNodeFromWireDrop,
   deserializeFlowGraph,
   disconnectEdge,
+  droppableStepsForPort,
   type FlowGraph,
   graphProblems,
   insertableStepsBetween,
@@ -2436,5 +2438,252 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         ? cAfter.config.input.kind
         : null,
     ).toBe('empty')
+  })
+
+  it('enforces strictly 1 trigger per Trigger block and supports wire-drop-to-empty-space contextual creation across exec, bool, and data ports (FR-AUTO-233, FR-AUTO-236, FR-AUTO-237)', () => {
+    const values = sampleValues()
+
+    // 1. Strictly 1 trigger event per Trigger block (addNode, updateNode, deserializeFlowGraph)
+    let g = createEmptyFlowGraph('one-trigger-per-block', 'rules')
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_TITLE },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const n1After = g.nodes.n1
+    expect(n1After?.kind === 'trigger' ? n1After.events : []).toHaveLength(1)
+
+    // Deserializing a legacy multi-event Trigger splits extra events into sibling 1-event Trigger blocks
+    const legacyMulti = deserializeFlowGraph(
+      {
+        v: 1,
+        mode: 'rules',
+        nodes: [
+          {
+            id: 'n1',
+            kind: 'trigger',
+            pos: { x: 40, y: 40 },
+            data: {
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_TITLE },
+                  event: 'changed',
+                },
+              ],
+            },
+          },
+          {
+            id: 'n2',
+            kind: 'set',
+            pos: { x: 380, y: 40 },
+            data: { target: null, value: { kind: 'empty' } },
+          },
+        ],
+        edges: [
+          {
+            id: 'e1',
+            kind: 'exec',
+            fromNodeId: 'n1',
+            fromPortId: 'exec',
+            toNodeId: 'n2',
+            toPortId: 'exec',
+          },
+        ],
+      },
+      'legacy-multi-trig',
+      'Legacy',
+      true,
+      [],
+      values,
+    )
+    const splitTriggers = Object.values(legacyMulti.nodes).filter(
+      (n) => n.kind === 'trigger',
+    )
+    expect(splitTriggers).toHaveLength(2)
+    for (const t of splitTriggers) {
+      expect(t.events).toHaveLength(1)
+    }
+    expect(reachingTriggers(legacyMulti, 'n2')).toHaveLength(2)
+
+    // 2. Wire-drop from Trigger `exec` output -> Set Value at grid-snapped dropPos with 0px shift on Trigger
+    const trigPosBefore = { ...g.nodes.n1.pos }
+    const execDrops = droppableStepsForPort(
+      g,
+      'n1',
+      'exec',
+      'out',
+      values,
+      SAMPLE_CATALOG,
+    )
+    const setDrop = must(execDrops.find((s) => s.kind === 'set'))
+    const createdSet = must(
+      createNodeFromWireDrop(
+        g,
+        'n1',
+        'exec',
+        'out',
+        setDrop,
+        { x: 423, y: 112 },
+        values,
+        SAMPLE_CATALOG,
+      ),
+    )
+    g = createdSet.graph
+    expect(g.nodes.n1.pos).toEqual(trigPosBefore)
+    expect(g.nodes[createdSet.nodeId].pos.x % FLOW_GRID_SIZE).toBe(0)
+    expect(g.nodes[createdSet.nodeId].pos.y % FLOW_GRID_SIZE).toBe(0)
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'exec' &&
+          e.fromNodeId === 'n1' &&
+          e.toNodeId === createdSet.nodeId,
+      ),
+    ).toBe(true)
+
+    // 3. Wire-drop from Value `data` output (string) offers Text Transform, Condition & weather.current(city), NOT Math!
+    const vStr = must(
+      addNode(g, 'value_source', {
+        pos: { x: 40, y: 260 },
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    g = vStr.graph
+    const strDrops = droppableStepsForPort(
+      g,
+      vStr.nodeId,
+      'out',
+      'out',
+      values,
+      SAMPLE_CATALOG,
+    )
+    expect(strDrops.some((s) => s.kind === 'string_op')).toBe(true)
+    expect(strDrops.some((s) => s.kind === 'condition')).toBe(true)
+    expect(
+      strDrops.some(
+        (s) =>
+          s.kind === 'plugin_query' &&
+          s.pluginAlias === 'weather' &&
+          s.functionName === 'current',
+      ),
+    ).toBe(true)
+    expect(strDrops.some((s) => s.kind === 'math')).toBe(false)
+
+    // Drop into Condition -> wires Value:out -> Condition:left!
+    const condDrop = must(strDrops.find((s) => s.kind === 'condition'))
+    const createdCond = must(
+      createNodeFromWireDrop(
+        g,
+        vStr.nodeId,
+        'out',
+        'out',
+        condDrop,
+        { x: 340, y: 300 },
+        values,
+        SAMPLE_CATALOG,
+      ),
+    )
+    g = createdCond.graph
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === vStr.nodeId &&
+          e.toNodeId === createdCond.nodeId &&
+          e.toPortId === 'left',
+      ),
+    ).toBe(true)
+
+    // 4. Wire-drop from Condition `bool` output -> Match All (AND) wires Condition:out -> Gate:in:0!
+    const boolDrops = droppableStepsForPort(
+      g,
+      createdCond.nodeId,
+      'out',
+      'out',
+      values,
+      SAMPLE_CATALOG,
+    )
+    const andDrop = must(
+      boolDrops.find((s) => s.kind === 'logic_gate' && s.gateOp === 'and'),
+    )
+    const createdGate = must(
+      createNodeFromWireDrop(
+        g,
+        createdCond.nodeId,
+        'out',
+        'out',
+        andDrop,
+        { x: 660, y: 300 },
+        values,
+        SAMPLE_CATALOG,
+      ),
+    )
+    g = createdGate.graph
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === createdCond.nodeId &&
+          e.toNodeId === createdGate.nodeId &&
+          e.toPortId === 'in:0',
+      ),
+    ).toBe(true)
+
+    // 5. Reverse wire-drop from Set `bool` input (`gate`) -> Condition wires Condition:out -> Set:gate!
+    const gateInDrops = droppableStepsForPort(
+      g,
+      createdSet.nodeId,
+      'gate',
+      'in',
+      values,
+      SAMPLE_CATALOG,
+    )
+    const revCondDrop = must(gateInDrops.find((s) => s.kind === 'condition'))
+    const createdRevCond = must(
+      createNodeFromWireDrop(
+        g,
+        createdSet.nodeId,
+        'gate',
+        'in',
+        revCondDrop,
+        { x: 260, y: 120 },
+        values,
+        SAMPLE_CATALOG,
+      ),
+    )
+    expect(
+      createdRevCond.graph.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === createdRevCond.nodeId &&
+          e.toNodeId === createdSet.nodeId &&
+          e.toPortId === 'gate',
+      ),
+    ).toBe(true)
   })
 })

@@ -1987,8 +1987,9 @@
   cursor: pointer;
 }
 
-.flow-mode-tab[aria-pressed="true"] {
-  background: var(--page);
+.flow-mode-tab[aria-pressed="true"],
+.flow-inspector button.secondary[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--accent) 12%, var(--page));
   color: var(--accent);
   border-color: var(--accent);
 }
@@ -2528,6 +2529,7 @@
   .flow-loop-container.selected,
   .flow-tool-btn[aria-pressed="true"],
   .flow-mode-tab[aria-pressed="true"],
+  .flow-inspector button.secondary[aria-pressed="true"],
   .flow-port.port-active {
     border-color: Highlight;
     outline: 2px solid Highlight;

@@ -73,51 +73,49 @@
     referenceAccess: referenceDisplayAccess,
   })
 
-  const hasSchedule = $derived(node.events.some((e) => e.kind === 'schedule'))
+  const activeEvent = $derived(node.events[0] ?? null)
+  const activeKind = $derived(activeEvent?.kind ?? null)
   const totalBranchEvents = $derived(branchEventCount ?? node.events.length)
-  const atLimit = $derived(totalBranchEvents >= MAX_EVENTS)
+  const branchAtLimit = $derived(totalBranchEvents >= MAX_EVENTS)
+  // On a 1-trigger-per-block canvas, editing an already-configured Trigger stays allowed at MAX_EVENTS;
+  // only adding another trigger or configuring an empty Trigger beyond MAX_EVENTS is blocked.
+  const emptyAtLimit = $derived(!activeEvent && branchAtLimit)
 
   let picker = $state<ValueTreePicker | null>(null)
-  let pickingForIndex = $state<number | null>(null)
 
-  function updateEvents(events: TriggerEvent[]): void {
-    onchange({ ...node, events })
+  function setSingleEvent(event: TriggerEvent | null): void {
+    onchange({ ...node, events: event ? [event] : [] })
   }
 
-  function addValueChangeEvent(key: string): void {
+  function pickValueChangeEvent(key: string): void {
     const exprVal = values.values.find((v) => v.node === 'value' && v.key === key)
     if (!exprVal) return
-    const nextEvent: TriggerEvent = {
+    if (emptyAtLimit) return
+    setSingleEvent({
       kind: 'value_change',
       attrs: { ...exprVal.attrs },
       event: 'changed',
-    }
-    if (pickingForIndex !== null && pickingForIndex < node.events.length) {
-      const copy = [...node.events]
-      copy[pickingForIndex] = nextEvent
-      updateEvents(copy)
-    } else if (!atLimit) {
-      updateEvents([...node.events, nextEvent])
-    }
-    pickingForIndex = null
+    })
   }
 
-  function addScheduleEvent(): void {
-    if (disabled || atLimit || hasSchedule) return
-    updateEvents([...node.events, { kind: 'schedule', schedule: newScheduleBlock() }])
+  function selectScheduleEvent(): void {
+    if (disabled || emptyAtLimit) return
+    if (activeEvent?.kind === 'schedule') return
+    setSingleEvent({ kind: 'schedule', schedule: newScheduleBlock() })
   }
 
-  function addExpressionEvent(): void {
-    if (disabled || atLimit) return
-    updateEvents([...node.events, { kind: 'expr', xml: '' }])
+  function selectExpressionEvent(): void {
+    if (disabled || emptyAtLimit) return
+    if (activeEvent?.kind === 'expr') return
+    setSingleEvent({ kind: 'expr', xml: '' })
   }
 
-  function removeEvent(index: number): void {
-    updateEvents(node.events.filter((_, i) => i !== index))
+  function clearEvent(): void {
+    setSingleEvent(null)
   }
 
-  function patchEvent(index: number, next: TriggerEvent): void {
-    updateEvents(node.events.map((item, i) => (i === index ? next : item)))
+  function patchEvent(next: TriggerEvent): void {
+    setSingleEvent(next)
   }
 
   function eventDetails(event: Extract<TriggerEvent, { kind: 'value_change' }>): {
@@ -151,7 +149,11 @@
 
 <div class="flow-inspector-section">
   <div class="flow-inspector-section-head">
-    <span class="flow-inspector-label">Trigger Events ({totalBranchEvents}/{MAX_EVENTS})</span>
+    <span class="flow-inspector-label">
+      {totalBranchEvents > 1 || branchAtLimit
+        ? `Trigger (${totalBranchEvents}/${MAX_EVENTS})`
+        : 'Trigger'}
+    </span>
   </div>
 
   {#if hasPluginCall}
@@ -160,162 +162,14 @@
     </p>
   {/if}
 
-  {#if node.events.length === 0}
-    <p class="muted small" style="margin: 0;">
-      Pick a trigger to start — watch a value, table, or column change, or run on a schedule.
-    </p>
-  {:else}
-    {#each node.events as event, index (index)}
-      <div class="flow-clause-card">
-        <div class="flow-clause-head">
-          <strong>
-            {event.kind === 'schedule'
-              ? `Schedule ${index + 1}`
-              : event.kind === 'expr'
-                ? `Custom trigger ${index + 1}`
-                : `Watch ${index + 1}`}
-          </strong>
-          {#if !disabled}
-            <button
-              type="button"
-              class="flow-node-action-btn danger"
-              aria-label={`Remove trigger ${index + 1}`}
-              onclick={() => removeEvent(index)}
-            >
-              <Icon name="close" size={13} />
-            </button>
-          {/if}
-        </div>
-
-        {#if event.kind === 'value_change'}
-          {@const info = eventDetails(event)}
-          {@const validKinds = triggerEventsForParts(info.parts)}
-          {@const columns = info.tableBlock
-            ? values.columns.filter((c) => c.table === info.tableBlock)
-            : []}
-          <div class="flow-field">
-            <span class="flow-field-label">Value</span>
-            <button
-              type="button"
-              class="secondary small"
-              {disabled}
-              onclick={() => {
-                pickingForIndex = index
-                void picker?.show()
-              }}
-            >
-              #{info.label}
-            </button>
-          </div>
-
-          {#if info.isTable && columns.length > 0}
-            <div class="flow-field">
-              <label for={`${uid}-trig-col-${index}`}>Column (optional)</label>
-              <select
-                id={`${uid}-trig-col-${index}`}
-                {disabled}
-                value={event.column ?? ''}
-                onchange={(e) => {
-                  const col = e.currentTarget.value
-                  patchEvent(index, {
-                    ...event,
-                    column: col || undefined,
-                    event: col ? 'changed' : event.event,
-                  })
-                }}
-              >
-                <option value="">Whole table (rows added, removed, or changed)</option>
-                {#each columns as col (col.attrs.id)}
-                  <option value={col.attrs.id}>Column: #{col.name}</option>
-                {/each}
-              </select>
-            </div>
-          {:else if info.isChecklist}
-            <div class="flow-field">
-              <label for={`${uid}-trig-field-${index}`}>Checklist part</label>
-              <select
-                id={`${uid}-trig-field-${index}`}
-                {disabled}
-                value={event.field ?? ''}
-                onchange={(e) => {
-                  const field = e.currentTarget.value
-                  patchEvent(index, {
-                    ...event,
-                    field: field || undefined,
-                    event: field ? 'changed' : event.event,
-                  })
-                }}
-              >
-                <option value="">Whole checklist</option>
-                <option value="checked">Entry checked state</option>
-                <option value="label">Entry label text</option>
-              </select>
-            </div>
-          {/if}
-
-          <div class="flow-field">
-            <label for={`${uid}-trig-ev-${index}`}>When</label>
-            <select
-              id={`${uid}-trig-ev-${index}`}
-              {disabled}
-              value={validKinds.includes(event.event) ? event.event : 'changed'}
-              onchange={(e) =>
-                patchEvent(index, {
-                  ...event,
-                  event: e.currentTarget.value as 'changed' | 'added' | 'removed',
-                })}
-            >
-              {#each validKinds as kind (kind)}
-                <option value={kind}>
-                  {kind === 'changed'
-                    ? 'Changes'
-                    : kind === 'added'
-                      ? 'Item / row added'
-                      : 'Item / row removed'}
-                </option>
-              {/each}
-            </select>
-          </div>
-        {:else if event.kind === 'schedule'}
-          <!-- FR-AUTO-033: fieldset disables every ScheduleField input, select, and weekday button in read-only mode. -->
-          <fieldset class="flow-fieldset" {disabled}>
-            <legend class="visually-hidden">Schedule {index + 1}</legend>
-            <ScheduleField
-              schedule={event.schedule}
-              {index}
-              {preview}
-              onchange={(schedule) => patchEvent(index, { kind: 'schedule', schedule })}
-            />
-          </fieldset>
-        {:else}
-          <ExpressionDocumentField
-            value={event.xml}
-            env={headerContext.env}
-            expected={null}
-            labels={headerContext.labels}
-            rule={headerContext.rule}
-            {values}
-            {names}
-            users={pagePropertiesState.propertyUserOptions}
-            currentUser={authState.currentUserSummary}
-            {disabled}
-            ariaLabel={`Trigger ${index + 1} expression`}
-            placeholder="#Status.changed, every(time.hour)"
-            onchange={(xml) => patchEvent(index, { kind: 'expr', xml })}
-          />
-        {/if}
-      </div>
-    {/each}
-  {/if}
-
   {#if !disabled}
-    <div class="flow-field-row">
+    <div class="flow-field-row" role="group" aria-label="Trigger type">
       <button
         type="button"
         class="secondary small"
-        disabled={atLimit || hasPluginCall}
+        aria-pressed={activeKind === 'value_change' ? 'true' : 'false'}
+        disabled={emptyAtLimit || hasPluginCall}
         onclick={() => {
-          pickingForIndex = null
           void picker?.show()
         }}
       >
@@ -324,42 +178,195 @@
       <button
         type="button"
         class="secondary small"
-        disabled={atLimit || hasSchedule}
-        onclick={addScheduleEvent}
+        aria-pressed={activeKind === 'schedule' ? 'true' : 'false'}
+        disabled={emptyAtLimit}
+        onclick={selectScheduleEvent}
       >
-        <Icon name="clock" size={12} /> Add schedule
+        <Icon name="clock" size={12} /> {activeEvent ? 'Schedule' : 'Add schedule'}
       </button>
       <button
         type="button"
         class="secondary small"
-        disabled={atLimit}
-        onclick={addExpressionEvent}
+        aria-pressed={activeKind === 'expr' ? 'true' : 'false'}
+        disabled={emptyAtLimit}
+        onclick={selectExpressionEvent}
       >
         Expression
       </button>
     </div>
+  {/if}
 
-    <div class="flow-field-row">
-      {#if onaddsharedtrigger}
-        <button
-          type="button"
-          class="secondary small"
-          disabled={atLimit || !canAddSharedTrigger}
-          onclick={onaddsharedtrigger}
-        >
-          <Icon name="plus" size={12} /> Add converging trigger
-        </button>
-      {/if}
-      {#if isSharedBranch && onsplittrigger}
-        <button
-          type="button"
-          class="secondary small"
-          onclick={onsplittrigger}
-        >
-          Split into own branch
-        </button>
+  {#if !activeEvent}
+    <p class="muted small" style="margin: 0;">
+      Pick one trigger for this block — watch a value, table, or column change, or run on a
+      schedule. Add another Trigger block to combine multiple triggers.
+    </p>
+  {:else}
+    {@const event = activeEvent}
+    <div class="flow-clause-card">
+      <div class="flow-clause-head">
+        <strong>
+          {event.kind === 'schedule'
+            ? 'Schedule'
+            : event.kind === 'expr'
+              ? 'Custom trigger'
+              : 'Watch value'}
+        </strong>
+        {#if !disabled}
+          <button
+            type="button"
+            class="flow-node-action-btn danger"
+            aria-label="Remove trigger"
+            onclick={clearEvent}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        {/if}
+      </div>
+
+      {#if event.kind === 'value_change'}
+        {@const info = eventDetails(event)}
+        {@const validKinds = triggerEventsForParts(info.parts)}
+        {@const columns = info.tableBlock
+          ? values.columns.filter((c) => c.table === info.tableBlock)
+          : []}
+        <div class="flow-field">
+          <span class="flow-field-label">Value</span>
+          <button
+            type="button"
+            class="secondary small"
+            {disabled}
+            onclick={() => {
+              void picker?.show()
+            }}
+          >
+            #{info.label}
+          </button>
+        </div>
+
+        {#if info.isTable && columns.length > 0}
+          <div class="flow-field">
+            <label for={`${uid}-trig-col-0`}>Column (optional)</label>
+            <select
+              id={`${uid}-trig-col-0`}
+              {disabled}
+              value={event.column ?? ''}
+              onchange={(e) => {
+                const col = e.currentTarget.value
+                patchEvent({
+                  ...event,
+                  column: col || undefined,
+                  event: col ? 'changed' : event.event,
+                })
+              }}
+            >
+              <option value="">Whole table (rows added, removed, or changed)</option>
+              {#each columns as col (col.attrs.id)}
+                <option value={col.attrs.id}>Column: #{col.name}</option>
+              {/each}
+            </select>
+          </div>
+        {:else if info.isChecklist}
+          <div class="flow-field">
+            <label for={`${uid}-trig-field-0`}>Checklist part</label>
+            <select
+              id={`${uid}-trig-field-0`}
+              {disabled}
+              value={event.field ?? ''}
+              onchange={(e) => {
+                const field = e.currentTarget.value
+                patchEvent({
+                  ...event,
+                  field: field || undefined,
+                  event: field ? 'changed' : event.event,
+                })
+              }}
+            >
+              <option value="">Whole checklist</option>
+              <option value="checked">Entry checked state</option>
+              <option value="label">Entry label text</option>
+            </select>
+          </div>
+        {/if}
+
+        <div class="flow-field">
+          <label for={`${uid}-trig-ev-0`}>When</label>
+          <select
+            id={`${uid}-trig-ev-0`}
+            {disabled}
+            value={validKinds.includes(event.event) ? event.event : 'changed'}
+            onchange={(e) =>
+              patchEvent({
+                ...event,
+                event: e.currentTarget.value as 'changed' | 'added' | 'removed',
+              })}
+          >
+            {#each validKinds as kind (kind)}
+              <option value={kind}>
+                {kind === 'changed'
+                  ? 'Changes'
+                  : kind === 'added'
+                    ? 'Item / row added'
+                    : 'Item / row removed'}
+              </option>
+            {/each}
+          </select>
+        </div>
+      {:else if event.kind === 'schedule'}
+        <!-- FR-AUTO-033: fieldset disables every ScheduleField input, select, and weekday button in read-only mode. -->
+        <fieldset class="flow-fieldset" {disabled}>
+          <legend class="visually-hidden">Schedule</legend>
+          <ScheduleField
+            schedule={event.schedule}
+            index={0}
+            {preview}
+            onchange={(schedule) => patchEvent({ kind: 'schedule', schedule })}
+          />
+        </fieldset>
+      {:else}
+        <ExpressionDocumentField
+          value={event.xml}
+          env={headerContext.env}
+          expected={null}
+          labels={headerContext.labels}
+          rule={headerContext.rule}
+          {values}
+          {names}
+          users={pagePropertiesState.propertyUserOptions}
+          currentUser={authState.currentUserSummary}
+          {disabled}
+          ariaLabel="Trigger expression"
+          placeholder="#Status.changed, every(time.hour)"
+          onchange={(xml) => patchEvent({ kind: 'expr', xml })}
+        />
       {/if}
     </div>
+  {/if}
+
+  {#if !disabled}
+    {#if activeEvent || isSharedBranch}
+      <div class="flow-field-row">
+        {#if onaddsharedtrigger && activeEvent}
+          <button
+            type="button"
+            class="secondary small"
+            disabled={branchAtLimit || !canAddSharedTrigger}
+            onclick={onaddsharedtrigger}
+          >
+            <Icon name="plus" size={12} /> Add converging trigger
+          </button>
+        {/if}
+        {#if isSharedBranch && onsplittrigger}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={onsplittrigger}
+          >
+            Split into own branch
+          </button>
+        {/if}
+      </div>
+    {/if}
 
     <ValueTreePicker
       bind:this={picker}
@@ -367,7 +374,7 @@
       blockOf={pageBlock}
       {valueLook}
       buttonless={true}
-      onpick={addValueChangeEvent}
+      onpick={pickValueChangeEvent}
     />
   {/if}
 </div>
