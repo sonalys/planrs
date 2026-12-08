@@ -1,10 +1,10 @@
 <!--
   @component
-  Trigger Node Inspector form (DR-0076, FR-AUTO-229, FR-AUTO-230):
-  structured Value/Table/Column change trigger builder (with `ValueTreePicker`,
-  `valuePartsOf`/`triggerEventsForParts`, and Stage 3 `#Table.#Col.changed`),
-  embedded `ScheduleField` with live next-runs preview, and per-event Expression
-  escape hatch. Zero header syntax required.
+  Trigger Node Inspector form (DR-0076, DR-0077, FR-AUTO-229, FR-AUTO-230,
+  FR-AUTO-236): strictly one structured trigger per block (Value/Table/Column
+  change builder with `ValueTreePicker` and Stage 3 `#Table.#Col.changed`, or
+  embedded `ScheduleField` with live next-runs preview; lossless fallback only
+  when opening a pre-existing unrecognized hand-written header expression).
 -->
 <script lang="ts">
   import { referenceDisplayAccess } from '@/lib/app/access.svelte'
@@ -104,12 +104,6 @@
     setSingleEvent({ kind: 'schedule', schedule: newScheduleBlock() })
   }
 
-  function selectExpressionEvent(): void {
-    if (disabled || emptyAtLimit) return
-    if (activeEvent?.kind === 'expr') return
-    setSingleEvent({ kind: 'expr', xml: '' })
-  }
-
   function clearEvent(): void {
     setSingleEvent(null)
   }
@@ -183,15 +177,6 @@
         onclick={selectScheduleEvent}
       >
         <Icon name="clock" size={12} /> {activeEvent ? 'Schedule' : 'Add schedule'}
-      </button>
-      <button
-        type="button"
-        class="secondary small"
-        aria-pressed={activeKind === 'expr' ? 'true' : 'false'}
-        disabled={emptyAtLimit}
-        onclick={selectExpressionEvent}
-      >
-        Expression
       </button>
     </div>
   {/if}
@@ -336,7 +321,7 @@
           currentUser={authState.currentUserSummary}
           {disabled}
           ariaLabel="Trigger expression"
-          placeholder="#Status.changed, every(time.hour)"
+          placeholder="#Status.changed"
           onchange={(xml) => patchEvent({ kind: 'expr', xml })}
         />
       {/if}

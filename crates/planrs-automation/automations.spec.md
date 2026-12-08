@@ -1804,9 +1804,12 @@ then they stand as written.
   accepts the upstream block's output type and whose resulting output type is
   compatible with the downstream port (splicing the chosen step strictly on
   that one wire `A -> New -> B` without moving existing cards or altering any
-  other card's edges); each Trigger block shall hold at most one trigger event
-  (composing multi-trigger headers by connecting multiple Trigger blocks to
-  downstream actions), and when two or more Trigger blocks with differing
+  other card's edges); each Trigger block shall hold at most one structured
+  trigger event (watching a single value or running on a schedule, with no raw
+  Expression trigger option in the Trigger inspector while preserving any
+  pre-existing unrecognized hand-written header expression losslessly per
+  `FR-AUTO-232`, and composing multi-trigger headers by connecting multiple
+  Trigger blocks to downstream actions), and when two or more Trigger blocks with differing
   watched values, schedules, or unconfigured events reach a block via explicit
   execution edges, the system shall withhold and refuse trigger-specific
   outputs (`old`, `added`, `removed`, `edited`, `old(item.*)`) across data

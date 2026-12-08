@@ -6232,6 +6232,10 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
+    // Trigger block offers only single structured triggers (Watch a value / Schedule) — no raw Expression option!
+    expect(
+      within(trigInspector).queryByRole('button', { name: 'Expression' }),
+    ).toBeNull()
     // Configure as Watch #Status
     await fireEvent.click(
       within(trigInspector).getByRole('button', { name: /Watch a value/ }),
