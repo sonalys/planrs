@@ -29,11 +29,9 @@ pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;
 pub use planrs_api::{DocumentId, InvitationId, ObjectId, SubjectId, UserId};
 
-// Transitional crate-internal re-exports for storage adapters (`postgres.rs`
-// and `memory.rs`) until Wave B4 migrates their imports directly to
-// `crate::services::planning`. Keep the public surface above pure traits/DTOs.
-#[cfg(test)]
-pub(crate) use crate::services::planning::{claim_clients, scheduled_automations};
+// Transitional crate-internal re-exports for `postgres.rs` until Wave B4
+// migrates its imports directly to `crate::services::planning`. Keep the
+// public surface above pure traits/DTOs.
 pub(crate) use crate::services::planning::{
     clone_properties, learnt_schedule, next_scheduled_run, plan_batch_document, reread_schedule,
     tagged_members, whole_milliseconds,
