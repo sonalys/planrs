@@ -1,0 +1,770 @@
+<script lang="ts" module>
+  import type { Point } from '@/lib/models/canvas/canvas'
+  import type { DocumentId } from '@/lib/models/ids'
+
+  export type CanvasMenuState = Point & {
+    view: 'menu' | 'properties'
+    dot?: { arrow: DocumentId; index: number; at: Point }
+  }
+
+  export type PanelTab = 'style' | 'text' | 'image' | 'link' | 'data'
+</script>
+
+<script lang="ts">
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import type { IconName } from '@/lib/components/common/icons'
+  import {
+    arrowLineStyle,
+    CANVAS_INKS,
+    CANVAS_PROPERTY_LABELS,
+    CANVAS_STROKE_WIDTHS,
+    type CanvasChange,
+    type CanvasInk,
+    type CanvasLayerMove,
+    type CanvasLink,
+    type CanvasObject,
+    type CanvasProperty,
+    type CanvasStyle,
+    type CanvasValues,
+    canvasPaint,
+    roundCanvas,
+  } from '@/lib/models/canvas/canvas'
+  import {
+    CANVAS_BLOCK_LABELS,
+    CANVAS_IMAGE_FITS,
+    type CanvasImageFit,
+    type CanvasLinkConfig,
+    canvasImageFit,
+    canvasLinkLayout,
+  } from '@/lib/models/canvas/canvasBlock'
+  import {
+    blockContentBox,
+    isBlockObject,
+    isLocked,
+    type Tool,
+  } from './canvasGestures'
+
+  interface Props {
+    canWrite: boolean
+    tool: Tool
+    shapeTool: boolean
+    menu: CanvasMenuState | null
+    actionsOpen: boolean
+    menuOpen: boolean
+    editedArrow: CanvasObject | null
+    single: CanvasObject | null
+    selected: CanvasObject[]
+    selectedShapes: CanvasObject[]
+    style: CanvasStyle
+    barHeight: number
+    canRenameSingle: boolean
+    canGroup: boolean
+    canUngroup: boolean
+    nextPanelCollapsed: boolean
+    panelTab: PanelTab
+    linkLabel: (link: CanvasLink) => string
+    linkAnchor: (property: CanvasProperty) => string
+    getSurface: () => HTMLDivElement | null
+    toolbarClearTop: () => number
+    onAct: (action: () => void) => void
+    onRemoveDots: (indexes: number[] | 'all') => void
+    onOpenProperties: () => void
+    onRenameSelected: () => void
+    onGroupSelected: () => void
+    onUngroupSelected: () => void
+    onDuplicateSelected: () => void
+    onLayer: (ids: DocumentId[], move: CanvasLayerMove) => void
+    onRemoveSelected: () => void
+    onReopenNextPanel: () => void
+    onSelectTab: (tab: PanelTab) => void
+    onClosePanel: (event?: MouseEvent) => void
+    onRefocus: (event: MouseEvent) => void
+    onApplyStyle: (values: Partial<CanvasStyle>) => void
+    onChange: (changes: CanvasChange[]) => void
+    onImageFit?: (objectId: DocumentId, fit: CanvasImageFit) => void
+    onLinkLayout?: (
+      objectId: DocumentId,
+      link: CanvasLinkConfig,
+      layout: 'side' | 'stacked',
+    ) => void
+    onLink: (
+      objectId: DocumentId,
+      property: CanvasProperty,
+      anchor: string,
+      at: Point,
+    ) => void
+    onUnlink: (objectId: DocumentId, property: CanvasProperty) => void
+  }
+
+  let {
+    canWrite,
+    tool,
+    shapeTool,
+    menu,
+    actionsOpen,
+    menuOpen,
+    editedArrow,
+    single,
+    selected,
+    selectedShapes,
+    style,
+    barHeight,
+    canRenameSingle,
+    canGroup,
+    canUngroup,
+    nextPanelCollapsed,
+    panelTab,
+    linkLabel,
+    linkAnchor,
+    getSurface,
+    toolbarClearTop,
+    onAct,
+    onRemoveDots,
+    onOpenProperties,
+    onRenameSelected,
+    onGroupSelected,
+    onUngroupSelected,
+    onDuplicateSelected,
+    onLayer,
+    onRemoveSelected,
+    onReopenNextPanel,
+    onSelectTab,
+    onClosePanel,
+    onRefocus,
+    onApplyStyle,
+    onChange,
+    onImageFit,
+    onLinkLayout,
+    onLink,
+    onUnlink,
+  }: Props = $props()
+
+  let panelEl = $state<HTMLDivElement | null>(null)
+  let menuEl = $state<HTMLDivElement | null>(null)
+
+  export function focusMenu(): void {
+    menuEl?.focus({ preventScroll: true })
+  }
+
+  export function focusPanel(): void {
+    panelEl?.focus({ preventScroll: true })
+  }
+
+  // FR-CANVAS-148: the dot the menu was opened on, while it is still that
+  // arrow's dot where it was.
+  const menuDot = $derived.by(() => {
+    const dot = menu?.dot
+    if (!dot || editedArrow?.id !== dot.arrow) return null
+    const point = editedArrow.points[dot.index]
+    return point && point.x === dot.at.x && point.y === dot.at.y
+      ? dot.index
+      : null
+  })
+
+  const panelTitle = $derived(
+    !menuOpen
+      ? 'Next object'
+      : selected.length > 1
+        ? `${selected.length} objects`
+        : single?.block
+          ? CANVAS_BLOCK_LABELS[single.block.type]
+          : (single?.shape ?? '').replace(/^./, (letter) =>
+              letter.toUpperCase(),
+            ),
+  )
+  const onlyArrows = $derived(
+    menuOpen ? selectedShapes.length === 0 : tool === 'arrow',
+  )
+  // FR-CANVAS-209: text has only stroke colour in Style; only rectangles and
+  // block objects have corners.
+  const onlyText = $derived(
+    menuOpen
+      ? selected.length > 0 && selected.every((object) => object.shape === 'text')
+      : tool === 'text',
+  )
+  const hasCorners = $derived(
+    menuOpen
+      ? selected.some(
+          (object) => object.shape === 'rectangle' || object.shape === 'block',
+        )
+      : tool === 'rectangle',
+  )
+  // FR-CANVAS-195: block objects have no text of their own to align.
+  const onlyBlocks = $derived(
+    menuOpen && selected.length > 0 && selected.every(isBlockObject),
+  )
+  // FR-CANVAS-195, FR-CANVAS-196: one image object's fit, where it may be changed.
+  const panelImage = $derived.by(() => {
+    const block = menuOpen && onImageFit && single ? single.block : null
+    return block?.type === 'image' && single
+      ? { id: single.id, fit: canvasImageFit(block) }
+      : null
+  })
+  // FR-CANVAS-195: one link object's card layout, where it may be changed.
+  const panelLink = $derived.by(() => {
+    const block = menuOpen && onLinkLayout && single ? single.block : null
+    if (block?.type !== 'link' || !block.link || !single) return null
+    const box = blockContentBox(single, barHeight)
+    return {
+      id: single.id,
+      link: block.link,
+      layout: canvasLinkLayout(block.link, box.width, box.height),
+    }
+  })
+  // FR-CANVAS-201: one block object's scale, which may be set back to 100%.
+  const panelScale = $derived(
+    menuOpen && single && isBlockObject(single)
+      ? {
+          scale: single.scale,
+          fixed: single.scale === 1 || isLocked(single, 'scale'),
+        }
+      : null,
+  )
+  const panelStyle = $derived(
+    // A shape first: the border an arrow shows is always a line
+    // (FR-CANVAS-165), so it would hide a None the shapes have.
+    menuOpen && selected[0]
+      ? ((selectedShapes[0] ?? selected[0]) as CanvasStyle)
+      : style,
+  )
+  // FR-CANVAS-195: the alignment shown is a shape's with text, not a block
+  // object's, which the alignment does not change.
+  const textStyle = $derived(
+    menuOpen
+      ? ((selectedShapes.find((object) => !isBlockObject(object)) ??
+          panelStyle) as CanvasStyle)
+      : style,
+  )
+
+  /** FR-CANVAS-195, FR-CANVAS-196: the panel's fit choice; the same is none. */
+  function chooseImageFit(value: string): void {
+    if (!panelImage || value === panelImage.fit) return
+    onImageFit?.(panelImage.id, value as CanvasImageFit)
+  }
+
+  /** FR-CANVAS-195: the panel's card layout choice; the same is none. */
+  function chooseLinkLayout(value: string): void {
+    if (!panelLink || value === panelLink.layout) return
+    onLinkLayout?.(panelLink.id, panelLink.link, value as 'side' | 'stacked')
+  }
+
+  /**
+   * FR-CANVAS-201: one block object back at 100%, its box shrunk or grown by
+   * as much, with its top left corner where it is: one change, so one step
+   * of the history.
+   */
+  function resetScale(): void {
+    if (!single || !panelScale || panelScale.fixed) return
+    onChange([
+      {
+        id: single.id,
+        values: {
+          width: roundCanvas(single.width / single.scale),
+          height: roundCanvas(single.height / single.scale),
+          scale: 1,
+        },
+      },
+    ])
+  }
+
+  const LAYERS: Array<{ move: CanvasLayerMove; label: string; glyph: string }> =
+    [
+      { move: 'back', label: 'Send to back', glyph: '⤓' },
+      { move: 'backward', label: 'Send backward', glyph: '↓' },
+      { move: 'forward', label: 'Bring forward', glyph: '↑' },
+      { move: 'front', label: 'Bring to front', glyph: '⤒' },
+    ]
+
+  const DATA_PROPERTIES: CanvasProperty[] = [
+    'text',
+    'x',
+    'y',
+    'width',
+    'height',
+    'fill',
+    'stroke',
+  ]
+
+  /** One choice of a style property, and the icon that draws what it does. */
+  type Choice = { value: string; label: string; icon?: IconName }
+
+  // FR-CANVAS-158, FR-CANVAS-160: no border first, as no background is.
+  const STROKE_STYLES: ReadonlyArray<
+    Choice & { value: CanvasValues['stroke_style'] }
+  > = [
+    { value: 'none', label: 'No border', icon: 'border-none' },
+    { value: 'solid', label: 'Solid border', icon: 'border-solid' },
+    { value: 'dashed', label: 'Dashed border', icon: 'border-dashed' },
+    { value: 'dotted', label: 'Dotted border', icon: 'border-dotted' },
+  ]
+  const CORNERS: ReadonlyArray<Choice> = [
+    { value: 'round', label: 'Rounded corners', icon: 'corner-round' },
+    { value: 'sharp', label: 'Straight corners', icon: 'corner-sharp' },
+  ]
+  const TEXT_ALIGNS: ReadonlyArray<Choice> = [
+    { value: 'left', label: 'Align text left' },
+    { value: 'center', label: 'Align text centre' },
+    { value: 'right', label: 'Align text right' },
+  ]
+  const TEXT_VALIGNS: ReadonlyArray<Choice> = [
+    { value: 'top', label: 'Align text top' },
+    { value: 'middle', label: 'Align text middle' },
+    { value: 'bottom', label: 'Align text bottom' },
+  ]
+  // FR-CANVAS-196: an image object's fit, as its image offers it.
+  const IMAGE_FITS: ReadonlyArray<Choice & { value: CanvasImageFit }> =
+    CANVAS_IMAGE_FITS.map((choice) => ({
+      ...choice,
+      icon: `image-${choice.value}` as const,
+    }))
+  // FR-CANVAS-195: a link object's card layout, as its card offers it
+  // (FR-LINK-042).
+  const LINK_LAYOUTS: ReadonlyArray<Choice & { value: 'side' | 'stacked' }> = [
+    { value: 'side', label: 'Image beside text', icon: 'layout-side' },
+    { value: 'stacked', label: 'Image on top', icon: 'layout-stacked' },
+  ]
+  // FR-CANVAS-146: the stroke offers every ink; the background also none.
+  const STROKE_CHOICES: ReadonlyArray<{ name: CanvasInk; label: string }> =
+    CANVAS_INKS
+  const FILL_CHOICES: ReadonlyArray<{
+    name: CanvasInk | 'transparent'
+    label: string
+  }> = [{ name: 'transparent', label: 'None' }, ...CANVAS_INKS]
+
+  /** Lift the open editor until all of it is inside the canvas. */
+  function keepInside(node: HTMLElement, _at: unknown) {
+    const fit = () => {
+      const surface = getSurface()
+      if (!node.classList.contains('floating') || !surface) return
+      const room = surface.getBoundingClientRect().height
+      const minTop = node.classList.contains('canvas-panel')
+        ? toolbarClearTop()
+        : 8
+      const over = node.offsetTop + node.offsetHeight + 8 - room
+      if (over > 0) {
+        node.style.top = `${Math.max(minTop, node.offsetTop - over)}px`
+      } else if (node.offsetTop < minTop) {
+        node.style.top = `${minTop}px`
+      }
+    }
+    fit()
+    return { update: fit }
+  }
+
+  /**
+   * FR-CANVAS-217: split a `Page · Property` label at its last separator so
+   * the page name truncates with an ellipsis while `· Property` stays visible.
+   */
+  function splitLinkLabel(
+    label: string,
+  ): { page: string; property: string } | null {
+    const index = label.lastIndexOf(' · ')
+    if (index <= 0) return null
+    return { page: label.slice(0, index), property: label.slice(index + 3) }
+  }
+
+  function valueText(object: CanvasObject, property: CanvasProperty): string {
+    const value = object[property]
+    if (typeof value === 'number') return String(Math.round(value))
+    // An ink by the name its swatch shows (FR-CANVAS-146).
+    if (property === 'stroke' || property === 'fill') {
+      return (
+        FILL_CHOICES.find((choice) => choice.name === value)?.label ??
+        String(value)
+      )
+    }
+    return value === '' ? '—' : String(value)
+  }
+</script>
+
+<!-- FR-CANVAS-146: every ink as a swatch, and no background for a fill. -->
+{#snippet inks(part: 'stroke' | 'fill')}
+  {@const field = part === 'stroke' ? 'Stroke' : 'Background'}
+  <div class="canvas-swatches" role="group" aria-label={field}>
+    {#each part === 'fill' ? FILL_CHOICES : STROKE_CHOICES as choice (choice.name)}
+      {@const current = panelStyle[part] === choice.name}
+      <button
+        type="button"
+        class="canvas-swatch color-swatch"
+        aria-pressed={current}
+        aria-label={`${field} ${choice.label.toLowerCase()}`}
+        title={choice.label}
+        data-ink={choice.name}
+        style:--swatch={canvasPaint(choice.name, part)}
+        onclick={() =>
+          onApplyStyle(
+            part === 'stroke'
+              ? { stroke: choice.name as CanvasInk }
+              : { fill: choice.name },
+          )}
+      ></button>
+    {/each}
+  </div>
+{/snippet}
+
+<!-- FR-CANVAS-160: each choice shows what it does, as an icon or, for the
+     text alignments, as lines of text drawn in `app.css`. -->
+{#snippet choices(
+  property: 'stroke_style' | 'corner' | 'text_align' | 'text_valign' | 'fit' | 'layout',
+  options: ReadonlyArray<Choice>,
+  current: string,
+  choose?: (value: string) => void,
+)}
+  <div class="canvas-swatches">
+    {#each options as choice (choice.value)}
+      <button
+        type="button"
+        class="canvas-width canvas-choice"
+        class:active={current === choice.value}
+        aria-pressed={current === choice.value}
+        aria-label={choice.label}
+        title={choice.label}
+        data-choice={`${property}:${choice.value}`}
+        onclick={() =>
+          choose
+            ? choose(choice.value)
+            : onApplyStyle({ [property]: choice.value })}
+      >
+        {#if choice.icon}
+          <Icon name={choice.icon} />
+        {:else}
+          <span></span>
+        {/if}
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
+{#if actionsOpen && menu}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+  <div
+    bind:this={menuEl}
+    class="canvas-menu floating"
+    role="menu"
+    tabindex="-1"
+    aria-label="Object actions"
+    style:left={`${menu.x}px`}
+    style:top={`${menu.y}px`}
+    use:keepInside={menu}
+  >
+    {#if menuDot !== null}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => {
+          // Read before `onAct` closes the menu.
+          const dot = menuDot
+          if (dot !== null) onAct(() => onRemoveDots([dot]))
+        }}
+      >
+        <Icon name="close" size={14} />
+        <span>Remove dot</span>
+      </button>
+    {/if}
+    {#if editedArrow && editedArrow.points.length > 0}
+      <!-- FR-CANVAS-149: straight from end to end again. -->
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => onAct(() => onRemoveDots('all'))}
+      >
+        <Icon name="arrow" size={14} />
+        <span>Remove all dots</span>
+      </button>
+      <span class="canvas-menu-divider" role="separator"></span>
+    {/if}
+    <button type="button" role="menuitem" onclick={onOpenProperties}>
+      <Icon name="palette" size={14} />
+      <span>Properties…</span>
+    </button>
+    {#if canRenameSingle}
+      <!-- FR-CANVAS-191: rename a block object from its top bar. -->
+      <button type="button" role="menuitem" onclick={onRenameSelected}>
+        <Icon name="pencil" size={14} />
+        <span>Rename</span>
+      </button>
+    {/if}
+    {#if canGroup}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => onAct(onGroupSelected)}
+      >
+        <Icon name="list" size={14} />
+        <span>Group</span>
+        <kbd>Ctrl G</kbd>
+      </button>
+    {/if}
+    {#if canUngroup}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => onAct(onUngroupSelected)}
+      >
+        <Icon name="list" size={14} />
+        <span>Ungroup</span>
+        <kbd>Ctrl ⇧ G</kbd>
+      </button>
+    {/if}
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => onAct(onDuplicateSelected)}
+    >
+      <Icon name="copy" size={14} />
+      <span>Duplicate</span>
+      <kbd>Ctrl D</kbd>
+    </button>
+    <span class="canvas-menu-divider" role="separator"></span>
+    {#each LAYERS.toReversed() as layer (layer.move)}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() =>
+          onAct(() =>
+            onLayer(
+              selected.map((object) => object.id),
+              layer.move,
+            ),
+          )}
+      >
+        <span class="canvas-menu-glyph" aria-hidden="true">
+          {layer.glyph}
+        </span>
+        <span>{layer.label}</span>
+      </button>
+    {/each}
+    <span class="canvas-menu-divider" role="separator"></span>
+    <button
+      type="button"
+      role="menuitem"
+      class="danger"
+      onclick={() => onAct(onRemoveSelected)}
+    >
+      <Icon name="trash" size={14} />
+      <span>Delete</span>
+      <kbd>Del</kbd>
+    </button>
+  </div>
+{/if}
+
+{#if canWrite && !menuOpen && (shapeTool || tool === 'arrow') && nextPanelCollapsed}
+  <!-- FR-CANVAS-208: compact toggle to reopen the hidden Next object panel. -->
+  <button
+    type="button"
+    class="canvas-panel-reopen"
+    aria-label="Show style panel"
+    title="Show style panel"
+    onclick={onReopenNextPanel}
+  >
+    <Icon name="palette" size={14} />
+    <span>Style</span>
+  </button>
+{/if}
+
+{#if canWrite && (menuOpen || ((shapeTool || tool === 'arrow') && !nextPanelCollapsed))}
+  {@const tabs = [
+    { id: 'style', label: 'Style', show: true },
+    // FR-CANVAS-195: block objects alone have no text to align.
+    { id: 'text', label: 'Text', show: !onlyArrows && !onlyBlocks },
+    { id: 'image', label: 'Image', show: panelImage !== null },
+    { id: 'link', label: 'Link', show: panelLink !== null },
+    {
+      id: 'data',
+      label: 'Data',
+      show: menuOpen && single !== null && single.shape !== 'arrow',
+    },
+  ].filter((entry) => entry.show)}
+  {@const tab = tabs.some((entry) => entry.id === panelTab) ? panelTab : 'style'}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+  <div
+    bind:this={panelEl}
+    class="canvas-panel"
+    class:floating={menuOpen}
+    role="group"
+    tabindex="-1"
+    aria-label={menuOpen ? 'Object properties' : 'Style of the next object'}
+    style:left={menuOpen && menu ? `${menu.x}px` : undefined}
+    style:top={menuOpen && menu ? `${menu.y}px` : undefined}
+    use:keepInside={[menu, panelTab]}
+    onclick={onRefocus}
+  >
+    <div class="canvas-panel-head">
+      <strong>{panelTitle}</strong>
+      <button
+        type="button"
+        class="canvas-panel-close"
+        aria-label={menuOpen ? 'Close properties' : 'Hide style panel'}
+        title={menuOpen ? 'Close properties (Esc)' : 'Hide style panel'}
+        onclick={onClosePanel}
+      >
+        <Icon name="close" size={12} />
+      </button>
+    </div>
+    {#if tabs.length > 1}
+      <div class="canvas-tabs" role="tablist" aria-label="Properties">
+        {#each tabs as entry (entry.id)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === entry.id}
+            class:active={tab === entry.id}
+            onclick={() => onSelectTab(entry.id as PanelTab)}
+          >
+            {entry.label}
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if tab === 'style'}
+      <div class="canvas-field wide">
+        <span class="canvas-field-name">Stroke</span>
+        {@render inks('stroke')}
+      </div>
+      {#if !onlyArrows && !onlyText}
+        <div class="canvas-field wide">
+          <span class="canvas-field-name">Background</span>
+          {@render inks('fill')}
+        </div>
+      {/if}
+      {#if !onlyText}
+        <div class="canvas-field">
+          <span class="canvas-field-name">Width</span>
+          <div class="canvas-swatches">
+            {#each CANVAS_STROKE_WIDTHS as width (width)}
+              <button
+                type="button"
+                class="canvas-width"
+                class:active={panelStyle.stroke_width === width}
+                aria-pressed={panelStyle.stroke_width === width}
+                aria-label={`Stroke width ${width}`}
+                title={`Stroke width ${width}`}
+                onclick={() => onApplyStyle({ stroke_width: width })}
+              >
+                <span style:height={`${width}px`}></span>
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="canvas-field">
+          <span class="canvas-field-name">Border</span>
+          <!-- FR-CANVAS-159: arrows alone are offered no None. -->
+          {@render choices(
+            'stroke_style',
+            onlyArrows
+              ? STROKE_STYLES.filter((choice) => choice.value !== 'none')
+              : STROKE_STYLES,
+            onlyArrows
+              ? arrowLineStyle(panelStyle.stroke_style)
+              : panelStyle.stroke_style,
+          )}
+        </div>
+      {/if}
+      {#if hasCorners}
+        <div class="canvas-field">
+          <span class="canvas-field-name">Corners</span>
+          {@render choices('corner', CORNERS, panelStyle.corner)}
+        </div>
+      {/if}
+      {#if panelScale}
+        <!-- FR-CANVAS-201: a corner handle sets the scale (FR-CANVAS-200). -->
+        <div class="canvas-field">
+          <span class="canvas-field-name">Scale</span>
+          <div class="canvas-scale">
+            <span class="canvas-scale-value" data-canvas-scale>
+              {Math.round(panelScale.scale * 100)}%
+            </span>
+            <button
+              type="button"
+              class="canvas-scale-reset"
+              disabled={panelScale.fixed}
+              onclick={resetScale}
+            >
+              Reset to 100%
+            </button>
+          </div>
+        </div>
+      {/if}
+    {:else if tab === 'text'}
+      <div class="canvas-field">
+        <span class="canvas-field-name">Horizontal</span>
+        {@render choices('text_align', TEXT_ALIGNS, textStyle.text_align)}
+      </div>
+      <div class="canvas-field">
+        <span class="canvas-field-name">Vertical</span>
+        {@render choices('text_valign', TEXT_VALIGNS, textStyle.text_valign)}
+      </div>
+    {:else if tab === 'image' && panelImage}
+      <div class="canvas-field">
+        <span class="canvas-field-name">Image</span>
+        {@render choices('fit', IMAGE_FITS, panelImage.fit, chooseImageFit)}
+      </div>
+    {:else if tab === 'link' && panelLink}
+      <div class="canvas-field">
+        <span class="canvas-field-name">Card</span>
+        {@render choices(
+          'layout',
+          LINK_LAYOUTS,
+          panelLink.layout,
+          chooseLinkLayout,
+        )}
+      </div>
+    {:else if single}
+      <p class="canvas-panel-note">
+        Link a property to another page. Edits update the page when writable.
+      </p>
+      {#each DATA_PROPERTIES as property (property)}
+        {@const link = single.links[property]}
+        {@const formattedLink = link ? linkLabel(link) : null}
+        {@const splitLink = formattedLink ? splitLinkLabel(formattedLink) : null}
+        <div class="canvas-data-row" class:linked={Boolean(link)}>
+          <span class="canvas-data-name">
+            {CANVAS_PROPERTY_LABELS[property]}
+          </span>
+          <span
+            class="canvas-data-value"
+            class:split={Boolean(splitLink)}
+            title={formattedLink ?? undefined}
+          >
+            {#if splitLink}
+              <span class="canvas-data-page">{splitLink.page}</span><span
+                class="canvas-data-prop">{` · ${splitLink.property}`}</span
+              >
+            {:else}
+              {formattedLink ?? valueText(single, property)}
+            {/if}
+          </span>
+          <button
+            type="button"
+            class="canvas-data-link"
+            class:active={Boolean(link)}
+            aria-label={`Link ${CANVAS_PROPERTY_LABELS[property]} to a page property`}
+            title={link
+              ? 'Change the linked property'
+              : 'Link to a page property'}
+            data-canvas-link={property}
+            onclick={() =>
+              onLink(single.id, property, linkAnchor(property), {
+                x: single.x,
+                y: single.y,
+              })}
+          >
+            <Icon name="link" size={12} />
+          </button>
+          {#if link}
+            <button
+              type="button"
+              class="canvas-data-link"
+              aria-label={`Unlink ${CANVAS_PROPERTY_LABELS[property]}`}
+              title="Unlink and keep the value"
+              onclick={() => onUnlink(single.id, property)}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          {/if}
+        </div>
+      {/each}
+    {/if}
+  </div>
+{/if}

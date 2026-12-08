@@ -1,6 +1,6 @@
 # Canvas Block Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-08)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -12,11 +12,27 @@ full-screen view, and the pointers of other people. How a block is placed,
 moved, and removed among the other blocks of a page stays in
 [`PageSections.spec.md`](../page/PageSections.spec.md) (`FR-SECTION`).
 
-Implemented by: `CanvasBlock.svelte` (drawing surface and controls),
+Implemented by: `CanvasBlock.svelte` (drawing surface shell and state
+coordination), `canvasGestures.ts` (pointer, touch, pinch, wheel, pan/zoom,
+marquee, drag/resize, drop, cached surface bounds, and rAF `flushPointerMove`
+coalescing), `canvasKeyboard.ts` (shortcuts, nudge coalescing, paste, and
+block-content Escape delegation), `CanvasToolbar.svelte` (tool selector bar),
+`CanvasInsertMenu.svelte` (Insert block menu popover),
+`CanvasObjectLayer.svelte` (objects, ghosts, drawing preview, selection and
+remote selection frames), `CanvasArrowLayer.svelte` (arrow preview, anchor
+indicators, and selected-arrow waypoint/end handles),
+`CanvasPropertyPopover.svelte` (object actions menu and property/style panel),
 `CanvasLinkPanel.svelte` (the form that links a property),
-`web/src/lib/models/canvas/canvas.ts` (values, references, geometry),
-`web/src/lib/app/canvas/canvas.svelte.ts` (object documents, writes, history, and
-the style remembered on the device),
+`web/src/lib/models/canvas/canvas.ts` (barrel re-exporting `canvasTypes.ts` for
+shapes/inks/styles/defaults, `canvasValues.ts` for linked property resolution
+and serialization, and `canvasGeometry.ts` for viewport, rects, anchors, and
+structural cached arrow routing),
+`web/src/lib/app/canvas/canvas.svelte.ts` (canvas store, object documents,
+CRUD/layering, writes, history, and facade re-exports),
+`web/src/lib/app/canvas/canvasLinks.svelte.ts` (property link editor, linked
+text writes, and deleted-link unbinding),
+`web/src/lib/app/canvas/canvasViewport.ts` (height, selection reveal, and
+device style preferences),
 `web/src/lib/app/page/tableData.svelte.ts` (the objects' subscriptions, and
 writes still on their way drawn over what they hear),
 `web/src/lib/components/app/PageCanvas.svelte` (binding to the open page),
