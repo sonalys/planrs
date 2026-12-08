@@ -17,10 +17,10 @@ use axum::{
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
-pub(super) struct AccessPrincipal {
-    pub(super) subject_id: SubjectId,
-    pub(super) role: Role,
-    pub(super) role_name: String,
+pub(crate) struct AccessPrincipal {
+    pub(crate) subject_id: SubjectId,
+    pub(crate) role: Role,
+    pub(crate) role_name: String,
 }
 
 impl AccessPrincipal {
@@ -44,13 +44,13 @@ impl AccessPrincipal {
     }
 }
 
-pub(super) fn valid_object_type(object_type: &str) -> bool {
+pub(crate) fn valid_object_type(object_type: &str) -> bool {
     matches!(object_type, "document" | "folder")
 }
 
 /// Folder keys are stable paths of UUID segments. The fixed workspace root is
 /// the first segment; descendants append UUID segments.
-pub(super) fn valid_folder_key(key: &str) -> bool {
+pub(crate) fn valid_folder_key(key: &str) -> bool {
     let trimmed = key.trim_matches('/');
     !trimmed.is_empty()
         && trimmed
@@ -58,7 +58,7 @@ pub(super) fn valid_folder_key(key: &str) -> bool {
             .all(|segment| DocumentId::parse(segment).is_ok())
 }
 
-pub(super) fn folder_access(
+pub(crate) fn folder_access(
     principal: &AccessPrincipal,
     relations: &[crate::auth::AccessRelation],
     key: &str,
@@ -68,7 +68,7 @@ pub(super) fn folder_access(
 
 /// Folder `editor` is the create permission: it allows adding documents to the
 /// folder and is inherited by descendant folder keys.
-pub(super) fn can_create_in_folder(
+pub(crate) fn can_create_in_folder(
     principal: &AccessPrincipal,
     relations: &[crate::auth::AccessRelation],
     key: &str,
@@ -87,7 +87,7 @@ async fn principal_control(
     Ok(AccessControl::new(principal.role, relations, []))
 }
 
-pub(super) async fn can_manage_workspace(
+pub(crate) async fn can_manage_workspace(
     state: &AppState,
     principal: &AccessPrincipal,
 ) -> RepositoryResult<bool> {
@@ -114,7 +114,7 @@ pub(super) async fn workspace_admin_capability(
 
 /// Admins can manage any grant. Document owners can manage grants on their own
 /// documents; folder sharing stays admin-only.
-pub(super) async fn can_manage_relations(
+pub(crate) async fn can_manage_relations(
     state: &AppState,
     principal: &AccessPrincipal,
     object_type: &str,
@@ -159,7 +159,7 @@ pub(super) async fn effective_relations_for(
     Ok(relations)
 }
 
-pub(super) async fn effective_relations(
+pub(crate) async fn effective_relations(
     state: &AppState,
     principal: &AccessPrincipal,
 ) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
@@ -410,7 +410,7 @@ impl KnownDocuments {
 }
 
 #[tracing::instrument(name = "access.document_control", skip_all)]
-pub(super) async fn document_access_control(
+pub(crate) async fn document_access_control(
     state: &AppState,
     principal: &AccessPrincipal,
     document: &DocumentSummary,
@@ -491,7 +491,7 @@ async fn blob_access(
 }
 
 #[tracing::instrument(name = "access.document", skip_all)]
-pub(super) async fn document_access(
+pub(crate) async fn document_access(
     state: &AppState,
     principal: &AccessPrincipal,
     document: &DocumentSummary,
@@ -535,7 +535,7 @@ pub(super) fn effective_access(
     skip_all,
     fields(document_id = %document_id)
 )]
-pub(super) async fn document_access_by_id(
+pub(crate) async fn document_access_by_id(
     state: &AppState,
     principal: &AccessPrincipal,
     document_id: DocumentId,
@@ -554,7 +554,7 @@ pub(super) async fn document_access_by_id(
 /// Filters documents the principal is allowed to read using the same relation
 /// grants as every other access check.
 #[tracing::instrument(name = "access.filter_documents", skip_all)]
-pub(super) async fn filter_readable_documents(
+pub(crate) async fn filter_readable_documents(
     state: &AppState,
     principal: &AccessPrincipal,
     mut documents: Vec<DocumentSummary>,
@@ -584,7 +584,7 @@ mod tests {
     use super::*;
     use crate::{
         adapters::memory::InMemoryDocumentRepository, auth::MAX_ANCESTORS,
-        ports::repository::UserId, seed::WORKSPACE_FOLDER,
+        ports::repository::UserId, services::seed::WORKSPACE_FOLDER,
     };
     use serde_json::{Value, json};
     use std::sync::Arc;

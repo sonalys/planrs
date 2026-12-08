@@ -29,9 +29,9 @@ use crate::{
     ports::repository::{
         ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate,
         LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult,
-        ScheduledAutomation, UpdateOutcome, UserId, claim_clients, scheduled_automations,
-        tagged_members,
+        ScheduledAutomation, UpdateOutcome, UserId,
     },
+    services::planning::{claim_clients, scheduled_automations, tagged_members},
 };
 
 /// How many bytes a document's encoded state can grow by for each byte of

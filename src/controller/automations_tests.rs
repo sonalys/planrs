@@ -25,13 +25,13 @@ use super::ws_session::{Persisted, persist_update};
 use crate::{
     adapters::memory::{InMemoryDocumentRepository, plugins::InMemoryPluginRepository},
     crdt::{AutomationResult, CrdtDocument},
-    plugins::{
-        AddIndexRequest, InstallRequest, LogsRequest, Plugins, UpdateRequest,
-        tests::{EXAMPLE_KEY, FIXTURE, FakeTransport, INDEX_URL, index_bytes},
-    },
     ports::{
         plugins::StoredLogLine,
         repository::{AutomationSchedule, DocumentId, DueAutomation, SubjectId, User, UserId},
+    },
+    services::plugins::{
+        AddIndexRequest, InstallRequest, LogsRequest, Plugins, UpdateRequest,
+        tests::{EXAMPLE_KEY, FIXTURE, FakeTransport, INDEX_URL, index_bytes},
     },
 };
 use planrs_automation::plugins::PluginCatalog;
@@ -778,7 +778,7 @@ fn a_schedule_in_a_zone_the_core_does_not_know_has_no_next_run() {
     let definition = stamp_on(&json!({
         "kind": "schedule", "cron": "0 9 * * *", "time_zone": "Mars/Olympus"
     }));
-    let next = crate::ports::repository::next_scheduled_run(&definition, None, None, Utc::now());
+    let next = crate::services::planning::next_scheduled_run(&definition, None, None, Utc::now());
     assert_eq!(next.at, None);
     assert!(
         next.error

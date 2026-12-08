@@ -3,7 +3,6 @@
 use super::access::workspace_admin_capability;
 use super::error::INTERNAL_ERROR_MESSAGE;
 use super::events::end_live_sessions;
-use super::password;
 use super::router::AppState;
 use super::session::{AuthenticatedUser, SessionHash};
 use crate::{
@@ -12,7 +11,7 @@ use crate::{
         self,
         repository::{UserProfile, UserSummary},
     },
-    seed::WORKSPACE_FOLDER,
+    services::{password, seed::WORKSPACE_FOLDER},
 };
 use axum::{
     Json,

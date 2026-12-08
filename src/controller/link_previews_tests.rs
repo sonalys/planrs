@@ -21,7 +21,7 @@ use crate::{
             DocumentId, DocumentSummary, SubjectId, User, UserId,
         },
     },
-    seed::PROJECTS_FOLDER,
+    services::seed::PROJECTS_FOLDER,
 };
 use axum::{
     Router,

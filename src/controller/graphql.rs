@@ -1,20 +1,20 @@
 //! The GraphQL schema and its HTTP endpoint.
 
 use super::access::{AccessPrincipal, document_access_by_id};
-use super::documents::{
-    DocumentBatchOperation, apply_document_batch_service, clone_document_with_id_service,
-    create_document_with_id_service, delete_document_service, restore_document_service,
-    update_document_properties_service, validate_document_batch_size,
-};
 use super::error::{ServiceError, client_message};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
-use super::workspace::{
-    ActivityPerson, ServerWorkspaceBackend, page_size, resolve_activity_person,
-};
 use crate::{
     ports::repository::{DocumentId, DocumentSummary, RepositoryError, SubjectId, UserId},
-    seed::WORKSPACE_FOLDER,
+    services::{
+        documents::{
+            DocumentBatchOperation, apply_document_batch_service, clone_document_with_id_service,
+            create_document_with_id_service, delete_document_service, restore_document_service,
+            update_document_properties_service, validate_document_batch_size,
+        },
+        seed::WORKSPACE_FOLDER,
+        workspace::{ActivityPerson, ServerWorkspaceBackend, page_size, resolve_activity_person},
+    },
 };
 use axum::{
     Json,

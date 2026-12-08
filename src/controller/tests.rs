@@ -61,12 +61,6 @@ use std::{
 use serde_json::Value;
 
 use super::access::{AccessPrincipal, document_access, document_access_by_id};
-use super::documents::{
-    DocumentBatchOperation, MAX_DOCUMENT_BATCH_OPERATIONS, apply_document_batch_service,
-    clone_document_service, clone_document_with_id_service, create_document_service,
-    create_document_with_id_service, delete_document_service, restore_document_service,
-    update_document_properties_service,
-};
 use super::error::{HandlerError, INTERNAL_ERROR_MESSAGE, ServiceError};
 use super::events::{
     AccessEvent, AwarenessEvent, HubEvent, PublishedUpdate, access_document_key,
@@ -78,7 +72,6 @@ use super::invitations::{
     AcceptInvitationRequest, CreateInvitationRequest, accept_invitation, archive_invitation,
     create_invitation, get_invitation, hash_invitation_code, list_invitations, revoke_invitation,
 };
-use super::password;
 use super::router::{AppState, Dependencies, app_with_state, with_web_dir};
 use super::session::{
     AuthenticatedUser, LoginRequest, LogoutParams, SessionHash, hash_session_token, login, logout,
@@ -87,7 +80,6 @@ use super::setup::{SetupRequest, create_initial_admin, setup_status};
 use super::users::{
     CreateUserRequest, UpdateUserRequest, create_user, delete_user, list_users, update_user,
 };
-use super::workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend};
 use super::ws_protocol::{
     UpdateAssembler, UpdateRefusal, WIRE_VERSION, WS_CHUNK_MAGIC, WS_CHUNK_SIZE, WsClientMessage,
     WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
@@ -106,7 +98,17 @@ use crate::{
         DocumentId, DocumentSummary, DocumentUpdate, InvitationId, RepositoryError, SubjectId,
         UserId,
     },
-    seed::WORKSPACE_FOLDER,
+    services::{
+        documents::{
+            DocumentBatchOperation, MAX_DOCUMENT_BATCH_OPERATIONS, apply_document_batch_service,
+            clone_document_service, clone_document_with_id_service, create_document_service,
+            create_document_with_id_service, delete_document_service, restore_document_service,
+            update_document_properties_service,
+        },
+        password,
+        seed::WORKSPACE_FOLDER,
+        workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend},
+    },
 };
 use planrs_api::{
     DeleteRelationInput, DocumentFilter, DocumentsQuery, SetRelationInput, UserPageQuery,
@@ -119,8 +121,8 @@ fn test_user(username: String, password: &str) -> User {
     User::new(username, password::hash_blocking(password).unwrap())
 }
 
-const PROJECTS_FOLDER: &str = crate::seed::PROJECTS_FOLDER;
-const RESOURCES_FOLDER: &str = crate::seed::RESOURCES_FOLDER;
+const PROJECTS_FOLDER: &str = crate::services::seed::PROJECTS_FOLDER;
+const RESOURCES_FOLDER: &str = crate::services::seed::RESOURCES_FOLDER;
 const PROJECTS_ARCHIVE_FOLDER: &str = concat!(
     "0190a000-0000-7000-8000-000000000001",
     "/0190a000-0000-7000-8000-000000000002",
@@ -516,7 +518,7 @@ pub(super) fn test_state_with(documents: Arc<InMemoryDocumentRepository>) -> Arc
 /// [`test_state_with`], with `plugins`.
 pub(super) fn test_state_with_plugins(
     documents: Arc<InMemoryDocumentRepository>,
-    plugins: Option<Arc<crate::plugins::Plugins>>,
+    plugins: Option<Arc<crate::services::plugins::Plugins>>,
 ) -> Arc<AppState> {
     let users = Arc::new(InMemoryUserRepository::new());
     // Role levels written through the users fake reach access checks.
@@ -539,7 +541,7 @@ pub(super) fn test_state_with_plugins(
 /// Grants the same relation capabilities a real admin role receives at
 /// setup, so tests do not rely on a code-level admin bypass.
 async fn grant_admin_relations(state: &AppState) {
-    crate::seed::grant_admin_access(state.dependencies.access_repository.as_ref())
+    crate::services::seed::grant_admin_access(state.dependencies.access_repository.as_ref())
         .await
         .unwrap();
 }
@@ -1665,7 +1667,9 @@ async fn the_last_administrator_keeps_the_role_and_the_account() {
     let state = test_state();
     grant_admin_relations(&state).await;
     let users = &state.dependencies.user_repository;
-    crate::seed::seed_roles(users.as_ref()).await.unwrap();
+    crate::services::seed::seed_roles(users.as_ref())
+        .await
+        .unwrap();
     // A second administering role, known only by its flag.
     users.ensure_role("steward", true).await.unwrap();
 

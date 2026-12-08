@@ -1,25 +1,29 @@
 //! Document use cases: create, clone, batch, update, trash, restore, and
 //! the placement rules they share.
 
-use super::access::{
-    AccessPrincipal, can_create_in_folder, can_manage_workspace, document_access,
-    document_access_by_id, document_access_control, effective_relations, folder_access,
-    valid_folder_key,
-};
-use super::error::{ServiceError, service_backend};
-use super::events::{publish_document_access_change, publish_subject_relations};
-use super::router::AppState;
+use super::planning::clone_properties;
 use crate::{
     auth::{BLOB_CONTENT_TYPE, BLOB_PENDING, DocumentMeta, MAX_BLOB_REFERRERS},
-    ports::repository::{
-        DocumentId, DocumentSummary, RepositoryError, RepositoryResult, SubjectId, clone_properties,
+    controller::{
+        access::{
+            AccessPrincipal, can_create_in_folder, can_manage_workspace, document_access,
+            document_access_by_id, document_access_control, effective_relations, folder_access,
+            valid_folder_key,
+        },
+        blobs::{blob_name, media_type_essence},
+        error::{ServiceError, service_backend},
+        events::{publish_document_access_change, publish_subject_relations},
+        router::AppState,
     },
-    ports::{self},
+    ports::{
+        self,
+        repository::{DocumentId, DocumentSummary, RepositoryError, RepositoryResult, SubjectId},
+    },
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-pub(super) const MAX_DOCUMENT_BATCH_OPERATIONS: usize = 500;
+pub(crate) const MAX_DOCUMENT_BATCH_OPERATIONS: usize = 500;
 
 /// `service_backend` for writing a document under a caller-chosen id. An id
 /// taken since it was checked is someone else's document or a concurrent
@@ -66,12 +70,12 @@ async fn validate_pending_blob(
         let name = name
             .as_str()
             .ok_or_else(|| bad("A file name must be text"))?;
-        super::blobs::blob_name(Some(name)).map_err(bad)?;
+        blob_name(Some(name)).map_err(bad)?;
     }
     if let Some(media_type) = object.get("media_type") {
         media_type
             .as_str()
-            .and_then(super::blobs::media_type_essence)
+            .and_then(media_type_essence)
             .ok_or_else(|| bad("Invalid media type"))?;
     }
     let referrers = object
@@ -128,14 +132,14 @@ fn stored_creation_properties(properties: Value) -> Value {
     if let Some(Ok(Some(name))) = properties
         .get("name")
         .and_then(Value::as_str)
-        .map(|name| super::blobs::blob_name(Some(name)))
+        .map(|name| blob_name(Some(name)))
     {
         stored.insert("name".to_string(), Value::from(name));
     }
     if let Some(media_type) = properties
         .get("media_type")
         .and_then(Value::as_str)
-        .and_then(super::blobs::media_type_essence)
+        .and_then(media_type_essence)
     {
         stored.insert("media_type".to_string(), Value::from(media_type));
     }
@@ -260,7 +264,7 @@ async fn validate_document_placement_among(
 
 #[tracing::instrument(name = "workspace.create_document", skip_all)]
 #[cfg(test)]
-pub(super) async fn create_document_service(
+pub(crate) async fn create_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
     properties: Value,
@@ -284,7 +288,7 @@ fn validate_requested_document_id(id: DocumentId) -> Result<(), ServiceError> {
 /// offline (DR-0022). Replaying the same creation is idempotent: when the id
 /// already names a document this caller owns, that document is returned.
 #[tracing::instrument(name = "workspace.create_document_with_id", skip_all)]
-pub(super) async fn create_document_with_id_service(
+pub(crate) async fn create_document_with_id_service(
     state: &AppState,
     principal: &AccessPrincipal,
     properties: Value,
@@ -378,7 +382,7 @@ pub(super) async fn create_document_with_id_service(
 /// used to mint an owned copy.
 #[tracing::instrument(name = "workspace.clone_document", skip_all)]
 #[cfg(test)]
-pub(super) async fn clone_document_service(
+pub(crate) async fn clone_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
     source_id: DocumentId,
@@ -391,7 +395,7 @@ pub(super) async fn clone_document_service(
 /// was offline (DR-0022). A replay returns the clone made the first time, as
 /// long as the caller can read it.
 #[tracing::instrument(name = "workspace.clone_document_with_id", skip_all)]
-pub(super) async fn clone_document_with_id_service(
+pub(crate) async fn clone_document_with_id_service(
     state: &AppState,
     principal: &AccessPrincipal,
     source_id: DocumentId,
@@ -487,15 +491,15 @@ pub(super) async fn clone_document_with_id_service(
 }
 
 /// One operation of `applyDocumentBatch`, with its arguments parsed.
-pub(super) struct DocumentBatchOperation {
-    pub(super) id: DocumentId,
+pub(crate) struct DocumentBatchOperation {
+    pub(crate) id: DocumentId,
     /// `Some` clones that document; `None` creates an empty one.
-    pub(super) source_id: Option<DocumentId>,
-    pub(super) properties: Value,
-    pub(super) update: Option<Vec<u8>>,
+    pub(crate) source_id: Option<DocumentId>,
+    pub(crate) properties: Value,
+    pub(crate) update: Option<Vec<u8>>,
 }
 
-pub(super) fn validate_document_batch_size(operations: usize) -> Result<(), ServiceError> {
+pub(crate) fn validate_document_batch_size(operations: usize) -> Result<(), ServiceError> {
     if operations > MAX_DOCUMENT_BATCH_OPERATIONS {
         return Err(ServiceError::BadRequest(format!(
             "A document batch is limited to {MAX_DOCUMENT_BATCH_OPERATIONS} operations"
@@ -565,7 +569,7 @@ async fn replayed_document_batch(
     skip_all,
     fields(operations = operations.len())
 )]
-pub(super) async fn apply_document_batch_service(
+pub(crate) async fn apply_document_batch_service(
     state: &AppState,
     principal: &AccessPrincipal,
     operations: Vec<DocumentBatchOperation>,
@@ -785,7 +789,7 @@ pub(super) async fn apply_document_batch_service(
     skip_all,
     fields(document_id = %document_id)
 )]
-pub(super) async fn update_document_properties_service(
+pub(crate) async fn update_document_properties_service(
     state: &AppState,
     principal: &AccessPrincipal,
     document_id: DocumentId,
@@ -980,7 +984,7 @@ async fn validate_structural_update(
     skip_all,
     fields(document_id = %document_id)
 )]
-pub(super) async fn delete_document_service(
+pub(crate) async fn delete_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
     document_id: DocumentId,
@@ -1031,7 +1035,7 @@ pub(super) async fn delete_document_service(
     skip_all,
     fields(document_id = %document_id)
 )]
-pub(super) async fn restore_document_service(
+pub(crate) async fn restore_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
     document_id: DocumentId,

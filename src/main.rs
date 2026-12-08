@@ -7,11 +7,8 @@ use planrs::{
     },
     controller::{
         blobs::{BlobMaintenance, maintain_blobs},
-        onboarding::Onboarding,
         router::{self, Dependencies},
     },
-    oidc::{OidcConfig, OidcProvider},
-    plugins::Plugins,
     ports::{
         link_preview::LinkPreviewFetcher,
         plugins::{KEPT_LOG_LINES, PluginRepository},
@@ -19,6 +16,11 @@ use planrs::{
             AccessRepository, DocumentBatchWriter, DocumentRepository, InvitationRepository,
             OnboardingRepository, SessionRepository, UserRepository,
         },
+    },
+    services::{
+        oidc::{OidcConfig, OidcProvider},
+        onboarding::Onboarding,
+        plugins::Plugins,
     },
 };
 use std::{

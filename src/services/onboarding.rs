@@ -2,10 +2,8 @@ use std::sync::Arc;
 
 use tracing::{debug, info};
 
-use crate::{
-    ports::{self, repository::RepositoryResult},
-    seed,
-};
+use super::seed;
+use crate::ports::{self, repository::RepositoryResult};
 
 /// Startup preparation for a workspace that has not been set up yet.
 ///

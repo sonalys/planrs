@@ -54,7 +54,9 @@ impl Workspace {
             link_previews: None,
             plugins: None,
         }));
-        crate::seed::seed_roles(users.as_ref()).await.unwrap();
+        crate::services::seed::seed_roles(users.as_ref())
+            .await
+            .unwrap();
         let root = User::new("root".to_string(), "x".to_string()).with_role("admin");
         let mia = User::new("mia".to_string(), "x".to_string());
         users.create_user(&root).await.unwrap();
@@ -306,7 +308,7 @@ async fn deleting_a_role_removes_its_level_and_grants() {
         .set_relation(
             &SubjectId::role("engineering"),
             "folder",
-            crate::seed::WORKSPACE_FOLDER,
+            crate::services::seed::WORKSPACE_FOLDER,
             "viewer",
         )
         .await

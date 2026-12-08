@@ -4,13 +4,15 @@
 //! `oidc.spec.md`, DR-0038).
 
 use super::events::end_live_sessions;
-use super::password;
 use super::router::AppState;
 use super::session::{issue_session_cookie, session_cookie_secure};
 use crate::{
-    oidc::{self, OidcConfig, OidcProvider, VerifiedIdentity},
     ports::repository::{RepositoryError, RoleSummary, SubjectId, User, UserProfile, UserSummary},
-    seed::WORKSPACE_FOLDER,
+    services::{
+        oidc::{self, OidcConfig, OidcProvider, VerifiedIdentity},
+        password,
+        seed::WORKSPACE_FOLDER,
+    },
 };
 use axum::{
     Json,
@@ -626,10 +628,10 @@ async fn first_administrator(
     identity: &VerifiedIdentity,
     profile: &UserProfile,
 ) -> Result<Option<User>, Refusal> {
-    crate::seed::seed_roles(state.dependencies.user_repository.as_ref())
+    crate::services::seed::seed_roles(state.dependencies.user_repository.as_ref())
         .await
         .map_err(server_error("Failed to seed roles during setup"))?;
-    crate::seed::grant_admin_access(state.dependencies.access_repository.as_ref())
+    crate::services::seed::grant_admin_access(state.dependencies.access_repository.as_ref())
         .await
         .map_err(server_error(
             "Failed to grant the administrator role during setup",

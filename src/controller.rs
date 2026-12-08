@@ -1,26 +1,22 @@
 //! The HTTP, GraphQL, and WebSocket surface of the server.
 
-mod access;
+pub(crate) mod access;
 mod automations;
 mod awareness;
 pub mod blobs;
-mod documents;
-mod error;
-mod events;
+pub(crate) mod error;
+pub(crate) mod events;
 mod graphql;
 mod hub;
 mod invitations;
 mod link_previews;
 mod oidc;
-pub mod onboarding;
-mod password;
 mod plugins;
 mod roles;
 pub mod router;
 mod session;
 mod setup;
 mod users;
-mod workspace;
 mod ws_codec;
 mod ws_messages;
 mod ws_protocol;

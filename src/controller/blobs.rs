@@ -195,7 +195,7 @@ pub(super) fn service_error(error: ServiceError) -> Response {
 }
 
 /// The trimmed blob name, `None` when there is none (`FR-BLOB-006`).
-pub(super) fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static str> {
+pub(crate) fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static str> {
     let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
         return Ok(None);
     };
@@ -219,7 +219,7 @@ fn is_token(value: &str) -> bool {
 
 /// The `type/subtype` of a media type, lowercased and without parameters;
 /// `None` when it is not a pair of HTTP tokens (`FR-BLOB-002`).
-pub(super) fn media_type_essence(value: &str) -> Option<String> {
+pub(crate) fn media_type_essence(value: &str) -> Option<String> {
     let essence = value.split(';').next().unwrap_or_default().trim();
     let (kind, subtype) = essence.split_once('/')?;
     (is_token(kind) && is_token(subtype)).then(|| essence.to_ascii_lowercase())
