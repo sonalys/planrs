@@ -5,13 +5,10 @@
 use super::router::{AppState, Dependencies, app_with_state};
 use super::session::hash_session_token;
 use crate::{
-    adapters::{
-        memory::{
-            InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
-            InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
-            InMemoryUserRepository,
-        },
-        memory_plugins::InMemoryPluginRepository,
+    adapters::memory::{
+        InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
+        InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
+        InMemoryUserRepository, plugins::InMemoryPluginRepository,
     },
     plugins::{
         CallContext, Plugins,

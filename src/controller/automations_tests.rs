@@ -23,7 +23,7 @@ use super::session::AuthenticatedUser;
 use super::tests::test_state_with_plugins;
 use super::ws_session::{Persisted, persist_update};
 use crate::{
-    adapters::{memory::InMemoryDocumentRepository, memory_plugins::InMemoryPluginRepository},
+    adapters::memory::{InMemoryDocumentRepository, plugins::InMemoryPluginRepository},
     crdt::{AutomationResult, CrdtDocument},
     plugins::{
         AddIndexRequest, InstallRequest, LogsRequest, Plugins, UpdateRequest,

@@ -396,15 +396,12 @@ fn automation_tick_secs(value: Option<&str>) -> Result<u64, String> {
 /// variable is unset or blank. A value that is not a positive number stops
 /// startup instead of silently running with another size.
 fn max_connections(value: Option<&str>) -> Result<u32, String> {
-    match value.map(str::trim).filter(|value| !value.is_empty()) {
-        None => Ok(PoolConfig::DEFAULT_MAX_CONNECTIONS),
-        Some(value) => match value.parse::<u32>() {
-            Ok(size) if size > 0 => Ok(size),
-            _ => Err(format!(
-                "PLANRS_DB_MAX_CONNECTIONS must be a positive integer, got {value:?}"
-            )),
-        },
-    }
+    positive_setting(
+        "PLANRS_DB_MAX_CONNECTIONS",
+        value,
+        PoolConfig::DEFAULT_MAX_CONNECTIONS,
+        u32::MAX,
+    )
 }
 
 /// The blob store directory from `PLANRS_BLOB_DIR`, or `data/blobs` under
@@ -419,13 +416,7 @@ fn blob_dir(value: Option<&OsStr>) -> PathBuf {
 /// when the variable is unset or blank, or `off`. Any other value stops
 /// startup (FR-UNFURL-040, FR-API-006).
 fn link_previews_enabled(value: Option<&str>) -> Result<bool, String> {
-    match value.map(str::trim).filter(|value| !value.is_empty()) {
-        None | Some("on") => Ok(true),
-        Some("off") => Ok(false),
-        Some(value) => Err(format!(
-            "PLANRS_LINK_PREVIEWS must be on or off, got {value:?}"
-        )),
-    }
+    switch_setting("PLANRS_LINK_PREVIEWS", value, true)
 }
 
 /// An `on` or `off` setting, `default` when unset or blank; any other value

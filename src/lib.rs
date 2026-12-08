@@ -5,6 +5,6 @@ pub use planrs_crdt as crdt;
 pub mod oidc;
 pub mod plugins;
 pub mod ports;
-pub mod seed;
+pub(crate) mod seed;
 pub mod telemetry;
 pub use planrs_crdt::update_skim;

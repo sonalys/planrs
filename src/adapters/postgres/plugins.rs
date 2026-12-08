@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::{Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
-use super::postgres::{PostgresRepository, column};
+use super::{PostgresRepository, column};
 use crate::ports::{
     error::{RepositoryError, RepositoryResult},
     plugins::{

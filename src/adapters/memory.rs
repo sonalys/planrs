@@ -4,6 +4,8 @@
     reason = "test fakes fail loudly"
 )]
 
+pub mod plugins;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::atomic::{AtomicUsize, Ordering},

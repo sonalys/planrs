@@ -13,7 +13,7 @@ mod invitations;
 mod link_previews;
 mod oidc;
 pub mod onboarding;
-pub mod password;
+mod password;
 mod plugins;
 mod roles;
 pub mod router;
