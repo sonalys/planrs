@@ -444,7 +444,7 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
     )
     expect(
       operatorsForType({ type: 'time' }).find((o) => o.id === 'lt')?.label,
-    ).toBe('is before')
+    ).toBe('before')
     expect(
       operatorsForType({ type: 'list', item: { type: 'string' } }).map(
         (o) => o.id,
@@ -1751,7 +1751,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
 
     // Strict left-to-right column progression:
     // Values sit in the column before their first use on the same row (`vStatus` row 0 = `c1` row 0),
-    // and Trigger sits in the column immediately before `act` (same column as `gate`, next free row)!
+    // and Trigger sits FIRST on the exact line (`actR.y`) where it is used (FR-AUTO-247)!
     expect(vStatusR.width).toBe(VALUE_NODE_WIDTH)
     expect(vStatusR.height).toBe(VALUE_NODE_HEIGHT)
     expect(gateR.width).toBe(GATE_NODE_WIDTH)
@@ -1760,7 +1760,8 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(gateR.x + gateR.width).toBeLessThan(actR.x)
     expect(vStatusR.y).toBe(c1R.y)
     expect(trigR.x).toBe(gateR.x)
-    expect(trigR.y).toBeGreaterThan(gateR.y + gateR.height)
+    expect(trigR.y).toBe(actR.y)
+    expect(gateR.y).toBeGreaterThan(trigR.y + trigR.height)
 
     // Top-level action ALWAYS has `gate` port; Condition.left tints with connected `string` type; Condition.right exists!
     expect(actR.ports.some((p) => p.id === 'gate' && p.kind === 'bool')).toBe(
@@ -2814,5 +2815,207 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(
       hl.edgeIds.has(`data:${vTotal.nodeId}:out->${set.nodeId}:target`),
     ).toBe(false)
+  })
+
+  // FR-AUTO-244, FR-AUTO-246, FR-AUTO-247
+  it('uses explicit condition wording, exposes per-field Transform outputs + persistent Compose drop-in port, and groups Tidy rows by exclusive then shared branch inputs', () => {
+    const values = sampleValues()
+
+    // 1. FR-AUTO-244: explicit unambiguous condition operator wording (never `is today`)
+    let g = createEmptyFlowGraph('explicit-ops')
+    const condDate = must(addNode(g, 'condition', { values }))
+    g = must(
+      spawnValueForPort(
+        condDate.graph,
+        condDate.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_DUE } },
+        undefined,
+        values,
+      ),
+    ).graph
+    g = must(
+      spawnValueForPort(
+        g,
+        condDate.nodeId,
+        'right',
+        { kind: 'clock', which: 'today' },
+        undefined,
+        values,
+      ),
+    ).graph
+    expect(nodeSummary(g.nodes[condDate.nodeId], values, g)).toBe(
+      'equals today',
+    )
+    const gLt = updateNode(
+      g,
+      condDate.nodeId,
+      (n) =>
+        n.kind === 'condition' && n.row.kind === 'compare'
+          ? { ...n, row: { ...n.row, operator: 'lt' } }
+          : n,
+      values,
+    )
+    expect(nodeSummary(gLt.nodes[condDate.nodeId], values, gLt)).toBe(
+      'before today',
+    )
+
+    // 2. FR-AUTO-246: Unpack Fields & Get List Item expose an output port per field/column
+    const unpack = must(addNode(g, 'object_transform', { values }))
+    const gUnpack = must(
+      spawnValueForPort(
+        unpack.graph,
+        unpack.nodeId,
+        'source',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const unpackPorts = computeNodePorts(
+      gUnpack.nodes[unpack.nodeId],
+      gUnpack,
+      values,
+    )
+    expect(
+      unpackPorts.filter((p) => p.side === 'out').map((p) => p.id),
+    ).toEqual(['out', 'field_out:checked', 'field_out:label'])
+    expect(
+      unpackPorts.find((p) => p.id === 'field_out:label')?.valueType,
+    ).toEqual({ type: 'list', item: { type: 'string' } })
+
+    const tableUnpack = must(addNode(gUnpack, 'object_transform', { values }))
+    const gTableUnpack = must(
+      spawnValueForPort(
+        tableUnpack.graph,
+        tableUnpack.nodeId,
+        'source',
+        { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const tablePorts = computeNodePorts(
+      gTableUnpack.nodes[tableUnpack.nodeId],
+      gTableUnpack,
+      values,
+    )
+    expect(tablePorts.filter((p) => p.side === 'out').map((p) => p.id)).toEqual(
+      ['out', `col_out:${COL_AMOUNT}`, `col_out:${COL_CATEGORY}`],
+    )
+
+    // 3. FR-AUTO-246: Compose block keeps topmost `field:__add__` unchanged while adding linked input dots below
+    const comp = must(addNode(gUnpack, 'compose', { values }))
+    let gComp = comp.graph
+    const initialIn = computeNodePorts(gComp.nodes[comp.nodeId], gComp, values)
+      .filter((p) => p.side === 'in')
+      .map((p) => p.id)
+    expect(initialIn).toEqual(['field:__add__'])
+
+    // Drop #Status into topmost `field:__add__` -> creates `field:f1` below, keeps `field:__add__` at index 0!
+    const v1 = must(
+      spawnValueForPort(
+        gComp,
+        comp.nodeId,
+        'field:__add__',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    )
+    gComp = v1.graph
+    // Drop `Unpack.field_out:label` into topmost `field:__add__` -> creates `field:f2` below!
+    gComp = connectPorts(
+      gComp,
+      unpack.nodeId,
+      'field_out:label',
+      comp.nodeId,
+      'field:__add__',
+      values,
+    )
+    const afterIn = computeNodePorts(
+      gComp.nodes[comp.nodeId],
+      gComp,
+      values,
+    ).filter((p) => p.side === 'in')
+    expect(afterIn.map((p) => p.id)).toEqual([
+      'field:__add__',
+      'field:f1',
+      'field:f2',
+    ])
+    expect(afterIn[0].label).toBe('+ Drop field')
+    expect(afterIn[1].label).toBe('status')
+    expect(afterIn[1].editable).toBe(true)
+    expect(afterIn[2].label).toBe('label')
+    expect(afterIn[2].editable).toBe(true)
+    // Outgoing ports on Compose remain a single `Object` output!
+    expect(
+      computeNodePorts(gComp.nodes[comp.nodeId], gComp, values)
+        .filter((p) => p.side === 'out')
+        .map((p) => p.id),
+    ).toEqual(['out'])
+    // Topmost `field:__add__` itself still has zero edges attached!
+    expect(
+      gComp.edges.some(
+        (e) => e.toNodeId === comp.nodeId && e.toPortId === 'field:__add__',
+      ),
+    ).toBe(false)
+
+    // 4. FR-AUTO-247: Branch-grouped Tidy puts Triggers first on their line,
+    //    then exclusive branch inputs, then shared inputs, then the next logical branch!
+    let tg = createEmptyFlowGraph('tidy-branches')
+    const t2 = must(addNode(tg, 'trigger', { values }))
+    const c1 = must(addNode(t2.graph, 'condition', { values }))
+    const c2 = must(addNode(c1.graph, 'condition', { values }))
+    const s1 = must(addNode(c2.graph, 'set', { values }))
+    const s2 = must(addNode(s1.graph, 'set', { values }))
+    // Create shared input FIRST (lower node ID than exclusive inputs!) to prove Tidy orders by exclusivity, not ID!
+    const vShared = must(
+      addNode(s2.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const vExcl1 = must(
+      addNode(vShared.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TITLE } },
+        values,
+      }),
+    )
+    const vExcl2 = must(
+      addNode(vExcl1.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_DUE } },
+        values,
+      }),
+    )
+    tg = connectPorts(vExcl2.graph, 'n1', 'out', c1.nodeId, 'gate', values)
+    tg = connectPorts(tg, c1.nodeId, 'out', s1.nodeId, 'gate', values)
+    tg = connectPorts(tg, t2.nodeId, 'out', c2.nodeId, 'gate', values)
+    tg = connectPorts(tg, c2.nodeId, 'out', s2.nodeId, 'gate', values)
+    // Wire shared input onto BOTH branches' `left`, and exclusive inputs onto `right`!
+    tg = connectPorts(tg, vShared.nodeId, 'out', c1.nodeId, 'left', values)
+    tg = connectPorts(tg, vExcl1.nodeId, 'out', c1.nodeId, 'right', values)
+    tg = connectPorts(tg, vShared.nodeId, 'out', c2.nodeId, 'left', values)
+    tg = connectPorts(tg, vExcl2.nodeId, 'out', c2.nodeId, 'right', values)
+
+    const tidied = tidyFlowLayout(tg, values)
+    // Trigger 1 comes first on Branch 0's line (same row as Cond 1 & Set 1)
+    expect(tidied.nodes.n1.pos.y).toBe(tidied.nodes[c1.nodeId].pos.y)
+    // Exclusive input for Branch 0 comes BEFORE Shared input!
+    expect(tidied.nodes[vExcl1.nodeId].pos.y).toBeGreaterThan(
+      tidied.nodes.n1.pos.y,
+    )
+    expect(tidied.nodes[vExcl1.nodeId].pos.y).toBeLessThan(
+      tidied.nodes[vShared.nodeId].pos.y,
+    )
+    // Shared input comes BEFORE Branch 1 (Trigger 2 & Cond 2)!
+    expect(tidied.nodes[vShared.nodeId].pos.y).toBeLessThan(
+      tidied.nodes[t2.nodeId].pos.y,
+    )
+    // Trigger 2 comes first on Branch 1's line (same row as Cond 2 & Set 2), above Branch 1's exclusive input!
+    expect(tidied.nodes[t2.nodeId].pos.y).toBe(tidied.nodes[c2.nodeId].pos.y)
+    expect(tidied.nodes[vExcl2.nodeId].pos.y).toBeGreaterThan(
+      tidied.nodes[t2.nodeId].pos.y,
+    )
   })
 })

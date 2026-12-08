@@ -51,12 +51,14 @@ import {
   addNode,
   availableDataPills,
   CHECKLIST_ENTRY_TYPE,
+  canConnectPorts,
   connectPorts,
   createEmptyFlowGraph,
   type FlowGraph,
   graphProblems,
   insertableStepsBetween,
   insertStepOnEdge,
+  isTypeCompatible,
   mapProblemsToNodes,
   nodeSummary,
   reachingTriggers,
@@ -877,8 +879,8 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(sets).toHaveLength(1)
     // Legacy `ui.nodes['r0:gate:0']` migrated cleanly onto the imported gate!
     expect(gates[0].pos).toEqual({ x: 760, y: 260 })
-    expect(nodeSummary(conds[0], values, imported)).toBe('is "Ready"')
-    expect(nodeSummary(conds[1], values, imported)).toBe('≥ 50')
+    expect(nodeSummary(conds[0], values, imported)).toBe('equals "Ready"')
+    expect(nodeSummary(conds[1], values, imported)).toBe('greater or equal 50')
     expect(nodeSummary(gates[0], values, imported)).toBe('Match All (AND)')
 
     const compiled = compileFlowToRules(imported, values)
@@ -3046,5 +3048,413 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         /on schedule\("0 9 \* \* \*", "Europe\/Berlin"\) \{/g,
       )?.length,
     ).toBe(1)
+  })
+
+  // FR-AUTO-246: per-field Transform outputs + dynamic Compose Object / Compose List compiled & verified in real Rust WASM
+  it('compiles per-field Transform outputs and dynamic drop-in Compose Object / List blocks cleanly in real Rust WASM', () => {
+    const values = pageExpressionValues()
+
+    // 1. Get List Item (#Tasks.first()) -> field_out:label & field_out:checked -> Compose Object (via field:__add__ drops) -> Append to #Tasks!
+    let g = createEmptyFlowGraph('compose-object-wasm')
+    g.name = 'Compose Checklist Entry'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const firstItem = must(
+      addNode(g, 'list_item', {
+        values,
+        transformConfig: {
+          kind: 'list_item',
+          source: null,
+          mode: 'first',
+          index: { kind: 'literal', valueType: 'integer', value: 0 },
+        },
+      }),
+    )
+    g = must(
+      spawnValueForPort(
+        firstItem.graph,
+        firstItem.nodeId,
+        'source',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const composeObj = must(addNode(g, 'compose', { values }))
+    // Drop `field_out:label` and `field_out:checked` into persistent topmost `field:__add__`!
+    g = connectPorts(
+      composeObj.graph,
+      firstItem.nodeId,
+      'field_out:label',
+      composeObj.nodeId,
+      'field:__add__',
+      values,
+    )
+    g = connectPorts(
+      g,
+      firstItem.nodeId,
+      'field_out:checked',
+      composeObj.nodeId,
+      'field:__add__',
+      values,
+    )
+    const app = must(addNode(g, 'append', { afterNodeId: 'n1', values }))
+    g = must(
+      spawnValueForPort(
+        app.graph,
+        app.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    g = connectPorts(g, composeObj.nodeId, 'out', app.nodeId, 'value', values)
+
+    const compiledObj = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiledObj)
+    const act = compiledObj.rules[0].actions[0]
+    expect(act.kind).toBe('append')
+    if (act.kind === 'append') {
+      expect(act.value).toContain('.first().label')
+      expect(act.value).toContain('.first().checked')
+      expect(act.value).toContain('#{ label:')
+    }
+    const objReport = analyzeWithPageHandles(compiledObj)
+    expect(objReport.problems).toEqual([])
+
+    // 2. Compose List (`mode: 'list'`) dropping two text values onto `field:__add__` -> Set #Tags ([]string)
+    let lg = createEmptyFlowGraph('compose-list-wasm')
+    lg.name = 'Compose Tag List'
+    lg = updateNode(lg, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const composeList = must(
+      addNode(lg, 'compose', {
+        values,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'list',
+          fields: [],
+        },
+      }),
+    )
+    lg = must(
+      spawnValueForPort(
+        composeList.graph,
+        composeList.nodeId,
+        'field:__add__',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    lg = must(
+      spawnConstantForPort(
+        lg,
+        composeList.nodeId,
+        'field:__add__',
+        { kind: 'literal', valueType: 'string', value: 'urgent' },
+        { values },
+      ),
+    ).graph
+    const setTags = must(addNode(lg, 'set', { afterNodeId: 'n1', values }))
+    lg = must(
+      spawnValueForPort(
+        setTags.graph,
+        setTags.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    lg = connectPorts(
+      lg,
+      composeList.nodeId,
+      'out',
+      setTags.nodeId,
+      'value',
+      values,
+    )
+
+    const compiledList = compileFlowToRules(lg, values)
+    assertAllDraftXmlCanonical(compiledList)
+    const listAct = compiledList.rules[0].actions[0]
+    expect(listAct.kind).toBe('set')
+    if (listAct.kind === 'set') {
+      expect(listAct.value).toMatch(/\[<value[^>]+>, &quot;urgent&quot;\]/)
+    }
+    const listReport = analyzeWithPageHandles(compiledList)
+    expect(listReport.problems).toEqual([])
+  })
+
+  // FR-AUTO-248 (DR-0079): Modifying an input and saving back to that same input
+  // (e.g. checking all entries in a checklist via `#Checklist -> Update Object
+  // (checked: true) -> Set Value (#Checklist)`) compiles cleanly, passes real
+  // Rust WASM analysis & conflict checks, and executes once in `WasmCrdtDocument`
+  // with zero looping (FR-AUTO-013); also verifies `isTypeCompatible(record, dict)`.
+  it('FR-AUTO-248: modifies all checklist entries via Update Object and saves back to the own checklist in WasmCrdtDocument without looping', () => {
+    // Polish Fix B: structured record fits a dictionary target (matches Rust `check.rs:fits`).
+    expect(
+      isTypeCompatible(
+        { type: 'record', fields: { checked: { type: 'boolean' } } },
+        { type: 'dict' },
+      ),
+    ).toBe(true)
+
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    const checklistId = newSectionId()
+    const e1 = newSectionId()
+    const e2 = newSectionId()
+    const e3 = newSectionId()
+    page.setPageBlocks(JSON.stringify([{ id: checklistId, type: 'checklist' }]))
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: e1,
+            type: 'entry',
+            checked: false,
+            label: 'Alpha',
+            indent: 0,
+          },
+          parent: checklistId,
+        },
+        {
+          block: {
+            id: e2,
+            type: 'entry',
+            checked: false,
+            label: 'Beta',
+            indent: 1,
+          },
+          parent: checklistId,
+        },
+        {
+          block: {
+            id: e3,
+            type: 'entry',
+            checked: false,
+            label: 'Gamma',
+            indent: 0,
+          },
+          parent: checklistId,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const values: ExpressionValues = {
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: checklistId },
+          name: 'Tasks',
+          path: ['Tasks'],
+          type: 'checklist',
+        },
+      ],
+      columns: [],
+      variables: [
+        {
+          key: `checklist:${checklistId}`,
+          label: 'Tasks',
+          description: 'Checklist · list of entries',
+          path: ['Tasks'],
+          name: 'Tasks',
+          handle: {
+            kind: 'list',
+            block: checklistId,
+            in_page: true,
+            source: { kind: 'checklist', label: 'Tasks', block: checklistId },
+            fields: {
+              checked: { name: 'checked', type: 'boolean' },
+              label: { name: 'label', type: 'string' },
+            },
+          },
+        },
+      ],
+    }
+
+    // Flow: Trigger (#Tasks changed) -> Set Value (Target: #Tasks, Value: #Tasks -> Update Object (checked = true))
+    let g = createEmptyFlowGraph('check-all-checklist', 'rules')
+    g.name = 'Check all checklist entries'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: checklistId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const checklistVal = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: checklistId } },
+        values,
+      }),
+    )
+    const updateObj = must(
+      addNode(checklistVal.graph, 'object_transform', {
+        values,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [],
+        },
+      }),
+    )
+    g = connectPorts(
+      updateObj.graph,
+      checklistVal.nodeId,
+      'out',
+      updateObj.nodeId,
+      'source',
+      values,
+    )
+    // Drop boolean constant `true` onto `+ Drop field` and name it `checked`
+    const spawned = must(
+      spawnConstantForPort(
+        g,
+        updateObj.nodeId,
+        'field:__add__',
+        { kind: 'literal', valueType: 'boolean', value: true },
+        { values },
+      ),
+    )
+    g = updateNode(spawned.graph, updateObj.nodeId, (n) =>
+      n.kind === 'transform' && n.config.kind === 'object_transform'
+        ? {
+            ...n,
+            config: {
+              ...n.config,
+              fields: n.config.fields.map((f) => ({ ...f, key: 'checked' })),
+            },
+          }
+        : n,
+    )
+    const setAct = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+    g = setAct.graph
+
+    // Verify wiring `#Tasks` back into `Set Value.Target` AND `Update Object` into `Set Value.Value` are both allowed.
+    expect(
+      canConnectPorts(
+        g,
+        checklistVal.nodeId,
+        'out',
+        setAct.nodeId,
+        'target',
+        values,
+      ),
+    ).toEqual({ ok: true })
+    g = connectPorts(
+      g,
+      checklistVal.nodeId,
+      'out',
+      setAct.nodeId,
+      'target',
+      values,
+    )
+    expect(
+      canConnectPorts(
+        g,
+        updateObj.nodeId,
+        'out',
+        setAct.nodeId,
+        'value',
+        values,
+      ),
+    ).toEqual({ ok: true })
+    g = connectPorts(g, updateObj.nodeId, 'out', setAct.nodeId, 'value', values)
+
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    const action = compiled.rules[0].actions[0]
+    expect(action).toMatchObject({
+      kind: 'set',
+      target: { doc: DOC, block: checklistId },
+    })
+    if (action.kind === 'set') {
+      expect(action.value).toContain(
+        '.map(|entry| (entry + #{ checked: true }))',
+      )
+    }
+
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(
+      JSON.parse(
+        page.automationConflicts('check-all-checklist', JSON.stringify(stored)),
+      ),
+    ).toEqual([])
+
+    // Save in WasmCrdtDocument, tick entry 1 -> checks ALL 3 entries in place once with zero loop!
+    page.setAutomation('check-all-checklist', JSON.stringify(stored))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    page.setBlockFields(e1, JSON.stringify({ checked: true }))
+    const runs = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs).toHaveLength(1)
+    expect(runs[0].result).toBe('rules')
+    expect(parseAutomationRuns(page.takeAutomationRuns())).toEqual([])
+
+    const after = readBlocksInside(page, checklistId) as Array<{
+      id: string
+      checked?: boolean
+      label?: string
+      indent?: number
+    }>
+    expect(after).toHaveLength(3)
+    expect(after.map((item) => item.id)).toEqual([e1, e2, e3])
+    expect(after.every((item) => item.checked === true)).toBe(true)
+    expect(after[1].indent).toBe(1)
   })
 })

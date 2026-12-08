@@ -90,8 +90,16 @@
       group: 'Transforms',
       category: 'transform',
       icon: 'transform',
-      title: 'Object Transform',
-      description: 'Build, update, or pick fields from an object — auto list.map() on lists.',
+      title: 'Unpack Fields',
+      description: 'Expose an output port for each field or column of an object or list.',
+    },
+    {
+      kind: 'compose',
+      group: 'Transforms',
+      category: 'transform',
+      icon: 'transform',
+      title: 'Compose (Object / List)',
+      description: 'Drop any values into the top input to add named fields and output one object or list.',
     },
     {
       kind: 'math',
@@ -231,6 +239,7 @@
       case 'column_aggregate':
       case 'list_item':
       case 'object_transform':
+      case 'compose':
       case 'math':
         return 'transform'
       case 'for_each':

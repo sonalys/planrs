@@ -96,6 +96,7 @@ import {
   type TriggerNode,
   targetDisplayName,
   transformDefaultLabel,
+  transformFieldOutputs,
   triggerScopeOf,
   upstreamTriggerIds,
   type ValueRef,
@@ -226,6 +227,7 @@ export function canAddNodeKind(
       kind === 'column_aggregate' ||
       kind === 'list_item' ||
       kind === 'object_transform' ||
+      kind === 'compose' ||
       kind === 'math' ||
       kind === 'date_calc' ||
       kind === 'string_op' ||
@@ -352,6 +354,7 @@ function defaultPreferredPosForKind(
     case 'column_aggregate':
     case 'list_item':
     case 'object_transform':
+    case 'compose':
     case 'math':
     case 'date_calc':
     case 'string_op':
@@ -860,8 +863,24 @@ export function addNode(
           kind: 'object_transform',
           source: null,
           itemName: 'entry',
+          mode: 'extract',
+          fields: [],
+        },
+        outputType: { type: 'any' },
+      }
+      break
+    case 'compose':
+      created = {
+        id: nodeId,
+        category: 'transform',
+        kind: 'transform',
+        pos,
+        config: opts?.transformConfig ?? {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
           mode: 'object',
-          fields: [{ id: 'f1', key: 'label', value: { kind: 'empty' } }],
+          fields: [],
         },
         outputType: { type: 'record', fields: {} },
       }
@@ -1125,7 +1144,9 @@ export function spawnValueForPort(
       e.fromNodeId === added.nodeId &&
       e.fromPortId === 'out' &&
       e.toNodeId === targetNodeId &&
-      e.toPortId === targetPortId,
+      (targetPortId === 'field:__add__'
+        ? e.toPortId.startsWith('field:') && e.toPortId !== 'field:__add__'
+        : e.toPortId === targetPortId),
   )
   if (!edge) return null
   return { graph: connected, nodeId: added.nodeId, edgeId: edge.id }
@@ -1215,7 +1236,9 @@ export function spawnConstantForPort(
       e.fromNodeId === added.nodeId &&
       e.fromPortId === 'out' &&
       e.toNodeId === targetNodeId &&
-      e.toPortId === targetPortId,
+      (targetPortId === 'field:__add__'
+        ? e.toPortId.startsWith('field:') && e.toPortId !== 'field:__add__'
+        : e.toPortId === targetPortId),
   )
   if (!edge) return null
   return { graph: connected, nodeId: added.nodeId, edgeId: edge.id }
@@ -1513,7 +1536,7 @@ export function canConnectPorts(
         reason:
           toNode.kind === 'append'
             ? 'Add to List accepts a list property, list cell, or own-page checklist'
-            : 'Cannot write to this value (pick a page property, table cell, or writable loop field)',
+            : 'Cannot write to this value (pick a page property, own-page checklist, table cell, or writable loop field)',
       }
     }
     return { ok: true }
@@ -1721,6 +1744,67 @@ export function connectPorts(
           nextNodes[toNodeId] = { ...toNode, inputCount: idx + 1 }
         }
       }
+    }
+  }
+
+  // FR-AUTO-246: dropping any wire onto Compose's persistent topmost `field:__add__`
+  // port creates a newly linked field/item port below while leaving `field:__add__` unchanged.
+  if (
+    toNode.kind === 'transform' &&
+    toNode.config.kind === 'object_transform' &&
+    toPortId === 'field:__add__'
+  ) {
+    const cfg = toNode.config
+    const takenIds = new Set(cfg.fields.map((f) => f.id))
+    let idIdx = cfg.fields.length + 1
+    while (takenIds.has(`f${idIdx}`)) idIdx += 1
+    const newRowId = `f${idIdx}`
+
+    const sanitizeKey = (raw: string): string => {
+      const cleaned = raw
+        .trim()
+        .replace(/^#/, '')
+        .replace(/[^A-Za-z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .toLowerCase()
+      if (!cleaned) return ''
+      return /^[A-Za-z_]/.test(cleaned) ? cleaned : `f_${cleaned}`
+    }
+
+    let rawSeed = ''
+    if (fromPortId.startsWith('field_out:')) {
+      rawSeed = fromPortId.slice('field_out:'.length)
+    } else if (fromPortId.startsWith('col_out:')) {
+      const colId = fromPortId.slice('col_out:'.length)
+      rawSeed =
+        values?.columns.find((c) => c.attrs.id === colId)?.name ?? 'column'
+    } else if (fromNode.kind === 'value_source') {
+      rawSeed = valueSourceDisplayLabel(fromNode, values, graph)
+    } else if (fromNode.kind === 'transform') {
+      rawSeed =
+        fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+    } else if (fromNode.kind === 'call') {
+      rawSeed = fromNode.as.trim() || fromNode.functionName
+    }
+    const baseKey = sanitizeKey(rawSeed) || `field_${cfg.fields.length + 1}`
+    const takenKeys = new Set(cfg.fields.map((f) => f.key.trim()))
+    let uniqueKey = baseKey
+    let suffix = 2
+    while (takenKeys.has(uniqueKey)) {
+      uniqueKey = `${baseKey}_${suffix}`
+      suffix += 1
+    }
+
+    actualToPortId = `field:${newRowId}`
+    nextNodes[toNodeId] = {
+      ...toNode,
+      config: {
+        ...cfg,
+        fields: [
+          ...cfg.fields,
+          { id: newRowId, key: uniqueKey, value: { kind: 'empty' } },
+        ],
+      },
     }
   }
 
@@ -3580,6 +3664,7 @@ export interface DroppableStep {
   id: string
   kind: AddableNodeKind
   gateOp?: LogicGateOp
+  objectTransformMode?: 'object' | 'merge' | 'list' | 'extract'
   pluginAlias?: string
   functionName?: string
   /** Port ID on the newly spawned node that wires to the dragged anchor port. */
@@ -3780,12 +3865,24 @@ export function droppableStepsForPort(
         addKindOption({
           id: 'drop:object_transform',
           kind: 'object_transform',
+          objectTransformMode: 'extract',
           connectPortId: 'source',
           group: 'Transforms',
           category: 'transform',
-          title: 'Object Transform',
+          title: 'Unpack Fields',
           description:
-            'Map every item in this list to a new or updated object (list.map).',
+            'Expose an output port for every field or column in this list.',
+        })
+        addKindOption({
+          id: 'drop:object_transform:merge',
+          kind: 'object_transform',
+          objectTransformMode: 'merge',
+          connectPortId: 'source',
+          group: 'Transforms',
+          category: 'transform',
+          title: 'Update Object',
+          description:
+            'Override fields on every object in this list (e.g. check all entries).',
         })
         addKindOption({
           id: 'drop:filter_rows',
@@ -3810,13 +3907,46 @@ export function droppableStepsForPort(
         addKindOption({
           id: 'drop:object_transform',
           kind: 'object_transform',
+          objectTransformMode: 'extract',
           connectPortId: 'source',
           group: 'Transforms',
           category: 'transform',
-          title: 'Object Transform',
-          description: 'Build, update, or pick a field from this object.',
+          title: 'Unpack Fields',
+          description: 'Expose an output port for every field on this object.',
+        })
+        addKindOption({
+          id: 'drop:object_transform:merge',
+          kind: 'object_transform',
+          objectTransformMode: 'merge',
+          connectPortId: 'source',
+          group: 'Transforms',
+          category: 'transform',
+          title: 'Update Object',
+          description: 'Override or add fields on this object.',
         })
       }
+      addKindOption({
+        id: 'drop:compose:object',
+        kind: 'compose',
+        objectTransformMode: 'object',
+        connectPortId: 'field:__add__',
+        group: 'Transforms',
+        category: 'transform',
+        title: 'Compose Object',
+        description:
+          'Drop values into named input dots to build a single object output.',
+      })
+      addKindOption({
+        id: 'drop:compose:list',
+        kind: 'compose',
+        objectTransformMode: 'list',
+        connectPortId: 'field:__add__',
+        group: 'Transforms',
+        category: 'transform',
+        title: 'Compose List',
+        description:
+          'Drop values into input dots to build a single list output.',
+      })
       if (
         isAny ||
         outType.type === 'integer' ||
@@ -4075,7 +4205,22 @@ export function createNodeFromWireDrop(
   })
 
   let transformConfig: TransformConfig | undefined
-  if (step.kind === 'plugin_query' && step.pluginAlias && step.functionName) {
+  if (
+    (step.kind === 'compose' || step.kind === 'object_transform') &&
+    step.objectTransformMode
+  ) {
+    transformConfig = {
+      kind: 'object_transform',
+      source: null,
+      itemName: 'entry',
+      mode: step.objectTransformMode,
+      fields: [],
+    }
+  } else if (
+    step.kind === 'plugin_query' &&
+    step.pluginAlias &&
+    step.functionName
+  ) {
     const fn = catalog?.plugins
       .find((p) => p.alias === step.pluginAlias)
       ?.functions.find(
@@ -4337,10 +4482,12 @@ export function availableDataPills(
     .sort((a, b) => compareNodeIds(a.id, b.id))
   for (const tx of transforms) {
     if (tx.id === nodeId || descendants.has(tx.id)) continue
+    const baseLabel =
+      tx.label?.trim() || transformDefaultLabel(tx, values, graph)
     const outType = resolveTransformOutputType(tx, graph, values, catalog)
     pills.push({
       id: `tx:${tx.id}`,
-      label: tx.label?.trim() || transformDefaultLabel(tx, values, graph),
+      label: baseLabel,
       group: 'upstream',
       detail: 'Transform output',
       type: outType,
@@ -4348,6 +4495,29 @@ export function availableDataPills(
       ref: { kind: 'transform_output', nodeId: tx.id },
       sourceNodeId: tx.id,
     })
+    for (const fo of transformFieldOutputs(tx, graph, values, catalog)) {
+      const ref: ValueRef = fo.portId.startsWith('col_out:')
+        ? {
+            kind: 'transform_output',
+            nodeId: tx.id,
+            column: fo.portId.slice('col_out:'.length),
+          }
+        : {
+            kind: 'transform_output',
+            nodeId: tx.id,
+            field: fo.portId.slice('field_out:'.length),
+          }
+      pills.push({
+        id: `tx:${tx.id}:${fo.portId}`,
+        label: `${baseLabel}.${fo.label}`,
+        group: 'upstream',
+        detail: `${baseLabel} field output`,
+        type: fo.valueType,
+        typeLabel: typeLabel(fo.valueType),
+        ref,
+        sourceNodeId: tx.id,
+      })
+    }
   }
 
   // 4. Upstream Plugin Call outputs (earlier Call nodes in execution order with `as`)
@@ -5022,16 +5192,41 @@ export function graphProblems(
               part: 'definition',
               nodeId: node.id,
               incomplete: true,
-              message: 'Object Transform: connect an input object or list',
+              message:
+                cfg.mode === 'extract'
+                  ? 'Unpack Fields: connect an input object or list'
+                  : 'Update Object: connect a base object or list',
             })
           }
           if (cfg.mode === 'extract') {
-            if (!cfg.extractColumn && !cfg.extractField) {
+            // Unpack Fields exposes each field/column as a right-hand output dot;
+            // `extractField`/`extractColumn` is optional (only needed for legacy single-field `out`).
+          } else if (cfg.mode === 'list') {
+            if (cfg.fields.length === 0) {
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
                 incomplete: true,
-                message: 'Object Transform: pick a field or column to extract',
+                message: 'Compose List: drop or add at least one item',
+              })
+            } else {
+              cfg.fields.forEach((row, idx) => {
+                const wired = incomingDataEdge(
+                  graph,
+                  node.id,
+                  `field:${row.id}`,
+                )
+                const fromSrc = Boolean(
+                  hasSource && (row.fromField || row.fromColumn),
+                )
+                if (!wired && !fromSrc && !isSlotComplete(row.value, graph)) {
+                  problems.push({
+                    part: 'definition',
+                    nodeId: node.id,
+                    incomplete: true,
+                    message: `Compose List: connect or enter a value for Item ${idx + 1}`,
+                  })
+                }
               })
             }
           } else {
@@ -5043,7 +5238,7 @@ export function graphProblems(
                 part: 'definition',
                 nodeId: node.id,
                 incomplete: true,
-                message: 'Object Transform: add at least one named field',
+                message: 'Compose Object: drop or add at least one named field',
               })
             } else {
               for (const row of validFields) {
@@ -5060,7 +5255,7 @@ export function graphProblems(
                     part: 'definition',
                     nodeId: node.id,
                     incomplete: true,
-                    message: `Object Transform: connect, copy, or enter a value for "${row.key.trim()}"`,
+                    message: `Compose Object: connect, copy, or enter a value for "${row.key.trim()}"`,
                   })
                 }
               }
@@ -5923,18 +6118,7 @@ export function errorHighlightsForGraph(
 // ---------------------------------------------------------------------------
 
 function compactConditionOp(op: ConditionOperator, leftType?: DslType): string {
-  switch (op) {
-    case 'gt':
-      return leftType?.type === 'time' ? 'is after' : '>'
-    case 'gte':
-      return leftType?.type === 'time' ? 'is on or after' : '≥'
-    case 'lt':
-      return leftType?.type === 'time' ? 'is before' : '<'
-    case 'lte':
-      return leftType?.type === 'time' ? 'is on or before' : '≤'
-    default:
-      return operatorSpec(op, leftType).label
-  }
+  return operatorSpec(op, leftType).label
 }
 
 /** Concise 1-line preview shown directly on a canvas node card. */

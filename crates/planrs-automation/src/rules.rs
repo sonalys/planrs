@@ -887,12 +887,20 @@ impl Checking<'_> {
                     let (name, location, ty, entry_field, resolved) = match target {
                         Target::Value(target) => {
                             let target_name = value_name(target);
-                            if append
-                                && let Some(list) = self.automation.context.get(&target_name)
+                            if let Some(list) = self.automation.context.get(&target_name)
                                 && list.is_checklist_in_page()
                                 && let Some(members_loc) = list.members_location()
                             {
-                                (target_name, vec![members_loc], list.ty(), false, true)
+                                // FR-AUTO-238 (append) and FR-AUTO-248 (whole-checklist set):
+                                // setting a checklist writes every entry field and membership.
+                                let locations = if append {
+                                    vec![members_loc]
+                                } else {
+                                    let mut locs = list.list_locations(None).unwrap_or_default();
+                                    locs.push(members_loc);
+                                    locs
+                                };
+                                (target_name, locations, list.ty(), false, true)
                             } else {
                                 match self.target(target) {
                                     Ok((name, slot, resolved)) => {
@@ -1517,6 +1525,7 @@ pub(crate) fn check_rules(
     let mut writes: Vec<(usize, Vec<Written>)> = Vec::new();
     for (index, rule) in rules.iter().enumerate() {
         let Some(scope) = rule_scopes[index].as_ref() else {
+            analysis.rule_writes.push(BTreeSet::new());
             continue;
         };
         let mut env = checking.env.clone();
@@ -1577,12 +1586,13 @@ pub(crate) fn check_rules(
                 "a schedule can use only this page's own values, not another page's",
             ));
         }
-        analysis.writes.extend(
-            written
-                .iter()
-                .filter(|write| write.resolved)
-                .map(|write| write.location.clone()),
-        );
+        let rule_written: BTreeSet<Location> = written
+            .iter()
+            .filter(|write| write.resolved)
+            .map(|write| write.location.clone())
+            .collect();
+        analysis.writes.extend(rule_written.iter().cloned());
+        analysis.rule_writes.push(rule_written);
         writes.push((index, written));
     }
 
@@ -2102,14 +2112,20 @@ fn exec_actions(
                     RunDoc::new(value, (None, env, scope), catalog, bindings).map_err(fail)?;
                 let value = document.json(bindings).map_err(fail)?;
                 let target_name = value_name(target);
-                let planned_target = if append
-                    && let Some(list) = automation.context.get(&target_name)
+                let planned_target = if let Some(list) = automation.context.get(&target_name)
                     && let Some(block) = list.checklist_block()
                     && let Some(location) = list.members_location()
                 {
-                    PlannedTarget::ChecklistEntry {
-                        block: block.to_owned(),
-                        location,
+                    if append {
+                        PlannedTarget::ChecklistEntry {
+                            block: block.to_owned(),
+                            location,
+                        }
+                    } else {
+                        PlannedTarget::ChecklistReplace {
+                            block: block.to_owned(),
+                            location,
+                        }
                     }
                 } else {
                     let slot = automation
@@ -2212,14 +2228,20 @@ fn exec_actions(
                             }
                             Target::Value(target_val) => {
                                 let target_name = value_name(target_val);
-                                if append
-                                    && let Some(list) = automation.context.get(&target_name)
+                                if let Some(list) = automation.context.get(&target_name)
                                     && let Some(block) = list.checklist_block()
                                     && let Some(location) = list.members_location()
                                 {
-                                    PlannedTarget::ChecklistEntry {
-                                        block: block.to_owned(),
-                                        location,
+                                    if append {
+                                        PlannedTarget::ChecklistEntry {
+                                            block: block.to_owned(),
+                                            location,
+                                        }
+                                    } else {
+                                        PlannedTarget::ChecklistReplace {
+                                            block: block.to_owned(),
+                                            location,
+                                        }
                                     }
                                 } else {
                                     let slot = automation

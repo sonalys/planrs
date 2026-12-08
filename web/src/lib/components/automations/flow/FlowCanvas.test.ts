@@ -1164,7 +1164,7 @@ describe('FlowCanvas', () => {
       within(numDialog).queryByRole('button', { name: /is empty/i }),
     ).toBeNull()
     const gteBtn = within(numDialog).getByRole('button', {
-      name: /Condition: is at least/i,
+      name: /Condition: greater or equal/i,
     })
     await fireEvent.click(gteBtn)
     expect(oninsertbridge).toHaveBeenCalledWith(
@@ -1188,5 +1188,121 @@ describe('FlowCanvas', () => {
     expect(
       within(textDialog).getByRole('button', { name: /Condition: is empty/i }),
     ).toBeInTheDocument()
+  })
+
+  // FR-AUTO-244, FR-AUTO-245, FR-AUTO-246
+  it('renders floating hover/touch-hold delete above cards, directional SVG wire gradients, port fill classes, and inline Compose field naming', async () => {
+    vi.useFakeTimers()
+    try {
+      let graph = createEmptyFlowGraph('polish-ui')
+      const comp = must(addNode(graph, 'compose', { values: VALUES }))
+      graph = must(
+        spawnValueForPort(
+          comp.graph,
+          comp.nodeId,
+          'field:__add__',
+          { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+          undefined,
+          VALUES,
+        ),
+      ).graph
+      const setRes = must(
+        addNode(graph, 'set', { afterNodeId: 'n1', values: VALUES }),
+      )
+      graph = setRes.graph
+      const layout = computeFlowLayout(graph, VALUES, CATALOG)
+      const onrenameport = vi.fn()
+      const onremovenode = vi.fn()
+
+      const { container } = render(FlowCanvas, {
+        props: {
+          graph,
+          layout,
+          values: VALUES,
+          catalog: CATALOG,
+          problemsByNode: {},
+          collisionNodeIds: new Set<string>(),
+          selectedNodeId: null,
+          canEdit: true,
+          onselect: vi.fn(),
+          onaddstep: vi.fn(),
+          onaddtrigger: vi.fn(),
+          oninsertstep: vi.fn(),
+          onconnectports: vi.fn(),
+          ondisconnectedge: vi.fn(),
+          onremovenode,
+          onmovenode: vi.fn(),
+          onrenameport,
+          ontidy: vi.fn(),
+        },
+      })
+
+      // 1. FR-AUTO-244: delete button lives in `.flow-node-floating-actions` above card, NOT inline inside `.flow-node-header`
+      const compCard = container.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(comp.nodeId)}"]`,
+      )
+      if (!compCard) throw new Error('expected compose card')
+      expect(
+        compCard.querySelector('.flow-node-header .flow-node-floating-delete'),
+      ).toBeNull()
+      expect(
+        compCard.querySelector(
+          '.flow-node-floating-actions .flow-node-floating-delete',
+        ),
+      ).not.toBeNull()
+
+      // Touch press-and-hold (450ms) opens `.touch-delete-open`; Escape dismisses it
+      await fireEvent.pointerDown(compCard, {
+        pointerId: 7,
+        pointerType: 'touch',
+        clientX: 100,
+        clientY: 100,
+      })
+      vi.advanceTimersByTime(460)
+      await vi.waitFor(() => {
+        expect(compCard).toHaveClass('touch-delete-open')
+      })
+      await fireEvent.keyDown(document, { key: 'Escape' })
+      expect(compCard).not.toHaveClass('touch-delete-open')
+
+      // 2. FR-AUTO-245: directional SVG wire gradients + filled flow-control/output vs hollow data-input port classes
+      const edgePaths = container.querySelectorAll<SVGPathElement>(
+        'path.flow-edge-path',
+      )
+      expect(edgePaths.length).toBeGreaterThanOrEqual(2)
+      for (const pathEl of edgePaths) {
+        expect(pathEl.style.stroke).toMatch(/^url\("?#.*-edge-grad-\d+"?\)$/)
+      }
+      const gradients = container.querySelectorAll<SVGLinearGradientElement>(
+        'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
+      )
+      expect(gradients.length).toBe(edgePaths.length)
+      expect(
+        container.querySelectorAll('.flow-port.flow-port-bool').length,
+      ).toBeGreaterThan(0)
+      expect(
+        container.querySelectorAll('.flow-port.flow-port-data.flow-port-in')
+          .length,
+      ).toBeGreaterThan(0)
+      expect(
+        container.querySelectorAll('.flow-port.flow-port-data.flow-port-out')
+          .length,
+      ).toBeGreaterThan(0)
+
+      // 3. FR-AUTO-246: inline field name input on Compose card updates key without triggering card actions
+      const fieldInput = compCard.querySelector<HTMLInputElement>(
+        'input.flow-port-name-input',
+      )
+      if (!fieldInput) throw new Error('expected inline Compose field input')
+      expect(fieldInput.value).toBe('status')
+      await fireEvent.input(fieldInput, { target: { value: 'label' } })
+      expect(onrenameport).toHaveBeenCalledWith(
+        comp.nodeId,
+        'field:f1',
+        'label',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

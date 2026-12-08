@@ -423,7 +423,7 @@ function inferRefIsList(
       )
     }
     if (tx.config.kind === 'object_transform') {
-      return Boolean(tx.config.sourceIsList)
+      return tx.config.mode === 'list' || Boolean(tx.config.sourceIsList)
     }
   }
   return false
@@ -470,11 +470,42 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       if (tx?.kind !== 'transform') return ''
       const nextVisited = new Set(ctx.visited)
       nextVisited.add(ref.nodeId)
-      return compileTransformNodeInner(tx, {
+      const innerCtx: CompileCtx = {
         ...ctx,
         visited: nextVisited,
         lambdaItem: undefined,
-      })
+      }
+      if (
+        (ref.column || ref.field) &&
+        tx.config.kind === 'object_transform' &&
+        tx.config.mode === 'extract'
+      ) {
+        const srcSlot = effectiveObjectSourceSlot(ctx.graph, tx)
+        if (srcSlot.kind === 'empty') return ''
+        const src = compileSlotInner(srcSlot, innerCtx)
+        if (!src) return ''
+        const isList = ctx.values
+          ? resolveSlotValueType(srcSlot, ctx.graph, ctx.values, ctx.catalog)
+              .type === 'list'
+          : Boolean(tx.config.sourceIsList) ||
+            (srcSlot.kind === 'ref' && inferRefIsList(srcSlot.ref, ctx.graph))
+        if (ref.column) return `${src}.${columnTag(ref.column)}`
+        const field = escapeXmlText(ref.field ?? '')
+        return isList ? `${src}.map(|entry| entry.${field})` : `${src}.${field}`
+      }
+      const base = compileTransformNodeInner(tx, innerCtx)
+      if (!base) return ''
+      if (!ref.column && !ref.field) return base
+      const wrappedBase = base.startsWith('#{') ? `(${base})` : base
+      if (ref.column) return `${wrappedBase}.${columnTag(ref.column)}`
+      const field = escapeXmlText(ref.field ?? '')
+      const baseIsList = inferRefIsList(
+        { kind: 'transform_output', nodeId: ref.nodeId },
+        ctx.graph,
+      )
+      return baseIsList
+        ? `${wrappedBase}.map(|entry| entry.${field})`
+        : `${wrappedBase}.${field}`
     }
   }
 }
@@ -571,14 +602,43 @@ function compileTransformNodeInner(
       const bodyCtx: CompileCtx = isList ? { ...ctx, lambdaItem: rawItem } : ctx
 
       if (config.mode === 'extract') {
-        if (!hasSource || (!config.extractColumn && !config.extractField)) {
-          return ''
+        if (!hasSource) return ''
+        if (!config.extractColumn && !config.extractField) {
+          return src
         }
         const member = config.extractColumn
           ? columnTag(config.extractColumn)
           : escapeXmlText(config.extractField ?? '')
         const extracted = `${targetExpr}.${member}`
         return isList ? `${src}.map(|${itemName}| ${extracted})` : extracted
+      }
+
+      if (config.mode === 'list') {
+        const items: string[] = []
+        for (const row of config.fields) {
+          const wiredEdge = incomingDataEdge(
+            ctx.graph,
+            node.id,
+            `field:${row.id}`,
+          )
+          let rendered = ''
+          if (wiredEdge) {
+            const wiredSlot = edgeSourceSlot(ctx.graph, wiredEdge)
+            rendered = wiredSlot ? compileSlotInner(wiredSlot, bodyCtx) : ''
+          } else if (row.fromColumn && hasSource) {
+            rendered = `${targetExpr}.${columnTag(row.fromColumn)}`
+          } else if (row.fromField === '$self' && hasSource) {
+            rendered = targetExpr
+          } else if (row.fromField && hasSource) {
+            rendered = `${targetExpr}.${escapeXmlText(row.fromField)}`
+          } else {
+            rendered = compileSlotInner(row.value, bodyCtx)
+          }
+          if (!rendered) return ''
+          items.push(rendered)
+        }
+        const listLiteral = `[${items.join(', ')}]`
+        return isList ? `${src}.map(|${itemName}| ${listLiteral})` : listLiteral
       }
 
       const entries: string[] = []

@@ -19,6 +19,10 @@
     fromPortId: string
     toId: string
     toPortId: string
+    fromX: number
+    fromY: number
+    toX: number
+    toY: number
     path: string
     midX: number
     midY: number
@@ -236,6 +240,25 @@
     }
     return `url(#${uid}-arrow-data-${dataTypeBucket(edge.valueTypeName)})`
   }
+
+  function edgeBaseColor(edge: FlowEdgeRenderItem, active: boolean): string {
+    if (edge.error || edge.errorFocused) return 'var(--bad)'
+    if (edge.kind === 'bool') {
+      return active ? 'var(--flow-edge-bool-active)' : 'var(--flow-edge-bool)'
+    }
+    return dataColorVar(edge.valueTypeName)
+  }
+
+  function edgeGradientId(index: number): string {
+    return `${uid}-edge-grad-${index}`
+  }
+
+  /** Subtle source-to-target luminosity ramp so wire direction reads cleanly into the arrowhead (FR-AUTO-245). */
+  function edgeGradientStartColor(edge: FlowEdgeRenderItem, active: boolean): string {
+    const base = edgeBaseColor(edge, active)
+    const mix = active ? 72 : 64
+    return `color-mix(in oklab, ${base} ${mix}%, var(--flow-canvas-bg))`
+  }
 </script>
 
 <svg class="flow-edges-svg" width="1" height="1" aria-hidden="true">
@@ -291,9 +314,24 @@
         <path d="M 1.5 2 L 9 5 L 1.5 8 z" fill={`var(${item.colorVar})`} />
       </marker>
     {/each}
+    {#each edges as edge, idx (edge.id)}
+      {@const active = isHighlighted(edge)}
+      {@const degenerate = edge.fromX === edge.toX && edge.fromY === edge.toY}
+      <linearGradient
+        id={edgeGradientId(idx)}
+        gradientUnits="userSpaceOnUse"
+        x1={edge.fromX}
+        y1={edge.fromY}
+        x2={degenerate ? edge.toX + 1 : edge.toX}
+        y2={edge.toY}
+      >
+        <stop offset="0%" style:stop-color={edgeGradientStartColor(edge, active)} />
+        <stop offset="100%" style:stop-color={edgeBaseColor(edge, active)} />
+      </linearGradient>
+    {/each}
   </defs>
 
-  {#each edges as edge (edge.id)}
+  {#each edges as edge, idx (edge.id)}
     {@const active = isHighlighted(edge)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <g
@@ -326,6 +364,7 @@
         data-to-port={edge.toPortId}
         data-value-type={edge.valueTypeName ?? ''}
         d={edge.path}
+        style:stroke={`url(#${edgeGradientId(idx)})`}
         marker-end={markerFor(edge, active)}
       />
     </g>

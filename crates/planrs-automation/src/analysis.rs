@@ -63,6 +63,10 @@ pub struct Analysis {
     /// The plugin functions it calls, each by its installation's alias and
     /// its name (DR-0073): it then runs only on the server, on a schedule.
     pub plugins: BTreeSet<(String, String)>,
+    /// Per-rule write locations for shape-2 automations, indexed by rule
+    /// position (`FR-AUTO-175`, `FR-AUTO-248`, DR-0079).
+    #[serde(skip)]
+    pub(crate) rule_writes: Vec<BTreeSet<Location>>,
 }
 
 /// One reason an automation cannot run.
@@ -471,22 +475,46 @@ pub fn conflicts(
         }
     };
     let mut problems = Vec::new();
-    // FR-AUTO-063: it never watches a value it writes itself. Checked when
-    // it is saved, not when it runs: one stored before keeps running, and
-    // what it writes triggers nothing (FR-AUTO-013).
-    if let Ok(own) = analyze(automation) {
-        for (index, trigger) in automation.when.iter().enumerate() {
-            if watched(automation, trigger)
-                .iter()
-                .any(|location| own.writes.iter().any(|written| written.overlaps(location)))
-            {
-                problems.push(Problem::new(
-                    Part::Trigger(index),
-                    format!(
-                        "watches '{}', which this automation writes: it would run itself",
-                        trigger_handle(trigger)
-                    ),
-                ));
+    // FR-AUTO-175, FR-AUTO-248 (DR-0079): same-rule in-place modification is
+    // allowed because an automation's writes trigger nothing (FR-AUTO-013),
+    // while cross-rule watch/write overlap inside one automation is refused so
+    // one rule cannot trigger or cycle with another.
+    if !automation.rules.is_empty()
+        && let Ok(own) = analyze(automation)
+    {
+        for (rule_index, rule) in automation.rules.iter().enumerate() {
+            for &trigger_index in &rule.triggers {
+                let Some(trigger) = automation.when.get(trigger_index) else {
+                    continue;
+                };
+                let watches = watched(automation, trigger);
+                if let Some((other_rule, location)) =
+                    own.rule_writes
+                        .iter()
+                        .enumerate()
+                        .find_map(|(other_rule, writes)| {
+                            if other_rule == rule_index {
+                                return None;
+                            }
+                            watches
+                                .iter()
+                                .find(|location| {
+                                    writes.iter().any(|written| written.overlaps(location))
+                                })
+                                .map(|location| (other_rule, location))
+                        })
+                {
+                    problems.push(Problem::in_rule(
+                        rule_index,
+                        Part::Header,
+                        format!(
+                            "watches '{}', which rule {} writes: one rule would run another",
+                            automation.location_label(location),
+                            other_rule + 1
+                        ),
+                    ));
+                    break;
+                }
             }
         }
     }

@@ -399,6 +399,10 @@ pub struct Write {
     /// checklist named by `block` (`FR-AUTO-238`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub append_entry: bool,
+    /// When true, replaces the entries of the checklist named by `block` with
+    /// the array of `{ label, checked }` objects in `value` (`FR-AUTO-248`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace_checklist: bool,
 }
 
 /// What running an automation came to.
@@ -456,11 +460,13 @@ pub struct Answers<'a> {
     pub answers: &'a PluginAnswers,
 }
 
-/// Where a planned write lands: a property/field/cell slot, or a new entry
-/// appended to an own-page checklist block (`FR-AUTO-238`).
+/// Where a planned write lands: a property/field/cell slot, a new entry
+/// appended to an own-page checklist block (`FR-AUTO-238`), or a full entry
+/// list replacing an own-page checklist block (`FR-AUTO-248`).
 pub(crate) enum PlannedTarget {
     Slot(Slot),
     ChecklistEntry { block: String, location: Location },
+    ChecklistReplace { block: String, location: Location },
 }
 
 /// One write a run asks for: where, whether it adds to a list, and the
@@ -946,6 +952,7 @@ impl Combined {
                     property: location.property.clone(),
                     value: self.working.get(location)?.clone(),
                     append_entry: false,
+                    replace_checklist: false,
                 })
             })
             .collect();
@@ -999,6 +1006,49 @@ pub(crate) fn combine(
                     property: String::new(),
                     value: Some(entry),
                     append_entry: true,
+                    replace_checklist: false,
+                });
+                continue;
+            }
+            PlannedTarget::ChecklistReplace { block, location } => {
+                let raw_items = match value {
+                    Value::Array(items) => items,
+                    Value::Null => Vec::new(),
+                    _ => {
+                        return Err(Failure::one(
+                            part,
+                            format!(
+                                "'{}' needs a list of checklist entries ({{ label, checked }})",
+                                automation.location_label(&location)
+                            ),
+                        ));
+                    }
+                };
+                if raw_items.len() > MAX_MEMBERS {
+                    return Err(Failure::one(
+                        part,
+                        format!(
+                            "'{}' cannot hold more than {MAX_MEMBERS} entries",
+                            automation.location_label(&location)
+                        ),
+                    ));
+                }
+                let mut entries = Vec::with_capacity(raw_items.len());
+                for item in raw_items {
+                    entries.push(validate_checklist_entry(item).map_err(|error| {
+                        Failure::one(
+                            part,
+                            format!("'{}' {error}", automation.location_label(&location)),
+                        )
+                    })?);
+                }
+                combined.appended_entries.push(Write {
+                    document: None,
+                    block: Some(block),
+                    property: String::new(),
+                    value: Some(Value::Array(entries)),
+                    append_entry: false,
+                    replace_checklist: true,
                 });
                 continue;
             }
