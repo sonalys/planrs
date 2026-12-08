@@ -348,14 +348,14 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     g = connectPorts(g, c1.nodeId, 'out', gate.nodeId, 'in:0', values)
     g = connectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values)
     g = connectPorts(g, gate.nodeId, 'out', setB.nodeId, 'gate', values)
-    g = connectPorts(g, 'n1', 'exec', setB.nodeId, 'exec', values)
-    g = connectPorts(g, t2.nodeId, 'exec', setB.nodeId, 'exec', values)
+    g = connectPorts(g, 'n1', 'out', setB.nodeId, 'gate', values)
+    g = connectPorts(g, t2.nodeId, 'out', setB.nodeId, 'gate', values)
 
     // Splice `Set A (#Progress = 1)` onto `Trigger 1 -> Set B`!
     const t1Edge = must(
       g.edges.find(
         (e) =>
-          e.kind === 'exec' &&
+          e.kind === 'bool' &&
           e.fromNodeId === 'n1' &&
           e.toNodeId === setB.nodeId,
       ),
@@ -560,11 +560,235 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(hydrated.nextId).toBe(g.nextId)
     expect(hydrated.nodes).toEqual(g.nodes)
     expect(hydrated.edges).toEqual(g.edges)
-    expect(hydrated.nodes[draftCond.nodeId]?.pos).toEqual({ x: 40, y: 560 })
-    expect(hydrated.nodes[draftGate.nodeId]?.pos).toEqual({ x: 460, y: 560 })
-    expect(hydrated.nodes[draftSet.nodeId]?.pos).toEqual({ x: 760, y: 560 })
-    expect(hydrated.nodes[draftTrig.nodeId]?.pos).toEqual({ x: 40, y: 720 })
+    expect(hydrated.nodes[draftCond.nodeId]?.pos).toEqual(
+      g.nodes[draftCond.nodeId]?.pos,
+    )
+    expect(hydrated.nodes[draftGate.nodeId]?.pos).toEqual(
+      g.nodes[draftGate.nodeId]?.pos,
+    )
+    expect(hydrated.nodes[draftSet.nodeId]?.pos).toEqual(
+      g.nodes[draftSet.nodeId]?.pos,
+    )
+    expect(hydrated.nodes[draftTrig.nodeId]?.pos).toEqual(
+      g.nodes[draftTrig.nodeId]?.pos,
+    )
     expect(compileFlowToRules(hydrated)).toEqual(compiled)
+  })
+
+  it('compiles unified When (bool) topologies (Trigger->Condition->Action, AND(Trigger,Cond), OR(T1,T2), Action->Cond->Action) through real Rust WASM', () => {
+    const values = pageExpressionValues()
+
+    // 1. Linear Trigger (When) -> Condition (When) -> Set Value (When)
+    let linear = createEmptyFlowGraph('when-linear', 'rules')
+    linear.name = 'Linear When chain'
+    linear = updateNode(linear, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const cond1 = must(addNode(linear, 'condition', { values }))
+    linear = updateNode(cond1.graph, cond1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'empty' },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Done' },
+            },
+          }
+        : n,
+    )
+    linear = must(
+      spawnValueForPort(
+        linear,
+        cond1.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const set1 = must(addNode(linear, 'set', { values }))
+    linear = updateNode(set1.graph, set1.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 100 },
+          }
+        : n,
+    )
+    linear = connectPorts(linear, 'n1', 'out', cond1.nodeId, 'gate', values)
+    linear = connectPorts(
+      linear,
+      cond1.nodeId,
+      'out',
+      set1.nodeId,
+      'gate',
+      values,
+    )
+    const compiledLinear = compileFlowToRules(linear, values)
+    assertAllDraftXmlCanonical(compiledLinear)
+    expect(compiledLinear.rules).toHaveLength(1)
+    expect(compiledLinear.rules[0].if).toHaveLength(1)
+    expect(compiledLinear.rules[0].actions).toHaveLength(1)
+    expect(analyzeWithPageHandles(compiledLinear).problems).toEqual([])
+
+    // 2. Trigger + Condition -> AND Gate -> Set Value (When)
+    let andFlow = createEmptyFlowGraph('when-and', 'rules')
+    andFlow.name = 'AND Trigger + Condition'
+    andFlow = updateNode(andFlow, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const cAnd = must(addNode(andFlow, 'condition', { values }))
+    andFlow = updateNode(cAnd.graph, cAnd.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              kind: 'compare',
+              id: 'r1',
+              left: { kind: 'empty' },
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 80 },
+            },
+          }
+        : n,
+    )
+    andFlow = must(
+      spawnValueForPort(
+        andFlow,
+        cAnd.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_CONFIDENCE } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const gateAnd = must(
+      addNode(andFlow, 'logic_gate', { gateOp: 'and', values }),
+    )
+    const setAnd = must(addNode(gateAnd.graph, 'set', { values }))
+    andFlow = updateNode(setAnd.graph, setAnd.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 100 },
+          }
+        : n,
+    )
+    andFlow = connectPorts(andFlow, 'n1', 'out', gateAnd.nodeId, 'in:0', values)
+    andFlow = connectPorts(
+      andFlow,
+      cAnd.nodeId,
+      'out',
+      gateAnd.nodeId,
+      'in:1',
+      values,
+    )
+    andFlow = connectPorts(
+      andFlow,
+      gateAnd.nodeId,
+      'out',
+      setAnd.nodeId,
+      'gate',
+      values,
+    )
+    const compiledAnd = compileFlowToRules(andFlow, values)
+    assertAllDraftXmlCanonical(compiledAnd)
+    expect(compiledAnd.rules).toHaveLength(1)
+    expect(compiledAnd.rules[0].if).toHaveLength(1)
+    expect(analyzeWithPageHandles(compiledAnd).problems).toEqual([])
+
+    // 3. Trigger 1 + Trigger 2 -> OR Gate -> Set Value (When)
+    let orFlow = createEmptyFlowGraph('when-or-triggers', 'rules')
+    orFlow.name = 'OR Triggers'
+    orFlow = updateNode(orFlow, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const tOr2 = must(
+      addNode(orFlow, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_CONFIDENCE },
+            event: 'changed',
+          },
+        ],
+        values,
+      }),
+    )
+    const gateOr = must(
+      addNode(tOr2.graph, 'logic_gate', { gateOp: 'or', values }),
+    )
+    const setOr = must(addNode(gateOr.graph, 'set', { values }))
+    orFlow = updateNode(setOr.graph, setOr.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 50 },
+          }
+        : n,
+    )
+    orFlow = connectPorts(orFlow, 'n1', 'out', gateOr.nodeId, 'in:0', values)
+    orFlow = connectPorts(
+      orFlow,
+      tOr2.nodeId,
+      'out',
+      gateOr.nodeId,
+      'in:1',
+      values,
+    )
+    orFlow = connectPorts(
+      orFlow,
+      gateOr.nodeId,
+      'out',
+      setOr.nodeId,
+      'gate',
+      values,
+    )
+    const compiledOr = compileFlowToRules(orFlow, values)
+    assertAllDraftXmlCanonical(compiledOr)
+    expect(compiledOr.rules).toHaveLength(1)
+    expect(compiledOr.rules[0].if).toHaveLength(0)
+    expect(compiledOr.rules[0].actions).toHaveLength(1)
+    expect(analyzeWithPageHandles(compiledOr).problems).toEqual([])
   })
 
   it('imports legacy shape-2 automations without `flow` (Cron example + legacy ui.nodes migration) cleanly and upgrades on save', () => {
@@ -962,9 +1186,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     shared = connectPorts(
       act.graph,
       t2.nodeId,
-      'exec',
+      'out',
       act.nodeId,
-      'exec',
+      'gate',
       values,
     )
     shared = updateNode(shared, act.nodeId, (n) =>

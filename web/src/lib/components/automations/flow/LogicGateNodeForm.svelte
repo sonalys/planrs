@@ -63,7 +63,9 @@
       (n) =>
         !n.parentLoopId &&
         n.id !== node.id &&
-        (n.kind === 'condition' || n.kind === 'logic_gate'),
+        (n.kind === 'condition' ||
+          n.kind === 'logic_gate' ||
+          (node.op !== 'not' && n.kind === 'trigger')),
     )
     return candidates
       .filter((cand) => {
@@ -178,7 +180,9 @@
     {#if !disabled && (node.op !== 'not' || incomingEdges.length === 0)}
       {#if availableInputs.length > 0}
         <div class="flow-field">
-          <label for={`${uid}-gate-connect`}>Connect condition or gate</label>
+          <label for={`${uid}-gate-connect`}>
+            {node.op === 'not' ? 'Connect condition or gate' : 'Connect trigger, condition, or gate'}
+          </label>
           <div class="flow-field-row">
             <select
               id={`${uid}-gate-connect`}

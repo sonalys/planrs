@@ -834,31 +834,55 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    // 1. Wire incompatible string #Status pill into integer Set #Progress
+    // 1. Set Value omits Available Data and If/Else authoring; Connect a value marks incompatible string #Status disabled for integer #Progress!
     const setCell = firstNodeEl(container, '[data-category="action"]')
     await fireEvent.click(setCell)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
+    expect(within(setInspector).queryByText('Available Data')).toBeNull()
+    expect(
+      within(setInspector).queryByRole('button', { name: /If \/ Else/i }),
+    ).toBeNull()
     const numInput = within(setInspector).getByLabelText('New value')
     expect(numInput).toHaveAttribute('type', 'number')
-    await fireEvent.focus(numInput)
 
-    const incompatPill = within(setInspector).getByRole('button', {
-      name: /Insert #Status from Trigger Outputs/,
-    })
-    expect(incompatPill).toHaveClass('incompatible')
-    await fireEvent.click(incompatPill)
-
-    // Bound chip must NOT falsely claim `.compatible` or print `whole number` for string #Status!
-    const boundChip = setInspector.querySelector<HTMLButtonElement>(
-      'button[aria-label*="New value: bound to #Status"]',
+    await fireEvent.click(
+      within(setInspector).getByRole('button', { name: /Connect a value/ }),
     )
-    expect(boundChip).not.toBeNull()
-    if (boundChip) {
-      expect(boundChip).not.toHaveClass('compatible')
-      expect(boundChip.textContent ?? '').not.toMatch(/whole number/i)
+    const picker = screen.getByRole('dialog', { name: 'Connect a value' })
+    const incompatOpts = within(picker).getAllByRole('button', {
+      name: /^#Status text/,
+    })
+    expect(incompatOpts.length).toBeGreaterThan(0)
+    for (const opt of incompatOpts) {
+      expect(opt).toHaveAttribute('aria-disabled', 'true')
+      expect(opt).toHaveClass('incompatible')
     }
+
+    // Wire compatible #Progress first, then rebind that Value block to incompatible string #Status
+    await fireEvent.click(
+      within(picker).getByRole('button', { name: /#Progress/ }),
+    )
+    const valNode = firstNodeEl(container, '[data-category="value_source"]')
+    await fireEvent.click(valNode)
+    const valInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', { name: /Change value/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
+
+    // Re-selecting Set Value must flag the wired string #Status chip as incompatible!
+    await fireEvent.click(setCell)
+    const setInspectorAfter = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    const wiredRow = setInspectorAfter.querySelector('.flow-wired-pill-row')
+    expect(wiredRow).not.toBeNull()
+    expect(wiredRow).toHaveClass('incompatible')
+    expect(setCell).toHaveClass('has-error')
 
     // Real WASM must block saving when string is wired into integer target
     await fireEvent.click(
@@ -895,7 +919,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -928,7 +952,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(afterBoolPick.tagName).toBe('SELECT')
   })
 
-  it('1a-v. DataPillDrawer shows expected-type compatibility immediately upon selecting Set / Append / For-Each (before focusing an input)', async () => {
+  it('1a-v. Wire-first Connect a value marks expected-type incompatibility immediately on Set Value (without Available Data wall or focusing an input)', async () => {
     const initial: RulesDraft = {
       id: 'pill-default-type',
       name: 'Default slot type hint',
@@ -966,15 +990,22 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
-    // Before manually focusing the value input, clicking a Data Pill binds straight to Set's primary value slot,
-    // so DataPillDrawer MUST already show `expects whole number` and mark #Status (text) as incompatible!
-    const statusPill = within(setInspector).getByRole('button', {
-      name: /Insert #Status from Trigger Outputs/,
+    expect(within(setInspector).queryByText('Available Data')).toBeNull()
+    await fireEvent.click(
+      within(setInspector).getByRole('button', { name: /Connect a value/ }),
+    )
+    const picker = screen.getByRole('dialog', { name: 'Connect a value' })
+    const statusOpts = within(picker).getAllByRole('button', {
+      name: /^#Status text/,
     })
-    expect(
-      statusPill,
-      'Incompatible Data Pills should be marked immediately when a typed Set/Append/For-Each node is opened',
-    ).toHaveClass('incompatible')
+    expect(statusOpts.length).toBeGreaterThan(0)
+    for (const statusOpt of statusOpts) {
+      expect(
+        statusOpt,
+        'Incompatible options in Connect a value should be marked immediately for typed Set Value targets',
+      ).toHaveAttribute('aria-disabled', 'true')
+      expect(statusOpt).toHaveClass('incompatible')
+    }
   })
 
   it('1a-iii. Appending a number to a string list (#Tags) is rejected by WASM with node badge', async () => {
@@ -1016,13 +1047,35 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const appendInspector = screen.getByRole('complementary', {
       name: /Inspector: Add to List/,
     })
-    const appendInput = within(appendInspector).getByLabelText('Item to add')
-    await fireEvent.focus(appendInput)
-    const progressPill = within(appendInspector).getByRole('button', {
-      name: /Insert #Progress from Page Values/,
+    expect(within(appendInspector).queryByText('Available Data')).toBeNull()
+    expect(
+      within(appendInspector).queryByRole('button', { name: /If \/ Else/i }),
+    ).toBeNull()
+    await fireEvent.click(
+      within(appendInspector).getByRole('button', { name: /Connect a value/ }),
+    )
+    const appendPicker = screen.getByRole('dialog', { name: 'Connect a value' })
+    const progressOpt = within(appendPicker).getByRole('button', {
+      name: /#Progress/,
     })
-    expect(progressPill).toHaveClass('incompatible')
-    await fireEvent.click(progressPill)
+    expect(progressOpt).toHaveAttribute('aria-disabled', 'true')
+    expect(progressOpt).toHaveClass('incompatible')
+
+    // Wire compatible #Status first, then rebind that Value block to integer #Progress -> real WASM rejects Save!
+    await fireEvent.click(
+      within(appendPicker).getByRole('button', {
+        name: /#Status text Triggered value/,
+      }),
+    )
+    const valNode = firstNodeEl(container, '[data-category="value_source"]')
+    await fireEvent.click(valNode)
+    const valInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', { name: /Change value/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Progress')
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -1118,15 +1171,14 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
 
     const setNode = firstNodeEl(container, '[data-category="action"]')
     expect(setNode).not.toHaveClass('has-error')
-    await fireEvent.click(setNode)
-    const setInspector = screen.getByRole('complementary', {
-      name: /Inspector: Set Value/,
-    })
+    await clickPort(container, nodeIdOf(setNode), 'in', 'value')
+    const pickerBefore = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(setInspector).getByRole('button', {
-        name: /Insert old\(#Status\) from Trigger Outputs/,
+      within(pickerBefore).getByRole('button', {
+        name: /old\(#Status\)/,
       }),
     ).toBeInTheDocument()
+    await fireEvent.keyDown(document, { key: 'Escape' })
 
     // Go to Trigger node and add a SECOND converging Trigger block watching #Progress -> invalidates scope!
     const trigNode = firstNodeEl(container, '[data-category="trigger"]')
@@ -1156,17 +1208,20 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(setNode).toHaveClass('has-error')
     expect(setNode.textContent ?? '').toMatch(/old\(#Status\)/)
 
-    // 2. Selecting Set node again: `old(#Status)` MUST be hidden from Trigger Outputs drawer!
+    // 2. Selecting Set node again: inspector shows issue AND Connect a value hides `old(#Status)`!
     await fireEvent.click(setNode)
     const setInspectorAfter = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
+    expect(setInspectorAfter.textContent ?? '').toMatch(/issues? on this step/i)
+    await clickPort(container, nodeIdOf(setNode), 'in', 'value')
+    const pickerAfter = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(setInspectorAfter).queryByRole('button', {
-        name: /Insert old\(#Status\)/,
+      within(pickerAfter).queryByRole('button', {
+        name: /old\(#Status\)/,
       }),
     ).toBeNull()
-    expect(setInspectorAfter.textContent ?? '').toMatch(/issues? on this step/i)
+    await fireEvent.keyDown(document, { key: 'Escape' })
 
     // 3. Save must be blocked by WASM
     await fireEvent.click(
@@ -1271,14 +1326,12 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const innerSet = firstNodeEl(container, '[data-category="action"]')
     expect(loopNode).not.toHaveClass('has-error')
 
-    await fireEvent.click(loopNode)
-    const loopInspector = screen.getByRole('complementary', {
-      name: /Inspector: For Each Loop/,
+    await clickPort(container, nodeIdOf(loopNode), 'in', 'list')
+    const listPicker = screen.getByRole('dialog', { name: 'Connect a value' })
+    const removedOpt = within(listPicker).getByRole('button', {
+      name: /removed\(#Checklist: Tasks\)/,
     })
-    const removedPill = within(loopInspector).getByRole('button', {
-      name: /Insert removed\(#Checklist: Tasks\) from Trigger Outputs/,
-    })
-    await fireEvent.click(removedPill)
+    await fireEvent.click(removedOpt)
 
     expect(loopNode).toHaveTextContent('Read-only items')
     expect(loopNode).toHaveClass('has-error')
@@ -1581,7 +1634,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       ],
     }
 
-    const { unmount } = render(AutomationFlowEditor, {
+    const { container: valContainer, unmount } = render(AutomationFlowEditor, {
       props: {
         draft: valueTriggered,
         page: DOC,
@@ -1594,8 +1647,34 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
-    const pal = screen.getByRole('dialog', { name: 'Add step' })
+    const valSurface = firstNodeEl(valContainer, '.flow-canvas-surface')
+    const valTrigId = nodeIdOf(
+      firstNodeEl(valContainer, '[data-category="trigger"]'),
+    )
+    const valTrigOut = valContainer.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${valTrigId}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    if (!valTrigOut) throw new Error('expected value trigger When output port')
+    await fireEvent.pointerDown(valTrigOut, {
+      button: 0,
+      pointerId: 31,
+      clientX: 300,
+      clientY: 110,
+    })
+    await fireEvent.pointerMove(valSurface, {
+      pointerId: 31,
+      buttons: 1,
+      pointerType: 'mouse',
+      clientX: 520,
+      clientY: 150,
+    })
+    await fireEvent.pointerUp(valSurface, {
+      pointerId: 31,
+      pointerType: 'mouse',
+      clientX: 520,
+      clientY: 150,
+    })
+    const pal = screen.getByRole('dialog', { name: 'Connect new block' })
     const callOpt = within(pal).getByRole('button', { name: /Plugin Call/ })
     expect(callOpt).toHaveAttribute('aria-disabled', 'true')
     expect(callOpt.textContent ?? '').toMatch(/FR-AUTO-133|scheduled/i)
@@ -1839,7 +1918,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     }
 
     const onsave = vi.fn(() => true)
-    render(AutomationFlowEditor, {
+    const { container: callContainer } = render(AutomationFlowEditor, {
       props: {
         draft: sched,
         page: DOC,
@@ -1852,13 +1931,21 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
         { name: /Plugin Call/ },
       ),
     )
+    const schedTrigId = nodeIdOf(
+      firstNodeEl(callContainer, '[data-category="trigger"]'),
+    )
+    const callNodeId = nodeIdOf(
+      firstNodeEl(callContainer, '[data-category="plugin"]'),
+    )
+    await clickPort(callContainer, schedTrigId, 'out', 'out')
+    await clickPort(callContainer, callNodeId, 'in', 'gate')
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -2179,9 +2266,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       g = connectPorts(
         extraTrig.graph,
         extraTrig.nodeId,
-        'exec',
+        'out',
         firstAct.nodeId,
-        'exec',
+        'gate',
       )
     }
     // Build 17 independent trigger -> set rules to verify MAX_RULES = 16 guardrail
@@ -2736,14 +2823,24 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     const sourceCard = firstNodeEl(container, '[data-category="formula"]')
     expect(sourceCard).toHaveTextContent('Status')
 
-    // Add a 2nd Set action reading #Progress -> auto-watched card MUST update live!
-    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
+    // Add a 2nd Set action wired from Formula reading #Progress -> auto-watched card MUST update live!
+    const existingActId = nodeIdOf(
+      firstNodeEl(container, '[data-category="action"]'),
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
         { name: /Set Value/ },
       ),
     )
+    const set2Card = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="action"]'),
+    ].find((el) => el.dataset.nodeId !== existingActId)
+    if (!set2Card) throw new Error('expected 2nd Set Value card')
+    await clickPort(container, nodeIdOf(sourceCard), 'out', 'out')
+    await clickPort(container, nodeIdOf(set2Card), 'in', 'gate')
+    await fireEvent.click(set2Card)
     const set2Inspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
@@ -2751,12 +2848,14 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       within(set2Inspector).getByRole('button', { name: /Set target:/ }),
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Total')
-    const valInput = within(set2Inspector).getByLabelText('New value')
-    await fireEvent.focus(valInput)
     await fireEvent.click(
-      within(set2Inspector).getByRole('button', {
-        name: /Insert #Progress from Page Values/,
-      }),
+      within(set2Inspector).getByRole('button', { name: /Connect a value/ }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
+        'button',
+        { name: /#Progress/ },
+      ),
     )
 
     expect(
@@ -2980,10 +3079,16 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       const actDialog = screen.getByRole('dialog', {
         name: /Inspector: Set Value/,
       })
-      const pillBtn = within(actDialog).getByRole('button', {
-        name: /Insert #Status from Trigger Outputs/,
-      })
-      await fireEvent.click(pillBtn)
+      await fireEvent.click(
+        within(actDialog).getByRole('button', { name: /Connect a value/ }),
+      )
+      await fireEvent.click(
+        within(
+          screen.getByRole('dialog', { name: 'Connect a value' }),
+        ).getByRole('button', {
+          name: /#Status text Triggered value/,
+        }),
+      )
       expect(act0).toHaveTextContent('#Status')
       expect(
         onchange.mock.calls.at(-1)?.[0]?.rules[0].actions[0],
@@ -3032,10 +3137,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       })
       const roInput = within(roInspector).getByLabelText('New value')
       expect(roInput).toBeDisabled()
-      const roPill = within(roInspector).getByRole('button', {
-        name: /Insert #Status from Trigger Outputs/,
-      })
-      expect(roPill).toBeDisabled()
+      expect(
+        within(roInspector).queryByRole('button', { name: /Connect a value/ }),
+      ).toBeNull()
       await fireEvent.keyDown(roAct, { key: 'Delete' })
       await fireEvent.keyDown(roAct, { key: '+' })
       expect(
@@ -3846,10 +3950,9 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       name: /Inspector:/,
     })
     await fireEvent.click(
-      within(valInspector).getByRole('button', {
-        name: /Insert #Confidence from Page Values/,
-      }),
+      within(valInspector).getByRole('button', { name: /Change value/ }),
     )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Confidence')
     // Add an AND Logic Gate and wire it into Set Value's gate
     await fireEvent.click(
       screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
@@ -4461,10 +4564,9 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
       name: /Inspector:/,
     })
     await fireEvent.click(
-      within(val1Inspector).getByRole('button', {
-        name: /Insert #Status from Page Values/,
-      }),
+      within(val1Inspector).getByRole('button', { name: /Change value/ }),
     )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
     expect(
@@ -4475,10 +4577,9 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
       name: /Inspector:/,
     })
     await fireEvent.click(
-      within(val2Inspector).getByRole('button', {
-        name: /Insert #Confidence from Page Values/,
-      }),
+      within(val2Inspector).getByRole('button', { name: /Change value/ }),
     )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Confidence')
     const valCards = [
       ...container.querySelectorAll<HTMLElement>(
         '[data-category="value_source"]',
@@ -4536,8 +4637,8 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     await clickPort(container, cond2Id, 'out', 'out')
     await clickPort(container, gateId, 'in', 'in:1')
 
-    // 5. Add Set Value (#Status = "Reviewed") via trailing + Add step next to configured Cron Trigger, and wire AND -> Set:gate
-    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
+    // 5. Add Set Value (#Status = "Reviewed") via Add Action, and wire Trigger -> Set:gate & AND -> Set:gate
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -4555,6 +4656,8 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     await fireEvent.input(within(setInspector).getByLabelText('New value'), {
       target: { value: 'Reviewed' },
     })
+    await clickPort(container, nodeIdOf(trigCard), 'out', 'out')
+    await clickPort(container, nodeIdOf(setCard), 'in', 'gate')
     await clickPort(container, gateId, 'out', 'out')
     await clickPort(container, nodeIdOf(setCard), 'in', 'gate')
 
@@ -4606,13 +4709,13 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
       reloadedContainer.querySelector('[data-category="logic_gate"]')
         ?.textContent ?? '',
     ).toContain('AND')
-    // Wires: 1 exec (Trigger -> Set), 3 bool (C1 -> AND, C2 -> AND, AND -> Set:gate), 2 data (#Status -> C1, #Confidence -> C2)
+    // Wires: 0 exec (unified When), 4 bool (Trigger -> Set:gate, C1 -> AND, C2 -> AND, AND -> Set:gate), 2 data (#Status -> C1, #Confidence -> C2)
     expect(
       reloadedContainer.querySelectorAll('path.flow-edge-exec'),
-    ).toHaveLength(1)
+    ).toHaveLength(0)
     expect(
       reloadedContainer.querySelectorAll('path.flow-edge-bool'),
-    ).toHaveLength(3)
+    ).toHaveLength(4)
     expect(
       reloadedContainer.querySelectorAll('path.flow-edge-data'),
     ).toHaveLength(2)
@@ -4972,27 +5075,29 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
       },
     })
 
-    // Branch 0 Set sees old(#Status) in Trigger Outputs
-    const act0 = firstNodeEl(container, `[data-node-id="${set0.nodeId}"]`)
-    await fireEvent.click(act0)
+    // Branch 0 Set sees old(#Status) in Connect a value
+    await clickPort(container, set0.nodeId, 'in', 'value')
     expect(
-      within(
-        screen.getByRole('complementary', { name: /Inspector: Set Value/ }),
-      ).getByRole('button', {
-        name: /Insert old\(#Status\) from Trigger Outputs/,
-      }),
+      within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
+        'button',
+        {
+          name: /old\(#Status\)/,
+        },
+      ),
     ).toBeInTheDocument()
+    await fireEvent.keyDown(document, { key: 'Escape' })
 
-    // Branch 1 For-Each sees added(#Checklist: Tasks) in Trigger Outputs
-    const act1 = firstNodeEl(container, `[data-node-id="${loop1.nodeId}"]`)
-    await fireEvent.click(act1)
+    // Branch 1 For-Each sees added(#Checklist: Tasks) in Connect a value
+    await clickPort(container, loop1.nodeId, 'in', 'list')
     expect(
-      within(
-        screen.getByRole('complementary', { name: /Inspector: For Each Loop/ }),
-      ).getByRole('button', {
-        name: /Insert added\(#Checklist: Tasks\) from Trigger Outputs/,
-      }),
+      within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
+        'button',
+        {
+          name: /added\(#Checklist: Tasks\)/,
+        },
+      ),
     ).toBeInTheDocument()
+    await fireEvent.keyDown(document, { key: 'Escape' })
 
     expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
     await fireEvent.click(
@@ -5059,8 +5164,8 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Confidence')
 
-    await clickPort(container, trig2Id, 'out', 'exec')
-    await clickPort(container, setId, 'in', 'exec')
+    await clickPort(container, trig2Id, 'out', 'out')
+    await clickPort(container, setId, 'in', 'gate')
 
     // 2. Live node error flags Set Value IMMEDIATELY without crashing or erasing old(#Status)!
     const setCardAfter = firstNodeEl(container, `[data-node-id="${setId}"]`)
@@ -5073,26 +5178,29 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     )
     expect(onsave).not.toHaveBeenCalled()
 
-    // 3. Data Pills MUST hide old/added/removed/edited AND show shared-branch note!
+    // 3. Inspector shows shared-branch note AND Connect a value MUST hide old/added/removed/edited!
     await fireEvent.click(setCardAfter)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
     expect(setInspector.textContent ?? '').toMatch(/Shared trigger branch/i)
+    await clickPort(container, setId, 'in', 'value')
+    const sharedPicker = screen.getByRole('dialog', { name: 'Connect a value' })
     expect(
-      within(setInspector).queryByRole('button', {
-        name: /Insert old\(#Status\)/,
+      within(sharedPicker).queryByRole('button', {
+        name: /old\(#Status\)/,
       }),
     ).toBeNull()
     expect(
-      within(setInspector).queryByRole('button', { name: /Insert added\(/ }),
+      within(sharedPicker).queryByRole('button', { name: /added\(/ }),
     ).toBeNull()
     expect(
-      within(setInspector).queryByRole('button', { name: /Insert removed\(/ }),
+      within(sharedPicker).queryByRole('button', { name: /removed\(/ }),
     ).toBeNull()
     expect(
-      within(setInspector).queryByRole('button', { name: /Insert edited\(/ }),
+      within(sharedPicker).queryByRole('button', { name: /edited\(/ }),
     ).toBeNull()
+    await fireEvent.keyDown(document, { key: 'Escape' })
 
     // 4. Disconnect the old(#Status) -> Set wire (preserves old(#Status) card), then try to reconnect via ports -> REFUSED!
     const oldValCard = [
@@ -5274,8 +5382,8 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     // 4. Configure a valid Name AND a valid Set Value (#Summary = "Hi"), wire Trigger -> Set, STILL WITHOUT picking a trigger event!
     const trigEl = firstNodeEl(container, '[data-category="trigger"]')
     const setEl = firstNodeEl(container, '[data-category="action"]')
-    await clickPort(container, nodeIdOf(trigEl), 'out', 'exec')
-    await clickPort(container, nodeIdOf(setEl), 'in', 'exec')
+    await clickPort(container, nodeIdOf(trigEl), 'out', 'out')
+    await clickPort(container, nodeIdOf(setEl), 'in', 'gate')
     await fireEvent.input(screen.getByLabelText('Name'), {
       target: { value: 'Forgot trigger' },
     })
@@ -5338,26 +5446,40 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
 
-    // Once trigger has an event, trailing `+ Add step` appears and wires Trigger -> Set!
-    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
+    // Add Set Value via Block Add Bar, wire Trigger -> Set:gate, pick integer #Progress, and enter incompatible string expression
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
         { name: /Set Value/ },
       ),
     )
+    const trigCard7b = firstNodeEl(container, '[data-category="trigger"]')
+    const setCard7b = firstNodeEl(container, '[data-category="action"]')
+    await clickPort(container, nodeIdOf(trigCard7b), 'out', 'out')
+    await clickPort(container, nodeIdOf(setCard7b), 'in', 'gate')
+    await fireEvent.click(setCard7b)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
+    // Wire string #Status into untyped Set Value, then switch target to integer #Progress -> immediate semantic error!
     await fireEvent.click(
-      within(setInspector).getByRole('button', { name: /Set target:/ }),
+      within(setInspector).getByRole('button', { name: /Connect a value/ }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
+        'button',
+        { name: /#Status text Triggered value/ },
+      ),
+    )
+    await fireEvent.click(setCard7b)
+    const setInspector2 = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    await fireEvent.click(
+      within(setInspector2).getByRole('button', { name: /Set target:/ }),
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Progress')
-    await fireEvent.click(
-      within(setInspector).getByRole('button', {
-        name: /Insert #Status from Trigger Outputs/,
-      }),
-    )
 
     // Real semantic type mismatch MUST surface immediately without waiting for Save!
     expect(container.querySelector('[data-category="action"]')).toHaveClass(
@@ -5436,10 +5558,9 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       name: /Inspector:/,
     })
     await fireEvent.click(
-      within(valInspector).getByRole('button', {
-        name: /Insert #Title from Page Values/,
-      }),
+      within(valInspector).getByRole('button', { name: /Change value/ }),
     )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Title')
     expect(snapshot()).toEqual(before)
     expect(
       container.querySelector(
@@ -5505,7 +5626,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       set: [setCard.style.left, setCard.style.top],
     }
     const execEdgeBefore = container.querySelector(
-      `[data-edge-id*="exec:${nodeIdOf(trig1)}:exec->${nodeIdOf(setCard)}:exec"]`,
+      `[data-edge-id*="bool:${nodeIdOf(trig1)}:out->${nodeIdOf(setCard)}:gate"]`,
     )
     expect(execEdgeBefore).not.toBeNull()
 
@@ -5521,7 +5642,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       ).getByRole('button', { name: /Trim spaces/i }),
     )
 
-    // Unrelated cards kept exact coordinates and Trigger 1 -> Set exec wire survived untouched!
+    // Unrelated cards kept exact coordinates and Trigger 1 -> Set When wire survived untouched!
     expect([trig1.style.left, trig1.style.top]).toEqual(posBefore.trig1)
     expect([trig2.style.left, trig2.style.top]).toEqual(posBefore.trig2)
     expect([gate.style.left, gate.style.top]).toEqual(posBefore.gate)
@@ -5529,7 +5650,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     expect([setCard.style.left, setCard.style.top]).toEqual(posBefore.set)
     expect(
       container.querySelector(
-        `[data-edge-id*="exec:${nodeIdOf(trig1)}:exec->${nodeIdOf(setCard)}:exec"]`,
+        `[data-edge-id*="bool:${nodeIdOf(trig1)}:out->${nodeIdOf(setCard)}:gate"]`,
       ),
     ).not.toBeNull()
 
@@ -5540,7 +5661,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     expect(analyzeDraft(onsave.mock.calls[0][0]).problems).toEqual([])
   })
 
-  it('8c. Empty unconfigured Trigger hides + Add step; configuring an event reveals it immediately', async () => {
+  it('8c. Floating trailing + Add step canvas button is omitted both before and after configuring a Trigger (wire-pull creation replaces it)', async () => {
     const blank: RulesDraft = {
       id: 'dr0077-empty-trigger-add-step',
       name: 'Empty trigger hide',
@@ -5572,7 +5693,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
 
-    expect(container.querySelectorAll('.flow-add-step-btn')).toHaveLength(1)
+    expect(container.querySelectorAll('.flow-add-step-btn')).toHaveLength(0)
   })
 
   it('8d. Condition inspector omits Available Data; pulling out from Condition Input opens Connect a value, spawns ValueSource + wire, and enforces FR-AUTO-236 shared-branch gating', async () => {
@@ -5931,11 +6052,15 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     expect(pqInspector.textContent ?? '').toContain(
       'Fetch current city weather',
     )
-    // Wire `#Title` as city arg via Data Pill, and extract `summary` field!
+    // Wire `#Title` as city arg via Connect a value…, and extract `summary` field!
     await fireEvent.click(
-      within(pqInspector).getByRole('button', {
-        name: /Insert #Title from Page Values/,
-      }),
+      within(pqInspector).getByRole('button', { name: /Connect a value/ }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
+        'button',
+        { name: /#Title/ },
+      ),
     )
     await fireEvent.change(
       within(pqInspector).getByLabelText('Field (optional)'),
@@ -5949,14 +6074,21 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     await clickPort(container, pqId, 'out', 'out')
     await clickPort(container, setId, 'in', 'value')
 
-    // 2. Also add a Plugin Call after Set Value via trailing `+ Add step` -> Plugin Call
-    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
+    // 2. Also add a Plugin Call after Set Value via Add Plugin -> Plugin Call and wire Set.then -> Call.gate
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
         { name: /Plugin Call/ },
       ),
     )
+    const callCard = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="plugin"]'),
+    ].find((el) => el.dataset.nodeId !== pqId)
+    if (!callCard) throw new Error('expected Plugin Call card')
+    await clickPort(container, setId, 'out', 'then')
+    await clickPort(container, nodeIdOf(callCard), 'in', 'gate')
+    await fireEvent.click(callCard)
     const callInspector = screen.getByRole('complementary', {
       name: /Inspector: Plugin Call/,
     })
@@ -6341,12 +6473,12 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       top: trigCard.style.top,
     }
 
-    // 1. Drag from Trigger `exec` output port into empty canvas space
-    const execOut = container.querySelector<HTMLButtonElement>(
-      `[data-port-node-id="${trigId}"][data-port-side="out"][data-port-id="exec"]`,
+    // 1. Drag from Trigger `When` (`out`) output port into empty canvas space
+    const whenOut = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${trigId}"][data-port-side="out"][data-port-id="out"]`,
     )
-    if (!execOut) throw new Error('expected Trigger exec output port')
-    await fireEvent.pointerDown(execOut, {
+    if (!whenOut) throw new Error('expected Trigger When output port')
+    await fireEvent.pointerDown(whenOut, {
       button: 0,
       pointerId: 51,
       clientX: 300,
@@ -6373,15 +6505,13 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       within(dropDialog).getByRole('button', { name: /Set Value/ }),
     )
 
-    // Set Value spawned and wired to Trigger:exec; Trigger moved 0px!
+    // Set Value spawned and wired to Trigger:out -> Set:gate; Trigger moved 0px!
     const setCard = firstNodeEl(container, '[data-category="action"]')
     const setId = nodeIdOf(setCard)
     expect(trigCard.style.left).toBe(trigPosBefore.left)
     expect(trigCard.style.top).toBe(trigPosBefore.top)
     expect(
-      container.querySelector(
-        `[data-edge-id*="${trigId}:exec->${setId}:exec"]`,
-      ),
+      container.querySelector(`[data-edge-id*="${trigId}:out->${setId}:gate"]`),
     ).not.toBeNull()
 
     // 2. Drag backward from Set Value `When` (`gate`) bool input into empty space -> create Condition wired to Set:gate!

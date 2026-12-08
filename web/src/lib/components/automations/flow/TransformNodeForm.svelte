@@ -58,7 +58,7 @@
     onchange: (next: TransformNode) => void
     ondisconnect?: (edgeId: string) => void
     onselectnode?: (nodeId: string) => void
-    onactivate?: (insert: (ref: ValueRef) => void, expected: DslType | null, label: string) => void
+    onrequestvalue?: (portId: string, anchor?: HTMLElement) => void
   }
 
   let {
@@ -72,7 +72,7 @@
     onchange,
     ondisconnect,
     onselectnode,
-    onactivate,
+    onrequestvalue,
   }: Props = $props()
 
   const uid = $props.id()
@@ -342,6 +342,7 @@
   {#if node.config.kind === 'filter_rows'}
     {@const cfg = node.config}
     {@const wiredSrc = wiredPort('source')}
+    {@const filterFields = fieldsOfSource(effectiveTransformSource(graph, node))}
     <div class="flow-field">
       <label for={`${uid}-tx-filter-src`}>Table or list</label>
       {#if wiredSrc}
@@ -366,7 +367,7 @@
             </button>
           {/if}
         </div>
-      {:else}
+      {:else if cfg.source}
         <select
           id={`${uid}-tx-filter-src`}
           {disabled}
@@ -381,6 +382,24 @@
             <option value={JSON.stringify(pill.ref)}>{pill.label} ({pill.typeLabel})</option>
           {/each}
         </select>
+      {:else}
+        <div class="flow-wired-guidance">
+          <p class="muted small">
+            Plug a table, checklist, or list block into List on the canvas, or drag left from List
+            to pick one.
+          </p>
+          {#if !disabled && onrequestvalue}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={(event) => onrequestvalue('source', event.currentTarget)}
+              >
+                <Icon name="plus" size={12} /> Connect a value…
+              </button>
+            </div>
+          {/if}
+        </div>
       {/if}
     </div>
 
@@ -399,12 +418,13 @@
       group={cfg.predicate}
       {graph}
       {values}
+      {pills}
+      rowFields={filterFields}
       {catalog}
       exprContext={{ ...exprContext, item: cfg.itemName || 'row' }}
       {disabled}
       heading="Keep rows matching"
       onchange={(predicate) => setConfig({ ...cfg, predicate })}
-      {onactivate}
     />
   {:else if node.config.kind === 'column_aggregate'}
     {@const cfg = node.config}
@@ -448,7 +468,7 @@
             </button>
           {/if}
         </div>
-      {:else}
+      {:else if cfg.source}
         <select
           id={`${uid}-tx-agg-src`}
           {disabled}
@@ -468,6 +488,24 @@
             <option value={JSON.stringify(pill.ref)}>{pill.label} ({pill.typeLabel})</option>
           {/each}
         </select>
+      {:else}
+        <div class="flow-wired-guidance">
+          <p class="muted small">
+            Plug a table, checklist, or list block into List on the canvas, or drag left from List
+            to pick one.
+          </p>
+          {#if !disabled && onrequestvalue}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={(event) => onrequestvalue('source', event.currentTarget)}
+              >
+                <Icon name="plus" size={12} /> Connect a value…
+              </button>
+            </div>
+          {/if}
+        </div>
       {/if}
     </div>
 
@@ -556,8 +594,8 @@
 
     {#if effectiveSource}
       <p class="muted small" style="margin: 0;">
-        Compiles inline from <code>{valueRefLabel(effectiveSource, values, graph)}</code> and exposes
-        a <strong>{typeLabel(node.outputType ?? { type: 'any' })}</strong> Data Pill to downstream steps.
+        Computes from <code>{valueRefLabel(effectiveSource, values, graph)}</code> and outputs a
+        <strong>{typeLabel(node.outputType ?? { type: 'any' })}</strong> wire for downstream blocks.
       </p>
     {/if}
   {:else if node.config.kind === 'math'}
@@ -625,10 +663,11 @@
         expectedType={{ type: 'float' }}
         {values}
         {graph}
+        {pills}
         {exprContext}
         {disabled}
+        onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('left', anchor) : undefined}
         onchange={(left) => setConfig({ ...cfg, left })}
-        {onactivate}
       />
     {/if}
     {#if opMeta.arity === 'binary'}
@@ -664,10 +703,11 @@
           expectedType={{ type: 'float' }}
           {values}
           {graph}
+          {pills}
           {exprContext}
           {disabled}
+          onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('right', anchor) : undefined}
           onchange={(right) => setConfig({ ...cfg, right })}
-          {onactivate}
         />
       {/if}
     {:else if opMeta.arity === 'ternary'}
@@ -703,10 +743,11 @@
           expectedType={{ type: 'float' }}
           {values}
           {graph}
+          {pills}
           {exprContext}
           {disabled}
+          onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('min', anchor) : undefined}
           onchange={(min) => setConfig({ ...cfg, min })}
-          {onactivate}
         />
       {/if}
       {#if wiredMax}
@@ -741,10 +782,11 @@
           expectedType={{ type: 'float' }}
           {values}
           {graph}
+          {pills}
           {exprContext}
           {disabled}
+          onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('max', anchor) : undefined}
           onchange={(max) => setConfig({ ...cfg, max })}
-          {onactivate}
         />
       {/if}
     {/if}
@@ -796,10 +838,11 @@
         expectedType={{ type: 'string' }}
         {values}
         {graph}
+        {pills}
         {exprContext}
         {disabled}
+        onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('input', anchor) : undefined}
         onchange={(input) => setConfig({ ...cfg, input })}
-        {onactivate}
       />
     {/if}
   {:else if node.config.kind === 'date_calc'}
@@ -852,10 +895,11 @@
         expectedType={{ type: 'time' }}
         {values}
         {graph}
+        {pills}
         {exprContext}
         {disabled}
+        onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('base', anchor) : undefined}
         onchange={(base) => setConfig({ ...cfg, base })}
-        {onactivate}
       />
     {/if}
     {#if opMeta.takesAmount}
@@ -891,10 +935,11 @@
           expectedType={{ type: 'integer' }}
           {values}
           {graph}
+          {pills}
           {exprContext}
           {disabled}
+          onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('amount', anchor) : undefined}
           onchange={(amount) => setConfig({ ...cfg, amount })}
-          {onactivate}
         />
       {/if}
     {/if}
@@ -996,15 +1041,18 @@
               expectedType={param.type}
               {values}
               {graph}
+              {pills}
               {exprContext}
               {disabled}
               allowTemplate={param.type.type === 'string'}
+              onconnectvalue={onrequestvalue
+                ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor)
+                : undefined}
               onchange={(slot) => {
                 const args = activeFn.params.map((_, i) => cfg.args[i] ?? { kind: 'empty' as const })
                 args[paramIdx] = slot
                 setConfig({ ...cfg, args })
               }}
-              {onactivate}
             />
           {/if}
         {/each}

@@ -1,9 +1,9 @@
 <!--
   @component
   Typed `SlotValue` input editor shared across Condition, Transform, Action,
-  and Plugin Call forms (DR-0076, FR-AUTO-230, FR-AUTO-233).
-  Supports literal entry matched to `expectedType`, bound Data Pill chips
-  (click or drag-and-drop), visual `TemplatePillInput`, Clear `()`, and a
+  and Plugin Call forms (DR-0077, FR-AUTO-230, FR-AUTO-233).
+  Supports literal entry matched to `expectedType`, wire-driven Value block
+  spawning via `onconnectvalue`, visual `TemplatePillInput`, Clear `()`, and a
   per-field `"Expression"` escape hatch backed by `ExpressionDocumentField`.
 -->
 <script lang="ts">
@@ -17,16 +17,15 @@
   import { type DslType, typeLabel } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
+    type DataPill,
     type FlowGraph,
     isTypeCompatible,
     type LiteralValueType,
     resolveValueRefType,
     type SlotValue,
-    type ValueRef,
     valueRefLabel,
   } from '@/lib/models/flowGraph'
   import { memberDisplayName } from '@/lib/models/users'
-  import { parseDroppedValueRef } from './DataPillDrawer.svelte'
   import TemplatePillInput from './TemplatePillInput.svelte'
 
   export interface FlowExpressionContext {
@@ -42,13 +41,14 @@
     expectedType: DslType | null
     values: ExpressionValues
     graph: FlowGraph
+    pills?: readonly DataPill[]
     exprContext: FlowExpressionContext
     disabled?: boolean
     allowTemplate?: boolean
     allowClear?: boolean
     placeholder?: string
     onchange: (next: SlotValue) => void
-    onactivate?: (insert: (ref: ValueRef) => void, expected: DslType | null, label: string) => void
+    onconnectvalue?: (anchor: HTMLElement) => void
   }
 
   let {
@@ -57,19 +57,18 @@
     expectedType,
     values,
     graph,
+    pills = [],
     exprContext,
     disabled = false,
     allowTemplate = false,
     allowClear = false,
     placeholder = '',
     onchange,
-    onactivate,
+    onconnectvalue,
   }: Props = $props()
 
   const uid = $props.id()
   const names = $derived(valueNames(values))
-  let dragOver = $state(false)
-  let templateInput = $state<TemplatePillInput | null>(null)
 
   const literalType = $derived.by((): LiteralValueType => {
     if (expectedType && expectedType.type !== 'any') {
@@ -112,20 +111,6 @@
     if (value.kind === 'clear') return 'clear'
     return 'value'
   })
-
-  function activateForPill(): void {
-    onactivate?.(
-      (ref) => {
-        if (value.kind === 'template' && templateInput) {
-          templateInput.insertRef(ref)
-        } else {
-          onchange({ kind: 'ref', ref })
-        }
-      },
-      expectedType,
-      label,
-    )
-  }
 
   function switchMode(mode: Mode): void {
     if (disabled || mode === activeMode) return
@@ -180,40 +165,9 @@
     }
     onchange({ kind: 'literal', valueType: literalType, value: text })
   }
-
-  function handleDragOver(event: DragEvent): void {
-    if (disabled || activeMode === 'expr' || activeMode === 'clear') return
-    event.preventDefault()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
-    dragOver = true
-  }
-
-  function handleDrop(event: DragEvent): void {
-    dragOver = false
-    if (disabled || activeMode === 'expr' || activeMode === 'clear') return
-    const raw =
-      event.dataTransfer?.getData('application/x-planrs-pill') ||
-      event.dataTransfer?.getData('text/plain') ||
-      ''
-    const ref = parseDroppedValueRef(raw)
-    if (!ref) return
-    event.preventDefault()
-    if (value.kind === 'template' && templateInput) {
-      templateInput.insertRef(ref)
-    } else {
-      onchange({ kind: 'ref', ref })
-    }
-  }
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div
-  class="flow-field flow-drop-target"
-  class:drag-over={dragOver}
-  ondragover={handleDragOver}
-  ondragleave={() => (dragOver = false)}
-  ondrop={handleDrop}
->
+<div class="flow-field">
   <div class="flow-inspector-section-head">
     <label for={`${uid}-input`}>{label}</label>
     <div class="flow-mode-tabs" role="group" aria-label={`${label} input mode`}>
@@ -281,16 +235,14 @@
     <p class="muted small" style="margin: 0;">Clears the target value (sets it to empty).</p>
   {:else if value.kind === 'template'}
     <TemplatePillInput
-      bind:this={templateInput}
       id={`${uid}-input`}
       segments={value.segments}
       {values}
       {graph}
+      {pills}
       ariaLabel={label}
       {disabled}
       onchange={(segments) => onchange({ kind: 'template', segments })}
-      onfocusfield={activateForPill}
-      ondropref={parseDroppedValueRef}
     />
   {:else if value.kind === 'ref'}
     {@const refType = resolveValueRefType(value.ref, graph, values, pluginCatalogState.catalog)}
@@ -308,10 +260,9 @@
           ? `Type mismatch: ${valueRefLabel(value.ref, values, graph)} is ${refTypeText}, expected ${typeLabel(expectedType)}`
           : undefined}
         aria-label={!refCompatible && expectedType
-          ? `${label}: bound to ${valueRefLabel(value.ref, values, graph)} (${refTypeText} — incompatible, expects ${typeLabel(expectedType)}). Click to replace with a Data Pill.`
-          : `${label}: bound to ${valueRefLabel(value.ref, values, graph)} (${refTypeText}). Click to replace with a Data Pill.`}
-        onfocus={activateForPill}
-        onclick={activateForPill}
+          ? `${label}: bound to ${valueRefLabel(value.ref, values, graph)} (${refTypeText} — incompatible, expects ${typeLabel(expectedType)}).`
+          : `${label}: bound to ${valueRefLabel(value.ref, values, graph)} (${refTypeText}).`}
+        onclick={(event) => onconnectvalue?.(event.currentTarget)}
       >
         <span>{valueRefLabel(value.ref, values, graph)}</span>
         {#if refType.type !== 'any'}
@@ -337,7 +288,6 @@
         aria-label={label}
         {disabled}
         value={matchingLiteralValue('boolean')}
-        onfocus={activateForPill}
         onchange={(event) => {
           const v = event.currentTarget.value
           if (v === '') onchange({ kind: 'empty' })
@@ -355,7 +305,6 @@
       aria-label={label}
       {disabled}
       value={matchingLiteralValue('user')}
-      onfocus={activateForPill}
       onchange={(event) => handleLiteralChange(event.currentTarget.value)}
     >
       <option value="">Pick a member…</option>
@@ -370,7 +319,6 @@
       aria-label={label}
       {disabled}
       value={matchingLiteralValue('date')}
-      onfocus={activateForPill}
       oninput={(event) => handleLiteralChange(event.currentTarget.value)}
     />
   {:else if literalType === 'integer' || literalType === 'float'}
@@ -380,9 +328,8 @@
       step={literalType === 'integer' ? '1' : 'any'}
       aria-label={label}
       {disabled}
-      placeholder={placeholder || 'Enter number or click a Data Pill…'}
+      placeholder={placeholder || 'Enter number or wire a Value block…'}
       value={matchingLiteralValue(literalType)}
-      onfocus={activateForPill}
       oninput={(event) => handleLiteralChange(event.currentTarget.value)}
     />
   {:else}
@@ -391,10 +338,21 @@
       type="text"
       aria-label={label}
       {disabled}
-      placeholder={placeholder || 'Type a value or click/drop a Data Pill…'}
+      placeholder={placeholder || 'Type a value or wire a Value block…'}
       value={matchingLiteralValue('string')}
-      onfocus={activateForPill}
       oninput={(event) => handleLiteralChange(event.currentTarget.value)}
     />
+  {/if}
+
+  {#if !disabled && onconnectvalue && activeMode === 'value'}
+    <div>
+      <button
+        type="button"
+        class="secondary small"
+        onclick={(event) => onconnectvalue(event.currentTarget)}
+      >
+        <Icon name="plus" size={12} /> Connect a value…
+      </button>
+    </div>
   {/if}
 </div>

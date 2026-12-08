@@ -344,7 +344,7 @@ export type TransformConfig =
 // ---------------------------------------------------------------------------
 
 type PortSide = 'in' | 'out'
-export type PortKind = 'exec' | 'bool' | 'data'
+export type PortKind = 'bool' | 'data'
 
 /** One explicit named magnetic port on a canvas block (Postman Flows geometry). */
 export interface NodePort {
@@ -483,10 +483,10 @@ export type FlowNode =
   | AppendNode
   | CallNode
 
-/** Explicit port-to-port wire (1:1 with `StoredFlowEdge`). */
+/** Explicit port-to-port wire (1:1 with `StoredFlowEdge`; legacy `'exec'` migrates to `'bool'` on load). */
 export interface FlowEdge {
   id: string
-  kind: 'exec' | 'bool' | 'data'
+  kind: 'bool' | 'data'
   fromNodeId: string
   fromPortId: string
   toNodeId: string
@@ -1535,8 +1535,34 @@ export function logicGateInputIds(graph: FlowGraph, gateId: string): string[] {
   return entries.map((e) => e.nodeId)
 }
 
-/** Direct boolean guard root IDs wired into an Action node's `'gate'` (`When`) port. */
-export function directGateNodeIds(
+/** True when `nodeId` is a `TriggerNode` or reaches at least one `TriggerNode` backward along `bool` (`When`) edges. */
+export function nodeHasUpstreamTrigger(
+  graph: FlowGraph,
+  nodeId: string,
+): boolean {
+  const start = graph.nodes[nodeId]
+  if (!start || graph.mode === 'formula') return false
+  const rootId = start.parentLoopId ?? start.id
+  const visited = new Set<string>([rootId])
+  const queue = [rootId]
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined) break
+    const cn = graph.nodes[cur]
+    if (cn?.kind === 'trigger') return true
+    for (const edge of graph.edges) {
+      if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
+      if (!visited.has(edge.fromNodeId)) {
+        visited.add(edge.fromNodeId)
+        queue.push(edge.fromNodeId)
+      }
+    }
+  }
+  return false
+}
+
+/** Direct boolean guard root IDs wired into a node's `'gate'` (`When`) port. */
+function directGateNodeIds(
   graph: FlowGraph,
   actionNodeId: string,
 ): string[] {
@@ -1558,6 +1584,16 @@ export function directGateNodeIds(
     }
   }
   return out
+}
+
+/** Direct pure (non-trigger-bearing) boolean guard roots wired into a node's `'gate'` (`When`) port. */
+export function directPureGuardNodeIds(
+  graph: FlowGraph,
+  nodeId: string,
+): string[] {
+  return directGateNodeIds(graph, nodeId).filter(
+    (gid) => !nodeHasUpstreamTrigger(graph, gid),
+  )
 }
 
 /** Resolves the `ValueRef` carried by an explicit `data` edge from its source node & port. */
@@ -2005,8 +2041,8 @@ export function resolvePortExpectedType(
 
 /**
  * Returns the sorted, deduplicated IDs of all `TriggerNode` blocks reaching
- * `nodeId` via explicit `exec` (and for guards/data blocks, downstream
- * guarded/consuming Actions).
+ * `nodeId` via explicit `bool` (`When`) wires (and for pure guards/data blocks,
+ * via downstream guarded/consuming blocks).
  */
 export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
   const node = graph.nodes[nodeId]
@@ -2014,8 +2050,8 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
 
   if (node.kind === 'trigger') return [node.id]
 
-  const triggersForAction = (startActionId: string): Set<string> => {
-    const start = graph.nodes[startActionId]
+  const reverseBoolTriggers = (startId: string): Set<string> => {
+    const start = graph.nodes[startId]
     if (!start) return new Set()
     const rootId = start.parentLoopId ?? start.id
     const found = new Set<string>()
@@ -2030,7 +2066,7 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
         continue
       }
       for (const edge of graph.edges) {
-        if (edge.kind !== 'exec' || edge.toNodeId !== cur) continue
+        if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
         if (!visited.has(edge.fromNodeId)) {
           visited.add(edge.fromNodeId)
           queue.push(edge.fromNodeId)
@@ -2040,23 +2076,29 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     return found
   }
 
-  // Action or loop-body node -> reverse-BFS along `exec` edges
+  // Action or loop-body node -> reverse-BFS along `bool` (`When`) edges
   if (
     node.kind === 'set' ||
     node.kind === 'append' ||
     node.kind === 'for_each' ||
     node.kind === 'call'
   ) {
-    return [...triggersForAction(node.id)].sort(compareNodeIds)
+    return [...reverseBoolTriggers(node.id)].sort(compareNodeIds)
   }
 
   // Loop-local ValueSource inherits its enclosing For-Each's triggers
   if (node.parentLoopId) {
-    return [...triggersForAction(node.parentLoopId)].sort(compareNodeIds)
+    return [...reverseBoolTriggers(node.parentLoopId)].sort(compareNodeIds)
   }
 
-  // Condition / LogicGate / Transform / ValueSource -> forward-BFS along `data` & `bool` edges
-  // to all downstream Action nodes, then union their upstream triggers!
+  // Chained Condition / LogicGate with upstream Triggers on its own `When`/`In` ports
+  if (node.kind === 'condition' || node.kind === 'logic_gate') {
+    const direct = reverseBoolTriggers(node.id)
+    if (direct.size > 0) return [...direct].sort(compareNodeIds)
+  }
+
+  // Pure Condition / LogicGate / Transform / ValueSource -> forward-BFS along `data` & `bool`
+  // edges to downstream Trigger-bearing / Action nodes, then union their upstream triggers!
   const found = new Set<string>()
   const visited = new Set<string>([node.id])
   const queue = [node.id]
@@ -2071,11 +2113,21 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
       cn.kind === 'for_each' ||
       cn.kind === 'call'
     ) {
-      for (const tid of triggersForAction(cn.id)) found.add(tid)
+      for (const tid of reverseBoolTriggers(cn.id)) found.add(tid)
       continue
     }
+    if (
+      cur !== node.id &&
+      (cn.kind === 'condition' || cn.kind === 'logic_gate')
+    ) {
+      const direct = reverseBoolTriggers(cn.id)
+      if (direct.size > 0) {
+        for (const tid of direct) found.add(tid)
+        continue
+      }
+    }
     for (const edge of graph.edges) {
-      if (edge.kind === 'exec' || edge.fromNodeId !== cur) continue
+      if (edge.fromNodeId !== cur) continue
       if (!visited.has(edge.toNodeId)) {
         visited.add(edge.toNodeId)
         queue.push(edge.toNodeId)
@@ -2156,7 +2208,7 @@ export function singleTriggerScope(
 
 /**
  * Returns all `CallNode`s strictly preceding `nodeId` in execution order
- * (earlier inner actions in the same `ForEach` + reverse `exec` ancestors).
+ * (earlier inner actions in the same `ForEach` + reverse `bool` (`When`) ancestors).
  */
 export function precedingCallNodes(
   graph: FlowGraph,
@@ -2174,7 +2226,7 @@ export function precedingCallNodes(
       const cur = queue.shift()
       if (cur === undefined) break
       for (const edge of graph.edges) {
-        if (edge.kind !== 'exec' || edge.toNodeId !== cur) continue
+        if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
         const fromId = edge.fromNodeId
         if (visited.has(fromId)) continue
         visited.add(fromId)
@@ -2794,16 +2846,38 @@ export function deserializeFlowGraph(
           }
   }
 
-  const edges: FlowEdge[] = stored.edges
-    .filter((e) => Boolean(nodes[e.fromNodeId] && nodes[e.toNodeId]))
-    .map((e) => ({
+  const seenEdgeKey = new Set<string>()
+  const edges: FlowEdge[] = []
+  for (const e of stored.edges) {
+    const fromN = nodes[e.fromNodeId]
+    const toN = nodes[e.toNodeId]
+    if (!fromN || !toN) continue
+    // Migrate legacy persisted `'exec'` wires seamlessly to unified `'bool'` (`When`) wires.
+    let kind: 'bool' | 'data'
+    let fromPortId = e.fromPortId
+    let toPortId = e.toPortId
+    if (e.kind === 'exec') {
+      kind = 'bool'
+      fromPortId =
+        fromN.kind === 'trigger' || fromN.kind === 'formula_source'
+          ? 'out'
+          : 'then'
+      toPortId = 'gate'
+    } else {
+      kind = e.kind
+    }
+    const key = `${kind}:${e.fromNodeId}:${fromPortId}->${e.toNodeId}:${toPortId}`
+    if (seenEdgeKey.has(key)) continue
+    seenEdgeKey.add(key)
+    edges.push({
       id: e.id,
-      kind: e.kind,
+      kind,
       fromNodeId: e.fromNodeId,
-      fromPortId: e.fromPortId,
+      fromPortId,
       toNodeId: e.toNodeId,
-      toPortId: e.toPortId,
-    }))
+      toPortId,
+    })
+  }
 
   // Enforce 1 trigger event per Trigger block: if an older persisted `flow` stored >1
   // event on one Trigger node, split extra events into sibling Trigger blocks wired identically.
@@ -2811,8 +2885,8 @@ export function deserializeFlowGraph(
     if (node.kind !== 'trigger' || node.events.length <= 1) continue
     const extraEvents = node.events.slice(1)
     node.events = [node.events[0]]
-    const outgoingExec = edges.filter(
-      (e) => e.kind === 'exec' && e.fromNodeId === node.id,
+    const outgoingWhen = edges.filter(
+      (e) => e.kind === 'bool' && e.fromNodeId === node.id,
     )
     extraEvents.forEach((ev, idx) => {
       maxId += 1
@@ -2824,17 +2898,17 @@ export function deserializeFlowGraph(
         pos: { x: node.pos.x, y: node.pos.y + 140 * (idx + 1) },
         events: [ev],
       }
-      for (const oe of outgoingExec) {
+      for (const oe of outgoingWhen) {
         edges.push({
           id: makeEdgeId(
-            'exec',
+            'bool',
             siblingId,
             oe.fromPortId,
             oe.toNodeId,
             oe.toPortId,
             edges,
           ),
-          kind: 'exec',
+          kind: 'bool',
           fromNodeId: siblingId,
           fromPortId: oe.fromPortId,
           toNodeId: oe.toNodeId,

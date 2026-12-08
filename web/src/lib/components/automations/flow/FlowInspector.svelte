@@ -1,20 +1,18 @@
 <!--
   @component
-  Right slide-over Node Inspector & Data-Mapping Drawer (DR-0077, FR-AUTO-229,
-  FR-AUTO-233, FR-AUTO-234, FR-AUTO-236, FR-AUTO-237). Docked sidebar on desktop
-  (>=1024px) and modal-like sheet overlay on narrow viewports (<1024px) with
-  Escape dismiss.
-  - Omits `DataPillDrawer` (`Available Data`) on `condition`, `trigger`,
-    `formula_source`, and `logic_gate` blocks (Conditions wire via canvas Value
-    blocks or pull-to-spawn Value picker).
-  - Reflects explicit canvas wires across Condition, Transform/Plugin Query,
-    Logic Gate, Value Source, and Action forms.
+  Right slide-over Node Inspector (DR-0077, FR-AUTO-229, FR-AUTO-233,
+  FR-AUTO-234, FR-AUTO-236, FR-AUTO-237). Docked sidebar on desktop (>=1024px)
+  and modal-like sheet overlay on narrow viewports (<1024px) with Escape dismiss.
+  - Wire-first inputs: no `Available Data` pill wall; every data input port
+    spawns/connects canvas Value blocks via pull-to-spawn wires or its inline
+    `Connect a value…` button.
+  - Singular-action block forms across Trigger, Value Source, Condition, Logic
+    Gate, Transform/Plugin Query, and Action nodes.
 -->
 <script lang="ts">
   import { onMount } from 'svelte'
   import type { PluginCatalog } from '@/lib/api/plugins'
   import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
-  import { announceStatus } from '@/lib/app/notices.svelte'
   import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type {
@@ -25,9 +23,7 @@
   } from '@/lib/models/automations'
   import {
     availableDataPills,
-    canConnectPorts,
     canMoveActionNode,
-    type DataPill,
     type FlowGraph,
     type FlowNode,
     isSharedTriggerBranch,
@@ -35,16 +31,13 @@
     MAX_EVENTS,
     MAX_FLOW_NODES,
     type TriggerNode,
-    targetExpectedType,
     triggerScopeOf,
     upstreamTriggerIds,
     type ValueRef,
-    valueRefCanonicalKey,
     valueRefLabel,
   } from '@/lib/models/flowGraph'
   import ActionNodeForm from './ActionNodeForm.svelte'
   import ConditionNodeForm from './ConditionNodeForm.svelte'
-  import DataPillDrawer from './DataPillDrawer.svelte'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
   import LogicGateNodeForm from './LogicGateNodeForm.svelte'
   import type { FlowExpressionContext } from './SlotValueField.svelte'
@@ -75,11 +68,6 @@
       toNodeId: string,
       toPortId: string,
     ) => void
-    onspawnvalueforport?: (
-      targetNodeId: string,
-      targetPortId: string,
-      ref: ValueRef,
-    ) => boolean
     onrequestvalue?: (
       targetNodeId: string,
       targetPortId: string,
@@ -112,7 +100,6 @@
     onrebindvalue,
     onsetgateop,
     onconnectports,
-    onspawnvalueforport,
     onrequestvalue,
     ondisconnectedge,
     onaddconditiontogate,
@@ -124,10 +111,6 @@
   }: Props = $props()
 
   let narrowViewport = $state(false)
-  let activeInsert = $state<((ref: ValueRef) => void) | null>(null)
-  let activeExpected = $state<DslType | null>(null)
-  let activeFieldLabel = $state<string | null>(null)
-  let lastNodeId = ''
 
   onMount(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
@@ -138,17 +121,6 @@
     }
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
-  })
-
-  // Reset active slot focus target when switching to another node.
-  $effect(() => {
-    const id = node?.id ?? ''
-    if (id !== lastNodeId) {
-      lastNodeId = id
-      activeInsert = null
-      activeExpected = null
-      activeFieldLabel = null
-    }
   })
 
   // Escape closes the narrow-screen overlay drawer.
@@ -179,50 +151,6 @@
     return isSharedTriggerBranch(graph, node.id) && !triggerScopeOf(graph, node.id, values)
   })
 
-  const defaultExpectedType = $derived.by((): DslType | null => {
-    if (!node) return null
-    if (node.kind === 'set' || node.kind === 'append') {
-      return targetExpectedType(node.target, node.kind, values)
-    }
-    if (node.kind === 'for_each') {
-      return { type: 'list', item: { type: 'record', fields: {} } }
-    }
-    if (node.kind === 'transform') {
-      if (node.config.kind === 'filter_rows' || node.config.kind === 'column_aggregate') {
-        return { type: 'list' }
-      }
-      if (node.config.kind === 'math') return { type: 'float' }
-      if (node.config.kind === 'date_calc') return { type: 'time' }
-      if (node.config.kind === 'string_op') return { type: 'string' }
-      if (node.config.kind === 'plugin_query' && catalog) {
-        const cfg = node.config
-        const plugin = catalog.plugins.find((p) => p.alias === cfg.pluginAlias)
-        const fn = plugin?.functions.find(
-          (f) => f.name === cfg.functionName && f.kind === 'query',
-        )
-        return fn?.params[0]?.type ?? null
-      }
-    }
-    if (node.kind === 'call' && catalog) {
-      const plugin = catalog.plugins.find((p) => p.alias === node.pluginAlias)
-      const fn = plugin?.functions.find((f) => f.name === node.functionName)
-      return fn?.params[0]?.type ?? null
-    }
-    return null
-  })
-
-  const effectiveExpectedType = $derived(activeExpected ?? defaultExpectedType)
-
-  // DR-0077: omit Available Data drawer on Condition (plug Value blocks / pull-to-spawn),
-  // Trigger, Formula Source, and Logic Gate inspectors.
-  const showPillsDrawer = $derived(
-    node !== null &&
-      node.kind !== 'trigger' &&
-      node.kind !== 'formula_source' &&
-      node.kind !== 'logic_gate' &&
-      node.kind !== 'condition',
-  )
-
   /** Graph-First reachability for Trigger inspector metadata (shared branches, plugin calls, event caps). */
   const triggerBranchMeta = $derived.by(() => {
     if (node?.kind !== 'trigger') {
@@ -235,14 +163,14 @@
         sharedSingleValue: false,
       }
     }
-    // BFS downstream along exec edges from this trigger
+    // BFS downstream along `bool` (`When`) edges from this trigger
     const downstream = new Set<string>()
     const queue = [node.id]
     while (queue.length > 0) {
       const cur = queue.shift()
       if (cur === undefined) break
       for (const e of graph.edges) {
-        if (e.kind === 'exec' && e.fromNodeId === cur && !downstream.has(e.toNodeId)) {
+        if (e.kind === 'bool' && e.fromNodeId === cur && !downstream.has(e.toNodeId)) {
           downstream.add(e.toNodeId)
           queue.push(e.toNodeId)
         }
@@ -278,7 +206,7 @@
           break
         }
         for (const e of graph.edges) {
-          if (e.kind !== 'exec' && e.toNodeId === cur && !seenData.has(e.fromNodeId)) {
+          if (e.toNodeId === cur && !seenData.has(e.fromNodeId)) {
             dataQueue.push(e.fromNodeId)
           }
         }
@@ -294,10 +222,10 @@
         occupiedSlots += Math.max(1, tn.events.length)
       }
     }
-    const hasOutgoingExec = graph.edges.some((e) => e.kind === 'exec' && e.fromNodeId === node.id)
+    const hasOutgoingWhen = graph.edges.some((e) => e.kind === 'bool' && e.fromNodeId === node.id)
     const canAddSharedTrigger =
       occupiedSlots < MAX_EVENTS && Object.keys(graph.nodes).length < MAX_FLOW_NODES
-    const canSplit = peerTriggerIds.size > 1 && hasOutgoingExec
+    const canSplit = peerTriggerIds.size > 1 && hasOutgoingWhen
     let sharedSingleValue = false
     if (peerTriggerIds.size > 1 && downstream.size > 0) {
       const firstDownstream = [...downstream][0]
@@ -357,170 +285,6 @@
       canLater,
     }
   })
-
-  function handleActivateSlot(
-    insert: (ref: ValueRef) => void,
-    expected: DslType | null,
-    label: string,
-  ): void {
-    activeInsert = insert
-    activeExpected = expected
-    activeFieldLabel = label
-  }
-
-  /** Wires an existing upstream node or spawns a canvas Value block for a direct single-slot port. */
-  function tryWireDirectPort(targetNode: FlowNode, portId: string, pill: DataPill): boolean {
-    if (pill.ref.kind === 'transform_output') {
-      const check = canConnectPorts(
-        graph,
-        pill.ref.nodeId,
-        'out',
-        targetNode.id,
-        portId,
-        values,
-        catalog,
-      )
-      if (!check.ok) return false
-      onconnectports(pill.ref.nodeId, 'out', targetNode.id, portId)
-      return true
-    }
-    if (pill.ref.kind === 'call_result' && !pill.ref.field && pill.sourceNodeId) {
-      const check = canConnectPorts(
-        graph,
-        pill.sourceNodeId,
-        'result',
-        targetNode.id,
-        portId,
-        values,
-        catalog,
-      )
-      if (!check.ok) return false
-      onconnectports(pill.sourceNodeId, 'result', targetNode.id, portId)
-      return true
-    }
-    // Reuse an existing ValueSourceNode with the exact same ref & scope if present
-    const targetKey = valueRefCanonicalKey(pill.ref)
-    const targetLoopScope =
-      pill.ref.kind === 'item_field' && targetNode.parentLoopId
-        ? targetNode.parentLoopId
-        : undefined
-    const existingVal = Object.values(graph.nodes).find(
-      (n) =>
-        n.kind === 'value_source' &&
-        (n.parentLoopId ?? undefined) === targetLoopScope &&
-        valueRefCanonicalKey(n.ref) === targetKey,
-    )
-    if (existingVal) {
-      const check = canConnectPorts(
-        graph,
-        existingVal.id,
-        'out',
-        targetNode.id,
-        portId,
-        values,
-        catalog,
-      )
-      if (check.ok) {
-        onconnectports(existingVal.id, 'out', targetNode.id, portId)
-        return true
-      }
-      return false
-    }
-    if (onspawnvalueforport) {
-      return onspawnvalueforport(targetNode.id, portId, pill.ref)
-    }
-    return false
-  }
-
-  /** Inserts a clicked Data Pill into the active field or wires/spawns onto the block's primary port. */
-  function handlePillInsert(pill: DataPill): void {
-    if (!node || !canEdit) return
-    if (node.kind === 'value_source') {
-      onrebindvalue(node.id, pill.ref)
-      announceStatus(`Rebound value input to ${pill.label}`)
-      return
-    }
-    if (activeInsert) {
-      activeInsert(pill.ref)
-      announceStatus(`Inserted ${pill.label} into ${activeFieldLabel ?? 'field'}`)
-      return
-    }
-    if (node.kind === 'set' || node.kind === 'append') {
-      if (
-        node.value.kind !== 'conditional' &&
-        node.value.kind !== 'template' &&
-        node.value.kind !== 'expr' &&
-        tryWireDirectPort(node, 'value', pill)
-      ) {
-        announceStatus(`Wired ${pill.label} to value`)
-        return
-      }
-      onupdate(node.id, (n) =>
-        n.kind === 'set' || n.kind === 'append' ? { ...n, value: { kind: 'ref', ref: pill.ref } } : n,
-      )
-      announceStatus(`Bound ${pill.label} to value`)
-    } else if (node.kind === 'for_each') {
-      if (node.list.kind !== 'expr' && tryWireDirectPort(node, 'list', pill)) {
-        announceStatus(`Wired ${pill.label} to loop list`)
-        return
-      }
-      onupdate(node.id, (n) =>
-        n.kind === 'for_each' ? { ...n, list: { kind: 'ref', ref: pill.ref } } : n,
-      )
-      announceStatus(`Bound ${pill.label} to loop list`)
-    } else if (node.kind === 'transform') {
-      const portId =
-        node.config.kind === 'filter_rows' || node.config.kind === 'column_aggregate'
-          ? 'source'
-          : node.config.kind === 'math'
-            ? 'left'
-            : node.config.kind === 'date_calc'
-              ? 'base'
-              : node.config.kind === 'string_op'
-                ? 'input'
-                : node.config.kind === 'plugin_query'
-                  ? 'arg:0'
-                  : null
-      if (portId && tryWireDirectPort(node, portId, pill)) {
-        announceStatus(`Wired ${pill.label} to transform`)
-        return
-      }
-      onupdate(node.id, (n) => {
-        if (n.kind !== 'transform') return n
-        if (n.config.kind === 'filter_rows' || n.config.kind === 'column_aggregate') {
-          return { ...n, config: { ...n.config, source: pill.ref } }
-        }
-        if (n.config.kind === 'math') {
-          return { ...n, config: { ...n.config, left: { kind: 'ref', ref: pill.ref } } }
-        }
-        if (n.config.kind === 'date_calc') {
-          return { ...n, config: { ...n.config, base: { kind: 'ref', ref: pill.ref } } }
-        }
-        if (n.config.kind === 'string_op') {
-          return { ...n, config: { ...n.config, input: { kind: 'ref', ref: pill.ref } } }
-        }
-        if (n.config.kind === 'plugin_query') {
-          const nextArgs = [...n.config.args]
-          nextArgs[0] = { kind: 'ref', ref: pill.ref }
-          return { ...n, config: { ...n.config, args: nextArgs } }
-        }
-        return n
-      })
-      announceStatus(`Bound ${pill.label} to transform`)
-    } else if (node.kind === 'call') {
-      if (tryWireDirectPort(node, 'arg:0', pill)) {
-        announceStatus(`Wired ${pill.label} to argument 1`)
-        return
-      }
-      onupdate(node.id, (n) => {
-        if (n.kind !== 'call') return n
-        const nextArgs = [...n.args]
-        nextArgs[0] = { kind: 'ref', ref: pill.ref }
-        return { ...n, args: nextArgs }
-      })
-      announceStatus(`Bound ${pill.label} to argument 1`)
-    }
-  }
 
   function iconFor(n: FlowNode): FlowIconName {
     switch (n.kind) {
@@ -683,17 +447,6 @@
         </div>
       {/if}
 
-      {#if showPillsDrawer}
-        <DataPillDrawer
-          {pills}
-          {values}
-          expectedType={effectiveExpectedType}
-          activeFieldLabel={node.kind === 'value_source' ? 'this value block' : activeFieldLabel}
-          disabled={!canEdit}
-          oninsert={handlePillInsert}
-        />
-      {/if}
-
       {#if node.kind === 'trigger'}
         <TriggerNodeForm
           {node}
@@ -740,6 +493,7 @@
           {node}
           {graph}
           {values}
+          {pills}
           {catalog}
           disabled={!canEdit}
           onrebind={(ref) => onrebindvalue(node.id, ref)}
@@ -761,7 +515,6 @@
           onrequestvalue={onrequestvalue
             ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
             : undefined}
-          onactivate={handleActivateSlot}
         />
       {:else if node.kind === 'logic_gate'}
         <LogicGateNodeForm
@@ -789,20 +542,25 @@
           onchange={(next) => onupdate(node.id, () => next)}
           ondisconnect={ondisconnectedge}
           {onselectnode}
-          onactivate={handleActivateSlot}
+          onrequestvalue={onrequestvalue
+            ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
+            : undefined}
         />
       {:else}
         <ActionNodeForm
           {node}
           {graph}
           {values}
+          {pills}
           {catalog}
           {exprContext}
           disabled={!canEdit}
           onchange={(next) => onupdate(node.id, () => next)}
           ondisconnect={ondisconnectedge}
           {onselectnode}
-          onactivate={handleActivateSlot}
+          onrequestvalue={onrequestvalue
+            ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
+            : undefined}
         />
       {/if}
     </div>

@@ -31,7 +31,6 @@
     operatorsForType,
     resolveSlotValueType,
     resolveValueRefType,
-    type ValueRef,
     valueRefLabel,
   } from '@/lib/models/flowGraph'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
@@ -47,7 +46,6 @@
     ondisconnect?: (edgeId: string) => void
     onselectnode?: (nodeId: string) => void
     onrequestvalue?: (portId: 'left' | 'right', anchor?: HTMLElement) => void
-    onactivate?: (insert: (ref: ValueRef) => void, expected: DslType | null, label: string) => void
   }
 
   let {
@@ -61,7 +59,6 @@
     ondisconnect,
     onselectnode,
     onrequestvalue,
-    onactivate,
   }: Props = $props()
 
   const uid = $props.id()
@@ -202,6 +199,7 @@
           {graph}
           {exprContext}
           {disabled}
+          onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('left', anchor) : undefined}
           onchange={(left) => {
             const nextLeftType = resolveSlotValueType(left, graph, values, catalog)
             const nextOps = operatorsForType(nextLeftType)
@@ -216,7 +214,6 @@
               right: nextSpec.takesRight ? row.right : { kind: 'empty' },
             })
           }}
-          {onactivate}
         />
       {:else}
         <div class="flow-wired-guidance">
@@ -305,7 +302,6 @@
           {exprContext}
           {disabled}
           onchange={(right) => onchange({ ...row, right })}
-          {onactivate}
         />
         {#if !disabled && onrequestvalue}
           <div>

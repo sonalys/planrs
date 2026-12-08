@@ -107,7 +107,7 @@
       category: 'action',
       icon: 'set',
       title: 'Set Value',
-      description: 'Write a literal, Data Pill, text template, If/Else value, or clear.',
+      description: 'Write a literal, wired value, text template, or clear.',
     },
     {
       kind: 'append',

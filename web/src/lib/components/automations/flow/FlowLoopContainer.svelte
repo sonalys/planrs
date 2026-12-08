@@ -75,7 +75,7 @@
   }: Props = $props()
 
   const extraLeftPorts = $derived(
-    ports.filter((p) => p.side === 'in' && p.id !== 'exec'),
+    ports.filter((p) => p.side === 'in' && p.id !== 'gate'),
   )
 
   const accessibleName = $derived(
@@ -169,7 +169,6 @@
       class="flow-port"
       class:flow-port-in={port.side === 'in'}
       class:flow-port-out={port.side === 'out'}
-      class:flow-port-exec={port.kind === 'exec'}
       class:flow-port-bool={port.kind === 'bool'}
       class:flow-port-data={port.kind === 'data'}
       class:port-compatible={state === 'compatible'}

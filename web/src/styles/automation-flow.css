@@ -48,10 +48,8 @@
   --flow-cat-value_source: var(--flow-type-default);
   --flow-cat-value_source-bg: var(--flow-type-default-bg);
 
-  --flow-edge-exec: var(--flow-cat-trigger);
-  --flow-edge-exec-active: var(--accent);
   --flow-edge-bool: var(--flow-cat-condition);
-  --flow-edge-bool-active: var(--flow-cat-action);
+  --flow-edge-bool-active: #8a4f0a;
   --flow-edge-data: var(--flow-type-default);
   --flow-edge-data-active: var(--accent);
 }
@@ -95,6 +93,7 @@
     --flow-type-object-bg: #392330;
     --flow-type-default: #9aa3b2;
     --flow-type-default-bg: #2e3138;
+    --flow-edge-bool-active: #f3c26f;
   }
 }
 
@@ -144,6 +143,7 @@
     --flow-type-object-bg: light-dark(#faedf4, #392330);
     --flow-type-default: light-dark(#5c6470, #9aa3b2);
     --flow-type-default-bg: light-dark(#f1f2f5, #2e3138);
+    --flow-edge-bool-active: light-dark(#8a4f0a, #f3c26f);
   }
 }
 
@@ -186,6 +186,7 @@
     --flow-type-object-bg: #392330;
     --flow-type-default: #9aa3b2;
     --flow-type-default-bg: #2e3138;
+    --flow-edge-bool-active: #f3c26f;
   }
 
   :root:has(> head > meta[name="color-scheme"][content="light"]) {
@@ -226,6 +227,7 @@
     --flow-type-object-bg: #faedf4;
     --flow-type-default: #5c6470;
     --flow-type-default-bg: #f1f2f5;
+    --flow-edge-bool-active: #8a4f0a;
   }
 }
 
@@ -597,16 +599,6 @@
   stroke-linejoin: round;
 }
 
-.flow-edge-exec {
-  stroke: var(--flow-edge-exec);
-  stroke-width: 2;
-}
-
-.flow-edge-exec.highlighted {
-  stroke: var(--flow-edge-exec-active);
-  stroke-width: 2.5;
-}
-
 .flow-edge-bool {
   stroke: var(--flow-edge-bool);
   stroke-width: 2;
@@ -675,8 +667,12 @@
 .flow-edge-hit {
   fill: none;
   stroke: transparent;
-  stroke-width: 14;
+  stroke-width: 18;
   pointer-events: stroke;
+}
+
+.flow-edge-hit.interactive {
+  cursor: pointer;
 }
 
 .flow-edge-type-pill {
@@ -692,26 +688,49 @@
   stroke-width: 1;
 }
 
-/* Inline '+' insert button and disconnect control on edges */
-.flow-edge-insert-btn,
-.flow-edge-disconnect-btn {
+/* Inline '+' splice and '×' disconnect controls: revealed only when hovering, touching, or focusing that wire */
+.flow-edge-actions {
+  --flow-edge-btn-size: 22px;
   position: absolute;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  min-inline-size: 22px;
-  min-block-size: 22px;
-  width: 22px;
-  height: 22px;
-  padding: 0;
+  gap: 4px;
+  padding: 6px;
   transform: translate(-50%, -50%);
+  z-index: 4;
+  opacity: 0;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-edge-actions.has-insert {
+  transform: translate(calc(-6px - var(--flow-edge-btn-size) / 2), -50%);
+}
+
+.flow-edge-actions.visible,
+.flow-edge-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.flow-edge-insert-btn,
+.flow-edge-disconnect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  min-inline-size: var(--flow-edge-btn-size);
+  min-block-size: var(--flow-edge-btn-size);
+  width: var(--flow-edge-btn-size);
+  height: var(--flow-edge-btn-size);
+  padding: 0;
   border: 1.5px solid var(--border-strong);
   border-radius: 50%;
   background: var(--page);
   color: var(--muted);
   cursor: pointer;
-  pointer-events: auto;
-  z-index: 4;
   box-shadow: var(--flow-card-shadow);
   -webkit-user-select: none;
   user-select: none;
@@ -730,11 +749,6 @@
   height: 20px;
   min-inline-size: 20px;
   min-block-size: 20px;
-  opacity: 0.72;
-}
-
-.flow-edge-disconnect-btn.offset-from-insert {
-  margin-inline-start: 24px;
 }
 
 .flow-edge-insert-btn:focus-visible,
@@ -743,7 +757,6 @@
   outline-offset: 2px;
   border-color: var(--accent);
   color: var(--accent);
-  opacity: 1;
 }
 
 @media (hover: hover) {
@@ -754,7 +767,6 @@
   }
 
   .flow-edge-disconnect-btn:hover {
-    opacity: 1;
     border-color: var(--bad);
     background: var(--bad-bg);
     color: var(--bad);
@@ -1249,10 +1261,6 @@
   transform: translate(50%, -50%);
 }
 
-.flow-port-exec {
-  border-color: var(--flow-edge-exec);
-}
-
 .flow-port-bool {
   border-color: var(--flow-edge-bool);
 }
@@ -1408,58 +1416,6 @@
   color: var(--muted);
   font-size: var(--text-sm);
   pointer-events: none;
-}
-
-/* Trailing "+ Add step" card button next to configured Trigger or exec-chain tails */
-.flow-add-step-btn {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  inline-size: max-content;
-  min-inline-size: 112px;
-  min-block-size: 36px;
-  padding: 6px 12px;
-  border: 1.5px dashed var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: color-mix(in oklab, var(--page) 88%, transparent);
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  z-index: 3;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.flow-add-step-btn > span {
-  display: inline-flex;
-  align-items: center;
-  line-height: 1;
-}
-
-.flow-add-step-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.flow-add-step-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-@media (hover: hover) {
-  .flow-add-step-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
 }
 
 /* Floating bottom bar: Zoom/Fit/Tidy + Postman-style Block Add Bar */
@@ -2012,64 +1968,7 @@
   outline-offset: 1px;
 }
 
-/* Data Pill Drawer inside Inspector */
-.flow-pills-drawer {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-}
-
-.flow-pills-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--page);
-}
-
-.flow-pills-search input {
-  flex: 1 1 auto;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-sm);
-}
-
-.flow-pills-search input:focus {
-  outline: none;
-}
-
-.flow-pills-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-
-.flow-pills-group-title {
-  margin: 0 0 4px;
-  font-size: var(--text-2xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.flow-pills-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
+/* Bound Data Pill chips inside SlotValueField */
 .flow-data-pill {
   display: inline-flex;
   align-items: center;
@@ -2460,9 +2359,10 @@
 @media (prefers-reduced-motion: no-preference) {
   .flow-node,
   .flow-edge-path,
+  .flow-edge-actions,
   .flow-edge-insert-btn,
+  .flow-edge-disconnect-btn,
   .flow-tool-btn,
-  .flow-add-step-btn,
   .flow-data-pill {
     transition:
       border-color 140ms ease,
@@ -2482,16 +2382,27 @@
 
 /* Coarse pointers (touch): enlarge interactive target sizes & hide keyboard keycaps (FR-CANVAS-216) */
 @media (pointer: coarse) {
+  .flow-edge-hit {
+    stroke-width: 28;
+  }
+
+  .flow-edge-actions {
+    --flow-edge-btn-size: 36px;
+    gap: 6px;
+  }
+
   .flow-tool-btn,
   .flow-node-action-btn,
   .flow-edge-insert-btn,
   .flow-edge-disconnect-btn {
     min-inline-size: 36px;
     min-block-size: 36px;
+    width: 36px;
+    height: 36px;
   }
 
-  .flow-edge-disconnect-btn.offset-from-insert {
-    margin-inline-start: 40px;
+  .flow-tool-btn {
+    width: auto;
   }
 
   .flow-tool-btn.has-key {
@@ -2526,7 +2437,6 @@
   .flow-inspector,
   .flow-data-pill,
   .flow-pill,
-  .flow-add-step-btn,
   .flow-edge-insert-btn,
   .flow-edge-disconnect-btn,
   .flow-wired-pill-row,
@@ -2548,13 +2458,11 @@
     outline: 2px solid Highlight;
   }
 
-  .flow-edge-exec,
   .flow-edge-bool,
   .flow-edge-data {
     stroke: CanvasText;
   }
 
-  .flow-edge-exec.highlighted,
   .flow-edge-bool.highlighted,
   .flow-edge-data.highlighted {
     stroke: Highlight;

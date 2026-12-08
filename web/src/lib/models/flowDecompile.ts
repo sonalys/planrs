@@ -1813,7 +1813,7 @@ export function hydrateFlowGraph(
         }
         nodes[aId] = loopNode
         for (let i = 0; i < bodyNodeIds.length - 1; i += 1) {
-          pushEdge('exec', bodyNodeIds[i], 'exec', bodyNodeIds[i + 1], 'exec')
+          pushEdge('bool', bodyNodeIds[i], 'then', bodyNodeIds[i + 1], 'gate')
         }
         actionIds.push(aId)
         return
@@ -1841,18 +1841,32 @@ export function hydrateFlowGraph(
 
     for (const tx of ctx.transforms) nodes[tx.id] = tx
 
-    // Explicit `exec` edges: Trigger(s) -> Action 0 -> Action 1 -> ...
+    // Explicit `bool` (`When`) edges:
+    // - 1 atomic Condition guard: Trigger(s) -> Condition (When) -> Action 0 (When)
+    // - 0 guards or LogicGate guards: Trigger(s) -> Action 0 (When) + guard(s) -> Action 0 (When)
+    // - Sequential Actions: Action i (Then) -> Action i+1 (When)
     if (actionIds.length > 0) {
       const firstAct = actionIds[0]
-      for (const tid of triggerIds) {
-        pushEdge('exec', tid, 'exec', firstAct, 'exec')
+      if (
+        triggerIds.length > 0 &&
+        boolRootIds.length === 1 &&
+        nodes[boolRootIds[0]]?.kind === 'condition'
+      ) {
+        const condId = boolRootIds[0]
+        for (const tid of triggerIds) {
+          pushEdge('bool', tid, 'out', condId, 'gate')
+        }
+        pushEdge('bool', condId, 'out', firstAct, 'gate')
+      } else {
+        for (const tid of triggerIds) {
+          pushEdge('bool', tid, 'out', firstAct, 'gate')
+        }
+        for (const rootId of boolRootIds) {
+          pushEdge('bool', rootId, 'out', firstAct, 'gate')
+        }
       }
       for (let i = 0; i < actionIds.length - 1; i += 1) {
-        pushEdge('exec', actionIds[i], 'exec', actionIds[i + 1], 'exec')
-      }
-      // Explicit `bool` guard edges: root(s) -> Action 0 `gate`
-      for (const rootId of boolRootIds) {
-        pushEdge('bool', rootId, 'out', firstAct, 'gate')
+        pushEdge('bool', actionIds[i], 'then', actionIds[i + 1], 'gate')
       }
     }
 

@@ -513,29 +513,88 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       /^url\(#.+-arrow-data-number\)$/,
     )
 
-    // 1c. Strictly 1 Tidy layout button in Canvas Controls (zero duplicates)
+    // 1c. Strictly 1 Tidy layout button in Canvas Controls (zero duplicates), zero floating `+ Add step`
+    // buttons, and zero legacy `exec` (`Run`) wires!
     expect(
       container.querySelectorAll('button[aria-label="Tidy layout"]').length,
     ).toBe(1)
+    expect(container.querySelectorAll('.flow-add-step-btn').length).toBe(0)
+    expect(container.querySelectorAll('.flow-edge-exec').length).toBe(0)
 
-    // 1d. Real pixel vertical center alignment (<= 1.5px) for `+ Add step` & bottom bar `+ Trigger`
-    const addStepBtn =
-      container.querySelector<HTMLButtonElement>('.flow-add-step-btn')
-    if (!addStepBtn) throw new Error('expected trailing + Add step button')
-    const addStepSvg = addStepBtn.querySelector('svg')
-    const addStepText = addStepBtn.querySelector('span')
-    if (!addStepSvg || !addStepText)
-      throw new Error('expected icon + label in + Add step')
-    const addSvgRect = addStepSvg.getBoundingClientRect()
-    const addTextRect = addStepText.getBoundingClientRect()
-    expect(
-      Math.abs(
-        addSvgRect.top +
-          addSvgRect.height / 2 -
-          (addTextRect.top + addTextRect.height / 2),
-      ),
-    ).toBeLessThanOrEqual(1.5)
+    // 1d. Condition / `When` (`bool`) wires stay amber/yellow in BOTH resting and highlighted states (never green!)
+    const boolEdge = container.querySelector<SVGPathElement>(
+      'path.flow-edge-bool',
+    )
+    if (!boolEdge) throw new Error('expected boolean When wire')
+    const parseRgb = (color: string): [number, number, number] => {
+      const m = /rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)/.exec(color)
+      if (!m) throw new Error(`unexpected rgb color: ${color}`)
+      return [Number(m[1]), Number(m[2]), Number(m[3])]
+    }
+    const [restR, restG, restB] = parseRgb(getComputedStyle(boolEdge).stroke)
+    expect(restR).toBeGreaterThan(restG)
+    expect(restR).toBeGreaterThan(restB)
 
+    // Hovering this arrow reveals ONLY this arrow's `+`/`×` controls AND highlights the wire in amber (NOT green!)
+    const actionPills = [
+      ...container.querySelectorAll<HTMLElement>('.flow-edge-actions'),
+    ]
+    expect(actionPills.length).toBeGreaterThanOrEqual(4)
+    for (const pill of actionPills) {
+      expect(getComputedStyle(pill).opacity).toBe('0')
+      expect(getComputedStyle(pill).pointerEvents).toBe('none')
+    }
+    const targetEdgeId = boolEdge.dataset.edgeId
+    if (!targetEdgeId) throw new Error('expected bool edge id')
+    const hitPath = container.querySelector<SVGPathElement>(
+      `[data-edge-hit-id="${CSS.escape(targetEdgeId)}"]`,
+    )
+    const targetActions = container.querySelector<HTMLElement>(
+      `[data-edge-actions-id="${CSS.escape(targetEdgeId)}"]`,
+    )
+    if (!hitPath || !targetActions)
+      throw new Error('expected hit path and edge actions')
+    hitPath.dispatchEvent(
+      new PointerEvent('pointerenter', {
+        bubbles: true,
+        pointerType: 'mouse',
+      }),
+    )
+    await nextFrame()
+    expect(boolEdge.classList.contains('highlighted')).toBe(true)
+    const [hiR, hiG, hiB] = parseRgb(getComputedStyle(boolEdge).stroke)
+    expect(hiR).toBeGreaterThan(hiG)
+    expect(hiR).toBeGreaterThan(hiB)
+    expect(targetActions.classList.contains('visible')).toBe(true)
+    expect(getComputedStyle(targetActions).pointerEvents).toBe('auto')
+    for (const other of actionPills) {
+      if (other === targetActions) continue
+      expect(other.classList.contains('visible')).toBe(false)
+      expect(getComputedStyle(other).pointerEvents).toBe('none')
+    }
+    // Touching another wire reveals ONLY that wire's controls and tapping outside dismisses it!
+    hitPath.dispatchEvent(
+      new PointerEvent('pointerleave', { bubbles: true, pointerType: 'mouse' }),
+    )
+    await new Promise((r) => setTimeout(r, 160))
+    await nextFrame()
+    expect(targetActions.classList.contains('visible')).toBe(false)
+    hitPath.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        pointerType: 'touch',
+      }),
+    )
+    await nextFrame()
+    expect(targetActions.classList.contains('visible')).toBe(true)
+    window.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+    )
+    await nextFrame()
+    expect(targetActions.classList.contains('visible')).toBe(false)
+
+    // 1e. Real pixel vertical center alignment (<= 1.5px) for bottom bar `+ Trigger`
     const triggerBarBtn = container.querySelector<HTMLButtonElement>(
       '.flow-block-bar button[aria-label="Add Trigger"]',
     )
@@ -959,13 +1018,13 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await userEvent.keyboard('{Escape}')
     await nextFrame()
 
-    // 3c. Dragging a wire from Trigger `Run` output into empty canvas space opens Connect new block
+    // 3c. Dragging a wire from Trigger `When` (`out`) output into empty canvas space opens Connect new block
     // clamped inside the canvas surface, spawns Set Value, and wires it without moving Trigger!
     const trigCard = container.querySelector<HTMLElement>(
       '[data-category="trigger"]',
     )
     const trigOutPort = trigCard?.querySelector<HTMLButtonElement>(
-      '.flow-port-out[data-port-id="exec"]',
+      '.flow-port-out[data-port-id="out"]',
     )
     if (!trigCard || !trigOutPort)
       throw new Error('expected Trigger output port')
@@ -1028,6 +1087,14 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(container.querySelectorAll('[data-category="action"]').length).toBe(
       1,
     )
+    // Set Value inspector omits Available Data wall & inline If/Else toggle (singular action block!)
+    const setInspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    expect(within(setInspector).queryByText('Available Data')).toBeNull()
+    expect(
+      within(setInspector).queryByRole('button', { name: 'If / Else value' }),
+    ).toBeNull()
 
     // 3d. Fit to view frames every node strictly ABOVE the floating bottom bar and INSIDE the canvas surface
     await userEvent.click(

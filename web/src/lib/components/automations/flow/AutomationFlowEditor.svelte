@@ -53,8 +53,8 @@
     connectPorts,
     convertFormulaToRules,
     createNodeFromWireDrop,
-    disconnectEdge,
     type DroppableStep,
+    disconnectEdge,
     effectivePortSlot,
     effectiveTransformSource,
     type FlowGraph,
@@ -74,8 +74,8 @@
     setLogicGateOp,
     setNodePosition,
     spawnValueForPort,
-    tidyFlowLayout,
     type TriggerNode,
+    tidyFlowLayout,
     updateNode,
     upstreamTriggerIds,
     type ValueRef,
@@ -551,14 +551,14 @@
     })
     if (!res) return
     let next = res.graph
-    const outgoingExec = graph.edges.filter(
-      (e) => e.kind === 'exec' && e.fromNodeId === existingTriggerId,
+    const outgoingWhen = graph.edges.filter(
+      (e) => e.kind === 'bool' && e.fromNodeId === existingTriggerId,
     )
-    for (const edge of outgoingExec) {
+    for (const edge of outgoingWhen) {
       next = connectPorts(
         next,
         res.nodeId,
-        'exec',
+        'out',
         edge.toNodeId,
         edge.toPortId,
         baseValues,
@@ -572,11 +572,11 @@
 
   function handleSplitTrigger(triggerNodeId: string): void {
     if (!canEdit) return
-    const outgoingExec = graph.edges.filter(
-      (e) => e.kind === 'exec' && e.fromNodeId === triggerNodeId,
+    const outgoingWhen = graph.edges.filter(
+      (e) => e.kind === 'bool' && e.fromNodeId === triggerNodeId,
     )
     let next = graph
-    for (const edge of outgoingExec) {
+    for (const edge of outgoingWhen) {
       if (upstreamTriggerIds(next, edge.toNodeId).length > 1) {
         next = disconnectEdge(next, edge.id)
       }
@@ -1127,8 +1127,6 @@
       onrebindvalue={handleRebindValueSource}
       onsetgateop={handleSetGateOp}
       onconnectports={handleConnectPorts}
-      onspawnvalueforport={(targetId, portId, ref) =>
-        handleSpawnValueForPort(targetId, portId, ref)}
       onrequestvalue={handleRequestValueForPort}
       ondisconnectedge={handleDisconnectEdge}
       onaddconditiontogate={handleAddConditionToGate}

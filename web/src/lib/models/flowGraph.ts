@@ -50,6 +50,7 @@ import {
   fieldTypeOnListOrRecord,
   findVariableByAttrs,
   type InsertableStep,
+  incomingBoolEdges,
   incomingDataEdge,
   isItemTarget,
   isTriggerSpecificRef,
@@ -68,6 +69,7 @@ import {
   mathOpSpec,
   mathOpsForType,
   type NodePosition,
+  nodeHasUpstreamTrigger,
   operatorSpec,
   operatorsForType,
   type PortConnectionCheck,
@@ -516,7 +518,11 @@ function upstreamTriggerSpecificRefs(
     }
   }
   for (const edge of graph.edges) {
-    if (edge.toNodeId !== nodeId || edge.kind === 'exec') continue
+    if (edge.toNodeId !== nodeId) continue
+    if (edge.kind === 'bool') {
+      const src = graph.nodes[edge.fromNodeId]
+      if (src?.kind !== 'condition' && src?.kind !== 'logic_gate') continue
+    }
     found.push(...upstreamTriggerSpecificRefs(graph, edge.fromNodeId, visited))
   }
   return found
@@ -542,16 +548,16 @@ function refreshTransformTypes(
   return changed ? { ...graph, nodes: nextNodes } : graph
 }
 
-/** Syncs ONLY the inner `exec` chain edges of one `ForEachNode` from its `bodyNodeIds`. */
+/** Syncs ONLY the inner `bool` (`Then -> When`) chain edges of one `ForEachNode` from its `bodyNodeIds`. */
 function syncForEachBodyExecEdges(
   edges: readonly FlowEdge[],
   loopId: string,
   bodyNodeIds: readonly string[],
   nodes: Readonly<Record<string, FlowNode>>,
 ): FlowEdge[] {
-  // Remove only existing inner exec edges where both ends belong to `loopId`
+  // Remove only existing inner chain edges where both ends belong to `loopId`
   const kept = edges.filter((e) => {
-    if (e.kind !== 'exec') return true
+    if (e.kind !== 'bool') return true
     const fromN = nodes[e.fromNodeId]
     const toN = nodes[e.toNodeId]
     return !(fromN?.parentLoopId === loopId && toN?.parentLoopId === loopId)
@@ -561,12 +567,12 @@ function syncForEachBodyExecEdges(
     const toNodeId = bodyNodeIds[i + 1]
     if (!nodes[fromNodeId] || !nodes[toNodeId]) continue
     kept.push({
-      id: makeEdgeId('exec', fromNodeId, 'exec', toNodeId, 'exec', kept),
-      kind: 'exec',
+      id: makeEdgeId('bool', fromNodeId, 'then', toNodeId, 'gate', kept),
+      kind: 'bool',
       fromNodeId,
-      fromPortId: 'exec',
+      fromPortId: 'then',
       toNodeId,
-      toPortId: 'exec',
+      toPortId: 'gate',
     })
   }
   return kept
@@ -893,18 +899,34 @@ export function addNode(
       !afterNode.parentLoopId &&
       (afterNode.kind === 'trigger' ||
         afterNode.kind === 'formula_source' ||
+        afterNode.kind === 'condition' ||
+        afterNode.kind === 'logic_gate' ||
         afterNode.kind === 'set' ||
         afterNode.kind === 'append' ||
         afterNode.kind === 'for_each' ||
         afterNode.kind === 'call')
     ) {
+      const fromPortId =
+        afterNode.kind === 'trigger' ||
+        afterNode.kind === 'formula_source' ||
+        afterNode.kind === 'condition' ||
+        afterNode.kind === 'logic_gate'
+          ? 'out'
+          : 'then'
       nextEdges.push({
-        id: makeEdgeId('exec', afterNode.id, 'exec', nodeId, 'exec', nextEdges),
-        kind: 'exec',
+        id: makeEdgeId(
+          'bool',
+          afterNode.id,
+          fromPortId,
+          nodeId,
+          'gate',
+          nextEdges,
+        ),
+        kind: 'bool',
         fromNodeId: afterNode.id,
-        fromPortId: 'exec',
+        fromPortId,
         toNodeId: nodeId,
-        toPortId: 'exec',
+        toPortId: 'gate',
       })
     }
   }
@@ -1076,18 +1098,86 @@ export function canConnectPorts(
     return { ok: false, reason: 'Connection would create a cycle' }
   }
 
-  // Execution wire checks
-  if (fromPort.kind === 'exec') {
+  // Unified `bool` (`When`) wire checks (Triggers, Conditions, Logic Gates, and Action chains)
+  if (fromPort.kind === 'bool') {
+    const isActionNode = (n: FlowNode): boolean =>
+      n.kind === 'set' ||
+      n.kind === 'append' ||
+      n.kind === 'for_each' ||
+      n.kind === 'call'
+
     if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) {
       return {
         ok: false,
-        reason: 'Cannot wire execution across a For-Each loop boundary',
+        reason: 'Cannot wire across a For-Each loop boundary',
       }
     }
-    if (graph.mode === 'formula' && toNode.kind !== 'set') {
-      return {
-        ok: false,
-        reason: 'Formulas only run Set Value actions',
+    if (fromNode.parentLoopId || toNode.parentLoopId) {
+      if (!isActionNode(fromNode) || !isActionNode(toNode)) {
+        return {
+          ok: false,
+          reason:
+            'Conditions and logic gates cannot live inside a For-Each loop',
+        }
+      }
+      return { ok: true }
+    }
+    if (graph.mode === 'formula') {
+      const validFormulaWire =
+        (fromNode.kind === 'formula_source' || fromNode.kind === 'set') &&
+        toNode.kind === 'set' &&
+        toPortId === 'gate'
+      if (!validFormulaWire) {
+        return {
+          ok: false,
+          reason:
+            toNode.kind === 'condition' ||
+            toNode.kind === 'logic_gate' ||
+            fromNode.kind === 'condition' ||
+            fromNode.kind === 'logic_gate'
+              ? 'Formulas cannot use conditions or logic gates'
+              : 'Formulas only run Set Value actions',
+        }
+      }
+      return { ok: true }
+    }
+    const fromCarriesFlow =
+      fromNode.kind === 'trigger' ||
+      isActionNode(fromNode) ||
+      nodeHasUpstreamTrigger(graph, fromNodeId)
+    if (toNode.kind === 'logic_gate' && toNode.op === 'not') {
+      if (toPortId !== 'in:0') {
+        return { ok: false, reason: 'NOT gate accepts only 1 condition input' }
+      }
+      const allowedNotSource =
+        fromNode.kind === 'condition' ||
+        (fromNode.kind === 'logic_gate' &&
+          !nodeHasUpstreamTrigger(graph, fromNodeId))
+      if (!allowedNotSource) {
+        return {
+          ok: false,
+          reason: 'NOT gate negates conditions, not triggers or actions',
+        }
+      }
+    }
+    if (toNode.kind === 'logic_gate' && toNode.op === 'or') {
+      const existingInputs = graph.edges.filter(
+        (e) => e.kind === 'bool' && e.toNodeId === toNodeId,
+      )
+      for (const existing of existingInputs) {
+        const other = graph.nodes[existing.fromNodeId]
+        if (!other) continue
+        const otherCarriesFlow =
+          other.kind === 'trigger' ||
+          isActionNode(other) ||
+          nodeHasUpstreamTrigger(graph, other.id)
+        if (otherCarriesFlow !== fromCarriesFlow) {
+          return {
+            ok: false,
+            reason:
+              'Use AND to combine a Trigger with a Condition, or OR to combine multiple Triggers',
+          }
+        }
       }
     }
 
@@ -1098,7 +1188,7 @@ export function canConnectPorts(
         ...graph.edges,
         {
           id: '__sim',
-          kind: 'exec',
+          kind: 'bool',
           fromNodeId,
           fromPortId,
           toNodeId,
@@ -1113,7 +1203,7 @@ export function canConnectPorts(
       if (cur === undefined) break
       for (const e of simulated.edges) {
         if (
-          e.kind === 'exec' &&
+          e.kind === 'bool' &&
           e.fromNodeId === cur &&
           !downstream.has(e.toNodeId)
         ) {
@@ -1153,30 +1243,7 @@ export function canConnectPorts(
         }
       }
     }
-    return { ok: true }
-  }
 
-  // Boolean wire checks
-  if (fromPort.kind === 'bool') {
-    if (graph.mode === 'formula') {
-      return {
-        ok: false,
-        reason: 'Formulas cannot use conditions or logic gates',
-      }
-    }
-    if (fromNode.parentLoopId || toNode.parentLoopId) {
-      return {
-        ok: false,
-        reason: 'Conditions and logic gates cannot live inside a For-Each loop',
-      }
-    }
-    if (
-      toNode.kind === 'logic_gate' &&
-      toNode.op === 'not' &&
-      toPortId !== 'in:0'
-    ) {
-      return { ok: false, reason: 'NOT gate accepts only 1 condition input' }
-    }
     // FR-AUTO-236: refuse wiring a trigger-specific boolean tree onto a branch without a single watched value scope
     const specRefs = upstreamTriggerSpecificRefs(graph, fromNodeId)
     if (
@@ -1368,9 +1435,8 @@ export function connectPorts(
   }
 
   // Single-arity target ports replace ONLY a prior wire on that exact target port.
-  // Multi-arity target ports (`exec`, `gate`) append without replacing!
-  const isMultiArityTarget =
-    actualToPortId === 'exec' || actualToPortId === 'gate'
+  // Multi-arity target port (`gate` / `When`) appends without replacing!
+  const isMultiArityTarget = actualToPortId === 'gate'
   const nextEdges = isMultiArityTarget
     ? [...graph.edges]
     : graph.edges.filter(
@@ -1855,8 +1921,15 @@ export function moveLoopBodyAction(
   }
   const firstId = direction === 1 ? nodeId : loop.bodyNodeIds[targetIdx]
   const secondId = direction === 1 ? loop.bodyNodeIds[targetIdx] : nodeId
-  const nonExecEdges = graph.edges.filter((e) => e.kind !== 'exec')
-  if (canReachNode(nonExecEdges, firstId, secondId)) {
+  const nonLoopChainEdges = graph.edges.filter(
+    (e) =>
+      !(
+        e.kind === 'bool' &&
+        graph.nodes[e.fromNodeId]?.parentLoopId === loop.id &&
+        graph.nodes[e.toNodeId]?.parentLoopId === loop.id
+      ),
+  )
+  if (canReachNode(nonLoopChainEdges, firstId, secondId)) {
     return graph
   }
   const nextBody = [...loop.bodyNodeIds]
@@ -1893,11 +1966,19 @@ function findSwappableActionPair(
     )
   if (!isTopAction(node)) return null
 
+  const isFlowChainEdge = (e: FlowEdge): boolean =>
+    e.kind === 'bool' &&
+    (e.fromPortId === 'then' ||
+      graph.nodes[e.fromNodeId]?.kind === 'trigger' ||
+      graph.nodes[e.fromNodeId]?.kind === 'formula_source' ||
+      nodeHasUpstreamTrigger(graph, e.fromNodeId))
+
   let firstId: string
   let secondId: string
   if (direction === -1) {
     const inc = graph.edges.filter(
-      (e) => e.kind === 'exec' && e.toNodeId === nodeId,
+      (e) =>
+        isFlowChainEdge(e) && e.toNodeId === nodeId && e.toPortId === 'gate',
     )
     if (inc.length !== 1 || !isTopAction(graph.nodes[inc[0].fromNodeId])) {
       return null
@@ -1906,7 +1987,8 @@ function findSwappableActionPair(
     secondId = nodeId
   } else {
     const out = graph.edges.filter(
-      (e) => e.kind === 'exec' && e.fromNodeId === nodeId,
+      (e) =>
+        e.kind === 'bool' && e.fromNodeId === nodeId && e.fromPortId === 'then',
     )
     if (out.length !== 1 || !isTopAction(graph.nodes[out[0].toNodeId])) {
       return null
@@ -1917,7 +1999,11 @@ function findSwappableActionPair(
 
   const directEdge = graph.edges.find(
     (e) =>
-      e.kind === 'exec' && e.fromNodeId === firstId && e.toNodeId === secondId,
+      e.kind === 'bool' &&
+      e.fromNodeId === firstId &&
+      e.fromPortId === 'then' &&
+      e.toNodeId === secondId &&
+      e.toPortId === 'gate',
   )
   if (!directEdge) return null
 
@@ -1947,7 +2033,14 @@ export function canMoveActionNode(
     const firstId = direction === 1 ? nodeId : loop.bodyNodeIds[targetIdx]
     const secondId = direction === 1 ? loop.bodyNodeIds[targetIdx] : nodeId
     return !canReachNode(
-      graph.edges.filter((e) => e.kind !== 'exec'),
+      graph.edges.filter(
+        (e) =>
+          !(
+            e.kind === 'bool' &&
+            graph.nodes[e.fromNodeId]?.parentLoopId === loop.id &&
+            graph.nodes[e.toNodeId]?.parentLoopId === loop.id
+          ),
+      ),
       firstId,
       secondId,
     )
@@ -1957,8 +2050,8 @@ export function canMoveActionNode(
 
 /**
  * Reorders an action inside a `ForEach` container OR swaps two adjacent
- * top-level actions along a linear `exec` edge without touching unrelated edges
- * or introducing data/execution cycles.
+ * top-level actions along a linear `Then -> When` edge without touching
+ * unrelated edges or introducing data/execution cycles.
  */
 export function moveActionNode(
   graph: FlowGraph,
@@ -1973,20 +2066,28 @@ export function moveActionNode(
   if (!pair) return graph
   const { firstId, secondId, directEdge } = pair
 
+  const isFlowChainEdge = (e: FlowEdge): boolean =>
+    e.kind === 'bool' &&
+    (e.id === directEdge.id ||
+      e.fromPortId === 'then' ||
+      graph.nodes[e.fromNodeId]?.kind === 'trigger' ||
+      graph.nodes[e.fromNodeId]?.kind === 'formula_source' ||
+      nodeHasUpstreamTrigger(graph, e.fromNodeId))
+
   const remapped: FlowEdge[] = []
   for (const e of graph.edges) {
-    if (e.kind !== 'exec') {
+    if (!isFlowChainEdge(e)) {
       remapped.push(e)
       continue
     }
     if (e.id === directEdge.id) {
       remapped.push({
-        id: makeEdgeId('exec', secondId, 'exec', firstId, 'exec', remapped),
-        kind: 'exec',
+        id: makeEdgeId('bool', secondId, 'then', firstId, 'gate', remapped),
+        kind: 'bool',
         fromNodeId: secondId,
-        fromPortId: 'exec',
+        fromPortId: 'then',
         toNodeId: firstId,
-        toPortId: 'exec',
+        toPortId: 'gate',
       })
       continue
     }
@@ -2001,7 +2102,7 @@ export function moveActionNode(
       fromNodeId,
       toNodeId,
       id: makeEdgeId(
-        'exec',
+        'bool',
         fromNodeId,
         e.fromPortId,
         toNodeId,
@@ -2406,73 +2507,112 @@ export function insertableStepsBetween(
   const toNode = graph.nodes[edge.toNodeId]
   if (!fromNode || !toNode) return []
 
-  if (edge.kind === 'exec') {
+  if (edge.kind === 'bool') {
     const parentLoopId =
       fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
         ? fromNode.parentLoopId
         : undefined
-    const candidates: Array<{
-      kind: 'set' | 'append' | 'for_each' | 'call'
-      category: FlowNodeCategory
-      label: string
-      detail: string
-    }> = [
-      {
-        kind: 'set',
-        category: 'action',
-        label: 'Set Value',
-        detail: 'Assign a property, cell, or item field',
-      },
-      {
-        kind: 'append',
-        category: 'action',
-        label: 'Add to List',
-        detail: 'Append an item to a list property or checklist',
-      },
-      {
-        kind: 'for_each',
-        category: 'for_each',
-        label: 'For-Each Loop',
-        detail: 'Repeat actions for every row or entry',
-      },
-      {
-        kind: 'call',
-        category: 'plugin',
-        label: 'Plugin Call',
-        detail: 'Run a scheduled plugin command',
-      },
-    ]
-    return candidates
-      .filter(
-        (c) =>
+    const isActionNode = (n: FlowNode): boolean =>
+      n.kind === 'set' ||
+      n.kind === 'append' ||
+      n.kind === 'for_each' ||
+      n.kind === 'call'
+    const fromCarriesFlow =
+      fromNode.kind === 'trigger' ||
+      fromNode.kind === 'formula_source' ||
+      isActionNode(fromNode) ||
+      nodeHasUpstreamTrigger(graph, fromNode.id)
+
+    const steps: InsertableStep[] = []
+
+    if (!parentLoopId && graph.mode === 'rules') {
+      if (fromCarriesFlow && toNode.kind !== 'logic_gate') {
+        if (canAddNodeKind(graph, 'condition', { catalog }).allowed) {
+          steps.push({
+            id: 'bool:condition',
+            category: 'condition',
+            kind: 'condition',
+            label: 'Condition',
+            detail: 'Check a value comparison on this branch',
+            inputType: { type: 'boolean' },
+            outputType: { type: 'boolean' },
+          })
+        }
+      }
+      const gateSteps = insertableStepsForTypes(
+        { type: 'boolean' },
+        { type: 'boolean' },
+        {
+          laneIsFormula: false,
+          inLoop: false,
+          sourcePortKind: 'bool',
+          targetPortKind: 'bool',
+        },
+      )
+      const allowedNotSource =
+        fromNode.kind === 'condition' ||
+        (fromNode.kind === 'logic_gate' &&
+          !nodeHasUpstreamTrigger(graph, fromNode.id))
+      for (const gs of gateSteps) {
+        if (gs.preset?.gateOp === 'not' && !allowedNotSource) continue
+        steps.push(gs)
+      }
+    }
+
+    if (parentLoopId || fromCarriesFlow) {
+      const candidates: Array<{
+        kind: 'set' | 'append' | 'for_each' | 'call'
+        category: FlowNodeCategory
+        label: string
+        detail: string
+      }> = [
+        {
+          kind: 'set',
+          category: 'action',
+          label: 'Set Value',
+          detail: 'Assign a property, cell, or item field',
+        },
+        {
+          kind: 'append',
+          category: 'action',
+          label: 'Add to List',
+          detail: 'Append an item to a list property or cell',
+        },
+        {
+          kind: 'for_each',
+          category: 'for_each',
+          label: 'For-Each Loop',
+          detail: 'Repeat actions for every row or entry',
+        },
+        {
+          kind: 'call',
+          category: 'plugin',
+          label: 'Plugin Call',
+          detail: 'Run a scheduled plugin command',
+        },
+      ]
+      for (const c of candidates) {
+        if (
           canAddNodeKind(graph, c.kind, {
             parentLoopId,
             afterNodeId: fromNode.id,
             catalog,
-          }).allowed,
-      )
-      .map((c) => ({
-        id: `action:${c.kind}`,
-        category: c.category,
-        kind: c.kind,
-        label: c.label,
-        detail: c.detail,
-        inputType: null,
-        outputType: null,
-      }))
-  }
+          }).allowed
+        ) {
+          steps.push({
+            id: `action:${c.kind}`,
+            category: c.category,
+            kind: c.kind,
+            label: c.label,
+            detail: c.detail,
+            inputType: null,
+            outputType: null,
+          })
+        }
+      }
+    }
 
-  if (edge.kind === 'bool') {
-    return insertableStepsForTypes(
-      { type: 'boolean' },
-      { type: 'boolean' },
-      {
-        laneIsFormula: graph.mode === 'formula',
-        inLoop: Boolean(toNode.parentLoopId),
-        sourcePortKind: 'bool',
-        targetPortKind: 'bool',
-      },
-    )
+    return steps
   }
 
   // Data edge: bidirectional type-constrained Transform catalog
@@ -2651,80 +2791,120 @@ export function insertStepOnEdge(
 
   const mid = midpointBetween(fromNode, toNode)
 
-  // 1. Execution edge splice: split ONLY `edge` into `from -> newAction -> to`
-  if (edge.kind === 'exec') {
+  // 1. Unified `bool` (`When`) edge splice: Condition, LogicGate, or Action between `from` and `to`
+  if (edge.kind === 'bool') {
     if (
-      step.kind !== 'set' &&
-      step.kind !== 'append' &&
-      step.kind !== 'for_each' &&
-      step.kind !== 'call'
+      step.kind === 'set' ||
+      step.kind === 'append' ||
+      step.kind === 'for_each' ||
+      step.kind === 'call'
     ) {
-      return null
-    }
-    const parentLoopId =
-      fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
-        ? fromNode.parentLoopId
-        : undefined
-    if (parentLoopId) {
-      return addNode(graph, step.kind, {
+      const parentLoopId =
+        fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
+          ? fromNode.parentLoopId
+          : undefined
+      if (parentLoopId) {
+        return addNode(graph, step.kind, {
+          parentLoopId,
+          afterNodeId: fromNode.id,
+          values,
+          catalog,
+        })
+      }
+      const actGuard = canAddNodeKind(graph, step.kind, {
         parentLoopId,
         afterNodeId: fromNode.id,
+        catalog,
+      })
+      if (!actGuard.allowed) return null
+      const added = addNode(graph, step.kind, {
+        pos: mid,
+        afterNodeId: undefined,
         values,
         catalog,
       })
+      if (!added) return null
+      const nextEdges = added.graph.edges.filter((e) => e.id !== edgeId)
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          edge.fromNodeId,
+          edge.fromPortId,
+          added.nodeId,
+          'gate',
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: edge.fromNodeId,
+        fromPortId: edge.fromPortId,
+        toNodeId: added.nodeId,
+        toPortId: 'gate',
+      })
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          added.nodeId,
+          'then',
+          edge.toNodeId,
+          edge.toPortId,
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: added.nodeId,
+        fromPortId: 'then',
+        toNodeId: edge.toNodeId,
+        toPortId: edge.toPortId,
+      })
+      return {
+        graph: { ...added.graph, edges: nextEdges },
+        nodeId: added.nodeId,
+      }
     }
-    const execGuard = canAddNodeKind(graph, step.kind, {
-      parentLoopId,
-      afterNodeId: fromNode.id,
-      catalog,
-    })
-    if (!execGuard.allowed) return null
-    const added = addNode(graph, step.kind, {
-      pos: mid,
-      afterNodeId: undefined,
-      values,
-      catalog,
-    })
-    if (!added) return null
-    const nextEdges = added.graph.edges.filter((e) => e.id !== edgeId)
-    nextEdges.push({
-      id: makeEdgeId(
-        'exec',
-        edge.fromNodeId,
-        edge.fromPortId,
-        added.nodeId,
-        'exec',
-        nextEdges,
-      ),
-      kind: 'exec',
-      fromNodeId: edge.fromNodeId,
-      fromPortId: edge.fromPortId,
-      toNodeId: added.nodeId,
-      toPortId: 'exec',
-    })
-    nextEdges.push({
-      id: makeEdgeId(
-        'exec',
-        added.nodeId,
-        'exec',
-        edge.toNodeId,
-        edge.toPortId,
-        nextEdges,
-      ),
-      kind: 'exec',
-      fromNodeId: added.nodeId,
-      fromPortId: 'exec',
-      toNodeId: edge.toNodeId,
-      toPortId: edge.toPortId,
-    })
-    return {
-      graph: { ...added.graph, edges: nextEdges },
-      nodeId: added.nodeId,
-    }
-  }
 
-  // 2. Boolean edge splice: insert LogicGate (`AND` / `OR` / `NOT`) between `from` and `to`
-  if (edge.kind === 'bool') {
+    if (step.kind === 'condition') {
+      const added = addNode(graph, 'condition', {
+        pos: mid,
+        values,
+        catalog,
+      })
+      if (!added) return null
+      const nextEdges = added.graph.edges.filter((e) => e.id !== edgeId)
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          edge.fromNodeId,
+          edge.fromPortId,
+          added.nodeId,
+          'gate',
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: edge.fromNodeId,
+        fromPortId: edge.fromPortId,
+        toNodeId: added.nodeId,
+        toPortId: 'gate',
+      })
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          added.nodeId,
+          'out',
+          edge.toNodeId,
+          edge.toPortId,
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: added.nodeId,
+        fromPortId: 'out',
+        toNodeId: edge.toNodeId,
+        toPortId: edge.toPortId,
+      })
+      return {
+        graph: { ...added.graph, edges: nextEdges },
+        nodeId: added.nodeId,
+      }
+    }
+
     if (step.kind !== 'logic_gate') return null
     const gateOp = step.preset?.gateOp ?? 'and'
     const added = addNode(graph, 'logic_gate', {
@@ -3010,125 +3190,109 @@ export function droppableStepsForPort(
   }
 
   if (direction === 'out') {
-    if (port.kind === 'exec') {
+    if (port.kind === 'bool') {
+      const anchorCarriesFlow =
+        anchorNode.kind === 'trigger' ||
+        anchorNode.kind === 'formula_source' ||
+        anchorNode.kind === 'set' ||
+        anchorNode.kind === 'append' ||
+        anchorNode.kind === 'for_each' ||
+        anchorNode.kind === 'call' ||
+        nodeHasUpstreamTrigger(graph, anchorNodeId)
+
+      if (!parentLoopId && graph.mode === 'rules') {
+        addKindOption({
+          id: 'drop:condition:gate',
+          kind: 'condition',
+          connectPortId: 'gate',
+          group: 'Inputs & Logic',
+          category: 'condition',
+          title: 'Condition',
+          description: 'Filter this branch with a value comparison.',
+        })
+        addKindOption({
+          id: 'drop:gate:and',
+          kind: 'logic_gate',
+          gateOp: 'and',
+          connectPortId: 'in:0',
+          group: 'Inputs & Logic',
+          category: 'logic_gate',
+          title: 'Match All (AND)',
+          description: 'Require every connected input to hold.',
+        })
+        addKindOption({
+          id: 'drop:gate:or',
+          kind: 'logic_gate',
+          gateOp: 'or',
+          connectPortId: 'in:0',
+          group: 'Inputs & Logic',
+          category: 'logic_gate',
+          title: 'Match Any (OR)',
+          description: 'Pass when any connected input holds.',
+        })
+        if (!anchorCarriesFlow) {
+          addKindOption({
+            id: 'drop:gate:not',
+            kind: 'logic_gate',
+            gateOp: 'not',
+            connectPortId: 'in:0',
+            group: 'Inputs & Logic',
+            category: 'logic_gate',
+            title: 'NOT',
+            description: 'Invert the connected condition.',
+          })
+        }
+      }
       addKindOption(
         {
-          id: 'drop:set',
+          id: 'drop:set:gate',
           kind: 'set',
-          connectPortId: 'exec',
+          connectPortId: 'gate',
           group: 'Actions',
           category: 'action',
           title: 'Set Value',
-          description: 'Write a literal, Data Pill, text template, or clear.',
+          description: 'Write a literal, wired value, text template, or clear.',
         },
         { afterNodeId: anchorNodeId },
       )
-      addKindOption(
-        {
-          id: 'drop:append',
-          kind: 'append',
-          connectPortId: 'exec',
-          group: 'Actions',
-          category: 'action',
-          title: 'Add to List',
-          description: 'Append a typed item to a list property or cell.',
-        },
-        { afterNodeId: anchorNodeId },
-      )
-      addKindOption(
-        {
-          id: 'drop:for_each',
-          kind: 'for_each',
-          connectPortId: 'exec',
-          group: 'Actions',
-          category: 'loop',
-          title: 'For Each Loop',
-          description: 'Run actions for every row or entry in a list.',
-        },
-        { afterNodeId: anchorNodeId },
-      )
-      addKindOption(
-        {
-          id: 'drop:call',
-          kind: 'call',
-          connectPortId: 'exec',
-          group: 'Plugins',
-          category: 'plugin',
-          title: 'Plugin Call',
-          description: 'Run an installed plugin command (scheduled flows).',
-        },
-        { afterNodeId: anchorNodeId },
-      )
-      return outSteps
-    }
-
-    if (port.kind === 'bool') {
-      addKindOption({
-        id: 'drop:gate:and',
-        kind: 'logic_gate',
-        gateOp: 'and',
-        connectPortId: 'in:0',
-        group: 'Inputs & Logic',
-        category: 'logic_gate',
-        title: 'Match All (AND)',
-        description: 'Require every connected condition to hold.',
-      })
-      addKindOption({
-        id: 'drop:gate:or',
-        kind: 'logic_gate',
-        gateOp: 'or',
-        connectPortId: 'in:0',
-        group: 'Inputs & Logic',
-        category: 'logic_gate',
-        title: 'Match Any (OR)',
-        description: 'Pass when any connected condition holds.',
-      })
-      addKindOption({
-        id: 'drop:gate:not',
-        kind: 'logic_gate',
-        gateOp: 'not',
-        connectPortId: 'in:0',
-        group: 'Inputs & Logic',
-        category: 'logic_gate',
-        title: 'NOT',
-        description: 'Invert the connected condition.',
-      })
-      addKindOption({
-        id: 'drop:set:gate',
-        kind: 'set',
-        connectPortId: 'gate',
-        group: 'Actions',
-        category: 'action',
-        title: 'Set Value',
-        description: 'Guard a Set Value step with this condition.',
-      })
-      addKindOption({
-        id: 'drop:append:gate',
-        kind: 'append',
-        connectPortId: 'gate',
-        group: 'Actions',
-        category: 'action',
-        title: 'Add to List',
-        description: 'Guard an Add to List step with this condition.',
-      })
-      addKindOption({
-        id: 'drop:for_each:gate',
-        kind: 'for_each',
-        connectPortId: 'gate',
-        group: 'Actions',
-        category: 'loop',
-        title: 'For Each Loop',
-        description: 'Guard a For Each Loop with this condition.',
-      })
-      addKindOption({
-        id: 'drop:call:gate',
-        kind: 'call',
-        connectPortId: 'gate',
-        group: 'Plugins',
-        category: 'plugin',
-        title: 'Plugin Call',
-        description: 'Guard a Plugin Call step with this condition.',
-      })
+      if (graph.mode === 'rules') {
+        addKindOption(
+          {
+            id: 'drop:append:gate',
+            kind: 'append',
+            connectPortId: 'gate',
+            group: 'Actions',
+            category: 'action',
+            title: 'Add to List',
+            description: 'Append a typed item to a list property or cell.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:for_each:gate',
+            kind: 'for_each',
+            connectPortId: 'gate',
+            group: 'Actions',
+            category: 'loop',
+            title: 'For Each Loop',
+            description: 'Run actions for every row or entry in a list.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:call:gate',
+            kind: 'call',
+            connectPortId: 'gate',
+            group: 'Plugins',
+            category: 'plugin',
+            title: 'Plugin Call',
+            description: 'Run an installed plugin command (scheduled flows).',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+      }
       return outSteps
     }
 
@@ -3297,98 +3461,102 @@ export function droppableStepsForPort(
     return outSteps
   }
 
-  // `direction === 'in'`: dragging backward from a `bool` or `exec` input port
+  // `direction === 'in'`: dragging backward from a `bool` (`When`) input port
   if (port.kind === 'bool') {
-    addKindOption({
-      id: 'drop:in:condition',
-      kind: 'condition',
-      connectPortId: 'out',
-      group: 'Inputs & Logic',
-      category: 'condition',
-      title: 'Condition',
-      description: 'Compare a value and wire its match into this port.',
-    })
-    addKindOption({
-      id: 'drop:in:gate:and',
-      kind: 'logic_gate',
-      gateOp: 'and',
-      connectPortId: 'out',
-      group: 'Inputs & Logic',
-      category: 'logic_gate',
-      title: 'Match All (AND)',
-      description: 'Combine multiple conditions with AND.',
-    })
-    addKindOption({
-      id: 'drop:in:gate:or',
-      kind: 'logic_gate',
-      gateOp: 'or',
-      connectPortId: 'out',
-      group: 'Inputs & Logic',
-      category: 'logic_gate',
-      title: 'Match Any (OR)',
-      description: 'Combine multiple conditions with OR.',
-    })
-    addKindOption({
-      id: 'drop:in:gate:not',
-      kind: 'logic_gate',
-      gateOp: 'not',
-      connectPortId: 'out',
-      group: 'Inputs & Logic',
-      category: 'logic_gate',
-      title: 'NOT',
-      description: 'Invert a condition before wiring here.',
-    })
-    return outSteps
-  }
-
-  if (port.kind === 'exec') {
+    const isNotGate =
+      anchorNode.kind === 'logic_gate' && anchorNode.op === 'not'
     if (!parentLoopId && graph.mode === 'rules') {
+      if (!isNotGate) {
+        addKindOption({
+          id: 'drop:in:trigger',
+          kind: 'trigger',
+          connectPortId: 'out',
+          group: 'Inputs & Logic',
+          category: 'trigger',
+          title: 'Trigger',
+          description: 'Start this branch from a value change or schedule.',
+        })
+      }
       addKindOption({
-        id: 'drop:in:trigger',
-        kind: 'trigger',
-        connectPortId: 'exec',
+        id: 'drop:in:condition',
+        kind: 'condition',
+        connectPortId: 'out',
         group: 'Inputs & Logic',
-        category: 'trigger',
-        title: 'Trigger',
-        description: 'Start this branch from a value change or schedule.',
+        category: 'condition',
+        title: 'Condition',
+        description: 'Compare a value and wire its match into this port.',
+      })
+      addKindOption({
+        id: 'drop:in:gate:and',
+        kind: 'logic_gate',
+        gateOp: 'and',
+        connectPortId: 'out',
+        group: 'Inputs & Logic',
+        category: 'logic_gate',
+        title: 'Match All (AND)',
+        description: 'Combine multiple inputs with AND.',
+      })
+      addKindOption({
+        id: 'drop:in:gate:or',
+        kind: 'logic_gate',
+        gateOp: 'or',
+        connectPortId: 'out',
+        group: 'Inputs & Logic',
+        category: 'logic_gate',
+        title: 'Match Any (OR)',
+        description: 'Combine multiple inputs with OR.',
+      })
+      addKindOption({
+        id: 'drop:in:gate:not',
+        kind: 'logic_gate',
+        gateOp: 'not',
+        connectPortId: 'out',
+        group: 'Inputs & Logic',
+        category: 'logic_gate',
+        title: 'NOT',
+        description: 'Invert a condition before wiring here.',
       })
     }
-    addKindOption({
-      id: 'drop:in:set',
-      kind: 'set',
-      connectPortId: 'exec',
-      group: 'Actions',
-      category: 'action',
-      title: 'Set Value',
-      description: 'Run a Set Value step right before this block.',
-    })
-    addKindOption({
-      id: 'drop:in:append',
-      kind: 'append',
-      connectPortId: 'exec',
-      group: 'Actions',
-      category: 'action',
-      title: 'Add to List',
-      description: 'Run an Add to List step right before this block.',
-    })
-    addKindOption({
-      id: 'drop:in:for_each',
-      kind: 'for_each',
-      connectPortId: 'exec',
-      group: 'Actions',
-      category: 'loop',
-      title: 'For Each Loop',
-      description: 'Run a For Each Loop right before this block.',
-    })
-    addKindOption({
-      id: 'drop:in:call',
-      kind: 'call',
-      connectPortId: 'exec',
-      group: 'Plugins',
-      category: 'plugin',
-      title: 'Plugin Call',
-      description: 'Run a Plugin Call step right before this block.',
-    })
+    if (!isNotGate && anchorNode.kind !== 'logic_gate') {
+      addKindOption({
+        id: 'drop:in:set',
+        kind: 'set',
+        connectPortId: 'then',
+        group: 'Actions',
+        category: 'action',
+        title: 'Set Value',
+        description: 'Run a Set Value step right before this block.',
+      })
+      if (graph.mode === 'rules') {
+        addKindOption({
+          id: 'drop:in:append',
+          kind: 'append',
+          connectPortId: 'then',
+          group: 'Actions',
+          category: 'action',
+          title: 'Add to List',
+          description: 'Run an Add to List step right before this block.',
+        })
+        addKindOption({
+          id: 'drop:in:for_each',
+          kind: 'for_each',
+          connectPortId: 'then',
+          group: 'Actions',
+          category: 'loop',
+          title: 'For Each Loop',
+          description: 'Run a For Each Loop right before this block.',
+        })
+        addKindOption({
+          id: 'drop:in:call',
+          kind: 'call',
+          connectPortId: 'then',
+          group: 'Plugins',
+          category: 'plugin',
+          title: 'Plugin Call',
+          description: 'Run a Plugin Call step right before this block.',
+        })
+      }
+    }
     return outSteps
   }
 
@@ -3518,7 +3686,7 @@ function reachableDataDescendants(
     const cur = queue.shift()
     if (cur === undefined) break
     for (const edge of graph.edges) {
-      if (edge.kind === 'exec' || edge.fromNodeId !== cur) continue
+      if (edge.fromNodeId !== cur) continue
       if (!seen.has(edge.toNodeId)) {
         seen.add(edge.toNodeId)
         queue.push(edge.toNodeId)
@@ -3975,7 +4143,7 @@ function activeNodeSet(
     const node = graph.nodes[cur]
     if (!node) continue
     for (const edge of graph.edges) {
-      if (edge.toNodeId === cur && edge.kind !== 'exec') {
+      if (edge.toNodeId === cur) {
         enqueue(edge.fromNodeId)
       }
     }
@@ -4202,26 +4370,31 @@ export function graphProblems(
         })
       }
     } else if (node.kind === 'logic_gate') {
-      const inputs = logicGateInputIds(graph, node.id)
+      const allBoolInputs = incomingBoolEdges(graph, node.id).filter((e) =>
+        /^in:\d+$/.test(e.toPortId),
+      )
+      const conditionInputs = logicGateInputIds(graph, node.id)
       if (node.op === 'not') {
-        if (inputs.length !== 1) {
+        if (conditionInputs.length !== 1 || allBoolInputs.length !== 1) {
           problems.push({
             part: 'condition',
             index: 0,
             nodeId: node.id,
-            incomplete: inputs.length === 0,
-            live: inputs.length > 1,
+            incomplete: allBoolInputs.length === 0,
+            live:
+              allBoolInputs.length > 1 ||
+              conditionInputs.length !== allBoolInputs.length,
             message: 'NOT gate requires exactly 1 connected condition input',
           })
         }
-      } else if (inputs.length === 0) {
+      } else if (allBoolInputs.length === 0) {
         const label = node.op === 'and' ? 'Match All (AND)' : 'Match Any (OR)'
         problems.push({
           part: 'condition',
           index: 0,
           nodeId: node.id,
           incomplete: true,
-          message: `${label} gate: connect at least one condition or remove this gate`,
+          message: `${label} gate: connect at least one trigger or condition, or remove this gate`,
         })
       }
     } else if (node.kind === 'transform') {
