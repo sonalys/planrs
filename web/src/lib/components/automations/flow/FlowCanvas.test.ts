@@ -1265,7 +1265,7 @@ describe('FlowCanvas', () => {
       await fireEvent.keyDown(document, { key: 'Escape' })
       expect(compCard).not.toHaveClass('touch-delete-open')
 
-      // 2. FR-AUTO-245: directional SVG wire gradients + filled flow-control/output vs hollow data-input port classes
+      // 2. FR-AUTO-245: animated directional progress-bar SVG wire gradients + pause/play toggle + filled/hollow port classes
       const edgePaths = container.querySelectorAll<SVGPathElement>(
         'path.flow-edge-path',
       )
@@ -1273,10 +1273,50 @@ describe('FlowCanvas', () => {
       for (const pathEl of edgePaths) {
         expect(pathEl.style.stroke).toMatch(/^url\("?#.*-edge-grad-\d+"?\)$/)
       }
-      const gradients = container.querySelectorAll<SVGLinearGradientElement>(
-        'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
+      const repeatingGradients =
+        container.querySelectorAll<SVGLinearGradientElement>(
+          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"][spreadMethod="repeat"]',
+        )
+      expect(repeatingGradients.length).toBe(edgePaths.length)
+      const animators = container.querySelectorAll(
+        'svg.flow-edges-svg defs linearGradient animateTransform[attributeName="gradientTransform"][type="translate"][repeatCount="indefinite"]',
       )
-      expect(gradients.length).toBe(edgePaths.length)
+      expect(animators.length).toBe(edgePaths.length)
+      for (const anim of animators) {
+        expect(anim.getAttribute('from')).toBe('0 0')
+        const [toX, toY] = (anim.getAttribute('to') ?? '')
+          .split(' ')
+          .map(Number)
+        expect(Math.hypot(toX, toY)).toBeCloseTo(160, 0)
+      }
+
+      // Pause/Play control toggles animated shimmer to static directional gradient without `aria-pressed` (WCAG 2.2.2)
+      const pauseBtn = screen.getByRole('button', {
+        name: 'Pause wire flow animation',
+      })
+      expect(pauseBtn).not.toHaveAttribute('aria-pressed')
+      await fireEvent.click(pauseBtn)
+      expect(
+        container.querySelectorAll(
+          'svg.flow-edges-svg defs linearGradient animateTransform',
+        ).length,
+      ).toBe(0)
+      expect(
+        container.querySelectorAll(
+          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
+        ).length,
+      ).toBe(edgePaths.length)
+      const playBtn = screen.getByRole('button', {
+        name: 'Play wire flow animation',
+      })
+      expect(playBtn).not.toHaveAttribute('aria-pressed')
+      await fireEvent.click(playBtn)
+      expect(
+        container.querySelectorAll(
+          'svg.flow-edges-svg defs linearGradient animateTransform',
+        ).length,
+      ).toBe(edgePaths.length)
+
       expect(
         container.querySelectorAll('.flow-port.flow-port-bool').length,
       ).toBeGreaterThan(0)
@@ -1303,6 +1343,66 @@ describe('FlowCanvas', () => {
       )
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  // FR-AUTO-245: prefers-reduced-motion falls back to static directional gradients and omits the pause toggle
+  it('falls back to static directional wire gradients under prefers-reduced-motion: reduce', () => {
+    const matchMediaSpy = vi
+      .spyOn(window, 'matchMedia')
+      .mockImplementation((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }))
+    try {
+      let graph = createEmptyFlowGraph('reduced-motion-wires')
+      const setAct = must(
+        addNode(graph, 'set', { afterNodeId: 'n1', values: VALUES }),
+      )
+      graph = setAct.graph
+      const layout = computeFlowLayout(graph, VALUES, CATALOG)
+      const { container } = render(FlowCanvas, {
+        props: {
+          graph,
+          layout,
+          values: VALUES,
+          catalog: CATALOG,
+          problemsByNode: {},
+          collisionNodeIds: new Set<string>(),
+          selectedNodeId: null,
+          canEdit: true,
+          onselect: vi.fn(),
+          onaddstep: vi.fn(),
+          onaddtrigger: vi.fn(),
+          oninsertstep: vi.fn(),
+          onconnectports: vi.fn(),
+          ondisconnectedge: vi.fn(),
+          onremovenode: vi.fn(),
+          onmovenode: vi.fn(),
+          ontidy: vi.fn(),
+        },
+      })
+      expect(
+        container.querySelectorAll(
+          'svg.flow-edges-svg defs linearGradient[gradientUnits="userSpaceOnUse"]',
+        ).length,
+      ).toBeGreaterThan(0)
+      expect(
+        container.querySelectorAll(
+          'svg.flow-edges-svg defs linearGradient animateTransform',
+        ).length,
+      ).toBe(0)
+      expect(
+        screen.queryByRole('button', { name: /wire flow animation/i }),
+      ).not.toBeInTheDocument()
+    } finally {
+      matchMediaSpy.mockRestore()
     }
   })
 })

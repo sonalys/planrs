@@ -53,6 +53,8 @@
     draftWire?: FlowDraftWire | null
     highlightedNodeId: string | null
     canEdit: boolean
+    /** When true (and reduced motion is not active), slides wire luminosity gradients along flow direction (FR-AUTO-245). */
+    animateFlow?: boolean
     oninsert?: (edge: FlowEdgeRenderItem, anchor: HTMLElement) => void
     ondisconnect?: (edge: FlowEdgeRenderItem) => void
   }
@@ -62,10 +64,25 @@
     draftWire = null,
     highlightedNodeId,
     canEdit,
+    animateFlow = true,
     oninsert,
     ondisconnect,
   }: Props = $props()
   const uid = $props.id()
+
+  let prefersReducedMotion = $state(false)
+  $effect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
+    prefersReducedMotion = mq.matches
+    const onChange = (event: MediaQueryListEvent) => {
+      prefersReducedMotion = event.matches
+    }
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  })
+
+  const showAnimatedGradient = $derived(animateFlow && !prefersReducedMotion)
 
   let hoveredEdgeId = $state<string | null>(null)
   let touchedEdgeId = $state<string | null>(null)
@@ -249,15 +266,51 @@
     return dataColorVar(edge.valueTypeName)
   }
 
+  const EDGE_GRADIENT_WAVE_PX = 160
+  const EDGE_GRADIENT_DURATION = '2.2s'
+
   function edgeGradientId(index: number): string {
     return `${uid}-edge-grad-${index}`
   }
 
-  /** Subtle source-to-target luminosity ramp so wire direction reads cleanly into the arrowhead (FR-AUTO-245). */
-  function edgeGradientStartColor(edge: FlowEdgeRenderItem, active: boolean): string {
+  /** Computes a fixed-wavelength directed gradient tile aligned from source port toward target port (FR-AUTO-245). */
+  function edgeGradientGeometry(edge: FlowEdgeRenderItem): {
+    x1: number
+    y1: number
+    x2: number
+    y2: number
+    shiftX: number
+    shiftY: number
+  } {
+    const dx = edge.toX - edge.fromX
+    const dy = edge.toY - edge.fromY
+    const dist = Math.hypot(dx, dy)
+    const ux = dist > 0.5 ? dx / dist : 1
+    const uy = dist > 0.5 ? dy / dist : 0
+    const shiftX = Math.round(ux * EDGE_GRADIENT_WAVE_PX * 100) / 100
+    const shiftY = Math.round(uy * EDGE_GRADIENT_WAVE_PX * 100) / 100
+    return {
+      x1: edge.fromX,
+      y1: edge.fromY,
+      x2: edge.fromX + shiftX,
+      y2: edge.fromY + shiftY,
+      shiftX,
+      shiftY,
+    }
+  }
+
+  /** Subtle quiet trough stop mixed in oklab toward canvas background (FR-AUTO-245). */
+  function edgeGradientTroughColor(edge: FlowEdgeRenderItem, active: boolean): string {
     const base = edgeBaseColor(edge, active)
-    const mix = active ? 72 : 64
+    const mix = active ? 74 : 66
     return `color-mix(in oklab, ${base} ${mix}%, var(--flow-canvas-bg))`
+  }
+
+  /** Subtle luminous crest stop for progress-bar-style directional shimmer in light & dark themes (FR-AUTO-245). */
+  function edgeGradientCrestColor(edge: FlowEdgeRenderItem, active: boolean): string {
+    const base = edgeBaseColor(edge, active)
+    const mix = active ? 58 : 66
+    return `color-mix(in oklab, ${base} ${mix}%, var(--flow-edge-crest-tint))`
   }
 </script>
 
@@ -316,18 +369,49 @@
     {/each}
     {#each edges as edge, idx (edge.id)}
       {@const active = isHighlighted(edge)}
-      {@const degenerate = edge.fromX === edge.toX && edge.fromY === edge.toY}
-      <linearGradient
-        id={edgeGradientId(idx)}
-        gradientUnits="userSpaceOnUse"
-        x1={edge.fromX}
-        y1={edge.fromY}
-        x2={degenerate ? edge.toX + 1 : edge.toX}
-        y2={edge.toY}
-      >
-        <stop offset="0%" style:stop-color={edgeGradientStartColor(edge, active)} />
-        <stop offset="100%" style:stop-color={edgeBaseColor(edge, active)} />
-      </linearGradient>
+      {@const baseColor = edgeBaseColor(edge, active)}
+      {@const troughColor = edgeGradientTroughColor(edge, active)}
+      {#if showAnimatedGradient}
+        {@const geom = edgeGradientGeometry(edge)}
+        {@const crestColor = edgeGradientCrestColor(edge, active)}
+        <linearGradient
+          id={edgeGradientId(idx)}
+          gradientUnits="userSpaceOnUse"
+          spreadMethod="repeat"
+          x1={geom.x1}
+          y1={geom.y1}
+          x2={geom.x2}
+          y2={geom.y2}
+        >
+          <stop offset="0%" style:stop-color={troughColor} />
+          <stop offset="22%" style:stop-color={troughColor} />
+          <stop offset="55%" style:stop-color={baseColor} />
+          <stop offset="72%" style:stop-color={crestColor} />
+          <stop offset="88%" style:stop-color={baseColor} />
+          <stop offset="100%" style:stop-color={troughColor} />
+          <animateTransform
+            attributeName="gradientTransform"
+            type="translate"
+            from="0 0"
+            to={`${geom.shiftX} ${geom.shiftY}`}
+            dur={EDGE_GRADIENT_DURATION}
+            repeatCount="indefinite"
+          />
+        </linearGradient>
+      {:else}
+        {@const degenerate = edge.fromX === edge.toX && edge.fromY === edge.toY}
+        <linearGradient
+          id={edgeGradientId(idx)}
+          gradientUnits="userSpaceOnUse"
+          x1={edge.fromX}
+          y1={edge.fromY}
+          x2={degenerate ? edge.toX + 1 : edge.toX}
+          y2={edge.toY}
+        >
+          <stop offset="0%" style:stop-color={troughColor} />
+          <stop offset="100%" style:stop-color={baseColor} />
+        </linearGradient>
+      {/if}
     {/each}
   </defs>
 

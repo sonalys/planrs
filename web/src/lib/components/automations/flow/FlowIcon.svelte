@@ -27,6 +27,8 @@
     | 'code'
     | 'pill'
     | 'info'
+    | 'pause'
+    | 'play'
 
   interface Props {
     name: FlowIconName
@@ -109,5 +111,9 @@
   {:else if name === 'info'}
     <circle cx="8" cy="8" r="6" />
     <path d="M8 7.25v3.5M8 5h.01" />
+  {:else if name === 'pause'}
+    <path d="M5.5 3.75v8.5M10.5 3.75v8.5" />
+  {:else if name === 'play'}
+    <path d="M5 3.5 12.5 8 5 12.5z" fill="currentColor" />
   {/if}
 </svg>
