@@ -1,22 +1,15 @@
 //! The manifest: reading it from a plugin file, its own checks, settings
 //! against it, and packing (FR-PLUGIN-013, FR-PLUGIN-015).
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test helpers fail the test on an unexpected value"
-)]
-
-mod common;
-
 use std::collections::BTreeSet;
 
-use common::{FIXTURE, MANIFEST, component, wit_dir};
 use planrs_plugins::manifest::{Manifest, ManifestError, SettingKind};
 use planrs_plugins::{
     PackError, check_settings, inspect, pack, read_manifest, settings_with_defaults,
 };
 use serde_json::{Map, Value, json};
+
+use super::common::{FIXTURE, MANIFEST, component, wit_dir};
 
 fn settings(value: &Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()

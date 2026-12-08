@@ -2,19 +2,12 @@
 //! writes kept only when it succeeds, and its quota (FR-PLUGIN-056,
 //! FR-PLUGIN-057).
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test helpers fail the test on an unexpected value"
-)]
-
-mod common;
-
 use std::collections::BTreeMap;
 
-use common::{fixture, quiet};
 use planrs_plugins::{CallContext, Limits, Runtime};
 use serde_json::json;
+
+use super::common::{fixture, quiet};
 
 fn store(entries: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
     entries

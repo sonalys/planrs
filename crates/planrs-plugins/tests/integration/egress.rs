@@ -1,19 +1,10 @@
 //! Where a plugin's requests may go: grants, address rules, and the guarded
 //! transport (FR-PLUGIN-040–043, FR-PLUGIN-045).
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test helpers fail the test on an unexpected value"
-)]
-
-mod common;
-
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::FIXTURE;
 use planrs_plugins::egress::header_allowed;
 use planrs_plugins::{
     Grant, GuardedTransport, HttpFailure, HttpMethod, HttpRequest, Transport, TransportLimits,
@@ -22,6 +13,8 @@ use planrs_plugins::{
 use serde_json::json;
 use tokio::net::TcpListener;
 use url::Url;
+
+use super::common::FIXTURE;
 
 fn grant(scheme: &str, host: &str, port: Option<u16>, allow_private: bool) -> Grant {
     Grant {

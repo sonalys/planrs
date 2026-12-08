@@ -3,28 +3,21 @@
 //! NFR-PLUGIN-001). No test reaches the internet: requests go to a fake
 //! transport.
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test helpers fail the test on an unexpected value"
-)]
-
-mod common;
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{
-    FIXTURE, FakeTransport, MANIFEST, WEATHER, context, fixture, https, messages, quiet, spec,
-    with_manifest,
-};
 use planrs_plugins::{
     CallOutcome, Limits, LoadError, LoadSpec, LoadStep, Loaded, LogLevel, LogSource, Runtime,
     sha256_hex,
 };
 use serde_json::{Value, json};
+
+use super::common::{
+    FIXTURE, FakeTransport, MANIFEST, WEATHER, context, fixture, https, messages, quiet, spec,
+    with_manifest,
+};
 
 async fn call(loaded: &Loaded, function: &str, args: Vec<Value>) -> CallOutcome {
     loaded.call(function, args, quiet()).await

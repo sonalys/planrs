@@ -164,8 +164,14 @@ yrs.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 tokio-tungstenite = "0.30.0"
 
+# Keep file:line backtraces in workspace crates while dropping DWARF debug info
+# on third-party crates (notably wasmtime and cranelift) to keep per-worktree
+# dev/test target directories small. `[profile.test]` inherits these settings.
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
 
 [profile.release]
 lto = "thin"

@@ -1,12 +1,6 @@
 //! Secret settings: encrypted for one installation and one setting, and kept
 //! out of logs and failures (FR-PLUGIN-032, FR-PLUGIN-034).
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test helpers fail the test on an unexpected value"
-)]
-
 use planrs_plugins::redact;
 use planrs_plugins::secrets::{SecretError, SecretKey};
 
