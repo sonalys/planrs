@@ -50,6 +50,7 @@
 
   --flow-edge-bool: #633300;
   --flow-edge-bool-active: #3c1e00;
+  --flow-edge-crest-tint: #000000;
   --flow-edge-data: var(--flow-type-default);
   --flow-edge-data-active: var(--accent);
 }
@@ -95,6 +96,7 @@
     --flow-type-default-bg: #2e3138;
     --flow-edge-bool: #fbc458;
     --flow-edge-bool-active: #ffe4a3;
+    --flow-edge-crest-tint: #ffffff;
   }
 }
 
@@ -146,6 +148,7 @@
     --flow-type-default-bg: light-dark(#f1f2f5, #2e3138);
     --flow-edge-bool: light-dark(#633300, #fbc458);
     --flow-edge-bool-active: light-dark(#3c1e00, #ffe4a3);
+    --flow-edge-crest-tint: light-dark(#000000, #ffffff);
   }
 }
 
@@ -190,6 +193,7 @@
     --flow-type-default-bg: #2e3138;
     --flow-edge-bool: #fbc458;
     --flow-edge-bool-active: #ffe4a3;
+    --flow-edge-crest-tint: #ffffff;
   }
 
   :root:has(> head > meta[name="color-scheme"][content="light"]) {
@@ -232,6 +236,7 @@
     --flow-type-default-bg: #f1f2f5;
     --flow-edge-bool: #7c4200;
     --flow-edge-bool-active: #4f2800;
+    --flow-edge-crest-tint: #000000;
   }
 }
 

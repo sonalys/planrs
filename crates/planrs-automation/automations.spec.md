@@ -1948,8 +1948,12 @@ then they stand as written.
 - **FR-AUTO-245** When rendering ports and wires on the visual flow canvas, the
   system shall render every flow-control port circle filled, every data input
   port circle unfilled (hollow), every data output port circle filled in its
-  data-type accent, and every connecting wire with a subtle source-to-target
-  luminosity gradient into its arrowhead indicating flow direction.
+  data-type accent, and every connecting wire with a subtle progress-bar-style
+  luminosity gradient moving continuously along the wire from source toward its
+  arrowhead to indicate flow direction, with a keyboard-accessible canvas
+  control to pause or resume wire motion and falling back to a static
+  source-to-target luminosity gradient when `prefers-reduced-motion: reduce` is
+  active.
 - **FR-AUTO-246** When shaping structured data on the visual flow canvas,
   transform blocks producing a record or list of records shall expose individual
   right-hand output ports for each field or column alongside their whole output
@@ -2763,8 +2767,10 @@ by their installation's alias.
   legacy decompilation of `If` & `functions`).
 - `FR-AUTO-244`–`FR-AUTO-247` — `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
   (omitted `Flow` chip next to `Enabled`), `web/src/lib/components/automations/flow/FlowCanvas.test.ts`
-  (floating hover/touch-hold card delete pill above cards, directional SVG
-  wire gradients, filled flow-control/output vs hollow data-input port classes,
+  (floating hover/touch-hold card delete pill above cards, animated directional
+  progress-bar SVG wire gradients with pause/play control and
+  `prefers-reduced-motion: reduce` static fallback, filled flow-control/output
+  vs hollow data-input port classes,
   and inline field-name editing on Compose cards), `web/src/lib/models/flowGraph.test.ts`
   (explicit condition operator labels, per-field Transform output ports,
   persistent topmost Compose drop-in port creating linked fields below, and

@@ -248,6 +248,19 @@
 
   let spaceHeld = $state(false)
   let panning = $state(false)
+  let wireMotionPaused = $state(false)
+  let prefersReducedMotion = $state(false)
+
+  $effect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
+    prefersReducedMotion = mq.matches
+    const onChange = (event: MediaQueryListEvent) => {
+      prefersReducedMotion = event.matches
+    }
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  })
   let panStart: {
     pointerId: number
     clientX: number
@@ -2794,6 +2807,7 @@
         {draftWire}
         {highlightedNodeId}
         {canEdit}
+        animateFlow={!wireMotionPaused && !prefersReducedMotion}
         oninsert={handleEdgeInsert}
         ondisconnect={handleEdgeDisconnect}
       />
@@ -3109,6 +3123,20 @@
             <FlowIcon name="tidy" size={15} />
             <span>Tidy</span>
             <span class="flow-tool-key" aria-hidden="true">T</span>
+          </button>
+        </div>
+      {/if}
+      {#if !prefersReducedMotion}
+        <span class="flow-controls-separator" role="separator" aria-orientation="vertical"></span>
+        <div class="flow-controls-group" role="group" aria-label="Wire motion">
+          <button
+            type="button"
+            class="flow-tool-btn"
+            aria-label={wireMotionPaused ? 'Play wire flow animation' : 'Pause wire flow animation'}
+            title={wireMotionPaused ? 'Play wire flow animation' : 'Pause wire flow animation'}
+            onclick={() => (wireMotionPaused = !wireMotionPaused)}
+          >
+            <FlowIcon name={wireMotionPaused ? 'play' : 'pause'} size={14} />
           </button>
         </div>
       {/if}
