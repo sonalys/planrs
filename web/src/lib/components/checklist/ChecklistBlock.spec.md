@@ -8,7 +8,7 @@ Scope: reading, selecting, copying, cutting, and pasting checklist entry labels;
 adding, ticking, relabelling, indenting, reordering, and removing entries, and
 how changes made at once by several people merge.
 
-Implemented by: `ChecklistBlock.svelte` (`web/src/lib/utils/reconcileChildren.ts`),
+Implemented by: `ChecklistBlock.svelte` (`checklistDomPool.ts` for DOM slot pooling, row lifecycle, placeholders, and Tab indentation; `checklistSelectionClipboard.ts` for the selection bridge, range intersection, and checklist copy/cut/paste; `web/src/lib/utils/reconcileChildren.ts`),
 the selection handle exposed by
 `RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, the
 checklist paste handler in `web/src/lib/app/page/checklistPaste.ts`,
@@ -717,7 +717,7 @@ A checklist stored in a list document before is reset, not converted
 - `FR-CHECK-059` — `widgetFrameWhitespace.browser.test.ts` makes a checklist,
   its list, and its rows editable inside a non-editable page frame under
   Tiptap's whitespace rules, as `openSelectionBridge` in
-  `ChecklistBlock.svelte` does, and asserts every row keeps its height while
+  `checklistSelectionClipboard.ts` does, and asserts every row keeps its height while
   the label keeps its own whitespace (the `.check-row > *` rule in
   `app.css`). `PageSections.selection.browser.test.ts` drags from the first
   entry into the second, then presses and lifts in the left margin, and
@@ -732,7 +732,7 @@ A checklist stored in a list document before is reset, not converted
 - `FR-CHECK-061` — `PageSections.selection.browser.test.ts` presses a row's
   grip with a mouse pointer and moves it over the next entry's label, and
   asserts no text is selected and the checklist does not become editable
-  (the grip check in `activateSelectionBridge` in `ChecklistBlock.svelte`).
+  (the grip check in `activateSelectionBridge` in `checklistSelectionClipboard.ts`).
   Verified in Chromium and Firefox against the running app: dragging a grip
   across every entry and out into the left margin selects nothing, where it
   used to select the labels it passed.
@@ -750,7 +750,7 @@ A checklist stored in a list document before is reset, not converted
   "All features" structure and pastes it: the page's checklist comes back as an
   editable checklist block after the same paragraph with its three entries and
   their checked states, and the page text holds no `blockquote` and no plain
-  list. `ChecklistBlock.svelte` answers the page's copy with its entries
+  list. `checklistSelectionClipboard.ts` answers the page's copy with its entries
   (`handlePageCopy`); the page writes them under `FR-SECTION-057`.
   `pageClipboard.test.ts` rebuilds a copied checklist as a checklist block
   naming no list, with new entry blocks inside it holding the copied labels,
@@ -782,7 +782,7 @@ A checklist stored in a list document before is reset, not converted
   for the next entry. The running app enters five entries without pausing
   and shows them in entry order after a reload, and four fast entries in
   order with the empty row after the last (`queueChecklistEntry` in
-  `checklistEntries.svelte.ts`, `renderSignature` in `ChecklistBlock.svelte`).
+  `checklistEntries.svelte.ts`, `renderSignature` in `checklistDomPool.ts`).
 - `FR-CHECK-056` — `checklistEntries.test.ts` presses Enter in a block's
   new-entry row with no server and finds the entry in the block's rows at
   once, after the entry the row followed, with its label and not loading,
