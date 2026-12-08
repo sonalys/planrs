@@ -1,6 +1,6 @@
 # Member Profile Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-08)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -10,7 +10,10 @@ authorization for these changes, member management by administrators, and the
 profile route shape are out of scope.
 
 Implemented by: `UserProfile.svelte`, `AccountSettings.svelte`,
-`SettingsPage.svelte`, `Sidebar.svelte`, `MemberAvatar.svelte`, `users.ts`, and the profile orchestration in
+`SettingsPage.svelte` (`settings/SettingsGeneralTab.svelte`,
+`settings/SettingsOfflineTab.svelte`, `settings/SettingsInvitationsTab.svelte`,
+`settings/SettingsMembersTab.svelte`), `Sidebar.svelte` (`SidebarFooter.svelte`),
+`MemberAvatar.svelte`, `users.ts`, and the profile orchestration in
 `web/src/lib/app/workspace/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`; the
 tagged list by `userMentions` in `web/src/lib/api/workspaceSocket.ts` (the
 server's `userMentions` online, the device's `mentions` store in `offline.ts`
@@ -155,6 +158,13 @@ pictures from single sign-on),
   name and the avatar (`FR-PROFILE-060`, `FR-PROFILE-061`). `UserProfile.svelte`
   takes the shown name and picture apart from `username`, which stays the
   account's username for `AccountSettings.svelte`.
+  `SettingsPage.svelte` delegates the signed-in profile, appearance, and
+  workspace summary to `settings/SettingsGeneralTab.svelte` (`FR-PROFILE-050`),
+  offline storage controls to `settings/SettingsOfflineTab.svelte`, and
+  administrator invitations and member/role management to
+  `settings/SettingsInvitationsTab.svelte` and `settings/SettingsMembersTab.svelte`;
+  `SidebarFooter.svelte` renders the sidebar footer identity and profile action
+  (`FR-PROFILE-004`).
   `saveLocalAuth` stores the offline verifier for `FR-PROFILE-034`.
 - Field naming and focus after an invalid submit follow the signed-out form
   rules in `FR-ASSISTIVE-009` and `FR-ASSISTIVE-010`.

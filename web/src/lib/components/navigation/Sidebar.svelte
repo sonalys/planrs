@@ -1,18 +1,15 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import {
-    captureFocus,
-    type FocusReturn,
-    isCtrlBracket,
-    listKeyTarget,
-    restoreFocus,
-  } from '@/lib/navigation/keyboardPanels'
-  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
+  import SidebarFolderRow from './SidebarFolderRow.svelte'
+  import SidebarFooter from './SidebarFooter.svelte'
   import SidebarMenuButton from './SidebarMenuButton.svelte'
+  import {
+    createSidebarFocusController,
+    handleSidebarRowsKeydown,
+  } from './sidebarKeyboard'
   import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
-  import { avatarColor } from '@/lib/utils/avatar'
   import { formatTime } from '@/lib/utils/format'
   import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
   import type { DocumentId, UserId } from '@/lib/models/ids'
@@ -251,15 +248,6 @@
     toggleTrash,
   }: Props = $props()
 
-  const uid = $props.id()
-  const signOutNoteId = `${uid}-sign-out-note`
-
-  /** FR-SESSION-002: an unavailable Sign out stays focusable but does nothing. */
-  function handleSignOut(): void {
-    if (!signOutAvailable || signingOut) return
-    onSignOut()
-  }
-
   function rowIndent(depth: number): string {
     return `padding-left: ${6 + depth * 20}px`
   }
@@ -269,108 +257,20 @@
   }
 
   let sidebar = $state<HTMLElement | null>(null)
-  // FR-SIDEBAR-076: where focus and the caret were before Ctrl+[ moved
-  // focus into the sidebar, to go back to.
-  let returnFocus: FocusReturn | null = null
 
-  function isNarrow(): boolean {
-    return window.matchMedia('(max-width: 860px)').matches
-  }
-
-  /** The page and folder rows the keyboard can reach, in order. */
-  function keyboardRows(): HTMLElement[] {
-    if (!sidebar) return []
-    return [
-      ...sidebar.querySelectorAll<HTMLElement>(
-        // Rows of a collapsed folder are hidden and inert.
-        '.page-list .sidebar-row-collapse:not(.hidden):not([inert]) .page-list-item',
-      ),
-    ]
-  }
-
-  /** The current page's row, else the selected folder's, else the first. */
-  function currentRow(): HTMLElement | null {
-    const rows = keyboardRows()
-    return (
-      rows.find((row) => row.getAttribute('aria-current') === 'page') ??
-      rows.find((row) => row.closest('.folder-row.selected-folder')) ??
-      rows[0] ??
-      null
-    )
-  }
-
-  async function enterSidebar(): Promise<void> {
-    returnFocus = captureFocus(sidebar)
-    if (isNarrow()) mobileSidebarOpen = true
-    await tick()
-    const row = currentRow()
-    if (!row) return
-    // The narrow-screen drawer slides in from `visibility: hidden`, and a
-    // hidden element takes no focus: wait the few frames until it shows.
-    for (
-      let frame = 0;
-      frame < 30 && getComputedStyle(row).visibility !== 'visible';
-      frame += 1
-    ) {
-      await new Promise((resolve) => requestAnimationFrame(resolve))
-    }
-    row.focus()
-  }
-
-  /** Focus where the member was, or else the page text or title. */
-  function leaveSidebar(): void {
-    const saved = returnFocus
-    returnFocus = null
-    if (isNarrow()) mobileSidebarOpen = false
-    if (restoreFocus(saved)) return
-    // That place is gone (another page, or the contents it was in closed):
-    // the page text keeps its own caret, so focus it, else the title.
-    const fallback =
-      document.querySelector<HTMLElement>('.main [data-flow-editor]') ??
-      document.querySelector<HTMLElement>('.main .page-title-input')
-    fallback?.focus({ preventScroll: true })
-  }
-
-  function handleWindowKeydown(event: KeyboardEvent): void {
-    if (!isCtrlBracket(event, '[') || !sidebar) return
-    // Signed out, the shell hides the sidebar.
-    if (getComputedStyle(sidebar).display === 'none') return
-    event.preventDefault()
-    const active = document.activeElement
-    if (active instanceof Node && sidebar.contains(active)) leaveSidebar()
-    else void enterSidebar()
-  }
-
-  // FR-SIDEBAR-077: the arrow keys, Home, and End move between the rows.
-  function handleRowsKeydown(event: KeyboardEvent): void {
-    const target = event.target
-    if (!(target instanceof HTMLElement)) return
-    if (!target.classList.contains('page-list-item')) return
-    const next = listKeyTarget(keyboardRows(), target, event.key)
-    if (!next) return
-    event.preventDefault()
-    next.focus()
-  }
-
-  // FR-SIDEBAR-078: ArrowRight opens a closed folder, ArrowLeft closes an
-  // open one.
-  function handleFolderArrow(event: KeyboardEvent, folder: ResolvedFolder) {
-    const hasRows = folder.pages.length > 0 || folder.children.length > 0
-    if (!hasRows) return false
-    const expanded = folderExpanded(folder.id)
-    if (
-      (event.key === 'ArrowRight' && !expanded) ||
-      (event.key === 'ArrowLeft' && expanded)
-    ) {
-      event.preventDefault()
-      toggleFolderCollapsed(folder.id)
-      return true
-    }
-    return false
-  }
+  const focusController = createSidebarFocusController({
+    getSidebar: () => sidebar,
+    setMobileOpen: (open) => {
+      mobileSidebarOpen = open
+    },
+    hasSelection: () =>
+      selectedPageIds.length > 0 || selectedFolderIds.length > 0,
+    clearSelection: () => clearSelection(),
+    afterOpen: () => tick(),
+  })
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={focusController.handleWindowKeydown} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated selection clearing for the whole sidebar) -->
 <aside
@@ -381,34 +281,8 @@
   aria-label="Sidebar"
   aria-keyshortcuts="Control+["
   bind:this={sidebar}
-  onkeydown={(event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    event.preventDefault()
-    // FR-SIDEBAR-010 first: Escape clears a multi-selection. With none, it
-    // goes back to where Ctrl+[ came from (FR-SIDEBAR-076).
-    const selecting =
-      selectedPageIds.length > 0 || selectedFolderIds.length > 0
-    clearSelection()
-    if (!selecting && returnFocus) leaveSidebar()
-  }}
-  onfocusout={(event) => {
-    const next = event.relatedTarget
-    if (next instanceof Node && event.currentTarget.contains(next)) return
-    // Menus and dialogs are rendered outside the sidebar but act on its
-    // selection, so moving focus there must not collapse the selection.
-    if (
-      next instanceof Element &&
-      (next.closest('[role="menu"]') ||
-        next.closest('dialog, [role="dialog"]') ||
-        next.closest('[role="toolbar"]') ||
-        next.closest('.context-menu'))
-    ) {
-      return
-    }
-    // Leaving by hand ends the way back.
-    if (next !== null) returnFocus = null
-    clearSelection()
-  }}
+  onkeydown={focusController.handleSidebarKeydown}
+  onfocusout={focusController.handleSidebarFocusOut}
 >
   <button
     type="button"
@@ -433,6 +307,7 @@
     {#if session}
       {#if selectedFolder && canCreateFolderKey(selectedFolder.filter.folder)}
         <button
+          type="button"
           class="new-page-button"
           onclick={() => void newPage()}
           disabled={creatingPage}
@@ -488,6 +363,7 @@
       </span>
       {#if isAdmin}
         <button
+          type="button"
           class="sidebar-icon-action"
           title="New folder"
           aria-label="New folder"
@@ -501,7 +377,7 @@
     <nav
       class="page-list"
       aria-label="Pages"
-      onkeydown={handleRowsKeydown}
+      onkeydown={(event) => handleSidebarRowsKeydown(event, sidebar)}
       onscroll={closeContextMenu}
       oncontextmenu={(event) =>
         openContextMenu(event, { kind: 'root' })}
@@ -523,141 +399,45 @@
             class:hidden={row.hidden}
             inert={row.hidden}
           >
-          {#if row.kind === 'folder'}
-            {#if renamingFolderId === row.folder.id}
+            {#if row.kind === 'folder'}
+              <SidebarFolderRow
+                folder={row.folder}
+                indentStyle={rowIndent(row.depth)}
+                expanded={folderExpanded(row.folder.id)}
+                renaming={renamingFolderId === row.folder.id}
+                selected={row.folder.id === selectedFolderId}
+                checked={selectedFolderIds.includes(row.folder.id)}
+                dragging={dragging?.kind === 'folders' &&
+                  dragging.ids.includes(row.folder.id)}
+                dropPosition={dropTargetId === row.folder.id
+                  ? dropPosition
+                  : null}
+                {isAdmin}
+                menuVisible={folderMenuVisible(row.folder)}
+                onDragStart={beginFolderDrag}
+                onDragOver={dragOverFolder}
+                onDrop={dropOnFolder}
+                onClick={handleFolderClick}
+                onStartRename={startFolderRename}
+                onSaveRename={saveFolderRename}
+                onCancelEdit={cancelFolderEdit}
+                onToggleCollapsed={toggleFolderCollapsed}
+                onOpenIconPicker={openFolderIconPicker}
+                onOpenContextMenu={openFolderContextMenu}
+              />
+            {:else if row.kind === 'new-folder'}
               <InlineForm
-                initialValue={row.folder.name}
-                ariaLabel="Folder name"
-                icon={row.folder.icon}
-                confirmLabel="Save rename"
-                cancelLabel="Cancel rename"
-                onsubmit={(name) => void saveFolderRename(name)}
+                initialValue=""
+                ariaLabel="New folder name"
+                placeholder="Folder name"
+                icon="📁"
+                confirmLabel="Create folder"
+                cancelLabel="Cancel"
+                style={rowIndent(row.depth)}
+                onsubmit={(name) => void createFolder(row.parentId, name)}
                 oncancel={cancelFolderEdit}
               />
-            {:else}
-              <div
-                class="folder-row"
-                class:drop-target={dropTargetId === row.folder.id &&
-                  dropPosition === 'inside'}
-                class:drop-before={dropTargetId === row.folder.id &&
-                  dropPosition === 'before'}
-                class:drop-after={dropTargetId === row.folder.id &&
-                  dropPosition === 'after'}
-                class:selected-folder={row.folder.id === selectedFolderId}
-                class:checked={selectedFolderIds.includes(row.folder.id)}
-                class:dragging={dragging?.kind === 'folders' &&
-                  dragging.ids.includes(row.folder.id)}
-                class:collapsed={!folderExpanded(row.folder.id)}
-                role="group"
-                aria-label={`Folder ${row.folder.name}`}
-                ondragover={(event) =>
-                  dragOverFolder(event, row.folder.id)}
-                ondrop={(event) => dropOnFolder(event, row.folder)}
-                oncontextmenu={(event) =>
-                  openFolderContextMenu(event, row.folder.id)}
-              >
-                <div
-                  class="page-list-item folder-main"
-                  style={rowIndent(row.depth)}
-                  role="button"
-                  tabindex="0"
-                  aria-label={`Folder ${row.folder.name}`}
-                  draggable={isAdmin}
-                  ondragstart={(event) =>
-                    beginFolderDrag(event, row.folder.id)}
-                  onclick={(event) =>
-                    handleFolderClick(event, row.folder)}
-                  ondblclick={() => {
-                    if (isAdmin) startFolderRename(row.folder)
-                  }}
-                  onkeydown={(event) => {
-                    if (event.target !== event.currentTarget) return
-                    if (handleFolderArrow(event, row.folder)) return
-                    if (event.key !== 'Enter' && event.key !== ' ') return
-                    event.preventDefault()
-                    handleFolderClick(event, row.folder)
-                  }}
-                >
-                  {#if row.folder.pages.length > 0 ||
-                  row.folder.children.length > 0}
-                    <button
-                      type="button"
-                      class="folder-toggle"
-                      title={folderExpanded(row.folder.id)
-                        ? 'Collapse folder'
-                        : 'Expand folder'}
-                      aria-label={`${folderExpanded(row.folder.id) ? 'Collapse' : 'Expand'} ${row.folder.name}`}
-                      aria-expanded={folderExpanded(row.folder.id)}
-                      onclick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        toggleFolderCollapsed(row.folder.id)
-                      }}
-                      ondblclick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                      }}
-                    >
-                      <Icon
-                        name="chevron-right"
-                        class="folder-toggle-chevron"
-                      />
-                    </button>
-                  {:else}
-                    <span class="folder-toggle-spacer" aria-hidden="true"
-                    ></span>
-                  {/if}
-                  {#if isAdmin}
-                    <button
-                      type="button"
-                      class="page-list-icon folder-icon"
-                      title="Change folder icon"
-                      aria-label={`Change icon for ${row.folder.name}`}
-                      onclick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        openFolderIconPicker(event, row.folder.id)
-                      }}
-                    >
-                      {row.folder.icon}
-                    </button>
-                  {:else}
-                    <span
-                      class="page-list-icon folder-icon static"
-                      aria-hidden="true"
-                    >
-                      {row.folder.icon}
-                    </span>
-                  {/if}
-                  <span class="page-list-title">{row.folder.name}</span>
-                  {#if selectedFolderIds.includes(row.folder.id)}
-                    <span class="selection-check" aria-hidden="true">✓</span>
-                  {/if}
-                </div>
-                {#if folderMenuVisible(row.folder)}
-                  <SidebarMenuButton
-                    label={`Folder menu for ${row.folder.name}`}
-                    title="Folder menu"
-                    onopen={(event) =>
-                      openFolderContextMenu(event, row.folder.id)}
-                  />
-                {/if}
-              </div>
-            {/if}
-          {:else if row.kind === 'new-folder'}
-            <InlineForm
-              initialValue=""
-              ariaLabel="New folder name"
-              placeholder="Folder name"
-              icon="📁"
-              confirmLabel="Create folder"
-              cancelLabel="Cancel"
-              style={rowIndent(row.depth)}
-              onsubmit={(name) => void createFolder(row.parentId, name)}
-              oncancel={cancelFolderEdit}
-            />
-          {:else}
-            {#if renamingPageId === row.page.id}
+            {:else if renamingPageId === row.page.id}
               <InlineForm
                 initialValue={pageTitle(row.page.id)}
                 ariaLabel="Page title"
@@ -679,15 +459,14 @@
                   dropPosition === 'after'}
               >
                 <button
+                  type="button"
                   class="page-list-item"
                   aria-current={row.page.id === selectedId ? 'page' : undefined}
                   style={rowIndent(row.depth)}
                   draggable={isAdmin ||
                     (!!session && canWriteReference(row.page.id))}
-                  ondragstart={(event) =>
-                    beginPageDrag(event, row.page.id)}
-                  ondragover={(event) =>
-                    dragOverPage(event, row.page.id)}
+                  ondragstart={(event) => beginPageDrag(event, row.page.id)}
+                  ondragover={(event) => dragOverPage(event, row.page.id)}
                   ondrop={(event) =>
                     dropOnPage(event, row.page.id, row.folderId)}
                   ondblclick={() => {
@@ -715,7 +494,6 @@
                 {/if}
               </div>
             {/if}
-          {/if}
           </div>
         {/each}
         {#if treeResolving}
@@ -806,110 +584,29 @@
       </div>
     {/if}
 
-    <div class="sidebar-footer">
-      <div class="sidebar-user-row">
-        <button
-          type="button"
-          class="sidebar-user"
-          title={session ? 'Your profile and account' : undefined}
-          disabled={!session}
-          onclick={() => openUserProfile(session?.user_id)}
-        >
-          <!-- FR-PROFILE-060, FR-PROFILE-061: the shown name, and the
-               picture or its initial on the member's colour. -->
-          <span
-            class="avatar"
-            aria-hidden="true"
-            style:background={session ? avatarColor(session.user_id) : null}
-            style:color={session ? '#fff' : null}
-          >
-            <MemberAvatar
-              name={displayUsername()}
-              avatarUrl={session?.avatar_url}
-            />
-          </span>
-          <span class="sidebar-user-name">
-            {displayUsername()}
-          </span>
-        </button>
-        <details
-          class="connection-menu"
-          open={connectionMenuOpen}
-          ontoggle={handleConnectionToggle}
-        >
-          <summary
-            class="connection-trigger"
-            title={transportDetail || connectionDetail || connectionLabel}
-            aria-label={`${connectionLabel}. ${pendingSyncLabel}`}
-          >
-            <!-- FR-SIDEBAR-066–FR-SIDEBAR-069: a dot, or a ring filling as
-                 unsent changes reach the server; the summary's name carries
-                 the count (FR-SIDEBAR-073). -->
-            <span
-              class="connection-dot"
-              class:online={connectionOnline}
-              class:syncing={syncRing}
-              style:--sync-progress={syncProgress}
-              aria-hidden="true"
-            ></span>
-          </summary>
-          <div class="connection-popover" role="status" aria-live="polite">
-            <strong>{connectionLabel}</strong>
-            <p>{pendingSyncStatus}</p>
-            {#if transportDetail || connectionDetail}
-              <p class="muted small">{transportDetail || connectionDetail}</p>
-            {/if}
-          </div>
-        </details>
-      </div>
-      {#if session}
-      <button
-        class="sidebar-action with-icon"
-        onclick={() => openSettings('user')}
-      >
-        <Icon name="settings" size={14} />
-        <span>Settings</span>
-      </button>
-      <!-- FR-SESSION-001, FR-SESSION-002: offline, Sign out stays reachable
-           and says why it does nothing. -->
-      <button
-        type="button"
-        class="sidebar-action with-icon"
-        aria-disabled={!signOutAvailable || signingOut ? 'true' : undefined}
-        aria-describedby={signOutAvailable ? undefined : signOutNoteId}
-        onclick={handleSignOut}
-      >
-        <Icon name="log-out" size={14} />
-        <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
-      </button>
-      {#if !signOutAvailable}
-        <p id={signOutNoteId} class="muted small sidebar-sign-out-note">
-          Signing out needs a connection.
-        </p>
-      {/if}
-      {#if signOutError}
-        <p class="error small" role="alert">{signOutError}</p>
-      {/if}
-      {:else}
-      <!-- FR-SIDEBAR-085: two-state appearance toggle for guests without Settings. -->
-      <button
-        type="button"
-        class="sidebar-action with-icon"
-        onclick={() => onToggleTheme?.()}
-      >
-        <Icon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={14} />
-        <span>{resolvedTheme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
-      </button>
-      <button
-        type="button"
-        class="sidebar-action with-icon"
-        onclick={leavePublicMode}
-      >
-        <Icon name="log-in" size={14} />
-        <span>Sign in</span>
-      </button>
-      {/if}
-    </div>
+    <SidebarFooter
+      {session}
+      {displayUsername}
+      {connectionDetail}
+      {connectionLabel}
+      {connectionMenuOpen}
+      {connectionOnline}
+      {pendingSyncLabel}
+      {pendingSyncStatus}
+      {syncRing}
+      {syncProgress}
+      {transportDetail}
+      {resolvedTheme}
+      {onToggleTheme}
+      {signOutAvailable}
+      {signingOut}
+      {signOutError}
+      {handleConnectionToggle}
+      {openUserProfile}
+      {openSettings}
+      {onSignOut}
+      {leavePublicMode}
+    />
   {:else}
     <div class="sidebar-placeholder">Sign in to see pages.</div>
   {/if}
