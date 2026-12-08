@@ -4048,6 +4048,7 @@ mod tests {
             ("time_parse", _) => &["\"2026-12-03\"", "\"2026-12-03T09:30:00Z\""],
             ("time_duration", _) => &["\"1h30m\""],
             ("format", Class::Text) => &["\"Jan 2, 2006 15:04\""],
+            ("nth", Class::Integer) => &["0"],
             // FR-AUTO-107: only an id written there.
             (USER, _) => &["\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\""],
             // FR-AUTO-113: only a chip written there.

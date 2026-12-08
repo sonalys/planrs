@@ -192,6 +192,7 @@ mod tests {
                         block: None,
                         property: "Status".into(),
                         value: Some(json!({ "type": "string", "value": "Done" })),
+                        append_entry: false,
                     },
                     Write {
                         document: None,
@@ -202,6 +203,7 @@ mod tests {
                             "item_type": "string",
                             "value": ["2026-12-03", "done at 100%"]
                         })),
+                        append_entry: false,
                     },
                 ]
             }
@@ -729,12 +731,14 @@ mod tests {
                         block: None,
                         property: "Done".into(),
                         value: Some(json!({ "type": "boolean", "value": true })),
+                        append_entry: false,
                     },
                     Write {
                         document: None,
                         block: None,
                         property: "Done rows".into(),
                         value: Some(json!({ "type": "integer", "value": 1 })),
+                        append_entry: false,
                     },
                 ]
             }
@@ -1727,12 +1731,14 @@ mod tests {
                         block: None,
                         property: "Ticked".into(),
                         value: Some(json!({ "type": "integer", "value": 1 })),
+                        append_entry: false,
                     },
                     Write {
                         document: Some("e1".into()),
                         block: None,
                         property: "title".into(),
                         value: Some(json!("Write spec (done)")),
+                        append_entry: false,
                     },
                 ]
             }
@@ -1796,6 +1802,7 @@ mod tests {
                     block: None,
                     property: "Note".into(),
                     value: Some(json!({ "type": "string", "value": "Draft → Ready" })),
+                    append_entry: false,
                 }]
             }
         );
@@ -2314,12 +2321,14 @@ mod tests {
                         block: None,
                         property: "Ticked".into(),
                         value: Some(json!({ "type": "integer", "value": 1 })),
+                        append_entry: false,
                     },
                     Write {
                         document: None,
                         block: Some("e1".into()),
                         property: "label".into(),
                         value: Some(json!("Plan (done)")),
+                        append_entry: false,
                     },
                 ]
             }
@@ -2384,6 +2393,7 @@ mod tests {
                 block: Some("e1".into()),
                 property: "indent".into(),
                 value: Some(json!(3)),
+                append_entry: false,
             }
         );
         // An addition is refused when saved, also in each item of a list
@@ -3241,6 +3251,7 @@ mod plugin_tests {
                             "type": "string",
                             "value": "7 Sunny 2026-12-03T12:00:00Z"
                         })),
+                        append_entry: false,
                     }]
                 },
                 made: vec![add()],
@@ -6127,5 +6138,213 @@ mod worked_examples {
             writes[1].value,
             Some(json!({ "type": "list", "item_type": "string", "value": ["p0"] }))
         );
+    }
+
+    // FR-AUTO-238: appending to an own-page checklist typechecks against the
+    // checklist entry record shape `{ checked: boolean, label: string }`,
+    // emits `append_entry` writes in order (including inside For each), and
+    // records membership writes so self-watching cycles are detected.
+    #[test]
+    fn rules_append_to_checklist_checks_entry_shape_and_runs() {
+        const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
+        const LIST: &str = "0190a000-0000-7000-8000-0000000000c1";
+        const OTHER_LIST: &str = "0190a000-0000-7000-8000-0000000000c2";
+        const PROP_STATUS: &str = "0190a000-0000-7000-8000-000000000010";
+
+        use planrs_richtext::expression::{ValueAt, ValueNode};
+
+        let lookup = |value: &ValueNode| match &value.at {
+            ValueAt::Property { property } if property == PROP_STATUS => {
+                Lookup::Found(Handle::Property {
+                    name: "Status".into(),
+                    document: None,
+                    block: None,
+                    value_type: Some(ValueType::String),
+                    item_type: None,
+                    path: Vec::new(),
+                    typed: false,
+                    source: None,
+                })
+            }
+            ValueAt::Block { block } if block == LIST => Lookup::Found(checklist_handle(LIST)),
+            ValueAt::Block { block } if block == OTHER_LIST => {
+                Lookup::Found(checklist_handle(OTHER_LIST))
+            }
+            _ => Lookup::Gone,
+        };
+
+        let make = |value_xml: &str| {
+            let mut auto = model::read_rules(&json!({
+                "name": "Checklist append",
+                "rules": [{
+                    "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" property=\"{PROP_STATUS}\"/>.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": LIST } },
+                        "value": value_xml,
+                    }]
+                }]
+            }))
+            .unwrap();
+            resolve(&mut auto, PAGE, &lookup);
+            auto
+        };
+
+        // 1. Valid object matching `{ label, checked }` passes analysis & produces append_entry write.
+        let valid = make(
+            "<expression v=\"1\">#{ label: &quot;Follow up&quot;, checked: false }</expression>",
+        );
+        let analysis = analyze(&valid).unwrap();
+        let members_loc = valid
+            .context
+            .values()
+            .find_map(Handle::members_location)
+            .unwrap();
+        assert!(analysis.writes.contains(&members_loc));
+        let stored = BTreeMap::from([(
+            Location::property(None, "Status".into()),
+            json!({ "type": "string", "value": "Done" }),
+        )]);
+        let previous = BTreeMap::from([(
+            Location::property(None, "Status".into()),
+            Some(json!({ "type": "string", "value": "Open" })),
+        )]);
+        let outcome = run_in(
+            &valid,
+            &stored,
+            &previous,
+            &Members::new(),
+            &Members::new(),
+            &Fired::Rules { rules: vec![0] },
+            0,
+        )
+        .unwrap();
+        let Outcome::Rules { writes, .. } = outcome else {
+            panic!("expected Outcome::Rules, got {outcome:?}");
+        };
+        assert_eq!(
+            writes,
+            vec![Write {
+                document: None,
+                block: Some(LIST.into()),
+                property: String::new(),
+                value: Some(json!({ "label": "Follow up", "checked": false })),
+                append_entry: true,
+            }]
+        );
+
+        // 2. Partial entry `#{ label: "Only label" }` fits & defaults `checked: false`.
+        let partial = make("<expression v=\"1\">#{ label: &quot;Only label&quot; }</expression>");
+        assert!(analyze(&partial).is_ok());
+        let Outcome::Rules { writes, .. } = run_in(
+            &partial,
+            &stored,
+            &previous,
+            &Members::new(),
+            &Members::new(),
+            &Fired::Rules { rules: vec![0] },
+            0,
+        )
+        .unwrap() else {
+            panic!("expected Outcome::Rules");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "label": "Only label", "checked": false }))
+        );
+
+        // 3. Plain string, wrong field type, or unknown field are all refused by typechecker.
+        assert!(
+            analyze(&make(
+                "<expression v=\"1\">&quot;Plain text&quot;</expression>"
+            ))
+            .is_err()
+        );
+        assert!(analyze(&make("<expression v=\"1\">#{ label: &quot;Bad&quot;, checked: &quot;yes&quot; }</expression>")).is_err());
+        assert!(
+            analyze(&make(
+                "<expression v=\"1\">#{ title: &quot;Wrong field&quot; }</expression>"
+            ))
+            .is_err()
+        );
+
+        // 4. Appending an entry from another checklist via For each works end-to-end.
+        let mut copy_auto = model::read_rules(&json!({
+            "name": "Copy entries",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{OTHER_LIST}\"/>.added</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "for_each",
+                    "list": format!("<expression v=\"1\"><value doc=\"{PAGE}\" of=\"added\" block=\"{OTHER_LIST}\"/></expression>"),
+                    "item": "entry",
+                    "then": [{
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": LIST } },
+                        "value": "<expression v=\"1\">entry</expression>"
+                    }]
+                }]
+            }]
+        }))
+        .unwrap();
+        resolve(&mut copy_auto, PAGE, &lookup);
+        assert!(analyze(&copy_auto).is_ok(), "{:?}", analyze(&copy_auto));
+    }
+
+    #[test]
+    fn listing_groups_rules_sharing_one_schedule_header() {
+        const PROP_A: &str = "0190a000-0000-7000-8000-00000000a001";
+        const PROP_B: &str = "0190a000-0000-7000-8000-00000000a002";
+        let auto = model::read_rules(&json!({
+            "name": "Forked schedule",
+            "rules": [
+                {
+                    "on": "<expression v=\"1\">schedule(&quot;0 9 * * *&quot;, &quot;Europe/Berlin&quot;)</expression>",
+                    "if": ["<expression v=\"1\">today == today</expression>"],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": DOC, "property": PROP_A } },
+                        "value": "<expression v=\"1\">&quot;A&quot;</expression>"
+                    }]
+                },
+                {
+                    "on": "<expression v=\"1\">schedule(&quot;0 9 * * *&quot;, &quot;Europe/Berlin&quot;)</expression>",
+                    "if": ["<expression v=\"1\">true</expression>"],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": DOC, "property": PROP_B } },
+                        "value": "<expression v=\"1\">today</expression>"
+                    }]
+                }
+            ]
+        }))
+        .unwrap();
+        let label_for = |prop: &str| {
+            let Ok(planrs_richtext::expression::Expression::Code(pieces)) =
+                planrs_richtext::expression::read(&format!(
+                    "<expression v=\"1\"><value doc=\"{DOC}\" property=\"{prop}\"/></expression>"
+                ))
+            else {
+                unreachable!()
+            };
+            let [planrs_richtext::expression::Piece::Value(value)] = pieces.as_slice() else {
+                unreachable!()
+            };
+            dsl::document::value_name(value)
+        };
+        let labels = BTreeMap::from([
+            (label_for(PROP_A), "Status".to_owned()),
+            (label_for(PROP_B), "Completed".to_owned()),
+        ]);
+        let text = listing_with(&auto, &labels);
+        assert_eq!(
+            text.matches("on schedule(\"0 9 * * *\", \"Europe/Berlin\") {")
+                .count(),
+            1,
+            "expected forked rules sharing a schedule to list under one schedule block:\n{text}"
+        );
+        assert!(text.contains("  if today == today {\n    #Status = \"A\";\n  }\n"));
+        assert!(text.contains("  if true {\n    #Completed = today;\n  }\n"));
     }
 }

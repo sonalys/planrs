@@ -1042,9 +1042,9 @@ describe('FlowCanvas', () => {
       `${LOOP_PORT_Y}px`,
     )
 
-    // 2 bool (`When`) markers + 7 per-type data markers (text, number, boolean, time, list, object, default)
+    // 2 bool (`When`) markers + 1 red error marker + 7 per-type data markers (text, number, boolean, time, list, object, default)
     const markers = [...container.querySelectorAll<SVGMarkerElement>('marker')]
-    expect(markers.length).toBe(9)
+    expect(markers.length).toBe(10)
     for (const marker of markers) {
       expect(marker.getAttribute('markerUnits')).toBe('userSpaceOnUse')
       expect(marker.getAttribute('orient')).toBe('auto')

@@ -55,8 +55,12 @@
     createNodeFromWireDrop,
     type DroppableStep,
     disconnectEdge,
+    type ErrorScope,
+    effectiveActionTarget,
     effectivePortSlot,
     effectiveTransformSource,
+    errorHighlightsForGraph,
+    errorScopeForProblem,
     type FlowGraph,
     type FlowNode,
     type FlowProblem,
@@ -71,8 +75,10 @@
     moveActionNode,
     type NodePosition,
     removeNode,
+    type SlotValue,
     setLogicGateOp,
     setNodePosition,
+    spawnConstantForPort,
     spawnValueForPort,
     type TriggerNode,
     tidyFlowLayout,
@@ -181,8 +187,13 @@
   )
 
   let selectedNodeId = $state<string | null>(untrack(() => firstRootNodeId(graph)))
+  let hoveredProblem = $state<AutomationProblem | null>(null)
+  let pinnedProblem = $state<AutomationProblem | null>(null)
   let triedSave = $state(false)
   let savedProblems = $state<AutomationProblem[]>([])
+  let saveFeedback = $state<'idle' | 'saved' | 'error'>('idle')
+  let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+  let saveFeedbackDraft: RulesDraft | null = null
   let diagnosticsOpen = $state(false)
   let expanded = $state(false)
   // FR-AUTO-235: collaborator member key (`awarenessMemberKey`) currently being followed.
@@ -286,7 +297,19 @@
       combined.push(p)
     }
     for (const p of graphProbs) pushUnique(p)
-    for (const p of wasmProbs) pushUnique(p)
+    for (const p of wasmProbs) {
+      // Suppress spurious `needs an action` on a trigger/rule whose action was only
+      // omitted from `targeted(...)` because its target isn't wired yet.
+      if (
+        (p.part === 'definition' || p.part === 'header') &&
+        p.rule !== undefined &&
+        /needs an action/i.test(p.message) &&
+        (ruleMap[p.rule]?.actionIds.length ?? 0) > 0
+      ) {
+        continue
+      }
+      pushUnique(p)
+    }
     return combined
   }
 
@@ -304,6 +327,56 @@
   const mappedProblems = $derived(
     mapProblemsToNodes(displayGraph, displayedProblems, compiled.ruleNodeMap),
   )
+
+  const errorHighlights = $derived(
+    errorHighlightsForGraph(
+      displayGraph,
+      displayedProblems,
+      compiled.ruleNodeMap,
+      baseValues,
+      catalog,
+    ),
+  )
+
+  const activeErrorScope = $derived.by<ErrorScope>(() => {
+    const specific = hoveredProblem ?? pinnedProblem
+    if (specific) {
+      return errorScopeForProblem(
+        displayGraph,
+        specific,
+        compiled.ruleNodeMap,
+        baseValues,
+        catalog,
+      )
+    }
+    if (selectedNodeId) {
+      const nodeProbs = mappedProblems.byNode[selectedNodeId]
+      if (nodeProbs && nodeProbs.length > 0) {
+        const nodeIds = new Set<string>()
+        const edgeIds = new Set<string>()
+        for (const p of nodeProbs) {
+          const scope = errorScopeForProblem(
+            displayGraph,
+            p,
+            compiled.ruleNodeMap,
+            baseValues,
+            catalog,
+          )
+          for (const id of scope.nodeIds) nodeIds.add(id)
+          for (const id of scope.edgeIds) edgeIds.add(id)
+        }
+        return { nodeIds, edgeIds }
+      }
+    }
+    return { nodeIds: new Set<string>(), edgeIds: new Set<string>() }
+  })
+
+  $effect(() => {
+    if (displayedProblems.length === 0) {
+      hoveredProblem = null
+      pinnedProblem = null
+    }
+  })
 
   const hasAnyTriggerEvent = $derived(
     Object.values(displayGraph.nodes).some((n) =>
@@ -332,9 +405,11 @@
         }
         return
       }
-      if (node.kind !== 'set' || !node.target || 'item' in node.target) return
+      if (node.kind !== 'set') return
+      const effTarget = effectiveActionTarget(graph, node, baseValues)
+      if (!effTarget || 'item' in effTarget) return
       const key = JSON.stringify(
-        Object.entries(node.target)
+        Object.entries(effTarget)
           .filter(([k, v]) => k !== 'of' && v !== '')
           .sort(([a], [b]) => a.localeCompare(b)),
       )
@@ -452,7 +527,22 @@
   $effect(() => {
     const held = compiledDraft
     if (!canEdit) return
-    untrack(() => onchange?.(held))
+    untrack(() => {
+      if (saveFeedback === 'saved') {
+        saveFeedback = 'idle'
+        if (saveFeedbackTimer) {
+          clearTimeout(saveFeedbackTimer)
+          saveFeedbackTimer = null
+        }
+      }
+      onchange?.(held)
+    })
+  })
+
+  $effect(() => {
+    return () => {
+      if (saveFeedbackTimer) clearTimeout(saveFeedbackTimer)
+    }
   })
 
   // FR-AUTO-134 / FR-AUTO-234: refresh plugin catalog; focus Name only when creating
@@ -629,6 +719,27 @@
     if (!res) return false
     graph = res.graph
     announceStatus('Value block connected')
+    return true
+  }
+
+  function handleSpawnConstantForPort(
+    targetNodeId: string,
+    targetPortId: string,
+    slotValue: SlotValue,
+    recordType?: DslType,
+    dropPos?: NodePosition,
+  ): boolean {
+    if (!canEdit) return false
+    const res = spawnConstantForPort(graph, targetNodeId, targetPortId, slotValue, {
+      dropPos,
+      recordType,
+      values: baseValues,
+      catalog,
+    })
+    if (!res) return false
+    graph = res.graph
+    selectedNodeId = res.nodeId
+    announceStatus('Inline value block created and connected')
     return true
   }
 
@@ -835,6 +946,7 @@
   }
 
   function focusProblem(problem: AutomationProblem): void {
+    pinnedProblem = problem
     if (problem.nodeId && graph.nodes[problem.nodeId]) {
       selectedNodeId = problem.nodeId
       return
@@ -849,6 +961,28 @@
       selectedNodeId = entry.triggerIds[0] ?? null
     }
   }
+
+  function setTemporarySaveFeedback(state: 'saved' | 'error', durationMs: number): void {
+    saveFeedback = state
+    saveFeedbackDraft = compiledDraft
+    if (saveFeedbackTimer) clearTimeout(saveFeedbackTimer)
+    saveFeedbackTimer = setTimeout(() => {
+      saveFeedbackTimer = null
+      if (saveFeedback === state) saveFeedback = 'idle'
+    }, durationMs)
+  }
+
+  $effect(() => {
+    const current = compiledDraft
+    if (saveFeedback !== 'idle' && saveFeedbackDraft && current !== saveFeedbackDraft) {
+      saveFeedback = 'idle'
+      saveFeedbackDraft = null
+      if (saveFeedbackTimer) {
+        clearTimeout(saveFeedbackTimer)
+        saveFeedbackTimer = null
+      }
+    }
+  })
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault()
@@ -866,7 +1000,13 @@
       graphProblems(graphSnapshot, baseValues, catalog),
       analyze(snapshot).problems,
     )
-    if (snapshot.name.trim() !== '' && savedProblems.length === 0 && onsave(snapshot)) return
+    if (snapshot.name.trim() !== '' && savedProblems.length === 0 && onsave(snapshot)) {
+      setTemporarySaveFeedback('saved', 2500)
+      announceStatus('Automation saved')
+      return
+    }
+    setTemporarySaveFeedback('error', 2000)
+    announceStatus('Fix highlighted issues before saving')
     await tick()
     summary?.focus()
   }
@@ -1029,7 +1169,25 @@
       </button>
 
       {#if canEdit}
-        <button type="submit" class="small"><span>Save automation</span></button>
+        <button
+          type="submit"
+          class="small flow-save-btn"
+          class:saved={saveFeedback === 'saved'}
+          class:save-error={saveFeedback === 'error'}
+          aria-label="Save automation"
+        >
+          {#if saveFeedback === 'saved'}
+            <Icon name="check" size={13} />
+            <span>Saved</span>
+          {:else if saveFeedback === 'error'}
+            <Icon name="alert-circle" size={13} />
+            <span>
+              {totalSaveIssues === 1 ? 'Fix 1 issue' : `Fix ${totalSaveIssues} issues`}
+            </span>
+          {:else}
+            <span>Save automation</span>
+          {/if}
+        </button>
       {/if}
     </div>
   </header>
@@ -1067,6 +1225,15 @@
             <button
               type="button"
               class="flow-validation-item-btn"
+              class:active={hoveredProblem === entry || pinnedProblem === entry}
+              onpointerenter={() => (hoveredProblem = entry)}
+              onpointerleave={() => {
+                if (hoveredProblem === entry) hoveredProblem = null
+              }}
+              onfocus={() => (hoveredProblem = entry)}
+              onblur={() => {
+                if (hoveredProblem === entry) hoveredProblem = null
+              }}
               onclick={() => focusProblem(entry)}
             >
               {partLabel(entry)}: {entry.message}
@@ -1086,17 +1253,25 @@
       values={baseValues}
       {catalog}
       problemsByNode={mappedProblems.byNode}
+      errorNodeIds={errorHighlights.nodeIds}
+      errorEdgeIds={errorHighlights.edgeIds}
+      focusedErrorNodeIds={activeErrorScope.nodeIds}
+      focusedErrorEdgeIds={activeErrorScope.edgeIds}
       {collisionNodeIds}
       {selectedNodeId}
       {canEdit}
       {remotePointers}
       {remoteSelections}
       {followed}
-      onselect={(id) => (selectedNodeId = id)}
+      onselect={(id) => {
+        pinnedProblem = null
+        selectedNodeId = id
+      }}
       onaddstep={handleAddStep}
       onaddtrigger={handleAddTrigger}
       oncreatedropnode={handleCreateDropNode}
       onspawnvalueforport={handleSpawnValueForPort}
+      onspawnconstantforport={handleSpawnConstantForPort}
       oninsertstep={handleInsertStep}
       oninsertbridge={handleInsertBridge}
       onconnectports={handleConnectPorts}
@@ -1119,6 +1294,7 @@
       headerRule={selectedHeaderRule}
       bodyRule={selectedBodyRule}
       problems={selectedNode ? (mappedProblems.byNode[selectedNode.id] ?? []) : []}
+      onhoverproblem={(p) => (hoveredProblem = p)}
       {canEdit}
       {preview}
       onupdate={handleUpdateNode}
@@ -1196,6 +1372,15 @@
                   <button
                     type="button"
                     class="flow-validation-item-btn"
+                    class:active={hoveredProblem === problem || pinnedProblem === problem}
+                    onpointerenter={() => (hoveredProblem = problem)}
+                    onpointerleave={() => {
+                      if (hoveredProblem === problem) hoveredProblem = null
+                    }}
+                    onfocus={() => (hoveredProblem = problem)}
+                    onblur={() => {
+                      if (hoveredProblem === problem) hoveredProblem = null
+                    }}
                     onclick={() => focusProblem(problem)}
                   >
                     {partLabel(problem)}: {problem.message}

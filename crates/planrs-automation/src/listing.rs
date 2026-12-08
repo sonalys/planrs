@@ -81,14 +81,8 @@ fn document_text(document: &Expression, item: &str, labels: &BTreeMap<String, St
     }
 }
 
-/// One rule: `on <header> {`, its conditions as one `if`, its actions; a
-/// formula's assignments bare.
-fn write_rule(out: &mut String, rule: &Rule, labels: &BTreeMap<String, String>) {
-    let mut indent = String::new();
-    if let Some(on) = &rule.on {
-        let _ = writeln!(out, "on {} {{", document_text(on, "", labels));
-        indent.push_str("  ");
-    }
+/// Body of one rule (`if` conditions + actions) at `indent`.
+fn write_rule_body(out: &mut String, indent: &str, rule: &Rule, labels: &BTreeMap<String, String>) {
     let conditions: Vec<String> = rule
         .conditions
         .iter()
@@ -105,7 +99,7 @@ fn write_rule(out: &mut String, rule: &Rule, labels: &BTreeMap<String, String>) 
         let _ = writeln!(out, "{indent}if {} {{", conditions.join(" && "));
     }
     let inner = if conditions.is_empty() {
-        indent.clone()
+        indent.to_owned()
     } else {
         format!("{indent}  ")
     };
@@ -114,9 +108,6 @@ fn write_rule(out: &mut String, rule: &Rule, labels: &BTreeMap<String, String>) 
     }
     if !conditions.is_empty() {
         let _ = writeln!(out, "{indent}}}");
-    }
-    if rule.on.is_some() {
-        out.push_str("}\n");
     }
 }
 
@@ -203,8 +194,32 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
         out.push_str("// disabled: never runs\n");
     }
     if !automation.rules.is_empty() {
+        let mut groups: Vec<(Option<String>, Vec<&Rule>)> = Vec::new();
         for rule in &automation.rules {
-            write_rule(&mut out, rule, labels);
+            let header = rule.on.as_ref().map(|on| document_text(on, "", labels));
+            if let Some(header_text) = &header
+                && let Some((_, rules)) = groups
+                    .iter_mut()
+                    .find(|(h, _)| h.as_deref() == Some(header_text.as_str()))
+            {
+                rules.push(rule);
+            } else {
+                groups.push((header, vec![rule]));
+            }
+        }
+        for (header, rules) in groups {
+            let indent = if let Some(header_text) = &header {
+                let _ = writeln!(out, "on {header_text} {{");
+                "  "
+            } else {
+                ""
+            };
+            for rule in rules {
+                write_rule_body(&mut out, indent, rule, labels);
+            }
+            if header.is_some() {
+                out.push_str("}\n");
+            }
         }
         return out;
     }

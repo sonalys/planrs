@@ -48,6 +48,7 @@
   import {
     type AddableNodeKind,
     availableDataPills,
+    CHECKLIST_ENTRY_TYPE,
     type ConditionOperator,
     canAddNodeKind,
     canConnectPorts,
@@ -64,6 +65,7 @@
     isLoopReadOnly,
     isTriggerSpecificRef,
     isTypeCompatible,
+    type LiteralValueType,
     MAX_FLOW_NODES,
     type NodePort,
     type NodePosition,
@@ -73,10 +75,13 @@
     resolvePortExpectedType,
     resolveTransformOutputType,
     resolveValueRefType,
+    resolveValueSourceType,
+    type SlotValue,
     triggerScopeOf,
     upstreamTriggerIds,
     type ValueRef,
-    valueRefLabel,
+    valueRefToRuleTarget,
+    valueSourceDisplayLabel,
   } from '@/lib/models/flowGraph'
   import {
     cubicBezierPath,
@@ -134,6 +139,10 @@
     values: ExpressionValues
     catalog: PluginCatalog | null
     problemsByNode: Readonly<Record<string, AutomationProblem[]>>
+    errorNodeIds?: ReadonlySet<string>
+    errorEdgeIds?: ReadonlySet<string>
+    focusedErrorNodeIds?: ReadonlySet<string>
+    focusedErrorEdgeIds?: ReadonlySet<string>
     collisionNodeIds: ReadonlySet<string>
     selectedNodeId: string | null
     canEdit: boolean
@@ -158,6 +167,13 @@
       targetNodeId: string,
       targetPortId: string,
       ref: ValueRef,
+      dropPos?: NodePosition,
+    ) => boolean | undefined
+    onspawnconstantforport?: (
+      targetNodeId: string,
+      targetPortId: string,
+      slotValue: SlotValue,
+      recordType?: DslType,
       dropPos?: NodePosition,
     ) => boolean | undefined
     oninsertstep: (edgeId: string, step: InsertableStep) => void
@@ -189,6 +205,10 @@
     values,
     catalog,
     problemsByNode,
+    errorNodeIds = new Set(),
+    errorEdgeIds = new Set(),
+    focusedErrorNodeIds = new Set(),
+    focusedErrorEdgeIds = new Set(),
     collisionNodeIds,
     selectedNodeId,
     canEdit,
@@ -200,6 +220,7 @@
     onaddtrigger,
     oncreatedropnode,
     onspawnvalueforport,
+    onspawnconstantforport,
     oninsertstep,
     oninsertbridge,
     onconnectports,
@@ -393,7 +414,7 @@
     if (fromNode.parentLoopId || toNode.parentLoopId) return null
 
     let srcRef: ValueRef | null = null
-    if (fromNode.kind === 'value_source' && fromPortId === 'out') {
+    if (fromNode.kind === 'value_source' && !fromNode.value && fromPortId === 'out') {
       srcRef = fromNode.ref
     } else if (fromNode.kind === 'transform' && fromPortId === 'out') {
       srcRef = { kind: 'transform_output', nodeId: fromNode.id }
@@ -451,7 +472,7 @@
     const toNode = graph.nodes[toNodeId]
     if (!fromNode || !toNode) return null
     const srcRef: ValueRef | null =
-      fromNode.kind === 'value_source' && fromPortId === 'out'
+      fromNode.kind === 'value_source' && !fromNode.value && fromPortId === 'out'
         ? fromNode.ref
         : fromNode.kind === 'transform' && fromPortId === 'out'
           ? { kind: 'transform_output', nodeId: fromNode.id }
@@ -524,11 +545,28 @@
   })
 
   // Connect-a-Value popover data & viewport-clamped position
+  const valuePickerTargetNode = $derived(
+    valuePicker ? (graph.nodes[valuePicker.nodeId] ?? null) : null,
+  )
+
+  const valuePickerIsTargetPort = $derived(
+    Boolean(
+      valuePicker &&
+        valuePickerTargetNode &&
+        (valuePickerTargetNode.kind === 'set' || valuePickerTargetNode.kind === 'append') &&
+        valuePicker.portId === 'target',
+    ),
+  )
+
   const valuePickerExpectedType = $derived.by((): DslType | null => {
-    if (!valuePicker) return null
-    const targetNode = graph.nodes[valuePicker.nodeId]
-    if (!targetNode) return null
-    return resolvePortExpectedType(targetNode, valuePicker.portId, graph, values, catalog)
+    if (!valuePicker || !valuePickerTargetNode) return null
+    return resolvePortExpectedType(
+      valuePickerTargetNode,
+      valuePicker.portId,
+      graph,
+      values,
+      catalog,
+    )
   })
 
   const valuePickerPortLabel = $derived.by(() => {
@@ -537,20 +575,213 @@
     return rect?.ports.find((p) => p.side === 'in' && p.id === valuePicker?.portId)?.label ?? valuePicker.portId
   })
 
+  interface ValuePickerCreateOption {
+    id: string
+    title: string
+    detail: string
+    typeLabel: string
+    valueTypeName: string
+    slotValue: SlotValue
+    recordType?: DslType
+    keywords: string
+  }
+
+  function defaultLiteralForExpected(expected: DslType | null): {
+    slot: SlotValue
+    typeName: string
+    label: string
+  } {
+    switch (expected?.type) {
+      case 'integer':
+        return {
+          slot: { kind: 'literal', valueType: 'integer', value: 0 },
+          typeName: 'integer',
+          label: 'whole number',
+        }
+      case 'float':
+        return {
+          slot: { kind: 'literal', valueType: 'float', value: 0 },
+          typeName: 'float',
+          label: 'number',
+        }
+      case 'boolean':
+        return {
+          slot: { kind: 'literal', valueType: 'boolean', value: false },
+          typeName: 'boolean',
+          label: 'boolean',
+        }
+      case 'time':
+        return {
+          slot: { kind: 'literal', valueType: 'date', value: '' },
+          typeName: 'time',
+          label: 'date',
+        }
+      case 'user':
+        return {
+          slot: { kind: 'literal', valueType: 'user', value: '' },
+          typeName: 'user',
+          label: 'person',
+        }
+      default:
+        return {
+          slot: { kind: 'literal', valueType: 'string' as LiteralValueType, value: '' },
+          typeName: 'string',
+          label: 'text',
+        }
+    }
+  }
+
+  function seedRecordFields(recordType: Extract<DslType, { type: 'record' }>): Record<string, SlotValue> {
+    const fields: Record<string, SlotValue> = {}
+    for (const [k, fieldType] of Object.entries(recordType.fields)) {
+      fields[k] = defaultLiteralForExpected(fieldType).slot
+    }
+    return fields
+  }
+
+  const valuePickerCreateOptions = $derived.by((): ValuePickerCreateOption[] => {
+    if (!valuePicker || !valuePickerTargetNode || valuePickerIsTargetPort || !onspawnconstantforport) {
+      return []
+    }
+    const expected = valuePickerExpectedType
+    const options: ValuePickerCreateOption[] = []
+
+    if (expected?.type === 'record') {
+      const isChecklist = 'label' in expected.fields && 'checked' in expected.fields
+      options.push({
+        id: 'create:record:expected',
+        title: isChecklist ? 'New checklist item' : 'New object',
+        detail: isChecklist
+          ? 'Create a { label, checked } checklist entry block'
+          : `Create a ${typeLabel(expected)} block`,
+        typeLabel: typeLabel(expected),
+        valueTypeName: 'record',
+        slotValue: {
+          kind: 'record',
+          fields: isChecklist
+            ? {
+                label: { kind: 'literal', valueType: 'string', value: '' },
+                checked: { kind: 'literal', valueType: 'boolean', value: false },
+              }
+            : seedRecordFields(expected),
+        },
+        recordType: isChecklist ? CHECKLIST_ENTRY_TYPE : expected,
+        keywords: 'create new checklist entry item object record inline',
+      })
+    } else if (expected?.type !== 'list') {
+      const lit = defaultLiteralForExpected(expected)
+      options.push({
+        id: 'create:literal',
+        title:
+          expected && expected.type !== 'any'
+            ? `New ${lit.label} value`
+            : 'New constant value',
+        detail: `Create an inline ${lit.label} block and edit its value`,
+        typeLabel: lit.label,
+        valueTypeName: lit.typeName,
+        slotValue: lit.slot,
+        keywords: `create new constant literal inline value ${lit.label}`,
+      })
+    }
+
+    if (!expected || expected.type === 'any' || expected.type === 'string') {
+      options.push({
+        id: 'create:template',
+        title: 'New text template',
+        detail: 'Combine text and #values inside an inline template block',
+        typeLabel: 'text',
+        valueTypeName: 'string',
+        slotValue: { kind: 'template', segments: [{ kind: 'text', text: '' }] },
+        keywords: 'create new text template string interpolate inline',
+      })
+    }
+
+    if (!expected || expected.type === 'any' || expected.type === 'dict') {
+      options.push({
+        id: 'create:record:generic',
+        title: 'New checklist item / object',
+        detail: 'Create a structured { label, checked } or custom object block',
+        typeLabel: 'object',
+        valueTypeName: 'record',
+        slotValue: {
+          kind: 'record',
+          fields: {
+            label: { kind: 'literal', valueType: 'string', value: '' },
+            checked: { kind: 'literal', valueType: 'boolean', value: false },
+          },
+        },
+        recordType: CHECKLIST_ENTRY_TYPE,
+        keywords: 'create new object record checklist item inline',
+      })
+    }
+
+    if (valuePickerTargetNode.kind === 'set' && valuePicker.portId === 'value') {
+      options.push({
+        id: 'create:clear',
+        title: 'Clear value ()',
+        detail: 'Create a Clear block to empty this property or cell',
+        typeLabel: 'empty',
+        valueTypeName: 'nothing',
+        slotValue: { kind: 'clear' },
+        keywords: 'clear empty null unset nothing inline',
+      })
+    }
+
+    const q = valuePickerQuery.trim().toLowerCase()
+    if (!q) return options
+    return options.filter(
+      (opt) =>
+        opt.title.toLowerCase().includes(q) ||
+        opt.detail.toLowerCase().includes(q) ||
+        opt.keywords.includes(q),
+    )
+  })
+
   const valuePickerPills = $derived.by(() => {
-    if (!valuePicker) return []
+    if (!valuePicker || !valuePickerTargetNode) return []
     const all = availableDataPills(graph, valuePicker.nodeId, values, catalog)
+    const expected = valuePickerExpectedType
+    const isTargetPort = valuePickerIsTargetPort
+    const isActionNode =
+      valuePickerTargetNode.kind === 'set' || valuePickerTargetNode.kind === 'append'
+    const loopReadOnly = valuePickerTargetNode.parentLoopId
+      ? isLoopReadOnly(graph, valuePickerTargetNode.parentLoopId)
+      : false
+
+    const scoped = all.filter((pill) => {
+      if (isTargetPort) {
+        if (pill.group === 'time' || pill.group === 'upstream') return false
+        return (
+          valueRefToRuleTarget(
+            pill.ref,
+            valuePickerTargetNode.kind as 'set' | 'append',
+            values,
+            {
+              parentLoopId: valuePickerTargetNode.parentLoopId,
+              loopReadOnly,
+            },
+          ) !== null
+        )
+      }
+      // Never suggest `today` / `now` on Set Value or Add to List unless the target expects a date/time
+      if (isActionNode && pill.group === 'time' && expected?.type !== 'time') {
+        return false
+      }
+      return true
+    })
+
     const q = valuePickerQuery.trim().toLowerCase()
     const filtered = q
-      ? all.filter(
+      ? scoped.filter(
           (pill) =>
             pill.label.toLowerCase().includes(q) ||
             pill.detail.toLowerCase().includes(q) ||
             pill.typeLabel.toLowerCase().includes(q),
         )
-      : all
-    const expected = valuePickerExpectedType
+      : scoped
+
     return filtered.map((pill) => {
+      if (isTargetPort) return { pill, disabledReason: null }
       const compatible = isTypeCompatible(pill.type, expected)
       const disabledReason =
         !compatible && expected
@@ -564,8 +795,8 @@
     { id: 'trigger', title: 'Trigger Outputs' },
     { id: 'upstream', title: 'Upstream Transforms & Plugins' },
     { id: 'loop', title: 'Loop Item Fields' },
-    { id: 'time', title: 'Time' },
     { id: 'page', title: 'Page Values' },
+    { id: 'time', title: 'Time' },
   ]
 
   const valuePickerGrouped = $derived(
@@ -756,7 +987,7 @@
 
   function edgeEndLabel(node: FlowNode | undefined): string {
     if (!node) return 'block'
-    if (node.kind === 'value_source') return valueRefLabel(node.ref, values, graph)
+    if (node.kind === 'value_source') return valueSourceDisplayLabel(node, values, graph)
     if (node.kind === 'logic_gate') {
       return node.op === 'and'
         ? 'Match All (AND)'
@@ -791,6 +1022,8 @@
         midY: laid.mid.y,
         label: laid.dataType ?? laid.label,
         valueTypeName: laid.valueType?.type,
+        error: errorEdgeIds.has(laid.edge.id),
+        errorFocused: focusedErrorEdgeIds.has(laid.edge.id),
         insertable: steps.length > 0,
         insertAriaLabel: `Insert step between ${fromName} and ${toName}`,
         disconnectable: !isInnerLoopChain,
@@ -1019,6 +1252,8 @@
               filterKinds: [
                 'filter_rows',
                 'column_aggregate',
+                'list_item',
+                'object_transform',
                 'math',
                 'date_calc',
                 'string_op',
@@ -1277,12 +1512,31 @@
     }
   }
 
+  function chooseValuePickerCreate(opt: ValuePickerCreateOption): void {
+    if (!valuePicker || !onspawnconstantforport) return
+    const { nodeId, portId, dropPos } = valuePicker
+    closeValuePicker(false)
+    const ok = onspawnconstantforport(
+      nodeId,
+      portId,
+      opt.slotValue,
+      opt.recordType,
+      dropPos,
+    )
+    if (ok === false) {
+      showWireNotice('Could not create and connect value block')
+    }
+  }
+
   function handleValuePickerSearchKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter') {
       const firstEnabled = valuePickerPills.find((entry) => !entry.disabledReason)
       if (firstEnabled) {
         event.preventDefault()
         chooseValuePickerPill(firstEnabled)
+      } else if (valuePickerCreateOptions[0]) {
+        event.preventDefault()
+        chooseValuePickerCreate(valuePickerCreateOptions[0])
       }
     } else if (event.key === 'ArrowDown') {
       event.preventDefault()
@@ -2192,7 +2446,9 @@
   }
 
   function cardVariant(node: FlowNode): 'standard' | 'value' | 'gate' {
-    if (node.kind === 'value_source') return 'value'
+    if (node.kind === 'value_source') {
+      return node.value?.kind === 'record' ? 'standard' : 'value'
+    }
     if (node.kind === 'logic_gate') return 'gate'
     return 'standard'
   }
@@ -2247,13 +2503,17 @@
             ? 'Filter'
             : node.config.kind === 'column_aggregate'
               ? 'Aggregate'
-              : node.config.kind === 'math'
-                ? 'Math'
-                : node.config.kind === 'date_calc'
-                  ? 'Date'
-                  : node.config.kind === 'string_op'
-                    ? 'Text'
-                    : 'Expression'
+              : node.config.kind === 'list_item'
+                ? 'List Item'
+                : node.config.kind === 'object_transform'
+                  ? 'Object'
+                  : node.config.kind === 'math'
+                    ? 'Math'
+                    : node.config.kind === 'date_calc'
+                      ? 'Date'
+                      : node.config.kind === 'string_op'
+                        ? 'Text'
+                        : 'Expression'
       case 'for_each':
         return 'For Each'
       case 'set':
@@ -2285,7 +2545,7 @@
       case 'formula_source':
         return 'Auto-watched Inputs'
       case 'value_source':
-        return valueRefLabel(node.ref, values, graph)
+        return valueSourceDisplayLabel(node, values, graph)
       case 'condition':
         return 'Condition'
       case 'logic_gate':
@@ -2335,7 +2595,7 @@
       return null
     }
     if (node.kind === 'value_source') {
-      return typeLabel(resolveValueRefType(node.ref, graph, values, catalog))
+      return typeLabel(resolveValueSourceType(node, graph, values, catalog))
     }
     if (node.kind === 'transform') {
       return typeLabel(resolveTransformOutputType(node, graph, values, catalog))
@@ -2372,7 +2632,7 @@
 
   function cardValueTypeName(node: FlowNode): string | null {
     if (node.kind === 'value_source') {
-      return resolveValueRefType(node.ref, graph, values, catalog).type
+      return resolveValueSourceType(node, graph, values, catalog).type
     }
     return null
   }
@@ -2481,6 +2741,8 @@
               focused={activeFocusId === node.id}
               {canEdit}
               errorCount={problems.length}
+              errorRelated={errorNodeIds.has(node.id)}
+              errorFocused={focusedErrorNodeIds.has(node.id)}
               innerCount={node.bodyNodeIds.length}
               remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
               {onselect}
@@ -2520,6 +2782,8 @@
                   {canEdit}
                   deletable={true}
                   errorCount={valProblems.length}
+                  errorRelated={errorNodeIds.has(valNode.id)}
+                  errorFocused={focusedErrorNodeIds.has(valNode.id)}
                   remoteSelectors={remoteSelectorsByNode.get(valNode.id) ?? []}
                   {onselect}
                   onfocus={(id) => (focusedNodeId = id)}
@@ -2555,6 +2819,8 @@
                   focused={activeFocusId === child.id}
                   {canEdit}
                   errorCount={childProblems.length}
+                  errorRelated={errorNodeIds.has(child.id)}
+                  errorFocused={focusedErrorNodeIds.has(child.id)}
                   collisionText={collisionNodeIds.has(child.id)
                     ? 'Multiple branches write this same target'
                     : null}
@@ -2592,6 +2858,8 @@
               {canEdit}
               deletable={isDeletable(node)}
               errorCount={problems.length}
+              errorRelated={errorNodeIds.has(node.id)}
+              errorFocused={focusedErrorNodeIds.has(node.id)}
               collisionText={collisionNodeIds.has(node.id)
                 ? 'Multiple branches write this same target'
                 : null}
@@ -2838,6 +3106,8 @@
                   filterKinds: [
                     'filter_rows',
                     'column_aggregate',
+                    'list_item',
+                    'object_transform',
                     'math',
                     'date_calc',
                     'string_op',
@@ -2927,13 +3197,17 @@
     onclose={() => closePalette(true)}
   />
 
-  <!-- Searchable Connect-a-Value popover (pull-to-spawn on data input port or Condition Input) -->
+  <!-- Searchable Connect-a-Value popover (pull-to-spawn on data input port or inspector button) -->
   {#if valuePicker}
     <div
       class="flow-palette-popover"
       role="dialog"
       tabindex="-1"
-      aria-label="Connect a value"
+      aria-label={valuePickerIsTargetPort
+        ? valuePickerTargetNode?.kind === 'append'
+          ? 'Connect list or checklist'
+          : 'Connect target'
+        : 'Connect a value'}
       style:left={`${valuePickerPosition.left}px`}
       style:top={`${valuePickerPosition.top}px`}
       bind:this={valuePickerPanel}
@@ -2945,7 +3219,11 @@
           type="search"
           bind:this={valuePickerInput}
           bind:value={valuePickerQuery}
-          placeholder="Search values to connect…"
+          placeholder={valuePickerIsTargetPort
+            ? valuePickerTargetNode?.kind === 'append'
+              ? 'Search lists or checklists…'
+              : 'Search writable targets…'
+            : 'Search values or create inline value…'}
           aria-label="Search values to connect"
           autocomplete="off"
           onkeydown={handleValuePickerSearchKeydown}
@@ -2961,8 +3239,47 @@
       </div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="flow-palette-list" onkeydown={handleValuePickerListKeydown}>
-        {#if valuePickerGrouped.length === 0}
-          <p class="muted small" style="margin: 8px 10px;">No matching values available.</p>
+        {#if valuePickerCreateOptions.length > 0}
+          <div>
+            <div class="flow-palette-group-label">Create inline value block</div>
+            <ul class="flow-palette-items">
+              {#each valuePickerCreateOptions as opt (opt.id)}
+                {@const optColors = dataTypeAccentVars(opt.valueTypeName)}
+                <li>
+                  <button
+                    type="button"
+                    class="flow-palette-item"
+                    title={opt.detail}
+                    onclick={() => chooseValuePickerCreate(opt)}
+                  >
+                    <span
+                      class="flow-node-icon"
+                      style:--node-accent={optColors.fg}
+                      style:--node-accent-bg={optColors.bg}
+                    >
+                      <Icon name="plus" size={13} />
+                    </span>
+                    <span class="flow-palette-item-body">
+                      <span class="flow-palette-item-head">
+                        <span class="flow-palette-item-title">{opt.title}</span>
+                        <span class="flow-type-badge">{opt.typeLabel}</span>
+                      </span>
+                      <span class="flow-palette-item-desc">{opt.detail}</span>
+                    </span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+        {#if valuePickerGrouped.length === 0 && valuePickerCreateOptions.length === 0}
+          <p class="muted small" style="margin: 8px 10px;">
+            {valuePickerIsTargetPort
+              ? valuePickerTargetNode?.kind === 'append'
+                ? 'No list properties or checklists available on this page.'
+                : 'No writable page values available.'
+              : 'No matching values available.'}
+          </p>
         {:else}
           {#each valuePickerGrouped as section (section.id)}
             <div>

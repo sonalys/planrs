@@ -19,14 +19,23 @@ import {
   type ConditionGroup,
   type ConditionRow,
   compareNodeIds,
-  directPureGuardNodeIds,
+  directPureGuardEntries,
+  edgeSourceSlot,
+  effectiveActionTarget,
+  effectiveObjectSourceSlot,
   effectivePortSlot,
   effectiveTransformSource,
   type FlowGraph,
   type FlowNode,
   type ForEachNode,
-  logicGateInputIds,
+  type GuardInputRef,
+  incomingDataEdge,
+  isItemTarget,
+  logicGateInputEntries,
   nodeHasUpstreamTrigger,
+  type RuleTarget,
+  resolveSlotValueType,
+  type SetNode,
   type SlotValue,
   serializeFlowGraph,
   type TemplateSegment,
@@ -371,9 +380,48 @@ export function compileHeaderToXml(events: readonly TriggerEvent[]): string {
 interface CompileCtx {
   graph: FlowGraph
   visited: Set<string>
-  /** Active lambda parameter when compiling a `filter_rows` predicate. */
+  /** Active lambda parameter when compiling a `filter_rows` / `object_transform` lambda. */
   lambdaItem?: string
+  values?: ExpressionValues
   catalog?: PluginCatalog | null
+}
+
+function inferRefIsList(
+  ref: ValueRef,
+  graph: FlowGraph,
+  seen: Set<string> = new Set(),
+): boolean {
+  if (ref.kind === 'page_value') {
+    if (ref.column || ref.field) return true
+    if (ref.of === 'added' || ref.of === 'removed' || ref.of === 'edited') {
+      return true
+    }
+    return Boolean(
+      ref.attrs.block &&
+        !ref.attrs.row &&
+        !ref.attrs.column &&
+        !ref.attrs.field,
+    )
+  }
+  if (ref.kind === 'transform_output' && !seen.has(ref.nodeId)) {
+    seen.add(ref.nodeId)
+    const tx = graph.nodes[ref.nodeId]
+    if (tx?.kind !== 'transform') return false
+    if (tx.outputType?.type === 'list') return true
+    if (tx.config.kind === 'filter_rows') return true
+    if (tx.config.kind === 'column_aggregate') {
+      return (
+        tx.config.op === 'unique' ||
+        tx.config.op === 'sort' ||
+        tx.config.op === 'reverse' ||
+        tx.config.op === 'take'
+      )
+    }
+    if (tx.config.kind === 'object_transform') {
+      return Boolean(tx.config.sourceIsList)
+    }
+  }
+  return false
 }
 
 function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
@@ -390,6 +438,10 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       return out
     }
     case 'item_field': {
+      if (!ref.column && !ref.field) {
+        const name = escapeXmlText(ctx.lambdaItem ?? (ref.item || 'item'))
+        return ref.old ? `old(${name})` : name
+      }
       if (ctx.lambdaItem) {
         const member = ref.column
           ? columnTag(ref.column)
@@ -484,6 +536,79 @@ function compileTransformNodeInner(
         return `${base}.take(${n})`
       }
       return `${base}.${config.op}()`
+    }
+    case 'list_item': {
+      const srcRef = effectiveTransformSource(ctx.graph, node)
+      if (!srcRef) return ''
+      const src = compileValueRefInner(srcRef, ctx)
+      if (!src) return ''
+      if (config.mode === 'first') return `${src}.first()`
+      if (config.mode === 'last') return `${src}.last()`
+      const idx = compileSlotInner(portSlot('index', config.index), ctx)
+      if (!idx) return ''
+      return `${src}.nth(${idx})`
+    }
+    case 'object_transform': {
+      const srcSlot = effectiveObjectSourceSlot(ctx.graph, node)
+      const hasSource = srcSlot.kind !== 'empty'
+      const src = hasSource ? compileSlotInner(srcSlot, ctx) : ''
+      if (hasSource && !src) return ''
+      const isList = hasSource
+        ? ctx.values
+          ? resolveSlotValueType(srcSlot, ctx.graph, ctx.values, ctx.catalog)
+              .type === 'list'
+          : Boolean(config.sourceIsList) ||
+            (srcSlot.kind === 'ref' && inferRefIsList(srcSlot.ref, ctx.graph))
+        : false
+      const rawItem = config.itemName.trim() || 'entry'
+      const itemName = escapeXmlText(rawItem)
+      const targetExpr = isList ? itemName : src
+      const bodyCtx: CompileCtx = isList ? { ...ctx, lambdaItem: rawItem } : ctx
+
+      if (config.mode === 'extract') {
+        if (!hasSource || (!config.extractColumn && !config.extractField)) {
+          return ''
+        }
+        const member = config.extractColumn
+          ? columnTag(config.extractColumn)
+          : escapeXmlText(config.extractField ?? '')
+        const extracted = `${targetExpr}.${member}`
+        return isList ? `${src}.map(|${itemName}| ${extracted})` : extracted
+      }
+
+      const entries: string[] = []
+      for (const row of config.fields) {
+        const key = row.key.trim()
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+        const wiredEdge = incomingDataEdge(
+          ctx.graph,
+          node.id,
+          `field:${row.id}`,
+        )
+        let rendered = ''
+        if (wiredEdge) {
+          const wiredSlot = edgeSourceSlot(ctx.graph, wiredEdge)
+          rendered = wiredSlot ? compileSlotInner(wiredSlot, bodyCtx) : ''
+        } else if (row.fromColumn && hasSource) {
+          rendered = `${targetExpr}.${columnTag(row.fromColumn)}`
+        } else if (row.fromField === '$self' && hasSource) {
+          rendered = targetExpr
+        } else if (row.fromField && hasSource) {
+          rendered = `${targetExpr}.${escapeXmlText(row.fromField)}`
+        } else {
+          rendered = compileSlotInner(row.value, bodyCtx)
+        }
+        if (!rendered) return ''
+        entries.push(`${escapeXmlText(key)}: ${rendered}`)
+      }
+      if (entries.length === 0) return ''
+      const mapLiteral = `#{ ${entries.join(', ')} }`
+      if (config.mode === 'merge') {
+        if (!hasSource) return ''
+        const merged = `(${targetExpr} + ${mapLiteral})`
+        return isList ? `${src}.map(|${itemName}| ${merged})` : merged
+      }
+      return isList ? `${src}.map(|${itemName}| ${mapLiteral})` : mapLiteral
     }
     case 'math': {
       const left = compileSlotInner(portSlot('left', config.left), ctx)
@@ -590,6 +715,19 @@ function compileConditionRowInner(
       const right = compileSlotInner(rightSlot, ctx)
       return right ? `${left}.contains(${right})` : ''
     }
+    case 'list_any':
+    case 'list_all': {
+      const itemName = row.itemName?.trim() || 'entry'
+      const pred = row.itemPredicate
+        ? compileConditionGroupStrict(row.itemPredicate, {
+            ...ctx,
+            lambdaItem: itemName,
+          })
+        : ''
+      if (!pred) return ''
+      const method = row.operator === 'list_any' ? 'any' : 'all'
+      return `${left}.${method}(|${escapeXmlText(itemName)}| ${pred})`
+    }
     case 'starts_with': {
       const right = compileSlotInner(rightSlot, ctx)
       return right ? `${left}.starts_with(${right})` : ''
@@ -636,13 +774,15 @@ function compileConditionGroupStrict(
 
 /**
  * Compiles an atomic `ConditionNode` or nested `LogicGateNode` (`AND`/`OR`/`NOT`)
- * boolean tree (following explicit `bool` edges) into minimal-parentheses XML.
+ * boolean tree (following explicit `bool` edges, including `Condition.else` negation)
+ * into minimal-parentheses XML.
  */
 function compileBoolNodeInner(
   nodeId: string,
   ctx: CompileCtx,
   parentOp: 'and' | 'or' | 'not' | null,
   visited: Set<string>,
+  negated = false,
 ): string {
   if (visited.has(nodeId)) return ''
   const node = ctx.graph.nodes[nodeId]
@@ -651,6 +791,7 @@ function compileBoolNodeInner(
   if (node.kind === 'condition') {
     const compiled = compileConditionRowInner(node.row, ctx, node.id)
     if (!compiled) return ''
+    if (negated) return `!(${compiled})`
     if (
       node.row.kind === 'expr' &&
       parentOp !== null &&
@@ -665,26 +806,53 @@ function compileBoolNodeInner(
   if (node.kind === 'logic_gate') {
     const nextVisited = new Set(visited)
     nextVisited.add(nodeId)
-    const inputs = logicGateInputIds(ctx.graph, node.id)
+    const inputs = logicGateInputEntries(ctx.graph, node.id)
     if (node.op === 'not') {
-      const childId = inputs[0]
-      if (!childId) return ''
-      const inner = compileBoolNodeInner(childId, ctx, 'not', nextVisited)
+      const child = inputs[0]
+      if (!child) return ''
+      if (child.negated) {
+        const inner = compileBoolNodeInner(
+          child.nodeId,
+          ctx,
+          negated ? 'not' : parentOp,
+          nextVisited,
+          false,
+        )
+        if (!inner) return ''
+        return negated ? `!(${inner})` : inner
+      }
+      const inner = compileBoolNodeInner(
+        child.nodeId,
+        ctx,
+        'not',
+        nextVisited,
+        false,
+      )
       if (!inner) return ''
-      return `!(${inner})`
+      return negated ? inner : `!(${inner})`
     }
     const parts = inputs
-      .map((childId) =>
-        compileBoolNodeInner(childId, ctx, node.op, nextVisited),
+      .map((child) =>
+        compileBoolNodeInner(
+          child.nodeId,
+          ctx,
+          node.op,
+          nextVisited,
+          child.negated,
+        ),
       )
       .filter((p) => p !== '')
     if (parts.length === 0) return ''
-    if (parts.length === 1) return parts[0]
+    if (parts.length === 1) {
+      return negated ? `!(${parts[0]})` : parts[0]
+    }
     if (node.op === 'and') {
       const joined = parts.join(' &amp;&amp; ')
+      if (negated) return `!(${joined})`
       return parentOp === 'or' ? `(${joined})` : joined
     }
     const joined = parts.join(' || ')
+    if (negated) return `!(${joined})`
     return parentOp === 'and' ? `(${joined})` : joined
   }
 
@@ -706,7 +874,11 @@ function compileTemplateSegment(seg: TemplateSegment, ctx: CompileCtx): string {
   ) {
     return valueTag(ref.attrs, ref.of)
   }
-  if (ref.kind === 'item_field' && !ctx.lambdaItem) {
+  if (
+    ref.kind === 'item_field' &&
+    !ctx.lambdaItem &&
+    (ref.column || ref.field)
+  ) {
     return itemTag({ column: ref.column, field: ref.field, old: ref.old })
   }
   const inner = compileValueRefInner(ref, ctx)
@@ -763,6 +935,18 @@ function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
         .join('')
       return `\`${pieces}\``
     }
+    case 'record': {
+      const entries: string[] = []
+      for (const key of Object.keys(slot.fields).sort()) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return ''
+        const v = slot.fields[key]
+        if (!v || v.kind === 'empty') continue
+        const compiled = compileSlotInner(v, ctx)
+        if (!compiled) return ''
+        entries.push(`${escapeXmlText(key)}: ${compiled}`)
+      }
+      return entries.length > 0 ? `#{ ${entries.join(', ')} }` : ''
+    }
     case 'conditional': {
       const cond = compileConditionGroupStrict(slot.condition, ctx)
       const t = compileSlotInner(slot.whenTrue, ctx)
@@ -780,8 +964,9 @@ export function compileSlotToXml(
   slot: SlotValue,
   graph: FlowGraph,
   catalog?: PluginCatalog | null,
+  values?: ExpressionValues,
 ): string {
-  const ctx: CompileCtx = { graph, visited: new Set(), catalog }
+  const ctx: CompileCtx = { graph, visited: new Set(), values, catalog }
   if (slot.kind === 'expr') return slot.xml
   if (slot.kind === 'template') {
     const inner = slot.segments
@@ -797,6 +982,7 @@ export function compileSlotToXml(
 function compileActionNode(
   node: FlowNode,
   graph: FlowGraph,
+  values?: ExpressionValues,
   catalog?: PluginCatalog | null,
   visited: ReadonlySet<string> = new Set(),
 ): RuleActionDraft | null {
@@ -804,11 +990,12 @@ function compileActionNode(
   switch (node.kind) {
     case 'set':
     case 'append': {
+      const target = effectiveActionTarget(graph, node, values)
       const valueSlot = effectivePortSlot(graph, node.id, 'value', node.value)
       return {
         kind: node.kind,
-        target: node.target,
-        value: compileSlotToXml(valueSlot, graph, catalog),
+        target,
+        value: compileSlotToXml(valueSlot, graph, catalog, values),
       }
     }
     case 'for_each': {
@@ -820,11 +1007,11 @@ function compileActionNode(
         .filter((bid) => bid !== loop.id && !nextVisited.has(bid))
         .map((bid) => graph.nodes[bid])
         .filter((n): n is FlowNode => Boolean(n && n.kind !== 'for_each'))
-        .map((n) => compileActionNode(n, graph, catalog, nextVisited))
+        .map((n) => compileActionNode(n, graph, values, catalog, nextVisited))
         .filter((a): a is RuleActionDraft => a !== null)
       return {
         kind: 'for_each',
-        list: compileSlotToXml(listSlot, graph, catalog),
+        list: compileSlotToXml(listSlot, graph, catalog, values),
         item: loop.item || 'item',
         actions,
       }
@@ -848,7 +1035,7 @@ function compileActionNode(
       const argCount = fn
         ? fn.params.length
         : Math.max(call.args.length, maxWiredArg + 1)
-      const ctx: CompileCtx = { graph, visited: new Set(), catalog }
+      const ctx: CompileCtx = { graph, visited: new Set(), values, catalog }
       const renderedArgs: string[] = []
       for (let i = 0; i < argCount; i += 1) {
         const slot = effectivePortSlot(graph, call.id, `arg:${i}`, call.args[i])
@@ -882,31 +1069,46 @@ function isTopLevelAction(node: FlowNode | undefined): boolean {
   )
 }
 
+function guardRefKey(g: GuardInputRef): string {
+  return g.negated ? `!${g.nodeId}` : g.nodeId
+}
+
+function compareGuardRefs(a: GuardInputRef, b: GuardInputRef): number {
+  const cmp = compareNodeIds(a.nodeId, b.nodeId)
+  if (cmp !== 0) return cmp
+  return Number(a.negated) - Number(b.negated)
+}
+
 /**
  * Expands top-level guard roots into ordered shape-2 `rule.if` entries by
- * flattening top-level `AND` gates that have >= 1 wired input.
+ * flattening positive top-level `AND` gates that have >= 1 wired input.
  */
 function expandGuardRootsToEntries(
   graph: FlowGraph,
-  rootIds: readonly string[],
-): string[] {
-  const out: string[] = []
+  roots: readonly GuardInputRef[],
+): GuardInputRef[] {
+  const out: GuardInputRef[] = []
+  const seen = new Set<string>()
   const visited = new Set<string>()
-  const emit = (id: string): void => {
-    if (visited.has(id)) return
-    visited.add(id)
-    const node = graph.nodes[id]
+  const emit = (entry: GuardInputRef): void => {
+    const key = guardRefKey(entry)
+    if (visited.has(key)) return
+    visited.add(key)
+    const node = graph.nodes[entry.nodeId]
     if (!node) return
-    if (node.kind === 'logic_gate' && node.op === 'and') {
-      const inputs = logicGateInputIds(graph, node.id)
+    if (!entry.negated && node.kind === 'logic_gate' && node.op === 'and') {
+      const inputs = logicGateInputEntries(graph, node.id)
       if (inputs.length > 0) {
-        for (const childId of inputs) emit(childId)
+        for (const child of inputs) emit(child)
         return
       }
     }
-    out.push(id)
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(entry)
+    }
   }
-  for (const rid of rootIds) emit(rid)
+  for (const r of roots) emit(r)
   return out
 }
 
@@ -977,20 +1179,55 @@ function topoSortActions(
 
 interface CompiledBucket {
   triggerIds: string[]
-  guardRootIds: string[]
+  /** Disjunction (`||`) of conjunctions (`&&`) of guard refs reaching `actionIds`. */
+  guardDisjuncts: GuardInputRef[][]
   actionIds: string[]
 }
 
-function mergeUniqueGuards(
-  base: readonly string[],
-  extra: readonly string[],
-): string[] {
-  const out = [...base]
-  for (const g of extra) {
-    if (!out.includes(g)) out.push(g)
+function mergeUniqueGuardRefs(
+  base: readonly GuardInputRef[],
+  extra: readonly GuardInputRef[],
+): GuardInputRef[] {
+  const seen = new Set<string>()
+  const out: GuardInputRef[] = []
+  for (const g of [...base, ...extra]) {
+    const key = guardRefKey(g)
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(g)
+    }
   }
-  out.sort(compareNodeIds)
+  out.sort(compareGuardRefs)
   return out
+}
+
+function simplifyGuardDisjuncts(
+  disjuncts: readonly GuardInputRef[][],
+): GuardInputRef[][] {
+  if (disjuncts.some((d) => d.length === 0)) return [[]]
+  const seen = new Set<string>()
+  const unique: GuardInputRef[][] = []
+  for (const d of disjuncts) {
+    const sorted = [...d].sort(compareGuardRefs)
+    const key = sorted.map(guardRefKey).join('&')
+    if (!seen.has(key)) {
+      seen.add(key)
+      unique.push(sorted)
+    }
+  }
+  // Tautology: `C || !C` simplifies to unconditional `true`
+  for (let i = 0; i < unique.length; i += 1) {
+    if (unique[i].length !== 1) continue
+    const a = unique[i][0]
+    for (let j = i + 1; j < unique.length; j += 1) {
+      if (unique[j].length !== 1) continue
+      const b = unique[j][0]
+      if (a.nodeId === b.nodeId && a.negated !== b.negated) {
+        return [[]]
+      }
+    }
+  }
+  return unique
 }
 
 function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
@@ -998,8 +1235,11 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
     .filter((n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId)
     .sort((a, b) => compareNodeIds(a.id, b.id))
 
-  // Precompute top-level `bool` (`When`) adjacency across triggers, conditions, logic gates, and actions
-  const boolOut = new Map<string, string[]>()
+  // Precompute top-level `bool` (`When`) adjacency preserving `fromPortId` (`out` vs `else`)
+  const boolOut = new Map<
+    string,
+    Array<{ toNodeId: string; fromPortId: string }>
+  >()
   for (const edge of graph.edges) {
     if (edge.kind !== 'bool') continue
     const fromN = graph.nodes[edge.fromNodeId]
@@ -1007,9 +1247,19 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
     if (!fromN || !toN || fromN.parentLoopId || toN.parentLoopId) continue
     const list = boolOut.get(edge.fromNodeId)
     if (list) {
-      if (!list.includes(edge.toNodeId)) list.push(edge.toNodeId)
+      if (
+        !list.some(
+          (item) =>
+            item.toNodeId === edge.toNodeId &&
+            item.fromPortId === edge.fromPortId,
+        )
+      ) {
+        list.push({ toNodeId: edge.toNodeId, fromPortId: edge.fromPortId })
+      }
     } else {
-      boolOut.set(edge.fromNodeId, [edge.toNodeId])
+      boolOut.set(edge.fromNodeId, [
+        { toNodeId: edge.toNodeId, fromPortId: edge.fromPortId },
+      ])
     }
   }
 
@@ -1033,7 +1283,7 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
     // DFS over `(nodeId, accumulatedGuardRoots)` along unified `bool` (`When`) paths
     const bucketMap = new Map<
       string,
-      { guardRootIds: string[]; actionIds: string[] }
+      { guardRoots: GuardInputRef[]; actionIds: string[] }
     >()
     const bucketOrder: string[] = []
     const visitedStates = new Set<string>()
@@ -1041,42 +1291,42 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
     const walk = (
       nodeId: string,
       prevNodeId: string,
-      inheritedGuards: readonly string[],
+      inheritedGuards: readonly GuardInputRef[],
       pathNodes: Set<string>,
     ): void => {
       if (pathNodes.has(nodeId)) return
       const node = graph.nodes[nodeId]
       if (!node || node.parentLoopId) return
 
-      let nextGuards: string[]
+      let nextGuards: GuardInputRef[]
       if (node.kind === 'condition') {
-        const ownPure = directPureGuardNodeIds(graph, node.id)
-        nextGuards = mergeUniqueGuards(inheritedGuards, [node.id, ...ownPure])
+        const ownPure = directPureGuardEntries(graph, node.id)
+        nextGuards = mergeUniqueGuardRefs(inheritedGuards, ownPure)
       } else if (node.kind === 'logic_gate') {
         if (node.op === 'not') {
           const prevNode = graph.nodes[prevNodeId]
           if (prevNode?.kind !== 'condition') return
-          nextGuards = mergeUniqueGuards(
-            inheritedGuards.filter((id) => id !== prevNodeId),
-            [node.id],
+          nextGuards = mergeUniqueGuardRefs(
+            inheritedGuards.filter((g) => g.nodeId !== prevNodeId),
+            [{ nodeId: node.id, negated: false }],
           )
         } else if (node.op === 'and') {
-          const pureInputs = logicGateInputIds(graph, node.id).filter(
-            (id) => !nodeHasUpstreamTrigger(graph, id),
+          const pureInputs = logicGateInputEntries(graph, node.id).filter(
+            (entry) => !nodeHasUpstreamTrigger(graph, entry.nodeId),
           )
-          nextGuards = mergeUniqueGuards(inheritedGuards, pureInputs)
+          nextGuards = mergeUniqueGuardRefs(inheritedGuards, pureInputs)
         } else {
           // `or` gate passes the trigger path through without adding sibling branches as guards
-          nextGuards = mergeUniqueGuards(inheritedGuards, [])
+          nextGuards = mergeUniqueGuardRefs(inheritedGuards, [])
         }
       } else if (isTopLevelAction(node)) {
-        const ownPure = directPureGuardNodeIds(graph, node.id)
-        nextGuards = mergeUniqueGuards(inheritedGuards, ownPure)
+        const ownPure = directPureGuardEntries(graph, node.id)
+        nextGuards = mergeUniqueGuardRefs(inheritedGuards, ownPure)
       } else {
         return
       }
 
-      const guardKey = nextGuards.join(',')
+      const guardKey = nextGuards.map(guardRefKey).join(',')
       const stateKey = `${nodeId}::${guardKey}`
       if (visitedStates.has(stateKey)) return
       visitedStates.add(stateKey)
@@ -1085,7 +1335,7 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
         const bucketKey = `${guardKey}||${triggerKeyOf(nodeId)}`
         let bucket = bucketMap.get(bucketKey)
         if (!bucket) {
-          bucket = { guardRootIds: nextGuards, actionIds: [] }
+          bucket = { guardRoots: nextGuards, actionIds: [] }
           bucketMap.set(bucketKey, bucket)
           bucketOrder.push(bucketKey)
         }
@@ -1096,13 +1346,19 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
 
       const nextPath = new Set(pathNodes)
       nextPath.add(nodeId)
-      for (const nextId of boolOut.get(nodeId) ?? []) {
-        walk(nextId, nodeId, nextGuards, nextPath)
+      for (const nextEdge of boolOut.get(nodeId) ?? []) {
+        const outgoingGuards =
+          node.kind === 'condition'
+            ? mergeUniqueGuardRefs(nextGuards, [
+                { nodeId: node.id, negated: nextEdge.fromPortId === 'else' },
+              ])
+            : nextGuards
+        walk(nextEdge.toNodeId, nodeId, outgoingGuards, nextPath)
       }
     }
 
-    for (const targetId of firstTargets) {
-      walk(targetId, trigger.id, [], new Set([trigger.id]))
+    for (const target of firstTargets) {
+      walk(target.toNodeId, trigger.id, [], new Set([trigger.id]))
     }
 
     for (const key of bucketOrder) {
@@ -1110,18 +1366,20 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
       if (!b || b.actionIds.length === 0) continue
       perTriggerBuckets.push({
         triggerIds: [trigger.id],
-        guardRootIds: b.guardRootIds,
+        guardDisjuncts: [expandGuardRootsToEntries(graph, b.guardRoots)],
         actionIds: topoSortActions(b.actionIds, graph),
       })
     }
   }
 
-  // Merge buckets from converging triggers that share identical guards & action sequences!
-  const merged: CompiledBucket[] = []
+  // Pass 1: Merge buckets from converging triggers that share identical guards & action sequences!
+  const afterTriggerMerge: CompiledBucket[] = []
   const bySignature = new Map<string, CompiledBucket>()
   for (const bucket of perTriggerBuckets) {
-    const sortedGuards = [...bucket.guardRootIds].sort(compareNodeIds)
-    const sig = `${sortedGuards.join(',')}==>${bucket.actionIds.join(',')}`
+    const guardSig = bucket.guardDisjuncts
+      .map((d) => [...d].sort(compareGuardRefs).map(guardRefKey).join('&'))
+      .join('|')
+    const sig = `${guardSig}==>${bucket.actionIds.join(',')}`
     const existing = bySignature.get(sig)
     if (existing) {
       for (const tid of bucket.triggerIds) {
@@ -1131,10 +1389,33 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
     } else {
       const copy: CompiledBucket = {
         triggerIds: [...bucket.triggerIds],
-        guardRootIds: [...bucket.guardRootIds],
+        guardDisjuncts: bucket.guardDisjuncts.map((d) => [...d]),
         actionIds: [...bucket.actionIds],
       }
       bySignature.set(sig, copy)
+      afterTriggerMerge.push(copy)
+    }
+  }
+
+  // Pass 2: Merge forked condition branches from the SAME trigger(s) that reconverge
+  // on the EXACT SAME action sequence into ONE rule with ORed branch guards (`C1 || C2`).
+  const merged: CompiledBucket[] = []
+  const byTriggerAction = new Map<string, CompiledBucket>()
+  for (const bucket of afterTriggerMerge) {
+    const sig = `${bucket.triggerIds.join(',')}==>${bucket.actionIds.join(',')}`
+    const existing = byTriggerAction.get(sig)
+    if (existing && bucket.actionIds.length > 0) {
+      existing.guardDisjuncts = simplifyGuardDisjuncts([
+        ...existing.guardDisjuncts,
+        ...bucket.guardDisjuncts,
+      ])
+    } else {
+      const copy: CompiledBucket = {
+        triggerIds: [...bucket.triggerIds],
+        guardDisjuncts: simplifyGuardDisjuncts(bucket.guardDisjuncts),
+        actionIds: [...bucket.actionIds],
+      }
+      byTriggerAction.set(sig, copy)
       merged.push(copy)
     }
   }
@@ -1145,13 +1426,41 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
     for (const trigger of triggers) {
       merged.push({
         triggerIds: [trigger.id],
-        guardRootIds: [],
+        guardDisjuncts: [[]],
         actionIds: [],
       })
     }
   }
 
   return merged
+}
+
+function ruleTargetKey(target: RuleTarget | null): string | null {
+  if (!target || isItemTarget(target)) return null
+  const entries = Object.entries(target)
+    .filter(([k, v]) => k !== 'of' && v !== '')
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return entries.length > 0
+    ? entries.map(([k, v]) => `${k}=${v}`).join('&')
+    : null
+}
+
+function collectBucketSetTargets(
+  bucket: CompiledBucket,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+): Map<string, { node: SetNode; target: RuleTarget }> | null {
+  if (bucket.actionIds.length === 0) return null
+  const byKey = new Map<string, { node: SetNode; target: RuleTarget }>()
+  for (const aid of bucket.actionIds) {
+    const node = graph.nodes[aid]
+    if (node?.kind !== 'set') return null
+    const target = effectiveActionTarget(graph, node, values)
+    const key = ruleTargetKey(target)
+    if (!target || !key || byKey.has(key)) return null
+    byKey.set(key, { node, target })
+  }
+  return byKey
 }
 
 /**
@@ -1161,7 +1470,7 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
  */
 export function compileFlowWithMap(
   graph: FlowGraph,
-  _values?: ExpressionValues,
+  values?: ExpressionValues,
   catalog?: PluginCatalog | null,
 ): {
   draft: RulesDraft
@@ -1169,7 +1478,7 @@ export function compileFlowWithMap(
 } {
   const rules: RuleDraft[] = []
   const ruleNodeMap: CompiledRuleNodeMap[] = []
-  const ctx: CompileCtx = { graph, visited: new Set(), catalog }
+  const ctx: CompileCtx = { graph, visited: new Set(), values, catalog }
 
   if (graph.mode === 'formula') {
     const formulaNodes = Object.values(graph.nodes)
@@ -1204,7 +1513,7 @@ export function compileFlowWithMap(
     for (const aid of orderedIds) {
       const node = graph.nodes[aid]
       if (!node) continue
-      const compiled = compileActionNode(node, graph, catalog)
+      const compiled = compileActionNode(node, graph, values, catalog)
       if (compiled) {
         actions.push(compiled)
         actionIds.push(aid)
@@ -1218,7 +1527,155 @@ export function compileFlowWithMap(
     })
   } else {
     const buckets = compileRulesModeBuckets(graph)
-    for (const bucket of buckets) {
+    const consumed = new Set<number>()
+
+    const compileGuardList = (
+      entries: readonly GuardInputRef[],
+    ): { conditions: string[]; conditionIds: string[] } => {
+      const conditions: string[] = []
+      const conditionIds: string[] = []
+      for (const entry of entries) {
+        const node = graph.nodes[entry.nodeId]
+        if (!node) continue
+        const xml =
+          !entry.negated &&
+          node.kind === 'condition' &&
+          node.row.kind === 'expr'
+            ? node.row.xml
+            : wrapCodeXml(
+                compileBoolNodeInner(
+                  entry.nodeId,
+                  ctx,
+                  null,
+                  new Set(),
+                  entry.negated,
+                ),
+              )
+        if (xml !== '') {
+          conditions.push(xml)
+          conditionIds.push(entry.nodeId)
+        }
+      }
+      return { conditions, conditionIds }
+    }
+
+    const compileGuardDisjuncts = (
+      disjuncts: readonly GuardInputRef[][],
+    ): {
+      conditions: string[]
+      conditionIds: string[]
+      extraConditionIds: string[]
+    } => {
+      const simplified = simplifyGuardDisjuncts(disjuncts)
+      if (simplified.length === 0 || simplified.some((d) => d.length === 0)) {
+        return { conditions: [], conditionIds: [], extraConditionIds: [] }
+      }
+      if (simplified.length === 1) {
+        const res = compileGuardList(simplified[0])
+        return { ...res, extraConditionIds: [] }
+      }
+      const renderedDisjuncts: string[] = []
+      const allCondIds: string[] = []
+      for (const conj of simplified) {
+        const parts: string[] = []
+        for (const entry of conj) {
+          const node = graph.nodes[entry.nodeId]
+          if (!node) continue
+          if (!allCondIds.includes(entry.nodeId)) allCondIds.push(entry.nodeId)
+          const inner = compileBoolNodeInner(
+            entry.nodeId,
+            ctx,
+            conj.length > 1 ? 'and' : 'or',
+            new Set(),
+            entry.negated,
+          )
+          if (inner !== '') parts.push(inner)
+        }
+        if (parts.length === 1) {
+          renderedDisjuncts.push(parts[0])
+        } else if (parts.length > 1) {
+          renderedDisjuncts.push(`(${parts.join(' &amp;&amp; ')})`)
+        }
+      }
+      if (renderedDisjuncts.length === 0) {
+        return {
+          conditions: [],
+          conditionIds: [],
+          extraConditionIds: allCondIds,
+        }
+      }
+      return {
+        conditions: [wrapCodeXml(renderedDisjuncts.join(' || '))],
+        conditionIds: allCondIds.length > 0 ? [allCondIds[0]] : [],
+        extraConditionIds: allCondIds.slice(1),
+      }
+    }
+
+    for (let i = 0; i < buckets.length; i += 1) {
+      if (consumed.has(i)) continue
+      const bucket = buckets[i]
+      const expA =
+        bucket.guardDisjuncts.length === 1 ? bucket.guardDisjuncts[0] : []
+
+      // Pass 3: Merge complementary `Match` / `Not match` Set branches targeting the exact
+      // same value(s) into ONE rule `if (cond) { a } else { b }` so Rust `FR-AUTO-198`
+      // accepts 2-branch Condition assignments to the same target cleanly!
+      let mergedPartner: {
+        partnerIdx: number
+        pivotId: string
+        sharedGuards: GuardInputRef[]
+        posMap: Map<string, { node: SetNode; target: RuleTarget }>
+        negMap: Map<string, { node: SetNode; target: RuleTarget }>
+      } | null = null
+
+      const setMapA =
+        bucket.guardDisjuncts.length === 1 && expA.length > 0
+          ? collectBucketSetTargets(bucket, graph, values)
+          : null
+      if (setMapA) {
+        const trigSigA = bucket.triggerIds.join(',')
+        const keysA = new Set(expA.map(guardRefKey))
+        for (let j = i + 1; j < buckets.length; j += 1) {
+          if (consumed.has(j)) continue
+          const other = buckets[j]
+          if (other.triggerIds.join(',') !== trigSigA) continue
+          if (other.guardDisjuncts.length !== 1) continue
+          const expB = other.guardDisjuncts[0]
+          if (expB.length !== expA.length) continue
+          const keysB = new Set(expB.map(guardRefKey))
+          const onlyA = expA.filter((g) => !keysB.has(guardRefKey(g)))
+          const onlyB = expB.filter((g) => !keysA.has(guardRefKey(g)))
+          if (
+            onlyA.length !== 1 ||
+            onlyB.length !== 1 ||
+            onlyA[0].nodeId !== onlyB[0].nodeId ||
+            onlyA[0].negated === onlyB[0].negated
+          ) {
+            continue
+          }
+          const setMapB = collectBucketSetTargets(other, graph, values)
+          if (!setMapB || setMapB.size !== setMapA.size) continue
+          let sameTargets = true
+          for (const k of setMapA.keys()) {
+            if (!setMapB.has(k)) {
+              sameTargets = false
+              break
+            }
+          }
+          if (!sameTargets) continue
+          const pivotId = onlyA[0].nodeId
+          const sharedGuards = expA.filter((g) => g.nodeId !== pivotId)
+          mergedPartner = {
+            partnerIdx: j,
+            pivotId,
+            sharedGuards,
+            posMap: !onlyA[0].negated ? setMapA : setMapB,
+            negMap: !onlyA[0].negated ? setMapB : setMapA,
+          }
+          break
+        }
+      }
+
       const allEvents: TriggerEvent[] = []
       for (const tid of bucket.triggerIds) {
         const tn = graph.nodes[tid]
@@ -1228,28 +1685,71 @@ export function compileFlowWithMap(
       }
       const on = compileHeaderToXml(allEvents)
 
-      const entryIds = expandGuardRootsToEntries(graph, bucket.guardRootIds)
-      const conditions: string[] = []
-      const conditionIds: string[] = []
-      for (const entryId of entryIds) {
-        const node = graph.nodes[entryId]
-        if (!node) continue
-        const xml =
-          node.kind === 'condition' && node.row.kind === 'expr'
-            ? node.row.xml
-            : wrapCodeXml(compileBoolNodeInner(entryId, ctx, null, new Set()))
-        if (xml !== '') {
-          conditions.push(xml)
-          conditionIds.push(entryId)
+      if (mergedPartner) {
+        consumed.add(i)
+        consumed.add(mergedPartner.partnerIdx)
+        const { conditions, conditionIds } = compileGuardList(
+          mergedPartner.sharedGuards,
+        )
+        const pivotInner = compileBoolNodeInner(
+          mergedPartner.pivotId,
+          ctx,
+          null,
+          new Set(),
+          false,
+        )
+        const actions: RuleActionDraft[] = []
+        const actionIds: string[] = []
+        const extraActiveIds: string[] = [mergedPartner.pivotId]
+        for (const [key, posEntry] of mergedPartner.posMap.entries()) {
+          const negEntry = mergedPartner.negMap.get(key)
+          if (!negEntry) continue
+          const posSlot = effectivePortSlot(
+            graph,
+            posEntry.node.id,
+            'value',
+            posEntry.node.value,
+          )
+          const negSlot = effectivePortSlot(
+            graph,
+            negEntry.node.id,
+            'value',
+            negEntry.node.value,
+          )
+          const posInner = compileSlotInner(posSlot, ctx)
+          const negInner = compileSlotInner(negSlot, ctx)
+          const mergedVal =
+            pivotInner && posInner && negInner
+              ? wrapCodeXml(
+                  `if (${pivotInner}) { ${posInner} } else { ${negInner} }`,
+                )
+              : ''
+          actions.push({
+            kind: 'set',
+            target: posEntry.target,
+            value: mergedVal,
+          })
+          actionIds.push(posEntry.node.id)
+          extraActiveIds.push(negEntry.node.id)
         }
+        rules.push({ on, if: conditions, actions })
+        ruleNodeMap.push({
+          triggerIds: bucket.triggerIds,
+          conditionIds,
+          actionIds,
+          extraActiveIds,
+        })
+        continue
       }
 
+      const { conditions, conditionIds, extraConditionIds } =
+        compileGuardDisjuncts(bucket.guardDisjuncts)
       const actions: RuleActionDraft[] = []
       const actionIds: string[] = []
       for (const aid of bucket.actionIds) {
         const node = graph.nodes[aid]
         if (!node) continue
-        const compiled = compileActionNode(node, graph, catalog)
+        const compiled = compileActionNode(node, graph, values, catalog)
         if (compiled) {
           actions.push(compiled)
           actionIds.push(aid)
@@ -1261,6 +1761,9 @@ export function compileFlowWithMap(
         triggerIds: bucket.triggerIds,
         conditionIds,
         actionIds,
+        ...(extraConditionIds.length > 0
+          ? { extraActiveIds: extraConditionIds }
+          : {}),
       })
     }
   }

@@ -25,6 +25,7 @@ import {
   initWasm,
   parseSnapshot,
   propertiesById,
+  readBlocksInside,
   setPluginCatalog,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
@@ -49,6 +50,7 @@ import {
   type AggregateOp,
   addNode,
   availableDataPills,
+  CHECKLIST_ENTRY_TYPE,
   connectPorts,
   createEmptyFlowGraph,
   type FlowGraph,
@@ -58,6 +60,7 @@ import {
   nodeSummary,
   reachingTriggers,
   setNodePosition,
+  spawnConstantForPort,
   spawnValueForPort,
   type TriggerEvent,
   tidyFlowLayout,
@@ -837,7 +840,8 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     const sets = Object.values(imported.nodes).filter((n) => n.kind === 'set')
 
     expect(triggers).toHaveLength(1)
-    expect(vals).toHaveLength(2)
+    // `#Status` (shared by Cond 1 and Set:target), `#Confidence`, and `"Reviewed"` (Set:value).
+    expect(vals).toHaveLength(3)
     expect(conds).toHaveLength(2)
     expect(gates).toHaveLength(1)
     expect(sets).toHaveLength(1)
@@ -1961,5 +1965,604 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         saveAttempted: false,
       }).length,
     ).toBeGreaterThan(0)
+  })
+
+  // FR-AUTO-238: Checklist append with exact `{ label, checked }` entry shape,
+  // real WASM analysis, and live `WasmCrdtDocument` checklist entry creation.
+  it('FR-AUTO-238: wires an own-page checklist into Add to List with a { label, checked } record block, passes real WASM, and appends the entry in WasmCrdtDocument', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    const statusPropId = must(
+      propertiesById(page).find((prop) => prop.name === 'Status')?.id,
+    )
+    const checklistId = newSectionId()
+    const initialEntryId = newSectionId()
+    page.setPageBlocks(JSON.stringify([{ id: checklistId, type: 'checklist' }]))
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: initialEntryId,
+            type: 'checklist_entry',
+            checked: false,
+            label: 'Existing task',
+          },
+          parent: checklistId,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const values: ExpressionValues = {
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: statusPropId },
+          name: 'Status',
+          path: ['Properties'],
+          type: 'string',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: checklistId },
+          name: 'Tasks',
+          path: ['Tasks'],
+          type: 'checklist',
+        },
+      ],
+      columns: [],
+      variables: [
+        {
+          key: `prop:${statusPropId}`,
+          label: 'Status',
+          description: 'Property · text',
+          path: ['Properties'],
+          name: 'Status',
+          handle: { kind: 'property', name: 'Status', type: 'string' },
+        },
+        {
+          key: `checklist:${checklistId}`,
+          label: 'Tasks',
+          description: 'Checklist · list of entries',
+          path: ['Tasks'],
+          name: 'Tasks',
+          handle: {
+            kind: 'list',
+            block: checklistId,
+            in_page: true,
+            source: { kind: 'checklist', label: 'Tasks', block: checklistId },
+            fields: {
+              checked: { name: 'checked', type: 'boolean' },
+              label: { name: 'label', type: 'string' },
+            },
+          },
+        },
+      ],
+    }
+
+    let g = createEmptyFlowGraph('checklist-append', 'rules')
+    g.name = 'Add task to checklist'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusPropId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const appRes = must(addNode(g, 'append', { afterNodeId: 'n1', values }))
+    g = appRes.graph
+
+    // Wire own-page checklist `#Tasks` into Add to List:List (`target`)
+    const listWire = must(
+      spawnValueForPort(
+        g,
+        appRes.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, block: checklistId } },
+        undefined,
+        values,
+      ),
+    )
+    g = listWire.graph
+
+    // Wire `{ label, checked }` checklist entry record Value block into Add to List:Item (`value`),
+    // with `#Status` wired into `field:label`!
+    const recWire = must(
+      spawnConstantForPort(
+        g,
+        appRes.nodeId,
+        'value',
+        {
+          kind: 'record',
+          fields: {
+            label: { kind: 'literal', valueType: 'string', value: '' },
+            checked: { kind: 'literal', valueType: 'boolean', value: false },
+          },
+        },
+        { values, recordType: CHECKLIST_ENTRY_TYPE },
+      ),
+    )
+    g = recWire.graph
+    const statusWire = must(
+      spawnValueForPort(
+        g,
+        recWire.nodeId,
+        'field:label',
+        { kind: 'page_value', attrs: { doc: DOC, property: statusPropId } },
+        undefined,
+        values,
+      ),
+    )
+    g = statusWire.graph
+
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    expect(compiled.rules[0].actions[0]).toMatchObject({
+      kind: 'append',
+      target: { doc: DOC, block: checklistId },
+    })
+
+    // Analyze with real Rust WASM against the live CRDT snapshot
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(report.analysis?.runs_offline).toBe(true)
+
+    // Persist into WasmCrdtDocument and trigger the automation -> appends the entry!
+    page.setAutomation('checklist-append', JSON.stringify(stored))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    writePageProperty(page, DOC, 'Status', {
+      type: 'string',
+      value: 'Follow up with QA',
+    })
+    const entries = readBlocksInside(page, checklistId)
+    expect(entries).toHaveLength(2)
+    expect(JSON.stringify(entries)).toContain('Existing task')
+    expect(JSON.stringify(entries)).toContain('Follow up with QA')
+
+    // Wrong item shape (plain string into checklist) MUST be rejected by Rust WASM!
+    const badDraft: RulesDraft = {
+      ...compiled,
+      flow: undefined,
+      rules: [
+        {
+          ...compiled.rules[0],
+          actions: [
+            {
+              kind: 'append',
+              target: { doc: DOC, block: checklistId },
+              value: '<expression v="1">&quot;Plain text&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const badStored = automationFromRulesDraft(badDraft)
+    const badHandles = JSON.parse(
+      page.automationHandles(JSON.stringify(badStored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const badReport = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(badStored),
+        DOC,
+        JSON.stringify(badHandles),
+        JSON.stringify(automationLabels(badHandles)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(badReport.problems.length).toBeGreaterThan(0)
+    page.free()
+  })
+
+  // FR-AUTO-239: Get List Item (`first`/`last`/`nth`) and Object Transform
+  // (single object `object`/`merge`/`extract` + automatic `list.map` on lists).
+  it('FR-AUTO-239: compiles Get List Item (first/last/nth) and Object Transform (single + automatic list.map) cleanly through real Rust WASM', () => {
+    const values = pageExpressionValues()
+    let g2 = createEmptyFlowGraph('list-item-object-clean', 'rules')
+    g2.name = 'List item & object transform'
+    g2 = updateNode(g2, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const m2 = must(
+      addNode(g2, 'object_transform', {
+        values,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [
+            {
+              id: 'f1',
+              key: 'checked',
+              value: { kind: 'literal', valueType: 'boolean', value: true },
+            },
+          ],
+        },
+      }),
+    )
+    g2 = must(
+      spawnValueForPort(
+        m2.graph,
+        m2.nodeId,
+        'source',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const nth2 = must(
+      addNode(g2, 'list_item', {
+        values,
+        transformConfig: {
+          kind: 'list_item',
+          source: null,
+          mode: 'index',
+          index: { kind: 'literal', valueType: 'integer', value: 0 },
+        },
+      }),
+    )
+    g2 = connectPorts(
+      nth2.graph,
+      m2.nodeId,
+      'out',
+      nth2.nodeId,
+      'source',
+      values,
+    )
+    const pick2 = must(
+      addNode(g2, 'object_transform', {
+        values,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'extract',
+          extractField: 'label',
+          fields: [],
+        },
+      }),
+    )
+    g2 = connectPorts(
+      pick2.graph,
+      nth2.nodeId,
+      'out',
+      pick2.nodeId,
+      'source',
+      values,
+    )
+    const app2 = must(addNode(g2, 'append', { afterNodeId: 'n1', values }))
+    g2 = must(
+      spawnValueForPort(
+        app2.graph,
+        app2.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    g2 = connectPorts(g2, pick2.nodeId, 'out', app2.nodeId, 'value', values)
+
+    const compiled = compileFlowToRules(g2, values)
+    assertAllDraftXmlCanonical(compiled)
+    const act = compiled.rules[0].actions[0]
+    expect(act.kind).toBe('append')
+    if (act.kind === 'append') {
+      expect(act.value).toContain('.map(|entry|')
+      expect(act.value).toContain('.nth(0)')
+      expect(act.value).toContain('.label')
+    }
+    const report = analyzeWithPageHandles(compiled)
+    expect(report.problems).toEqual([])
+  })
+
+  // FR-AUTO-229, FR-AUTO-236, FR-AUTO-198:
+  // 1) 2-output Condition (`Match` / `Not match`) targeting the same property merges into 1 `if/else` rule.
+  // 2) Forking from 1 Trigger into 2 different Conditions converging on 1 Action merges into 1 schedule rule with `C1 || C2`.
+  // 3) List/Checklist `contains`, `any` (`.any(...)`), and `all` (`.all(...)`) pass real Rust WASM.
+  it('compiles 2-out Condition Match/Not match, converging trigger-fork diamond (C1 || C2 in 1 schedule), and checklist contains/any/all cleanly through real Rust WASM', () => {
+    const values = pageExpressionValues()
+
+    // Part A: Fork from ONE schedule trigger -> 2 conditions (including checklist `.any(...)`) -> SAME Set Value -> ONE schedule rule (`C1 || C2`)!
+    let fork = createEmptyFlowGraph('diamond-fork', 'rules')
+    fork.name = 'Diamond fork'
+    fork = updateNode(fork, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: scheduleFromTrigger({
+                  kind: 'schedule',
+                  cron: '0 9 * * *',
+                  time_zone: 'Europe/Berlin',
+                }),
+              },
+            ],
+          }
+        : n,
+    )
+    const c1 = must(addNode(fork, 'condition', { values }))
+    fork = updateNode(c1.graph, c1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r1',
+              kind: 'compare',
+              left: { kind: 'empty' },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+            },
+          }
+        : n,
+    )
+    fork = must(
+      spawnValueForPort(
+        fork,
+        c1.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    ).graph
+
+    const c2 = must(addNode(fork, 'condition', { values }))
+    fork = updateNode(c2.graph, c2.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r2',
+              kind: 'compare',
+              left: { kind: 'empty' },
+              operator: 'list_any',
+              right: { kind: 'empty' },
+              itemPredicate: {
+                combinator: 'and',
+                rows: [
+                  {
+                    id: 'p1',
+                    kind: 'compare',
+                    left: {
+                      kind: 'ref',
+                      ref: {
+                        kind: 'item_field',
+                        item: 'entry',
+                        field: 'checked',
+                      },
+                    },
+                    operator: 'eq',
+                    right: {
+                      kind: 'literal',
+                      valueType: 'boolean',
+                      value: true,
+                    },
+                  },
+                ],
+              },
+            },
+          }
+        : n,
+    )
+    fork = must(
+      spawnValueForPort(
+        fork,
+        c2.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+
+    const setFork = must(addNode(fork, 'set', { values }))
+    fork = must(
+      spawnValueForPort(
+        setFork.graph,
+        setFork.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_PROGRESS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    fork = must(
+      spawnConstantForPort(
+        fork,
+        setFork.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'integer', value: 100 },
+        { values },
+      ),
+    ).graph
+
+    // Wire Trigger -> Cond 1 -> Set AND Trigger -> Cond 2 -> Set!
+    fork = connectPorts(fork, 'n1', 'out', c1.nodeId, 'gate', values)
+    fork = connectPorts(fork, 'n1', 'out', c2.nodeId, 'gate', values)
+    fork = connectPorts(fork, c1.nodeId, 'out', setFork.nodeId, 'gate', values)
+    fork = connectPorts(fork, c2.nodeId, 'out', setFork.nodeId, 'gate', values)
+
+    const compiledFork = compileFlowToRules(fork, values)
+    assertAllDraftXmlCanonical(compiledFork)
+    // Strictly ONE schedule rule (not 2 duplicate schedules!) with ORed branch guards and `.any(|entry| ...)`!
+    expect(compiledFork.rules).toHaveLength(1)
+    expect(compiledFork.rules[0].if).toHaveLength(1)
+    expect(compiledFork.rules[0].if[0]).toContain('||')
+    expect(compiledFork.rules[0].if[0]).toContain('.any(|entry|')
+    expect(analyzeWithPageHandles(compiledFork).problems).toEqual([])
+
+    // Part B: 2-output Condition (`Match` -> Set #Progress = 100, `Not match` -> Set #Progress = 0)
+    // merges into 1 rule `if (C) { 100 } else { 0 }` (zero FR-AUTO-198 conflict!)
+    let branch = createEmptyFlowGraph('cond-match-notmatch', 'rules')
+    branch.name = 'Match vs Not match'
+    branch = updateNode(branch, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const condB = must(addNode(branch, 'condition', { values }))
+    branch = updateNode(condB.graph, condB.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r3',
+              kind: 'compare',
+              left: { kind: 'empty' },
+              operator: 'list_all',
+              right: { kind: 'empty' },
+              itemPredicate: {
+                combinator: 'and',
+                rows: [
+                  {
+                    id: 'p2',
+                    kind: 'compare',
+                    left: {
+                      kind: 'ref',
+                      ref: {
+                        kind: 'item_field',
+                        item: 'entry',
+                        field: 'checked',
+                      },
+                    },
+                    operator: 'eq',
+                    right: {
+                      kind: 'literal',
+                      valueType: 'boolean',
+                      value: true,
+                    },
+                  },
+                ],
+              },
+            },
+          }
+        : n,
+    )
+    branch = must(
+      spawnValueForPort(
+        branch,
+        condB.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    branch = connectPorts(branch, 'n1', 'out', condB.nodeId, 'gate', values)
+
+    const setYes = must(addNode(branch, 'set', { values }))
+    branch = must(
+      spawnValueForPort(
+        setYes.graph,
+        setYes.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_PROGRESS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    branch = must(
+      spawnConstantForPort(
+        branch,
+        setYes.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'integer', value: 100 },
+        { values },
+      ),
+    ).graph
+    branch = connectPorts(
+      branch,
+      condB.nodeId,
+      'out',
+      setYes.nodeId,
+      'gate',
+      values,
+    )
+
+    const setNo = must(addNode(branch, 'set', { values }))
+    branch = must(
+      spawnValueForPort(
+        setNo.graph,
+        setNo.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_PROGRESS } },
+        undefined,
+        values,
+      ),
+    ).graph
+    branch = must(
+      spawnConstantForPort(
+        branch,
+        setNo.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'integer', value: 0 },
+        { values },
+      ),
+    ).graph
+    branch = connectPorts(
+      branch,
+      condB.nodeId,
+      'else',
+      setNo.nodeId,
+      'gate',
+      values,
+    )
+
+    const compiledBranch = compileFlowToRules(branch, values)
+    assertAllDraftXmlCanonical(compiledBranch)
+    expect(compiledBranch.rules).toHaveLength(1)
+    const branchAct = compiledBranch.rules[0].actions[0]
+    expect(branchAct.kind).toBe('set')
+    if (branchAct.kind === 'set') {
+      expect(branchAct.value).toContain('.all(|entry|')
+      expect(branchAct.value).toContain('else')
+    }
+    expect(analyzeWithPageHandles(compiledBranch).problems).toEqual([])
   })
 })

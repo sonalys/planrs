@@ -1682,6 +1682,18 @@ fn written_label(
     let Some(block) = write.block.as_deref() else {
         return write.property.clone();
     };
+    if write.append_entry {
+        for (name, handle) in &automation.context {
+            if handle.checklist_block() == Some(block) {
+                return handle
+                    .label()
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or(name)
+                    .to_owned();
+            }
+        }
+        return "Checklist".to_owned();
+    }
     let source = |handle: &Handle| {
         let (Handle::Property { source, .. }
         | Handle::Object { source, .. }
@@ -4969,6 +4981,33 @@ impl CrdtDocument {
     /// (FR-AUTO-013). On a page read by id, a property's name is resolved
     /// to the oldest property carrying it, which is set or removed, or, for
     /// a value, created, `now` its creation time (DR-0068 (l)).
+    /// Allocates a fresh `UUIDv7` block id that is neither in `page_blocks` nor
+    /// already reserved in `used`, without panicking if randomness fails
+    /// (`FR-AUTO-238`).
+    fn next_entry_id(
+        &self,
+        txn: &yrs::Transaction<'_>,
+        now: i64,
+        used: &mut std::collections::HashSet<String>,
+    ) -> Result<String, CrdtError> {
+        let millis = u64::try_from(now.max(0)).unwrap_or(0);
+        for _ in 0..8 {
+            let mut rand_bytes = [0u8; 10];
+            getrandom::getrandom(&mut rand_bytes).map_err(|_| {
+                CrdtError::InvalidAutomation("could not allocate a checklist entry id".to_owned())
+            })?;
+            let id = uuid::Builder::from_unix_timestamp_millis(millis, &rand_bytes)
+                .into_uuid()
+                .to_string();
+            if !self.page_blocks.contains_key(txn, &id) && used.insert(id.clone()) {
+                return Ok(id);
+            }
+        }
+        Err(CrdtError::InvalidAutomation(
+            "could not allocate a checklist entry id".to_owned(),
+        ))
+    }
+
     pub fn write_automation_properties(
         &mut self,
         writes: &[planrs_automation::Write],
@@ -4982,10 +5021,17 @@ impl CrdtDocument {
             /// Plain text over an entry's label in the labels root: the
             /// entry's id and the text.
             Label(String, String),
+            /// A new checklist entry appended inside a shown checklist block
+            /// (`FR-AUTO-238`).
+            AppendEntry {
+                parent: String,
+                block: BlockWrite,
+            },
             Unchanged,
         }
         let refused = |message: String| CrdtError::InvalidAutomation(message);
         let mut planned = Vec::with_capacity(writes.len());
+        let mut allocated_entries = std::collections::HashSet::new();
         let by_id = self.reads_properties_by_id();
         // What the run's earlier writes create and remove, so a later write
         // of a name lands where they left it.
@@ -5018,6 +5064,63 @@ impl CrdtDocument {
                                 "'{name}' is a field of a block the page no longer shows"
                             )));
                         };
+                        if write.append_entry {
+                            if block_type != "checklist" {
+                                return Err(refused(format!(
+                                    "'{block}' is not a checklist of this page"
+                                )));
+                            }
+                            let Some(Value::Object(map)) = &write.value else {
+                                return Err(refused(
+                                    "a checklist entry write needs an object ({ label, checked })"
+                                        .into(),
+                                ));
+                            };
+                            let mut label = String::new();
+                            let mut checked = false;
+                            for (key, field_val) in map {
+                                match key.as_str() {
+                                    "label" => match field_val {
+                                        Value::String(text) => label.clone_from(text),
+                                        Value::Null => {}
+                                        _ => {
+                                            return Err(refused(
+                                                "a checklist entry's 'label' must be text".into(),
+                                            ));
+                                        }
+                                    },
+                                    "checked" => match field_val {
+                                        Value::Bool(tick) => checked = *tick,
+                                        Value::Null => {}
+                                        _ => {
+                                            return Err(refused(
+                                                "a checklist entry's 'checked' must be true or false"
+                                                    .into(),
+                                            ));
+                                        }
+                                    },
+                                    other => {
+                                        return Err(refused(format!(
+                                            "'{other}' is no field of a checklist entry"
+                                        )));
+                                    }
+                                }
+                            }
+                            let entry_id = self.next_entry_id(&txn, now, &mut allocated_entries)?;
+                            let entry_json = serde_json::json!({
+                                "id": entry_id,
+                                "type": "entry",
+                                "checked": checked,
+                                "label": label,
+                                "indent": 0,
+                            });
+                            let block_write = Self::stored_page_block(&entry_json)?;
+                            planned.push(Planned::AppendEntry {
+                                parent: block.clone(),
+                                block: block_write,
+                            });
+                            continue;
+                        }
                         if block_type == "row" {
                             // FR-AUTO-224: verify the row lies inside a shown
                             // table and `name` is a shown column inside that
@@ -5134,6 +5237,11 @@ impl CrdtDocument {
                         planned.push(Planned::Field(field_key(block, &field), value));
                     }
                     (None, None) => {
+                        if write.append_entry {
+                            return Err(refused(
+                                "a checklist entry write needs a checklist block".into(),
+                            ));
+                        }
                         // On a page read by id a name is trimmed as a
                         // property's name is, the system keys' included
                         // (DR-0068 (l)).
@@ -5171,7 +5279,7 @@ impl CrdtDocument {
         // write. With none, the run writes in a plain transaction.
         let guarded = planned
             .iter()
-            .any(|planned| matches!(planned, Planned::Label(..)));
+            .any(|planned| matches!(planned, Planned::Label(..) | Planned::AppendEntry { .. }));
         let write = |txn: &mut yrs::TransactionMut<'_>| {
             let mut changed = Vec::new();
             for (index, planned) in planned.into_iter().enumerate() {
@@ -5187,6 +5295,12 @@ impl CrdtDocument {
                         write_label_plain(txn, &block, &text)?;
                         // The label lives in one place (FR-CHECK-081).
                         self.fields.remove(txn, &field_key(&block, LABEL_FIELD));
+                        true
+                    }
+                    Planned::AppendEntry { parent, block } => {
+                        let id = block.id.clone();
+                        self.write_parent(txn, &id, Some(&parent));
+                        self.write_block(txn, block, None)?;
                         true
                     }
                     Planned::Unchanged => false,
@@ -12140,6 +12254,7 @@ mod tests {
                 block: block.map(str::to_owned),
                 property: property.into(),
                 value,
+                append_entry: false,
             };
         let note = write(
             None,
@@ -12727,6 +12842,7 @@ mod tests {
             block: Some(block.into()),
             property: "label".into(),
             value: Some(json!(text)),
+            append_entry: false,
         };
         // The text it shows: nothing written, its formatting kept.
         assert_eq!(
@@ -14013,6 +14129,7 @@ mod tests {
             block: Some(block.into()),
             property: "label".into(),
             value: Some(json!(text)),
+            append_entry: false,
         };
         assert_eq!(
             device
@@ -14104,12 +14221,14 @@ mod tests {
                 block: None,
                 property: "Note".into(),
                 value: Some(json!("x")),
+                append_entry: false,
             },
             planrs_automation::Write {
                 document: None,
                 block: Some("e1".into()),
                 property: "label".into(),
                 value: Some(json!("Two")),
+                append_entry: false,
             },
         ];
         PANIC_WHILE_WRITING_LABEL.with(|panic| panic.set(true));
@@ -14262,6 +14381,7 @@ mod tests {
             block: Some("e1".into()),
             property: "label".into(),
             value: Some(json!("Uno")),
+            append_entry: false,
         };
         assert_eq!(
             device.write_automation_properties(&[write], 0).unwrap(),
@@ -14589,6 +14709,7 @@ mod tests {
             block: Some("e1".into()),
             property: "label".into(),
             value: Some(json!("Uno")),
+            append_entry: false,
         };
         assert_eq!(
             device.write_automation_properties(&[write], 0).unwrap(),
@@ -15428,6 +15549,7 @@ mod tests {
             block: Some(ROW1.to_owned()),
             property: OTHER_COL.to_owned(),
             value: Some(json!({ "type": "string", "value": "x" })),
+            append_entry: false,
         };
         assert!(
             doc.write_automation_properties(&[bad_col], NOW).is_err(),
@@ -15454,6 +15576,7 @@ mod tests {
             block: Some("ent1".to_owned()),
             property: "checked".to_owned(),
             value: None,
+            append_entry: false,
         };
         assert!(
             doc.write_automation_properties(&[clear_entry], NOW)
@@ -15556,6 +15679,7 @@ mod tests {
             block: Some(ROW1.to_owned()),
             property: COL_UNNAMED.to_owned(),
             value: Some(json!({ "type": "string", "value": "x" })),
+            append_entry: false,
         };
         let label = written_label(&parsed, &members, &unnamed_write);
         assert_eq!(label, "Table › Row 1 › Column");
@@ -15967,6 +16091,111 @@ mod tests {
         assert_eq!(
             props_after["AvgAmt"],
             json!({ "type": "float", "value": 50.5 })
+        );
+    }
+
+    // FR-AUTO-238: appending an entry matching the checklist entry shape
+    // (`#{ label, checked }`) to an own-page checklist creates a new entry
+    // block at the end of that checklist with its label in LABELS_ROOT,
+    // without triggering another automation run (FR-AUTO-013).
+    #[test]
+    fn automation_appends_entry_to_page_checklist() {
+        const PAGE: &str = "0190a000-0000-7000-8000-0000000000a1";
+        const LIST: &str = "0190a000-0000-7000-8000-0000000000c1";
+        const NOW: i64 = 1_760_000_000_000;
+
+        let mut doc = CrdtDocument::new();
+        doc.set_page_id(PAGE);
+        doc.declare_page(PAGE).unwrap();
+        doc.enable_update_recording();
+        doc.add_blocks(&[
+            NewBlock {
+                block: json!({ "id": LIST, "type": "checklist", "title": "Tasks" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({ "id": "e1", "type": "entry", "checked": false, "label": "Existing", "indent": 0 }),
+                parent: Some(LIST.into()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        doc.create_property(
+            PAGE,
+            "Status",
+            &json!({ "type": "string", "value": "Open" }),
+            NOW,
+        )
+        .unwrap();
+        let status_id = doc
+            .properties_by_id()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Status")
+            .unwrap()
+            .id;
+        let auto = json!({
+            "name": "Add checklist follow-up",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" property=\"{status_id}\"/>.changed</expression>"),
+                "if": [],
+                "then": [
+                    {
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": LIST } },
+                        "value": format!("<expression v=\"1\">#{{ label: <value doc=\"{PAGE}\" property=\"{status_id}\"/>, checked: false }}</expression>")
+                    },
+                    {
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": LIST } },
+                        "value": "<expression v=\"1\">#{ label: &quot;Already done&quot;, checked: true }</expression>"
+                    }
+                ]
+            }]
+        });
+        doc.set_automation("add-task", &auto).unwrap();
+        let _ = doc.take_local_changes();
+        doc.set_property_value(
+            &status_id,
+            &json!({ "type": "string", "value": "Ship release" }),
+        )
+        .unwrap();
+
+        let runs = doc.run_triggered_automations(NOW + 2000);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(
+            matches!(runs[0].result, AutomationResult::Rules { .. }),
+            "{runs:?}"
+        );
+        let inside = doc.blocks_inside(LIST).unwrap();
+        assert_eq!(inside.len(), 3, "{inside:?}");
+        assert_eq!(inside[0]["label"], "Existing");
+        assert_eq!(inside[1]["label"], "Ship release");
+        assert_eq!(inside[1]["checked"], false);
+        assert_eq!(inside[1]["indent"], 0);
+        assert_eq!(inside[1]["type"], "entry");
+        assert_eq!(inside[2]["label"], "Already done");
+        assert_eq!(inside[2]["checked"], true);
+
+        // Self-watching `#Checklist.added` and appending to `#Checklist` is refused as a cycle.
+        let cycle = json!({
+            "name": "Checklist self-loop",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{LIST}\"/>.added</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "append",
+                    "target": { "value": { "doc": PAGE, "block": LIST } },
+                    "value": "<expression v=\"1\">#{ label: &quot;Loop&quot;, checked: false }</expression>"
+                }]
+            }]
+        });
+        assert!(
+            doc.set_automation("loop-task", &cycle).is_err(),
+            "expected checklist self-append conflict to be refused"
         );
     }
 }

@@ -29,7 +29,8 @@ use crate::model::{
 };
 use crate::plugins::PluginCatalog;
 use crate::run::{
-    Combined, Failure, Fired, Outcome, Planned, RuleRun, Values, combine, gained, items_of,
+    Combined, Failure, Fired, Outcome, Planned, PlannedTarget, RuleRun, Values, combine, gained,
+    items_of,
 };
 use crate::schedule::Schedule;
 
@@ -637,29 +638,40 @@ impl Checking<'_> {
                         ));
                     }
                     let (name, location, ty, entry_field, resolved) = match target {
-                        Target::Value(target) => match self.target(target) {
-                            Ok((name, slot, resolved)) => {
-                                let ty = slot.ty();
-                                (
-                                    name,
-                                    vec![slot.location()],
-                                    ty,
-                                    slot.is_entry_field(),
-                                    resolved,
-                                )
+                        Target::Value(target) => {
+                            let target_name = value_name(target);
+                            if append
+                                && let Some(list) = self.automation.context.get(&target_name)
+                                && list.is_checklist_in_page()
+                                && let Some(members_loc) = list.members_location()
+                            {
+                                (target_name, vec![members_loc], list.ty(), false, true)
+                            } else {
+                                match self.target(target) {
+                                    Ok((name, slot, resolved)) => {
+                                        let ty = slot.ty();
+                                        (
+                                            name,
+                                            vec![slot.location()],
+                                            ty,
+                                            slot.is_entry_field(),
+                                            resolved,
+                                        )
+                                    }
+                                    Err(why) => {
+                                        self.problems.push(Problem::in_rule(rule, part, why));
+                                        self.document(
+                                            (rule, part),
+                                            value,
+                                            (scope, item, &env),
+                                            None,
+                                            false,
+                                        );
+                                        continue;
+                                    }
+                                }
                             }
-                            Err(why) => {
-                                self.problems.push(Problem::in_rule(rule, part, why));
-                                self.document(
-                                    (rule, part),
-                                    value,
-                                    (scope, item, &env),
-                                    None,
-                                    false,
-                                );
-                                continue;
-                            }
-                        },
+                        }
                         Target::Item(field) => {
                             let Some((_, item_name, list)) = each else {
                                 self.problems.push(Problem::in_rule(
@@ -1428,16 +1440,30 @@ fn run_rule(
                 let Target::Value(target) = target else {
                     return Err(names_no_value(part));
                 };
+                let append = matches!(action, RuleAction::Append { .. });
                 let document =
                     RunDoc::new(value, (None, &env, &scope), catalog, bindings).map_err(fail)?;
                 let value = document.json(bindings).map_err(fail)?;
-                let slot = automation
-                    .slot_at(&value_name(target))
-                    .ok_or_else(|| names_no_value(part))?;
+                let target_name = value_name(target);
+                let planned_target = if append
+                    && let Some(list) = automation.context.get(&target_name)
+                    && let Some(block) = list.checklist_block()
+                    && let Some(location) = list.members_location()
+                {
+                    PlannedTarget::ChecklistEntry {
+                        block: block.to_owned(),
+                        location,
+                    }
+                } else {
+                    let slot = automation
+                        .slot_at(&target_name)
+                        .ok_or_else(|| names_no_value(part))?;
+                    PlannedTarget::Slot(slot)
+                };
                 planned.push(Planned {
                     part,
-                    slot,
-                    append: matches!(action, RuleAction::Append { .. }),
+                    target: planned_target,
+                    append,
                     value,
                 });
             }
@@ -1532,20 +1558,41 @@ fn run_rule(
                         else {
                             continue;
                         };
-                        let slot = match target {
-                            Target::Item(field) => member
-                                .get(&match field {
-                                    ItemField::Field(field) => field.clone(),
-                                    ItemField::Column(column) => column_name(column),
-                                })
-                                .cloned(),
-                            Target::Value(value) => automation.slot_at(&value_name(value)),
-                        }
-                        .ok_or_else(|| names_no_value(part))?;
+                        let append = matches!(inner, RuleAction::Append { .. });
+                        let planned_target = match target {
+                            Target::Item(field) => {
+                                let slot = member
+                                    .get(&match field {
+                                        ItemField::Field(field) => field.clone(),
+                                        ItemField::Column(column) => column_name(column),
+                                    })
+                                    .cloned()
+                                    .ok_or_else(|| names_no_value(part))?;
+                                PlannedTarget::Slot(slot)
+                            }
+                            Target::Value(target_val) => {
+                                let target_name = value_name(target_val);
+                                if append
+                                    && let Some(list) = automation.context.get(&target_name)
+                                    && let Some(block) = list.checklist_block()
+                                    && let Some(location) = list.members_location()
+                                {
+                                    PlannedTarget::ChecklistEntry {
+                                        block: block.to_owned(),
+                                        location,
+                                    }
+                                } else {
+                                    let slot = automation
+                                        .slot_at(&target_name)
+                                        .ok_or_else(|| names_no_value(part))?;
+                                    PlannedTarget::Slot(slot)
+                                }
+                            }
+                        };
                         planned.push(Planned {
                             part,
-                            slot,
-                            append: matches!(inner, RuleAction::Append { .. }),
+                            target: planned_target,
+                            append,
                             value,
                         });
                     }
@@ -1566,23 +1613,21 @@ fn run_rule(
             }
         }
     }
-    let touched =
-        combine(automation, inputs.values.stored, planned, combined).map_err(|failure| {
-            Failure {
-                problems: failure
-                    .problems
-                    .into_iter()
-                    .map(|problem| Problem {
-                        rule: Some(index),
-                        ..problem
-                    })
-                    .collect(),
-            }
+    let (touched, entry_range) = combine(automation, inputs.values.stored, planned, combined)
+        .map_err(|failure| Failure {
+            problems: failure
+                .problems
+                .into_iter()
+                .map(|problem| Problem {
+                    rule: Some(index),
+                    ..problem
+                })
+                .collect(),
         })?;
     Ok(RuleRun {
         rule: index,
         skipped: None,
-        writes: combined.writes(Some(&touched)),
+        writes: combined.writes(Some(&touched), Some(entry_range)),
     })
 }
 
@@ -1658,7 +1703,7 @@ pub(crate) fn run_rules(
     }
     Ok(Outcome::Rules {
         rules: runs,
-        writes: combined.writes(None),
+        writes: combined.writes(None, None),
     })
 }
 

@@ -247,9 +247,18 @@ describe('AutomationFlowEditor', () => {
       within(inspector).queryByRole('button', { name: 'If / Else value' }),
     ).toBeNull()
 
-    // Insert #Status into the TemplatePillInput via its compact inline value selector
-    const insertSelect = within(inspector).getByLabelText(
-      'Insert value into New value',
+    // Jump to the wired Value block (`"Done"`), switch to Template mode, and insert #Status
+    await fireEvent.click(
+      within(inspector).getByRole('button', { name: /^"?Done"? text/ }),
+    )
+    const valInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', { name: 'Template' }),
+    )
+    const insertSelect = within(valInspector).getByLabelText(
+      'Insert value into Text template',
     ) as HTMLSelectElement
     const statusOpt = [...insertSelect.options].find((o) =>
       o.textContent?.includes('#Status'),
@@ -258,7 +267,7 @@ describe('AutomationFlowEditor', () => {
       throw new Error('expected #Status option in template picker')
     await fireEvent.change(insertSelect, { target: { value: statusOpt.value } })
     expect(
-      within(inspector).getByRole('button', { name: 'Remove #Status' }),
+      within(valInspector).getByRole('button', { name: 'Remove #Status' }),
     ).toBeInTheDocument()
 
     // Open collapsible Rhai & Diagnostics drawer (FR-AUTO-008, FR-AUTO-230)
@@ -639,22 +648,28 @@ describe('AutomationFlowEditor', () => {
       name: /Inspector: Set Value/,
     })
     expect(
-      within(inspector).getByRole('textbox', { name: 'New value' }),
-    ).toHaveValue('First')
+      within(inspector).getByRole('button', { name: /^"?First"? text/ }),
+    ).toBeInTheDocument()
 
     await fireEvent.click(
       within(inspector).getByRole('button', { name: 'Move step later' }),
     )
     expect(
-      within(inspector).getByRole('textbox', { name: 'New value' }),
-    ).toHaveValue('First')
+      within(inspector).getByRole('button', { name: /^"?First"? text/ }),
+    ).toBeInTheDocument()
     expect(
       container.querySelector(`[data-node-id="${firstId}"]`),
     ).toHaveAttribute('aria-selected', 'true')
 
-    // Toggling SlotValueField to Expression preserves the compiled literal `"First"`
+    // Jump to the wired Value block and switch to Expr mode -> preserves compiled literal `"First"`
     await fireEvent.click(
-      within(inspector).getByRole('button', { name: 'Expression' }),
+      within(inspector).getByRole('button', { name: /^"?First"? text/ }),
+    )
+    const valInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', { name: 'Expr' }),
     )
     const afterSlotToggle = onchange.mock.calls.at(-1)?.[0]
     const movedAct = afterSlotToggle?.rules[0].actions[1]
@@ -1237,10 +1252,12 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.keyDown(document, { key: 'Escape' })
 
     // 2. Far-left Value Source card for #Status is materialized; rebinding preserves ID, pos, and wires!
-    const valueCard = container.querySelector<HTMLElement>(
-      '[data-category="value_source"]',
-    )
-    if (!valueCard) throw new Error('expected Value Source card')
+    const valueCard = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-category="value_source"]',
+      ),
+    ].find((el) => el.textContent?.includes('#Status'))
+    if (!valueCard) throw new Error('expected #Status Value Source card')
     const valId = valueCard.dataset.nodeId ?? ''
     const valLeftBefore = valueCard.style.left
     const valTopBefore = valueCard.style.top
@@ -1595,5 +1612,139 @@ describe('AutomationFlowEditor', () => {
     } finally {
       pluginCatalogState.catalog = null
     }
+  })
+
+  // FR-AUTO-234: Save button shows crisp Saved / Fix N issues feedback while keeping
+  // accessible name stable, wire data-shape tooltip is hover-only, and hovering a
+  // specific error highlights its exact blocks and arrows in red.
+  it('shows Save confirmation feedback, hover-only wire data tooltips, and red error-specific block & arrow highlights', async () => {
+    const validDraft: RulesDraft = {
+      id: 'save-feedback-flow',
+      name: 'Feedback flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Done&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn(() => true)
+    const { container, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: validDraft,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // 1. Wire data-shape tooltip MUST NOT appear at rest (even when a card is selected!)
+    const setCard = container.querySelector<HTMLElement>(
+      '[data-category="action"]',
+    )
+    if (!setCard) throw new Error('expected Set Value card')
+    await fireEvent.click(setCard)
+    expect(container.querySelectorAll('.flow-edge-type-tooltip')).toHaveLength(
+      0,
+    )
+
+    // Hovering a data wire reveals its elevated data-shape tooltip, and leaving hides it!
+    const dataHit = container.querySelector<SVGPathElement>(
+      'path.flow-edge-hit[data-edge-hit-id^="data:"]',
+    )
+    if (!dataHit?.parentElement) throw new Error('expected data edge group')
+    await fireEvent.pointerEnter(dataHit.parentElement, {
+      pointerType: 'mouse',
+    })
+    expect(
+      container.querySelectorAll('.flow-edge-type-tooltip').length,
+    ).toBeGreaterThan(0)
+    await fireEvent.pointerLeave(dataHit.parentElement, {
+      pointerType: 'mouse',
+    })
+
+    // 2. Clicking Save shows "Saved" visual feedback while preserving aria-label="Save automation"
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
+    expect(onsave).toHaveBeenCalledOnce()
+    expect(saveBtn).toHaveClass('saved')
+    expect(saveBtn.textContent).toContain('Saved')
+
+    // Editing resets the Save button back to "Save automation"
+    await fireEvent.input(screen.getByLabelText('Name'), {
+      target: { value: 'Feedback flow edited' },
+    })
+    expect(saveBtn).not.toHaveClass('saved')
+    expect(saveBtn.textContent).toContain('Save automation')
+    unmount()
+
+    // 3. Specific error hover highlights the offending block AND arrow with `.has-error` & `.error-focused`
+    const badDraft: RulesDraft = {
+      id: 'err-arrow-flow',
+      name: 'Bad type flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/></expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container: errContainer } = render(AutomationFlowEditor, {
+      props: {
+        draft: badDraft,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Offending data wire (`#Status -> Set #Score:value`) turns red (`has-error`)!
+    expect(
+      errContainer.querySelectorAll('path.flow-edge-path.has-error').length,
+    ).toBeGreaterThan(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    const errSaveBtn = screen.getByRole('button', { name: 'Save automation' })
+    expect(errSaveBtn).toHaveClass('save-error')
+    expect(errSaveBtn.textContent).toMatch(/Fix \d+ issue/)
+
+    // Hovering the specific error button in the validation banner focuses its block & wire!
+    const bannerBtn = within(screen.getByRole('alert')).getAllByRole(
+      'button',
+    )[0]
+    await fireEvent.pointerEnter(bannerBtn)
+    expect(
+      errContainer.querySelectorAll('.flow-node.error-focused').length,
+    ).toBeGreaterThan(0)
+    expect(
+      errContainer.querySelectorAll('path.flow-edge-path.error-focused').length,
+    ).toBeGreaterThan(0)
   })
 })

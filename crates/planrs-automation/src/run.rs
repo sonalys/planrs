@@ -388,11 +388,17 @@ pub struct Write {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
     /// A block of the automation's own document, whose field `property` is
-    /// (DR-0066); its value is the field's, never `None`.
+    /// (DR-0066); when `append_entry` is true, `block` is a checklist of the
+    /// automation's own document and `value` is the new entry object to append
+    /// (`FR-AUTO-238`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<String>,
     pub property: String,
     pub value: Option<Value>,
+    /// When true, appends a new checklist entry (`{ label, checked }`) to the
+    /// checklist named by `block` (`FR-AUTO-238`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub append_entry: bool,
 }
 
 /// What running an automation came to.
@@ -450,11 +456,18 @@ pub struct Answers<'a> {
     pub answers: &'a PluginAnswers,
 }
 
+/// Where a planned write lands: a property/field/cell slot, or a new entry
+/// appended to an own-page checklist block (`FR-AUTO-238`).
+pub(crate) enum PlannedTarget {
+    Slot(Slot),
+    ChecklistEntry { block: String, location: Location },
+}
+
 /// One write a run asks for: where, whether it adds to a list, and the
 /// value.
 pub(crate) struct Planned {
     pub(crate) part: Part,
-    pub(crate) slot: Slot,
+    pub(crate) target: PlannedTarget,
     pub(crate) append: bool,
     pub(crate) value: Value,
 }
@@ -778,7 +791,7 @@ fn run_checked(
                 };
                 planned.push(Planned {
                     part,
-                    slot,
+                    target: PlannedTarget::Slot(slot),
                     append: matches!(action, Action::Append { .. }),
                     value,
                 });
@@ -841,7 +854,7 @@ fn run_checked(
                         .ok_or_else(|| at(format!("'{handle}' names no value")))?;
                         planned.push(Planned {
                             part,
-                            slot,
+                            target: PlannedTarget::Slot(slot),
                             append: matches!(inner, Action::Append { .. }),
                             value,
                         });
@@ -868,24 +881,62 @@ fn run_checked(
     let mut combined = Combined::default();
     combine(automation, stored, planned, &mut combined)?;
     Ok(Outcome::Ran {
-        writes: combined.writes(None),
+        writes: combined.writes(None, None),
     })
 }
 
+/// Validates and normalizes an entry object (`{ label, checked }`) appended
+/// to a checklist block (`FR-AUTO-238`).
+fn validate_checklist_entry(value: Value) -> Result<Value, String> {
+    let Value::Object(map) = value else {
+        return Err("needs an object matching a checklist entry ({ label, checked })".to_owned());
+    };
+    let mut label = String::new();
+    let mut checked = false;
+    for (key, field_val) in map {
+        match key.as_str() {
+            "label" => match field_val {
+                Value::String(text) => label = text,
+                Value::Null => {}
+                _ => return Err("needs 'label' to be text".to_owned()),
+            },
+            "checked" => match field_val {
+                Value::Bool(tick) => checked = tick,
+                Value::Null => {}
+                _ => return Err("needs 'checked' to be true or false".to_owned()),
+            },
+            other => {
+                return Err(format!(
+                    "has no field '{other}' (a checklist entry has 'label' and 'checked')"
+                ));
+            }
+        }
+    }
+    Ok(serde_json::json!({ "label": label, "checked": checked }))
+}
+
 /// The writes of a run so far: each value written whole, as the writes so
-/// far leave it, in the order first written.
+/// far leave it, in the order first written, plus any checklist entries
+/// appended in order (`FR-AUTO-238`).
 #[derive(Default)]
 pub(crate) struct Combined {
     working: BTreeMap<Location, Option<Value>>,
     order: Vec<Location>,
     // The locations in `order`, so adding one stays O(log n) (FR-AUTO-092).
     ordered: BTreeSet<Location>,
+    appended_entries: Vec<Write>,
 }
 
 impl Combined {
-    /// The writes to make, of the values in `only` when given.
-    pub(crate) fn writes(&self, only: Option<&BTreeSet<Location>>) -> Vec<Write> {
-        self.order
+    /// The writes to make, of the values in `only` and appended checklist
+    /// entries in `entries` when given.
+    pub(crate) fn writes(
+        &self,
+        only: Option<&BTreeSet<Location>>,
+        entries: Option<std::ops::Range<usize>>,
+    ) -> Vec<Write> {
+        let mut out: Vec<Write> = self
+            .order
             .iter()
             .filter(|location| only.is_none_or(|only| only.contains(*location)))
             .filter_map(|location| {
@@ -894,29 +945,65 @@ impl Combined {
                     block: location.block.clone(),
                     property: location.property.clone(),
                     value: self.working.get(location)?.clone(),
+                    append_entry: false,
                 })
             })
-            .collect()
+            .collect();
+        match entries {
+            Some(range) => out.extend(self.appended_entries[range].iter().cloned()),
+            None => out.extend(self.appended_entries.iter().cloned()),
+        }
+        out
     }
 }
 
 /// Makes `planned` on what `combined` and `stored` hold: the writes build
 /// on each other, so the second append to a list adds to what the first
-/// left. Gives the values written, whole.
+/// left. Gives the values written, whole, and the index range of checklist
+/// entries appended by this batch.
 pub(crate) fn combine(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
     planned: Vec<Planned>,
     combined: &mut Combined,
-) -> Result<BTreeSet<Location>, Failure> {
+) -> Result<(BTreeSet<Location>, std::ops::Range<usize>), Failure> {
     let mut touched = BTreeSet::new();
+    let entry_start = combined.appended_entries.len();
     for Planned {
         part,
-        slot,
+        target,
         append,
         value,
     } in planned
     {
+        let slot = match target {
+            PlannedTarget::ChecklistEntry { block, location } => {
+                if combined.appended_entries.len() >= MAX_MEMBERS {
+                    return Err(Failure::one(
+                        part,
+                        format!(
+                            "'{}' cannot add more than {MAX_MEMBERS} entries in one run",
+                            automation.location_label(&location)
+                        ),
+                    ));
+                }
+                let entry = validate_checklist_entry(value).map_err(|error| {
+                    Failure::one(
+                        part,
+                        format!("'{}' {error}", automation.location_label(&location)),
+                    )
+                })?;
+                combined.appended_entries.push(Write {
+                    document: None,
+                    block: Some(block),
+                    property: String::new(),
+                    value: Some(entry),
+                    append_entry: true,
+                });
+                continue;
+            }
+            PlannedTarget::Slot(slot) => slot,
+        };
         // The property is written whole: a value inside it is replaced
         // there, the dictionaries on the way kept (DR-0065).
         let location = slot.location();
@@ -968,7 +1055,7 @@ pub(crate) fn combine(
         touched.insert(whole.clone());
         combined.working.insert(whole, next);
     }
-    Ok(touched)
+    Ok((touched, entry_start..combined.appended_entries.len()))
 }
 
 /// Refuses members that are not the lists' (DR-0065): a list the context

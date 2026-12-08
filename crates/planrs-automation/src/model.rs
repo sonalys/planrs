@@ -962,6 +962,23 @@ impl Automation {
                         source,
                         ..
                     } if location.list.as_deref() == Some(block.trim())
+                        && location.property.is_empty() =>
+                    {
+                        if let Some(label) = handle.label().filter(|label| !label.is_empty()) {
+                            return with_path(label);
+                        }
+                        return with_path(if handle.is_checklist_in_page() {
+                            "Checklist"
+                        } else {
+                            "List"
+                        });
+                    }
+                    Handle::List {
+                        block,
+                        fields,
+                        source,
+                        ..
+                    } if location.list.as_deref() == Some(block.trim())
                         || location.block.is_some() =>
                     {
                         if let Some((field_key, slot)) = fields
@@ -1118,6 +1135,36 @@ impl Handle {
     #[must_use]
     pub const fn is_list_in_page(&self) -> bool {
         matches!(self, Self::List { in_page: true, .. })
+    }
+
+    /// Whether it is a checklist block of the automation's own document
+    /// (entries carrying bare `checked` and `label` fields rather than a
+    /// typed table's columns; `FR-AUTO-238`).
+    #[must_use]
+    pub fn is_checklist_in_page(&self) -> bool {
+        matches!(
+            self,
+            Self::List {
+                in_page: true,
+                fields,
+                ..
+            } if fields.get("label").is_some_and(|slot| !slot.typed)
+                && fields.get("checked").is_some_and(|slot| !slot.typed)
+        )
+    }
+
+    /// The block id of an own-page checklist handle, or none otherwise
+    /// (`FR-AUTO-238`).
+    #[must_use]
+    pub fn checklist_block(&self) -> Option<&str> {
+        if !self.is_checklist_in_page() {
+            return None;
+        }
+        let Self::List { block, .. } = self else {
+            return None;
+        };
+        let id = block.trim();
+        (!id.is_empty()).then_some(id)
     }
 }
 

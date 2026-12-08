@@ -16,6 +16,7 @@ import { handleType, scheduleFromTrigger } from './automations'
 import {
   type AggregateOp,
   type CallNode,
+  CHECKLIST_ENTRY_TYPE,
   type ChangeOf,
   type ConditionGroup,
   type ConditionNode,
@@ -28,10 +29,13 @@ import {
   type FlowNode,
   type ForEachNode,
   findVariableByAttrs,
+  isItemTarget,
   type LogicGateNode,
   type LogicGateOp,
   type MathOp,
   makeEdgeId,
+  type ObjectTransformField,
+  type RuleTarget,
   resolveTransformOutputType,
   type SlotValue,
   type StringOp,
@@ -39,6 +43,7 @@ import {
   type TransformConfig,
   type TransformNode,
   type TriggerEvent,
+  targetExpectedType,
   type ValueRef,
   type ValueSourceNode,
   valueRefCanonicalKey,
@@ -502,6 +507,7 @@ interface ImportRuleCtx {
   transformByKey: Map<string, string>
   callAliases: Set<string>
   itemName: string
+  inLoop?: boolean
   lambdaItem?: string
   values?: ExpressionValues
   catalog?: PluginCatalog | null
@@ -648,6 +654,9 @@ function tryParseValueRef(
   }
 
   if (ctx.lambdaItem) {
+    if (s === ctx.lambdaItem) {
+      return { kind: 'item_field', item: ctx.lambdaItem }
+    }
     const oldLambda = /^old\(([\s\S]+)\)$/.exec(s)
     if (oldLambda) {
       const inner = tryParseValueRef(oldLambda[1], nodes, ctx)
@@ -664,6 +673,8 @@ function tryParseValueRef(
         return { kind: 'item_field', item: ctx.lambdaItem, field: rest }
       }
     }
+  } else if (ctx.inLoop && s === ctx.itemName) {
+    return { kind: 'item_field', item: ctx.itemName }
   }
 
   const callHit =
@@ -767,6 +778,121 @@ function tryParseValueRef(
           `date:${s}`,
           ctx,
         )
+      }
+    }
+    if (method === 'nth' && argsText.trim() !== '') {
+      const source = tryParseValueRef(receiver, nodes, ctx)
+      if (source) {
+        return registerTransform(
+          {
+            kind: 'list_item',
+            source,
+            mode: 'index',
+            index: parseSlotMasked(argsText, nodes, ctx),
+          },
+          `nth:${s}`,
+          ctx,
+        )
+      }
+    }
+    if (method === 'map') {
+      const lambda = /^\|\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*([\s\S]+)$/.exec(
+        argsText.trim(),
+      )
+      if (lambda) {
+        const source = tryParseValueRef(receiver, nodes, ctx)
+        if (source) {
+          const itemVar = lambda[1]
+          const body = stripOuterParens(lambda[2])
+          const lambdaCtx: ImportRuleCtx = { ...ctx, lambdaItem: itemVar }
+          // Merge inside map: `entry + #{ ... }`
+          const plusParts = splitTopLevel(body, '+')
+          if (
+            plusParts.length === 2 &&
+            plusParts[0].trim() === itemVar &&
+            plusParts[1].trim().startsWith('#{')
+          ) {
+            const fields = parseObjectTransformFields(
+              plusParts[1].trim(),
+              itemVar,
+              nodes,
+              lambdaCtx,
+            )
+            if (fields) {
+              return registerTransform(
+                {
+                  kind: 'object_transform',
+                  source,
+                  itemName: itemVar,
+                  mode: 'merge',
+                  fields,
+                  sourceIsList: true,
+                },
+                `obj:${s}`,
+                ctx,
+              )
+            }
+          }
+          // Object literal inside map: `#{ ... }`
+          if (body.startsWith('#{') && body.endsWith('}')) {
+            const fields = parseObjectTransformFields(
+              body,
+              itemVar,
+              nodes,
+              lambdaCtx,
+            )
+            if (fields) {
+              return registerTransform(
+                {
+                  kind: 'object_transform',
+                  source,
+                  itemName: itemVar,
+                  mode: 'object',
+                  fields,
+                  sourceIsList: true,
+                },
+                `obj:${s}`,
+                ctx,
+              )
+            }
+          }
+          // Extract inside map: `entry.<col>` or `entry.<field>`
+          const pref = `${itemVar}.`
+          if (body.startsWith(pref)) {
+            const tail = body.slice(pref.length)
+            const colNode = singleNode(tail, nodes)
+            if (colNode?.kind === 'column') {
+              return registerTransform(
+                {
+                  kind: 'object_transform',
+                  source,
+                  itemName: itemVar,
+                  mode: 'extract',
+                  fields: [],
+                  extractColumn: colNode.id,
+                  sourceIsList: true,
+                },
+                `obj:${s}`,
+                ctx,
+              )
+            }
+            if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(tail)) {
+              return registerTransform(
+                {
+                  kind: 'object_transform',
+                  source,
+                  itemName: itemVar,
+                  mode: 'extract',
+                  fields: [],
+                  extractField: tail,
+                  sourceIsList: true,
+                },
+                `obj:${s}`,
+                ctx,
+              )
+            }
+          }
+        }
       }
     }
     if (method === 'filter') {
@@ -1031,11 +1157,36 @@ function tryParseValueRef(
     for (const [sym, op] of mathOps) {
       const parts = splitTopLevel(s, sym)
       if (parts.length === 2 && parts[0] !== '' && parts[1] !== '') {
+        if (sym === '+' && parts[1].trim().startsWith('#{')) {
+          const objSource = tryParseValueRef(parts[0], nodes, ctx)
+          const fields = parseObjectTransformFields(
+            parts[1].trim(),
+            null,
+            nodes,
+            ctx,
+          )
+          if (objSource && fields) {
+            return registerTransform(
+              {
+                kind: 'object_transform',
+                source: objSource,
+                itemName: 'entry',
+                mode: 'merge',
+                fields,
+                sourceIsList: false,
+              },
+              `obj:${s}`,
+              ctx,
+            )
+          }
+        }
         const left = parseSlotMasked(parts[0], nodes, ctx)
         const right = parseSlotMasked(parts[1], nodes, ctx)
         if (
           left.kind !== 'expr' &&
           right.kind !== 'expr' &&
+          left.kind !== 'record' &&
+          right.kind !== 'record' &&
           !(left.kind === 'literal' && left.valueType === 'string') &&
           !(right.kind === 'literal' && right.valueType === 'string')
         ) {
@@ -1125,6 +1276,79 @@ function parseConditionalValue(
   }
 }
 
+function parseRecordMapEntries(
+  raw: string,
+): Array<{ key: string; valueText: string }> | null {
+  const s = raw.trim()
+  if (!s.startsWith('#{') || !s.endsWith('}')) return null
+  if (matchingBrace(s, 1) !== s.length - 1) return null
+  const inner = s.slice(2, -1).trim()
+  if (inner === '') return []
+  const parts = splitTopLevel(inner, ',').filter((p) => p !== '')
+  const out: Array<{ key: string; valueText: string }> = []
+  for (const part of parts) {
+    const colon = part.indexOf(':')
+    if (colon <= 0) return null
+    const rawKey = part.slice(0, colon).trim()
+    const key = unquoteRhaiString(rawKey) ?? rawKey
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return null
+    const valueText = part.slice(colon + 1).trim()
+    if (valueText === '') return null
+    out.push({ key, valueText })
+  }
+  return out
+}
+
+function parseObjectTransformFields(
+  raw: string,
+  itemVar: string | null,
+  nodes: readonly XmlPiece[],
+  ctx: ImportRuleCtx,
+): ObjectTransformField[] | null {
+  const entries = parseRecordMapEntries(raw)
+  if (!entries || entries.length === 0) return null
+  return entries.map((entry, idx) => {
+    const id = `f${idx + 1}`
+    const vt = stripOuterParens(entry.valueText)
+    if (itemVar) {
+      if (vt === itemVar) {
+        return {
+          id,
+          key: entry.key,
+          fromField: '$self',
+          value: { kind: 'empty' },
+        }
+      }
+      const pref = `${itemVar}.`
+      if (vt.startsWith(pref)) {
+        const tail = vt.slice(pref.length)
+        const colNode = singleNode(tail, nodes)
+        if (colNode?.kind === 'column') {
+          return {
+            id,
+            key: entry.key,
+            fromColumn: colNode.id,
+            value: { kind: 'empty' },
+          }
+        }
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(tail)) {
+          return {
+            id,
+            key: entry.key,
+            fromField: tail,
+            value: { kind: 'empty' },
+          }
+        }
+      }
+    }
+    return {
+      id,
+      key: entry.key,
+      value: parseSlotMasked(entry.valueText, nodes, ctx),
+    }
+  })
+}
+
 function parseSlotMasked(
   rawText: string,
   nodes: readonly XmlPiece[],
@@ -1133,6 +1357,16 @@ function parseSlotMasked(
   const s = stripOuterParens(rawText)
   if (s === '') return { kind: 'empty' }
   if (s === '()') return { kind: 'clear' }
+  if (s.startsWith('#{') && s.endsWith('}')) {
+    const entries = parseRecordMapEntries(s)
+    if (entries) {
+      const fields: Record<string, SlotValue> = {}
+      for (const entry of entries) {
+        fields[entry.key] = parseSlotMasked(entry.valueText, nodes, ctx)
+      }
+      return { kind: 'record', fields }
+    }
+  }
   if (s === 'true' || s === 'false') {
     return { kind: 'literal', valueType: 'boolean', value: s === 'true' }
   }
@@ -1245,6 +1479,25 @@ function parseConditionRowMasked(
         left: parseSlotMasked(receiver, nodes, ctx),
         operator: name,
         right: { kind: 'empty' },
+      }
+    }
+    if ((name === 'any' || name === 'all') && argsText.trim().startsWith('|')) {
+      const lambda = /^\|\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*([\s\S]+)$/.exec(
+        argsText.trim(),
+      )
+      if (lambda) {
+        return {
+          kind: 'compare',
+          id,
+          left: parseSlotMasked(receiver, nodes, ctx),
+          operator: name === 'any' ? 'list_any' : 'list_all',
+          right: { kind: 'empty' },
+          itemName: lambda[1],
+          itemPredicate: parseConditionGroupMasked(lambda[2], nodes, {
+            ...ctx,
+            lambdaItem: lambda[1],
+          }),
+        }
       }
     }
     if (
@@ -1771,6 +2024,7 @@ export function hydrateFlowGraph(
         const loopCtx: ImportRuleCtx = {
           ...ctx,
           itemName: action.item || 'item',
+          inLoop: true,
         }
         const bodyNodeIds: string[] = []
         action.actions.forEach((inner, bodyIndex) => {
@@ -1937,6 +2191,70 @@ export function hydrateFlowGraph(
       return slot
     }
 
+    const wireTargetToPort = (
+      target: RuleTarget | null,
+      consumerId: string,
+      consumerLoopId?: string,
+    ): RuleTarget | null => {
+      if (!target) return null
+      let ref: ValueRef
+      if (isItemTarget(target)) {
+        const parentLoop = consumerLoopId ? nodes[consumerLoopId] : undefined
+        const item =
+          parentLoop?.kind === 'for_each' ? parentLoop.item || 'item' : 'item'
+        ref =
+          'column' in target.item
+            ? { kind: 'item_field', item, column: target.item.column }
+            : { kind: 'item_field', item, field: target.item.field }
+      } else {
+        ref = { kind: 'page_value', attrs: { ...target } }
+      }
+      if (wireRefToPort(ref, consumerId, 'target', consumerLoopId)) {
+        return null
+      }
+      return target
+    }
+
+    const wireActionValuePort = (
+      slot: SlotValue,
+      consumerId: string,
+      target: RuleTarget | null,
+      kind: 'set' | 'append',
+      consumerLoopId?: string,
+    ): SlotValue => {
+      if (slot.kind === 'empty' || slot.kind === 'conditional') return slot
+      if (slot.kind === 'ref') {
+        if (wireRefToPort(slot.ref, consumerId, 'value', consumerLoopId)) {
+          return { kind: 'empty' }
+        }
+        return slot
+      }
+      const id = allocId()
+      const expected =
+        values && target ? targetExpectedType(target, kind, values) : null
+      const recordType =
+        slot.kind === 'record'
+          ? expected?.type === 'record'
+            ? expected
+            : 'label' in slot.fields || 'checked' in slot.fields
+              ? CHECKLIST_ENTRY_TYPE
+              : undefined
+          : undefined
+      const valNode: ValueSourceNode = {
+        id,
+        category: 'value_source',
+        pos: { x: 0, y: 0 },
+        ...(consumerLoopId ? { parentLoopId: consumerLoopId } : {}),
+        kind: 'value_source',
+        ref: { kind: 'clock', which: 'today' },
+        value: slot,
+        ...(recordType ? { recordType } : {}),
+      }
+      nodes[id] = valNode
+      pushEdge('data', id, 'out', consumerId, 'value')
+      return { kind: 'empty' }
+    }
+
     const consumerIds = [
       ...ctx.conditions.map((c) => c.id),
       ...ctx.transforms.map((t) => t.id),
@@ -1965,6 +2283,33 @@ export function hydrateFlowGraph(
           } else if (cfg.kind === 'column_aggregate' && cfg.source) {
             if (wireRefToPort(cfg.source, node.id, 'source')) {
               node.config = { ...cfg, source: null }
+            }
+          } else if (cfg.kind === 'list_item') {
+            const nextSource =
+              cfg.source && wireRefToPort(cfg.source, node.id, 'source')
+                ? null
+                : cfg.source
+            node.config = {
+              ...cfg,
+              source: nextSource,
+              index: wireSlotPort(cfg.index, node.id, 'index'),
+            }
+          } else if (cfg.kind === 'object_transform') {
+            const nextSource =
+              cfg.source && wireRefToPort(cfg.source, node.id, 'source')
+                ? null
+                : cfg.source
+            const nextFields = cfg.fields.map((f) => ({
+              ...f,
+              value:
+                !f.fromField && !f.fromColumn
+                  ? wireSlotPort(f.value, node.id, `field:${f.id}`)
+                  : f.value,
+            }))
+            node.config = {
+              ...cfg,
+              source: nextSource,
+              fields: nextFields,
             }
           } else if (cfg.kind === 'math') {
             node.config = {
@@ -2007,14 +2352,18 @@ export function hydrateFlowGraph(
           node.list = wireSlotPort(node.list, node.id, 'list')
           break
         case 'set':
-        case 'append':
-          node.value = wireSlotPort(
+        case 'append': {
+          const origTarget = node.target
+          node.target = wireTargetToPort(origTarget, node.id, node.parentLoopId)
+          node.value = wireActionValuePort(
             node.value,
             node.id,
-            'value',
+            origTarget,
+            node.kind,
             node.parentLoopId,
           )
           break
+        }
         case 'call':
           node.args = node.args.map((arg, idx) =>
             wireSlotPort(arg, node.id, `arg:${idx}`, node.parentLoopId),
