@@ -1,6 +1,6 @@
 # Sidebar Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-08)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -8,7 +8,12 @@ Scope: sidebar selection, keyboard focus and movement, drag-and-drop
 movement, manual ordering, drop feedback, the empty-folder row layout, and the
 footer's sync indicator.
 
-Implemented by: `Sidebar.svelte`, the sidebar orchestration in
+Implemented by: `Sidebar.svelte` (shell, search, page rows, trash panel, and
+resizer), `SidebarFolderRow.svelte` (folder rows, collapse toggle, icon button,
+inline rename, and drag targets), `SidebarFooter.svelte` (user profile trigger,
+connection/sync indicator, signed-in actions, and guest appearance toggle),
+`sidebarKeyboard.ts` (`Ctrl+[` focus entry/return, Escape/focusout handling,
+and tree arrow-key helpers), the sidebar orchestration in
 `web/src/lib/app/` (`workspaceTree.svelte.ts`, `sidebarSelection.svelte.ts`,
 `sidebarActions.svelte.ts`, `sidebarDrag.svelte.ts`), `AppSidebar.svelte`, and
 the ordering model in `indexTree.ts` / `folders.ts`. The name field of a
@@ -16,8 +21,8 @@ rename or a new folder: `InlineForm.svelte` and `.inline-input` in
 `web/src/app.css`. The sync indicator:
 `syncProgress.svelte.ts` (dot or ring, and the ring's fill),
 `connection.svelte.ts` (counting unsent changes as they change), the change
-notice in `offline.ts` / `workspaceQueue.ts`, and `.connection-dot` in
-`web/src/app.css`.
+notice in `offline.ts` / `workspaceQueue.ts`, `SidebarFooter.svelte`, and
+`.connection-dot` in `web/src/app.css`.
 
 Related specs: [indexTree.spec.md](../../models/workspace/indexTree.spec.md) (persisted
 page order), [product.spec.md](../../../../../docs/specs/product.spec.md)
@@ -254,7 +259,8 @@ the server has not stored yet.
   does not scroll; that a new folder nested deeper than the sidebar still
   scrolls it with room for eight characters in the field; and that a list
   scrolled sideways to a deep row is scrolled back there once its rename
-  ends. The rename forms in `Sidebar.svelte` carry no indent, the
+  ends. The rename forms in `Sidebar.svelte` and `SidebarFolderRow.svelte`
+  carry no indent, the
   `.inline-input` rule in `app.css` keeps the field's own width out of the
   row's minimum, and `InlineForm.svelte` restores the list's scroll.
 - `FR-SIDEBAR-066`–`FR-SIDEBAR-071` — `syncProgress.svelte.test.ts` covers the
@@ -293,9 +299,10 @@ the server has not stored yet.
   frame, where it also opens the drawer after it has slid in far enough to
   take focus, closes the contents drawer, and returns to the page text when
   it came from a contents entry that has since closed.
-- `FR-SIDEBAR-077`, `FR-SIDEBAR-078` — `Sidebar.test.ts` moves with
+- `FR-SIDEBAR-077`, `FR-SIDEBAR-078` — `Sidebar.test.ts` and
+  `sidebarKeyboard.test.ts` move with
   ArrowUp, ArrowDown, Home, and End over the shown rows, skipping rows of a
-  collapsed folder, opens a page with Enter, and expands and collapses a
+  collapsed folder, open a page with Enter, and expand and collapse a
   folder with ArrowRight and ArrowLeft.
 - `FR-SIDEBAR-083`, `FR-SIDEBAR-084`, `FR-SIDEBAR-085` — `Sidebar.test.ts`
   asserts the trash section is absent for guests, restore buttons show only for
