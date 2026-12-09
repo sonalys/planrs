@@ -87,8 +87,9 @@ export interface CoreLifecycleHooks {
   openPageProperties: () => void
   getPagePropertyKey: (name: string) => string
 
-  // Automations route state
+  // Automations route state & breadcrumb trail (FR-NAV-007, FR-NAV-010, FR-NAV-011)
   getAutomationsRoute: () => AutomationsRoute | null
+  getAutomationBreadcrumbs: () => ReadonlyArray<{ id: string; label: string }>
   showAutomations: (route: AutomationsRoute | null) => void
 }
 
@@ -137,6 +138,7 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   getPagePropertyKey: (name) => name,
 
   getAutomationsRoute: () => null,
+  getAutomationBreadcrumbs: () => [],
   showAutomations: () => {},
 }
 

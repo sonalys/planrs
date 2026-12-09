@@ -29,6 +29,15 @@
     draft: AutomationDraft | null
     /** The automation with rules being edited, in place of `draft` (DR-0074 package P3). */
     rules?: RulesDraft | null
+    /** Deep-path nested `Map List` block IDs from the URL (`FR-NAV-010`). */
+    mapPath?: readonly string[]
+    /** Synchronizes nested `Map List` navigation back to URL state (`FR-NAV-010`). */
+    onmappathchange?: (path: readonly string[], opts?: { push?: boolean }) => void
+    /** Publishes live automation title and nested `Map List` labels to topbar breadcrumbs (`FR-NAV-011`). */
+    onbreadcrumbtrail?: (
+      title: string | null,
+      scopes: ReadonlyArray<{ id: string; label: string }>,
+    ) => void
     /** The page the automations are of. */
     page?: string
     analyzeRules?: (draft: RulesDraft) => AutomationReport
@@ -91,6 +100,9 @@
     automations,
     draft,
     rules = null,
+    mapPath = [],
+    onmappathchange,
+    onbreadcrumbtrail,
     page = '',
     analyzeRules,
     rulesContext,
@@ -265,6 +277,9 @@
       {#key rules.id}
         <AutomationFlowEditor
           draft={rules}
+          {mapPath}
+          {onmappathchange}
+          {onbreadcrumbtrail}
           {page}
           {pageTitle}
           {creating}

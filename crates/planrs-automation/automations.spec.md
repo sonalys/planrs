@@ -2161,9 +2161,10 @@ then they stand as written.
   routing) expanding the map into the full canvas stage beside `FlowInspector`;
   pressing `Escape` (dismissing an open inspector panel first before closing the
   map scope on the next press), activating `Back` or `Close`, or activating an
-  ancestor item in an accessible breadcrumb trail (`<nav aria-label="Map scope">`)
+  ancestor item in an accessible breadcrumb trail (`<nav aria-label="Map scope">`
+  or the synchronized application topbar breadcrumb per `FR-NAV-011`)
   shall step back to the target parent canvas while restoring its saved pan and
-  zoom;
+  zoom and keeping the deep hash path (`FR-NAV-010`) synchronized;
   `Map List` blocks may nest recursively inside `Map List` up to depth 6 with
   cycle rejection in `StoredFlowGraph` and automatic non-colliding item aliases
   during compilation.
@@ -2213,6 +2214,17 @@ then they stand as written.
   navigation (`FR-AUTO-255`), and scope-aware multiplayer presence
   (`FR-AUTO-235`, filtering pointers by active map scope and marking collapsed
   `Map List` cards when teammates edit inside).
+- **FR-AUTO-266** On the visual flow canvas, every field or item input port of
+  an `Update Object`, `Compose Object`, or `Compose List` (`object_transform`)
+  block that does not project a field directly from a wired `Base` source shall
+  be visibly wired from a canvas block (such as a typed constant, template,
+  record, or upstream value block) rather than holding a hidden inline value
+  behind an unwired input port; the inspector shall connect or create canvas
+  value blocks for unwired fields, live validation shall flag unwired
+  non-source fields as incomplete, and deserializing or hydrating any flow with
+  legacy inline field values (including seeded demo flows) shall materialize
+  those values into visible wired `ValueSourceNode` blocks plugged into their
+  field ports.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -3157,6 +3169,18 @@ by their installation's alias.
     pop with camera restore, shape-gated `aria-disabled` Open control, separate
     pass-through Input blocks, pure `If / Else` wiring, scope-aware
     Undo/Diagnostics/Presence, and reseeded gallery automations).
+- `FR-AUTO-266` —
+  `web/src/lib/models/automations/flowGraph.test.ts`,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+  and `web/src/lib/app/workspace/demoWorkspace.test.ts` (verifying that
+  `Update Object` / `Compose Object` / `Compose List` fields cannot hold hidden
+  inline values behind unwired ports, that `deserializeFlowGraph` and
+  `flowLegacyHydrator` materialize legacy inline literals/refs into visible
+  wired `ValueSourceNode` blocks inside both root and `Map List` scopes, that
+  `TransformObjectForm` connects/creates canvas blocks instead of inline
+  values, and that Automation 3's seeded `Update { checked }` visibly wires a
+  `true` value block into `checked`).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/` (every time and duration

@@ -45,7 +45,6 @@
     isNodeInScope,
     MAX_FLOW_NODES,
     mapAncestorIds,
-    mapListDefaultLabel,
     type NodePosition,
     type PortKind,
     resolveLoopItemType,
@@ -105,6 +104,7 @@
     cardVariant,
     edgeEndLabel,
     isDeletableNode,
+    mapScopeBreadcrumbLabel,
     nodeKindLabel,
     nodeTitle,
     problemSummary,
@@ -1481,13 +1481,22 @@
   style:view-transition-name={heroStageActive ? 'map-scope-hero' : undefined}
 >
   {#if inMapScope}
+    {@const parentScopeLabel =
+      mapStack.length > 1
+        ? (() => {
+            const parentNode = graph.nodes[mapStack[mapStack.length - 2] ?? '']
+            return parentNode?.kind === 'map_list'
+              ? mapScopeBreadcrumbLabel(parentNode, values, graph)
+              : 'parent canvas'
+          })()
+        : graph.name.trim() || 'Flow'}
     <div class="flow-map-scope-bar">
       <button
         type="button"
         class="flow-map-scope-back"
         bind:this={scopeBackBtnEl}
-        aria-label="Back to parent canvas"
-        title="Back to parent canvas (Esc)"
+        aria-label={`Back to ${parentScopeLabel}`}
+        title={`Back to ${parentScopeLabel} (Esc)`}
         onclick={() => onclosemap?.()}
       >
         <Icon name="arrow-left" size={13} />
@@ -1510,7 +1519,7 @@
             {@const isCurrent = idx === mapStack.length - 1}
             {@const label =
               mNode?.kind === 'map_list'
-                ? mapListDefaultLabel(mNode, values, graph)
+                ? mapScopeBreadcrumbLabel(mNode, values, graph)
                 : 'Map List'}
             <li>
               {#if isCurrent}

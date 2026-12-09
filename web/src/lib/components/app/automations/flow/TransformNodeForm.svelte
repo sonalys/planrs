@@ -200,9 +200,7 @@
       config={node.config}
       {graph}
       {values}
-      {pills}
       {catalog}
-      {exprContext}
       {disabled}
       onchange={setConfig}
       {ondisconnect}

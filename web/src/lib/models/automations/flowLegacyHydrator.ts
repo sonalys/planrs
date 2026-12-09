@@ -522,6 +522,40 @@ export function hydrateFlowGraph(
       return slot
     }
 
+    const wireObjectFieldPort = (
+      slot: SlotValue | undefined,
+      consumerId: string,
+      portId: string,
+      consumerLoopId?: string,
+    ): SlotValue => {
+      if (!slot || slot.kind === 'empty') return { kind: 'empty' }
+      if (slot.kind === 'ref') {
+        if (wireRefToPort(slot.ref, consumerId, portId, consumerLoopId)) {
+          return { kind: 'empty' }
+        }
+      }
+      // FR-AUTO-266: materialize literals/templates/records into visible wired canvas blocks.
+      const id = allocId()
+      const valNode: ValueSourceNode = {
+        id,
+        category: 'value_source',
+        pos: { x: 0, y: 0 },
+        ...(consumerLoopId ? { parentLoopId: consumerLoopId } : {}),
+        kind: 'value_source',
+        ref: { kind: 'clock', which: 'today' },
+        value: slot,
+      }
+      nodes[id] = valNode
+      if (consumerLoopId) {
+        const parentMap = nodes[consumerLoopId]
+        if (parentMap?.kind === 'map_list') {
+          parentMap.bodyNodeIds.push(id)
+        }
+      }
+      pushEdge('data', id, 'out', consumerId, portId)
+      return { kind: 'empty' }
+    }
+
     const wireTargetToPort = (
       target: RuleTarget | null,
       consumerId: string,
@@ -637,7 +671,7 @@ export function hydrateFlowGraph(
               ...f,
               value:
                 !f.fromField && !f.fromColumn
-                  ? wireSlotPort(
+                  ? wireObjectFieldPort(
                       f.value,
                       node.id,
                       `field:${f.id}`,

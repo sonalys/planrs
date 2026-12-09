@@ -472,11 +472,16 @@ export function computeTidyPositions(
       if (list && !list.includes(edge.fromNodeId)) list.push(edge.fromNodeId)
     }
 
+    const isColZeroSource = (n: FlowNode | undefined): boolean =>
+      n?.kind === 'loop_start' ||
+      n?.kind === 'map_input' ||
+      (n?.kind === 'value_source' && (predsOf.get(n.id)?.length ?? 0) === 0)
+
     const colOf = new Map<string, number>()
     const visitingCol = new Set<string>()
     const computeCol = (id: string): number => {
       const node = graph.nodes[id]
-      if (node?.kind === 'loop_start' || node?.kind === 'map_input') return 0
+      if (isColZeroSource(node)) return 0
       const cached = colOf.get(id)
       if (cached !== undefined) return cached
       if (visitingCol.has(id)) return 1
@@ -492,7 +497,7 @@ export function computeTidyPositions(
 
     let maxMiddleCol = 0
     for (const n of scopeNodes) {
-      if (n.kind === 'loop_start' || n.kind === 'map_input') {
+      if (isColZeroSource(n)) {
         colOf.set(n.id, 0)
       } else if (n.kind !== 'loop_end') {
         const c = computeCol(n.id)
@@ -517,7 +522,13 @@ export function computeTidyPositions(
       const bucket = byCol.get(c) ?? []
       bucket.sort((a, b) => {
         const rank = (k: FlowNode['kind']) =>
-          k === 'loop_start' ? 0 : k === 'map_input' ? 1 : 2
+          k === 'loop_start'
+            ? 0
+            : k === 'map_input'
+              ? 1
+              : k === 'value_source'
+                ? 2
+                : 3
         return rank(a.kind) - rank(b.kind) || compareNodeIds(a.id, b.id)
       })
       let colW = 0

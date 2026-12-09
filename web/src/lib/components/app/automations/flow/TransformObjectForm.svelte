@@ -10,14 +10,12 @@
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
     compactTypeLabel,
-    type DataPill,
     effectiveObjectSourceSlot,
     type FlowGraph,
     resolveSlotValueType,
     type TransformConfig,
     type TransformNode,
   } from '@/lib/models/automations/flowGraph'
-  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
   import TransformWiredPortPill from './TransformWiredPortPill.svelte'
   import {
     fieldsOfObjectSlot,
@@ -32,9 +30,7 @@
     config: ObjectConfig
     graph: FlowGraph
     values: ExpressionValues
-    pills: readonly DataPill[]
     catalog: PluginCatalog | null
-    exprContext: FlowExpressionContext
     disabled?: boolean
     onchange: (next: ObjectConfig) => void
     ondisconnect?: (edgeId: string) => void
@@ -47,9 +43,7 @@
     config,
     graph,
     values,
-    pills,
     catalog,
-    exprContext,
     disabled = false,
     onchange,
     ondisconnect,
@@ -312,27 +306,16 @@
           {onselectnode}
           {ondisconnect}
         />
-      {:else if !row.fromField && !row.fromColumn}
-        <SlotValueField
-          value={row.value}
-          label={config.mode === 'list' ? `Item ${rowIdx + 1}` : `Value for ${row.key || 'field'}`}
-          expectedType={null}
-          {values}
-          {graph}
-          {pills}
-          exprContext={isListInput
-            ? { ...exprContext, item: config.itemName || 'entry' }
-            : exprContext}
-          {disabled}
-          allowTemplate={true}
-          onconnectvalue={onrequestvalue
-            ? (anchor) => onrequestvalue(`field:${row.id}`, anchor)
-            : undefined}
-          onchange={(val) => {
-            const next = config.fields.map((f) => (f.id === row.id ? { ...f, value: val } : f))
-            onchange({ ...config, fields: next })
-          }}
-        />
+      {:else if !row.fromField && !row.fromColumn && !disabled && onrequestvalue}
+        <div>
+          <button
+            type="button"
+            class="secondary small"
+            onclick={(event) => onrequestvalue(`field:${row.id}`, event.currentTarget)}
+          >
+            <Icon name="plus" size={12} /> Connect or create value
+          </button>
+        </div>
       {/if}
     </div>
   {/each}
@@ -370,12 +353,12 @@
                   key: 'label',
                   ...(srcFields.some((f) => f.kind === 'field' && f.id === 'label')
                     ? { fromField: 'label', value: { kind: 'empty' as const } }
-                    : { value: { kind: 'literal' as const, valueType: 'string' as const, value: '' } }),
+                    : { value: { kind: 'empty' as const } }),
                 },
                 {
                   id: 'f2',
                   key: 'checked',
-                  value: { kind: 'literal' as const, valueType: 'boolean' as const, value: false },
+                  value: { kind: 'empty' as const },
                 },
               ],
             })}

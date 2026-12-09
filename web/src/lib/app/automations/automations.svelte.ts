@@ -49,7 +49,11 @@ import {
   refreshSnapshot,
   sendPageUpdate,
 } from '@/lib/app/page/pageDocument.svelte'
-import { pushCurrentRoute, routingState } from '@/lib/app/core/routing.svelte'
+import {
+  pushCurrentRoute,
+  replaceCurrentRoute,
+  routingState,
+} from '@/lib/app/core/routing.svelte'
 
 /**
  * The automations page of the open page (DR-0062, FR-AUTO-030–036,
@@ -68,6 +72,12 @@ class AutomationsState {
   rules = $state<RulesDraft | null>(null)
   /** Whether the draft is a new automation. */
   creating = $state(false)
+  /** Active nested `Map List` block ID chain in the open flow editor (FR-NAV-010). */
+  mapPath = $state<string[]>([])
+  /** Live automation title reported by the open editor (FR-NAV-011). */
+  editorTitle = $state<string | null>(null)
+  /** Live nested `Map List` scope trail reported by the open flow editor (FR-NAV-011). */
+  mapTrail = $state<Array<{ id: string; label: string }>>([])
   /** What the server says of each scheduled automation, by id. */
   serverStatus = $state<Record<string, AutomationServerStatus>>({})
 }
@@ -144,8 +154,12 @@ export function keepUnsaved(edited: AutomationDraft | null): void {
     automationsState.draft,
     automationsState.creating,
   )
-  if (edited) unsaved.set(key, edited)
-  else unsaved.delete(key)
+  if (edited) {
+    unsaved.set(key, edited)
+    automationsState.editorTitle = edited.name
+  } else {
+    unsaved.delete(key)
+  }
 }
 
 /**
@@ -347,9 +361,110 @@ export function automationsRoute(): AutomationsRoute | null {
   if (!automationsShown()) return null
   const active = automationsState.draft ?? automationsState.rules
   if (!active) return { view: 'list' }
+  const mapPath =
+    automationsState.rules && automationsState.mapPath.length > 0
+      ? [...automationsState.mapPath]
+      : undefined
   return automationsState.creating
-    ? { view: 'new' }
-    : { view: 'edit', id: active.id }
+    ? { view: 'new', ...(mapPath ? { mapPath } : {}) }
+    : { view: 'edit', id: active.id, ...(mapPath ? { mapPath } : {}) }
+}
+
+/**
+ * Extra topbar breadcrumb segments for the open automation editor and any
+ * nested `Map List` scopes (`FR-NAV-011`). Empty when showing the list.
+ */
+export function automationBreadcrumbs(): ReadonlyArray<{
+  id: string
+  label: string
+}> {
+  if (!automationsShown()) return []
+  const active = automationsState.draft ?? automationsState.rules
+  if (!active) return []
+  const rawTitle = (automationsState.editorTitle ?? active.name).trim()
+  const rootLabel =
+    rawTitle ||
+    (automationsState.creating ? 'New automation' : 'Unnamed automation')
+  const items: Array<{ id: string; label: string }> = [
+    { id: 'automation:root', label: rootLabel },
+  ]
+  if (automationsState.rules && automationsState.mapPath.length > 0) {
+    for (const nodeId of automationsState.mapPath) {
+      const matched = automationsState.mapTrail.find(
+        (entry) => entry.id === nodeId,
+      )
+      items.push({
+        id: `automation:map:${nodeId}`,
+        label: matched?.label.trim() || 'Map List',
+      })
+    }
+  }
+  return items
+}
+
+function sameStringList(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  return a.length === b.length && a.every((item, idx) => item === b[idx])
+}
+
+/**
+ * Updates the active nested `Map List` deep path in the URL (`FR-NAV-010`).
+ * In-app scope navigation pushes a history entry; canonicalization/cleanup uses
+ * `{ push: false }` to replace without adding duplicate entries.
+ */
+export function setAutomationMapPath(
+  path: readonly string[],
+  opts?: { push?: boolean },
+): void {
+  if (!automationsShown() || !automationsState.rules) return
+  if (sameStringList(automationsState.mapPath, path)) return
+  automationsState.mapPath = [...path]
+  if (opts?.push === false) replaceCurrentRoute()
+  else pushCurrentRoute()
+}
+
+/**
+ * Publishes the open flow editor's live automation name and nested `Map List`
+ * labels so the global topbar breadcrumb and tab title stay synchronized (`FR-NAV-011`).
+ */
+export function setAutomationBreadcrumbTrail(
+  title: string | null,
+  mapTrail: ReadonlyArray<{ id: string; label: string }>,
+): void {
+  if (automationsState.editorTitle !== title) {
+    automationsState.editorTitle = title
+  }
+  const sameTrail =
+    automationsState.mapTrail.length === mapTrail.length &&
+    automationsState.mapTrail.every(
+      (entry, idx) =>
+        entry.id === mapTrail[idx]?.id && entry.label === mapTrail[idx]?.label,
+    )
+  if (!sameTrail) {
+    automationsState.mapTrail = mapTrail.map((entry) => ({
+      id: entry.id,
+      label: entry.label,
+    }))
+  }
+}
+
+/**
+ * Navigates from an ancestor topbar breadcrumb back to the root flow (`null`)
+ * or to a specific outer `Map List` scope (`FR-NAV-011`).
+ */
+export function navigateAutomationMapBreadcrumb(nodeId: string | null): void {
+  if (!automationsShown() || !automationsState.rules) return
+  if (nodeId === null) {
+    setAutomationMapPath([], { push: true })
+    return
+  }
+  const idx = automationsState.mapPath.indexOf(nodeId)
+  if (idx < 0) return
+  setAutomationMapPath(automationsState.mapPath.slice(0, idx + 1), {
+    push: true,
+  })
 }
 
 /** Whether the member may change the open page's automations (FR-AUTO-033). */
@@ -370,6 +485,9 @@ export function showAutomations(route: AutomationsRoute | null): void {
     automationsState.draft = null
     automationsState.rules = null
     automationsState.creating = false
+    automationsState.mapPath = []
+    automationsState.editorTitle = null
+    automationsState.mapTrail = []
     automationsState.serverStatus = {}
     return
   }
@@ -381,17 +499,29 @@ export function showAutomations(route: AutomationsRoute | null): void {
     automationsState.draft = null
     automationsState.rules = null
     automationsState.creating = false
+    automationsState.mapPath = []
+    automationsState.editorTitle = null
+    automationsState.mapTrail = []
     automationsState.serverStatus = {}
     void loadServerStatus()
   }
   pruneUnsaved(pageId)
   // FR-AUTO-249: new automations always open in the visual flow editor in all builds.
   if (route.view === 'new' && canEditAutomations()) {
-    if (automationsState.rules && automationsState.creating) return
+    const nextMapPath = [...(route.mapPath ?? [])]
+    if (automationsState.rules && automationsState.creating) {
+      if (!sameStringList(automationsState.mapPath, nextMapPath)) {
+        automationsState.mapPath = nextMapPath
+      }
+      return
+    }
     automationsState.draft = null
     automationsState.rules =
       unsavedRules.get(rulesKey(pageId, true, '')) ?? newRulesDraft(uuidv7())
     automationsState.creating = true
+    automationsState.mapPath = nextMapPath
+    automationsState.editorTitle = null
+    automationsState.mapTrail = []
     return
   }
   const found =
@@ -402,24 +532,39 @@ export function showAutomations(route: AutomationsRoute | null): void {
     automationsState.draft = null
     automationsState.rules = null
     automationsState.creating = false
+    automationsState.mapPath = []
+    automationsState.editorTitle = null
+    automationsState.mapTrail = []
     return
   }
   // DR-0074 package P3: one stored with rules opens in the rules editor.
   if (hasRules(found.automation)) {
-    if (automationsState.rules?.id === found.id && !automationsState.creating)
+    const nextMapPath =
+      route.view === 'edit' ? [...(route.mapPath ?? [])] : []
+    if (automationsState.rules?.id === found.id && !automationsState.creating) {
+      if (!sameStringList(automationsState.mapPath, nextMapPath)) {
+        automationsState.mapPath = nextMapPath
+      }
       return
+    }
     automationsState.draft = null
     automationsState.rules =
       unsavedRules.get(rulesKey(pageId, false, found.id)) ??
       rulesDraftFromAutomation(found.id, found.automation)
     automationsState.creating = false
+    automationsState.mapPath = nextMapPath
+    automationsState.editorTitle = null
+    automationsState.mapTrail = []
     return
   }
+  automationsState.mapPath = []
+  automationsState.mapTrail = []
   if (automationsState.draft?.id === found.id && !automationsState.creating)
     return
   automationsState.rules = null
   automationsState.draft = draftFromAutomation(found.id, found.automation)
   automationsState.creating = false
+  automationsState.editorTitle = null
 }
 
 /** Goes to a place of the automations page, as a step of the history. */
@@ -585,7 +730,15 @@ export function saveRules(draft: RulesDraft): boolean {
     automationsState.rules = draft
     automationsState.creating = false
     if (wasCreating) {
-      go({ view: 'edit', id: draft.id })
+      const preservedMapPath =
+        automationsState.mapPath.length > 0
+          ? [...automationsState.mapPath]
+          : undefined
+      go({
+        view: 'edit',
+        id: draft.id,
+        ...(preservedMapPath ? { mapPath: preservedMapPath } : {}),
+      })
     }
     void loadServerStatus()
   }

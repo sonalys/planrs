@@ -64,6 +64,7 @@
   import { computeFlowLayout } from '@/lib/models/automations/flowLayout'
   import { automationFromRulesDraft, type RulesDraft } from '@/lib/models/automations/rulesDraft'
   import FlowCanvas from './FlowCanvas.svelte'
+  import { mapScopeBreadcrumbLabel } from './flowCanvasPresentation'
   import FlowIcon from './FlowIcon.svelte'
   import FlowInspector from './FlowInspector.svelte'
   import {
@@ -98,6 +99,15 @@
     onlist?: () => void
     /** What it holds after each change, kept while unsaved (FR-AUTO-035). */
     onchange?: (edited: RulesDraft) => void
+    /** Active nested `Map List` block ID chain from the URL (`FR-NAV-010`). */
+    mapPath?: readonly string[]
+    /** Synchronizes active nested `Map List` scope changes back to URL state (`FR-NAV-010`). */
+    onmappathchange?: (path: readonly string[], opts?: { push?: boolean }) => void
+    /** Publishes live automation name and nested `Map List` labels for global topbar breadcrumbs (`FR-NAV-011`). */
+    onbreadcrumbtrail?: (
+      title: string | null,
+      scopes: ReadonlyArray<{ id: string; label: string }>,
+    ) => void
   }
 
   let {
@@ -115,6 +125,9 @@
     oncancel,
     onlist,
     onchange,
+    mapPath = [],
+    onmappathchange,
+    onbreadcrumbtrail,
   }: Props = $props()
 
   const uid = $props.id()
@@ -160,14 +173,57 @@
     typeof navigator !== 'undefined' &&
     /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent)
 
-  let selectedNodeId = $state<string | null>(untrack(() => firstRootNodeId(graph)))
-  /** Active `Map List` expansion breadcrumb stack (`FR-AUTO-261`, DR-0087). */
-  let activeMapStack = $state<string[]>([])
+  function resolveValidMapStack(
+    path: readonly string[],
+    targetGraph: FlowGraph,
+    vals = baseValues,
+    cat = catalog,
+  ): string[] {
+    const valid: string[] = []
+    let expectedParent: string | null = null
+    for (const id of path) {
+      const node = targetGraph.nodes[id]
+      if (node?.kind !== 'map_list') break
+      if ((node.parentLoopId ?? null) !== expectedParent) break
+      if (!canOpenMapList(node, targetGraph, vals, cat)) break
+      valid.push(id)
+      expectedParent = id
+    }
+    return valid
+  }
+
+  const initialMapPath = untrack(() => [...mapPath])
+  const initialValidMapStack = untrack(() =>
+    resolveValidMapStack(
+      initialMapPath,
+      graph,
+      pageExpressionValues(null),
+      pluginCatalogState.catalog,
+    ),
+  )
+
+  let selectedNodeId = $state<string | null>(
+    untrack(() => {
+      const deepScopeId =
+        initialValidMapStack[initialValidMapStack.length - 1] ?? null
+      return deepScopeId
+        ? (findLoopStartNode(graph, deepScopeId)?.id ?? null)
+        : firstRootNodeId(graph)
+    }),
+  )
+  /** Active `Map List` expansion breadcrumb stack (`FR-AUTO-261`, `FR-NAV-010`, DR-0087). */
+  let activeMapStack = $state<string[]>(initialValidMapStack)
+  let lastRouteMapPathKey = initialMapPath.join('\u0000')
   const activeScopeId = $derived<string | null>(
     activeMapStack.length > 0
       ? (activeMapStack[activeMapStack.length - 1] ?? null)
       : null,
   )
+
+  function syncRouteMapStack(nextStack: readonly string[], push: boolean): void {
+    lastRouteMapPathKey = nextStack.join('\u0000')
+    onmappathchange?.([...nextStack], { push })
+  }
   let hoveredProblem = $state.raw<AutomationProblem | null>(null)
   let pinnedProblem = $state.raw<AutomationProblem | null>(null)
   let triedSave = $state(false)
@@ -248,8 +304,10 @@
         const mutated = detectMutatedScope(preRestoreSnapshot, restored)
         preRestoreSnapshot = null
         if (mutated !== undefined) {
-          activeMapStack =
+          const nextStack =
             mutated === null ? [] : [...mapAncestorIds(restored, mutated), mutated]
+          activeMapStack = nextStack
+          syncRouteMapStack(nextStack, false)
         }
       }
     },
@@ -343,8 +401,84 @@
       (id) => graph.nodes[id]?.kind !== 'map_list',
     )
     if (firstMissing >= 0) {
-      activeMapStack = activeMapStack.slice(0, firstMissing)
+      const nextStack = activeMapStack.slice(0, firstMissing)
+      activeMapStack = nextStack
+      untrack(() => syncRouteMapStack(nextStack, false))
     }
+  })
+
+  // FR-NAV-010: sync external route changes (browser Back/Forward or global topbar
+  // breadcrumb clicks) without pushing duplicate history entries.
+  $effect(() => {
+    const routePath = mapPath
+    const routeKey = routePath.join('\u0000')
+    if (routeKey === lastRouteMapPathKey) return
+    lastRouteMapPathKey = routeKey
+    untrack(() => {
+      const targetStack = resolveValidMapStack(routePath, graph, baseValues, catalog)
+      const currentStack = activeMapStack
+      const same =
+        targetStack.length === currentStack.length &&
+        targetStack.every((id, idx) => currentStack[idx] === id)
+      if (!same) {
+        const nextScopeId =
+          targetStack.length > 0
+            ? (targetStack[targetStack.length - 1] ?? null)
+            : null
+        const direction: 'open' | 'close' | 'jump' =
+          targetStack.length > currentStack.length
+            ? 'open'
+            : targetStack.length === currentStack.length - 1
+              ? 'close'
+              : 'jump'
+        const heroNodeId =
+          direction === 'open'
+            ? nextScopeId
+            : (currentStack[targetStack.length] ??
+                currentStack[currentStack.length - 1] ??
+                null)
+        const apply = () => {
+          activeMapStack = targetStack
+          if (direction === 'open' && nextScopeId) {
+            selectedNodeId = findLoopStartNode(graph, nextScopeId)?.id ?? null
+          } else if (heroNodeId && graph.nodes[heroNodeId]) {
+            selectedNodeId = heroNodeId
+          } else if (nextScopeId) {
+            selectedNodeId = findLoopStartNode(graph, nextScopeId)?.id ?? null
+          }
+        }
+        if (canvasRef) {
+          void canvasRef.transitionScope({
+            nextScopeId,
+            heroNodeId,
+            direction,
+            apply,
+          })
+        } else {
+          apply()
+        }
+      }
+      if (targetStack.length !== routePath.length) {
+        syncRouteMapStack(targetStack, false)
+      }
+    })
+  })
+
+  // FR-NAV-011: publish live automation title and active nested Map List trail
+  // to the global topbar breadcrumb and browser tab title.
+  $effect(() => {
+    const title = displayGraph.name
+    const scopes = activeMapStack.map((id) => {
+      const node = displayGraph.nodes[id]
+      return {
+        id,
+        label:
+          node?.kind === 'map_list'
+            ? mapScopeBreadcrumbLabel(node, baseValues, displayGraph)
+            : 'Map List',
+      }
+    })
+    untrack(() => onbreadcrumbtrail?.(title, scopes))
   })
 
   // FR-AUTO-235, FR-AUTO-265: when following a collaborator, follow them into/out of map scopes.
@@ -356,8 +490,11 @@
     untrack(() => {
       if (targetScope === null) {
         activeMapStack = []
+        syncRouteMapStack([], false)
       } else if (graph.nodes[targetScope]?.kind === 'map_list') {
-        activeMapStack = [...mapAncestorIds(graph, targetScope), targetScope]
+        const nextStack = [...mapAncestorIds(graph, targetScope), targetScope]
+        activeMapStack = nextStack
+        syncRouteMapStack(nextStack, false)
       }
     })
   })
@@ -374,6 +511,7 @@
       activeMapStack = nextStack
       const startNode = findLoopStartNode(graph, mapNodeId)
       selectedNodeId = startNode?.id ?? null
+      syncRouteMapStack(nextStack, true)
     }
     if (canvasRef) {
       void canvasRef.transitionScope({
@@ -398,6 +536,7 @@
       if (closingId && graph.nodes[closingId]) {
         selectedNodeId = closingId
       }
+      syncRouteMapStack(nextStack, true)
     }
     if (canvasRef) {
       void canvasRef.transitionScope({
@@ -422,6 +561,7 @@
       if (closingId && graph.nodes[closingId]) {
         selectedNodeId = closingId
       }
+      syncRouteMapStack(nextStack, true)
     }
     if (canvasRef) {
       void canvasRef.transitionScope({
@@ -676,8 +816,14 @@
   // shortcuts work immediately without stealing focus into the Name input.
   onMount(() => {
     void refreshPluginCatalog()
+    if (initialValidMapStack.length !== initialMapPath.length) {
+      syncRouteMapStack(initialValidMapStack, false)
+    }
     if (canEdit && creating) nameInput?.focus()
     else headingEl?.focus()
+    return () => {
+      onbreadcrumbtrail?.(null, [])
+    }
   })
 
   // Escape exits fullscreen when no map scope, dialog, popover, or canvas handler consumed it.
@@ -742,6 +888,7 @@
       ancestors.every((id, idx) => activeMapStack[idx] === id)
     if (!sameScope) {
       activeMapStack = ancestors
+      syncRouteMapStack(ancestors, true)
     }
     selectedNodeId = tid
     void tick().then(() => canvasRef?.focusNode(tid))

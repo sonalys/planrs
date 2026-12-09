@@ -19,6 +19,7 @@ import {
   type FlowGraph,
   findLoopEndNode,
   findLoopStartNode,
+  spawnConstantForPort,
   tidyFlowLayout,
   updateNode,
 } from '@/lib/models/automations/flowGraph'
@@ -632,7 +633,7 @@ function buildChecklistMapReplaceFlow(
           {
             id: 'f1',
             key: 'checked',
-            value: { kind: 'literal', valueType: 'boolean', value: true },
+            value: { kind: 'empty' },
           },
         ],
       },
@@ -648,8 +649,18 @@ function buildChecklistMapReplaceFlow(
     'source',
     values,
   )
+  const checkedTrue = mustStep(
+    spawnConstantForPort(
+      graph,
+      updateEntry.nodeId,
+      'field:f1',
+      { kind: 'literal', valueType: 'boolean', value: true },
+      { values },
+    ),
+    'checkedTrue',
+  )
   graph = connectPorts(
-    graph,
+    checkedTrue.graph,
     updateEntry.nodeId,
     'out',
     mapEnd.id,

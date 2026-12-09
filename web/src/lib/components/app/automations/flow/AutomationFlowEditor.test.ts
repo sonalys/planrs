@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 const DOC = '11111111-1111-4111-8111-111111111111'
@@ -2902,6 +2908,290 @@ describe('AutomationFlowEditor', () => {
       ).toBeInTheDocument()
     } finally {
       pluginCatalogState.catalog = prevCatalog
+    }
+  })
+
+  // FR-NAV-010, FR-NAV-011, FR-AUTO-266
+  it('syncs nested Map List deep paths, breadcrumb trail, invalid-path fallback, and wired Update Object fields', async () => {
+    const checklistBlock = '0190a000-0000-7000-8000-00000000c111'
+    const baseValues = pageExpressionValues(null)
+    const checklistKey = `list:${checklistBlock}`
+    const extendedValues: typeof baseValues = {
+      ...baseValues,
+      variables: [
+        ...baseValues.variables,
+        {
+          key: checklistKey,
+          label: 'Local checklist',
+          description: 'Checklist: Local checklist',
+          path: [],
+          name: 'Checklist: Local checklist',
+          place: { block: checklistBlock },
+          handle: {
+            kind: 'list',
+            block: checklistBlock,
+            in_page: true,
+            fields: {
+              checked: { name: 'checked', type: 'boolean' },
+              label: { name: 'label', type: 'string' },
+            },
+            source: {
+              kind: 'checklist',
+              label: 'Local checklist',
+              block: checklistBlock,
+              fields: { checked: 'checked', label: 'label' },
+            },
+          },
+        },
+      ],
+      values: [
+        ...baseValues.values,
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: checklistBlock },
+          name: 'Checklist: Local checklist',
+          path: [],
+          type: 'checklist',
+          key: checklistKey,
+        },
+      ],
+    }
+    vi.mocked(pageExpressionValues).mockReturnValue(extendedValues)
+
+    try {
+      const mapId = 'n5'
+      const initial: RulesDraft = {
+        id: 'auto-deep-path',
+        name: 'Checklist deep map',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/></expression>`,
+            if: [],
+            actions: [],
+          },
+        ],
+        flow: {
+          v: 1,
+          mode: 'rules',
+          nodes: [
+            {
+              id: 'n1',
+              kind: 'trigger',
+              pos: { x: 40, y: 80 },
+              data: {
+                events: [
+                  {
+                    kind: 'value_change',
+                    attrs: { doc: DOC, property: STATUS_PROP },
+                    event: 'changed',
+                  },
+                ],
+              },
+            },
+            {
+              id: 'n2',
+              kind: 'value_source',
+              pos: { x: 40, y: 240 },
+              data: {
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, block: checklistBlock },
+                },
+              },
+            },
+            {
+              id: mapId,
+              kind: 'map_list',
+              pos: { x: 340, y: 240 },
+              data: {
+                list: { kind: 'empty' },
+                itemName: 'entry',
+                bodyNodeIds: ['n8'],
+              },
+            },
+            {
+              id: 'n6',
+              kind: 'loop_start',
+              pos: { x: 40, y: 80 },
+              parentLoopId: mapId,
+              data: {},
+            },
+            {
+              id: 'n7',
+              kind: 'loop_end',
+              pos: { x: 640, y: 80 },
+              parentLoopId: mapId,
+              data: { result: { kind: 'empty' } },
+            },
+            {
+              id: 'n8',
+              kind: 'transform',
+              pos: { x: 340, y: 80 },
+              parentLoopId: mapId,
+              data: {
+                config: {
+                  kind: 'object_transform',
+                  source: null,
+                  itemName: 'entry',
+                  mode: 'merge',
+                  fields: [
+                    {
+                      id: 'f1',
+                      key: 'checked',
+                      value: {
+                        kind: 'literal',
+                        valueType: 'boolean',
+                        value: true,
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+          edges: [
+            {
+              id: 'e1',
+              kind: 'data',
+              fromNodeId: 'n2',
+              fromPortId: 'out',
+              toNodeId: mapId,
+              toPortId: 'list',
+            },
+            {
+              id: 'e2',
+              kind: 'data',
+              fromNodeId: 'n6',
+              fromPortId: 'item',
+              toNodeId: 'n8',
+              toPortId: 'source',
+            },
+            {
+              id: 'e3',
+              kind: 'data',
+              fromNodeId: 'n8',
+              fromPortId: 'out',
+              toNodeId: 'n7',
+              toPortId: 'result',
+            },
+          ],
+        },
+      }
+
+      const onmappathchange = vi.fn()
+      const onbreadcrumbtrail = vi.fn()
+
+      // 1. Direct deep link with a trailing invalid child map falls back to `[mapId]` and canonicalizes with `{ push: false }`
+      const { container, rerender } = render(AutomationFlowEditor, {
+        props: {
+          draft: initial,
+          page: DOC,
+          pageTitle: 'All features',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          mapPath: [mapId, 'missing-map'],
+          onmappathchange,
+          onbreadcrumbtrail,
+          onsave: vi.fn(() => true),
+          onchange: vi.fn(),
+          oncancel: vi.fn(),
+        },
+      })
+
+      expect(
+        screen.getByRole('navigation', { name: 'Map scope' }),
+      ).toBeInTheDocument()
+      expect(onmappathchange).toHaveBeenCalledWith([mapId], { push: false })
+      expect(onbreadcrumbtrail).toHaveBeenLastCalledWith('Checklist deep map', [
+        { id: mapId, label: 'Map Local checklist' },
+      ])
+
+      // 2. FR-AUTO-266: legacy inline `checked: true` materialized as a visible wired boolean `true` block on the inner canvas
+      const valueCards = [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-category="value_source"]',
+        ),
+      ]
+      expect(
+        valueCards.some((card) => card.textContent?.includes('true')),
+      ).toBe(true)
+
+      // Disconnecting `checked` prunes the dropped field; adding a new field shows `+ Connect or create value` (never an inline literal input)
+      const updateCard = container.querySelector<HTMLElement>(
+        '[data-node-id="n8"]',
+      )
+      if (!updateCard) throw new Error('expected Update Object card n8')
+      await fireEvent.click(updateCard)
+      const updateInspector = screen.getByRole('complementary', {
+        name: /Inspector:/,
+      })
+      const disconnectChecked = within(updateInspector).getByRole('button', {
+        name: /Disconnect .* from checked/i,
+      })
+      await fireEvent.click(disconnectChecked)
+      await fireEvent.click(
+        within(updateInspector).getByRole('button', { name: /Add field/i }),
+      )
+      expect(
+        within(updateInspector).getByRole('button', {
+          name: /Connect or create value/i,
+        }),
+      ).toBeInTheDocument()
+
+      // 3. External route change (`rerender` with `mapPath: []`, e.g. browser Back or topbar breadcrumb click)
+      //    exits to root canvas WITHOUT pushing a duplicate history entry!
+      onmappathchange.mockClear()
+      await rerender({
+        draft: initial,
+        page: DOC,
+        pageTitle: 'All features',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        mapPath: [],
+        onmappathchange,
+        onbreadcrumbtrail,
+        onsave: vi.fn(() => true),
+        onchange: vi.fn(),
+        oncancel: vi.fn(),
+      })
+      await waitFor(() => {
+        expect(screen.queryByRole('navigation', { name: 'Map scope' })).toBeNull()
+      })
+      expect(onmappathchange).not.toHaveBeenCalled()
+      expect(onbreadcrumbtrail).toHaveBeenLastCalledWith('Checklist deep map', [])
+
+      // 4. External forward navigation (`mapPath: [mapId]`) re-opens the map canvas without pushing history
+      await rerender({
+        draft: initial,
+        page: DOC,
+        pageTitle: 'All features',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        mapPath: [mapId],
+        onmappathchange,
+        onbreadcrumbtrail,
+        onsave: vi.fn(() => true),
+        onchange: vi.fn(),
+        oncancel: vi.fn(),
+      })
+      await waitFor(() => {
+        expect(
+          screen.getByRole('navigation', { name: 'Map scope' }),
+        ).toBeInTheDocument()
+      })
+      expect(onmappathchange).not.toHaveBeenCalled()
+
+      // 5. Clicking in-app Back button pushes `[]` (`{ push: true }`)
+      await fireEvent.click(
+        screen.getByRole('button', { name: /Back to Checklist deep map/i }),
+      )
+      expect(onmappathchange).toHaveBeenCalledWith([], { push: true })
+    } finally {
+      vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
     }
   })
 })

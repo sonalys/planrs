@@ -1294,6 +1294,44 @@ describe('FR-SEED-025 gallery automations', () => {
                 )
               }),
             ).toBe(true)
+            // FR-AUTO-266: Update Object's `checked` field is visibly wired from a boolean `true` ValueSourceNode (no hidden inline value).
+            const mergeNode = mapNode3.bodyNodeIds
+              .map((bid) => g3.nodes[bid])
+              .find(
+                (bn) =>
+                  bn?.kind === 'transform' &&
+                  bn.config.kind === 'object_transform' &&
+                  bn.config.mode === 'merge',
+              )
+            expect(mergeNode).toBeDefined()
+            if (
+              mergeNode?.kind === 'transform' &&
+              mergeNode.config.kind === 'object_transform'
+            ) {
+              const checkedField = mergeNode.config.fields.find(
+                (f) => f.key === 'checked',
+              )
+              expect(checkedField?.value).toEqual({ kind: 'empty' })
+              const checkedEdge = g3.edges.find(
+                (e) =>
+                  e.kind === 'data' &&
+                  e.toNodeId === mergeNode.id &&
+                  e.toPortId === `field:${checkedField?.id}`,
+              )
+              expect(checkedEdge).toBeDefined()
+              const constVal = checkedEdge
+                ? g3.nodes[checkedEdge.fromNodeId]
+                : undefined
+              expect(constVal?.kind).toBe('value_source')
+              if (constVal?.kind === 'value_source') {
+                expect(constVal.parentLoopId).toBe(mapNode3.id)
+                expect(constVal.value).toEqual({
+                  kind: 'literal',
+                  valueType: 'boolean',
+                  value: true,
+                })
+              }
+            }
           }
           // Compiled rule uses pure `set` with `.map(...)` and zero `for_each`.
           const d3 = rulesDraftFromAutomation(auto3.id, auto3.automation)

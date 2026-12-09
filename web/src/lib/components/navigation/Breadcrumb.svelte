@@ -38,6 +38,9 @@
   let measure = $state<HTMLElement | null>(null)
   let visibleCount = $state(0)
   let itemsKey = $derived(items.map((item) => item.id).join('\u0000'))
+  let itemsMeasureKey = $derived(
+    items.map((item) => `${item.id}:${item.label}`).join('\u0000'),
+  )
 
   type Segment =
     | { kind: 'item'; key: string; item: BreadcrumbItem; leaf: boolean }
@@ -166,7 +169,7 @@
   // lays out every crumb, so a resize can expand the breadcrumb again. When
   // space is tight, keep the deepest crumbs and hide the shallow ancestors.
   $effect(() => {
-    itemsKey
+    itemsMeasureKey
     const nav = root
     const mirror = measure
     if (!nav || !mirror) return

@@ -2267,7 +2267,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
             {
               id: 'f1',
               key: 'checked',
-              value: { kind: 'literal', valueType: 'boolean', value: true },
+              value: { kind: 'empty' },
             },
           ],
         },
@@ -2281,6 +2281,15 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
         undefined,
         values,
+      ),
+    ).graph
+    g2 = must(
+      spawnConstantForPort(
+        g2,
+        m2.nodeId,
+        'field:f1',
+        { kind: 'literal', valueType: 'boolean', value: true },
+        { values },
       ),
     ).graph
     const nth2 = must(
@@ -4302,7 +4311,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
             {
               id: 'f2',
               key: 'checked',
-              value: { kind: 'literal', valueType: 'boolean', value: false },
+              value: { kind: 'empty' },
             },
           ],
         },
@@ -4325,6 +4334,15 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       'field:f1',
       values,
     )
+    g2 = must(
+      spawnConstantForPort(
+        g2,
+        comp2.nodeId,
+        'field:f2',
+        { kind: 'literal', valueType: 'boolean', value: false },
+        { values },
+      ),
+    ).graph
     g2 = connectPorts(g2, comp2.nodeId, 'out', e2.id, 'result', values)
     const map2Node = g2.nodes[map2.nodeId]
     expect(map2Node?.kind).toBe('map_list')
