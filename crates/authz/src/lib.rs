@@ -73,8 +73,10 @@ pub mod postgres;
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub mod wasm;
 
-pub use engine::{Checker, Engine, Limits, TraceNode, engine_from_json};
-pub use error::{Error, Result, ValidationError};
+pub use engine::{
+    Checker, CompiledModel, Engine, Limits, TraceEvidence, TraceNode, engine_from_json,
+};
+pub use error::{Error, Result};
 pub use model::{DirectTypeRef, Model, RelationDefinition, Rewrite, TypeDefinition};
 pub use store::{MemoryStore, Tuple, TupleStore};
 

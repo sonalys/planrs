@@ -1,9 +1,15 @@
 use std::{
+    borrow::Borrow,
     collections::{BTreeSet, HashMap, HashSet},
+    hash::{Hash, Hasher},
     sync::Arc,
 };
 
-use crate::{Object, Subject, error::Result, types::RelationshipTuple};
+use crate::{
+    Object, Subject,
+    error::{Error, Result},
+    types::RelationshipTuple,
+};
 
 /// A parsed relationship tuple.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -50,13 +56,78 @@ pub trait TupleStore: Send + Sync {
     fn subject_refs(&self, subject_type: &str) -> Vec<String>;
 }
 
+/// Borrowed lookup key for `(object_type, object_id, relation)` maps so reads
+/// avoid allocating three `String`s per lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ObjectRelationKey {
+    pub(crate) object_type: String,
+    pub(crate) object_id: String,
+    pub(crate) relation: String,
+}
+
+impl ObjectRelationKey {
+    pub(crate) fn new(
+        object_type: impl Into<String>,
+        object_id: impl Into<String>,
+        relation: impl Into<String>,
+    ) -> Self {
+        Self {
+            object_type: object_type.into(),
+            object_id: object_id.into(),
+            relation: relation.into(),
+        }
+    }
+}
+
+pub(crate) trait ObjectRelationRef {
+    fn parts(&self) -> (&str, &str, &str);
+}
+
+impl ObjectRelationRef for ObjectRelationKey {
+    fn parts(&self) -> (&str, &str, &str) {
+        (&self.object_type, &self.object_id, &self.relation)
+    }
+}
+
+impl ObjectRelationRef for (&str, &str, &str) {
+    fn parts(&self) -> (&str, &str, &str) {
+        *self
+    }
+}
+
+impl Hash for ObjectRelationKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn ObjectRelationRef + 'a> for ObjectRelationKey {
+    fn borrow(&self) -> &(dyn ObjectRelationRef + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn ObjectRelationRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn ObjectRelationRef + '_ {}
+
+impl Hash for dyn ObjectRelationRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
 /// An in-memory tuple store.
 ///
 /// This is the backend used by tests and by the WebAssembly client. It can also
-/// be filled from a PostgreSQL snapshot with [`crate::postgres::load`].
+/// be filled from a PostgreSQL snapshot with `authz::postgres::load_store`.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
-    by_object: HashMap<(String, String, String), Vec<Tuple>>,
+    by_object: HashMap<ObjectRelationKey, Vec<Tuple>>,
     objects_by_type: HashMap<String, HashSet<String>>,
     subjects_by_type: HashMap<String, HashSet<String>>,
     seen: HashSet<Tuple>,
@@ -97,7 +168,7 @@ impl MemoryStore {
             .or_default()
             .insert(tuple.subject.to_string_form());
         self.by_object
-            .entry((
+            .entry(ObjectRelationKey::new(
                 tuple.object.type_name.clone(),
                 tuple.object.id.clone(),
                 tuple.relation.clone(),
@@ -112,6 +183,10 @@ impl MemoryStore {
         relation: impl Into<String>,
         object: impl AsRef<str>,
     ) -> Result<()> {
+        let relation = relation.into();
+        if relation.is_empty() {
+            return Err(Error::invalid_input("tuple relation must not be empty"));
+        }
         self.insert(Tuple::new(
             Subject::parse(subject.as_ref())?,
             relation,
@@ -153,14 +228,8 @@ impl MemoryStore {
 
 impl TupleStore for MemoryStore {
     fn tuples_for_object(&self, object_type: &str, object_id: &str, relation: &str) -> Vec<Tuple> {
-        self.by_object
-            .get(&(
-                object_type.to_string(),
-                object_id.to_string(),
-                relation.to_string(),
-            ))
-            .cloned()
-            .unwrap_or_default()
+        let key: &dyn ObjectRelationRef = &(object_type, object_id, relation);
+        self.by_object.get(key).cloned().unwrap_or_default()
     }
 
     fn object_ids(&self, object_type: &str) -> Vec<String> {

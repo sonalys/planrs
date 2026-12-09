@@ -10,7 +10,10 @@
 //! Queries are the three simple lookups the resolver needs, so the engine
 //! never loads the whole tuple set unless the caller chooses to.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
 use gluesql::prelude::{Glue, MemoryStorage, ParamLiteral, Payload, Value};
 
@@ -56,35 +59,45 @@ impl GlueStore {
     }
 
     /// Replace every tuple in the store.
+    ///
+    /// All input tuples are validated and deduplicated before deleting existing
+    /// rows, and the delete + inserts run under a single lock.
     pub fn replace_tuples(
         &self,
         tuples: impl IntoIterator<Item = RelationshipTuple>,
     ) -> Result<()> {
-        self.execute("DELETE FROM authz_tuples")?;
+        let mut seen = HashSet::new();
+        let mut parsed = Vec::new();
         for tuple in tuples {
-            self.insert(&tuple)?;
+            let tuple = Tuple::from_wire(&tuple)?;
+            if seen.insert(tuple.clone()) {
+                parsed.push(tuple);
+            }
+        }
+        let mut guard = self
+            .glue
+            .lock()
+            .map_err(|_| Error::store("gluesql store lock poisoned"))?;
+        guard
+            .execute("DELETE FROM authz_tuples")
+            .map_err(|error| Error::store(error.to_string()))?;
+        for tuple in &parsed {
+            insert_row_locked(&mut guard, tuple)?;
         }
         Ok(())
     }
 
-    /// Insert one tuple.
+    /// Insert one tuple. Duplicate tuples are ignored.
     pub fn insert(&self, tuple: &RelationshipTuple) -> Result<()> {
-        let subject = Subject::parse(&tuple.user)?;
-        let object = Object::parse(&tuple.object)?;
-        self.execute_with_params(
-            "INSERT INTO authz_tuples \
-                (subject_type, subject_id, subject_relation, relation, object_type, object_id) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-            gluesql::params![
-                subject.type_name(),
-                subject.id(),
-                subject.relation.unwrap_or_default(),
-                tuple.relation.clone(),
-                object.type_name,
-                object.id
-            ],
-        )
-        .map(|_| ())
+        let parsed = Tuple::from_wire(tuple)?;
+        let mut guard = self
+            .glue
+            .lock()
+            .map_err(|_| Error::store("gluesql store lock poisoned"))?;
+        if row_exists_locked(&mut guard, &parsed)? {
+            return Ok(());
+        }
+        insert_row_locked(&mut guard, &parsed)
     }
 
     fn execute(&self, sql: &str) -> Result<Vec<Payload>> {
@@ -119,12 +132,62 @@ impl GlueStore {
     }
 }
 
+fn row_exists_locked(glue: &mut Glue<MemoryStorage>, tuple: &Tuple) -> Result<bool> {
+    let payloads = glue
+        .execute_with_params(
+            "SELECT 1 FROM authz_tuples \
+             WHERE subject_type = $1 \
+               AND subject_id = $2 \
+               AND subject_relation = $3 \
+               AND relation = $4 \
+               AND object_type = $5 \
+               AND object_id = $6 \
+             LIMIT 1",
+            gluesql::params![
+                tuple.subject.type_name(),
+                tuple.subject.id(),
+                tuple.subject.relation.as_deref().unwrap_or(""),
+                tuple.relation.as_str(),
+                tuple.object.type_name.as_str(),
+                tuple.object.id.as_str()
+            ],
+        )
+        .map_err(|error| Error::store(error.to_string()))?;
+    for payload in payloads {
+        if let Payload::Select { rows, .. } = payload
+            && !rows.is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn insert_row_locked(glue: &mut Glue<MemoryStorage>, tuple: &Tuple) -> Result<()> {
+    glue.execute_with_params(
+        "INSERT INTO authz_tuples \
+            (subject_type, subject_id, subject_relation, relation, object_type, object_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+        gluesql::params![
+            tuple.subject.type_name(),
+            tuple.subject.id(),
+            tuple.subject.relation.as_deref().unwrap_or(""),
+            tuple.relation.as_str(),
+            tuple.object.type_name.as_str(),
+            tuple.object.id.as_str()
+        ],
+    )
+    .map_err(|error| Error::store(error.to_string()))?;
+    Ok(())
+}
+
 impl TupleStore for GlueStore {
     fn tuples_for_object(&self, object_type: &str, object_id: &str, relation: &str) -> Vec<Tuple> {
         let rows = self.select_rows(
             "SELECT subject_type, subject_id, subject_relation, relation \
              FROM authz_tuples \
-             WHERE object_type = $1 AND object_id = $2 AND relation = $3",
+             WHERE object_type = $1 AND object_id = $2 AND relation = $3 \
+             ORDER BY subject_type, subject_id, subject_relation, relation",
             gluesql::params![object_type, object_id, relation],
         );
         rows.into_iter()
@@ -133,14 +196,17 @@ impl TupleStore for GlueStore {
                 let subject_id = text(row.get(1)?)?;
                 let subject_relation = text(row.get(2)?);
                 let relation = text(row.get(3)?)?;
-                let user = match subject_relation {
+                if subject_type.is_empty() || subject_id.is_empty() || relation.is_empty() {
+                    return None;
+                }
+                let subject = match subject_relation {
                     Some(subject_relation) if !subject_relation.is_empty() => {
-                        format!("{subject_type}:{subject_id}#{subject_relation}")
+                        Subject::userset(subject_type, subject_id, subject_relation)
                     }
-                    _ => format!("{subject_type}:{subject_id}"),
+                    _ => Subject::new(subject_type, subject_id),
                 };
                 Some(Tuple::new(
-                    Subject::parse(&user).ok()?,
+                    subject,
                     relation,
                     Object::new(object_type, object_id),
                 ))

@@ -32,17 +32,20 @@ impl Engine {
     }
 }
 
-/// Translate a SQL `p_after` subject id into the engine's canonical subject
-/// form. A cursor that already carries a type is passed through.
+/// Translate a SQL `p_after` bare subject id into the engine's canonical
+/// subject form for a single filter (`user` or `group#member`).
 fn sql_subject_cursor(filter: &str, after: Option<&str>) -> Option<String> {
     let after = after?;
-    if after.contains(':') {
-        return Some(after.to_string());
-    }
     match filter.split_once('#') {
         Some((type_name, relation)) => Some(format!("{type_name}:{after}#{relation}")),
         None => Some(format!("{filter}:{after}")),
     }
+}
+
+/// Convert a SQL `p_limit` to an engine page limit. `None` is unlimited;
+/// `Some(n)` with `n <= 0` returns an empty page rather than unlimited rows.
+fn sql_limit(limit: Option<i32>) -> Option<usize> {
+    limit.map(|limit| usize::try_from(limit).unwrap_or(0))
 }
 
 /// SQL list results expose the subject id, not the typed canonical form; the
@@ -141,13 +144,8 @@ impl SqlApi<'_> {
         after: Option<&str>,
     ) -> Result<Vec<AccessibleObjectRow>> {
         let subject = Subject::new(subject_type, subject_id);
-        self.engine.list_objects_page(
-            &subject,
-            relation,
-            object_type,
-            limit.and_then(|limit| usize::try_from(limit).ok()),
-            after,
-        )
+        self.engine
+            .list_objects_page(&subject, relation, object_type, sql_limit(limit), after)
     }
 
     /// `list_accessible_objects` with contextual tuples.
@@ -167,7 +165,7 @@ impl SqlApi<'_> {
             &subject,
             relation,
             object_type,
-            limit.and_then(|limit| usize::try_from(limit).ok()),
+            sql_limit(limit),
             after,
             contextual,
         )
@@ -194,13 +192,19 @@ impl SqlApi<'_> {
             &object,
             relation,
             &filters,
-            limit.and_then(|limit| usize::try_from(limit).ok()),
+            sql_limit(limit),
             after.as_deref(),
         )?;
         Ok(rows.into_iter().map(sql_subject_row).collect())
     }
 
     /// `list_accessible_subjects` with several filters and contextual tuples.
+    ///
+    /// When a single filter is provided, `subject_id` and `after` /
+    /// `next_cursor` use bare subject IDs (matching `list_accessible_subjects`).
+    /// When multiple filters (or an empty filter list) are provided, canonical
+    /// typed references (`type:id` / `type:id#relation`) are preserved to avoid
+    /// cross-type or cross-userset ID collisions during pagination.
     #[allow(clippy::too_many_arguments)]
     pub fn list_accessible_subjects_with_tuples(
         &self,
@@ -213,7 +217,8 @@ impl SqlApi<'_> {
         contextual: &[RelationshipTuple],
     ) -> Result<Vec<AccessibleSubjectRow>> {
         let object = Object::new(object_type, object_id);
-        let after = if filters.len() == 1 {
+        let single_filter = filters.len() == 1;
+        let after = if single_filter {
             sql_subject_cursor(&filters[0], after)
         } else {
             after.map(str::to_string)
@@ -222,11 +227,15 @@ impl SqlApi<'_> {
             &object,
             relation,
             filters,
-            limit.and_then(|limit| usize::try_from(limit).ok()),
+            sql_limit(limit),
             after.as_deref(),
             contextual,
         )?;
-        Ok(rows.into_iter().map(sql_subject_row).collect())
+        if single_filter {
+            Ok(rows.into_iter().map(sql_subject_row).collect())
+        } else {
+            Ok(rows)
+        }
     }
 
     /// `accessible_objects`: the full accessible set, sorted and deduplicated.

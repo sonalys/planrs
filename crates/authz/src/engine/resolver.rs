@@ -1,6 +1,9 @@
 use std::{
-    cell::Cell,
-    collections::{BTreeSet, HashSet},
+    borrow::Borrow,
+    cell::{Cell, RefCell},
+    cmp::Ordering,
+    collections::{BTreeSet, HashMap, HashSet},
+    hash::{Hash, Hasher},
 };
 
 use serde_json::{Value, json};
@@ -8,45 +11,270 @@ use serde_json::{Value, json};
 use crate::{
     error::{Error, Result},
     model::Rewrite,
-    store::{Tuple, merge_sorted},
+    store::{ObjectRelationKey, ObjectRelationRef, Tuple, merge_sorted},
     types::{Object, Subject},
 };
 
 use super::{Engine, Limits, SubjectFilter, TraceEvidence, TraceNode};
 
-#[derive(Clone, Debug)]
-enum SubjectExpr {
-    None,
-    /// A direct tuple lookup on the object and relation.
-    Direct {
-        object: Object,
-        relation: String,
-    },
-    TupleToUserset {
-        object: Object,
-        tupleset: String,
-        computed: String,
-    },
-    Union(Vec<Self>),
-    Intersection(Vec<Self>),
-    Difference(Box<Self>, Box<Self>),
+/// Borrowed lookup key for `(object_type, object_id, relation, depth)` memos so
+/// cache hits allocate zero `String`s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DepthMemoKey {
+    object_type: String,
+    object_id: String,
+    relation: String,
+    depth: usize,
 }
 
-impl SubjectExpr {
-    fn none() -> Self {
-        Self::None
+impl DepthMemoKey {
+    fn new(object_type: &str, object_id: &str, relation: &str, depth: usize) -> Self {
+        Self {
+            object_type: object_type.to_string(),
+            object_id: object_id.to_string(),
+            relation: relation.to_string(),
+            depth,
+        }
+    }
+}
+
+trait DepthMemoRef {
+    fn parts(&self) -> (&str, &str, &str, usize);
+}
+
+impl DepthMemoRef for DepthMemoKey {
+    fn parts(&self) -> (&str, &str, &str, usize) {
+        (
+            &self.object_type,
+            &self.object_id,
+            &self.relation,
+            self.depth,
+        )
+    }
+}
+
+impl DepthMemoRef for (&str, &str, &str, usize) {
+    fn parts(&self) -> (&str, &str, &str, usize) {
+        *self
+    }
+}
+
+impl Hash for DepthMemoKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn DepthMemoRef + 'a> for DepthMemoKey {
+    fn borrow(&self) -> &(dyn DepthMemoRef + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn DepthMemoRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn DepthMemoRef + '_ {}
+
+impl Hash for dyn DepthMemoRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+/// Finite or cofinite concrete subject set for a single subject type during
+/// `list_subjects`.
+///
+/// Invariants:
+/// * `users` and `excluded` are always disjoint.
+/// * When `wildcard == true`, concrete subject `u` is a member iff
+///   `!excluded.contains(u)`. `users` holds concrete subjects explicitly named
+///   or re-included beside `type:*`.
+/// * When `wildcard == false`, concrete subject `u` is a member iff
+///   `users.contains(u)`. `excluded` records concrete subjects explicitly
+///   removed by a top-level `Difference` so an enclosing wildcard `Difference`
+///   can list re-included users beside `type:*` (`OpenFGA` v1.23.0 / Melange
+///   v0.11.1 #154).
+#[derive(Clone, Debug, Default)]
+struct SubjectSet {
+    wildcard: bool,
+    users: BTreeSet<Subject>,
+    excluded: BTreeSet<Subject>,
+}
+
+impl SubjectSet {
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn wildcard() -> Self {
+        Self {
+            wildcard: true,
+            users: BTreeSet::new(),
+            excluded: BTreeSet::new(),
+        }
+    }
+
+    fn single(subject: Subject) -> Self {
+        let mut users = BTreeSet::new();
+        users.insert(subject);
+        Self {
+            wildcard: false,
+            users,
+            excluded: BTreeSet::new(),
+        }
+    }
+
+    fn is_empty_concrete(&self) -> bool {
+        !self.wildcard && self.users.is_empty()
+    }
+
+    fn contains(&self, subject: &Subject) -> bool {
+        if self.wildcard {
+            !self.excluded.contains(subject)
+        } else {
+            self.users.contains(subject)
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        let wildcard = self.wildcard || other.wildcard;
+        let mut users = self.users;
+        users.extend(other.users);
+        let excluded = match (self.wildcard, other.wildcard) {
+            (true, true) => self
+                .excluded
+                .intersection(&other.excluded)
+                .cloned()
+                .collect(),
+            (true, false) => self
+                .excluded
+                .into_iter()
+                .filter(|u| !users.contains(u))
+                .collect(),
+            (false, true) => other
+                .excluded
+                .into_iter()
+                .filter(|u| !users.contains(u))
+                .collect(),
+            // OpenFGA: a non-wildcard union drops per-operand `excluded`
+            // markers so users removed from one branch are not re-included
+            // through an enclosing wildcard exclusion.
+            (false, false) => BTreeSet::new(),
+        };
+        users.retain(|u| !excluded.contains(u));
+        Self {
+            wildcard,
+            users,
+            excluded,
+        }
+    }
+
+    fn intersection(self, other: Self) -> Self {
+        let wildcard = self.wildcard && other.wildcard;
+        let mut users = BTreeSet::new();
+        for u in &self.users {
+            if other.contains(u) {
+                users.insert(u.clone());
+            }
+        }
+        for u in &other.users {
+            if self.contains(u) {
+                users.insert(u.clone());
+            }
+        }
+        let excluded = if wildcard {
+            let mut excluded = self.excluded;
+            excluded.extend(other.excluded);
+            excluded
+        } else {
+            BTreeSet::new()
+        };
+        users.retain(|u| !excluded.contains(u));
+        Self {
+            wildcard,
+            users,
+            excluded,
+        }
+    }
+
+    fn difference(self, subtract: Self) -> Self {
+        let wildcard = self.wildcard && !subtract.wildcard;
+        let mut users = BTreeSet::new();
+        for u in &self.users {
+            if !subtract.contains(u) {
+                users.insert(u.clone());
+            }
+        }
+        if self.wildcard {
+            for u in &subtract.excluded {
+                if self.contains(u) && !subtract.contains(u) {
+                    users.insert(u.clone());
+                }
+            }
+        }
+        let excluded = if wildcard {
+            let mut excluded = self.excluded;
+            excluded.extend(subtract.users);
+            excluded
+        } else {
+            self.users
+                .into_iter()
+                .filter(|u| subtract.contains(u))
+                .collect()
+        };
+        users.retain(|u| !excluded.contains(u));
+        Self {
+            wildcard,
+            users,
+            excluded,
+        }
+    }
+}
+
+struct TraceBudget {
+    remaining: usize,
+    truncated: bool,
+}
+
+impl TraceBudget {
+    fn new(max_nodes: usize) -> Self {
+        Self {
+            remaining: max_nodes.max(1),
+            truncated: false,
+        }
+    }
+
+    fn try_take(&mut self) -> bool {
+        if self.remaining == 0 {
+            self.truncated = true;
+            false
+        } else {
+            self.remaining -= 1;
+            true
+        }
     }
 }
 
 pub(super) struct Resolver<'a> {
     engine: &'a Engine,
     context: &'a [Tuple],
+    context_by_object: Option<HashMap<ObjectRelationKey, Vec<Tuple>>>,
     limits: Limits,
     /// List-subject walks count the final userset grant as a step, unlike
     /// checks and list-object walks.
     count_terminal_userset: bool,
-    /// Nested `check_at` calls in progress. See [`MAX_CHECK_FRAMES`].
+    /// Nested resolution calls in progress. See [`MAX_CHECK_FRAMES`].
     frames: Cell<usize>,
+    /// Subject currently cached in `check_memo`.
+    check_memo_subject: RefCell<Option<Subject>>,
+    /// Cycle-safe memoization table for `check_at`, keyed by
+    /// `(object_type, object_id, relation, depth)`. Entries are only stored
+    /// when evaluation succeeded (`Ok`) without encountering any active cycle.
+    check_memo: RefCell<HashMap<DepthMemoKey, bool>>,
 }
 
 /// Hard bound on nested checks, whatever the model analysis says about a
@@ -60,30 +288,72 @@ const MAX_CHECK_FRAMES: usize = 512;
 
 impl<'a> Resolver<'a> {
     pub(super) fn new(engine: &'a Engine, context: &'a [Tuple], limits: Limits) -> Self {
+        let context_by_object = if context.is_empty() {
+            None
+        } else {
+            let mut map: HashMap<ObjectRelationKey, Vec<Tuple>> = HashMap::new();
+            for tuple in context {
+                let entry = map
+                    .entry(ObjectRelationKey::new(
+                        tuple.object.type_name.clone(),
+                        tuple.object.id.clone(),
+                        tuple.relation.clone(),
+                    ))
+                    .or_default();
+                if !entry.contains(tuple) {
+                    entry.push(tuple.clone());
+                }
+            }
+            Some(map)
+        };
         Self {
             engine,
             context,
+            context_by_object,
             limits,
             count_terminal_userset: false,
             frames: Cell::new(0),
+            check_memo_subject: RefCell::new(None),
+            check_memo: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn reset_memo_for_subject(&self, subject: &Subject) {
+        let needs_reset = self
+            .check_memo_subject
+            .borrow()
+            .as_ref()
+            .is_none_or(|current| current != subject);
+        if needs_reset {
+            self.check_memo.borrow_mut().clear();
+            *self.check_memo_subject.borrow_mut() = Some(subject.clone());
         }
     }
 }
 
 impl Resolver<'_> {
-    pub(super) fn check_at(
+    pub(super) fn check(&self, subject: &Subject, relation: &str, object: &Object) -> Result<bool> {
+        self.reset_memo_for_subject(subject);
+        let mut active = Vec::new();
+        let mut hit_cycle = false;
+        self.check_at(subject, relation, object, 0, &mut active, &mut hit_cycle)
+    }
+
+    fn check_at(
         &self,
         subject: &Subject,
         relation: &str,
         object: &Object,
-        visited: &[String],
+        depth: usize,
+        active: &mut Vec<ObjectRelationKey>,
+        hit_cycle: &mut bool,
     ) -> Result<bool> {
         let frames = self.frames.get();
         if frames >= MAX_CHECK_FRAMES {
             return Err(Error::ResolutionTooComplex);
         }
         self.frames.set(frames + 1);
-        let result = self.check_frame(subject, relation, object, visited);
+        let result = self.check_frame(subject, relation, object, depth, active, hit_cycle);
         self.frames.set(frames);
         result
     }
@@ -93,14 +363,26 @@ impl Resolver<'_> {
         subject: &Subject,
         relation: &str,
         object: &Object,
-        visited: &[String],
+        depth: usize,
+        active: &mut Vec<ObjectRelationKey>,
+        hit_cycle: &mut bool,
     ) -> Result<bool> {
-        if visited.len() >= self.limits.check_depth {
+        if depth >= self.limits.check_depth {
             return Err(Error::ResolutionTooComplex);
         }
-        let key = format!("{}:{}:{}", object.type_name, object.id, relation);
-        if visited.contains(&key) {
+        if active_contains(active, &object.type_name, &object.id, relation) {
+            *hit_cycle = true;
             return Ok(false);
+        }
+
+        let memo_lookup: &dyn DepthMemoRef = &(
+            object.type_name.as_str(),
+            object.id.as_str(),
+            relation,
+            depth,
+        );
+        if let Some(&cached) = self.check_memo.borrow().get(memo_lookup) {
+            return Ok(cached);
         }
 
         let Some(definition) = self.engine.relation_definition(&object.type_name, relation) else {
@@ -108,14 +390,20 @@ impl Resolver<'_> {
         };
 
         // A userset subject on the object itself holds any relation its
-        // userset relation implies. `document:1#editor` is a viewer of
-        // document:1 when `viewer: ... or editor ...`, without a tuple.
+        // userset relation positively implies (without a `Difference` guard).
+        // `document:1#editor` is a viewer of document:1 when
+        // `viewer: ... or editor ...`, without a tuple. Reflexive identity
+        // (`subject_relation == relation`) always holds per OpenFGA semantics.
         if let Some(subject_relation) = &subject.relation
             && subject.type_name() == object.type_name
             && subject.id() == object.id
         {
             let mut visiting = HashSet::new();
             if self.userset_implies(&object.type_name, subject_relation, relation, &mut visiting) {
+                self.check_memo.borrow_mut().insert(
+                    DepthMemoKey::new(&object.type_name, &object.id, relation, depth),
+                    true,
+                );
                 return Ok(true);
             }
         }
@@ -123,9 +411,7 @@ impl Resolver<'_> {
         // A userset grant resolved inline is a step in the reference
         // implementation: at the last step a userset grant makes the whole
         // resolution fail, even when another branch would allow it.
-        if visited.len() >= self.limits.inline_depth
-            && self.has_inline_userset_grant(object, relation)
-        {
+        if depth >= self.limits.inline_depth && self.has_inline_userset_grant(object, relation) {
             return Err(Error::ResolutionTooComplex);
         }
 
@@ -133,16 +419,27 @@ impl Resolver<'_> {
             .engine
             .info(&object.type_name, relation)
             .is_some_and(|info| info.recursive);
-        self.eval(
+        let mut sub_hit_cycle = false;
+        let result = self.eval(
             &definition.rewrite,
             subject,
             object,
             relation,
-            &key,
             recursive,
-            visited,
+            depth,
+            active,
             true,
-        )
+            &mut sub_hit_cycle,
+        )?;
+        if sub_hit_cycle {
+            *hit_cycle = true;
+        } else {
+            self.check_memo.borrow_mut().insert(
+                DepthMemoKey::new(&object.type_name, &object.id, relation, depth),
+                result,
+            );
+        }
+        Ok(result)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -152,32 +449,63 @@ impl Resolver<'_> {
         subject: &Subject,
         object: &Object,
         relation: &str,
-        key: &str,
         recursive: bool,
-        visited: &[String],
+        depth: usize,
+        active: &mut Vec<ObjectRelationKey>,
         allow_extend: bool,
+        hit_cycle: &mut bool,
     ) -> Result<bool> {
         match rewrite {
-            Rewrite::This => self.direct(subject, object, relation, key, visited),
+            Rewrite::This => self.direct(subject, object, relation, depth, active, hit_cycle),
             Rewrite::Computed { relation: computed } => {
-                self.check_at(subject, computed, object, visited)
+                self.check_at(subject, computed, object, depth, active, hit_cycle)
             }
             Rewrite::TupleToUserset { tupleset, computed } => {
                 let tuples = self.tuples_for_object(object, tupleset);
-                let next_visited = if allow_extend && recursive {
-                    extend_visited(visited, key)
+                let next_depth = if allow_extend && recursive {
+                    depth + 1
                 } else {
-                    visited.to_vec()
+                    depth
                 };
+                // Separate cycle tracking from depth counting: even when
+                // `allow_extend` is false (inside `Difference::subtract`),
+                // recursive TTUs must still record the current node on `active`
+                // so parent cycles terminate immediately.
+                if recursive {
+                    active.push(ObjectRelationKey::new(
+                        object.type_name.as_str(),
+                        object.id.as_str(),
+                        relation,
+                    ));
+                }
+                let mut outcome = Ok(false);
                 for tuple in tuples {
                     if tuple.subject.is_userset() || tuple.subject.is_wildcard() {
                         continue;
                     }
-                    if self.check_at(subject, computed, &tuple.subject.object, &next_visited)? {
-                        return Ok(true);
+                    match self.check_at(
+                        subject,
+                        computed,
+                        &tuple.subject.object,
+                        next_depth,
+                        active,
+                        hit_cycle,
+                    ) {
+                        Ok(true) => {
+                            outcome = Ok(true);
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            outcome = Err(error);
+                            break;
+                        }
                     }
                 }
-                Ok(false)
+                if recursive {
+                    active.pop();
+                }
+                outcome
             }
             Rewrite::Union { children } => {
                 for child in children {
@@ -186,10 +514,11 @@ impl Resolver<'_> {
                         subject,
                         object,
                         relation,
-                        key,
                         recursive,
-                        visited,
+                        depth,
+                        active,
                         allow_extend,
+                        hit_cycle,
                     )? {
                         return Ok(true);
                     }
@@ -203,10 +532,11 @@ impl Resolver<'_> {
                         subject,
                         object,
                         relation,
-                        key,
                         recursive,
-                        visited,
+                        depth,
+                        active,
                         allow_extend,
+                        hit_cycle,
                     )? {
                         return Ok(false);
                     }
@@ -219,16 +549,17 @@ impl Resolver<'_> {
                     subject,
                     object,
                     relation,
-                    key,
                     recursive,
-                    visited,
+                    depth,
+                    active,
                     allow_extend,
+                    hit_cycle,
                 )? {
                     return Ok(false);
                 }
                 // Exclusions never add a resolution step of their own.
                 let excluded = self.eval(
-                    subtract, subject, object, relation, key, recursive, visited, false,
+                    subtract, subject, object, relation, recursive, depth, active, false, hit_cycle,
                 )?;
                 Ok(!excluded)
             }
@@ -240,15 +571,19 @@ impl Resolver<'_> {
         subject: &Subject,
         object: &Object,
         relation: &str,
-        key: &str,
-        visited: &[String],
+        depth: usize,
+        active: &mut Vec<ObjectRelationKey>,
+        hit_cycle: &mut bool,
     ) -> Result<bool> {
         let tuples = self.tuples_for_object(object, relation);
+
+        // Pass 1: evaluate direct and wildcard matches before recursing into
+        // userset tuples so tuple order cannot turn Ok(true) into Err(2002).
         for tuple in &tuples {
             if tuple.subject == *subject {
                 if self.count_terminal_userset
                     && tuple.subject.is_userset()
-                    && visited.len() + 1 >= self.limits.check_depth
+                    && depth + 1 >= self.limits.check_depth
                 {
                     return Err(Error::ResolutionTooComplex);
                 }
@@ -261,27 +596,46 @@ impl Resolver<'_> {
             {
                 return Ok(true);
             }
-            if let Some(target_relation) = &tuple.subject.relation {
-                let target = Object::new(tuple.subject.type_name(), tuple.subject.id());
-                let compatible = self
-                    .engine
-                    .info(&target.type_name, target_relation)
-                    .is_none_or(|info| info.closure_compatible);
-                let target_visited = if compatible {
-                    visited.to_vec()
-                } else {
-                    extend_visited(visited, key)
-                };
-                if self.check_at(subject, target_relation, &target, &target_visited)? {
-                    return Ok(true);
-                }
+        }
+
+        // Pass 2: recurse into userset tuples.
+        for tuple in &tuples {
+            let Some(target_relation) = &tuple.subject.relation else {
+                continue;
+            };
+            let target = Object::new(tuple.subject.type_name(), tuple.subject.id());
+            let compatible = self
+                .engine
+                .info(&target.type_name, target_relation)
+                .is_none_or(|info| info.closure_compatible);
+            let next_depth = if compatible { depth } else { depth + 1 };
+            if !compatible {
+                active.push(ObjectRelationKey::new(
+                    object.type_name.as_str(),
+                    object.id.as_str(),
+                    relation,
+                ));
+            }
+            let step = self.check_at(
+                subject,
+                target_relation,
+                &target,
+                next_depth,
+                active,
+                hit_cycle,
+            );
+            if !compatible {
+                active.pop();
+            }
+            if step? {
+                return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// Whether holding `subject_relation` as a userset on an object implies
-    /// `target_relation` on the same object.
+    /// Whether holding `subject_relation` as a userset on an object positively
+    /// implies `target_relation` on the same object without inspecting tuples.
     fn userset_implies(
         &self,
         type_name: &str,
@@ -322,23 +676,16 @@ impl Resolver<'_> {
             }
             // The relation itself is always satisfied by its own userset; any
             // other relation name is not a direct match. A userset subject
-            // does not inherit through a parent link either.
-            Rewrite::This | Rewrite::TupleToUserset { .. } => false,
+            // does not inherit through a parent link either, and `Difference`
+            // must evaluate stored/contextual tuples so exclusions are
+            // respected.
+            Rewrite::This | Rewrite::TupleToUserset { .. } | Rewrite::Difference { .. } => false,
             Rewrite::Union { children } => children.iter().any(|child| {
                 self.userset_rewrite_implies(type_name, subject_relation, child, visiting)
             }),
             Rewrite::Intersection { children } => children.iter().all(|child| {
                 self.userset_rewrite_implies(type_name, subject_relation, child, visiting)
             }),
-            Rewrite::Difference { base, subtract } => {
-                self.userset_rewrite_implies(type_name, subject_relation, base, visiting)
-                    && !self.userset_rewrite_implies(
-                        type_name,
-                        subject_relation,
-                        subtract,
-                        visiting,
-                    )
-            }
         }
     }
 
@@ -363,16 +710,31 @@ impl Resolver<'_> {
             self.engine
                 .store
                 .tuples_for_object(&object.type_name, &object.id, relation);
-        tuples.extend(
-            self.context
-                .iter()
-                .filter(|tuple| {
-                    tuple.relation == relation
-                        && tuple.object.type_name == object.type_name
-                        && tuple.object.id == object.id
-                })
-                .cloned(),
-        );
+        let Some(context_map) = &self.context_by_object else {
+            return tuples;
+        };
+        let lookup: &dyn ObjectRelationRef =
+            &(object.type_name.as_str(), object.id.as_str(), relation);
+        let Some(ctx_tuples) = context_map.get(lookup) else {
+            return tuples;
+        };
+        if tuples.is_empty() {
+            return ctx_tuples.clone();
+        }
+        if tuples.len() <= 16 {
+            for tuple in ctx_tuples {
+                if !tuples.contains(tuple) {
+                    tuples.push(tuple.clone());
+                }
+            }
+        } else {
+            let existing: HashSet<Tuple> = tuples.iter().cloned().collect();
+            for tuple in ctx_tuples {
+                if !existing.contains(tuple) {
+                    tuples.push(tuple.clone());
+                }
+            }
+        }
         tuples
     }
 
@@ -383,7 +745,11 @@ impl Resolver<'_> {
         object_type: &str,
         after: Option<&str>,
     ) -> Result<Vec<String>> {
-        if self.engine.model.type_definition(object_type).is_none()
+        if self
+            .engine
+            .compiled()
+            .type_definition(object_type)
+            .is_none()
             || self
                 .engine
                 .relation_definition(object_type, relation)
@@ -411,7 +777,7 @@ impl Resolver<'_> {
                 continue;
             }
             let object = Object::new(object_type, &id);
-            if self.check_at(subject, relation, &object, &[])? {
+            if self.check(subject, relation, &object)? {
                 accessible.push(id);
             }
         }
@@ -435,11 +801,11 @@ impl Resolver<'_> {
 
         let filters = if filters.is_empty() {
             self.engine
-                .model
+                .compiled()
                 .subject_types()
-                .into_iter()
+                .iter()
                 .map(|type_name| SubjectFilter {
-                    type_name,
+                    type_name: type_name.clone(),
                     relation: None,
                 })
                 .collect()
@@ -448,23 +814,28 @@ impl Resolver<'_> {
         };
 
         let mut accessible: Vec<Subject> = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<Subject> = HashSet::new();
         let mut terminal_types = BTreeSet::new();
 
         let userset_resolver = Self {
             engine: self.engine,
             context: self.context,
+            context_by_object: self.context_by_object.clone(),
             limits: self.limits,
             count_terminal_userset: true,
             frames: Cell::new(0),
+            check_memo_subject: RefCell::new(None),
+            check_memo: RefCell::new(HashMap::new()),
         };
-        let reachable = self.reachable_relations(&object.type_name, relation);
+        let reachable = self.engine.reachable_relations(&object.type_name, relation);
 
         for filter in &filters {
             if let Some(subject_relation) = &filter.relation {
                 // A userset form the relation can never grant lists nothing,
                 // however deep the tuple graph is.
-                if !reachable.contains(&(filter.type_name.clone(), subject_relation.clone())) {
+                if !reachable.is_some_and(|set| {
+                    set.contains(&(filter.type_name.clone(), subject_relation.clone()))
+                }) {
                     continue;
                 }
                 let mut ids = self.ids_of_type(&filter.type_name);
@@ -474,19 +845,14 @@ impl Resolver<'_> {
                 ids.sort();
                 ids.dedup();
 
-                // Userset filters are answered by checking each userset on the
-                // relevant object ids. This covers both stored usersets and
-                // usersets that satisfy through self-reference.
                 for id in ids {
                     let candidate = Subject::userset(&filter.type_name, &id, subject_relation);
-                    let canonical = candidate.to_string_form();
-                    if after.is_some_and(|after| canonical.as_str() <= after) {
+                    if seen.contains(&candidate) {
                         continue;
                     }
-                    if !seen.insert(canonical) {
-                        continue;
-                    }
-                    if userset_resolver.check_at(&candidate, relation, object, &[])? {
+                    if userset_resolver.check(&candidate, relation, object)?
+                        && seen.insert(candidate.clone())
+                    {
                         accessible.push(candidate);
                     }
                 }
@@ -496,438 +862,288 @@ impl Resolver<'_> {
         }
 
         for type_name in terminal_types {
-            let expression = self.subject_expr(object, relation);
-            let has_wildcard =
-                self.expr_has_wildcard(&expression, &type_name, 0, &mut HashSet::new())?;
+            if !self
+                .engine
+                .relation_may_yield_type(&object.type_name, relation, &type_name)
+            {
+                continue;
+            }
+            let mut active = Vec::new();
+            let mut hit_cycle = false;
+            let mut memo = HashMap::new();
+            let set = self.eval_subject_set_relation(
+                object,
+                relation,
+                &type_name,
+                0,
+                &mut active,
+                &mut hit_cycle,
+                &mut memo,
+            )?;
 
-            // A wildcard is returned as the wildcard token, never expanded.
-            // Concrete subjects are added only for independent paths, so a
-            // user who is reachable only through the wildcard is not listed
-            // alongside it.
-            if has_wildcard {
+            if set.wildcard {
                 let wildcard = Subject::new(&type_name, "*");
-                let canonical = wildcard.to_string_form();
-                if after.is_none_or(|after| canonical.as_str() > after) && seen.insert(canonical) {
+                if seen.insert(wildcard.clone()) {
                     accessible.push(wildcard);
                 }
             }
-
-            for candidate in self.universe(&type_name) {
-                let canonical = candidate.to_string_form();
-                if after.is_some_and(|after| canonical.as_str() <= after) {
-                    continue;
-                }
-                if !seen.insert(canonical) {
-                    continue;
-                }
-                let mut visiting = HashSet::new();
-                if self.expr_membership(&expression, &candidate, 0, &mut visiting, !has_wildcard)? {
-                    accessible.push(candidate);
+            for user in set.users {
+                if seen.insert(user.clone()) {
+                    accessible.push(user);
                 }
             }
         }
 
-        accessible.sort_by(|left, right| {
-            right
-                .is_wildcard()
-                .cmp(&left.is_wildcard())
-                .then_with(|| left.to_string_form().cmp(&right.to_string_form()))
-        });
+        accessible.sort_by(cmp_subject_order);
+        if let Some(after) = after {
+            accessible.retain(|subject| after_subject_cursor(subject, after));
+        }
         Ok(accessible)
     }
 
     // ------------------------------------------------------------------
-    // Subject-set expressions
+    // Concrete subject-set evaluation (`list_subjects`)
     // ------------------------------------------------------------------
 
-    /// Build a subject-set expression for a relation on an object.
-    ///
-    /// Expressions are lazy: tuple-to-userset parents and userset members are
-    /// only expanded when membership for a concrete candidate is evaluated.
-    /// This keeps an unrelated deep chain from raising on every list.
-    fn subject_expr(&self, object: &Object, relation: &str) -> SubjectExpr {
-        let Some(definition) = self.engine.relation_definition(&object.type_name, relation) else {
-            return SubjectExpr::none();
-        };
-        self.expr_for_rewrite(&definition.rewrite, object, relation)
-    }
-
-    fn expr_for_rewrite(&self, rewrite: &Rewrite, object: &Object, relation: &str) -> SubjectExpr {
-        match rewrite {
-            Rewrite::This => SubjectExpr::Direct {
-                object: object.clone(),
-                relation: relation.to_string(),
-            },
-            Rewrite::Computed { relation: computed } => {
-                let Some(definition) = self.engine.relation_definition(&object.type_name, computed)
-                else {
-                    return SubjectExpr::none();
-                };
-                self.expr_for_rewrite(&definition.rewrite, object, computed)
-            }
-            Rewrite::TupleToUserset { tupleset, computed } => SubjectExpr::TupleToUserset {
-                object: object.clone(),
-                tupleset: tupleset.clone(),
-                computed: computed.clone(),
-            },
-            Rewrite::Union { children } => SubjectExpr::Union(
-                children
-                    .iter()
-                    .map(|child| self.expr_for_rewrite(child, object, relation))
-                    .collect(),
-            ),
-            Rewrite::Intersection { children } => SubjectExpr::Intersection(
-                children
-                    .iter()
-                    .map(|child| self.expr_for_rewrite(child, object, relation))
-                    .collect(),
-            ),
-            Rewrite::Difference { base, subtract } => SubjectExpr::Difference(
-                Box::new(self.expr_for_rewrite(base, object, relation)),
-                Box::new(self.expr_for_rewrite(subtract, object, relation)),
-            ),
-        }
-    }
-
-    fn expr_membership(
-        &self,
-        expression: &SubjectExpr,
-        subject: &Subject,
-        depth: usize,
-        visiting: &mut HashSet<String>,
-        allow_wildcard: bool,
-    ) -> Result<bool> {
-        if depth >= self.limits.check_depth {
-            return Err(Error::ResolutionTooComplex);
-        }
-        match expression {
-            SubjectExpr::None => Ok(false),
-            SubjectExpr::Direct { object, relation } => {
-                for tuple in self.tuples_for_object(object, relation) {
-                    if tuple.subject == *subject {
-                        return Ok(true);
-                    }
-                    if allow_wildcard
-                        && tuple.subject.is_wildcard()
-                        && tuple.subject.type_name() == subject.type_name()
-                        && !subject.is_userset()
-                    {
-                        return Ok(true);
-                    }
-                    let Some(term_relation) = &tuple.subject.relation else {
-                        continue;
-                    };
-                    if !self.relation_may_yield_type(
-                        tuple.subject.type_name(),
-                        term_relation,
-                        subject.type_name(),
-                    ) {
-                        continue;
-                    }
-                    if self.expr_membership_relation(
-                        &tuple.subject.object,
-                        term_relation,
-                        subject,
-                        depth + 1,
-                        visiting,
-                        allow_wildcard,
-                    )? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            SubjectExpr::TupleToUserset {
-                object,
-                tupleset,
-                computed,
-            } => {
-                for tuple in self.tuples_for_object(object, tupleset) {
-                    if tuple.subject.is_userset() || tuple.subject.is_wildcard() {
-                        continue;
-                    }
-                    if !self.relation_may_yield_type(
-                        tuple.subject.type_name(),
-                        computed,
-                        subject.type_name(),
-                    ) {
-                        continue;
-                    }
-                    if self.expr_membership_relation(
-                        &tuple.subject.object,
-                        computed,
-                        subject,
-                        depth + 1,
-                        visiting,
-                        allow_wildcard,
-                    )? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            SubjectExpr::Union(children) => {
-                for child in children {
-                    if self.expr_membership(child, subject, depth, visiting, allow_wildcard)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            SubjectExpr::Intersection(children) => {
-                if children.is_empty() {
-                    return Ok(false);
-                }
-                for child in children {
-                    if !self.expr_membership(child, subject, depth, visiting, allow_wildcard)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            }
-            SubjectExpr::Difference(base, subtract) => {
-                if !self.expr_membership(base, subject, depth, visiting, allow_wildcard)? {
-                    return Ok(false);
-                }
-                let excluded =
-                    self.expr_membership(subtract, subject, depth, visiting, allow_wildcard)?;
-                Ok(!excluded)
-            }
-        }
-    }
-
-    fn expr_membership_relation(
+    #[allow(clippy::too_many_arguments)]
+    fn eval_subject_set_relation(
         &self,
         object: &Object,
         relation: &str,
-        subject: &Subject,
-        depth: usize,
-        visiting: &mut HashSet<String>,
-        allow_wildcard: bool,
-    ) -> Result<bool> {
-        if depth >= self.limits.check_depth {
-            return Err(Error::ResolutionTooComplex);
-        }
-        let key = format!("{}:{}:{}", object.type_name, object.id, relation);
-        if !visiting.insert(key.clone()) {
-            return Ok(false);
-        }
-        let expression = self.subject_expr(object, relation);
-        let result = self.expr_membership(&expression, subject, depth, visiting, allow_wildcard);
-        visiting.remove(&key);
-        result
-    }
-
-    /// Whether a set expression contains the wildcard token for a type.
-    ///
-    /// A wildcard survives a union, must be present on every intersection
-    /// operand, and survives a difference only when the subtracted side does
-    /// not itself carry the same wildcard.
-    fn expr_has_wildcard(
-        &self,
-        expression: &SubjectExpr,
         type_name: &str,
         depth: usize,
-        visiting: &mut HashSet<String>,
-    ) -> Result<bool> {
+        active: &mut Vec<ObjectRelationKey>,
+        hit_cycle: &mut bool,
+        memo: &mut HashMap<DepthMemoKey, SubjectSet>,
+    ) -> Result<SubjectSet> {
+        let frames = self.frames.get();
+        if frames >= MAX_CHECK_FRAMES {
+            return Err(Error::ResolutionTooComplex);
+        }
         if depth >= self.limits.check_depth {
             return Err(Error::ResolutionTooComplex);
         }
-        match expression {
-            SubjectExpr::None => Ok(false),
-            SubjectExpr::Direct { object, relation } => Ok(self
-                .tuples_for_object(object, relation)
-                .iter()
-                .any(|tuple| {
-                    tuple.subject.is_wildcard() && tuple.subject.type_name() == type_name
-                })),
-            SubjectExpr::TupleToUserset {
-                object,
-                tupleset,
-                computed,
-            } => {
+        if active_contains(active, &object.type_name, &object.id, relation) {
+            *hit_cycle = true;
+            return Ok(SubjectSet::empty());
+        }
+
+        let memo_lookup: &dyn DepthMemoRef = &(
+            object.type_name.as_str(),
+            object.id.as_str(),
+            relation,
+            depth,
+        );
+        if let Some(cached) = memo.get(memo_lookup) {
+            return Ok(cached.clone());
+        }
+
+        let Some(definition) = self.engine.relation_definition(&object.type_name, relation) else {
+            return Ok(SubjectSet::empty());
+        };
+
+        self.frames.set(frames + 1);
+        active.push(ObjectRelationKey::new(
+            object.type_name.as_str(),
+            object.id.as_str(),
+            relation,
+        ));
+        let mut sub_hit_cycle = false;
+        let result = self.eval_subject_set_rewrite(
+            &definition.rewrite,
+            object,
+            relation,
+            type_name,
+            depth,
+            true,
+            active,
+            &mut sub_hit_cycle,
+            memo,
+        );
+        active.pop();
+        self.frames.set(frames);
+
+        let set = result?;
+        if sub_hit_cycle {
+            *hit_cycle = true;
+        } else {
+            memo.insert(
+                DepthMemoKey::new(&object.type_name, &object.id, relation, depth),
+                set.clone(),
+            );
+        }
+        Ok(set)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_subject_set_rewrite(
+        &self,
+        rewrite: &Rewrite,
+        object: &Object,
+        relation: &str,
+        type_name: &str,
+        depth: usize,
+        allow_extend: bool,
+        active: &mut Vec<ObjectRelationKey>,
+        hit_cycle: &mut bool,
+        memo: &mut HashMap<DepthMemoKey, SubjectSet>,
+    ) -> Result<SubjectSet> {
+        if depth >= self.limits.check_depth {
+            return Err(Error::ResolutionTooComplex);
+        }
+        match rewrite {
+            Rewrite::This => {
+                let mut acc: Option<SubjectSet> = None;
+                for tuple in self.tuples_for_object(object, relation) {
+                    let piece = if tuple.subject.is_wildcard() {
+                        if tuple.subject.type_name() == type_name {
+                            Some(SubjectSet::wildcard())
+                        } else {
+                            None
+                        }
+                    } else if let Some(term_relation) = &tuple.subject.relation {
+                        if self.engine.relation_may_yield_type(
+                            tuple.subject.type_name(),
+                            term_relation,
+                            type_name,
+                        ) {
+                            let next_depth = if allow_extend { depth + 1 } else { depth };
+                            Some(self.eval_subject_set_relation(
+                                &tuple.subject.object,
+                                term_relation,
+                                type_name,
+                                next_depth,
+                                active,
+                                hit_cycle,
+                                memo,
+                            )?)
+                        } else {
+                            None
+                        }
+                    } else if tuple.subject.type_name() == type_name {
+                        Some(SubjectSet::single(tuple.subject))
+                    } else {
+                        None
+                    };
+                    if let Some(piece) = piece {
+                        acc = Some(match acc {
+                            Some(current) => current.union(piece),
+                            None => piece,
+                        });
+                    }
+                }
+                Ok(acc.unwrap_or_else(SubjectSet::empty))
+            }
+            Rewrite::Computed { relation: computed } => self.eval_subject_set_relation(
+                object, computed, type_name, depth, active, hit_cycle, memo,
+            ),
+            Rewrite::TupleToUserset { tupleset, computed } => {
+                let mut acc: Option<SubjectSet> = None;
+                let next_depth = if allow_extend { depth + 1 } else { depth };
                 for tuple in self.tuples_for_object(object, tupleset) {
                     if tuple.subject.is_userset() || tuple.subject.is_wildcard() {
                         continue;
                     }
-                    if !self.relation_may_yield_type(tuple.subject.type_name(), computed, type_name)
-                    {
+                    if !self.engine.relation_may_yield_type(
+                        tuple.subject.type_name(),
+                        computed,
+                        type_name,
+                    ) {
                         continue;
                     }
-                    if self.expr_relation_has_wildcard(
+                    let piece = self.eval_subject_set_relation(
                         &tuple.subject.object,
                         computed,
                         type_name,
-                        depth + 1,
-                        visiting,
-                    )? {
-                        return Ok(true);
-                    }
+                        next_depth,
+                        active,
+                        hit_cycle,
+                        memo,
+                    )?;
+                    acc = Some(match acc {
+                        Some(current) => current.union(piece),
+                        None => piece,
+                    });
                 }
-                Ok(false)
+                Ok(acc.unwrap_or_else(SubjectSet::empty))
             }
-            SubjectExpr::Union(children) => {
+            Rewrite::Union { children } => {
+                let mut acc: Option<SubjectSet> = None;
                 for child in children {
-                    if self.expr_has_wildcard(child, type_name, depth, visiting)? {
-                        return Ok(true);
-                    }
+                    let piece = self.eval_subject_set_rewrite(
+                        child,
+                        object,
+                        relation,
+                        type_name,
+                        depth,
+                        allow_extend,
+                        active,
+                        hit_cycle,
+                        memo,
+                    )?;
+                    acc = Some(match acc {
+                        Some(current) => current.union(piece),
+                        None => piece,
+                    });
                 }
-                Ok(false)
+                Ok(acc.unwrap_or_else(SubjectSet::empty))
             }
-            SubjectExpr::Intersection(children) => {
-                if children.is_empty() {
-                    return Ok(false);
-                }
-                for child in children {
-                    if !self.expr_has_wildcard(child, type_name, depth, visiting)? {
-                        return Ok(false);
+            Rewrite::Intersection { children } => {
+                let mut iter = children.iter();
+                let Some(first) = iter.next() else {
+                    return Ok(SubjectSet::empty());
+                };
+                let mut acc = self.eval_subject_set_rewrite(
+                    first,
+                    object,
+                    relation,
+                    type_name,
+                    depth,
+                    allow_extend,
+                    active,
+                    hit_cycle,
+                    memo,
+                )?;
+                for child in iter {
+                    if acc.is_empty_concrete() {
+                        break;
                     }
+                    let piece = self.eval_subject_set_rewrite(
+                        child,
+                        object,
+                        relation,
+                        type_name,
+                        depth,
+                        allow_extend,
+                        active,
+                        hit_cycle,
+                        memo,
+                    )?;
+                    acc = acc.intersection(piece);
                 }
-                Ok(true)
+                Ok(acc)
             }
-            SubjectExpr::Difference(base, subtract) => Ok(self
-                .expr_has_wildcard(base, type_name, depth, visiting)?
-                && !self.expr_has_wildcard(subtract, type_name, depth, visiting)?),
+            Rewrite::Difference { base, subtract } => {
+                let base_set = self.eval_subject_set_rewrite(
+                    base,
+                    object,
+                    relation,
+                    type_name,
+                    depth,
+                    allow_extend,
+                    active,
+                    hit_cycle,
+                    memo,
+                )?;
+                if base_set.is_empty_concrete() {
+                    return Ok(SubjectSet::empty());
+                }
+                let subtract_set = self.eval_subject_set_rewrite(
+                    subtract, object, relation, type_name, depth, false, active, hit_cycle, memo,
+                )?;
+                Ok(base_set.difference(subtract_set))
+            }
         }
-    }
-
-    fn expr_relation_has_wildcard(
-        &self,
-        object: &Object,
-        relation: &str,
-        type_name: &str,
-        depth: usize,
-        visiting: &mut HashSet<String>,
-    ) -> Result<bool> {
-        let key = format!("{}:{}:{}", object.type_name, object.id, relation);
-        if !visiting.insert(key.clone()) {
-            return Ok(false);
-        }
-        let expression = self.subject_expr(object, relation);
-        let result = self.expr_has_wildcard(&expression, type_name, depth, visiting);
-        visiting.remove(&key);
-        result
-    }
-
-    /// Every `(type, relation)` pair the resolver can reach from a relation.
-    ///
-    /// This is a necessary condition for a userset filter: a userset form
-    /// that never appears in the relation's reachable graph can never match.
-    fn reachable_relations(&self, object_type: &str, relation: &str) -> HashSet<(String, String)> {
-        let mut reachable = HashSet::new();
-        let mut stack = vec![(object_type.to_string(), relation.to_string())];
-        while let Some((type_name, relation_name)) = stack.pop() {
-            if !reachable.insert((type_name.clone(), relation_name.clone())) {
-                continue;
-            }
-            let Some(definition) = self.engine.relation_definition(&type_name, &relation_name)
-            else {
-                continue;
-            };
-            for direct in &definition.direct_types {
-                if let Some(subject_relation) = &direct.relation {
-                    stack.push((direct.type_name.clone(), subject_relation.clone()));
-                }
-            }
-            definition.rewrite.walk(&mut |rewrite| match rewrite {
-                Rewrite::Computed { relation: computed } => {
-                    stack.push((type_name.clone(), computed.clone()));
-                }
-                Rewrite::TupleToUserset { tupleset, computed } => {
-                    if let Some(linking) =
-                        self.engine
-                            .model
-                            .type_definition(&type_name)
-                            .and_then(|definition| {
-                                definition
-                                    .relations
-                                    .iter()
-                                    .find(|item| item.name == *tupleset)
-                            })
-                    {
-                        for direct in &linking.direct_types {
-                            if !direct.wildcard {
-                                stack.push((direct.type_name.clone(), computed.clone()));
-                            }
-                        }
-                    }
-                }
-                Rewrite::This
-                | Rewrite::Union { .. }
-                | Rewrite::Intersection { .. }
-                | Rewrite::Difference { .. } => {}
-            });
-        }
-        reachable
-    }
-
-    /// Whether a relation can ever produce a subject of `wanted`. Used to skip
-    /// userset and parent walks that cannot possibly match the requested
-    /// filter, so an unrelated deep chain does not raise on every list.
-    fn relation_may_yield_type(&self, type_name: &str, relation: &str, wanted: &str) -> bool {
-        self.relation_may_yield_type_inner(type_name, relation, wanted, &mut HashSet::new())
-    }
-
-    fn relation_may_yield_type_inner(
-        &self,
-        type_name: &str,
-        relation: &str,
-        wanted: &str,
-        visiting: &mut HashSet<(String, String)>,
-    ) -> bool {
-        let key = (type_name.to_string(), relation.to_string());
-        if !visiting.insert(key.clone()) {
-            return false;
-        }
-        let result = match self.engine.relation_definition(type_name, relation) {
-            Some(definition) => {
-                let mut may_yield = false;
-                definition.rewrite.walk(&mut |rewrite| match rewrite {
-                    Rewrite::This => {
-                        may_yield |= definition
-                            .direct_types
-                            .iter()
-                            .any(|direct| direct.type_name == wanted);
-                    }
-                    Rewrite::Computed { relation: computed } => {
-                        may_yield |= self
-                            .relation_may_yield_type_inner(type_name, computed, wanted, visiting);
-                    }
-                    Rewrite::TupleToUserset { tupleset, computed } => {
-                        if let Some(linking) = self
-                            .engine
-                            .model
-                            .type_definition(type_name)
-                            .and_then(|definition| {
-                                definition
-                                    .relations
-                                    .iter()
-                                    .find(|item| item.name == *tupleset)
-                            })
-                        {
-                            for direct in &linking.direct_types {
-                                if direct.relation.is_some() || direct.wildcard {
-                                    continue;
-                                }
-                                may_yield |= self.relation_may_yield_type_inner(
-                                    &direct.type_name,
-                                    computed,
-                                    wanted,
-                                    visiting,
-                                );
-                            }
-                        }
-                    }
-                    Rewrite::Union { .. }
-                    | Rewrite::Intersection { .. }
-                    | Rewrite::Difference { .. } => {}
-                });
-                may_yield
-            }
-            None => false,
-        };
-        visiting.remove(&key);
-        result
     }
 
     /// Every known object id of a type, from both subject and object positions.
@@ -952,28 +1168,6 @@ impl Resolver<'_> {
             }
         }
         ids.into_iter().collect()
-    }
-
-    /// Known concrete subjects of a type.
-    fn universe(&self, type_name: &str) -> BTreeSet<Subject> {
-        let mut subjects = BTreeSet::new();
-        let mut consider = |raw: &str| {
-            if let Ok(subject) = Subject::parse(raw)
-                && !subject.is_userset()
-                && !subject.is_wildcard()
-            {
-                subjects.insert(subject);
-            }
-        };
-        for raw in self.engine.store.subject_refs(type_name) {
-            consider(&raw);
-        }
-        for tuple in self.context {
-            if tuple.subject.type_name() == type_name {
-                consider(&tuple.subject.to_string_form());
-            }
-        }
-        subjects
     }
 
     pub(super) fn expand(
@@ -1049,7 +1243,7 @@ impl Resolver<'_> {
                 let parents: Vec<Value> = self
                     .tuples_for_object(object, tupleset)
                     .into_iter()
-                    .filter(|tuple| !tuple.subject.is_userset())
+                    .filter(|tuple| !tuple.subject.is_userset() && !tuple.subject.is_wildcard())
                     .map(|tuple| {
                         json!({ "userset": format!("{}#{computed}", tuple.subject.object) })
                     })
@@ -1094,180 +1288,449 @@ impl Resolver<'_> {
         }
     }
 
-    pub(super) fn trace(
+    // ------------------------------------------------------------------
+    // Trace / explain
+    // ------------------------------------------------------------------
+
+    pub(super) fn trace_root(
         &self,
         subject: &Subject,
         relation: &str,
         object: &Object,
-        visited: &[String],
-        budget: &mut usize,
+        max_nodes: usize,
+    ) -> (TraceNode, bool) {
+        self.reset_memo_for_subject(subject);
+        let mut budget = TraceBudget::new(max_nodes);
+        budget.try_take();
+        let mut active = Vec::new();
+        let root = self.trace_relation(
+            subject,
+            relation,
+            object,
+            "userset",
+            0,
+            &mut active,
+            0,
+            &mut budget,
+        );
+        (root, budget.truncated)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_relation(
+        &self,
+        subject: &Subject,
+        relation: &str,
+        object: &Object,
+        node_type: &str,
+        depth: usize,
+        active: &mut Vec<ObjectRelationKey>,
+        frames: usize,
+        budget: &mut TraceBudget,
     ) -> TraceNode {
+        if frames >= MAX_CHECK_FRAMES || depth >= self.limits.check_depth {
+            return TraceNode::new("limit", format!("{object}#{relation}"), false);
+        }
+        if active_contains(active, &object.type_name, &object.id, relation) {
+            return TraceNode::new("cycle", format!("{object}#{relation}"), false);
+        }
         let Some(definition) = self.engine.relation_definition(&object.type_name, relation) else {
             return TraceNode::new("sentinel", format!("{object}#{relation}"), false);
         };
+
+        let mut hit_cycle = false;
         let result = self
-            .check_at(subject, relation, object, visited)
+            .check_at(subject, relation, object, depth, active, &mut hit_cycle)
             .unwrap_or(false);
-        let mut node = TraceNode::new("userset", format!("{object}#{relation}"), result);
-        if *budget <= 1 {
-            *budget = 0;
-            return node;
-        }
-        *budget -= 1;
+        let mut node = TraceNode::new(node_type, format!("{object}#{relation}"), result);
+
+        let recursive = self
+            .engine
+            .info(&object.type_name, relation)
+            .is_some_and(|info| info.recursive);
+        active.push(ObjectRelationKey::new(
+            object.type_name.as_str(),
+            object.id.as_str(),
+            relation,
+        ));
 
         match &definition.rewrite {
             Rewrite::Union { children } | Rewrite::Intersection { children } => {
                 for child in children {
-                    if *budget == 0 {
+                    if !budget.try_take() {
                         break;
                     }
-                    node.children.push(
-                        self.trace_rewrite(subject, child, relation, object, visited, budget),
-                    );
+                    node.children.push(self.trace_rewrite(
+                        subject,
+                        child,
+                        relation,
+                        object,
+                        recursive,
+                        depth,
+                        active,
+                        true,
+                        frames + 1,
+                        budget,
+                    ));
                 }
             }
             Rewrite::Difference { base, subtract } => {
-                if *budget > 0 {
-                    node.children
-                        .push(self.trace_rewrite(subject, base, relation, object, visited, budget));
+                if budget.try_take() {
+                    node.children.push(self.trace_rewrite(
+                        subject,
+                        base,
+                        relation,
+                        object,
+                        recursive,
+                        depth,
+                        active,
+                        true,
+                        frames + 1,
+                        budget,
+                    ));
                 }
-                if *budget > 0 {
-                    node.children.push(
-                        self.trace_rewrite(subject, subtract, relation, object, visited, budget),
-                    );
+                if budget.try_take() {
+                    node.children.push(self.trace_rewrite(
+                        subject,
+                        subtract,
+                        relation,
+                        object,
+                        recursive,
+                        depth,
+                        active,
+                        false,
+                        frames + 1,
+                        budget,
+                    ));
                 }
             }
             Rewrite::This => {
-                let mut evidence = Vec::new();
-                for tuple in self.tuples_for_object(object, relation) {
-                    if tuple.subject == *subject || tuple.subject.is_wildcard() {
-                        evidence.push(TraceEvidence {
-                            subject_type: tuple.subject.type_name().to_string(),
-                            subject_id: tuple.subject.id().to_string(),
-                            relation: tuple.relation.clone(),
-                            object_type: tuple.object.type_name.clone(),
-                            object_id: tuple.object.id.clone(),
-                        });
-                    }
-                }
-                node.evidence = evidence;
-            }
-            Rewrite::Computed { .. } | Rewrite::TupleToUserset { .. } => {
-                let child = self.trace_rewrite(
-                    subject,
-                    &definition.rewrite,
-                    relation,
-                    object,
-                    visited,
-                    budget,
+                self.trace_direct_into(
+                    &mut node, subject, object, relation, depth, active, frames, budget,
                 );
-                node.children.push(child);
+                // Keep authoritative result (e.g. userset self-identity).
+                node.result = result;
+            }
+            Rewrite::Computed { relation: computed } => {
+                if budget.try_take() {
+                    node.children.push(self.trace_relation(
+                        subject,
+                        computed,
+                        object,
+                        "computed",
+                        depth,
+                        active,
+                        frames + 1,
+                        budget,
+                    ));
+                }
+            }
+            Rewrite::TupleToUserset { .. } => {
+                if budget.try_take() {
+                    node.children.push(self.trace_rewrite(
+                        subject,
+                        &definition.rewrite,
+                        relation,
+                        object,
+                        recursive,
+                        depth,
+                        active,
+                        true,
+                        frames + 1,
+                        budget,
+                    ));
+                }
             }
         }
+
+        active.pop();
         node
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn trace_rewrite(
         &self,
         subject: &Subject,
         rewrite: &Rewrite,
         relation: &str,
         object: &Object,
-        visited: &[String],
-        budget: &mut usize,
+        recursive: bool,
+        depth: usize,
+        active: &mut Vec<ObjectRelationKey>,
+        allow_extend: bool,
+        frames: usize,
+        budget: &mut TraceBudget,
     ) -> TraceNode {
+        if frames >= MAX_CHECK_FRAMES || depth >= self.limits.check_depth {
+            return TraceNode::new("limit", format!("{object}#{relation}"), false);
+        }
         match rewrite {
-            Rewrite::Computed { relation: computed } => {
-                let result = self
-                    .check_at(subject, computed, object, visited)
-                    .unwrap_or(false);
-                TraceNode::new("computed", format!("{object}#{computed}"), result)
-            }
+            Rewrite::Computed { relation: computed } => self.trace_relation(
+                subject,
+                computed,
+                object,
+                "computed",
+                depth,
+                active,
+                frames + 1,
+                budget,
+            ),
             Rewrite::TupleToUserset { tupleset, computed } => {
+                let mut hit_cycle = false;
+                let result = self
+                    .eval(
+                        rewrite,
+                        subject,
+                        object,
+                        relation,
+                        recursive,
+                        depth,
+                        active,
+                        allow_extend,
+                        &mut hit_cycle,
+                    )
+                    .unwrap_or(false);
                 let mut node = TraceNode::new(
                     "tuple_to_userset",
                     format!("{computed} from {tupleset}"),
-                    false,
+                    result,
                 );
+                let next_depth = if allow_extend && recursive {
+                    depth + 1
+                } else {
+                    depth
+                };
                 for tuple in self.tuples_for_object(object, tupleset) {
-                    if *budget == 0 {
-                        break;
-                    }
-                    if tuple.subject.is_userset() {
+                    if tuple.subject.is_userset() || tuple.subject.is_wildcard() {
                         continue;
                     }
-                    *budget -= 1;
-                    let child =
-                        self.trace(subject, computed, &tuple.subject.object, visited, budget);
-                    node.result |= child.result;
+                    if !budget.try_take() {
+                        break;
+                    }
+                    let child = self.trace_relation(
+                        subject,
+                        computed,
+                        &tuple.subject.object,
+                        "userset",
+                        next_depth,
+                        active,
+                        frames + 1,
+                        budget,
+                    );
                     node.children.push(child);
                 }
                 node
             }
             Rewrite::This => {
                 let mut node = TraceNode::new("direct", "direct grant", false);
-                for tuple in self.tuples_for_object(object, relation) {
-                    if tuple.subject == *subject {
-                        node.result = true;
-                    }
-                    if tuple.subject == *subject || tuple.subject.is_wildcard() {
-                        node.evidence.push(TraceEvidence {
-                            subject_type: tuple.subject.type_name().to_string(),
-                            subject_id: tuple.subject.id().to_string(),
-                            relation: tuple.relation.clone(),
-                            object_type: tuple.object.type_name.clone(),
-                            object_id: tuple.object.id.clone(),
-                        });
-                    }
-                }
+                self.trace_direct_into(
+                    &mut node, subject, object, relation, depth, active, frames, budget,
+                );
                 node
             }
             Rewrite::Union { children } | Rewrite::Intersection { children } => {
+                let is_union = matches!(rewrite, Rewrite::Union { .. });
+                let mut hit_cycle = false;
+                let result = self
+                    .eval(
+                        rewrite,
+                        subject,
+                        object,
+                        relation,
+                        recursive,
+                        depth,
+                        active,
+                        allow_extend,
+                        &mut hit_cycle,
+                    )
+                    .unwrap_or(false);
                 let mut node = TraceNode::new(
-                    if matches!(rewrite, Rewrite::Union { .. }) {
-                        "union"
-                    } else {
-                        "intersection"
-                    },
+                    if is_union { "union" } else { "intersection" },
                     "combined",
-                    false,
+                    result,
                 );
                 for child in children {
-                    if *budget == 0 {
+                    if !budget.try_take() {
                         break;
                     }
-                    *budget -= 1;
-                    node.children.push(
-                        self.trace_rewrite(subject, child, relation, object, visited, budget),
-                    );
+                    node.children.push(self.trace_rewrite(
+                        subject,
+                        child,
+                        relation,
+                        object,
+                        recursive,
+                        depth,
+                        active,
+                        allow_extend,
+                        frames + 1,
+                        budget,
+                    ));
                 }
-                node.result = node.children.iter().any(|child| child.result);
                 node
             }
             Rewrite::Difference { base, subtract } => {
-                let mut node = TraceNode::new("difference", "exclusion", false);
-                if *budget > 0 {
-                    *budget -= 1;
-                    let base_node =
-                        self.trace_rewrite(subject, base, relation, object, visited, budget);
-                    node.result = base_node.result;
-                    node.children.push(base_node);
+                let mut hit_cycle = false;
+                let result = self
+                    .eval(
+                        rewrite,
+                        subject,
+                        object,
+                        relation,
+                        recursive,
+                        depth,
+                        active,
+                        allow_extend,
+                        &mut hit_cycle,
+                    )
+                    .unwrap_or(false);
+                let mut node = TraceNode::new("difference", "exclusion", result);
+                if budget.try_take() {
+                    node.children.push(self.trace_rewrite(
+                        subject,
+                        base,
+                        relation,
+                        object,
+                        recursive,
+                        depth,
+                        active,
+                        allow_extend,
+                        frames + 1,
+                        budget,
+                    ));
                 }
-                if *budget > 0 {
-                    *budget -= 1;
-                    let subtract_node =
-                        self.trace_rewrite(subject, subtract, relation, object, visited, budget);
-                    node.result &= !subtract_node.result;
-                    node.children.push(subtract_node);
+                if budget.try_take() {
+                    node.children.push(self.trace_rewrite(
+                        subject,
+                        subtract,
+                        relation,
+                        object,
+                        recursive,
+                        depth,
+                        active,
+                        false,
+                        frames + 1,
+                        budget,
+                    ));
                 }
                 node
             }
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_direct_into(
+        &self,
+        node: &mut TraceNode,
+        subject: &Subject,
+        object: &Object,
+        relation: &str,
+        depth: usize,
+        active: &mut Vec<ObjectRelationKey>,
+        frames: usize,
+        budget: &mut TraceBudget,
+    ) {
+        let tuples = self.tuples_for_object(object, relation);
+        for tuple in &tuples {
+            let direct_match = tuple.subject == *subject;
+            let wildcard_match = tuple.subject.is_wildcard()
+                && tuple.subject.type_name() == subject.type_name()
+                && !subject.is_wildcard()
+                && !subject.is_userset();
+            if direct_match || wildcard_match {
+                node.result = true;
+                node.evidence.push(trace_evidence(tuple));
+            }
+        }
+        let mut tracing_children = true;
+        for tuple in &tuples {
+            let Some(target_relation) = &tuple.subject.relation else {
+                continue;
+            };
+            let target = Object::new(tuple.subject.type_name(), tuple.subject.id());
+            let compatible = self
+                .engine
+                .info(&target.type_name, target_relation)
+                .is_none_or(|info| info.closure_compatible);
+            let next_depth = if compatible { depth } else { depth + 1 };
+            let mut hit_cycle = false;
+            let userset_ok = self
+                .check_at(
+                    subject,
+                    target_relation,
+                    &target,
+                    next_depth,
+                    active,
+                    &mut hit_cycle,
+                )
+                .unwrap_or(false);
+            if userset_ok {
+                node.result = true;
+                node.evidence.push(trace_evidence(tuple));
+            }
+            if tracing_children {
+                if budget.try_take() {
+                    let child = self.trace_relation(
+                        subject,
+                        target_relation,
+                        &target,
+                        "userset",
+                        next_depth,
+                        active,
+                        frames + 1,
+                        budget,
+                    );
+                    node.children.push(child);
+                } else {
+                    tracing_children = false;
+                }
+            }
+        }
+    }
 }
 
-fn extend_visited(visited: &[String], key: &str) -> Vec<String> {
-    let mut next = visited.to_vec();
-    next.push(key.to_string());
-    next
+fn trace_evidence(tuple: &Tuple) -> TraceEvidence {
+    TraceEvidence {
+        subject_type: tuple.subject.type_name().to_string(),
+        subject_id: tuple.subject.id().to_string(),
+        relation: tuple.relation.clone(),
+        object_type: tuple.object.type_name.clone(),
+        object_id: tuple.object.id.clone(),
+    }
+}
+
+fn active_contains(
+    active: &[ObjectRelationKey],
+    object_type: &str,
+    object_id: &str,
+    relation: &str,
+) -> bool {
+    active.iter().any(|entry| {
+        entry.object_type == object_type
+            && entry.object_id == object_id
+            && entry.relation == relation
+    })
+}
+
+/// Canonical `list_subjects` ordering: wildcards first, then canonical string
+/// ascending.
+fn cmp_subject_order(left: &Subject, right: &Subject) -> Ordering {
+    right
+        .is_wildcard()
+        .cmp(&left.is_wildcard())
+        .then_with(|| left.to_string_form().cmp(&right.to_string_form()))
+}
+
+fn after_subject_cursor(subject: &Subject, after: &str) -> bool {
+    if after.is_empty() {
+        return true;
+    }
+    if let Ok(cursor) = Subject::parse(after) {
+        cmp_subject_order(subject, &cursor) == Ordering::Greater
+    } else {
+        let cursor_wildcard = after == "*";
+        match cursor_wildcard.cmp(&subject.is_wildcard()) {
+            Ordering::Equal => subject.to_string_form().as_str() > after,
+            other => other == Ordering::Greater,
+        }
+    }
 }

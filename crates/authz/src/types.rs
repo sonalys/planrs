@@ -36,6 +36,11 @@ impl Object {
                 "object `{value}` must have a type and an id"
             )));
         }
+        if type_name.contains('#') || id.contains('#') {
+            return Err(Error::invalid_input(format!(
+                "object `{value}` must not contain `#`"
+            )));
+        }
         Ok(Self::new(type_name, id))
     }
 
@@ -110,14 +115,22 @@ impl Subject {
                         "subject `{value}` has an empty userset relation"
                     )));
                 }
+                if relation.contains('#') {
+                    return Err(Error::invalid_input(format!(
+                        "subject `{value}` must not contain multiple `#` separators"
+                    )));
+                }
                 (object, Some(relation.to_string()))
             }
             None => (value, None),
         };
-        Ok(Self {
-            object: Object::parse(object_part)?,
-            relation,
-        })
+        let object = Object::parse(object_part)?;
+        if object.is_wildcard() && relation.is_some() {
+            return Err(Error::invalid_input(format!(
+                "subject `{value}` cannot combine a wildcard with a userset relation"
+            )));
+        }
+        Ok(Self { object, relation })
     }
 
     pub fn type_name(&self) -> &str {
@@ -129,7 +142,7 @@ impl Subject {
     }
 
     pub fn is_wildcard(&self) -> bool {
-        self.object.is_wildcard()
+        self.relation.is_none() && self.object.is_wildcard()
     }
 
     pub fn is_userset(&self) -> bool {
@@ -197,6 +210,9 @@ impl RelationshipTuple {
     }
 
     pub(crate) fn parsed(&self) -> Result<(Subject, &str, Object)> {
+        if self.relation.is_empty() {
+            return Err(Error::invalid_input("tuple relation must not be empty"));
+        }
         Ok((self.subject()?, self.relation.as_str(), self.object()?))
     }
 }

@@ -151,7 +151,7 @@ impl Rewrite {
         }
     }
 
-    /// True when the rewrite has a positive direct assignment.
+    /// True when the rewrite contains a direct assignment (`Rewrite::This`).
     pub fn has_direct(&self) -> bool {
         match self {
             Self::This => true,
@@ -159,7 +159,7 @@ impl Rewrite {
             Self::Union { children } | Self::Intersection { children } => {
                 children.iter().any(Self::has_direct)
             }
-            Self::Difference { base, .. } => base.has_direct(),
+            Self::Difference { base, subtract } => base.has_direct() || subtract.has_direct(),
         }
     }
 
@@ -349,11 +349,20 @@ impl Model {
         }
 
         let mut error: Option<Error> = None;
+        let mut this_count = 0usize;
         relation.rewrite.walk(&mut |rewrite| {
             if error.is_some() {
                 return;
             }
             match rewrite {
+                Rewrite::This => {
+                    this_count += 1;
+                    if this_count > 1 {
+                        error = Some(Error::invalid_model(format!(
+                            "{at} cannot contain more than one direct assignment `[...]`"
+                        )));
+                    }
+                }
                 Rewrite::Computed { relation: name } => {
                     if !definition.relations.iter().any(|item| &item.name == name) {
                         error = Some(Error::invalid_model(format!(
@@ -372,6 +381,13 @@ impl Model {
                         )));
                         return;
                     };
+                    if !matches!(linking.rewrite, Rewrite::This) {
+                        error = Some(Error::invalid_model(format!(
+                            "{at} uses `{computed} from {tupleset}` but `{}#{tupleset}` must be a direct relation",
+                            definition.name
+                        )));
+                        return;
+                    }
                     let target_types: Vec<&DirectTypeRef> = linking
                         .direct_types
                         .iter()
@@ -403,27 +419,26 @@ impl Model {
                         )));
                     }
                 }
-                Rewrite::This
-                | Rewrite::Union { .. }
-                | Rewrite::Intersection { .. }
-                | Rewrite::Difference { .. } => {}
+                Rewrite::Union { children } => {
+                    if children.is_empty() {
+                        error = Some(Error::invalid_model(format!("{at} has an empty union")));
+                    }
+                }
+                Rewrite::Intersection { children } => {
+                    if children.is_empty() {
+                        error = Some(Error::invalid_model(format!(
+                            "{at} has an empty intersection"
+                        )));
+                    }
+                }
+                Rewrite::Difference { .. } => {}
             }
         });
         if let Some(error) = error {
             return Err(error);
         }
 
-        // A relation that is only `[user]` is fine; a relation with an empty
-        // union or intersection would silently deny everything, so reject it.
-        match &relation.rewrite {
-            Rewrite::Union { children } if children.is_empty() => {
-                Err(Error::invalid_model(format!("{at} has an empty union")))
-            }
-            Rewrite::Intersection { children } if children.is_empty() => Err(Error::invalid_model(
-                format!("{at} has an empty intersection"),
-            )),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
     /// Reject cycles made only of computed relations.

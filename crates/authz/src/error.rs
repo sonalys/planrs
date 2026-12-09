@@ -67,33 +67,3 @@ impl From<serde_json::Error> for Error {
         Self::InvalidInput(error.to_string())
     }
 }
-
-/// A validation error carrying an OpenFGA-compatible error code.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidationError {
-    pub code: u16,
-    pub message: String,
-}
-
-impl ValidationError {
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            code: 2000,
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for ValidationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ValidationError {}
-
-impl From<ValidationError> for Error {
-    fn from(error: ValidationError) -> Self {
-        Self::InvalidInput(error.message)
-    }
-}
