@@ -32,6 +32,7 @@ export {
   canAddNodeKind,
   canConnectPorts,
   canMoveActionNode,
+  canReachNode,
   connectNodes,
   connectPorts,
   convertFormulaToRules,
@@ -52,5 +53,6 @@ export {
   createNodeFromWireDrop,
   type DroppableStep,
   droppableStepsForPort,
+  type FlowPaletteGroup,
 } from './flowGraphWireDrop'
 export { nodeSummary, summarizeMapListChain } from './flowSummaries'

@@ -219,7 +219,7 @@ describe('AutomationFlowEditor', () => {
     }
 
     const onsave = vi.fn((_draft: RulesDraft) => true)
-    const onchange = vi.fn((_edited: RulesDraft) => {})
+    const onchange = vi.fn((_edited: RulesDraft | null) => {})
     const oncancel = vi.fn()
 
     const { container } = render(AutomationFlowEditor, {
@@ -239,14 +239,14 @@ describe('AutomationFlowEditor', () => {
     // Shows live Runs offline badge from WASM analysis
     expect(screen.getByText('Runs offline')).toBeInTheDocument()
 
-    // Select the Set Value node -> opens Inspector with NO Available Data wall and NO If/Else toggle
+    // Select the `#Summary` write-gate reference block -> opens Inspector with NO Available Data wall and NO If/Else toggle
     const actionCell = container.querySelector<HTMLElement>(
       '[data-category="action"]',
     )
-    if (!actionCell) throw new Error('expected Set Value cell')
+    if (!actionCell) throw new Error('expected Set #Summary cell')
     await fireEvent.click(actionCell)
     const inspector = screen.getByRole('complementary', {
-      name: /Inspector: Set Value/,
+      name: /Inspector: Set #Summary/,
     })
     expect(within(inspector).queryByText('Available Data')).toBeNull()
     expect(
@@ -483,7 +483,7 @@ describe('AutomationFlowEditor', () => {
       ],
     }
 
-    const onchange = vi.fn((_edited: RulesDraft) => {})
+    const onchange = vi.fn((_edited: RulesDraft | null) => {})
     const { container } = render(AutomationFlowEditor, {
       props: {
         draft: scheduled,
@@ -524,11 +524,11 @@ describe('AutomationFlowEditor', () => {
     })
     expect(within(txInspector).getByLabelText('Operation')).toHaveValue('sum')
 
-    // Add a Plugin Call step via `+ Plugin` and connect scheduled Trigger `When` -> Plugin Call `When`
+    // Add a Plugin Call step directly via `+ Plugin` (`slack.post`) and connect scheduled Trigger `When` -> Plugin Call `When`
     await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
     const palette2 = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
-      within(palette2).getByRole('button', { name: /Plugin Call/ }),
+      within(palette2).getByRole('button', { name: /slack\.post/ }),
     )
     const callCard = container.querySelector<HTMLElement>(
       '[data-category="plugin"]',
@@ -651,7 +651,7 @@ describe('AutomationFlowEditor', () => {
       ],
     }
 
-    const onchange = vi.fn((_edited: RulesDraft) => {})
+    const onchange = vi.fn((_edited: RulesDraft | null) => {})
     const { container } = render(AutomationFlowEditor, {
       props: {
         draft: twoSteps,
@@ -678,7 +678,7 @@ describe('AutomationFlowEditor', () => {
     const firstId = firstAction.dataset.nodeId
     await fireEvent.click(firstAction)
     const inspector = screen.getByRole('complementary', {
-      name: /Inspector: Set Value/,
+      name: /Inspector: Set #Summary/,
     })
     expect(
       within(inspector).getByRole('button', { name: /^"?First"? string/ }),
@@ -806,7 +806,7 @@ describe('AutomationFlowEditor', () => {
         ],
       }
 
-      const onchange = vi.fn((_edited: RulesDraft) => {})
+      const onchange = vi.fn((_edited: RulesDraft | null) => {})
       const { container, unmount } = render(AutomationFlowEditor, {
         props: {
           draft,
@@ -1081,7 +1081,7 @@ describe('AutomationFlowEditor', () => {
       ],
     }
 
-    const onchange = vi.fn((_edited: RulesDraft) => {})
+    const onchange = vi.fn((_edited: RulesDraft | null) => {})
     const { container, rerender } = render(AutomationFlowEditor, {
       props: {
         draft: initial,
@@ -1263,11 +1263,11 @@ describe('AutomationFlowEditor', () => {
     const setId = setNode.dataset.nodeId ?? ''
     await fireEvent.click(setNode)
     const setInspector = screen.getByRole('complementary', {
-      name: /Inspector: Set Value/,
+      name: /Inspector: Set #Summary/,
     })
     expect(within(setInspector).queryByText('Available Data')).toBeNull()
     const setValuePort = setNode.querySelector<HTMLButtonElement>(
-      '.flow-port-in[data-port-id="value"]',
+      '.flow-port-in[data-port-id="set"]',
     )
     if (!setValuePort) throw new Error('expected Set Value input port')
     await fireEvent.click(setValuePort)
@@ -1409,6 +1409,12 @@ describe('AutomationFlowEditor', () => {
     if (!gateCard?.dataset.nodeId) throw new Error('expected Logic Gate card')
     const gateId = gateCard.dataset.nodeId
 
+    const trimCard = container.querySelector<HTMLElement>(
+      '[data-category="transform"]',
+    )
+    if (!trimCard?.dataset.nodeId) throw new Error('expected Trim transform card')
+    const trimId = trimCard.dataset.nodeId
+
     const clickPort = async (nid: string, side: 'in' | 'out', pid: string) => {
       const btn = container.querySelector<HTMLButtonElement>(
         `[data-port-node-id="${nid}"][data-port-side="${side}"][data-port-id="${pid}"]`,
@@ -1416,6 +1422,19 @@ describe('AutomationFlowEditor', () => {
       if (!btn) throw new Error(`missing port ${nid}:${side}:${pid}`)
       await fireEvent.click(btn)
     }
+    // FR-AUTO-267: thread `When` causality through Trim -> (cond1, cond2) -> OR -> Set
+    // (removing the direct Trim.then -> Set.gate bypass wire via its disconnect button).
+    const trimToSetDisconnect = container.querySelector<HTMLButtonElement>(
+      `[data-disconnect-edge-id*="bool:${trimId}:then->${setId}:gate"]`,
+    )
+    if (!trimToSetDisconnect) {
+      throw new Error('expected disconnect button for Trim -> Set wire')
+    }
+    await fireEvent.click(trimToSetDisconnect)
+    await clickPort(trimId, 'out', 'then')
+    await clickPort(cond1Id, 'in', 'gate')
+    await clickPort(trimId, 'out', 'then')
+    await clickPort(cond2Id, 'in', 'gate')
     await clickPort(cond1Id, 'out', 'out')
     await clickPort(gateId, 'in', 'in:0')
     await clickPort(cond2Id, 'out', 'out')
@@ -1460,7 +1479,7 @@ describe('AutomationFlowEditor', () => {
     expect(screen.getByText(/Shared trigger branch:/i)).toBeInTheDocument()
     await fireEvent.click(setNode)
     const sharedSetInspector = screen.getByRole('complementary', {
-      name: /Inspector: Set Value/,
+      name: /Inspector: Set #Summary/,
     })
     expect(
       within(sharedSetInspector).queryByRole('button', {
@@ -1556,7 +1575,7 @@ describe('AutomationFlowEditor', () => {
         ],
       }
 
-      const onchange = vi.fn((_edited: RulesDraft) => {})
+      const onchange = vi.fn((_edited: RulesDraft | null) => {})
       const { container } = render(AutomationFlowEditor, {
         props: {
           draft: scheduled,
@@ -1571,14 +1590,14 @@ describe('AutomationFlowEditor', () => {
         },
       })
 
-      // Open `+ Plugin` (8) on bottom Block Add Bar -> pick Plugin Query
+      // Open `+ Plugin` (7) on bottom Block Add Bar -> pick direct installed query `weather.current`
       const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
       await fireEvent.click(
         within(blockBar).getByRole('button', { name: 'Add Plugin' }),
       )
       const pal = screen.getByRole('dialog', { name: 'Add step' })
       await fireEvent.click(
-        within(pal).getByRole('button', { name: /Plugin Query/ }),
+        within(pal).getByRole('button', { name: /weather\.current/ }),
       )
 
       const pqInspector = screen.getByRole('complementary', {
@@ -1620,7 +1639,7 @@ describe('AutomationFlowEditor', () => {
         `[data-port-node-id="${pqCard.dataset.nodeId}"][data-port-side="out"][data-port-id="out"]`,
       )
       const setVal = container.querySelector<HTMLButtonElement>(
-        `[data-port-node-id="${setCard.dataset.nodeId}"][data-port-side="in"][data-port-id="value"]`,
+        `[data-port-node-id="${setCard.dataset.nodeId}"][data-port-side="in"][data-port-id="set"]`,
       )
       if (!pqOut || !setVal)
         throw new Error('expected pq out and set value ports')
@@ -1882,7 +1901,7 @@ describe('AutomationFlowEditor', () => {
 
       const badges = [
         ...container.querySelectorAll<HTMLElement>(
-          '.flow-node .flow-type-badge',
+          '.flow-node .flow-type-badge, .flow-node .flow-port-type',
         ),
       ]
       expect(badges.some((b) => b.textContent?.trim() === 'checklist')).toBe(
@@ -1892,10 +1911,10 @@ describe('AutomationFlowEditor', () => {
         false,
       )
       expect(
-        badges.some(
-          (b) =>
-            b.getAttribute('title') ===
-            'Type: []{ checked: bool, label: string }',
+        badges.some((b) =>
+          (b.getAttribute('title') ?? '').includes(
+            '[]{ checked: bool, label: string }',
+          ),
         ),
       ).toBe(true)
 
@@ -2258,7 +2277,7 @@ describe('AutomationFlowEditor', () => {
     expect(actionCard).toHaveClass('has-error')
     expect(actionCard?.querySelector('.flow-port.port-error')).not.toBeNull()
     const inspector = screen.getByRole('complementary', {
-      name: /Inspector: Set Value/,
+      name: /Inspector: Set #/,
     })
     expect(inspector.querySelectorAll('.flow-validation-item-btn').length).toBe(
       1,
@@ -2272,7 +2291,7 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(saveBtn)
     expect(actionCard).toHaveAttribute('aria-selected', 'true')
     expect(
-      screen.getByRole('complementary', { name: /Inspector: Set Value/ }),
+      screen.getByRole('complementary', { name: /Inspector: Set #/ }),
     ).toBeInTheDocument()
 
     // Rhai & Diagnostics holds a single deduplicated list
@@ -2560,7 +2579,7 @@ describe('AutomationFlowEditor', () => {
         ],
       }
 
-      const onchange = vi.fn((_edited: RulesDraft) => {})
+      const onchange = vi.fn((_edited: RulesDraft | null) => {})
       const { container } = render(AutomationFlowEditor, {
         props: {
           draft: baseDraft,
@@ -2797,11 +2816,11 @@ describe('AutomationFlowEditor', () => {
         },
       })
 
-      // 1. Add Plugin Query and connect Schedule Trigger -> Plugin Query.When
+      // 1. Add direct Plugin Query `weather.current` and connect Schedule Trigger -> Plugin Query.When
       await fireEvent.click(screen.getByRole('button', { name: /Plugin/ }))
       const pluginMenu = screen.getByRole('dialog', { name: 'Add step' })
       await fireEvent.click(
-        within(pluginMenu).getByRole('button', { name: /Plugin Query/ }),
+        within(pluginMenu).getByRole('button', { name: /weather\.current/ }),
       )
       const pqCard = container.querySelector<HTMLElement>(
         '[data-category="plugin"]',
@@ -3193,5 +3212,263 @@ describe('AutomationFlowEditor', () => {
     } finally {
       vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
     }
+  })
+
+  // FR-AUTO-267 (DR-0089): Root-canvas `If / Else` inspector shows `Condition` for its
+  // predicate section (distinct from causality `When`), and `+ Add new condition` on a
+  // root-canvas `AND` gate inherits the sibling condition's upstream `When` wire.
+  it('labels root-canvas If / Else predicate as Condition in the inspector and inherits upstream When when adding a condition to a gate (FR-AUTO-267)', async () => {
+    const initial: RulesDraft = {
+      id: 'editor-267',
+      name: 'Root If/Else & Gate Causality',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [
+            `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/> == &quot;Open&quot;</expression>`,
+          ],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Ready&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // 1. Add root-canvas `If / Else` via Add Transform -> inspector labels predicate port `Condition`
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Transform' }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /If \/ Else/i },
+      ),
+    )
+    const ifInspector = screen.getByRole('complementary', {
+      name: /Inspector: If \/ Else/,
+    })
+    expect(ifInspector.textContent ?? '').toContain(
+      'Wire a Condition or Logic Gate into the Condition port',
+    )
+
+    // 2. Splice `Match All (AND)` onto `Condition -> Set Value`, then click `+ Add new condition`
+    //    in the Logic Gate inspector -> new Condition inherits `Trigger -> Condition.When` automatically!
+    const setCard = container.querySelector<HTMLElement>(
+      '[data-category="action"]',
+    )
+    const trigCard = container.querySelector<HTMLElement>(
+      '[data-category="trigger"]',
+    )
+    if (!setCard?.dataset.nodeId || !trigCard?.dataset.nodeId) {
+      throw new Error('expected trigger and set cards')
+    }
+    const plusBtn = container.querySelector<HTMLButtonElement>(
+      `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setCard.dataset.nodeId}"][data-to-port="gate"]`,
+    )
+    if (!plusBtn) throw new Error('expected bool + button into Set')
+    await fireEvent.click(plusBtn)
+    await fireEvent.click(
+      within(
+        screen.getByRole('dialog', { name: 'Insert step on wire' }),
+      ).getByRole('button', { name: /Match All \(AND\)/i }),
+    )
+    const gateInspector = screen.getByRole('complementary', {
+      name: /Inspector: Match All \(AND\)/,
+    })
+    await fireEvent.click(
+      within(gateInspector).getByRole('button', { name: /Add new condition/i }),
+    )
+    const condCards = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="condition"]'),
+    ]
+    expect(condCards).toHaveLength(2)
+    for (const cc of condCards) {
+      expect(
+        container.querySelector(
+          `[data-edge-id*="bool:${trigCard.dataset.nodeId}:out->${cc.dataset.nodeId}:gate"]`,
+        ),
+        `expected Trigger -> ${cc.dataset.nodeId}:gate`,
+      ).not.toBeNull()
+    }
+  })
+
+  // FR-AUTO-270: Full keyboard-only node editing (Enter focuses Inspector control, Escape returns to canvas card for Arrow nav)
+  it('supports keyboard-only node editing: Enter moves focus into FlowInspector and Escape returns focus to the canvas card (FR-AUTO-270)', async () => {
+    const initial: RulesDraft = {
+      id: 'kbd-only-flow',
+      name: 'Keyboard flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Ready&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const trigCard = container.querySelector<HTMLElement>(
+      '[data-category="trigger"]',
+    )
+    const actionCard = container.querySelector<HTMLElement>(
+      '[data-category="action"]',
+    )
+    if (!trigCard || !actionCard) throw new Error('expected trigger and action cards')
+
+    // 1. Focus the action card and press Enter -> selects card and moves focus INTO FlowInspector's first control!
+    actionCard.focus()
+    expect(document.activeElement).toBe(actionCard)
+    await fireEvent.keyDown(actionCard, { key: 'Enter' })
+    const inspector = screen.getByRole('complementary', {
+      name: /Inspector: Set #Summary/,
+    })
+    expect(inspector.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).not.toBe(actionCard)
+
+    // 2. Press Escape inside FlowInspector -> returns keyboard focus to the selected card on the canvas (keeping inspector docked)!
+    const activeControl = document.activeElement as HTMLElement
+    await fireEvent.keyDown(activeControl, { key: 'Escape' })
+    expect(document.activeElement).toBe(actionCard)
+    expect(
+      screen.getByRole('complementary', { name: /Inspector: Set #Summary/ }),
+    ).toBeInTheDocument()
+
+    // 3. ArrowLeft moves forth to the neighboring card on the canvas, and Enter focuses THAT card's inspector!
+    await fireEvent.keyDown(actionCard, { key: 'ArrowLeft' })
+    expect(document.activeElement).not.toBe(actionCard)
+    const movedCard = document.activeElement as HTMLElement
+    expect(movedCard.getAttribute('role')).toBe('gridcell')
+    await fireEvent.keyDown(movedCard, { key: 'Enter' })
+    const nextInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    expect(nextInspector.contains(document.activeElement)).toBe(true)
+  })
+
+  // FR-AUTO-035: Never marks untouched existing or brand-new automations as unsaved on mount,
+  // clears unsaved state on Undo-to-baseline and after Save.
+  it('never fires onchange on untouched mount (existing or new), emits edited draft on change, and clears with null on undo-to-baseline and Save (FR-AUTO-035)', async () => {
+    // 1. Existing legacy flow (migrated on mount) must NOT emit onchange before user edits!
+    const existing: RulesDraft = {
+      id: 'clean-existing',
+      name: 'Clean existing',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Ready&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const onchangeExisting = vi.fn((_edited: RulesDraft | null) => {})
+    const onsaveExisting = vi.fn(() => true)
+    const view1 = render(AutomationFlowEditor, {
+      props: {
+        draft: existing,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: onsaveExisting,
+        onchange: onchangeExisting,
+        oncancel: vi.fn(),
+      },
+    })
+
+    expect(onchangeExisting).not.toHaveBeenCalled()
+
+    // Editing Name emits non-null draft; reverting Name back to original emits `null`!
+    const nameInput = screen.getByRole('textbox', { name: 'Name' })
+    await fireEvent.input(nameInput, { target: { value: 'Clean existing edited' } })
+    expect(onchangeExisting).toHaveBeenCalled()
+    expect(onchangeExisting.mock.calls.at(-1)?.[0]).not.toBeNull()
+
+    await fireEvent.input(nameInput, { target: { value: 'Clean existing' } })
+    expect(onchangeExisting.mock.calls.at(-1)?.[0]).toBeNull()
+
+    // Edit again and Save -> emits `null` and stays clean across prop rerender!
+    await fireEvent.input(nameInput, { target: { value: 'Saved name' } })
+    expect(onchangeExisting.mock.calls.at(-1)?.[0]?.name).toBe('Saved name')
+    await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
+    expect(onsaveExisting).toHaveBeenCalledOnce()
+    expect(onchangeExisting.mock.calls.at(-1)?.[0]).toBeNull()
+    const callsAfterSave = onchangeExisting.mock.calls.length
+    await view1.rerender({
+      draft: { ...existing, name: 'Saved name' },
+      page: DOC,
+      pageTitle: 'Launch',
+      canEdit: true,
+      analyze: analyzeDraft,
+      context: contextFor,
+      onsave: onsaveExisting,
+      onchange: onchangeExisting,
+      oncancel: vi.fn(),
+    })
+    expect(onchangeExisting.mock.calls.length).toBe(callsAfterSave)
+    view1.unmount()
+
+    // 2. Brand-new automation (`creating: true`) must NOT emit onchange on mount!
+    const onchangeNew = vi.fn((_edited: RulesDraft | null) => {})
+    const view2 = render(AutomationFlowEditor, {
+      props: {
+        draft: newRulesDraft('brand-new'),
+        page: DOC,
+        pageTitle: 'Launch',
+        creating: true,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        onchange: onchangeNew,
+        oncancel: vi.fn(),
+      },
+    })
+    expect(onchangeNew).not.toHaveBeenCalled()
+    view2.unmount()
   })
 })

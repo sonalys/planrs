@@ -900,4 +900,31 @@ describe('AutomationsPage', () => {
       screen.queryByText(/New automations use the visual flow editor/i),
     ).toBeNull()
   })
+
+  // FR-AUTO-035: opening an existing flow automation and navigating Back without editing
+  // does not emit `onchangerules` and never shows "Has changes you did not save".
+  it('never marks an untouched flow automation as having unsaved changes when returning to the list (FR-AUTO-035)', async () => {
+    const onchangerules = vi.fn()
+    const rulesDraft = {
+      id: 'r-clean',
+      name: 'Clean flow',
+      enabled: true,
+      rules: [{ on: '', if: [], actions: [] }],
+    }
+    const { onlist } = setup({
+      rules: rulesDraft,
+      page: '11111111-1111-4111-8111-111111111111',
+      analyzeRules: () => ({ analysis: null, problems: [], listing: '' }),
+      rulesContext: () => ({ env: {}, labels: {} }),
+      onsaverules: vi.fn(() => true),
+      onchangerules,
+    })
+
+    expect(onchangerules).not.toHaveBeenCalled()
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Back to the automations' }),
+    )
+    expect(onlist).toHaveBeenCalledOnce()
+    expect(onchangerules).not.toHaveBeenCalled()
+  })
 })

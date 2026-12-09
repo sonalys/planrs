@@ -26,6 +26,7 @@
     closeEditor,
     completeExpressionOf,
     editAutomation,
+    hasKeptRules,
     hasUnsavedChanges,
     keepUnsaved,
     keepUnsavedRules,
@@ -411,6 +412,7 @@
           {rulesContext}
           onsaverules={saveRules}
           onchangerules={keepUnsavedRules}
+          restoredRules={hasKeptRules()}
           restored={keptDraft()}
           unsaved={hasUnsavedChanges}
           creating={automationsState.creating}

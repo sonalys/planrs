@@ -46,8 +46,10 @@
       labels: ExpressionLabels
     }
     onsaverules?: (draft: RulesDraft) => boolean
-    /** The rules editor tells what it holds after each change (FR-AUTO-035). */
-    onchangerules?: (edited: RulesDraft) => void
+    /** The rules editor tells what it holds after each change, or `null` when clean (FR-AUTO-035). */
+    onchangerules?: (edited: RulesDraft | null) => void
+    /** True when the open rules draft was restored from unsaved changes (FR-AUTO-035). */
+    restoredRules?: boolean
     /** The draft as it was left with unsaved changes (FR-AUTO-035). */
     restored?: AutomationDraft | null
     /** Whether an automation of the list has changes that are not saved. */
@@ -108,6 +110,7 @@
     rulesContext,
     onsaverules,
     onchangerules,
+    restoredRules = false,
     restored = null,
     unsaved,
     creating,
@@ -291,6 +294,7 @@
           {preview}
           onsave={onsaverules}
           onchange={onchangerules}
+          restored={restoredRules}
           {onlist}
           {oncancel}
         />

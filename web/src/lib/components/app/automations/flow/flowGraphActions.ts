@@ -28,10 +28,13 @@ import {
   incomingBoolEdges,
   insertBridgeConditionBetween,
   insertStepOnEdge,
+  isControlFlowEdge,
+  isReferenceWriteGate,
   type LogicGateOp,
   type MapListNode,
   moveActionNode,
   type NodePosition,
+  referenceWriteActionKind,
   removeMapPassInput,
   removeNode,
   renameMapPassInput,
@@ -45,6 +48,7 @@ import {
   upstreamTriggerIds,
   type ValueRef,
   valueRefCanonicalKey,
+  valueRefToRuleTarget,
 } from '@/lib/models/automations/flowGraph'
 import { NODE_WIDTH, snapToFlowGrid } from '@/lib/models/automations/flowLayout'
 import type { FlowUndoHistory } from './flowUndoHistory.svelte'
@@ -158,9 +162,17 @@ export function detectCollisionNodeIds(
       entry.actionIds.map((aid, idx) => ({ nodeId: aid, actionIndex: idx }))
     for (const site of sites) {
       const node = graph.nodes[site.nodeId]
-      if (node?.kind !== 'set') continue
-      const effTarget = effectiveActionTarget(graph, node, values)
-      if (!effTarget || 'item' in effTarget) continue
+      let effTarget = null
+      if (node?.kind === 'set') {
+        effTarget = effectiveActionTarget(graph, node, values)
+      } else if (
+        node?.kind === 'value_source' &&
+        isReferenceWriteGate(graph, node, values) &&
+        referenceWriteActionKind(graph, node) === 'set'
+      ) {
+        effTarget = valueRefToRuleTarget(node.ref, 'set', values)
+      }
+      if (!node || !effTarget || 'item' in effTarget) continue
       const key = JSON.stringify(
         Object.entries(effTarget)
           .filter(([k, v]) => k !== 'of' && v !== '')
@@ -307,7 +319,16 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
   }
 
   function handleAddStep(
-    target: { parentLoopId?: string; afterNodeId?: string; pos?: NodePosition },
+    target: {
+      parentLoopId?: string
+      afterNodeId?: string
+      pos?: NodePosition
+      ref?: ValueRef
+      value?: SlotValue
+      connectGate?: boolean
+      pluginAlias?: string
+      functionName?: string
+    },
     kind: AddableNodeKind,
   ): void {
     if (!deps.canEdit()) return
@@ -319,8 +340,14 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       pos: target.pos,
       values,
       catalog: deps.getCatalog(),
+      ...(target.connectGate ? { connectGate: true } : {}),
+      ...(target.pluginAlias ? { pluginAlias: target.pluginAlias } : {}),
+      ...(target.functionName ? { functionName: target.functionName } : {}),
       ...(kind === 'value_source'
-        ? { ref: defaultValueSourceRef(graph, values) }
+        ? {
+            ref: target.ref ?? defaultValueSourceRef(graph, values),
+            ...(target.value ? { value: target.value } : {}),
+          }
         : {}),
     })
     if (!res) return
@@ -600,17 +627,48 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
         }
       }
     }
-    deps.history.commit(
-      connectPorts(
-        created.graph,
-        created.nodeId,
-        'out',
-        gateNodeId,
-        targetPort,
-        values,
-        catalog,
-      ),
+    let nextGraph = connectPorts(
+      created.graph,
+      created.nodeId,
+      'out',
+      gateNodeId,
+      targetPort,
+      values,
+      catalog,
     )
+    // FR-AUTO-267: inherit upstream `When` anchor(s) from sibling conditions on
+    // the same root-canvas gate so strict causality stays intact.
+    if (!gate.parentLoopId) {
+      const siblingCondIds = graph.edges
+        .filter((e) => isControlFlowEdge(graph, e) && e.toNodeId === gateNodeId)
+        .map((e) => e.fromNodeId)
+        .filter((id) => graph.nodes[id]?.kind === 'condition')
+      const seenPreds = new Set<string>()
+      for (const sibId of siblingCondIds) {
+        for (const ge of graph.edges) {
+          if (
+            !isControlFlowEdge(graph, ge) ||
+            ge.toNodeId !== sibId ||
+            ge.toPortId !== 'gate'
+          ) {
+            continue
+          }
+          const key = `${ge.fromNodeId}:${ge.fromPortId}`
+          if (seenPreds.has(key)) continue
+          seenPreds.add(key)
+          nextGraph = connectPorts(
+            nextGraph,
+            ge.fromNodeId,
+            ge.fromPortId,
+            created.nodeId,
+            'gate',
+            values,
+            catalog,
+          )
+        }
+      }
+    }
+    deps.history.commit(nextGraph)
     deps.setSelectedNodeId(created.nodeId)
     deps.announce('Condition added and connected')
   }

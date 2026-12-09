@@ -54,13 +54,16 @@ import {
   canConnectPorts,
   connectPorts,
   createEmptyFlowGraph,
+  deserializeFlowGraph,
   type FlowGraph,
   findLoopEndNode,
   findLoopStartNode,
   findMapInputNodes,
+  serializeFlowGraph,
   graphProblems,
   insertableStepsBetween,
   insertStepOnEdge,
+  isReferenceWriteGate,
   isTypeCompatible,
   mapProblemsToNodes,
   nodeSummary,
@@ -363,41 +366,50 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
         values,
       ),
     )
-    g = sp2.graph
+    const mergeGate = must(
+      addNode(sp2.graph, 'logic_gate', { gateOp: 'or', values }),
+    )
+    g = mergeGate.graph
+    // Strict causality (FR-AUTO-267): T1 & T2 converge into OR -> (c1, c2) -> AND -> Set B
+    g = connectPorts(g, 'n1', 'out', mergeGate.nodeId, 'in:0', values)
+    g = connectPorts(g, t2.nodeId, 'out', mergeGate.nodeId, 'in:1', values)
+    g = connectPorts(g, mergeGate.nodeId, 'out', c1.nodeId, 'gate', values)
+    g = connectPorts(g, mergeGate.nodeId, 'out', c2.nodeId, 'gate', values)
     g = connectPorts(g, c1.nodeId, 'out', gate.nodeId, 'in:0', values)
     g = connectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values)
     g = connectPorts(g, gate.nodeId, 'out', setB.nodeId, 'gate', values)
-    g = connectPorts(g, 'n1', 'out', setB.nodeId, 'gate', values)
-    g = connectPorts(g, t2.nodeId, 'out', setB.nodeId, 'gate', values)
 
-    // Splice `Set A (#Progress = 1)` onto `Trigger 1 -> Set B`!
+    // Splice `Set A (#Progress = 1)` onto `Trigger 1 -> OR`!
     const t1Edge = must(
       g.edges.find(
         (e) =>
           e.kind === 'bool' &&
           e.fromNodeId === 'n1' &&
-          e.toNodeId === setB.nodeId,
+          e.toNodeId === mergeGate.nodeId,
       ),
     )
     const setStep = must(
       insertableStepsBetween(g, t1Edge.id, values).find(
-        (s) => s.kind === 'set',
+        (s) =>
+          s.kind === 'value_source' &&
+          s.preset?.ref?.kind === 'page_value' &&
+          s.preset.ref.attrs.property === PROP_PROGRESS,
       ),
     )
     const spliced = must(insertStepOnEdge(g, t1Edge.id, setStep, values))
     g = updateNode(spliced.graph, spliced.nodeId, (n) =>
-      n.kind === 'set'
+      n.kind === 'value_source'
         ? {
             ...n,
-            target: { doc: DOC, property: PROP_PROGRESS },
-            value: { kind: 'literal', valueType: 'integer', value: 1 },
+            writeOp: 'set',
+            writeValue: { kind: 'literal', valueType: 'integer', value: 1 },
           }
         : n,
     )
 
-    // Under DR-0078 (`FR-AUTO-241`–`FR-AUTO-243`), each trigger has its own single `on` block,
-    // and the shared converged branch `setB` (reached by both triggers while `spliced` is only
-    // under T1) is extracted into a reusable non-recursive helper `fn branch_1()`:
+    // Under DR-0078 (`FR-AUTO-241`–`FR-AUTO-243`) & DR-0089 (`FR-AUTO-267`), each trigger
+    // has its own single `on` block, and the shared converged branch (OR -> (c1, c2) -> AND -> Set B)
+    // is extracted into a reusable non-recursive helper `fn branch_1()`:
     // fn branch_1() { if #Status == "Ready" && #Confidence >= 50 { #Total = 99; } }
     // on #Status.changed { #Progress = 1; branch_1(); }
     // on #Confidence.changed { branch_1(); }
@@ -408,7 +420,7 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     assertAllDraftXmlCanonical(draft)
     expect(draft.functions).toHaveLength(1)
     expect(draft.functions?.[0].name).toBe('branch_1')
-    expect(functionNodeMap.branch_1.entryNodeId).toBe(setB.nodeId)
+    expect(functionNodeMap.branch_1.entryNodeId).toBe(mergeGate.nodeId)
 
     expect(draft.rules).toHaveLength(2)
     expect(draft.rules[0].if).toEqual([])
@@ -418,14 +430,14 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
       function: 'branch_1',
     })
     expect(ruleNodeMap[0].triggerIds).toEqual(['n1'])
-    expect(ruleNodeMap[0].actionIds).toEqual([spliced.nodeId, setB.nodeId])
+    expect(ruleNodeMap[0].actionIds).toEqual([spliced.nodeId, mergeGate.nodeId])
 
     expect(draft.rules[1].if).toEqual([])
     expect(draft.rules[1].actions).toEqual([
       { kind: 'invoke', function: 'branch_1' },
     ])
     expect(ruleNodeMap[1].triggerIds).toEqual([t2.nodeId])
-    expect(ruleNodeMap[1].actionIds).toEqual([setB.nodeId])
+    expect(ruleNodeMap[1].actionIds).toEqual([mergeGate.nodeId])
 
     // Passes real Rust WASM analysis with 0 problems (and 0 false FR-AUTO-198 conflicts)!
     const report = analyzeWithPageHandles(draft)
@@ -513,13 +525,11 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     const a1 = must(
       addNode(vProgress.graph, 'set', {
         pos: { x: 660, y: 80 },
-        afterNodeId: 'n1',
       }),
     )
     const a2 = must(
       addNode(a1.graph, 'set', {
         pos: { x: 1000, y: 80 },
-        afterNodeId: a1.nodeId,
       }),
     )
     g = updateNode(a2.graph, a1.nodeId, (n) =>
@@ -542,7 +552,10 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     g = connectPorts(g, vProgress.nodeId, 'out', a2.nodeId, 'target')
     g = connectPorts(g, valStatus.nodeId, 'out', c1.nodeId, 'left')
     g = connectPorts(g, valStatus.nodeId, 'out', c2.nodeId, 'left')
+    // Strict causality (FR-AUTO-267): n1 -> c1 -> a1 -> c2 -> a2
+    g = connectPorts(g, 'n1', 'out', c1.nodeId, 'gate')
     g = connectPorts(g, c1.nodeId, 'out', a1.nodeId, 'gate')
+    g = connectPorts(g, a1.nodeId, 'then', c2.nodeId, 'gate')
     g = connectPorts(g, c2.nodeId, 'out', a2.nodeId, 'gate')
 
     // Unconnected draft cards on the canvas!
@@ -607,10 +620,8 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(reloadedDraft.flow).toBeDefined()
 
     const hydrated = hydrateFlowGraph(reloadedDraft)
-    // Exact lossless restoration: EVERY node ID, EVERY coordinate, EVERY edge, AND EVERY unconnected draft card!
-    expect(hydrated.nextId).toBe(g.nextId)
-    expect(hydrated.nodes).toEqual(g.nodes)
-    expect(hydrated.edges).toEqual(g.edges)
+    // FR-AUTO-268: legacy standalone `set` + dedicated target ref cards migrate cleanly onto
+    // reference write gates while preserving every unconnected draft card & position!
     expect(hydrated.nodes[draftCond.nodeId]?.pos).toEqual(
       g.nodes[draftCond.nodeId]?.pos,
     )
@@ -623,7 +634,12 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(hydrated.nodes[draftTrig.nodeId]?.pos).toEqual(
       g.nodes[draftTrig.nodeId]?.pos,
     )
-    expect(compileFlowToRules(hydrated)).toEqual(compiled)
+    expect(compileFlowToRules(hydrated).rules).toEqual(compiled.rules)
+    // Second save/reload after migration is 100% lossless and idempotent
+    const compiled2 = compileFlowToRules(hydrated)
+    const hydrated2 = hydrateFlowGraph(compiled2)
+    expect(hydrated2.nodes).toEqual(hydrated.nodes)
+    expect(hydrated2.edges).toEqual(hydrated.edges)
   })
 
   it('compiles unified When (bool) topologies (Trigger->Condition->Action, AND(Trigger,Cond), OR(T1,T2), Action->Cond->Action) through real Rust WASM', () => {
@@ -885,14 +901,16 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     const gates = Object.values(imported.nodes).filter(
       (n) => n.kind === 'logic_gate',
     )
-    const sets = Object.values(imported.nodes).filter((n) => n.kind === 'set')
+    const writeGates = Object.values(imported.nodes).filter((n) =>
+      isReferenceWriteGate(imported, n, values),
+    )
 
     expect(triggers).toHaveLength(1)
-    // `#Status` (shared by Cond 1 and Set:target), `#Confidence`, and `"Reviewed"` (Set:value).
-    expect(vals).toHaveLength(3)
+    // `#Status` (read by Cond 1), `#Confidence`, `"Reviewed"` (Set value), and `#Status` write gate (FR-AUTO-268).
+    expect(vals).toHaveLength(4)
     expect(conds).toHaveLength(2)
     expect(gates).toHaveLength(1)
-    expect(sets).toHaveLength(1)
+    expect(writeGates).toHaveLength(1)
     // Legacy `ui.nodes['r0:gate:0']` migrated cleanly onto the imported gate!
     expect(gates[0].pos).toEqual({ x: 760, y: 260 })
     expect(nodeSummary(conds[0], values, imported)).toBe('equals "Ready"')
@@ -942,7 +960,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           values,
         }),
       )
-      const act = must(addNode(vTotal.graph, 'set', { afterNodeId: 'n1', values }))
+      const act = must(addNode(vTotal.graph, 'set', { values }))
       g = updateNode(act.graph, act.nodeId, (n) =>
         n.kind === 'set'
           ? {
@@ -1013,6 +1031,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       addNode(andGate.graph, 'logic_gate', { gateOp: 'or', values }),
     )
     g1 = orGate.graph
+    g1 = connectPorts(g1, 'n1', 'out', cA.nodeId, 'gate', values)
+    g1 = connectPorts(g1, 'n1', 'out', cB.nodeId, 'gate', values)
+    g1 = connectPorts(g1, 'n1', 'out', cC.nodeId, 'gate', values)
     g1 = connectPorts(g1, vStatus.nodeId, 'out', cA.nodeId, 'left', values)
     g1 = connectPorts(g1, vProg.nodeId, 'out', cB.nodeId, 'left', values)
     g1 = connectPorts(g1, vStatus.nodeId, 'out', cC.nodeId, 'left', values)
@@ -1028,9 +1049,12 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(comp1.rules[0].if[0]).toContain('&amp;&amp;')
     expect(comp1.rules[0].if[0]).toContain(' || ')
     expect(analyzeWithPageHandles(comp1).problems).toEqual([])
-    // Verify BOTH lossless `flow` hydration AND legacy one-time import (without `flow`)!
-    expect(compileFlowToRules(hydrateFlowGraph(comp1, values), values)).toEqual(
-      comp1,
+    // Verify BOTH migrated `flow` hydration (idempotent on second round-trip) AND legacy one-time import!
+    const fromFlow1 = hydrateFlowGraph(comp1, values)
+    const recompiled1 = compileFlowToRules(fromFlow1, values)
+    expect(recompiled1.rules).toEqual(comp1.rules)
+    expect(compileFlowToRules(hydrateFlowGraph(recompiled1, values), values)).toEqual(
+      recompiled1,
     )
     const legacy1 = hydrateFlowGraph({ ...comp1, flow: undefined }, values)
     expect(
@@ -1078,7 +1102,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const not2 = must(
       addNode(or2.graph, 'logic_gate', { gateOp: 'not', values }),
     )
-    g2 = connectPorts(not2.graph, v2.nodeId, 'out', n1.nodeId, 'left', values)
+    g2 = connectPorts(not2.graph, 'n1', 'out', n1.nodeId, 'gate', values)
+    g2 = connectPorts(g2, 'n1', 'out', n2.nodeId, 'gate', values)
+    g2 = connectPorts(g2, v2.nodeId, 'out', n1.nodeId, 'left', values)
     g2 = connectPorts(g2, v2.nodeId, 'out', n2.nodeId, 'left', values)
     g2 = connectPorts(g2, n1.nodeId, 'out', or2.nodeId, 'in:0', values)
     g2 = connectPorts(g2, n2.nodeId, 'out', or2.nodeId, 'in:1', values)
@@ -1269,7 +1295,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       values,
     )
     const legacyAct = must(
-      Object.values(legacyShared.nodes).find((n) => n.kind === 'set'),
+      Object.values(legacyShared.nodes).find((n) =>
+        isReferenceWriteGate(legacyShared, n, values),
+      ),
     )
     expect(reachingTriggers(legacyShared, legacyAct.id)).toHaveLength(2)
     expect(compileFlowToRules(legacyShared, values).rules).toEqual(
@@ -1299,7 +1327,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(analyzeWithPageHandles(sameValueDraft).problems).toEqual([])
     const sameValGraph = hydrateFlowGraph(sameValueDraft, values)
     const svAct = must(
-      Object.values(sameValGraph.nodes).find((n) => n.kind === 'set'),
+      Object.values(sameValGraph.nodes).find((n) =>
+        isReferenceWriteGate(sameValGraph, n, values),
+      ),
     )
     expect(reachingTriggers(sameValGraph, svAct.id)).toHaveLength(2)
     expect(triggerScopeOf(sameValGraph, svAct.id, values)).not.toBeNull()
@@ -1713,6 +1743,23 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       values,
       catalog,
     )
+    // Strict causality (FR-AUTO-267): n1 -> tempQuery -> hotCond -> slackCall -> setTotal -> setStatus
+    g = {
+      ...g,
+      edges: g.edges.filter(
+        (e) => !(e.kind === 'bool' && e.fromNodeId === 'n1' && e.toNodeId === slackCall.nodeId),
+      ),
+    }
+    g = connectPorts(g, 'n1', 'out', tempQuery.nodeId, 'gate', values, catalog)
+    g = connectPorts(
+      g,
+      tempQuery.nodeId,
+      'then',
+      hotCond.nodeId,
+      'gate',
+      values,
+      catalog,
+    )
     g = connectPorts(
       g,
       hotCond.nodeId,
@@ -1749,10 +1796,18 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(report.analysis?.needs_server).toBe(true)
     expect(report.analysis?.runs_offline).toBe(false)
 
-    // Both lossless `flow` hydration AND legacy one-time import preserve `plugin_query`!
+    // Both `flow` hydration (migrating legacy `set` onto reference write gates) AND legacy import preserve `plugin_query`!
     const fromFlow = hydrateFlowGraph(compiled, values, [], catalog)
     expect(fromFlow.nodes[tempQuery.nodeId]?.category).toBe('plugin')
-    expect(compileFlowToRules(fromFlow, values, catalog)).toEqual(compiled)
+    const recompiled = compileFlowToRules(fromFlow, values, catalog)
+    expect(recompiled.rules).toEqual(compiled.rules)
+    expect(
+      compileFlowToRules(
+        hydrateFlowGraph(recompiled, values, [], catalog),
+        values,
+        catalog,
+      ),
+    ).toEqual(recompiled)
 
     const fromLegacy = hydrateFlowGraph(
       { ...compiled, flow: undefined },
@@ -1965,7 +2020,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     )
     expect(reloaded.flow?.v).toBe(1)
-    expect(hydrateFlowGraph(reloaded).nodes).toEqual(g.nodes)
+    const rehydrated = hydrateFlowGraph(reloaded)
+    expect(compileFlowToRules(rehydrated).rules).toEqual(compiled.rules)
+    const rehydrated2 = hydrateFlowGraph(compileFlowToRules(rehydrated))
+    expect(rehydrated2.nodes).toEqual(rehydrated.nodes)
+    expect(rehydrated2.edges).toEqual(rehydrated.edges)
   })
 
   it('calm new-flow onboarding hides incomplete notices before Save while surfacing real semantic WASM errors immediately', () => {
@@ -3843,8 +3902,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     const startNode = must(findLoopStartNode(fromLegacy, mapNode.id))
     const endNode = must(findLoopEndNode(fromLegacy, mapNode.id))
-    const setNode = must(
-      Object.values(fromLegacy.nodes).find((n) => n.kind === 'set'),
+    const writeGate = must(
+      Object.values(fromLegacy.nodes).find((n) =>
+        isReferenceWriteGate(fromLegacy, n, values),
+      ),
     )
     expect(
       fromLegacy.edges.some(
@@ -3852,8 +3913,8 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           e.kind === 'data' &&
           e.fromNodeId === mapNode.id &&
           e.fromPortId === 'out' &&
-          e.toNodeId === setNode.id &&
-          e.toPortId === 'value',
+          e.toNodeId === writeGate.id &&
+          e.toPortId === 'set',
       ),
     ).toBe(true)
 
@@ -4193,9 +4254,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       const reloadedDraft = rulesDraftFromAutomation(graph.id, reloadedAuto)
       expect(reloadedDraft.flow).toBeDefined()
       const hydrated = hydrateFlowGraph(reloadedDraft, values)
-      expect(hydrated.nodes).toEqual(graph.nodes)
-      expect(hydrated.edges).toEqual(graph.edges)
       expect(compileFlowToRules(hydrated, values).rules).toEqual(compiled.rules)
+      // Second save/reload after FR-AUTO-268 reference write-gate migration is 100% lossless
+      const hydrated2 = hydrateFlowGraph(
+        compileFlowToRules(hydrated, values),
+        values,
+      )
+      expect(hydrated2.nodes).toEqual(hydrated.nodes)
+      expect(hydrated2.edges).toEqual(hydrated.edges)
       return hydrated
     }
 
@@ -4222,7 +4288,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    const map1 = must(addNode(vTags.graph, 'map_list', { values }))
+    const map1 = must(addNode(vTags.graph, 'map_list', { afterNodeId: 'n1', values }))
     g1 = connectPorts(
       map1.graph,
       vTags.nodeId,
@@ -4248,7 +4314,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    const setUpper = must(addNode(vUpper1.graph, 'set', { afterNodeId: 'n1', values }))
+    const setUpper = must(
+      addNode(vUpper1.graph, 'set', { afterNodeId: map1.nodeId, values }),
+    )
     g1 = connectPorts(setUpper.graph, vUpper1.nodeId, 'out', setUpper.nodeId, 'target', values)
     g1 = connectPorts(g1, map1.nodeId, 'out', setUpper.nodeId, 'value', values)
     verifyAndPersist(g1)
@@ -4276,7 +4344,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    const map2 = must(addNode(vTags2.graph, 'map_list', { values }))
+    const map2 = must(addNode(vTags2.graph, 'map_list', { afterNodeId: 'n1', values }))
     g2 = connectPorts(
       map2.graph,
       vTags2.nodeId,
@@ -4358,7 +4426,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    const setTasks2 = must(addNode(vTasks2.graph, 'set', { afterNodeId: 'n1', values }))
+    const setTasks2 = must(
+      addNode(vTasks2.graph, 'set', { afterNodeId: map2.nodeId, values }),
+    )
     g2 = connectPorts(setTasks2.graph, vTasks2.nodeId, 'out', setTasks2.nodeId, 'target', values)
     g2 = connectPorts(g2, map2.nodeId, 'out', setTasks2.nodeId, 'value', values)
     verifyAndPersist(g2)
@@ -4388,7 +4458,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       }),
     )
     const map3 = must(
-      addNode(vExp.graph, 'map_list', { itemName: 'row', values }),
+      addNode(vExp.graph, 'map_list', {
+        afterNodeId: 'n1',
+        itemName: 'row',
+        values,
+      }),
     )
     g3 = connectPorts(
       map3.graph,
@@ -4423,6 +4497,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     g3 = connectPorts(g3, mul3.nodeId, 'out', e3.id, 'result', values)
     const sum3 = must(
       addNode(g3, 'column_aggregate', {
+        afterNodeId: map3.nodeId,
         transformConfig: { kind: 'column_aggregate', source: null, op: 'sum' },
         values,
       }),
@@ -4434,7 +4509,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       }),
     )
     const setTot3 = must(
-      addNode(vTot3.graph, 'set', { afterNodeId: 'n1', values }),
+      addNode(vTot3.graph, 'set', { afterNodeId: sum3.nodeId, values }),
     )
     g3 = connectPorts(setTot3.graph, vTot3.nodeId, 'out', setTot3.nodeId, 'target', values)
     g3 = connectPorts(g3, map3.nodeId, 'out', sum3.nodeId, 'source', values)
@@ -4450,7 +4525,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    const map4 = must(addNode(vTags4.graph, 'map_list', { values }))
+    const map4 = must(
+      addNode(vTags4.graph, 'map_list', { afterNodeId: 'n1', values }),
+    )
     g4 = connectPorts(
       map4.graph,
       vTags4.nodeId,
@@ -4472,6 +4549,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     g4 = must(insertStepOnEdge(g4, idEdge4.id, upperStep4, values)).graph
     const join4 = must(
       addNode(g4, 'column_aggregate', {
+        afterNodeId: map4.nodeId,
         transformConfig: {
           kind: 'column_aggregate',
           source: null,
@@ -4488,7 +4566,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       }),
     )
     const setSum4 = must(
-      addNode(vSum4.graph, 'set', { afterNodeId: 'n1', values }),
+      addNode(vSum4.graph, 'set', { afterNodeId: join4.nodeId, values }),
     )
     g4 = connectPorts(setSum4.graph, vSum4.nodeId, 'out', setSum4.nodeId, 'target', values)
     g4 = connectPorts(g4, map4.nodeId, 'out', join4.nodeId, 'source', values)
@@ -4789,6 +4867,16 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         'out',
         setReport.nodeId,
         'value',
+        values,
+        weatherCatalog,
+      )
+      // FR-AUTO-267: explicit `PQ.then -> Set.gate` causality wire
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'then',
+        setReport.nodeId,
+        'gate',
         values,
         weatherCatalog,
       )
@@ -5139,7 +5227,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     g = connectPorts(g, mapStart.id, 'item', ifElse.nodeId, 'else', values)
     g = connectPorts(g, ifElse.nodeId, 'out', mapEnd.id, 'result', values)
 
-    const setTable = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+    g = connectPorts(g, 'n1', 'out', mapRes.nodeId, 'gate', values)
+    const setTable = must(
+      addNode(g, 'set', { afterNodeId: mapRes.nodeId, values }),
+    )
     g = connectPorts(
       setTable.graph,
       expVal.nodeId,
@@ -5178,8 +5269,13 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       rulesDraftFromAutomation(g.id, reloaded),
       values,
     )
-    expect(hydrated.nodes).toEqual(g.nodes)
-    expect(hydrated.edges).toEqual(g.edges)
+    expect(compileFlowToRules(hydrated, values).rules).toEqual(compiled.rules)
+    const hydrated2 = hydrateFlowGraph(
+      compileFlowToRules(hydrated, values),
+      values,
+    )
+    expect(hydrated2.nodes).toEqual(hydrated.nodes)
+    expect(hydrated2.edges).toEqual(hydrated.edges)
 
     writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Review' })
     const rowsAfter = readBlocksInside(page, tableBlock).filter(
@@ -5217,7 +5313,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
-    const outerMap = must(addNode(outerList.graph, 'map_list', { values }))
+    const outerMap = must(
+      addNode(outerList.graph, 'map_list', { afterNodeId: 'n1', values }),
+    )
     ng = connectPorts(
       outerMap.graph,
       outerList.nodeId,
@@ -5303,6 +5401,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     ng = connectPorts(ng, firstNested.nodeId, 'out', outerEnd.id, 'result', values)
     const joinNested = must(
       addNode(ng, 'column_aggregate', {
+        afterNodeId: outerMap.nodeId,
         transformConfig: {
           kind: 'column_aggregate',
           source: null,
@@ -5327,7 +5426,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       }),
     )
     const setTag = must(
-      addNode(tagValNested.graph, 'set', { afterNodeId: 'n1', values }),
+      addNode(tagValNested.graph, 'set', {
+        afterNodeId: joinNested.nodeId,
+        values,
+      }),
     )
     ng = connectPorts(
       setTag.graph,
@@ -5371,7 +5473,518 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       rulesDraftFromAutomation(ng.id, reloadedNested),
       values,
     )
-    expect(hydratedNested.nodes).toEqual(ng.nodes)
-    expect(hydratedNested.edges).toEqual(ng.edges)
+    expect(compileFlowToRules(hydratedNested, values).rules).toEqual(
+      nestedCompiled.rules,
+    )
+    const hydratedNested2 = hydrateFlowGraph(
+      compileFlowToRules(hydratedNested, values),
+      values,
+    )
+    expect(hydratedNested2.nodes).toEqual(hydratedNested.nodes)
+    expect(hydratedNested2.edges).toEqual(hydratedNested.edges)
+  })
+
+  // FR-AUTO-267 (DR-0089): Legacy pre-DR-0089 `StoredFlowGraph` deserialization
+  // and shape-2 `hydrateFlowGraph` upgrade non-causal Plugin Query, floating
+  // Conditions/Logic Gates, floating Transforms, and `If / Else` predicates into
+  // strict `When` -> `Then` chains that pass real Rust WASM, leave draft cards
+  // untouched, and round-trip idempotently.
+  it('migrates legacy pre-DR-0089 StoredFlowGraphs and shape-2 rules into strict When -> Then causal graphs that pass real WASM and round-trip idempotently (FR-AUTO-267)', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    writePageProperty(page, DOC, 'Score', { type: 'integer', value: 80 })
+    writePageProperty(page, DOC, 'Total', { type: 'float', value: 0 })
+    writePageProperty(page, DOC, 'Summary', { type: 'string', value: '' })
+    const propId = (name: string) =>
+      must(propertiesById(page).find((p) => p.name === name)?.id)
+    const statusProp = propId('Status')
+    const scoreProp = propId('Score')
+    const totalProp = propId('Total')
+    const summaryProp = propId('Summary')
+
+    const values: ExpressionValues = {
+      variables: [],
+      columns: [],
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: statusProp },
+          name: 'Status',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:status',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: scoreProp },
+          name: 'Score',
+          path: ['Properties'],
+          type: 'integer',
+          key: 'prop:score',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: totalProp },
+          name: 'Total',
+          path: ['Properties'],
+          type: 'float',
+          key: 'prop:total',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: summaryProp },
+          name: 'Summary',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:summary',
+        },
+      ],
+    }
+
+    const weatherCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              about: 'Current weather',
+              kind: 'query',
+              params: [{ name: 'city', type: { type: 'string' } }],
+              returns: {
+                type: 'record',
+                fields: {
+                  summary: { type: 'string' },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    // 1. Legacy FR-AUTO-257 `StoredFlowGraph` (Trigger -> Cond -> PQ.gate, PQ.out -> Set.value, NO `PQ.then`)
+    //    plus an unconnected draft `Math` block that MUST stay untouched!
+    const legacyPqStored = {
+      v: 1 as const,
+      mode: 'rules' as const,
+      nodes: [
+        {
+          id: 'n1',
+          kind: 'trigger' as const,
+          pos: { x: 40, y: 40 },
+          data: {
+            events: [
+              {
+                kind: 'schedule',
+                schedule: scheduleFromTrigger({
+                  kind: 'schedule',
+                  every_minutes: 60,
+                }),
+              },
+            ],
+          },
+        },
+        {
+          id: 'n2',
+          kind: 'value_source' as const,
+          pos: { x: 40, y: 200 },
+          data: {
+            ref: { kind: 'page_value', attrs: { doc: DOC, property: statusProp } },
+          },
+        },
+        {
+          id: 'n3',
+          kind: 'condition' as const,
+          pos: { x: 320, y: 40 },
+          data: {
+            row: {
+              kind: 'compare',
+              id: 'row-0',
+              left: { kind: 'empty' },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Open' },
+            },
+          },
+        },
+        {
+          id: 'n4',
+          kind: 'transform' as const,
+          pos: { x: 600, y: 40 },
+          data: {
+            config: {
+              kind: 'plugin_query',
+              pluginAlias: 'weather',
+              functionName: 'current',
+              args: [{ kind: 'literal', valueType: 'string', value: 'Paris' }],
+              field: 'summary',
+            },
+          },
+        },
+        {
+          id: 'n5',
+          kind: 'value_source' as const,
+          pos: { x: 600, y: 200 },
+          data: {
+            ref: { kind: 'page_value', attrs: { doc: DOC, property: summaryProp } },
+          },
+        },
+        {
+          id: 'n6',
+          kind: 'set' as const,
+          pos: { x: 900, y: 40 },
+          data: { target: null, value: { kind: 'empty' } },
+        },
+        {
+          id: 'n7',
+          kind: 'transform' as const,
+          pos: { x: 40, y: 420 },
+          data: {
+            config: {
+              kind: 'math',
+              op: 'add',
+              left: { kind: 'empty' },
+              right: { kind: 'literal', valueType: 'integer', value: 1 },
+            },
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', kind: 'data' as const, fromNodeId: 'n2', fromPortId: 'out', toNodeId: 'n3', toPortId: 'left' },
+        { id: 'e2', kind: 'bool' as const, fromNodeId: 'n1', fromPortId: 'out', toNodeId: 'n3', toPortId: 'gate' },
+        { id: 'e3', kind: 'bool' as const, fromNodeId: 'n3', fromPortId: 'out', toNodeId: 'n4', toPortId: 'gate' },
+        { id: 'e4', kind: 'data' as const, fromNodeId: 'n5', fromPortId: 'out', toNodeId: 'n6', toPortId: 'target' },
+        { id: 'e5', kind: 'data' as const, fromNodeId: 'n4', fromPortId: 'out', toNodeId: 'n6', toPortId: 'value' },
+      ],
+    }
+
+    const migratedPq = deserializeFlowGraph(
+      legacyPqStored,
+      'legacy-pq-267',
+      'Legacy PQ migration',
+      true,
+      [],
+      values,
+      weatherCatalog,
+    )
+    expect(
+      migratedPq.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === 'n4' &&
+          e.fromPortId === 'then' &&
+          e.toNodeId === 'n6' &&
+          e.toPortId === 'gate',
+      ),
+    ).toBe(true)
+    // Unconnected draft block `n7` has ZERO edges added!
+    expect(
+      migratedPq.edges.some((e) => e.fromNodeId === 'n7' || e.toNodeId === 'n7'),
+    ).toBe(false)
+    expect(graphProblems(migratedPq, values, weatherCatalog)).toEqual([])
+
+    const compiledPq = compileFlowToRules(migratedPq, values, weatherCatalog)
+    assertAllDraftXmlCanonical(compiledPq)
+    expect(compiledPq.rules[0].if).toHaveLength(1)
+    expect(compiledPq.rules[0].actions).toHaveLength(1)
+
+    // Second round-trip is 100% idempotent (zero node/edge diff)!
+    const secondPq = deserializeFlowGraph(
+      must(serializeFlowGraph(migratedPq)),
+      migratedPq.id,
+      migratedPq.name,
+      true,
+      [],
+      values,
+      weatherCatalog,
+    )
+    expect(secondPq.nodes).toEqual(migratedPq.nodes)
+    expect(secondPq.edges).toEqual(migratedPq.edges)
+
+    // 2. Legacy floating Condition + AND + floating Math `StoredFlowGraph`
+    const legacyFloatStored = {
+      v: 1 as const,
+      mode: 'rules' as const,
+      nodes: [
+        {
+          id: 'n1',
+          kind: 'trigger' as const,
+          pos: { x: 40, y: 40 },
+          data: {
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: scoreProp },
+                event: 'changed',
+              },
+            ],
+          },
+        },
+        {
+          id: 'n2',
+          kind: 'value_source' as const,
+          pos: { x: 40, y: 200 },
+          data: {
+            ref: { kind: 'page_value', attrs: { doc: DOC, property: scoreProp } },
+          },
+        },
+        {
+          id: 'n3',
+          kind: 'condition' as const,
+          pos: { x: 300, y: 200 },
+          data: {
+            row: {
+              kind: 'compare',
+              id: 'row-0',
+              left: { kind: 'empty' },
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 50 },
+            },
+          },
+        },
+        {
+          id: 'n4',
+          kind: 'transform' as const,
+          pos: { x: 560, y: 200 },
+          data: {
+            config: {
+              kind: 'math',
+              op: 'mul',
+              left: { kind: 'empty' },
+              right: { kind: 'literal', valueType: 'float', value: 2 },
+            },
+          },
+        },
+        {
+          id: 'n5',
+          kind: 'value_source' as const,
+          pos: { x: 560, y: 360 },
+          data: {
+            ref: { kind: 'page_value', attrs: { doc: DOC, property: totalProp } },
+          },
+        },
+        {
+          id: 'n6',
+          kind: 'set' as const,
+          pos: { x: 860, y: 40 },
+          data: { target: null, value: { kind: 'empty' } },
+        },
+      ],
+      edges: [
+        { id: 'e1', kind: 'bool' as const, fromNodeId: 'n1', fromPortId: 'out', toNodeId: 'n6', toPortId: 'gate' },
+        { id: 'e2', kind: 'data' as const, fromNodeId: 'n2', fromPortId: 'out', toNodeId: 'n3', toPortId: 'left' },
+        { id: 'e3', kind: 'bool' as const, fromNodeId: 'n3', fromPortId: 'out', toNodeId: 'n6', toPortId: 'gate' },
+        { id: 'e4', kind: 'data' as const, fromNodeId: 'n2', fromPortId: 'out', toNodeId: 'n4', toPortId: 'left' },
+        { id: 'e5', kind: 'data' as const, fromNodeId: 'n5', fromPortId: 'out', toNodeId: 'n6', toPortId: 'target' },
+        { id: 'e6', kind: 'data' as const, fromNodeId: 'n4', fromPortId: 'out', toNodeId: 'n6', toPortId: 'value' },
+      ],
+    }
+
+    const migratedFloat = deserializeFlowGraph(
+      legacyFloatStored,
+      'legacy-float-267',
+      'Legacy float migration',
+      true,
+      [],
+      values,
+    )
+    expect(graphProblems(migratedFloat, values)).toEqual([])
+    const compiledFloat = compileFlowToRules(migratedFloat, values)
+    assertAllDraftXmlCanonical(compiledFloat)
+    const storedFloat = automationFromRulesDraft(compiledFloat)
+    const handlesFloat = JSON.parse(
+      page.automationHandles(JSON.stringify(storedFloat), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const reportFloat = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(storedFloat),
+        DOC,
+        JSON.stringify(handlesFloat),
+        JSON.stringify(automationLabels(handlesFloat)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(reportFloat.problems).toEqual([])
+
+    // 3. Shape-2 legacy hydration (`flow: undefined`) produces strict causal graphs with 0 problems
+    const hydratedLegacy = hydrateFlowGraph(
+      { ...compiledFloat, flow: undefined },
+      values,
+    )
+    expect(graphProblems(hydratedLegacy, values)).toEqual([])
+    expect(compileFlowToRules(hydratedLegacy, values).rules).toEqual(
+      compiledFloat.rules,
+    )
+  })
+
+  // FR-AUTO-268, FR-AUTO-269
+  it('compiles, executes, and losslessly round-trips reference-block Set / Add item write gates with auto-causality in real WasmCrdtDocument (FR-AUTO-268, FR-AUTO-269)', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    writePageProperty(page, DOC, 'Summary', { type: 'string', value: '' })
+    writePageProperty(page, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: ['init'],
+    })
+    const props = Object.fromEntries(propertiesById(page).map((p) => [p.name, p.id]))
+    const values: ExpressionValues = {
+      variables: [
+        {
+          key: 'prop:status',
+          label: 'Status',
+          description: 'Status',
+          path: ['Properties'],
+          name: 'Status',
+          handle: { kind: 'property', name: 'Status', type: 'string' },
+        },
+        {
+          key: 'prop:summary',
+          label: 'Summary',
+          description: 'Summary',
+          path: ['Properties'],
+          name: 'Summary',
+          handle: { kind: 'property', name: 'Summary', type: 'string' },
+        },
+        {
+          key: 'prop:tags',
+          label: 'Tags',
+          description: 'Tags',
+          path: ['Properties'],
+          name: 'Tags',
+          handle: {
+            kind: 'property',
+            name: 'Tags',
+            type: 'list',
+            item_type: 'string',
+          },
+        },
+      ],
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: props.Status },
+          name: 'Status',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:status',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: props.Summary },
+          name: 'Summary',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:summary',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: props.Tags },
+          name: 'Tags',
+          path: ['Properties'],
+          type: 'list',
+          key: 'prop:tags',
+        },
+      ],
+      columns: [],
+    }
+
+    let g = createEmptyFlowGraph('ref-gate-wasm', 'rules')
+    g.name = 'Ref write & append gates'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: props.Status },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const vStatus = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.Status } },
+        values,
+      }),
+    )
+    const upper = must(
+      addNode(vStatus.graph, 'string_op', {
+        afterNodeId: 'n1',
+        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        values,
+      }),
+    )
+    const vSummary = must(
+      addNode(upper.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.Summary } },
+        values,
+      }),
+    )
+    const vTags = must(
+      addNode(vSummary.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.Tags } },
+        values,
+      }),
+    )
+    const litTag = must(
+      addNode(vTags.graph, 'value_source', {
+        value: { kind: 'literal', valueType: 'string', value: 'synced' },
+        values,
+      }),
+    )
+    g = connectPorts(litTag.graph, vStatus.nodeId, 'out', upper.nodeId, 'input', values)
+    // Auto-causality (`FR-AUTO-269`): connecting `upper.out -> vSummary.set` auto-wires `upper.then -> vSummary.gate`!
+    g = connectPorts(g, upper.nodeId, 'out', vSummary.nodeId, 'set', values)
+    g = connectPorts(g, vSummary.nodeId, 'then', vTags.nodeId, 'gate', values)
+    g = connectPorts(g, litTag.nodeId, 'out', vTags.nodeId, 'append', values)
+
+    expect(graphProblems(g, values)).toEqual([])
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(automationLabels(handles)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+
+    // Persist in WasmCrdtDocument, verify 100% lossless round-trip, and execute live!
+    page.setAutomation(g.id, JSON.stringify(stored))
+    const reloaded = must(
+      parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
+    )
+    const hydrated = hydrateFlowGraph(
+      rulesDraftFromAutomation(g.id, reloaded),
+      values,
+    )
+    expect(hydrated.nodes).toEqual(g.nodes)
+    expect(hydrated.edges).toEqual(g.edges)
+
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'done' })
+    const afterProps = Object.fromEntries(
+      propertiesById(page).map((p) => [p.name, p.value]),
+    )
+    expect(afterProps.Summary).toEqual({ type: 'string', value: 'DONE' })
+    expect(afterProps.Tags).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['init', 'synced'],
+    })
   })
 })

@@ -14,8 +14,10 @@ import {
   type FlowGraph,
   type FlowNode,
   flowTypeLabel,
+  isControlFlowEdge,
   isLoopContainerNode,
   isNodeInScope,
+  isReferenceWriteGate,
   loopContainerItemName,
   MAX_UI_COORD,
   MIN_UI_COORD,
@@ -95,7 +97,8 @@ function computeNodeSize(
   if (
     node.kind === 'value_source' &&
     node.value?.kind !== 'record' &&
-    node.value?.kind !== 'template'
+    node.value?.kind !== 'template' &&
+    !ports.some((p) => p.side === 'in')
   ) {
     return { width: VALUE_NODE_WIDTH, height: VALUE_NODE_HEIGHT }
   }
@@ -160,12 +163,20 @@ function edgeDisplayMeta(
 ): { label?: string; dataType?: string; valueType?: DslType | null } {
   const fromNode = graph.nodes[edge.fromNodeId]
   if (edge.kind === 'bool') {
+    const toNode = graph.nodes[edge.toNodeId]
+    const isRootConditionalPredicate =
+      toNode?.kind === 'transform' &&
+      toNode.config.kind === 'conditional' &&
+      !toNode.parentLoopId &&
+      edge.toPortId === 'when'
     const label =
       fromNode?.kind === 'condition' && edge.fromPortId === 'else'
         ? 'Not match'
-        : edge.toPortId === 'gate' || edge.toPortId === 'when'
-          ? 'When'
-          : undefined
+        : isRootConditionalPredicate
+          ? 'Condition'
+          : edge.toPortId === 'gate' || edge.toPortId === 'when'
+            ? 'When'
+            : undefined
     return {
       label,
       dataType: 'bool',
@@ -556,6 +567,7 @@ export function computeTidyPositions(
       fromPortId: string
       toPortId: string
       kind: FlowEdge['kind']
+      isControlFlow: boolean
     }>
   >()
   const outEdges = new Map<
@@ -565,6 +577,7 @@ export function computeTidyPositions(
       fromPortId: string
       toPortId: string
       kind: FlowEdge['kind']
+      isControlFlow: boolean
     }>
   >()
   for (const n of topNodes) {
@@ -577,6 +590,7 @@ export function computeTidyPositions(
     const u = topSet.has(edge.fromNodeId) ? edge.fromNodeId : null
     const v = topSet.has(edge.toNodeId) ? edge.toNodeId : null
     if (!u || !v || u === v) continue
+    const isControlFlow = isControlFlowEdge(graph, edge)
     undirected.get(u)?.add(v)
     undirected.get(v)?.add(u)
     inEdges.get(v)?.push({
@@ -584,12 +598,14 @@ export function computeTidyPositions(
       fromPortId: edge.fromPortId,
       toPortId: edge.toPortId,
       kind: edge.kind,
+      isControlFlow,
     })
     outEdges.get(u)?.push({
       to: v,
       fromPortId: edge.fromPortId,
       toPortId: edge.toPortId,
       kind: edge.kind,
+      isControlFlow,
     })
   }
 
@@ -673,7 +689,12 @@ export function computeTidyPositions(
     )
     for (const id of byColDesc) {
       const node = graph.nodes[id]
-      if (node?.kind !== 'value_source') continue
+      if (
+        node?.kind !== 'value_source' ||
+        isReferenceWriteGate(graph, node, values)
+      ) {
+        continue
+      }
       const outs = outEdges.get(id) ?? []
       if (outs.length === 0) continue
       let minTargetCol = Number.POSITIVE_INFINITY
@@ -721,35 +742,28 @@ export function computeTidyPositions(
     //        5. The next logical branch starts on the row after the shared band.
     const isTriggerKind = (k: FlowNode['kind']): boolean =>
       k === 'trigger' || k === 'formula_source'
-    const isGatedPluginQuery = (id: string): boolean => {
-      const n = graph.nodes[id]
-      return (
-        n?.kind === 'transform' &&
-        n.config.kind === 'plugin_query' &&
-        (inEdges.get(id) ?? []).some((e) => e.kind === 'bool')
-      )
-    }
+    const hasControlFlowWire = (id: string): boolean =>
+      (inEdges.get(id) ?? []).some((e) => e.isControlFlow) ||
+      (outEdges.get(id) ?? []).some((e) => e.isControlFlow)
     const isDataNode = (id: string): boolean => {
       const n = graph.nodes[id]
       if (!n) return false
-      if (isGatedPluginQuery(id)) return false
-      return (
-        n.kind === 'value_source' ||
-        n.kind === 'transform' ||
-        n.kind === 'map_list'
-      )
+      if (n.kind === 'value_source') {
+        return !hasControlFlowWire(id) && !isReferenceWriteGate(graph, n, values)
+      }
+      if (n.kind === 'transform' || n.kind === 'map_list') {
+        return !hasControlFlowWire(id)
+      }
+      return false
     }
 
     const boolOut = (id: string) =>
       (outEdges.get(id) ?? [])
-        .filter((e) => e.kind === 'bool')
+        .filter((e) => e.isControlFlow)
         .sort(
           (a, b) =>
             (a.fromPortId === 'else' ? 1 : 0) -
-              (b.fromPortId === 'else' ? 1 : 0) ||
-            (isGatedPluginQuery(a.to) ? 1 : 0) -
-              (isGatedPluginQuery(b.to) ? 1 : 0) ||
-            compareNodeIds(a.to, b.to),
+              (b.fromPortId === 'else' ? 1 : 0) || compareNodeIds(a.to, b.to),
         )
 
     const branchesOf = new Map<string, Set<number>>()
@@ -759,30 +773,6 @@ export function computeTidyPositions(
 
     const markBranch = (id: string, b: number): void => {
       branchesOf.get(id)?.add(b)
-    }
-
-    /** Finds downstream control-flow nodes fed via `data` from a gated `plugin_query` that have no `bool` input of their own (`FR-AUTO-257`). */
-    const pluginQueryDataFlowTargets = (pqId: string): string[] => {
-      const targets: string[] = []
-      const seen = new Set<string>([pqId])
-      const queue = [pqId]
-      while (queue.length > 0) {
-        const cur = queue.shift()
-        if (cur === undefined) break
-        for (const e of outEdges.get(cur) ?? []) {
-          if (e.kind !== 'data' || seen.has(e.to)) continue
-          seen.add(e.to)
-          if (!isDataNode(e.to) && !isTriggerKind(graph.nodes[e.to].kind)) {
-            const hasOwnBool = (inEdges.get(e.to) ?? []).some(
-              (ie) => ie.kind === 'bool',
-            )
-            if (!hasOwnBool) targets.push(e.to)
-          } else {
-            queue.push(e.to)
-          }
-        }
-      }
-      return targets.sort(compareNodeIds)
     }
 
     const walkFlow = (
@@ -807,16 +797,6 @@ export function computeTidyPositions(
         const nextPath = new Set(path)
         nextPath.add(e.to)
         walkFlow(e.to, targetBranch, nextPath)
-      }
-      if (isGatedPluginQuery(id)) {
-        for (const targetId of pluginQueryDataFlowTargets(id)) {
-          if (path.has(targetId)) continue
-          const targetBranch = !usedSameBranch ? branchId : nextBranchId++
-          usedSameBranch = true
-          const nextPath = new Set(path)
-          nextPath.add(targetId)
-          walkFlow(targetId, targetBranch, nextPath)
-        }
       }
     }
 
@@ -874,7 +854,7 @@ export function computeTidyPositions(
       .filter((id) => {
         if ((branchesOf.get(id)?.size ?? 0) > 0) return false
         if (isDataNode(id)) return false
-        return !(inEdges.get(id) ?? []).some((e) => e.kind === 'bool')
+        return !(inEdges.get(id) ?? []).some((e) => e.isControlFlow)
       })
       .sort(compareNodeIds)
 

@@ -18,7 +18,9 @@ import {
   fieldTypeOnListOrRecord,
   flowTypeLabel,
   incomingDataEdge,
+  isAppendableReferenceNode,
   isLoopContainerNode,
+  isWritableReferenceNode,
   loopContainerItemName,
   loopItemFieldOutputs,
   mapInputFieldOutputs,
@@ -260,6 +262,69 @@ export function computeNodePorts(
           },
         ]
       }
+      if (isWritableReferenceNode(node, values)) {
+        const setExpected = resolvePortExpectedType(
+          node,
+          'set',
+          graph,
+          values,
+          catalog,
+        )
+        const leftPorts: NodePort[] = [
+          {
+            id: 'gate',
+            side: 'in',
+            kind: 'bool',
+            label: 'When',
+            valueType: { type: 'boolean' },
+            offsetY: portRowCenter(0),
+          },
+          {
+            id: 'set',
+            side: 'in',
+            kind: 'data',
+            label: 'Set',
+            valueType: setExpected ?? ty,
+            offsetY: portRowCenter(1),
+          },
+        ]
+        if (isAppendableReferenceNode(node, graph.mode, values, graph)) {
+          const appendExpected = resolvePortExpectedType(
+            node,
+            'append',
+            graph,
+            values,
+            catalog,
+          )
+          leftPorts.push({
+            id: 'append',
+            side: 'in',
+            kind: 'data',
+            label: 'Add item',
+            valueType: appendExpected,
+            offsetY: portRowCenter(2),
+          })
+        }
+        const rightPorts: NodePort[] = [
+          {
+            id: 'then',
+            side: 'out',
+            kind: 'bool',
+            label: 'Then',
+            valueType: { type: 'boolean' },
+            offsetY: portRowCenter(0),
+          },
+          {
+            id: 'out',
+            side: 'out',
+            kind: 'data',
+            label: 'Value',
+            valueType: ty,
+            offsetY: portRowCenter(1),
+          },
+        ]
+        return [...leftPorts, ...rightPorts]
+      }
       return [
         {
           id: 'out',
@@ -413,7 +478,21 @@ export function computeNodePorts(
 
     case 'transform': {
       const cfg = node.config
+      const hasCausality = !node.parentLoopId
       const leftPorts: NodePort[] = []
+      // FR-AUTO-267 (DR-0089): every root-canvas transform (including Plugin Query and If / Else)
+      // accepts `When` (`gate`) at Row 0 and passes causality out via `Then` (`then`) at Row 0;
+      // `Map List` interiors remain pure data-flow.
+      if (hasCausality) {
+        leftPorts.push({
+          id: 'gate',
+          side: 'in',
+          kind: 'bool',
+          label: 'When',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(leftPorts.length),
+        })
+      }
       if (cfg.kind === 'filter_rows') {
         leftPorts.push({
           id: 'source',
@@ -421,7 +500,7 @@ export function computeNodePorts(
           kind: 'data',
           label: 'List',
           valueType: { type: 'list', item: { type: 'record', fields: {} } },
-          offsetY: portRowCenter(0),
+          offsetY: portRowCenter(leftPorts.length),
         })
         if (incomingDataEdge(graph, node.id, 'predicate')) {
           leftPorts.push({
@@ -430,7 +509,7 @@ export function computeNodePorts(
             kind: 'data',
             label: 'Filter data',
             valueType: null,
-            offsetY: portRowCenter(1),
+            offsetY: portRowCenter(leftPorts.length),
           })
         }
       } else if (cfg.kind === 'column_aggregate') {
@@ -440,7 +519,7 @@ export function computeNodePorts(
           kind: 'data',
           label: 'List',
           valueType: { type: 'list' },
-          offsetY: portRowCenter(0),
+          offsetY: portRowCenter(leftPorts.length),
         })
       } else if (cfg.kind === 'list_item') {
         leftPorts.push({
@@ -449,7 +528,7 @@ export function computeNodePorts(
           kind: 'data',
           label: 'List',
           valueType: { type: 'list' },
-          offsetY: portRowCenter(0),
+          offsetY: portRowCenter(leftPorts.length),
         })
         if (cfg.mode === 'index') {
           leftPorts.push({
@@ -458,7 +537,7 @@ export function computeNodePorts(
             kind: 'data',
             label: 'Index',
             valueType: { type: 'integer' },
-            offsetY: portRowCenter(1),
+            offsetY: portRowCenter(leftPorts.length),
           })
         }
       } else if (cfg.kind === 'object_transform') {
@@ -469,7 +548,7 @@ export function computeNodePorts(
             kind: 'data',
             label: 'Input',
             valueType: null,
-            offsetY: portRowCenter(0),
+            offsetY: portRowCenter(leftPorts.length),
           })
         } else {
           if (cfg.mode === 'merge') {
@@ -562,7 +641,7 @@ export function computeNodePorts(
           kind: 'data',
           label: 'Left',
           valueType: { type: 'float' },
-          offsetY: portRowCenter(0),
+          offsetY: portRowCenter(leftPorts.length),
         })
         const arity = mathOpSpec(cfg.op).arity
         if (arity === 'binary') {
@@ -572,7 +651,7 @@ export function computeNodePorts(
             kind: 'data',
             label: 'Right',
             valueType: { type: 'float' },
-            offsetY: portRowCenter(1),
+            offsetY: portRowCenter(leftPorts.length),
           })
         } else if (arity === 'ternary') {
           leftPorts.push(
@@ -582,7 +661,7 @@ export function computeNodePorts(
               kind: 'data',
               label: 'Min',
               valueType: { type: 'float' },
-              offsetY: portRowCenter(1),
+              offsetY: portRowCenter(leftPorts.length),
             },
             {
               id: 'max',
@@ -590,7 +669,7 @@ export function computeNodePorts(
               kind: 'data',
               label: 'Max',
               valueType: { type: 'float' },
-              offsetY: portRowCenter(2),
+              offsetY: portRowCenter(leftPorts.length + 1),
             },
           )
         }
@@ -601,7 +680,7 @@ export function computeNodePorts(
           kind: 'data',
           label: 'Date',
           valueType: { type: 'time' },
-          offsetY: portRowCenter(0),
+          offsetY: portRowCenter(leftPorts.length),
         })
         if (dateOpSpec(cfg.op).takesAmount) {
           leftPorts.push({
@@ -610,7 +689,7 @@ export function computeNodePorts(
             kind: 'data',
             label: 'Amount',
             valueType: { type: 'integer' },
-            offsetY: portRowCenter(1),
+            offsetY: portRowCenter(leftPorts.length),
           })
         }
       } else if (cfg.kind === 'string_op') {
@@ -620,7 +699,7 @@ export function computeNodePorts(
           kind: 'data',
           label: 'Text',
           valueType: { type: 'string' },
-          offsetY: portRowCenter(0),
+          offsetY: portRowCenter(leftPorts.length),
         })
       } else if (cfg.kind === 'conditional') {
         const thenSlot = effectivePortSlot(graph, node.id, 'then', cfg.whenTrue)
@@ -638,14 +717,15 @@ export function computeNodePorts(
           values && elseSlot.kind !== 'empty'
             ? resolveSlotValueType(elseSlot, graph, values, catalog)
             : null
+        const baseIdx = leftPorts.length
         leftPorts.push(
           {
             id: 'when',
             side: 'in',
             kind: 'bool',
-            label: 'When',
+            label: hasCausality ? 'Condition' : 'When',
             valueType: { type: 'boolean' },
-            offsetY: portRowCenter(0),
+            offsetY: portRowCenter(baseIdx),
           },
           {
             id: 'then',
@@ -653,7 +733,7 @@ export function computeNodePorts(
             kind: 'data',
             label: 'Then',
             valueType: thenType && thenType.type !== 'any' ? thenType : null,
-            offsetY: portRowCenter(1),
+            offsetY: portRowCenter(baseIdx + 1),
           },
           {
             id: 'else',
@@ -666,22 +746,10 @@ export function computeNodePorts(
                 : thenType && thenType.type !== 'any'
                   ? thenType
                   : null,
-            offsetY: portRowCenter(2),
+            offsetY: portRowCenter(baseIdx + 2),
           },
         )
       } else if (cfg.kind === 'plugin_query') {
-        // FR-AUTO-257: top-level plugin queries expose a `When` (`gate`) bool port;
-        // keep `map_list`-scoped queries pure (`FR-AUTO-254`).
-        if (!node.parentLoopId && graph.mode !== 'formula') {
-          leftPorts.push({
-            id: 'gate',
-            side: 'in',
-            kind: 'bool',
-            label: 'When',
-            valueType: { type: 'boolean' },
-            offsetY: portRowCenter(leftPorts.length),
-          })
-        }
         const plugin = catalog?.plugins.find((p) => p.alias === cfg.pluginAlias)
         const fn = plugin?.functions.find(
           (f) => f.name === cfg.functionName && f.kind === 'query',
@@ -713,7 +781,7 @@ export function computeNodePorts(
           kind: 'data',
           label: 'Input',
           valueType: null,
-          offsetY: portRowCenter(0),
+          offsetY: portRowCenter(leftPorts.length),
         })
       }
       const outType = resolveTransformOutputType(node, graph, values, catalog)
@@ -727,25 +795,34 @@ export function computeNodePorts(
                 ? 'Object'
                 : 'Result'
             : 'Result'
-      const rightPorts: NodePort[] = [
-        {
-          id: 'out',
+      const rightPorts: NodePort[] = []
+      if (hasCausality) {
+        rightPorts.push({
+          id: 'then',
           side: 'out',
-          kind: 'data',
-          label: outLabel,
-          valueType: outType,
-          offsetY: portRowCenter(0),
-        },
-      ]
+          kind: 'bool',
+          label: 'Then',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(rightPorts.length),
+        })
+      }
+      rightPorts.push({
+        id: 'out',
+        side: 'out',
+        kind: 'data',
+        label: outLabel,
+        valueType: outType,
+        offsetY: portRowCenter(rightPorts.length),
+      })
       const fieldOutputs = transformFieldOutputs(node, graph, values, catalog)
-      fieldOutputs.forEach((fo, idx) => {
+      fieldOutputs.forEach((fo) => {
         rightPorts.push({
           id: fo.portId,
           side: 'out',
           kind: 'data',
           label: fo.label,
           valueType: fo.valueType,
-          offsetY: portRowCenter(1 + idx),
+          offsetY: portRowCenter(rightPorts.length),
         })
       })
       return [...leftPorts, ...rightPorts]
@@ -852,22 +929,32 @@ export function computeNodePorts(
     }
 
     case 'map_list': {
+      const hasCausality = !node.parentLoopId
       const outType = resolveMapListOutputType(node, graph, values, catalog)
       const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
       const listType =
         values && listSlot.kind !== 'empty'
           ? resolveSlotValueType(listSlot, graph, values, catalog)
           : { type: 'list' as const }
-      const leftPorts: NodePort[] = [
-        {
-          id: 'list',
+      const leftPorts: NodePort[] = []
+      if (hasCausality) {
+        leftPorts.push({
+          id: 'gate',
           side: 'in',
-          kind: 'data',
-          label: 'List',
-          valueType: listType.type === 'list' ? listType : { type: 'list' },
-          offsetY: portRowCenter(0),
-        },
-      ]
+          kind: 'bool',
+          label: 'When',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(leftPorts.length),
+        })
+      }
+      leftPorts.push({
+        id: 'list',
+        side: 'in',
+        kind: 'data',
+        label: 'List',
+        valueType: listType.type === 'list' ? listType : { type: 'list' },
+        offsetY: portRowCenter(leftPorts.length),
+      })
       for (const inp of node.passInputs ?? []) {
         const passType = resolveMapInputType(
           node.id,
@@ -894,16 +981,25 @@ export function computeNodePorts(
         valueType: null,
         offsetY: portRowCenter(leftPorts.length),
       })
-      const rightPorts: NodePort[] = [
-        {
-          id: 'out',
+      const rightPorts: NodePort[] = []
+      if (hasCausality) {
+        rightPorts.push({
+          id: 'then',
           side: 'out',
-          kind: 'data',
-          label: 'Result',
-          valueType: outType,
-          offsetY: portRowCenter(0),
-        },
-      ]
+          kind: 'bool',
+          label: 'Then',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(rightPorts.length),
+        })
+      }
+      rightPorts.push({
+        id: 'out',
+        side: 'out',
+        kind: 'data',
+        label: 'Result',
+        valueType: outType,
+        offsetY: portRowCenter(rightPorts.length),
+      })
       return [...leftPorts, ...rightPorts]
     }
 
@@ -1066,7 +1162,8 @@ export function primaryPortY(
   if (
     node.kind === 'value_source' &&
     node.value?.kind !== 'record' &&
-    node.value?.kind !== 'template'
+    node.value?.kind !== 'template' &&
+    !ports.some((p) => p.side === 'in')
   ) {
     return r(VALUE_NODE_HEIGHT / 2)
   }

@@ -1159,6 +1159,12 @@
   gap: 8px;
 }
 
+.flow-palette-separator {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 2px 6px;
+}
+
 .flow-palette-group-label {
   padding: 2px 8px;
   font-size: var(--text-2xs);

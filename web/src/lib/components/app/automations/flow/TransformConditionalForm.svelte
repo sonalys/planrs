@@ -65,6 +65,9 @@
       (e) => e.kind === 'bool' && e.toNodeId === nodeId && e.toPortId === 'when',
     ) ?? null,
   )
+  const predicateLabel = $derived(
+    graph.nodes[nodeId]?.parentLoopId ? 'When' : 'Condition',
+  )
 
   const wiredWhenLabel = $derived.by(() => {
     if (!wiredWhenEdge) return null
@@ -133,7 +136,7 @@
 
 <div class="flow-field">
   <div class="flow-inspector-section-head">
-    <span class="flow-field-label">When</span>
+    <span class="flow-field-label">{predicateLabel}</span>
     <span class="flow-type-badge" title="boolean">bool</span>
   </div>
   {#if wiredWhenEdge && wiredWhenLabel}
@@ -150,7 +153,7 @@
         <button
           type="button"
           class="flow-node-action-btn danger"
-          aria-label={`Disconnect ${wiredWhenLabel} from When`}
+          aria-label={`Disconnect ${wiredWhenLabel} from ${predicateLabel}`}
           title="Disconnect"
           onclick={() => ondisconnect(wiredWhenEdge.id)}
         >
@@ -183,8 +186,8 @@
     {/if}
   {:else}
     <p class="muted small" style="margin: 0;">
-      Wire a Condition or Logic Gate into the <strong>When</strong> port on the canvas, or add an
-      inline condition below.
+      Wire a Condition or Logic Gate into the <strong>{predicateLabel}</strong> port on the canvas,
+      or add an inline condition below.
     </p>
     {#if !disabled}
       <div>

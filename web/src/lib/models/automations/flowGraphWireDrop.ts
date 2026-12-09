@@ -9,12 +9,17 @@ import {
   type AddableNodeKind,
   compactTypeLabel,
   type FlowGraph,
+  hasActiveCausalityOut,
+  hasWhenGatePort,
+  isConditionBearingBoolNode,
   isTypeCompatible,
   type LogicGateOp,
-  nodeHasUpstreamTrigger,
   type NodePosition,
   resolvePortOutputType,
+  targetExpectedType,
   type TransformConfig,
+  type ValueRef,
+  valueRefToRuleTarget,
 } from './flowCatalog'
 import {
   computeNodePorts,
@@ -37,6 +42,16 @@ import {
 // Wire-drop-to-empty-canvas contextual creation (`FR-AUTO-233`, DR-0077)
 // ---------------------------------------------------------------------------
 
+export type FlowPaletteGroup =
+  | 'Inputs & Logic'
+  | 'Lists & Tables'
+  | 'Objects & Composition'
+  | 'Math & Branching'
+  | 'Text & Dates'
+  | 'Write Page Value'
+  | 'Plugin Queries'
+  | 'Plugin Calls'
+
 /** One contextually valid block offered when dragging a wire into empty canvas space. */
 export interface DroppableStep {
   id: string
@@ -44,11 +59,12 @@ export interface DroppableStep {
   gateOp?: LogicGateOp
   objectTransformMode?: 'object' | 'merge' | 'list' | 'extract'
   valueMode?: 'template'
+  ref?: ValueRef
   pluginAlias?: string
   functionName?: string
   /** Port ID on the newly spawned node that wires to the dragged anchor port. */
   connectPortId: string
-  group: 'Inputs & Logic' | 'Transforms' | 'Actions' | 'Plugins'
+  group: FlowPaletteGroup
   category:
     | 'trigger'
     | 'value_source'
@@ -60,6 +76,43 @@ export interface DroppableStep {
   title: string
   description: string
   disabledReason: string | null
+}
+
+interface WritablePageRefEntry {
+  key: string
+  label: string
+  ref: ValueRef
+  canAppend: boolean
+}
+
+function writablePageRefEntries(
+  values: ExpressionValues | undefined,
+  mode: FlowGraph['mode'],
+): WritablePageRefEntry[] {
+  if (!values) return []
+  const seen = new Set<string>()
+  const entries: WritablePageRefEntry[] = []
+  for (const ev of values.values) {
+    if (ev.attrs.document) continue
+    if (ev.attrs.row || ev.attrs.column || ev.attrs.field) continue
+    const ref: ValueRef = { kind: 'page_value', attrs: { ...ev.attrs } }
+    if (!valueRefToRuleTarget(ref, 'set', values)) continue
+    const key = Object.entries(ev.attrs)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&')
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    entries.push({
+      key,
+      label: ev.name.startsWith('#') ? ev.name : `#${ev.name}`,
+      ref,
+      canAppend:
+        mode === 'rules' && valueRefToRuleTarget(ref, 'append', values) !== null,
+    })
+  }
+  entries.sort((a, b) => a.label.localeCompare(b.label))
+  return entries
 }
 
 /**
@@ -103,14 +156,10 @@ export function droppableStepsForPort(
 
   if (direction === 'out') {
     if (port.kind === 'bool') {
-      const anchorCarriesFlow =
-        !inMapList &&
-        (anchorNode.kind === 'trigger' ||
-          anchorNode.kind === 'formula_source' ||
-          anchorNode.kind === 'set' ||
-          anchorNode.kind === 'append' ||
-          anchorNode.kind === 'call' ||
-          nodeHasUpstreamTrigger(graph, anchorNodeId))
+      const anchorIsConditionBearing = isConditionBearingBoolNode(
+        graph,
+        anchorNodeId,
+      )
 
       if (graph.mode === 'rules') {
         if (!inMapList) {
@@ -144,7 +193,7 @@ export function droppableStepsForPort(
           title: 'Match Any (OR)',
           description: 'Pass when any connected input holds.',
         })
-        if (!anchorCarriesFlow) {
+        if (anchorIsConditionBearing) {
           addKindOption({
             id: 'drop:gate:not',
             kind: 'logic_gate',
@@ -159,69 +208,268 @@ export function droppableStepsForPort(
             id: 'drop:conditional:when',
             kind: 'conditional',
             connectPortId: 'when',
-            group: 'Transforms',
+            group: 'Math & Branching',
             category: 'transform',
-            title: 'If / Else',
+            title: inMapList ? 'If / Else' : 'If / Else (Condition)',
             description:
               'Return the Then value when true, or Else when false.',
           })
         }
       }
       if (!inMapList) {
+        // FR-AUTO-267 (DR-0089) & FR-AUTO-271 (DR-0090): categorized root-canvas
+        // operations, writable page references, and direct plugin queries/calls.
         addKindOption(
           {
-            id: 'drop:set:gate',
-            kind: 'set',
+            id: 'drop:column_aggregate:gate',
+            kind: 'column_aggregate',
             connectPortId: 'gate',
-            group: 'Actions',
-            category: 'action',
-            title: 'Set Value',
-            description:
-              'Write a literal, wired value, text template, or clear.',
+            group: 'Lists & Tables',
+            category: 'transform',
+            title: 'Column Aggregate',
+            description: 'Sum, average, count, min, max, unique, or join a list.',
           },
           { afterNodeId: anchorNodeId },
         )
-        if (graph.mode === 'rules') {
-          addKindOption(
-            {
-              id: 'drop:append:gate',
-              kind: 'append',
-              connectPortId: 'gate',
-              group: 'Actions',
-              category: 'action',
-              title: 'Add to List',
-              description: 'Append a typed item to a list property or cell.',
-            },
-            { afterNodeId: anchorNodeId },
-          )
-          addKindOption(
-            {
-              id: 'drop:call:gate',
-              kind: 'call',
-              connectPortId: 'gate',
-              group: 'Plugins',
-              category: 'plugin',
-              title: 'Plugin Call',
-              description:
-                'Run an installed plugin command (scheduled flows).',
-            },
-            { afterNodeId: anchorNodeId },
-          )
-          if (
-            (catalog?.plugins ?? []).some((p) =>
-              p.functions.some((f) => f.kind === 'query'),
-            )
-          ) {
+        addKindOption(
+          {
+            id: 'drop:filter_rows:gate',
+            kind: 'filter_rows',
+            connectPortId: 'gate',
+            group: 'Lists & Tables',
+            category: 'transform',
+            title: 'Filter Rows / Entries',
+            description:
+              'Keep table rows or checklist items matching a predicate.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:list_item:gate',
+            kind: 'list_item',
+            connectPortId: 'gate',
+            group: 'Lists & Tables',
+            category: 'transform',
+            title: 'Get List Item',
+            description:
+              'Read the first, last, or indexed item/object from a list.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:map_list:gate',
+            kind: 'map_list',
+            connectPortId: 'gate',
+            group: 'Lists & Tables',
+            category: 'transform',
+            title: 'Map List',
+            description:
+              'Transform every item in a list inside an expandable sub-canvas.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:compose:list:gate',
+            kind: 'compose',
+            objectTransformMode: 'list',
+            connectPortId: 'gate',
+            group: 'Objects & Composition',
+            category: 'transform',
+            title: 'Compose List',
+            description: 'Build a list from wired item blocks.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:compose:object:gate',
+            kind: 'compose',
+            objectTransformMode: 'object',
+            connectPortId: 'gate',
+            group: 'Objects & Composition',
+            category: 'transform',
+            title: 'Compose Object',
+            description: 'Build an object from wired field blocks.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:object_transform:gate',
+            kind: 'object_transform',
+            objectTransformMode: 'extract',
+            connectPortId: 'gate',
+            group: 'Objects & Composition',
+            category: 'transform',
+            title: 'Unpack Fields',
+            description:
+              'Expose an output port for each field or column of an object or list.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:conditional:gate',
+            kind: 'conditional',
+            connectPortId: 'gate',
+            group: 'Math & Branching',
+            category: 'transform',
+            title: 'If / Else',
+            description:
+              'Return the Then value when a condition holds, or Else otherwise.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:math:gate',
+            kind: 'math',
+            connectPortId: 'gate',
+            group: 'Math & Branching',
+            category: 'transform',
+            title: 'Math',
+            description:
+              'Add, subtract, multiply, divide, round, abs, or clamp.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:date_calc:gate',
+            kind: 'date_calc',
+            connectPortId: 'gate',
+            group: 'Text & Dates',
+            category: 'transform',
+            title: 'Date / Time',
+            description: 'Offset a date by days or hours, or format it.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+        addKindOption(
+          {
+            id: 'drop:string_op:gate',
+            kind: 'string_op',
+            connectPortId: 'gate',
+            group: 'Text & Dates',
+            category: 'transform',
+            title: 'Text Transform',
+            description:
+              'Trim whitespace, lowercase, uppercase, or measure length.',
+          },
+          { afterNodeId: anchorNodeId },
+        )
+
+        // FR-AUTO-268: writable page reference blocks act directly as Set / Add item gates.
+        const writableRefs = writablePageRefEntries(values, graph.mode)
+        if (writableRefs.length > 0) {
+          for (const entry of writableRefs) {
             addKindOption(
               {
-                id: 'drop:plugin_query:gate',
-                kind: 'plugin_query',
+                id: `drop:ref:${entry.key}:gate`,
+                kind: 'value_source',
+                ref: entry.ref,
                 connectPortId: 'gate',
-                group: 'Plugins',
+                group: 'Write Page Value',
+                category: 'action',
+                title: entry.canAppend
+                  ? `Set / Add to ${entry.label}`
+                  : `Set ${entry.label}`,
+                description: entry.canAppend
+                  ? `Place ${entry.label} as a causal Set or Add item gate.`
+                  : `Place ${entry.label} as a causal Set gate.`,
+              },
+              { afterNodeId: anchorNodeId },
+            )
+          }
+        } else {
+          addKindOption(
+            {
+              id: 'drop:ref:generic:gate',
+              kind: 'value_source',
+              connectPortId: 'gate',
+              group: 'Write Page Value',
+              category: 'action',
+              title: 'Set Page Value',
+              description:
+                'Place a page reference block and wire its Set port.',
+            },
+            { afterNodeId: anchorNodeId },
+          )
+        }
+
+        if (graph.mode === 'rules') {
+          const queries = (catalog?.plugins ?? [])
+            .flatMap((plugin) =>
+              plugin.functions
+                .filter((fn) => fn.kind === 'query')
+                .map((fn) => ({ plugin, fn })),
+            )
+            .sort((a, b) =>
+              `${a.plugin.alias}.${a.fn.name}`.localeCompare(
+                `${b.plugin.alias}.${b.fn.name}`,
+              ),
+            )
+          for (const { plugin, fn } of queries) {
+            addKindOption(
+              {
+                id: `drop:pq:${plugin.alias}.${fn.name}:gate`,
+                kind: 'plugin_query',
+                pluginAlias: plugin.alias,
+                functionName: fn.name,
+                connectPortId: 'gate',
+                group: 'Plugin Queries',
                 category: 'plugin',
-                title: 'Plugin Query',
+                title: `${plugin.alias}.${fn.name}`,
                 description:
-                  'Fetch data from an installed plugin when this trigger or condition holds.',
+                  fn.about ||
+                  `Query ${plugin.name} (${compactTypeLabel(fn.returns)}).`,
+              },
+              { afterNodeId: anchorNodeId },
+            )
+          }
+          const commands = (catalog?.plugins ?? [])
+            .flatMap((plugin) =>
+              plugin.functions
+                .filter((fn) => fn.kind === 'command')
+                .map((fn) => ({ plugin, fn })),
+            )
+            .sort((a, b) =>
+              `${a.plugin.alias}.${a.fn.name}`.localeCompare(
+                `${b.plugin.alias}.${b.fn.name}`,
+              ),
+            )
+          if (commands.length > 0) {
+            for (const { plugin, fn } of commands) {
+              addKindOption(
+                {
+                  id: `drop:call:${plugin.alias}.${fn.name}:gate`,
+                  kind: 'call',
+                  pluginAlias: plugin.alias,
+                  functionName: fn.name,
+                  connectPortId: 'gate',
+                  group: 'Plugin Calls',
+                  category: 'plugin',
+                  title: `${plugin.alias}.${fn.name}`,
+                  description:
+                    fn.about || `Run ${plugin.name} command (scheduled flows).`,
+                },
+                { afterNodeId: anchorNodeId },
+              )
+            }
+          } else {
+            addKindOption(
+              {
+                id: 'drop:call:gate',
+                kind: 'call',
+                connectPortId: 'gate',
+                group: 'Plugin Calls',
+                category: 'plugin',
+                title: 'Plugin Call',
+                description:
+                  'Run an installed plugin command (scheduled flows).',
               },
               { afterNodeId: anchorNodeId },
             )
@@ -231,7 +479,8 @@ export function droppableStepsForPort(
       return outSteps
     }
 
-    // `data` output -> offer type-compatible Conditions, Transforms, Actions, and Plugins
+    // `data` output -> offer type-compatible Conditions, categorized Transforms,
+    // writable Page Value gates, and installed Plugin Queries & Calls.
     const outType = resolvePortOutputType(
       anchorNode,
       anchorPortId,
@@ -263,24 +512,43 @@ export function droppableStepsForPort(
             outType.item.type === 'dict' ||
             outType.item.type === 'coordinates'))
       addKindOption({
-        id: 'drop:map_list',
-        kind: 'map_list',
-        connectPortId: 'list',
-        group: 'Transforms',
+        id: 'drop:column_aggregate',
+        kind: 'column_aggregate',
+        connectPortId: 'source',
+        group: 'Lists & Tables',
         category: 'transform',
-        title: 'Map List',
+        title: 'Column Aggregate',
+        description: 'Sum, average, count, min, max, unique, or join a list.',
+      })
+      addKindOption({
+        id: 'drop:filter_rows',
+        kind: 'filter_rows',
+        connectPortId: 'source',
+        group: 'Lists & Tables',
+        category: 'transform',
+        title: 'Filter Rows / Entries',
         description:
-          'Transform every item in this list into a new value (list.map).',
+          'Keep table rows or checklist items matching a predicate.',
       })
       addKindOption({
         id: 'drop:list_item',
         kind: 'list_item',
         connectPortId: 'source',
-        group: 'Transforms',
+        group: 'Lists & Tables',
         category: 'transform',
         title: 'Get List Item',
         description:
           'Read the first, last, or indexed item/object from this list.',
+      })
+      addKindOption({
+        id: 'drop:map_list',
+        kind: 'map_list',
+        connectPortId: 'list',
+        group: 'Lists & Tables',
+        category: 'transform',
+        title: 'Map List',
+        description:
+          'Transform every item in this list into a new value (list.map).',
       })
       if (listHasStructuredItems) {
         addKindOption({
@@ -288,7 +556,7 @@ export function droppableStepsForPort(
           kind: 'object_transform',
           objectTransformMode: 'extract',
           connectPortId: 'source',
-          group: 'Transforms',
+          group: 'Objects & Composition',
           category: 'transform',
           title: 'Unpack Fields',
           description:
@@ -299,32 +567,13 @@ export function droppableStepsForPort(
           kind: 'object_transform',
           objectTransformMode: 'merge',
           connectPortId: 'source',
-          group: 'Transforms',
+          group: 'Objects & Composition',
           category: 'transform',
           title: 'Update Object',
           description:
             'Override fields on every object in this list (e.g. check all entries).',
         })
       }
-      addKindOption({
-        id: 'drop:filter_rows',
-        kind: 'filter_rows',
-        connectPortId: 'source',
-        group: 'Transforms',
-        category: 'transform',
-        title: 'Filter Rows / Entries',
-        description:
-          'Keep table rows or checklist items matching a predicate.',
-      })
-      addKindOption({
-        id: 'drop:column_aggregate',
-        kind: 'column_aggregate',
-        connectPortId: 'source',
-        group: 'Transforms',
-        category: 'transform',
-        title: 'Column Aggregate',
-        description: 'Sum, average, count, min, max, unique, or join a list.',
-      })
     } else if (
       outType.type === 'record' ||
       outType.type === 'dict' ||
@@ -335,7 +584,7 @@ export function droppableStepsForPort(
         kind: 'object_transform',
         objectTransformMode: 'extract',
         connectPortId: 'source',
-        group: 'Transforms',
+        group: 'Objects & Composition',
         category: 'transform',
         title: 'Unpack Fields',
         description: 'Expose an output port for every field on this object.',
@@ -345,53 +594,42 @@ export function droppableStepsForPort(
         kind: 'object_transform',
         objectTransformMode: 'merge',
         connectPortId: 'source',
-        group: 'Transforms',
+        group: 'Objects & Composition',
         category: 'transform',
         title: 'Update Object',
         description: 'Override or add fields on this object.',
       })
     }
     addKindOption({
-      id: 'drop:conditional:then',
-      kind: 'conditional',
-      connectPortId: 'then',
-      group: 'Transforms',
-      category: 'transform',
-      title: 'If / Else',
-      description: 'Return this value when a condition holds, or an Else value.',
-    })
-    addKindOption({
-      id: 'drop:compose:object',
-      kind: 'compose',
-      objectTransformMode: 'object',
-      connectPortId: 'field:__add__',
-      group: 'Transforms',
-      category: 'transform',
-      title: 'Compose Object',
-      description:
-        'Drop values into named input dots to build a single object output.',
-    })
-    addKindOption({
       id: 'drop:compose:list',
       kind: 'compose',
       objectTransformMode: 'list',
       connectPortId: 'field:__add__',
-      group: 'Transforms',
+      group: 'Objects & Composition',
       category: 'transform',
       title: 'Compose List',
       description:
         'Drop values into input dots to build a single list output.',
     })
     addKindOption({
-      id: 'drop:template',
-      kind: 'value_source',
-      valueMode: 'template',
-      connectPortId: 'input:__add__',
-      group: 'Transforms',
-      category: 'value_source',
-      title: 'Text Template',
+      id: 'drop:compose:object',
+      kind: 'compose',
+      objectTransformMode: 'object',
+      connectPortId: 'field:__add__',
+      group: 'Objects & Composition',
+      category: 'transform',
+      title: 'Compose Object',
       description:
-        'Attach inputs and compose text with inline #references.',
+        'Drop values into named input dots to build a single object output.',
+    })
+    addKindOption({
+      id: 'drop:conditional:then',
+      kind: 'conditional',
+      connectPortId: 'then',
+      group: 'Math & Branching',
+      category: 'transform',
+      title: 'If / Else',
+      description: 'Return this value when a condition holds, or an Else value.',
     })
     if (
       isAny ||
@@ -403,7 +641,7 @@ export function droppableStepsForPort(
         id: 'drop:math',
         kind: 'math',
         connectPortId: 'left',
-        group: 'Transforms',
+        group: 'Math & Branching',
         category: 'transform',
         title: 'Math',
         description: 'Add, subtract, multiply, divide, round, abs, or clamp.',
@@ -414,12 +652,23 @@ export function droppableStepsForPort(
         id: 'drop:date_calc',
         kind: 'date_calc',
         connectPortId: 'base',
-        group: 'Transforms',
+        group: 'Text & Dates',
         category: 'transform',
         title: 'Date / Time',
         description: 'Offset a date by days or hours, or format it.',
       })
     }
+    addKindOption({
+      id: 'drop:template',
+      kind: 'value_source',
+      valueMode: 'template',
+      connectPortId: 'input:__add__',
+      group: 'Text & Dates',
+      category: 'value_source',
+      title: 'Text Template',
+      description:
+        'Attach inputs and compose text with inline #references.',
+    })
     if (
       isAny ||
       outType.type === 'string' ||
@@ -430,33 +679,66 @@ export function droppableStepsForPort(
         id: 'drop:string_op',
         kind: 'string_op',
         connectPortId: 'input',
-        group: 'Transforms',
+        group: 'Text & Dates',
         category: 'transform',
         title: 'Text Transform',
         description: 'Trim whitespace, lowercase, uppercase, or length.',
       })
     }
 
+    // FR-AUTO-268: type-compatible writable page reference blocks as Set / Add item gates.
     if (!inMapList) {
-      addKindOption({
-        id: 'drop:set:val',
-        kind: 'set',
-        connectPortId: 'value',
-        group: 'Actions',
-        category: 'action',
-        title: 'Set Value',
-        description: 'Write this value into a page property, table, checklist, or cell.',
-      })
-      if (graph.mode === 'rules') {
-        addKindOption({
-          id: 'drop:append:val',
-          kind: 'append',
-          connectPortId: 'value',
-          group: 'Actions',
-          category: 'action',
-          title: 'Add to List',
-          description: 'Append this value onto a list property or cell.',
-        })
+      const writableRefs = writablePageRefEntries(values, graph.mode)
+      for (const entry of writableRefs) {
+        if (values) {
+          const setTarget = valueRefToRuleTarget(entry.ref, 'set', values)
+          const setExpected = targetExpectedType(setTarget, 'set', values)
+          const setOk =
+            isAny ||
+            outType.type === 'nothing' ||
+            !setExpected ||
+            isTypeCompatible(outType, setExpected)
+          if (setOk) {
+            addKindOption({
+              id: `drop:ref:set:${entry.key}`,
+              kind: 'value_source',
+              ref: entry.ref,
+              connectPortId: 'set',
+              group: 'Write Page Value',
+              category: 'action',
+              title: `Set ${entry.label}`,
+              description: `Write this value into ${entry.label}.`,
+            })
+          }
+          if (entry.canAppend) {
+            const appendTarget = valueRefToRuleTarget(
+              entry.ref,
+              'append',
+              values,
+            )
+            const appendExpected = targetExpectedType(
+              appendTarget,
+              'append',
+              values,
+            )
+            const appendOk =
+              isAny ||
+              !appendExpected ||
+              isTypeCompatible(outType, appendExpected)
+            if (appendOk) {
+              addKindOption({
+                id: `drop:ref:append:${entry.key}`,
+                kind: 'value_source',
+                ref: entry.ref,
+                connectPortId: 'append',
+                group: 'Write Page Value',
+                category: 'action',
+                title: `Add to ${entry.label}`,
+                description: `Append this item onto ${entry.label}.`,
+              })
+            }
+          }
+        }
       }
     }
 
@@ -467,43 +749,48 @@ export function droppableStepsForPort(
         catalog,
       })
       const callCheck = canAddNodeKind(graph, 'call', { catalog })
+      const pluginQueries: DroppableStep[] = []
+      const pluginCalls: DroppableStep[] = []
       for (const plugin of catalog.plugins) {
         for (const fn of plugin.functions) {
           if (fn.params.length === 0) continue
           const p0 = fn.params[0]
           if (!isAny && !isTypeCompatible(outType, p0.type)) continue
           if (fn.kind === 'query') {
-            outSteps.push({
+            pluginQueries.push({
               id: `drop:pq:${plugin.alias}.${fn.name}`,
               kind: 'plugin_query',
               pluginAlias: plugin.alias,
               functionName: fn.name,
               connectPortId: 'arg:0',
-              group: 'Plugins',
+              group: 'Plugin Queries',
               category: 'plugin',
-              title: `${plugin.name}: ${fn.name}(${p0.name})`,
+              title: `${plugin.alias}.${fn.name}(${p0.name})`,
               description:
                 fn.about ||
-                `Call ${plugin.alias}.${fn.name} and use its ${compactTypeLabel(fn.returns)} result.`,
+                `Query ${plugin.name} and use its ${compactTypeLabel(fn.returns)} result.`,
               disabledReason: pqCheck.allowed ? null : pqCheck.reason,
             })
           } else if (fn.kind === 'command' && !parentLoopId) {
-            outSteps.push({
+            pluginCalls.push({
               id: `drop:call:${plugin.alias}.${fn.name}`,
               kind: 'call',
               pluginAlias: plugin.alias,
               functionName: fn.name,
               connectPortId: 'arg:0',
-              group: 'Plugins',
+              group: 'Plugin Calls',
               category: 'plugin',
-              title: `${plugin.name}: ${fn.name}(${p0.name})`,
+              title: `${plugin.alias}.${fn.name}(${p0.name})`,
               description:
-                fn.about || `Run ${plugin.alias}.${fn.name} command.`,
+                fn.about || `Run ${plugin.name} command (scheduled flows).`,
               disabledReason: callCheck.allowed ? null : callCheck.reason,
             })
           }
         }
       }
+      pluginQueries.sort((a, b) => a.title.localeCompare(b.title))
+      pluginCalls.sort((a, b) => a.title.localeCompare(b.title))
+      outSteps.push(...pluginQueries, ...pluginCalls)
     }
     return outSteps
   }
@@ -575,33 +862,100 @@ export function droppableStepsForPort(
       anchorNode.kind !== 'logic_gate'
     ) {
       addKindOption({
-        id: 'drop:in:set',
-        kind: 'set',
+        id: 'drop:in:map_list',
+        kind: 'map_list',
         connectPortId: 'then',
-        group: 'Actions',
-        category: 'action',
-        title: 'Set Value',
-        description: 'Run a Set Value step right before this block.',
+        group: 'Lists & Tables',
+        category: 'transform',
+        title: 'Map List',
+        description: 'Run a Map List transform right before this block.',
       })
-      if (graph.mode === 'rules') {
+      addKindOption({
+        id: 'drop:in:math',
+        kind: 'math',
+        connectPortId: 'then',
+        group: 'Math & Branching',
+        category: 'transform',
+        title: 'Math',
+        description: 'Run a Math transform right before this block.',
+      })
+      for (const entry of writablePageRefEntries(values, graph.mode)) {
         addKindOption({
-          id: 'drop:in:append',
-          kind: 'append',
+          id: `drop:in:ref:${entry.key}`,
+          kind: 'value_source',
+          ref: entry.ref,
           connectPortId: 'then',
-          group: 'Actions',
+          group: 'Write Page Value',
           category: 'action',
-          title: 'Add to List',
-          description: 'Run an Add to List step right before this block.',
+          title: entry.canAppend
+            ? `Set / Add to ${entry.label}`
+            : `Set ${entry.label}`,
+          description: `Run ${entry.label} write gate right before this block.`,
         })
-        addKindOption({
-          id: 'drop:in:call',
-          kind: 'call',
-          connectPortId: 'then',
-          group: 'Plugins',
-          category: 'plugin',
-          title: 'Plugin Call',
-          description: 'Run a Plugin Call step right before this block.',
-        })
+      }
+      if (graph.mode === 'rules') {
+        const queries = (catalog?.plugins ?? [])
+          .flatMap((plugin) =>
+            plugin.functions
+              .filter((fn) => fn.kind === 'query')
+              .map((fn) => ({ plugin, fn })),
+          )
+          .sort((a, b) =>
+            `${a.plugin.alias}.${a.fn.name}`.localeCompare(
+              `${b.plugin.alias}.${b.fn.name}`,
+            ),
+          )
+        for (const { plugin, fn } of queries) {
+          addKindOption({
+            id: `drop:in:pq:${plugin.alias}.${fn.name}`,
+            kind: 'plugin_query',
+            pluginAlias: plugin.alias,
+            functionName: fn.name,
+            connectPortId: 'then',
+            group: 'Plugin Queries',
+            category: 'plugin',
+            title: `${plugin.alias}.${fn.name}`,
+            description:
+              fn.about || `Run ${plugin.name} query right before this block.`,
+          })
+        }
+        const commands = (catalog?.plugins ?? [])
+          .flatMap((plugin) =>
+            plugin.functions
+              .filter((fn) => fn.kind === 'command')
+              .map((fn) => ({ plugin, fn })),
+          )
+          .sort((a, b) =>
+            `${a.plugin.alias}.${a.fn.name}`.localeCompare(
+              `${b.plugin.alias}.${b.fn.name}`,
+            ),
+          )
+        if (commands.length > 0) {
+          for (const { plugin, fn } of commands) {
+            addKindOption({
+              id: `drop:in:call:${plugin.alias}.${fn.name}`,
+              kind: 'call',
+              pluginAlias: plugin.alias,
+              functionName: fn.name,
+              connectPortId: 'then',
+              group: 'Plugin Calls',
+              category: 'plugin',
+              title: `${plugin.alias}.${fn.name}`,
+              description:
+                fn.about || `Run ${plugin.name} command right before this block.`,
+            })
+          }
+        } else {
+          addKindOption({
+            id: 'drop:in:call',
+            kind: 'call',
+            connectPortId: 'then',
+            group: 'Plugin Calls',
+            category: 'plugin',
+            title: 'Plugin Call',
+            description: 'Run a Plugin Call step right before this block.',
+          })
+        }
       }
     }
     return outSteps
@@ -627,16 +981,20 @@ export function createNodeFromWireDrop(
   const anchorNode = graph.nodes[anchorNodeId]
   if (!anchorNode || step.disabledReason) return null
 
+  const isCompactValue =
+    step.kind === 'value_source' &&
+    step.valueMode !== 'template' &&
+    !step.ref
   const cardWidth =
     step.kind === 'logic_gate'
       ? GATE_NODE_WIDTH
-      : step.kind === 'value_source' && step.valueMode !== 'template'
+      : isCompactValue
         ? VALUE_NODE_WIDTH
         : NODE_WIDTH
   const portY =
     step.kind === 'logic_gate'
       ? Math.round(GATE_NODE_HEIGHT / 2)
-      : step.kind === 'value_source' && step.valueMode !== 'template'
+      : isCompactValue
         ? Math.round(VALUE_NODE_HEIGHT / 2)
         : NODE_PORT_Y
   const preferredPos = snapToFlowGrid({
@@ -679,6 +1037,9 @@ export function createNodeFromWireDrop(
   const created = addNode(graph, step.kind, {
     pos: preferredPos,
     gateOp: step.gateOp,
+    ref: step.ref,
+    pluginAlias: step.pluginAlias,
+    functionName: step.functionName,
     parentLoopId: anchorNode.parentLoopId,
     ...(anchorNode.kind === 'loop_start' && direction === 'out'
       ? { afterNodeId: anchorNodeId }
@@ -699,6 +1060,22 @@ export function createNodeFromWireDrop(
   if (!created) return null
 
   let next = created.graph
+  if (
+    step.kind === 'value_source' &&
+    !step.ref &&
+    (step.connectPortId === 'gate' || step.connectPortId === 'set')
+  ) {
+    next = updateNode(
+      next,
+      created.nodeId,
+      (n) =>
+        n.kind === 'value_source'
+          ? { ...n, ref: { kind: 'page_value', attrs: {} }, writeOp: 'set' }
+          : n,
+      values,
+      catalog,
+    )
+  }
   if (step.kind === 'call' && step.pluginAlias && step.functionName) {
     const fn = catalog?.plugins
       .find((p) => p.alias === step.pluginAlias)
@@ -717,6 +1094,54 @@ export function createNodeFromWireDrop(
               })),
             }
           : n,
+      values,
+      catalog,
+    )
+  }
+
+  // FR-AUTO-267 / FR-AUTO-269: when dragging a wire from/to a root-canvas
+  // causal block to spawn another causal block (including writable reference
+  // Set / Add item gates), wire `Then -> When` automatically so causality stays
+  // connected without extra manual dragging.
+  const createdNode = next.nodes[created.nodeId]
+  const createdAcceptsGate =
+    hasWhenGatePort(createdNode, next.mode, values) &&
+    (createdNode?.kind !== 'value_source' ||
+      step.connectPortId === 'set' ||
+      step.connectPortId === 'append')
+  const anchorAcceptsGate =
+    hasWhenGatePort(anchorNode, next.mode, values) &&
+    (anchorNode.kind !== 'value_source' ||
+      anchorPortId === 'set' ||
+      anchorPortId === 'append' ||
+      anchorPortId === 'gate')
+  if (
+    direction === 'out' &&
+    step.connectPortId !== 'gate' &&
+    hasActiveCausalityOut(next, anchorNode, values) &&
+    createdAcceptsGate
+  ) {
+    next = connectPorts(
+      next,
+      anchorNodeId,
+      'then',
+      created.nodeId,
+      'gate',
+      values,
+      catalog,
+    )
+  } else if (
+    direction === 'in' &&
+    step.connectPortId !== 'then' &&
+    hasActiveCausalityOut(next, createdNode, values) &&
+    anchorAcceptsGate
+  ) {
+    next = connectPorts(
+      next,
+      created.nodeId,
+      'then',
+      anchorNodeId,
+      'gate',
       values,
       catalog,
     )

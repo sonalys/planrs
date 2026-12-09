@@ -18,7 +18,13 @@ import {
   type FlowGraph,
   type FlowNode,
   type FlowNodeCategory,
+  hasActiveCausalityOut,
+  hasThenPort,
+  hasWhenGatePort,
   type InsertableStep,
+  isConditionBearingBoolNode,
+  isControlFlowEdge,
+  isReferenceWriteGate,
   isTypeCompatible,
   listBlockFromRef,
   type LogicGateOp,
@@ -29,7 +35,7 @@ import {
   mapNestingDepth,
   mathOpsForType,
   mathOpSpec,
-  nodeHasUpstreamTrigger,
+  nodeHasUpstreamFlowRoot,
   type NodePosition,
   operatorsForType,
   operatorSpec,
@@ -43,6 +49,7 @@ import {
   triggerScopeOf,
   upstreamTriggerIds,
   type ValueRef,
+  valueRefToRuleTarget,
 } from './flowCatalog'
 import {
   computeNodePorts,
@@ -512,18 +519,25 @@ export function insertableStepsBetween(
       fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
         ? fromNode.parentLoopId
         : undefined
-    const isActionNode = (n: FlowNode): boolean =>
-      n.kind === 'set' || n.kind === 'append' || n.kind === 'call'
+    const isPredicateWire =
+      toNode.kind === 'transform' &&
+      toNode.config.kind === 'conditional' &&
+      edge.toPortId === 'when'
     const fromCarriesFlow =
       fromNode.kind === 'trigger' ||
       fromNode.kind === 'formula_source' ||
-      isActionNode(fromNode) ||
-      nodeHasUpstreamTrigger(graph, fromNode.id)
+      hasThenPort(fromNode) ||
+      nodeHasUpstreamFlowRoot(graph, fromNode.id)
 
     const steps: InsertableStep[] = []
 
     if (graph.mode === 'rules') {
-      if (!parentLoopId && fromCarriesFlow && toNode.kind !== 'logic_gate') {
+      if (
+        !parentLoopId &&
+        !isPredicateWire &&
+        fromCarriesFlow &&
+        toNode.kind !== 'logic_gate'
+      ) {
         if (canAddNodeKind(graph, 'condition', { catalog }).allowed) {
           steps.push({
             id: 'bool:condition',
@@ -546,40 +560,105 @@ export function insertableStepsBetween(
           targetPortKind: 'bool',
         },
       )
-      const allowedNotSource =
-        fromNode.kind === 'condition' ||
-        (fromNode.kind === 'logic_gate' &&
-          !nodeHasUpstreamTrigger(graph, fromNode.id))
+      const allowedNotSource = isConditionBearingBoolNode(graph, fromNode.id)
       for (const gs of gateSteps) {
         if (gs.preset?.gateOp === 'not' && !allowedNotSource) continue
         steps.push(gs)
       }
     }
 
-    if (!parentLoopId && fromCarriesFlow) {
+    if (!parentLoopId && !isPredicateWire && fromCarriesFlow) {
       const candidates: Array<{
-        kind: 'set' | 'append' | 'call'
+        id?: string
+        kind:
+          | 'call'
+          | 'plugin_query'
+          | 'map_list'
+          | 'conditional'
+          | 'math'
+          | 'date_calc'
+          | 'string_op'
+          | 'filter_rows'
+          | 'column_aggregate'
+          | 'list_item'
+          | 'object_transform'
+          | 'compose'
         category: FlowNodeCategory
         label: string
         detail: string
+        preset?: InsertableStep['preset']
       }> = [
         {
-          kind: 'set',
-          category: 'action',
-          label: 'Set Value',
-          detail: 'Assign a property, cell, table, or checklist',
+          id: 'bool:column_aggregate',
+          kind: 'column_aggregate',
+          category: 'transform',
+          label: 'Column Aggregate',
+          detail: 'Aggregate a list or column on this causal branch',
         },
         {
-          kind: 'append',
-          category: 'action',
-          label: 'Add to List',
-          detail: 'Append an item to a list property or cell',
+          id: 'bool:filter_rows',
+          kind: 'filter_rows',
+          category: 'transform',
+          label: 'Filter Rows',
+          detail: 'Filter rows or checklist entries on this causal branch',
         },
         {
-          kind: 'call',
-          category: 'plugin',
-          label: 'Plugin Call',
-          detail: 'Run a scheduled plugin command',
+          id: 'bool:list_item',
+          kind: 'list_item',
+          category: 'transform',
+          label: 'Get List Item',
+          detail: 'Read an item from a list on this causal branch',
+        },
+        {
+          id: 'bool:map_list',
+          kind: 'map_list',
+          category: 'transform',
+          label: 'Map List',
+          detail: 'Transform every item in a list on this causal branch',
+        },
+        {
+          id: 'bool:compose',
+          kind: 'compose',
+          category: 'transform',
+          label: 'Compose Object',
+          detail: 'Build an object from wired fields on this causal branch',
+          preset: { objectTransformMode: 'object' },
+        },
+        {
+          id: 'bool:object_transform',
+          kind: 'object_transform',
+          category: 'transform',
+          label: 'Unpack Fields',
+          detail: 'Unpack fields from an object or list on this causal branch',
+          preset: { objectTransformMode: 'extract' },
+        },
+        {
+          id: 'bool:conditional',
+          kind: 'conditional',
+          category: 'transform',
+          label: 'If / Else',
+          detail: 'Pick between Then and Else values on this causal branch',
+        },
+        {
+          id: 'bool:math',
+          kind: 'math',
+          category: 'transform',
+          label: 'Math',
+          detail: 'Compute a numeric operation on this causal branch',
+        },
+        {
+          id: 'bool:date_calc',
+          kind: 'date_calc',
+          category: 'transform',
+          label: 'Date / Time',
+          detail: 'Offset or format a date on this causal branch',
+        },
+        {
+          id: 'bool:string_op',
+          kind: 'string_op',
+          category: 'transform',
+          label: 'Text Transform',
+          detail: 'Transform text on this causal branch',
         },
       ]
       for (const c of candidates) {
@@ -590,14 +669,133 @@ export function insertableStepsBetween(
           }).allowed
         ) {
           steps.push({
-            id: `action:${c.kind}`,
+            id: c.id ?? `action:${c.kind}`,
             category: c.category,
             kind: c.kind,
             label: c.label,
             detail: c.detail,
             inputType: null,
             outputType: null,
+            ...(c.preset ? { preset: c.preset } : {}),
           })
+        }
+      }
+
+      // FR-AUTO-268: writable page reference blocks splice directly as Set / Add item gates.
+      if (canAddNodeKind(graph, 'value_source', { catalog }).allowed) {
+        const seenRef = new Set<string>()
+        const refSteps: InsertableStep[] = []
+        for (const ev of values.values) {
+          if (
+            ev.attrs.document ||
+            ev.attrs.row ||
+            ev.attrs.column ||
+            ev.attrs.field
+          ) {
+            continue
+          }
+          const ref = { kind: 'page_value' as const, attrs: { ...ev.attrs } }
+          if (!valueRefToRuleTarget(ref, 'set', values)) continue
+          const key = Object.entries(ev.attrs)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([k, v]) => `${k}=${v}`)
+            .join('&')
+          if (!key || seenRef.has(key)) continue
+          seenRef.add(key)
+          const label = ev.name.startsWith('#') ? ev.name : `#${ev.name}`
+          const canAppend =
+            graph.mode === 'rules' &&
+            valueRefToRuleTarget(ref, 'append', values) !== null
+          refSteps.push({
+            id: `bool:ref:${key}`,
+            category: 'action',
+            kind: 'value_source',
+            label: canAppend ? `Set / Add to ${label}` : `Set ${label}`,
+            detail: canAppend
+              ? `Splice ${label} write or append gate on this branch`
+              : `Splice ${label} write gate on this branch`,
+            inputType: null,
+            outputType: null,
+            preset: { ref },
+          })
+        }
+        refSteps.sort((a, b) => a.label.localeCompare(b.label))
+        steps.push(...refSteps)
+      }
+
+      // FR-AUTO-271: installed plugin queries & commands appear directly in splice menus.
+      if (graph.mode === 'rules') {
+        if (
+          canAddNodeKind(graph, 'plugin_query', {
+            afterNodeId: fromNode.id,
+            catalog,
+          }).allowed
+        ) {
+          const queries = (catalog?.plugins ?? [])
+            .flatMap((plugin) =>
+              plugin.functions
+                .filter((fn) => fn.kind === 'query')
+                .map((fn) => ({ plugin, fn })),
+            )
+            .sort((a, b) =>
+              `${a.plugin.alias}.${a.fn.name}`.localeCompare(
+                `${b.plugin.alias}.${b.fn.name}`,
+              ),
+            )
+          for (const { plugin, fn } of queries) {
+            steps.push({
+              id: `bool:pq:${plugin.alias}.${fn.name}`,
+              category: 'plugin',
+              kind: 'plugin_query',
+              label: `${plugin.alias}.${fn.name}`,
+              detail: fn.about || `Fetch data from ${plugin.name} query`,
+              inputType: null,
+              outputType: null,
+              preset: { pluginAlias: plugin.alias, functionName: fn.name },
+            })
+          }
+        }
+        if (
+          canAddNodeKind(graph, 'call', {
+            afterNodeId: fromNode.id,
+            catalog,
+          }).allowed
+        ) {
+          const commands = (catalog?.plugins ?? [])
+            .flatMap((plugin) =>
+              plugin.functions
+                .filter((fn) => fn.kind === 'command')
+                .map((fn) => ({ plugin, fn })),
+            )
+            .sort((a, b) =>
+              `${a.plugin.alias}.${a.fn.name}`.localeCompare(
+                `${b.plugin.alias}.${b.fn.name}`,
+              ),
+            )
+          if (commands.length > 0) {
+            for (const { plugin, fn } of commands) {
+              steps.push({
+                id: `bool:call:${plugin.alias}.${fn.name}`,
+                category: 'plugin',
+                kind: 'call',
+                label: `${plugin.alias}.${fn.name}`,
+                detail: fn.about || `Run ${plugin.name} command`,
+                inputType: null,
+                outputType: null,
+                preset: { pluginAlias: plugin.alias, functionName: fn.name },
+              })
+            }
+          } else {
+            steps.push({
+              id: 'action:call',
+              category: 'plugin',
+              kind: 'call',
+              label: 'Plugin Call',
+              detail: 'Run a scheduled plugin command',
+              inputType: null,
+              outputType: null,
+            })
+          }
         }
       }
     }
@@ -917,22 +1115,71 @@ export function insertStepOnEdge(
 
   const mid = midpointBetween(fromNode, toNode)
 
-  // 1. Unified `bool` (`When`) edge splice: Condition, LogicGate, or Action between `from` and `to`
+  // 1. Unified `bool` (`When`) edge splice: Condition, LogicGate, root-canvas Operation/Transform, or Action between `from` and `to`
   if (edge.kind === 'bool') {
     const spliceBoolParentLoopId =
       fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
         ? fromNode.parentLoopId
         : undefined
-    if (step.kind === 'set' || step.kind === 'append' || step.kind === 'call') {
+    if (
+      step.kind === 'value_source' ||
+      step.kind === 'set' ||
+      step.kind === 'append' ||
+      step.kind === 'call' ||
+      step.kind === 'plugin_query' ||
+      step.kind === 'map_list' ||
+      step.kind === 'compose' ||
+      step.kind === 'filter_rows' ||
+      step.kind === 'column_aggregate' ||
+      step.kind === 'list_item' ||
+      step.kind === 'object_transform' ||
+      step.kind === 'conditional' ||
+      step.kind === 'math' ||
+      step.kind === 'date_calc' ||
+      step.kind === 'string_op'
+    ) {
       if (spliceBoolParentLoopId) return null
       const actGuard = canAddNodeKind(graph, step.kind, {
         afterNodeId: fromNode.id,
         catalog,
       })
       if (!actGuard.allowed) return null
+      const transformConfig =
+        step.kind === 'compose'
+          ? ({
+              kind: 'object_transform',
+              source: null,
+              itemName: 'entry',
+              mode: step.preset?.objectTransformMode ?? 'object',
+              fields: [],
+            } as TransformConfig)
+          : step.kind === 'object_transform' && step.preset?.objectTransformMode
+            ? ({
+                kind: 'object_transform',
+                source: null,
+                itemName: 'entry',
+                mode: step.preset.objectTransformMode,
+                fields: [],
+              } as TransformConfig)
+            : step.kind !== 'value_source' &&
+                step.kind !== 'set' &&
+                step.kind !== 'append' &&
+                step.kind !== 'call' &&
+                step.kind !== 'map_list' &&
+                step.kind !== 'plugin_query'
+              ? buildSplicedTransformConfig(step)?.config
+              : undefined
       const added = addNode(graph, step.kind, {
         pos: mid,
         afterNodeId: undefined,
+        ...(step.preset?.ref ? { ref: step.preset.ref } : {}),
+        ...(step.preset?.pluginAlias
+          ? { pluginAlias: step.preset.pluginAlias }
+          : {}),
+        ...(step.preset?.functionName
+          ? { functionName: step.preset.functionName }
+          : {}),
+        ...(transformConfig ? { transformConfig } : {}),
         values,
         catalog,
       })
@@ -1089,6 +1336,143 @@ export function insertStepOnEdge(
       )
     : { graph, pos: mid }
 
+  // Helper that preserves/splices root-canvas `When -> Then` causality when a
+  // causal transform or Map List is spliced onto a root-canvas `data` wire (`FR-AUTO-267`).
+  const spliceRootCausalityOnData = (
+    targetGraph: FlowGraph,
+    newNodeId: string,
+  ): FlowGraph => {
+    if (spliceParentLoopId) return targetGraph
+    const newNode = targetGraph.nodes[newNodeId]
+    if (!hasWhenGatePort(newNode, targetGraph.mode) || !hasThenPort(newNode)) {
+      return targetGraph
+    }
+    const directBool = targetGraph.edges.find(
+      (e) =>
+        isControlFlowEdge(targetGraph, e) &&
+        e.fromNodeId === edge.fromNodeId &&
+        e.fromPortId === 'then' &&
+        e.toNodeId === edge.toNodeId &&
+        e.toPortId === 'gate',
+    )
+    if (directBool) {
+      const nextEdges = targetGraph.edges.filter((e) => e.id !== directBool.id)
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          edge.fromNodeId,
+          'then',
+          newNodeId,
+          'gate',
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: edge.fromNodeId,
+        fromPortId: 'then',
+        toNodeId: newNodeId,
+        toPortId: 'gate',
+      })
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          newNodeId,
+          'then',
+          edge.toNodeId,
+          'gate',
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: newNodeId,
+        fromPortId: 'then',
+        toNodeId: edge.toNodeId,
+        toPortId: 'gate',
+      })
+      return { ...targetGraph, edges: nextEdges }
+    }
+    const fromHasCausality = hasActiveCausalityOut(
+      targetGraph,
+      fromNode,
+      values,
+    )
+    const toHasCausality =
+      hasWhenGatePort(toNode, targetGraph.mode, values) &&
+      (toNode.kind !== 'value_source' ||
+        edge.toPortId === 'set' ||
+        edge.toPortId === 'append' ||
+        isReferenceWriteGate(targetGraph, toNode, values))
+    if (fromHasCausality && toHasCausality) {
+      let next = connectPorts(
+        targetGraph,
+        edge.fromNodeId,
+        'then',
+        newNodeId,
+        'gate',
+        values,
+        catalog,
+      )
+      next = connectPorts(
+        next,
+        newNodeId,
+        'then',
+        edge.toNodeId,
+        'gate',
+        values,
+        catalog,
+      )
+      return next
+    }
+    if (
+      fromNode.kind === 'value_source' &&
+      !fromHasCausality &&
+      toHasCausality
+    ) {
+      const toGates = targetGraph.edges.filter(
+        (e) =>
+          isControlFlowEdge(targetGraph, e) &&
+          e.toNodeId === edge.toNodeId &&
+          e.toPortId === 'gate',
+      )
+      if (toGates.length > 0) {
+        const removeIds = new Set(toGates.map((e) => e.id))
+        const nextEdges = targetGraph.edges.filter((e) => !removeIds.has(e.id))
+        for (const ge of toGates) {
+          nextEdges.push({
+            id: makeEdgeId(
+              'bool',
+              ge.fromNodeId,
+              ge.fromPortId,
+              newNodeId,
+              'gate',
+              nextEdges,
+            ),
+            kind: 'bool',
+            fromNodeId: ge.fromNodeId,
+            fromPortId: ge.fromPortId,
+            toNodeId: newNodeId,
+            toPortId: 'gate',
+          })
+        }
+        nextEdges.push({
+          id: makeEdgeId(
+            'bool',
+            newNodeId,
+            'then',
+            edge.toNodeId,
+            'gate',
+            nextEdges,
+          ),
+          kind: 'bool',
+          fromNodeId: newNodeId,
+          fromPortId: 'then',
+          toNodeId: edge.toNodeId,
+          toPortId: 'gate',
+        })
+        return { ...targetGraph, edges: nextEdges }
+      }
+    }
+    return targetGraph
+  }
+
   if (step.kind === 'map_list') {
     const added = addNode(dataSpace.graph, 'map_list', {
       pos: dataSpace.pos,
@@ -1129,7 +1513,10 @@ export function insertStepOnEdge(
       toPortId: edge.toPortId,
     })
     const wired = refreshTransformTypes(
-      { ...added.graph, edges: nextEdges },
+      spliceRootCausalityOnData(
+        { ...added.graph, edges: nextEdges },
+        added.nodeId,
+      ),
       values,
       catalog,
     )
@@ -1173,7 +1560,10 @@ export function insertStepOnEdge(
       values,
       catalog,
     )
-    return { graph: wiredBoth, nodeId: added.nodeId }
+    return {
+      graph: spliceRootCausalityOnData(wiredBoth, added.nodeId),
+      nodeId: added.nodeId,
+    }
   }
 
   const built = buildSplicedTransformConfig(step)
@@ -1233,7 +1623,10 @@ export function insertStepOnEdge(
   })
 
   const wired = refreshTransformTypes(
-    { ...added.graph, edges: nextEdges },
+    spliceRootCausalityOnData(
+      { ...added.graph, edges: nextEdges },
+      added.nodeId,
+    ),
     values,
     catalog,
   )
@@ -1341,7 +1734,7 @@ export function insertBridgeConditionBetween(
   )
   if (!boolCheck.ok) return null
 
-  const wiredBoth = connectPorts(
+  let wiredBoth = connectPorts(
     wiredData,
     added.nodeId,
     'out',
@@ -1350,5 +1743,146 @@ export function insertBridgeConditionBetween(
     opts?.values,
     opts?.catalog,
   )
+
+  // FR-AUTO-267: preserve strict root-canvas `When` causality on the bridged Condition.
+  if (!fromNode.parentLoopId) {
+    if (
+      hasActiveCausalityOut(wiredBoth, fromNode, opts?.values) &&
+      canConnectPorts(
+        wiredBoth,
+        fromNodeId,
+        'then',
+        added.nodeId,
+        'gate',
+        opts?.values,
+        opts?.catalog,
+      ).ok
+    ) {
+      wiredBoth = connectPorts(
+        wiredBoth,
+        fromNodeId,
+        'then',
+        added.nodeId,
+        'gate',
+        opts?.values,
+        opts?.catalog,
+      )
+    } else if (toPortId === 'gate') {
+      const existingGates = graph.edges.filter(
+        (e) =>
+          isControlFlowEdge(graph, e) &&
+          e.toNodeId === toNodeId &&
+          e.toPortId === 'gate' &&
+          nodeHasUpstreamFlowRoot(graph, e.fromNodeId),
+      )
+      if (existingGates.length > 0) {
+        let next = wiredBoth
+        const replacedIds = new Set<string>()
+        for (const ge of existingGates) {
+          if (
+            canConnectPorts(
+              next,
+              ge.fromNodeId,
+              ge.fromPortId,
+              added.nodeId,
+              'gate',
+              opts?.values,
+              opts?.catalog,
+            ).ok
+          ) {
+            next = connectPorts(
+              next,
+              ge.fromNodeId,
+              ge.fromPortId,
+              added.nodeId,
+              'gate',
+              opts?.values,
+              opts?.catalog,
+            )
+            replacedIds.add(ge.id)
+          }
+        }
+        if (replacedIds.size > 0) {
+          wiredBoth = {
+            ...next,
+            edges: next.edges.filter((e) => !replacedIds.has(e.id)),
+          }
+        }
+      }
+    } else if (toPortId === 'when') {
+      const existingGates = graph.edges.filter(
+        (e) =>
+          isControlFlowEdge(graph, e) &&
+          e.toNodeId === toNodeId &&
+          e.toPortId === 'gate' &&
+          nodeHasUpstreamFlowRoot(graph, e.fromNodeId),
+      )
+      for (const ge of existingGates) {
+        if (
+          canConnectPorts(
+            wiredBoth,
+            ge.fromNodeId,
+            ge.fromPortId,
+            added.nodeId,
+            'gate',
+            opts?.values,
+            opts?.catalog,
+          ).ok
+        ) {
+          wiredBoth = connectPorts(
+            wiredBoth,
+            ge.fromNodeId,
+            ge.fromPortId,
+            added.nodeId,
+            'gate',
+            opts?.values,
+            opts?.catalog,
+          )
+        }
+      }
+    } else if (toNode.kind === 'logic_gate') {
+      const siblingCondIds = graph.edges
+        .filter((e) => isControlFlowEdge(graph, e) && e.toNodeId === toNodeId)
+        .map((e) => e.fromNodeId)
+        .filter((id) => graph.nodes[id]?.kind === 'condition')
+      const seenPreds = new Set<string>()
+      for (const sibId of siblingCondIds) {
+        for (const ge of graph.edges) {
+          if (
+            !isControlFlowEdge(graph, ge) ||
+            ge.toNodeId !== sibId ||
+            ge.toPortId !== 'gate'
+          ) {
+            continue
+          }
+          const key = `${ge.fromNodeId}:${ge.fromPortId}`
+          if (seenPreds.has(key)) continue
+          seenPreds.add(key)
+          if (
+            canConnectPorts(
+              wiredBoth,
+              ge.fromNodeId,
+              ge.fromPortId,
+              added.nodeId,
+              'gate',
+              opts?.values,
+              opts?.catalog,
+            ).ok
+          ) {
+            wiredBoth = connectPorts(
+              wiredBoth,
+              ge.fromNodeId,
+              ge.fromPortId,
+              added.nodeId,
+              'gate',
+              opts?.values,
+              opts?.catalog,
+            )
+          }
+        }
+      }
+    }
+  }
+
   return { graph: wiredBoth, nodeId: added.nodeId }
 }

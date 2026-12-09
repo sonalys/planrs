@@ -38,11 +38,13 @@
     type DroppableStep,
     droppableStepsForPort,
     type FlowGraph,
+    type FlowPaletteGroup,
     findLoopStartNode,
     flowTypeLabel,
     type InsertableStep,
     insertableStepsBetween,
     isNodeInScope,
+    isReferenceWriteGate,
     MAX_FLOW_NODES,
     mapAncestorIds,
     type NodePosition,
@@ -78,8 +80,14 @@
   } from './FlowEdgeSvg.svelte'
   import FlowIcon from './FlowIcon.svelte'
   import FlowNodeCard from './FlowNodeCard.svelte'
-  import FlowNodePalette, { buildPaletteOptions } from './FlowNodePalette.svelte'
-  import FlowToolbar from './FlowToolbar.svelte'
+  import FlowNodePalette, {
+    buildPaletteOptions,
+    type FlowPaletteOption,
+  } from './FlowNodePalette.svelte'
+  import FlowToolbar, {
+    type ToolbarPaletteMode,
+    toolbarPaletteGroupsFor,
+  } from './FlowToolbar.svelte'
   import FlowValuePickerPopover, {
     type FlowAnchorBox,
     type FlowValuePickerState,
@@ -114,6 +122,7 @@
   interface PaletteTarget {
     parentLoopId?: string
     afterNodeId?: string
+    filterGroups?: readonly FlowPaletteGroup[]
     filterKinds?: readonly AddableNodeKind[]
   }
 
@@ -138,11 +147,22 @@
     remoteViews?: readonly AwarenessFlowView[]
     followed?: AwarenessFlowView | null
     onselect: (nodeId: string | null) => void
+    /** Opens and focuses the node's Inspector controls via keyboard (`Enter` / `F2`; `FR-AUTO-270`). */
+    oneditnode?: (nodeId: string) => void
     onopenmap?: (mapNodeId: string) => void
     onclosemap?: () => void
     onjumptoscope?: (depth: number) => void
     onaddstep: (
-      target: { parentLoopId?: string; afterNodeId?: string; pos?: NodePosition },
+      target: {
+        parentLoopId?: string
+        afterNodeId?: string
+        pos?: NodePosition
+        ref?: ValueRef
+        value?: SlotValue
+        connectGate?: boolean
+        pluginAlias?: string
+        functionName?: string
+      },
       kind: AddableNodeKind,
     ) => void
     onaddtrigger: () => void
@@ -211,6 +231,7 @@
     remoteViews = [],
     followed = null,
     onselect,
+    oneditnode,
     onopenmap,
     onclosemap,
     onjumptoscope,
@@ -412,13 +433,13 @@
     onPointer: (pt) => onpointer?.(pt),
     onStopFollow: () => onstopfollow?.(),
     onCloseMap: () => onclosemap?.(),
-    openFilteredPalette: (filterKinds, toolbarBtn) =>
+    openFilteredPalette: (mode: ToolbarPaletteMode) =>
       openPalette(
         {
           parentLoopId: activeScopeId ?? undefined,
-          filterKinds,
+          filterGroups: toolbarPaletteGroupsFor(mode, inMapScope),
         },
-        anchorForButtonOrSurface(toolbarRef?.getButtonAnchor(toolbarBtn) ?? null),
+        anchorForButtonOrSurface(toolbarRef?.getButtonAnchor(mode) ?? null),
       ),
     openBridgePalette,
     openWireDropPalette,
@@ -537,7 +558,9 @@
       ? buildPaletteOptions(graph, {
           parentLoopId: paletteTarget.parentLoopId,
           afterNodeId: paletteTarget.afterNodeId,
+          values,
           catalog,
+          filterGroups: paletteTarget.filterGroups,
           filterKinds: paletteTarget.filterKinds,
         })
       : [],
@@ -665,16 +688,58 @@
     }
     for (const [nodeId, probs] of Object.entries(problemsByNode)) {
       const node = graph.nodes[nodeId]
-      if (!node || (node.kind !== 'set' && node.kind !== 'append')) continue
-      const targetProb = probs.find((p) => /target|list or checklist/i.test(p.message))
-      if (!targetProb) continue
-      let map = byNode[nodeId]
-      if (!map) {
-        map = {}
-        byNode[nodeId] = map
+      if (!node) continue
+      if (node.kind === 'set' || node.kind === 'append') {
+        const targetProb = probs.find((p) => /target|list or checklist/i.test(p.message))
+        if (targetProb) {
+          let map = byNode[nodeId]
+          if (!map) {
+            map = {}
+            byNode[nodeId] = map
+          }
+          if (!map['in:target']) {
+            map['in:target'] = targetProb.message
+          }
+        }
       }
-      if (!map['in:target']) {
-        map['in:target'] = targetProb.message
+      if (node.kind === 'value_source' && isReferenceWriteGate(graph, node, values)) {
+        const setProb = probs.find((p) => /Connect a value to Set/i.test(p.message))
+        if (setProb) {
+          let map = byNode[nodeId]
+          if (!map) {
+            map = {}
+            byNode[nodeId] = map
+          }
+          if (!map['in:set']) {
+            map['in:set'] = setProb.message
+          }
+        }
+        const appendProb = probs.find((p) =>
+          /Connect an item to Add item|Add item is not available/i.test(p.message),
+        )
+        if (appendProb) {
+          let map = byNode[nodeId]
+          if (!map) {
+            map = {}
+            byNode[nodeId] = map
+          }
+          if (!map['in:append']) {
+            map['in:append'] = appendProb.message
+          }
+        }
+      }
+      if (!node.parentLoopId) {
+        const whenProb = probs.find((p) => /^Connect When\b/i.test(p.message))
+        if (whenProb) {
+          let map = byNode[nodeId]
+          if (!map) {
+            map = {}
+            byNode[nodeId] = map
+          }
+          if (!map['in:gate']) {
+            map['in:gate'] = whenProb.message
+          }
+        }
       }
     }
     return byNode
@@ -1260,7 +1325,7 @@
     )
   }
 
-  function handlePaletteSelect(kind: AddableNodeKind): void {
+  function handlePaletteSelect(option: FlowPaletteOption): void {
     const target = paletteTarget
     closePalette(false)
     if (!target) return
@@ -1268,8 +1333,9 @@
       {
         parentLoopId: target.parentLoopId,
         afterNodeId: target.afterNodeId,
+        ...(option.preset ?? {}),
       },
-      kind,
+      option.kind,
     )
   }
 
@@ -1415,18 +1481,18 @@
     await routePostTransitionFocus()
   }
 
-  export function focusNode(nodeId: string): void {
-    focusNodeById(nodeId)
+  export function focusNode(nodeId: string, opts?: { pan?: boolean }): void {
+    focusNodeById(nodeId, opts)
   }
 
-  function focusNodeById(nodeId: string): void {
+  function focusNodeById(nodeId: string, opts?: { pan?: boolean }): void {
     focusedNodeId = nodeId
     const rect = layout.nodes[nodeId]
-    if (rect) ensureNodeVisible(rect)
+    if (rect && opts?.pan !== false) ensureNodeVisible(rect)
     void tick().then(() => {
       surface
         ?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nodeId)}"]`)
-        ?.focus()
+        ?.focus({ preventScroll: true })
     })
   }
 
@@ -1646,16 +1712,16 @@
             : false}
           <FlowNodeCard
             id={node.id}
-            category={cardCategory(graph, node)}
-            variant={cardVariant(node)}
+            category={cardCategory(graph, node, values)}
+            variant={cardVariant(node, values)}
             anchor={nodeAnchor}
             isMapList={isMapNode}
             mapSummary={cardMapSummary(graph, values, node)}
             canOpenMap={openable}
             openMapDisabledHint={isMapNode && !openable ? 'Connect a list first' : null}
             heroTransitionName={heroCardNodeId === node.id ? 'map-scope-hero' : null}
-            icon={cardIcon(graph, node)}
-            kindLabel={nodeKindLabel(graph, node)}
+            icon={cardIcon(graph, node, values)}
+            kindLabel={nodeKindLabel(graph, node, values)}
             title={nodeTitle(graph, values, node)}
             summary={cardSummary(graph, values, node)}
             outputTypeLabel={cardOutputTypeLabel(graph, values, catalog, node)}
@@ -1684,6 +1750,7 @@
             remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
             remoteEditingInside={isMapNode ? (remoteEditingInsideByMap.get(node.id) ?? []) : []}
             {onselect}
+            onedit={(id) => (oneditnode ? oneditnode(id) : onselect(id))}
             onopenmap={(id) => onopenmap?.(id)}
             onfocus={(id) => (focusedNodeId = id)}
             ondelete={(id) => {
@@ -1787,11 +1854,11 @@
     {onaddtrigger}
     onaddstep={(kind) =>
       onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind)}
-    onopenfilteredpalette={(filterKinds, anchor) =>
+    onopenfilteredpalette={(mode, anchor) =>
       openPalette(
         {
           parentLoopId: activeScopeId ?? undefined,
-          filterKinds,
+          filterGroups: toolbarPaletteGroupsFor(mode, inMapScope),
         },
         anchor,
       )}

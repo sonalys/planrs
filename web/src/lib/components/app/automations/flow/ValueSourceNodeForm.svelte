@@ -31,8 +31,13 @@
     type FlowGraph,
     flowTypeLabel,
     incomingDataEdge,
+    isAppendableReferenceNode,
+    isTypeCompatible,
+    isWritableReferenceNode,
     type LiteralValueType,
     recordShapeOf,
+    referenceWriteActionKind,
+    resolvePortExpectedType,
     resolvePortOutputType,
     resolveSlotValueType,
     resolveValueSourceType,
@@ -47,7 +52,7 @@
   import { memberDisplayName } from '@/lib/models/workspace/users'
   import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
   import FlowRefText from './FlowRefText.svelte'
-  import type { FlowExpressionContext } from './SlotValueField.svelte'
+  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
   import TemplatePillInput, { type TemplateInputItem } from './TemplatePillInput.svelte'
   import TransformWiredPortPill from './TransformWiredPortPill.svelte'
 
@@ -294,6 +299,32 @@
   const lockedRecordKeys = $derived(
     recordSchema ? new Set(Object.keys(recordSchema.fields)) : new Set<string>(),
   )
+
+  const writableRef = $derived(
+    activeMode === 'ref' && isWritableReferenceNode(node, values),
+  )
+  const appendableRef = $derived(
+    activeMode === 'ref' &&
+      isAppendableReferenceNode(node, graph.mode, values, graph),
+  )
+  const activeWriteOp = $derived(referenceWriteActionKind(graph, node))
+  const wiredSetPort = $derived(writableRef ? wiredInput('set') : null)
+  const wiredAppendPort = $derived(appendableRef ? wiredInput('append') : null)
+  const setExpectedType = $derived(
+    writableRef
+      ? resolvePortExpectedType(node, 'set', graph, values, catalog)
+      : null,
+  )
+  const appendExpectedType = $derived(
+    appendableRef
+      ? resolvePortExpectedType(node, 'append', graph, values, catalog)
+      : null,
+  )
+
+  function clearInlineWrite(): void {
+    const { writeOp: _op, writeValue: _wv, ...rest } = node
+    emitNode(rest)
+  }
 </script>
 
 <div class="flow-inspector-section">
@@ -354,6 +385,136 @@
             }
           }}
         />
+      </div>
+    {/if}
+
+    {#if writableRef}
+      <div class="flow-inspector-section">
+        <div class="flow-inspector-section-head">
+          <span class="flow-field-label">Write gate (optional)</span>
+          {#if activeWriteOp}
+            <span class="flow-type-badge">
+              {activeWriteOp === 'append' ? 'Add item' : 'Set'}
+            </span>
+          {/if}
+        </div>
+        <p class="muted small" style="margin: 0;">
+          {#if activeWriteOp === 'append'}
+            Appends the incoming item to this list when <strong>When</strong> holds, then continues via <strong>Then</strong>.
+          {:else if activeWriteOp === 'set'}
+            Writes the incoming value when <strong>When</strong> holds, then continues via <strong>Then</strong>.
+          {:else}
+            Pure read (no <strong>When</strong> required). Connect <strong>Set</strong>{appendableRef ? ' or Add item' : ''} to turn this reference into a causal write gate.
+          {/if}
+        </p>
+
+        <div class="flow-field">
+          <span class="flow-field-label">Set</span>
+          {#if wiredSetPort}
+            <TransformWiredPortPill
+              wired={wiredSetPort}
+              portLabel="Set"
+              incompatible={Boolean(
+                setExpectedType &&
+                  wiredSetPort.type.type !== 'nothing' &&
+                  !isTypeCompatible(wiredSetPort.type, setExpectedType),
+              )}
+              {disabled}
+              {onselectnode}
+              {ondisconnect}
+            />
+          {:else if activeWriteOp === 'set' && node.writeValue && node.writeValue.kind !== 'empty' && exprContext}
+            <SlotValueField
+              value={node.writeValue}
+              label="Set value"
+              expectedType={setExpectedType}
+              allowClear={true}
+              {values}
+              {graph}
+              {pills}
+              {exprContext}
+              {disabled}
+              onconnectvalue={onrequestvalue
+                ? (anchor) => onrequestvalue('set', anchor)
+                : undefined}
+              onchange={(nextVal) =>
+                emitNode({ ...node, writeOp: 'set', writeValue: nextVal })}
+            />
+            {#if !disabled}
+              <div>
+                <button type="button" class="secondary small" onclick={clearInlineWrite}>
+                  Clear write
+                </button>
+              </div>
+            {/if}
+          {:else if !disabled && onrequestvalue}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={(event) => onrequestvalue('set', event.currentTarget)}
+              >
+                <Icon name="plus" size={12} /> Connect a value
+              </button>
+            </div>
+          {:else}
+            <span class="muted small">Not connected (read-only)</span>
+          {/if}
+        </div>
+
+        {#if appendableRef}
+          <div class="flow-field">
+            <span class="flow-field-label">Add item</span>
+            {#if wiredAppendPort}
+              <TransformWiredPortPill
+                wired={wiredAppendPort}
+                portLabel="Add item"
+                incompatible={Boolean(
+                  appendExpectedType &&
+                    !isTypeCompatible(wiredAppendPort.type, appendExpectedType),
+                )}
+                {disabled}
+                {onselectnode}
+                {ondisconnect}
+              />
+            {:else if activeWriteOp === 'append' && node.writeValue && node.writeValue.kind !== 'empty' && exprContext}
+              <SlotValueField
+                value={node.writeValue}
+                label="Item to add"
+                expectedType={appendExpectedType}
+                {values}
+                {graph}
+                {pills}
+                {exprContext}
+                {disabled}
+                onconnectvalue={onrequestvalue
+                  ? (anchor) => onrequestvalue('append', anchor)
+                  : undefined}
+                onchange={(nextVal) =>
+                  emitNode({ ...node, writeOp: 'append', writeValue: nextVal })}
+              />
+              {#if !disabled}
+                <div>
+                  <button type="button" class="secondary small" onclick={clearInlineWrite}>
+                    Clear write
+                  </button>
+                </div>
+              {/if}
+            {:else if !disabled && onrequestvalue}
+              <div>
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={(event) => onrequestvalue('append', event.currentTarget)}
+                >
+                  <Icon name="plus" size={12} /> Connect an item
+                </button>
+              </div>
+            {:else}
+              <span class="muted small">Not connected</span>
+            {/if}
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -617,8 +778,8 @@
     </div>
   {:else if activeMode === 'clear'}
     <p class="muted small" style="margin: 0;">
-      Outputs empty <code>()</code> to clear a target property or cell when wired into
-      <strong>Set Value</strong>.
+      Outputs empty <code>()</code> to clear a target property or cell when wired into a
+      reference block's <strong>Set</strong> port.
     </p>
   {:else if activeMode === 'expr' && node.value?.kind === 'expr' && exprContext}
     <div class="flow-field">

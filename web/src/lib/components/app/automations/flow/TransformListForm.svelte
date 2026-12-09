@@ -70,6 +70,17 @@
   const uid = $props.id()
   const wiredSrc = $derived(resolveWiredTransformPort(graph, node.id, 'source', values, catalog))
   const wiredIdx = $derived(resolveWiredTransformPort(graph, node.id, 'index', values, catalog))
+  const uniqueListPills = $derived.by(() => {
+    const seen = new Set<string>()
+    const out: DataPill[] = []
+    for (const pill of listPills) {
+      const key = JSON.stringify(pill.ref)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(pill)
+    }
+    return out
+  })
 </script>
 
 {#if config.kind === 'filter_rows'}
@@ -98,7 +109,7 @@
         value={pillValueKey(cfg.source)}
         options={[
           { value: '', label: 'Pick a table, checklist, or list' },
-          ...listPills.map((pill) => ({
+          ...uniqueListPills.map((pill) => ({
             value: JSON.stringify(pill.ref),
             label: `${pill.label} (${compactTypeLabel(pill.type)})`,
           })),
@@ -168,7 +179,7 @@
         value={pillValueKey(cfg.source)}
         options={[
           { value: '', label: 'Pick source list or table' },
-          ...listPills.map((pill) => ({
+          ...uniqueListPills.map((pill) => ({
             value: JSON.stringify(pill.ref),
             label: `${pill.label} (${compactTypeLabel(pill.type)})`,
           })),

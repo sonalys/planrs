@@ -6,6 +6,7 @@
 import type { ExpressionValues } from './expressionValues'
 import type { AutomationProblem, PluginCatalog } from './automations'
 import {
+  canReachControlFlow,
   compareNodeIds,
   type CompiledFunctionNodeMap,
   type CompiledRuleNodeMap,
@@ -16,6 +17,7 @@ import {
   effectiveActionTarget,
   effectiveObjectSourceSlot,
   effectivePortSlot,
+  effectiveReferenceWriteSlot,
   effectiveTransformSource,
   effectiveValueSourceSlot,
   findLoopEndNode,
@@ -25,21 +27,28 @@ import {
   findVariableByAttrs,
   type FlowEdge,
   type FlowGraph,
+  type FlowNode,
   type FlowProblem,
   flowTypeLabel,
   incomingBoolEdges,
   incomingDataEdge,
+  isCausalOperationNode,
+  isControlFlowEdge,
   isItemTarget,
   isLoopReadOnly,
+  isReferenceWriteGate,
   isTriggerSpecificRef,
   isTypeCompatible,
   isXmlEmpty,
   logicGateInputIds,
   mapAncestorIds,
+  mapListDefaultLabel,
   mathOpSpec,
   MAX_EVENTS,
   MAX_RULES,
+  nodeHasUpstreamFlowRoot,
   operatorSpec,
+  referenceWriteActionKind,
   resolvePortExpectedType,
   resolvePortOutputType,
   resolveSlotValueType,
@@ -47,10 +56,12 @@ import {
   sameValueAttrs,
   type SlotValue,
   targetDisplayName,
+  transformDefaultLabel,
   triggerScopeOf,
   upstreamTriggerIds,
   type ValueRef,
   valueRefToRuleTarget,
+  valueSourceDisplayLabel,
 } from './flowCatalog'
 import { compileFlowWithMap } from './flowCompile'
 import { computeNodePorts } from './flowLayout'
@@ -267,6 +278,18 @@ function activeNodeSet(
       enqueue(eid)
     }
   }
+  // FR-AUTO-268: a root-canvas reference block with an explicit Set / Add item
+  // write wired (even before `When` is connected) is active and must report
+  // missing `When` causality immediately.
+  for (const node of Object.values(graph.nodes)) {
+    if (
+      node.kind === 'value_source' &&
+      !node.parentLoopId &&
+      referenceWriteActionKind(graph, node) !== null
+    ) {
+      enqueue(node.id)
+    }
+  }
 
   // Backward traverse `bool` and `data` edges + inline `transform_output` refs
   // (plus anchored `loop_start`/`loop_end`/`map_input` inside active `map_list` blocks)
@@ -305,6 +328,115 @@ function targetCollisionKey(target: RuleTarget | null): string | null {
   return entries.length > 0
     ? entries.map(([k, v]) => `${k}=${v}`).join('&')
     : null
+}
+
+function causalProducerLabel(
+  node: FlowNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+): string {
+  if (node.kind === 'transform') {
+    return node.label?.trim() || transformDefaultLabel(node, values, graph)
+  }
+  if (node.kind === 'map_list') {
+    return node.label?.trim() || mapListDefaultLabel(node, values, graph)
+  }
+  if (node.kind === 'call') {
+    if (node.as.trim()) return node.as.trim()
+    if (node.pluginAlias.trim() && node.functionName.trim()) {
+      return `${node.pluginAlias}.${node.functionName}`
+    }
+    return 'Plugin Call'
+  }
+  if (node.kind === 'value_source') {
+    return valueSourceDisplayLabel(node, values, graph)
+  }
+  return node.id
+}
+
+/**
+ * Finds direct upstream root-canvas causal operation producers (`transform`,
+ * `map_list`, `call`, or active reference write gates) that feed data into
+ * `consumerId`, walking backward transparently through pure unwired
+ * `value_source` blocks (e.g. `Text Template` or inline records) and stopping
+ * at the first causal producer (`DR-0089`, `DR-0090`, `FR-AUTO-267`,
+ * `FR-AUTO-268`).
+ */
+function directUpstreamCausalProducers(
+  graph: FlowGraph,
+  consumerId: string,
+  values?: ExpressionValues,
+): Array<{ producer: FlowNode; nodeIds: string[]; edgeIds: string[] }> {
+  const byProducer = new Map<
+    string,
+    { producer: FlowNode; nodeIds: Set<string>; edgeIds: Set<string> }
+  >()
+  const record = (
+    producer: FlowNode,
+    pathNodes: readonly string[],
+    pathEdges: readonly string[],
+  ): void => {
+    let entry = byProducer.get(producer.id)
+    if (!entry) {
+      entry = {
+        producer,
+        nodeIds: new Set<string>([producer.id]),
+        edgeIds: new Set<string>(),
+      }
+      byProducer.set(producer.id, entry)
+    }
+    for (const nid of pathNodes) entry.nodeIds.add(nid)
+    for (const eid of pathEdges) entry.edgeIds.add(eid)
+  }
+
+  const walk = (
+    curId: string,
+    pathNodes: readonly string[],
+    pathEdges: readonly string[],
+    visited: ReadonlySet<string>,
+  ): void => {
+    const curNode = graph.nodes[curId]
+    if (!curNode || curNode.parentLoopId) return
+
+    const visitSource = (srcId: string, edgeId?: string): void => {
+      if (visited.has(srcId) || srcId === consumerId) return
+      const src = graph.nodes[srcId]
+      if (!src || src.parentLoopId) return
+      const nextEdges = edgeId ? [...pathEdges, edgeId] : pathEdges
+      if (src.kind === 'value_source') {
+        if (isReferenceWriteGate(graph, src, values)) {
+          record(src, pathNodes, nextEdges)
+          return
+        }
+        const nextVisited = new Set(visited)
+        nextVisited.add(srcId)
+        walk(srcId, [...pathNodes, srcId], nextEdges, nextVisited)
+        return
+      }
+      if (isCausalOperationNode(src) || src.kind === 'call') {
+        record(src, pathNodes, nextEdges)
+      }
+    }
+
+    for (const edge of graph.edges) {
+      if (edge.kind !== 'data' || edge.toNodeId !== curId) continue
+      visitSource(edge.fromNodeId, edge.id)
+    }
+    for (const ref of collectDirectConsumedRefs(graph, curNode)) {
+      if (ref.kind === 'transform_output') {
+        visitSource(ref.nodeId)
+      }
+    }
+  }
+
+  walk(consumerId, [], [], new Set([consumerId]))
+  return [...byProducer.values()]
+    .sort((a, b) => compareNodeIds(a.producer.id, b.producer.id))
+    .map((entry) => ({
+      producer: entry.producer,
+      nodeIds: [...entry.nodeIds],
+      edgeIds: [...entry.edgeIds],
+    }))
 }
 
 /**
@@ -431,8 +563,20 @@ export function graphProblems(
       }))
     for (const site of writeSites) {
       const an = graph.nodes[site.nodeId]
-      if (!an || (an.kind !== 'set' && an.kind !== 'append')) continue
-      const target = effectiveActionTarget(graph, an, values)
+      if (!an) continue
+      let writeKind: 'set' | 'append' | null = null
+      let target: RuleTarget | null = null
+      if (an.kind === 'set' || an.kind === 'append') {
+        writeKind = an.kind
+        target = effectiveActionTarget(graph, an, values)
+      } else if (
+        an.kind === 'value_source' &&
+        isReferenceWriteGate(graph, an, values)
+      ) {
+        writeKind = referenceWriteActionKind(graph, an) ?? an.writeOp ?? 'set'
+        target = valueRefToRuleTarget(an.ref, writeKind, values)
+      }
+      if (!writeKind) continue
       const key = targetCollisionKey(target)
       if (key && target) {
         const originFn =
@@ -443,7 +587,7 @@ export function graphProblems(
           ruleIndex,
           actionIndex: site.actionIndex,
           nodeId: an.id,
-          kind: an.kind,
+          kind: writeKind,
           key,
           target,
           ...(originFn ? { originFn } : {}),
@@ -574,6 +718,43 @@ export function graphProblems(
         })
       }
       continue
+    }
+
+    if (node.kind === 'value_source' && !node.value) {
+      if (isReferenceWriteGate(graph, node, values)) {
+        const writeKind = referenceWriteActionKind(graph, node)
+        if (valueRefToRuleTarget(node.ref, 'set', values) === null) {
+          problems.push({
+            part: 'action',
+            index: 0,
+            nodeId: node.id,
+            incomplete: true,
+            message: 'Pick a page value to write',
+          })
+        } else if (graph.mode === 'formula' && writeKind === 'append') {
+          problems.push({
+            part: 'action',
+            index: 0,
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message: 'Formulas can only set values, not add items to lists',
+          })
+        } else {
+          const val = effectiveReferenceWriteSlot(graph, node)
+          if (val.kind === 'empty') {
+            problems.push({
+              part: 'action',
+              index: 0,
+              nodeId: node.id,
+              incomplete: true,
+              message: `Connect a value to Set ${valueSourceDisplayLabel(node, values, graph)}`,
+            })
+          } else {
+            collectConditionalSlotProblems(val, graph, node.id, problems)
+          }
+        }
+      }
     }
 
     if (node.kind === 'value_source' && node.value) {
@@ -909,8 +1090,9 @@ export function graphProblems(
                 part: 'definition',
                 nodeId: node.id,
                 incomplete: true,
-                message:
-                  'If / Else: connect a Condition to When or configure an inline condition',
+                message: node.parentLoopId
+                  ? 'If / Else: connect a Condition to When or configure an inline condition'
+                  : 'If / Else: connect a Condition block to Condition or configure an inline condition',
               })
             } else {
               for (const message of conditionGroupMessages(
@@ -1144,10 +1326,82 @@ export function graphProblems(
       }
     }
 
+    // FR-AUTO-267 (DR-0089) & FR-AUTO-268 (DR-0090): strict root-canvas
+    // `When` -> `Then` causality on every active root-canvas non-value block
+    // (`condition`, `logic_gate`, `transform`, `map_list`, `set`, `append`,
+    // `call`) AND every active reference write gate (`value_source` with
+    // `Set`/`Add item`/`When`/`Then`). Pure unwired reference blocks remain exempt.
+    const isRefWrite = isReferenceWriteGate(graph, node, values)
+    if (
+      !node.parentLoopId &&
+      node.kind !== 'formula_source' &&
+      (node.kind !== 'value_source' || isRefWrite)
+    ) {
+      const pushCausalityProblem = (message: string): void => {
+        if (node.kind === 'condition' || node.kind === 'logic_gate') {
+          problems.push({
+            part: 'condition',
+            index: 0,
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message,
+          })
+        } else if (node.kind === 'transform' || node.kind === 'map_list') {
+          problems.push({
+            part: 'definition',
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message,
+          })
+        } else {
+          problems.push({
+            part: 'action',
+            index: 0,
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message,
+          })
+        }
+      }
+      const hasFlowRoot = nodeHasUpstreamFlowRoot(graph, node.id)
+      const isEmptyLogicGate =
+        node.kind === 'logic_gate' &&
+        incomingBoolEdges(graph, node.id).filter((e) =>
+          /^in:\d+$/.test(e.toPortId),
+        ).length === 0
+      if (!hasFlowRoot && !isEmptyLogicGate) {
+        pushCausalityProblem(
+          node.kind === 'logic_gate'
+            ? 'Connect a trigger or upstream step to this gate'
+            : graph.mode === 'formula'
+              ? 'Connect When from Formula Inputs or an earlier step'
+              : 'Connect When from a trigger or earlier step',
+        )
+      } else if (hasFlowRoot && node.kind !== 'logic_gate') {
+        for (const { producer } of directUpstreamCausalProducers(
+          graph,
+          node.id,
+          values,
+        )) {
+          if (
+            nodeHasUpstreamFlowRoot(graph, producer.id) &&
+            !canReachControlFlow(graph, producer.id, node.id)
+          ) {
+            pushCausalityProblem(
+              `Connect When after ${causalProducerLabel(producer, graph, values)} before using its output`,
+            )
+          }
+        }
+      }
+    }
+
     // FR-AUTO-236 trigger-specific output gating on active consuming nodes
     if (
       graph.mode === 'rules' &&
-      node.kind !== 'value_source' &&
+      (node.kind !== 'value_source' || isRefWrite) &&
       node.kind !== 'formula_source' &&
       node.kind !== 'logic_gate'
     ) {
@@ -1281,8 +1535,8 @@ export function graphProblems(
       )
       if (!fromType || !toExpected) continue
       const clearSetAllowed =
-        toNode.kind === 'set' &&
-        edge.toPortId === 'value' &&
+        ((toNode.kind === 'set' && edge.toPortId === 'value') ||
+          (toNode.kind === 'value_source' && edge.toPortId === 'set')) &&
         fromNode.kind === 'value_source' &&
         fromNode.value?.kind === 'clear'
       const durationAbsAllowed =
@@ -1455,7 +1709,7 @@ function traceBoolPathsBetween(
   while (revQueue.length > 0) {
     const cur = revQueue.shift() as string
     for (const e of graph.edges) {
-      if (e.kind !== 'bool' || e.toNodeId !== cur) continue
+      if (!isControlFlowEdge(graph, e) || e.toNodeId !== cur) continue
       if (!canReachEnd.has(e.fromNodeId)) {
         canReachEnd.add(e.fromNodeId)
         revQueue.push(e.fromNodeId)
@@ -1473,7 +1727,7 @@ function traceBoolPathsBetween(
   while (fwdQueue.length > 0) {
     const cur = fwdQueue.shift() as string
     for (const e of graph.edges) {
-      if (e.kind !== 'bool' || e.fromNodeId !== cur) continue
+      if (!isControlFlowEdge(graph, e) || e.fromNodeId !== cur) continue
       if (!canReachEnd.has(e.toNodeId)) continue
       edgeIds.add(e.id)
       if (!nodeIds.has(e.toNodeId)) {
@@ -1547,8 +1801,8 @@ function isDataEdgeInvalid(
   )
   if (fromType && toExpected) {
     const clearSetAllowed =
-      toNode.kind === 'set' &&
-      edge.toPortId === 'value' &&
+      ((toNode.kind === 'set' && edge.toPortId === 'value') ||
+        (toNode.kind === 'value_source' && edge.toPortId === 'set')) &&
       fromNode.kind === 'value_source' &&
       fromNode.value?.kind === 'clear'
     const durationAbsAllowed =
@@ -1699,8 +1953,17 @@ export function errorScopeForProblem(
     const targetKeys = new Set<string>()
     const checkSet = (nid: string) => {
       const n = graph.nodes[nid]
-      if (n?.kind !== 'set') return
-      const t = effectiveActionTarget(graph, n, values)
+      if (!n) return
+      let t: RuleTarget | null = null
+      if (n.kind === 'set') {
+        t = effectiveActionTarget(graph, n, values)
+      } else if (
+        n.kind === 'value_source' &&
+        isReferenceWriteGate(graph, n, values) &&
+        (referenceWriteActionKind(graph, n) ?? n.writeOp ?? 'set') === 'set'
+      ) {
+        t = valueRefToRuleTarget(n.ref, 'set', values)
+      }
       if (!t || 'item' in t) return
       const key = JSON.stringify(t)
       targetKeys.add(key)
@@ -1710,8 +1973,16 @@ export function errorScopeForProblem(
     for (const aid of entry?.actionIds ?? []) checkSet(aid)
     if (targetKeys.size > 0) {
       for (const n of Object.values(graph.nodes)) {
-        if (n.kind !== 'set') continue
-        const t = effectiveActionTarget(graph, n, values)
+        let t: RuleTarget | null = null
+        if (n.kind === 'set') {
+          t = effectiveActionTarget(graph, n, values)
+        } else if (
+          n.kind === 'value_source' &&
+          isReferenceWriteGate(graph, n, values) &&
+          (referenceWriteActionKind(graph, n) ?? n.writeOp ?? 'set') === 'set'
+        ) {
+          t = valueRefToRuleTarget(n.ref, 'set', values)
+        }
         if (!t || 'item' in t) continue
         if (targetKeys.has(JSON.stringify(t))) {
           collidingSets.add(n.id)
@@ -1722,7 +1993,7 @@ export function errorScopeForProblem(
       nodeIds.add(sid)
       addDataEdgeAndSource(incomingDataEdge(graph, sid, 'target'))
       for (const e of graph.edges) {
-        if (e.kind === 'bool' && e.toNodeId === sid) {
+        if (isControlFlowEdge(graph, e) && e.toNodeId === sid) {
           edgeIds.add(e.id)
           nodeIds.add(e.fromNodeId)
         }
@@ -1747,7 +2018,11 @@ export function errorScopeForProblem(
     for (const tid of trigIds) nodeIds.add(tid)
     const writers = (entry?.actionIds ?? []).filter((aid) => {
       const n = graph.nodes[aid]
-      return n?.kind === 'set' || n?.kind === 'append'
+      return (
+        n?.kind === 'set' ||
+        n?.kind === 'append' ||
+        isReferenceWriteGate(graph, n, values)
+      )
     })
     for (const wid of writers) {
       nodeIds.add(wid)
@@ -1804,6 +2079,23 @@ export function errorScopeForProblem(
     }
   }
 
+  // 6b. Strict root-canvas causality ordering error (FR-AUTO-267)
+  if (/Connect When after /i.test(msg) && primaryId) {
+    for (const {
+      producer,
+      nodeIds: pNodes,
+      edgeIds: pEdges,
+    } of directUpstreamCausalProducers(graph, primaryId, values)) {
+      if (
+        nodeHasUpstreamFlowRoot(graph, producer.id) &&
+        !canReachControlFlow(graph, producer.id, primaryId)
+      ) {
+        for (const nid of pNodes) nodeIds.add(nid)
+        for (const eid of pEdges) edgeIds.add(eid)
+      }
+    }
+  }
+
   // 7. Direct invalid / incompatible incoming data edges on the primary node
   if (primaryId && primaryNode) {
     for (const e of graph.edges) {
@@ -1824,6 +2116,17 @@ export function errorScopeForProblem(
           )
         ) {
           addDataEdgeAndSource(incomingDataEdge(graph, primaryId, 'value'))
+        }
+      } else if (isReferenceWriteGate(graph, primaryNode, values)) {
+        if (
+          /value|item|type|expected|mismatch|boolean|integer|float|string|record|checked|label|entry|cannot|assign|append/i.test(
+            msg,
+          )
+        ) {
+          addDataEdgeAndSource(
+            incomingDataEdge(graph, primaryId, 'set') ??
+              incomingDataEdge(graph, primaryId, 'append'),
+          )
         }
       } else if (primaryNode.kind === 'condition') {
         if (
