@@ -1,0 +1,176 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  type DocumentId,
+  folderKey,
+  newDocumentId,
+  userId,
+  WORKSPACE_FOLDER_KEY,
+} from '@/lib/models/ids'
+import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
+import {
+  createDocumentAccessControl,
+  documentMeta,
+  filterReadableDocuments,
+  MAX_ANCESTORS,
+} from './documentAccess'
+import { initWasm } from './wasm'
+
+function summary(
+  id: DocumentId,
+  properties: Record<string, unknown>,
+): DocumentSummary {
+  return {
+    id,
+    created_at: '2026-12-09T00:00:00Z',
+    updated_at: '2026-12-09T00:00:00Z',
+    deleted_at: null,
+    properties,
+  }
+}
+
+describe('documentAccess', () => {
+  beforeAll(async () => {
+    await initWasm()
+  })
+
+  it('aligns MAX_ANCESTORS with planrs-auth (25)', () => {
+    expect(MAX_ANCESTORS).toBe(25)
+  })
+
+  // FR-BLOB-022
+  it('preserves valid blob referrers in documentMeta and evaluates blob read access through them', () => {
+    const member = userId('0190a000-0000-7000-8000-00000000c001')
+    const sharedFolder = folderKey(
+      `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-00000000c002`,
+    )
+    const privateFolder = folderKey(
+      `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-00000000c003`,
+    )
+    const readablePage = newDocumentId()
+    const unreadablePage = newDocumentId()
+    const readableBlob = newDocumentId()
+    const unreadableBlob = newDocumentId()
+
+    const blobMeta = documentMeta(readableBlob, {
+      content_type: 'blob',
+      referrers: [readablePage, 'not-a-uuid', 42],
+    })
+    expect(blobMeta.referrers).toEqual([readablePage])
+
+    // Non-blob documents ignore arbitrary `referrers` properties.
+    const pageMeta = documentMeta(readablePage, {
+      content_type: 'page',
+      folder: sharedFolder,
+      referrers: [unreadablePage],
+    })
+    expect(pageMeta.referrers).toBeUndefined()
+
+    const relations: AccessRelation[] = [
+      {
+        subject_id: member,
+        object_type: 'folder',
+        object_id: sharedFolder,
+        relation: 'viewer',
+      },
+    ]
+    const metas = [
+      pageMeta,
+      documentMeta(unreadablePage, {
+        content_type: 'page',
+        folder: privateFolder,
+      }),
+      blobMeta,
+      documentMeta(unreadableBlob, {
+        content_type: 'blob',
+        referrers: [unreadablePage],
+      }),
+    ]
+    const control = createDocumentAccessControl('member', relations, metas)
+    expect(control).not.toBeNull()
+    try {
+      expect(control?.canReadDocumentById(readableBlob)).toBe(true)
+      expect(control?.canWriteDocumentById(readableBlob)).toBe(false)
+      expect(control?.canReadDocumentById(unreadableBlob)).toBe(false)
+    } finally {
+      control?.free()
+    }
+  })
+
+  it('fails closed for zero-grant users while preserving pre-load fallback when relationsLoaded is false', () => {
+    const folder = folderKey(WORKSPACE_FOLDER_KEY)
+    const pageA = summary(newDocumentId(), {
+      content_type: 'page',
+      folder,
+      title: 'Page A',
+    })
+    const pageB = summary(newDocumentId(), {
+      content_type: 'page',
+      folder,
+      title: 'Page B',
+    })
+    const docs = [pageA, pageB]
+    const control = createDocumentAccessControl(
+      'member',
+      [],
+      docs.map((doc) => documentMeta(doc.id, doc.properties)),
+    )
+    expect(control).not.toBeNull()
+    try {
+      // Loaded empty relation list (zero-grant user) must NOT fail open.
+      expect(
+        filterReadableDocuments(docs, {
+          role: 'member',
+          relations: [],
+          relationsLoaded: true,
+          isGuest: false,
+          control,
+        }),
+      ).toEqual([])
+      expect(
+        filterReadableDocuments(docs, {
+          role: 'member',
+          relations: [],
+          isGuest: false,
+          control,
+        }),
+      ).toEqual([])
+      // Unloaded pre-load state keeps source documents until access loads.
+      expect(
+        filterReadableDocuments(docs, {
+          role: 'member',
+          relations: [],
+          relationsLoaded: false,
+          isGuest: false,
+          control,
+        }),
+      ).toEqual(docs)
+    } finally {
+      control?.free()
+    }
+  })
+
+  it('uses canReadDocumentById instead of per-document JSON serialization when loaded in control', () => {
+    const doc = summary(newDocumentId(), {
+      content_type: 'page',
+      folder: WORKSPACE_FOLDER_KEY,
+    })
+    const control = {
+      hasDocument: vi.fn(() => true),
+      canReadDocumentById: vi.fn(() => true),
+      canReadDocument: vi.fn(() => true),
+    }
+
+    const readable = filterReadableDocuments([doc], {
+      role: 'member',
+      relations: [],
+      relationsLoaded: true,
+      isGuest: false,
+      control,
+    })
+
+    expect(readable).toEqual([doc])
+    expect(control.hasDocument).toHaveBeenCalledWith(doc.id)
+    expect(control.canReadDocumentById).toHaveBeenCalledWith(doc.id)
+    expect(control.canReadDocument).not.toHaveBeenCalled()
+  })
+})

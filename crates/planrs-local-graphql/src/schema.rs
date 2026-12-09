@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use juniper::{EmptySubscription, FieldResult, RootNode, Variables, graphql_object};
 use serde_json::json;
 
-use crate::db::LocalDatabase;
+use crate::db::{LocalDatabase, normalize_folder_key};
 use crate::{AccessRelation, Document, DocumentInput, DocumentPage, RelationInput};
 
 pub struct Context {
@@ -61,13 +61,24 @@ impl Query {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
+        // FR-GRAPHQL-005, FR-GRAPHQL-021: validate every folder key before reading.
+        let normalized = keys
+            .iter()
+            .map(|key| {
+                normalize_folder_key(key)
+                    .ok_or_else(|| field_error("Invalid folder key".to_string()))
+            })
+            .collect::<FieldResult<Vec<_>>>()?;
         let mut database = lock_database(context)?;
         database
             .relations(None, Some("folder"), None)
             .map(|relations| {
                 relations
                     .into_iter()
-                    .filter(|relation| keys.contains(&relation.object_id))
+                    .filter(|relation| {
+                        let id = relation.object_id.trim_matches('/');
+                        normalized.iter().any(|key| key == id)
+                    })
                     .collect()
             })
             .map_err(field_error)

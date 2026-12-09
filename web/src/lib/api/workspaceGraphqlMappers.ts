@@ -51,9 +51,9 @@ interface GraphqlDocumentPage {
 
 interface GraphqlRelation {
   subjectId: string
-  objectType: 'document' | 'folder'
+  objectType: string
   objectId: string
-  relation: AccessGrant
+  relation: string
 }
 
 interface GraphqlUserActivityEntry {
@@ -104,11 +104,19 @@ function fromGraphqlPage(page: GraphqlDocumentPage): Page<DocumentSummary> {
 }
 
 function fromGraphqlRelation(relation: GraphqlRelation): AccessRelation {
+  if (relation.objectType === 'system') {
+    return {
+      subject_id: subjectId(relation.subjectId),
+      object_type: 'system',
+      object_id: relation.objectId,
+      relation: relation.relation === 'admin' ? 'admin' : 'member',
+    }
+  }
   return {
     subject_id: subjectId(relation.subjectId),
-    object_type: relation.objectType,
+    object_type: relation.objectType as 'document' | 'folder',
     object_id: accessObjectId(relation.objectId),
-    relation: relation.relation,
+    relation: relation.relation as AccessGrant,
   }
 }
 

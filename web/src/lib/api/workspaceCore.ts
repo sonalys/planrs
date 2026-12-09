@@ -13,7 +13,12 @@ import {
   tryUserId,
 } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, SubjectId } from '@/lib/models/ids'
-import type { AccessRelation, DocumentSummary, Page } from '@/lib/models/types'
+import type {
+  AccessGrant,
+  AccessRelation,
+  DocumentSummary,
+  Page,
+} from '@/lib/models/types'
 import { WorkspaceCore, initWasm } from './wasm'
 
 /**
@@ -40,9 +45,9 @@ interface LocalDocumentPage {
 
 interface LocalRelation {
   subjectId: string
-  objectType: 'document' | 'folder'
+  objectType: string
   objectId: string
-  relation: 'viewer' | 'editor'
+  relation: string
 }
 
 let corePromise: Promise<WorkspaceCore> | null = null
@@ -124,6 +129,31 @@ function relationKey(relation: AccessRelation): string {
   return `${relation.subject_id}|${relation.object_type}|${relation.object_id}|${relation.relation}`
 }
 
+function resolveCoreRole(explicitRole?: string): string {
+  if (explicitRole) return explicitRole
+  const session = readJson<{ user_id?: string; role?: string } | null>(
+    'session',
+    null,
+  )
+  if (!session) {
+    // Public mode (including initial enterPublicMode and while prior device
+    // data is on hold) must never inherit `'member'` or a previous user's
+    // cached role.
+    return 'public'
+  }
+  const offlineAccess = readJson<{
+    userId?: string
+    role?: string
+  } | null>('offlineAccess', null)
+  if (
+    offlineAccess?.role &&
+    (!session.user_id || offlineAccess.userId === session.user_id)
+  ) {
+    return offlineAccess.role
+  }
+  return session.role ?? 'member'
+}
+
 /**
  * Seed the core from the browser's cached workspace. The core applies the
  * offline document set itself, so the caller can pass the full cache.
@@ -132,6 +162,7 @@ export async function seedWorkspaceCore(
   documents: DocumentSummary[],
   relations: AccessRelation[],
   force = false,
+  explicitRole?: string,
 ): Promise<void> {
   const configuredOfflineSet = readOfflineDocumentIds()
   // Documents made on this device and not yet synced exist nowhere else, so
@@ -148,25 +179,20 @@ export async function seedWorkspaceCore(
       : storedOfflineSet.length > 0
         ? storedOfflineSet
         : ['00000000-0000-0000-0000-000000000000']
-  // The rotation changes the offline set without touching document state, so
-  // include it or the core keeps serving the previous page filter.
+  const role = resolveCoreRole(explicitRole)
+  // The rotation and role change the offline projection without touching
+  // document state, so include both in the signature.
   const offlineSignature = offlineSet.toSorted().join(',')
-  const signature = `${documents.length}:${documents.reduce(
+  const signature = `${role}:${documents.length}:${documents.reduce(
     (max, document) => Math.max(max, Date.parse(document.updated_at) || 0),
     0,
-  )}:${relations.map(relationKey).sort().join(',')}:${offlineSignature}`
+  )}:${relations.map(relationKey).toSorted().join(',')}:${offlineSignature}`
   if (!force && signature === seededSignature) return
   if (seedPromise) await seedPromise
   if (!force && signature === seededSignature) return
 
   seedPromise = (async () => {
     const core = await loadCore()
-    const session = readJson<{ role?: string } | null>('session', null)
-    const offlineAccess = readJson<{ role?: string } | null>(
-      'offlineAccess',
-      null,
-    )
-    const role = offlineAccess?.role ?? session?.role ?? 'member'
     core.importWorkspace(
       JSON.stringify(documents),
       JSON.stringify(relations),
@@ -320,10 +346,18 @@ export async function workspaceCoreFolderRelations(
 }
 
 function fromLocalRelation(relation: LocalRelation): AccessRelation {
+  if (relation.objectType === 'system') {
+    return {
+      subject_id: subjectId(relation.subjectId),
+      object_type: 'system',
+      object_id: relation.objectId,
+      relation: relation.relation === 'admin' ? 'admin' : 'member',
+    }
+  }
   return {
     subject_id: subjectId(relation.subjectId),
-    object_type: relation.objectType,
+    object_type: relation.objectType as 'document' | 'folder',
     object_id: accessObjectId(relation.objectId),
-    relation: relation.relation,
+    relation: relation.relation as AccessGrant,
   }
 }

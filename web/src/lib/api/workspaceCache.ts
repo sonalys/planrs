@@ -16,6 +16,7 @@ import type {
   UserActivityEntry,
   UserMentionEntry,
 } from '@/lib/models/types'
+import { MAX_ANCESTORS } from './documentAccess'
 import {
   cacheDocumentInitial,
   cacheJson,
@@ -345,10 +346,11 @@ function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
   for (const document of source) {
     if (isUnsyncedDocument(document.id)) keep.add(document.id)
   }
+  const byId = new Map(source.map((document) => [document.id, document]))
   for (const id of [...keep]) {
-    let current = source.find((document) => document.id === id)
+    let current = byId.get(id)
     let depth = 0
-    while (current && depth < 16) {
+    while (current && depth < MAX_ANCESTORS) {
       const parent =
         typeof current.properties.parent === 'string'
           ? current.properties.parent
@@ -356,7 +358,7 @@ function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
       const parentId = isDocumentId(parent) ? parent : null
       if (!parentId || keep.has(parentId)) break
       keep.add(parentId)
-      current = source.find((document) => document.id === parentId)
+      current = byId.get(parentId)
       depth += 1
     }
   }
@@ -371,13 +373,13 @@ function cachedRelations(): AccessRelation[] {
   } | null>('offlineAccess', null)
   if (
     Array.isArray(snapshot?.relations) &&
-    (!session ||
-      snapshot.userId === session.user_id ||
-      snapshot.userId === '*')
+    (session
+      ? snapshot.userId === session.user_id || snapshot.userId === '*'
+      : snapshot.userId === '*')
   ) {
     return snapshot.relations
   }
-  return readJsonArray<AccessRelation>('accessRelations')
+  return session ? readJsonArray<AccessRelation>('accessRelations') : []
 }
 
 /** The time and document of a `userMentions` cursor, `<time>|<id>`. */
@@ -677,7 +679,19 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     const relations = cachedRelations()
     try {
       await seedWorkspaceCore(cachedDocuments(), relations)
-      return await workspaceCoreRelations()
+      const local = await workspaceCoreRelations()
+      // FR-ACCESS-016: never drop cached system grants (such as
+      // `system:workspace#admin`) if a core projection omits them.
+      if (
+        relations.some((relation) => relation.object_type === 'system') &&
+        !local.some((relation) => relation.object_type === 'system')
+      ) {
+        return [
+          ...local,
+          ...relations.filter((relation) => relation.object_type === 'system'),
+        ]
+      }
+      return local
     } catch {
       return relations
     }

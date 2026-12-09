@@ -106,6 +106,8 @@ fn graphql_round_trips_documents_relations_and_pagination() {
     );
     assert!(relations.contains("\"relation\":\"viewer\""), "{relations}");
 
+    let folder_a = "0190a000-0000-7000-8000-000000000001";
+    let folder_b = "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002";
     let upsert_folders = execute(
         "mutation($relations: [RelationInput!]!) { upsertRelations(relations: $relations) }",
         &json!({
@@ -113,13 +115,13 @@ fn graphql_round_trips_documents_relations_and_pagination() {
                 {
                     "subjectId": "user-1",
                     "objectType": "folder",
-                    "objectId": "folder-a",
+                    "objectId": folder_a,
                     "relation": "viewer"
                 },
                 {
                     "subjectId": "user-2",
                     "objectType": "folder",
-                    "objectId": "folder-b",
+                    "objectId": folder_b,
                     "relation": "editor"
                 },
                 {
@@ -139,7 +141,7 @@ fn graphql_round_trips_documents_relations_and_pagination() {
     );
     let folder_relations = execute(
         "query($keys: [String!]!) { folderRelations(keys: $keys) { subjectId objectType objectId relation } }",
-        &json!({ "keys": ["folder-a", "folder-b"] }).to_string(),
+        &json!({ "keys": [folder_a, folder_b] }).to_string(),
         None,
     );
     assert!(
@@ -241,4 +243,143 @@ fn public_link_grants_are_read_only() {
     );
     assert!(!stored.contains("\"relation\":\"editor\""), "{stored}");
     assert!(stored.contains("\"relation\":\"viewer\""), "{stored}");
+}
+
+// FR-ACCESS-003, FR-GRAPHQL-004
+#[test]
+fn owner_cannot_be_demoted_to_viewer_or_editor() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: &str| local.execute(query, variables, None);
+
+    let set_owner = execute(
+        "mutation { setRelation(subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"owner\") }",
+        "",
+    );
+    assert!(set_owner.contains("\"setRelation\":true"), "{set_owner}");
+
+    for demotion in ["viewer", "editor", ""] {
+        let query = format!(
+            "mutation {{ setRelation(subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"{demotion}\") }}"
+        );
+        let response = execute(&query, "");
+        assert!(
+            response.contains("Transfer ownership"),
+            "expected demotion to '{demotion}' to be rejected: {response}"
+        );
+    }
+
+    // Re-setting the existing owner stays idempotent, and ownership transfer works.
+    let same_owner = execute(
+        "mutation { setRelation(subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"owner\") }",
+        "",
+    );
+    assert!(same_owner.contains("\"setRelation\":true"), "{same_owner}");
+
+    let stored = execute(
+        "{ relations(objectId: \"doc-a\") { subjectId relation } }",
+        "",
+    );
+    assert!(stored.contains("\"subjectId\":\"user-1\""), "{stored}");
+    assert!(stored.contains("\"relation\":\"owner\""), "{stored}");
+}
+
+// FR-GRAPHQL-005
+#[test]
+fn folder_relations_and_mutations_validate_uuid_folder_keys() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: &str| local.execute(query, variables, None);
+    let root = "0190a000-0000-7000-8000-000000000001";
+
+    let invalid_query = execute(
+        "query($keys: [String!]!) { folderRelations(keys: $keys) { subjectId objectId relation } }",
+        &json!({ "keys": ["folder-a"] }).to_string(),
+    );
+    assert!(
+        invalid_query.contains("Invalid folder key"),
+        "{invalid_query}"
+    );
+
+    let mixed_query = execute(
+        "query($keys: [String!]!) { folderRelations(keys: $keys) { subjectId objectId relation } }",
+        &json!({ "keys": [root, "not-a-uuid"] }).to_string(),
+    );
+    assert!(mixed_query.contains("Invalid folder key"), "{mixed_query}");
+
+    let too_deep = vec![root; 26].join("/");
+    let deep_query = execute(
+        "query($keys: [String!]!) { folderRelations(keys: $keys) { subjectId objectId relation } }",
+        &json!({ "keys": [too_deep] }).to_string(),
+    );
+    assert!(deep_query.contains("Invalid folder key"), "{deep_query}");
+
+    let invalid_mutation = execute(
+        "mutation { setRelation(subjectId: \"user-1\", objectType: \"folder\", objectId: \"legacy-folder\", relation: \"viewer\") }",
+        "",
+    );
+    assert!(
+        invalid_mutation.contains("Invalid folder key"),
+        "{invalid_mutation}"
+    );
+
+    // Trimmed leading/trailing slashes normalize cleanly on valid UUID keys.
+    let padded_mutation = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"user-1\", objectType: \"folder\", objectId: \"/{root}/\", relation: \"editor\") }}"
+        ),
+        "",
+    );
+    assert!(
+        padded_mutation.contains("\"setRelation\":true"),
+        "{padded_mutation}"
+    );
+    let stored = execute(
+        "query($keys: [String!]!) { folderRelations(keys: $keys) { subjectId objectId relation } }",
+        &json!({ "keys": [root] }).to_string(),
+    );
+    assert!(stored.contains("\"user-1\""), "{stored}");
+    assert!(
+        stored.contains(&format!("\"objectId\":\"{root}\"")),
+        "{stored}"
+    );
+}
+
+// FR-ACCESS-016
+#[test]
+fn replace_relations_preserves_system_workspace_grants_while_set_relation_rejects_them() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: &str| local.execute(query, variables, None);
+
+    let direct_mutation = execute(
+        "mutation { setRelation(subjectId: \"role:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\") }",
+        "",
+    );
+    assert!(
+        direct_mutation.contains("Invalid object type"),
+        "{direct_mutation}"
+    );
+
+    let replace = execute(
+        "mutation { replaceRelations(relations: [\
+            {subjectId: \"role:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
+            {subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"owner\"}\
+        ]) }",
+        "",
+    );
+    assert!(replace.contains("\"replaceRelations\":true"), "{replace}");
+
+    let all = execute(
+        "{ relations { subjectId objectType objectId relation } }",
+        "",
+    );
+    assert!(all.contains("\"objectType\":\"system\""), "{all}");
+    assert!(all.contains("\"objectId\":\"workspace\""), "{all}");
+    assert!(all.contains("\"relation\":\"admin\""), "{all}");
+    assert!(all.contains("\"subjectId\":\"role:admin\""), "{all}");
+
+    let root = "0190a000-0000-7000-8000-000000000001";
+    let folders = execute(
+        "query($keys: [String!]!) { folderRelations(keys: $keys) { objectType objectId } }",
+        &json!({ "keys": [root] }).to_string(),
+    );
+    assert!(!folders.contains("\"system\""), "{folders}");
 }

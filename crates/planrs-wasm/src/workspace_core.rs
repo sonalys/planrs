@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DocumentId, DocumentSummary as ApiDocumentSummary,
 };
-use planrs_auth::{AccessControl, DocumentMeta, Role};
+use planrs_auth::{AccessControl, DocumentMeta, MAX_ANCESTORS, Role};
 use planrs_local_graphql::{
     Document as GraphqlDocument, DocumentInput, LocalGraphql, RelationInput,
 };
@@ -54,6 +54,7 @@ pub struct WorkspaceCore {
     rows_replaced: HashSet<String>,
     relations: Vec<ApiAccessRelation>,
     access: AccessControl,
+    trashed: HashSet<DocumentId>,
     role: Role,
     offline_set: Vec<String>,
 }
@@ -77,6 +78,7 @@ impl WorkspaceCore {
             rows_replaced: HashSet::new(),
             relations: Vec::new(),
             access: AccessControl::new(Role::Member, Vec::new(), []),
+            trashed: HashSet::new(),
             role: Role::Member,
             offline_set: Vec::new(),
         }
@@ -129,11 +131,10 @@ impl WorkspaceCore {
         self.rows_replaced = self.documents.keys().cloned().collect();
         self.redeclare_documents()?;
 
-        // The projection answers document and folder queries only. Other
-        // grants (a workspace admin's `system` relation, or a relation kind
-        // this build does not know) still feed the access model below; the
-        // projection refuses them, and passing one here would fail the whole
-        // import and leave the offline workspace unloaded.
+        // The projection stores document/folder grants plus non-public system
+        // workspace role grants so offline relation reads preserve admin status
+        // (`FR-ACCESS-016`). Unknown future relation kinds still feed the
+        // access model below without failing the import (`FR-SYNC-003`).
         let relation_inputs = relations
             .iter()
             .filter(|relation| projection_accepts(relation))
@@ -149,7 +150,24 @@ impl WorkspaceCore {
         self.relations = relations;
         self.role = role;
         self.offline_set = offline_set;
-        self.rebuild_access()?;
+        let mut metas = Vec::with_capacity(filtered.len());
+        let mut trashed = HashSet::new();
+        for document in &filtered {
+            let is_trashed = document.deleted_at.is_some();
+            if is_trashed {
+                trashed.insert(document.id);
+                // FR-TRASH-005: trashed documents are invisible to public
+                // principals and must not grant blob/child read access.
+                if role.is_public() {
+                    continue;
+                }
+            }
+            metas.push(DocumentMeta::from_properties(
+                document.id,
+                &document.properties,
+            ));
+        }
+        self.rebuild_access_from_metas(metas, trashed);
         Ok(())
     }
 
@@ -303,11 +321,23 @@ impl WorkspaceCore {
     }
 
     pub fn can_read(&self, document_id: &str) -> bool {
-        DocumentId::parse(document_id).is_ok_and(|id| self.access.can_read_document_id(id))
+        let Ok(id) = DocumentId::parse(document_id) else {
+            return false;
+        };
+        if self.trashed.contains(&id) && self.role.is_public() {
+            return false;
+        }
+        self.access.can_read_document_id(id)
     }
 
     pub fn can_write(&self, document_id: &str) -> bool {
-        DocumentId::parse(document_id).is_ok_and(|id| self.access.can_write_document_id(id))
+        let Ok(id) = DocumentId::parse(document_id) else {
+            return false;
+        };
+        if self.trashed.contains(&id) {
+            return false;
+        }
+        self.access.can_write_document_id(id)
     }
 
     pub fn can_read_folder(&self, key: &str) -> bool {
@@ -325,12 +355,29 @@ impl WorkspaceCore {
     fn rebuild_access(&mut self) -> Result<(), String> {
         let documents = self.graphql.all_documents()?;
         let mut metas = Vec::with_capacity(documents.len());
+        let mut trashed = HashSet::new();
         for document in documents {
+            let id = DocumentId::parse(&document.id).map_err(|error| error.to_string())?;
+            let is_trashed = document.deleted_at.is_some();
+            if is_trashed {
+                trashed.insert(id);
+                if self.role.is_public() {
+                    continue;
+                }
+            }
             let properties: Value = serde_json::from_str(&document.properties)
                 .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
-            let id = DocumentId::parse(&document.id).map_err(|error| error.to_string())?;
             metas.push(DocumentMeta::from_properties(id, &properties));
         }
+        self.rebuild_access_from_metas(metas, trashed);
+        Ok(())
+    }
+
+    fn rebuild_access_from_metas(
+        &mut self,
+        metas: Vec<DocumentMeta>,
+        trashed: HashSet<DocumentId>,
+    ) {
         let relations = self
             .relations
             .iter()
@@ -341,8 +388,8 @@ impl WorkspaceCore {
                 relation: relation.relation.clone(),
             })
             .collect::<Vec<_>>();
+        self.trashed = trashed;
         self.access = AccessControl::new(self.role, relations, metas);
-        Ok(())
     }
 }
 
@@ -382,13 +429,17 @@ fn new_document(
 }
 
 /// Whether the local projection stores this relation: a `viewer`, `editor`,
-/// or `owner` grant on a document or folder, where only documents have owners
-/// and the public subject only reads.
+/// or `owner` grant on a document or folder (where only documents have owners
+/// and the public subject only reads), or a non-public `system` role grant
+/// (`admin` / `member`) so offline relation queries preserve workspace admin
+/// status (`FR-ACCESS-016`).
 fn projection_accepts(relation: &ApiAccessRelation) -> bool {
     let public = relation.subject_id.is_public();
     match (relation.object_type.as_str(), relation.relation.as_str()) {
         ("document" | "folder", "viewer") => true,
-        ("document" | "folder", "editor") | ("document", "owner") => !public,
+        ("document" | "folder", "editor")
+        | ("document", "owner")
+        | ("system", "admin" | "member") => !public,
         _ => false,
     }
 }
@@ -415,7 +466,7 @@ fn filter_documents(
         let mut current = by_id.get(&id).copied();
         let mut depth = 0;
         while let Some(document) = current {
-            if depth >= 16 {
+            if depth >= MAX_ANCESTORS {
                 break;
             }
             let parent = document

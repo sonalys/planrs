@@ -1,11 +1,30 @@
 use std::collections::BTreeMap;
 
 use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
+use planrs_api::DocumentId;
 use serde_json::{Value as JsonValue, json};
 
 use crate::{
     AccessRelation, Document, DocumentInput, DocumentPage, RelationInput, SNAPSHOT_VERSION,
 };
+
+const MAX_FOLDER_SEGMENTS: usize = 25;
+
+/// Validates and trims a UUID-path folder key (`FR-GRAPHQL-005`).
+pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
+    let trimmed = key.trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut segments = 0usize;
+    for segment in trimmed.split('/') {
+        segments += 1;
+        if segments > MAX_FOLDER_SEGMENTS || DocumentId::parse(segment).is_err() {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
 
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS documents (\
@@ -217,6 +236,21 @@ impl LocalDatabase {
         object_id: &str,
         relation: &str,
     ) -> Result<(), String> {
+        let object_id = if object_type == "folder" {
+            normalize_folder_key(object_id).ok_or_else(|| "Invalid folder key".to_string())?
+        } else {
+            object_id.to_string()
+        };
+        self.set_relation_checked(subject_id, object_type, &object_id, relation)
+    }
+
+    fn set_relation_checked(
+        &mut self,
+        subject_id: &str,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> Result<(), String> {
         if !matches!(object_type, "document" | "folder") {
             return Err("Invalid object type".to_string());
         }
@@ -229,13 +263,15 @@ impl LocalDatabase {
         if relation == "owner" && object_type != "document" {
             return Err("Only documents have owners".to_string());
         }
-        if relation.is_empty()
+        // FR-ACCESS-003, FR-GRAPHQL-004: an existing owner cannot be removed or
+        // demoted to a lower grant; ownership must be transferred instead.
+        if relation != "owner"
             && self
                 .relations(Some(subject_id), Some(object_type), Some(object_id))?
                 .iter()
-                .any(|relation| relation.relation == "owner")
+                .any(|existing| existing.relation == "owner")
         {
-            return Err("Transfer ownership instead of removing the owner".to_string());
+            return Err("Transfer ownership instead of removing or demoting the owner".to_string());
         }
         // Ownership is unique: moving it clears the previous owner before the
         // new owner tuple is written.
@@ -248,6 +284,16 @@ impl LocalDatabase {
                 )
                 .map_err(|error| error.to_string())?;
         }
+        self.write_relation(subject_id, object_type, object_id, relation)
+    }
+
+    fn write_relation(
+        &mut self,
+        subject_id: &str,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> Result<(), String> {
         let key = format!("{subject_id}|{object_type}|{object_id}");
         self.glue
             .execute_with_params(
@@ -287,6 +333,22 @@ impl LocalDatabase {
             .execute("DELETE FROM relations")
             .map_err(|error| error.to_string())?;
         for relation in relations {
+            // Preserve workspace system role grants across offline snapshots so
+            // local relation queries never demote workspace admins (FR-ACCESS-016).
+            if relation.object_type == "system" {
+                if relation.subject_id == "*"
+                    || !matches!(relation.relation.as_str(), "admin" | "member")
+                {
+                    return Err("Invalid relation".to_string());
+                }
+                self.write_relation(
+                    &relation.subject_id,
+                    &relation.object_type,
+                    &relation.object_id,
+                    &relation.relation,
+                )?;
+                continue;
+            }
             // A server snapshot may still contain a legacy public editor
             // grant. Import it as viewer instead of failing the whole sync;
             // the access model would cap it at read anyway.
@@ -297,10 +359,17 @@ impl LocalDatabase {
             } else {
                 relation.relation.as_str()
             };
-            self.set_relation(
+            // Normalize valid folder paths while keeping legacy server keys
+            // importable without breaking offline sync.
+            let object_id = if relation.object_type == "folder" {
+                normalize_folder_key(&relation.object_id).unwrap_or(relation.object_id)
+            } else {
+                relation.object_id
+            };
+            self.set_relation_checked(
                 &relation.subject_id,
                 &relation.object_type,
-                &relation.object_id,
+                &object_id,
                 relation_value,
             )?;
         }

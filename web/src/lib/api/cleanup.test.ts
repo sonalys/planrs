@@ -26,7 +26,7 @@ import {
   readMutations,
   readObjectRelationsCache,
 } from './workspaceQueue'
-import type { AccessRelation } from '@/lib/models/types'
+import type { AccessGrant, AccessRelation } from '@/lib/models/types'
 
 /*
  * Requirements: the web client prunes cached document state, relation caches,
@@ -47,9 +47,9 @@ function waitForStateFlush(): Promise<void> {
 
 function relation(
   subject: AccessRelation['subject_id'],
-  objectType: AccessRelation['object_type'],
-  objectId: AccessRelation['object_id'],
-  grant: AccessRelation['relation'] = 'viewer',
+  objectType: 'document' | 'folder',
+  objectId: ReturnType<typeof documentId> | ReturnType<typeof folderKey>,
+  grant: AccessGrant = 'viewer',
 ): AccessRelation {
   return {
     subject_id: subject,

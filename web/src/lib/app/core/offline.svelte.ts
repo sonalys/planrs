@@ -28,6 +28,7 @@ import { DocumentSocket } from '@/lib/api/socket'
 import { errorText, parseSnapshot } from '@/lib/api/wasm'
 import {
   documentMeta,
+  MAX_ANCESTORS,
   type DocumentMetaJson,
 } from '@/lib/api/documentAccess'
 import { type DocumentId, isDocumentId, tryDocumentId } from '@/lib/models/ids'
@@ -194,7 +195,7 @@ function accessMetaFor(id: DocumentId): DocumentMetaJson | null {
 function addAncestorIds(id: DocumentId, keep: Set<DocumentId>): void {
   let current = accessMetaFor(id)
   let depth = 0
-  while (current && depth < 16) {
+  while (current && depth < MAX_ANCESTORS) {
     const parent = tryDocumentId(current.parent)
     if (!parent || keep.has(parent)) break
     keep.add(parent)
@@ -266,7 +267,7 @@ function addCachedAncestors(
   let current =
     cached.find((document) => document.id === id) ?? documentSummary(id)
   let depth = 0
-  while (current && depth < 16) {
+  while (current && depth < MAX_ANCESTORS) {
     const parent = tryDocumentId(current.properties.parent)
     if (!parent || keep.has(parent)) break
     keep.add(parent)
