@@ -188,14 +188,19 @@ check_key() {
           .gitea/workflows/ci.yml \
           scripts/worktree-target.sh \
           scripts/worktree-env.sh \
+          scripts/worktree-new.sh \
           scripts/cargo \
           scripts/session-build.sh \
           scripts/web-install.sh \
           scripts/check-cache.sh \
+          scripts/check-specs.sh \
           scripts/merge-queue.sh \
+          scripts/agent-guard-main.sh \
           scripts/worktree-target.test.sh \
           scripts/check-cache.test.sh \
-          scripts/merge-queue.test.sh
+          scripts/merge-queue.test.sh \
+          scripts/agent-guard-main.test.sh \
+          .agents
         ;;
       web-check)
         printf 'bun=%s\n' "$(bun --version 2>/dev/null || echo none)"
@@ -373,9 +378,10 @@ affected_checks() {
       scripts/session-build.sh | scripts/web-install.sh)
         add_checks script-test web-check web-test web-build
         ;;
-      scripts/worktree-target.sh | scripts/worktree-env.sh | scripts/cargo | \
-      scripts/check-cache.sh | scripts/merge-queue.sh | \
-      scripts/worktree-target.test.sh | scripts/check-cache.test.sh | scripts/merge-queue.test.sh)
+      scripts/worktree-target.sh | scripts/worktree-env.sh | scripts/worktree-new.sh | scripts/cargo | \
+      scripts/check-cache.sh | scripts/merge-queue.sh | scripts/agent-guard-main.sh | \
+      scripts/worktree-target.test.sh | scripts/check-cache.test.sh | scripts/merge-queue.test.sh | \
+      scripts/agent-guard-main.test.sh | .agents/*)
         add_checks script-test
         ;;
       scripts/agent-env.sh | scripts/agent-session.sh | scripts/agent-lsp*.sh | \

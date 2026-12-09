@@ -20,6 +20,7 @@ design_index="docs/design/README.md"
 mapfile -t specs < <(
   find . -name '*.spec.md' \
     -not -path './.git/*' \
+    -not -path './.worktrees/*' \
     -not -path './target/*' \
     -not -path './.opencode/tools/*' \
     -not -path './web/node_modules/*' \
@@ -145,6 +146,7 @@ while IFS= read -r doc; do
 done < <(
   find . -name '*.md' \
     -not -path './.git/*' \
+    -not -path './.worktrees/*' \
     -not -path './target/*' \
     -not -path './.opencode/tools/*' \
     -not -path './web/node_modules/*' \
@@ -152,6 +154,18 @@ done < <(
     -not -path './web/storybook-static/*' \
     | sort
 )
+
+# Keep root AGENTS.md concise so agent harnesses never truncate or dilute it
+# (Antigravity truncates rule files at 24,000 bytes; keep well under half).
+agents_max_bytes=10000
+if [[ ! -f AGENTS.md ]]; then
+  error "AGENTS.md is missing"
+else
+  agents_bytes="$(wc -c < AGENTS.md | tr -d ' ')"
+  if ((agents_bytes > agents_max_bytes)); then
+    error "AGENTS.md is ${agents_bytes} bytes (limit ${agents_max_bytes}); keep AGENTS.md a lean rulebook/map and move detailed runbooks to docs/agents/"
+  fi
+fi
 
 # The frozen rich-text fixtures match their hash manifests (DR-0068 (i)).
 if ! bash scripts/check-fixtures.sh; then
