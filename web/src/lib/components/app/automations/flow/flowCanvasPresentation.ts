@@ -13,10 +13,13 @@ import {
   flowTypeLabel,
   incomingDataEdge,
   isLoopContainerNode,
+  isReferenceWriteGate,
+  isWritableReferenceNode,
   loopContainerItemName,
   type MapListNode,
   mapListDefaultLabel,
   nodeSummary,
+  referenceWriteActionKind,
   resolveMapInputType,
   resolveValueSourceType,
   summarizeMapListChain,
@@ -61,8 +64,9 @@ export function isDeletableNode(graph: FlowGraph, node: FlowNode): boolean {
 }
 
 export function cardCategory(
-  _graph: FlowGraph,
+  graph: FlowGraph,
   node: FlowNode,
+  values?: ExpressionValues,
 ): FlowCardCategory {
   switch (node.kind) {
     case 'trigger':
@@ -71,6 +75,9 @@ export function cardCategory(
     case 'formula_source':
       return 'formula'
     case 'value_source':
+      return isReferenceWriteGate(graph, node, values)
+        ? 'action'
+        : 'value_source'
     case 'map_input':
       return 'value_source'
     case 'condition':
@@ -91,9 +98,14 @@ export function cardCategory(
   }
 }
 
-export function cardVariant(node: FlowNode): 'standard' | 'value' | 'gate' {
+export function cardVariant(
+  node: FlowNode,
+  values?: ExpressionValues,
+): 'standard' | 'value' | 'gate' {
   if (node.kind === 'value_source') {
-    return node.value?.kind === 'record' || node.value?.kind === 'template'
+    return node.value?.kind === 'record' ||
+      node.value?.kind === 'template' ||
+      isWritableReferenceNode(node, values)
       ? 'standard'
       : 'value'
   }
@@ -101,7 +113,11 @@ export function cardVariant(node: FlowNode): 'standard' | 'value' | 'gate' {
   return 'standard'
 }
 
-export function cardIcon(_graph: FlowGraph, node: FlowNode): FlowIconName {
+export function cardIcon(
+  graph: FlowGraph,
+  node: FlowNode,
+  values?: ExpressionValues,
+): FlowIconName {
   switch (node.kind) {
     case 'trigger':
       return node.events.some((e) => e.kind === 'schedule')
@@ -110,6 +126,11 @@ export function cardIcon(_graph: FlowGraph, node: FlowNode): FlowIconName {
     case 'formula_source':
       return 'formula'
     case 'value_source':
+      if (isReferenceWriteGate(graph, node, values)) {
+        return referenceWriteActionKind(graph, node) === 'append'
+          ? 'append'
+          : 'set'
+      }
       return node.value?.kind === 'template' ? 'text' : 'value'
     case 'map_input':
       return 'value'
@@ -142,13 +163,22 @@ export function cardIcon(_graph: FlowGraph, node: FlowNode): FlowIconName {
   }
 }
 
-export function nodeKindLabel(_graph: FlowGraph, node: FlowNode): string {
+export function nodeKindLabel(
+  graph: FlowGraph,
+  node: FlowNode,
+  values?: ExpressionValues,
+): string {
   switch (node.kind) {
     case 'trigger':
       return 'Trigger'
     case 'formula_source':
       return 'Formula'
     case 'value_source':
+      if (isReferenceWriteGate(graph, node, values)) {
+        return referenceWriteActionKind(graph, node) === 'append'
+          ? 'Add to List'
+          : 'Set Value'
+      }
       return node.value?.kind === 'template' ? 'Template' : 'Value'
     case 'map_input':
       return 'Input'
@@ -356,13 +386,13 @@ export function cardOutputTypeLabel(
     }
     return null
   }
-  // FR-AUTO-252: multi-port cards (Transforms, Plugin Queries, and Record Value blocks)
-  // already display output types on their right-hand ports; keep compact type badges
-  // only on compact single-row Value cards.
+  // FR-AUTO-252: multi-port cards (Transforms, Plugin Queries, Record/Template Value
+  // blocks, and writable reference blocks with write-gate ports) already display
+  // output types on their right-hand ports; keep compact type badges only on
+  // compact single-row Value cards.
   if (
     node.kind === 'value_source' &&
-    node.value?.kind !== 'record' &&
-    node.value?.kind !== 'template'
+    cardVariant(node, values) === 'value'
   ) {
     return compactTypeLabel(
       resolveValueSourceType(node, graph, values, catalog),
@@ -381,8 +411,7 @@ export function cardOutputTypeTitle(
     return cardOutputTypeLabel(graph, values, catalog, node)
   if (
     node.kind === 'value_source' &&
-    node.value?.kind !== 'record' &&
-    node.value?.kind !== 'template'
+    cardVariant(node, values) === 'value'
   ) {
     return flowTypeLabel(resolveValueSourceType(node, graph, values, catalog))
   }

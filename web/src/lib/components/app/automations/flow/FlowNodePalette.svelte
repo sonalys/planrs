@@ -10,20 +10,37 @@
 -->
 <script module lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
     type AddableNodeKind,
     canAddNodeKind,
     compactTypeLabel,
     type DroppableStep,
     type FlowGraph,
+    type FlowPaletteGroup,
     flowTypeLabel,
     type InsertableStep,
+    type SlotValue,
+    type ValueRef,
+    valueRefToRuleTarget,
   } from '@/lib/models/automations/flowGraph'
   import type { FlowIconName } from './FlowIcon.svelte'
 
+  export const PALETTE_GROUP_ORDER: readonly FlowPaletteGroup[] = [
+    'Inputs & Logic',
+    'Lists & Tables',
+    'Objects & Composition',
+    'Math & Branching',
+    'Text & Dates',
+    'Write Page Value',
+    'Plugin Queries',
+    'Plugin Calls',
+  ]
+
   export interface FlowPaletteOption {
+    id: string
     kind: AddableNodeKind
-    group: 'Inputs & Logic' | 'Transforms' | 'Actions' | 'Plugins'
+    group: FlowPaletteGroup
     category:
       | 'value_source'
       | 'condition'
@@ -35,17 +52,19 @@
     title: string
     description: string
     disabledReason: string | null
+    /** Optional preset when spawning a direct writable page reference or installed plugin block (`FR-AUTO-268`, `FR-AUTO-271`). */
+    preset?: {
+      ref?: ValueRef
+      value?: SlotValue
+      connectGate?: boolean
+      pluginAlias?: string
+      functionName?: string
+    }
   }
 
-  const CATALOG_SPECS: ReadonlyArray<Omit<FlowPaletteOption, 'disabledReason'>> = [
-    {
-      kind: 'value_source',
-      group: 'Inputs & Logic',
-      category: 'value_source',
-      icon: 'value',
-      title: 'Value Input',
-      description: 'Place a typed page, trigger, or clock value block on the left.',
-    },
+  const CATALOG_SPECS: ReadonlyArray<
+    Omit<FlowPaletteOption, 'id' | 'disabledReason'> & { id?: string }
+  > = [
     {
       kind: 'condition',
       group: 'Inputs & Logic',
@@ -63,64 +82,72 @@
       description: 'Combine or invert bool checks with AND, OR, or NOT.',
     },
     {
-      kind: 'map_list',
-      group: 'Transforms',
-      category: 'transform',
-      icon: 'transform',
-      title: 'Map List',
-      description: 'Transform every item in a list inside an expandable sub-canvas.',
-    },
-    {
-      kind: 'conditional',
-      group: 'Transforms',
-      category: 'transform',
-      icon: 'condition',
-      title: 'If / Else',
-      description: 'Return Then when a condition holds, or Else otherwise.',
-    },
-    {
-      kind: 'filter_rows',
-      group: 'Transforms',
-      category: 'transform',
-      icon: 'transform',
-      title: 'Filter Rows / Entries',
-      description: 'Keep table rows or checklist items matching a predicate.',
+      kind: 'value_source',
+      group: 'Inputs & Logic',
+      category: 'value_source',
+      icon: 'value',
+      title: 'Value Input',
+      description: 'Place a typed page, trigger, or clock value block on the canvas.',
     },
     {
       kind: 'column_aggregate',
-      group: 'Transforms',
+      group: 'Lists & Tables',
       category: 'transform',
       icon: 'transform',
       title: 'Column Aggregate',
       description: 'Sum, average, min, max, median, percentile, count, unique, or join.',
     },
     {
+      kind: 'filter_rows',
+      group: 'Lists & Tables',
+      category: 'transform',
+      icon: 'transform',
+      title: 'Filter Rows / Entries',
+      description: 'Keep table rows or checklist items matching a predicate.',
+    },
+    {
       kind: 'list_item',
-      group: 'Transforms',
+      group: 'Lists & Tables',
       category: 'transform',
       icon: 'transform',
       title: 'Get List Item',
       description: 'Read the first, last, or 0-based indexed item/object from any list.',
     },
     {
-      kind: 'object_transform',
-      group: 'Transforms',
+      kind: 'map_list',
+      group: 'Lists & Tables',
       category: 'transform',
       icon: 'transform',
-      title: 'Unpack Fields',
-      description: 'Expose an output port for each field or column of an object or list.',
+      title: 'Map List',
+      description: 'Transform every item in a list inside an expandable sub-canvas.',
     },
     {
       kind: 'compose',
-      group: 'Transforms',
+      group: 'Objects & Composition',
       category: 'transform',
       icon: 'transform',
       title: 'Compose (Object / List)',
       description: 'Drop any values into the top input to add named fields and output one object or list.',
     },
     {
+      kind: 'object_transform',
+      group: 'Objects & Composition',
+      category: 'transform',
+      icon: 'transform',
+      title: 'Unpack Fields',
+      description: 'Expose an output port for each field or column of an object or list.',
+    },
+    {
+      kind: 'conditional',
+      group: 'Math & Branching',
+      category: 'transform',
+      icon: 'condition',
+      title: 'If / Else',
+      description: 'Return Then when a condition holds, or Else otherwise.',
+    },
+    {
       kind: 'math',
-      group: 'Transforms',
+      group: 'Math & Branching',
       category: 'transform',
       icon: 'transform',
       title: 'Math',
@@ -128,82 +155,230 @@
     },
     {
       kind: 'date_calc',
-      group: 'Transforms',
+      group: 'Text & Dates',
       category: 'transform',
       icon: 'schedule',
       title: 'Date / Time',
       description: 'Offset a date by days or hours, measure elapsed time, or format.',
     },
     {
+      id: 'text_template',
+      kind: 'value_source',
+      group: 'Text & Dates',
+      category: 'value_source',
+      icon: 'text',
+      title: 'Text Template',
+      description: 'Build formatted text by dropping wired values into a rich-text template.',
+      preset: {
+        value: {
+          kind: 'template',
+          segments: [{ kind: 'text', text: '' }],
+          inputs: [],
+        },
+      },
+    },
+    {
       kind: 'string_op',
-      group: 'Transforms',
+      group: 'Text & Dates',
       category: 'transform',
       icon: 'text',
       title: 'Text Transform',
       description: 'Trim whitespace, lowercase, uppercase, or measure text length.',
     },
-    {
-      kind: 'set',
-      group: 'Actions',
-      category: 'action',
-      icon: 'set',
-      title: 'Set Value',
-      description: 'Write a wired Value block into a wired Target block.',
-    },
-    {
-      kind: 'append',
-      group: 'Actions',
-      category: 'action',
-      icon: 'append',
-      title: 'Add to List',
-      description: 'Append a wired Item block onto a wired list property, cell, or checklist.',
-    },
-    {
-      kind: 'plugin_query',
-      group: 'Plugins',
-      category: 'plugin',
-      icon: 'plugin',
-      title: 'Plugin Query',
-      description: 'Read typed data from an installed plugin query (scheduled flows).',
-    },
-    {
-      kind: 'call',
-      group: 'Plugins',
-      category: 'plugin',
-      icon: 'plugin',
-      title: 'Plugin Call',
-      description: 'Run an installed plugin command and capture its typed result (scheduled flows).',
-    },
   ]
 
-  /** Builds context-filtered palette options backed directly by `canAddNodeKind`. */
+  /**
+   * Builds sorted, categorized palette options backed directly by `canAddNodeKind`,
+   * including direct writable page reference blocks (`FR-AUTO-268`) and installed
+   * plugin queries/commands (`FR-AUTO-271`).
+   */
   export function buildPaletteOptions(
     graph: FlowGraph,
     opts: {
       parentLoopId?: string
       afterNodeId?: string
+      values?: ExpressionValues
       catalog: PluginCatalog | null
+      filterGroups?: readonly FlowPaletteGroup[]
       filterKinds?: readonly AddableNodeKind[]
     },
   ): FlowPaletteOption[] {
-    const specs = opts.filterKinds
-      ? CATALOG_SPECS.filter((spec) => opts.filterKinds?.includes(spec.kind))
-      : CATALOG_SPECS
-    return specs.map((spec) => {
+    const allowGroup = (group: FlowPaletteGroup): boolean =>
+      !opts.filterGroups || opts.filterGroups.includes(group)
+    const allowKind = (kind: AddableNodeKind): boolean =>
+      !opts.filterKinds || opts.filterKinds.includes(kind)
+
+    const out: FlowPaletteOption[] = []
+
+    for (const spec of CATALOG_SPECS) {
+      if (!allowGroup(spec.group) || !allowKind(spec.kind)) continue
       const result = canAddNodeKind(graph, spec.kind, {
         parentLoopId: opts.parentLoopId,
         afterNodeId: opts.afterNodeId,
         catalog: opts.catalog,
       })
-      return {
+      out.push({
         ...spec,
+        id: spec.id ?? spec.kind,
         disabledReason: result.allowed ? null : result.reason,
+      })
+    }
+
+    // Write Page Value: direct writable page reference blocks with When / Set (+ Add item) / Then (FR-AUTO-268, FR-AUTO-271)
+    if (allowGroup('Write Page Value') && allowKind('value_source') && !opts.parentLoopId) {
+      const valCheck = canAddNodeKind(graph, 'value_source', {
+        parentLoopId: opts.parentLoopId,
+        afterNodeId: opts.afterNodeId,
+        catalog: opts.catalog,
+      })
+      const writableRefs = (opts.values?.values ?? [])
+        .filter((v) => v.node === 'value')
+        .filter(
+          (v) =>
+            valueRefToRuleTarget(
+              { kind: 'page_value', attrs: { ...v.attrs } },
+              'set',
+              opts.values,
+            ) !== null,
+        )
+        .sort((a, b) => a.name.localeCompare(b.name))
+      if (writableRefs.length > 0) {
+        for (const v of writableRefs) {
+          const ref: ValueRef = { kind: 'page_value', attrs: { ...v.attrs } }
+          const canAppend =
+            graph.mode === 'rules' &&
+            valueRefToRuleTarget(ref, 'append', opts.values) !== null
+          out.push({
+            id: `write-ref:${v.key}`,
+            kind: 'value_source',
+            group: 'Write Page Value',
+            category: 'action',
+            icon: 'set',
+            title: `Write #${v.name}`,
+            description: canAppend
+              ? `Writable reference gate for #${v.name} (When, Set, Add item, Then).`
+              : `Writable reference gate for #${v.name} (When, Set, Then).`,
+            disabledReason: valCheck.allowed ? null : valCheck.reason,
+            preset: { ref, connectGate: true },
+          })
+        }
+      } else if (opts.filterGroups?.includes('Write Page Value')) {
+        out.push({
+          id: 'write-ref:empty',
+          kind: 'value_source',
+          group: 'Write Page Value',
+          category: 'action',
+          icon: 'set',
+          title: 'Write Page Value',
+          description: 'Add a writable property, checklist, or table column on this page first.',
+          disabledReason: 'No writable page values on this page yet',
+        })
       }
-    })
+    }
+
+    // Plugin Queries: direct installed query entries sorted alphabetically (FR-AUTO-271)
+    if (allowGroup('Plugin Queries') && allowKind('plugin_query')) {
+      const queryCheck = canAddNodeKind(graph, 'plugin_query', {
+        parentLoopId: opts.parentLoopId,
+        afterNodeId: opts.afterNodeId,
+        catalog: opts.catalog,
+      })
+      const queries = (opts.catalog?.plugins ?? [])
+        .flatMap((plugin) =>
+          plugin.functions
+            .filter((fn) => fn.kind === 'query')
+            .map((fn) => ({ plugin, fn })),
+        )
+        .sort((a, b) =>
+          `${a.plugin.alias}.${a.fn.name}`.localeCompare(
+            `${b.plugin.alias}.${b.fn.name}`,
+          ),
+        )
+      if (queries.length > 0) {
+        for (const { plugin, fn } of queries) {
+          out.push({
+            id: `plugin-query:${plugin.alias}:${fn.name}`,
+            kind: 'plugin_query',
+            group: 'Plugin Queries',
+            category: 'plugin',
+            icon: 'plugin',
+            title: `${plugin.alias}.${fn.name}`,
+            description:
+              fn.about?.trim() ||
+              `Query ${plugin.name} → ${flowTypeLabel(fn.returns)}`,
+            disabledReason: queryCheck.allowed ? null : queryCheck.reason,
+            preset: { pluginAlias: plugin.alias, functionName: fn.name },
+          })
+        }
+      } else {
+        out.push({
+          id: 'plugin_query',
+          kind: 'plugin_query',
+          group: 'Plugin Queries',
+          category: 'plugin',
+          icon: 'plugin',
+          title: 'Plugin Query',
+          description: 'Read typed data from an installed plugin query (scheduled flows).',
+          disabledReason: queryCheck.allowed ? null : queryCheck.reason,
+        })
+      }
+    }
+
+    // Plugin Calls: direct installed command entries sorted alphabetically (FR-AUTO-271)
+    if (allowGroup('Plugin Calls') && allowKind('call')) {
+      const callCheck = canAddNodeKind(graph, 'call', {
+        parentLoopId: opts.parentLoopId,
+        afterNodeId: opts.afterNodeId,
+        catalog: opts.catalog,
+      })
+      const commands = (opts.catalog?.plugins ?? [])
+        .flatMap((plugin) =>
+          plugin.functions
+            .filter((fn) => fn.kind === 'command')
+            .map((fn) => ({ plugin, fn })),
+        )
+        .sort((a, b) =>
+          `${a.plugin.alias}.${a.fn.name}`.localeCompare(
+            `${b.plugin.alias}.${b.fn.name}`,
+          ),
+        )
+      if (commands.length > 0) {
+        for (const { plugin, fn } of commands) {
+          out.push({
+            id: `plugin-call:${plugin.alias}:${fn.name}`,
+            kind: 'call',
+            group: 'Plugin Calls',
+            category: 'plugin',
+            icon: 'plugin',
+            title: `${plugin.alias}.${fn.name}`,
+            description:
+              fn.about?.trim() ||
+              `Run ${plugin.name} command → ${flowTypeLabel(fn.returns)}`,
+            disabledReason: callCheck.allowed ? null : callCheck.reason,
+            preset: { pluginAlias: plugin.alias, functionName: fn.name },
+          })
+        }
+      } else {
+        out.push({
+          id: 'call',
+          kind: 'call',
+          group: 'Plugin Calls',
+          category: 'plugin',
+          icon: 'plugin',
+          title: 'Plugin Call',
+          description: 'Run an installed plugin command and capture its typed result (scheduled flows).',
+          disabledReason: callCheck.allowed ? null : callCheck.reason,
+        })
+      }
+    }
+
+    return out
   }
 
   function iconForSpliceStep(step: InsertableStep): FlowIconName {
     switch (step.kind) {
+      case 'value_source':
+        return step.preset?.writeOp === 'append' ? 'append' : 'set'
       case 'condition':
       case 'conditional':
         return 'condition'
@@ -236,7 +411,11 @@
       case 'trigger':
         return 'trigger'
       case 'value_source':
-        return 'value'
+        return step.category === 'action'
+          ? step.connectPortId === 'append'
+            ? 'append'
+            : 'set'
+          : 'value'
       case 'condition':
       case 'conditional':
         return 'condition'
@@ -284,7 +463,7 @@
     anchorRect: { left: number; top: number; bottom: number; right: number } | null
     /** Optional viewport sub-bounds (e.g. canvas surface) to prevent overlapping the docked inspector. */
     boundsRect?: { left: number; top: number; bottom: number; right: number } | null
-    onselect: (kind: AddableNodeKind) => void
+    onselect: (option: FlowPaletteOption) => void
     onselectstep?: (step: InsertableStep) => void
     onselectdrop?: (step: DroppableStep) => void
     onclose: () => void
@@ -335,20 +514,12 @@
     )
   })
 
-  const groupedDrop = $derived.by(() => {
-    const order: Array<DroppableStep['group']> = [
-      'Inputs & Logic',
-      'Transforms',
-      'Actions',
-      'Plugins',
-    ]
-    return order
-      .map((group) => ({
-        group,
-        items: filteredDrop.filter((item) => item.group === group),
-      }))
-      .filter((entry) => entry.items.length > 0)
-  })
+  const groupedDrop = $derived.by(() =>
+    PALETTE_GROUP_ORDER.map((group) => ({
+      group,
+      items: filteredDrop.filter((item) => item.group === group),
+    })).filter((entry) => entry.items.length > 0),
+  )
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase()
@@ -361,20 +532,12 @@
     )
   })
 
-  const grouped = $derived.by(() => {
-    const order: Array<FlowPaletteOption['group']> = [
-      'Inputs & Logic',
-      'Transforms',
-      'Actions',
-      'Plugins',
-    ]
-    return order
-      .map((group) => ({
-        group,
-        items: filtered.filter((item) => item.group === group),
-      }))
-      .filter((entry) => entry.items.length > 0)
-  })
+  const grouped = $derived.by(() =>
+    PALETTE_GROUP_ORDER.map((group) => ({
+      group,
+      items: filtered.filter((item) => item.group === group),
+    })).filter((entry) => entry.items.length > 0),
+  )
 
   const position = $derived.by(() => {
     if (!anchorRect || typeof window === 'undefined') {
@@ -438,7 +601,7 @@
 
   function choose(option: FlowPaletteOption): void {
     if (option.disabledReason) return
-    onselect(option.kind)
+    onselect(option)
   }
 
   function chooseSplice(step: InsertableStep): void {
@@ -473,13 +636,24 @@
   }
 
   function handleListKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return
+    }
     const buttons = [...(panel?.querySelectorAll<HTMLButtonElement>('.flow-palette-item') ?? [])]
     if (buttons.length === 0) return
     const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
     if (current === -1) return
     event.preventDefault()
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'Home') {
+      buttons[0]?.focus()
+    } else if (event.key === 'End') {
+      buttons[buttons.length - 1]?.focus()
+    } else if (event.key === 'ArrowDown') {
       buttons[(current + 1) % buttons.length]?.focus()
     } else if (current === 0) {
       searchInput?.focus()
@@ -581,8 +755,11 @@
         {#if groupedDrop.length === 0}
           <p class="muted small" style="margin: 8px 10px;">No compatible blocks to connect.</p>
         {:else}
-          {#each groupedDrop as section (section.group)}
-            <div>
+          {#each groupedDrop as section, sectionIdx (section.group)}
+            {#if sectionIdx > 0}
+              <hr class="flow-palette-separator" aria-hidden="true" />
+            {/if}
+            <div role="group" aria-label={section.group}>
               <div class="flow-palette-group-label">{section.group}</div>
               <ul class="flow-palette-items">
                 {#each section.items as step (step.id)}
@@ -617,15 +794,19 @@
       {:else if grouped.length === 0}
         <p class="muted small" style="margin: 8px 10px;">No matching steps.</p>
       {:else}
-        {#each grouped as section (section.group)}
-          <div>
+        {#each grouped as section, sectionIdx (section.group)}
+          {#if sectionIdx > 0}
+            <hr class="flow-palette-separator" aria-hidden="true" />
+          {/if}
+          <div role="group" aria-label={section.group}>
             <div class="flow-palette-group-label">{section.group}</div>
             <ul class="flow-palette-items">
-              {#each section.items as option (option.kind)}
+              {#each section.items as option (option.id)}
                 <li>
                   <button
                     type="button"
                     class="flow-palette-item"
+                    data-palette-id={option.id}
                     aria-disabled={option.disabledReason ? 'true' : undefined}
                     onclick={() => choose(option)}
                   >

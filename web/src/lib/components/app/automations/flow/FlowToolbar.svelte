@@ -10,30 +10,46 @@
     native `focusgroup` is unsupported.
 -->
 <script module lang="ts">
-  import type { AddableNodeKind } from '@/lib/models/automations/flowGraph'
+  import type { FlowPaletteGroup } from '@/lib/models/automations/flowGraph'
 
-  export const TRANSFORM_PALETTE_KINDS: readonly AddableNodeKind[] = [
-    'map_list',
-    'conditional',
-    'filter_rows',
-    'column_aggregate',
-    'list_item',
-    'object_transform',
-    'compose',
-    'math',
-    'date_calc',
-    'string_op',
+  export type ToolbarPaletteMode = 'transform' | 'action' | 'plugin'
+
+  export const TRANSFORM_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
+    'Lists & Tables',
+    'Objects & Composition',
+    'Math & Branching',
+    'Text & Dates',
   ]
 
-  export const ACTION_PALETTE_KINDS: readonly AddableNodeKind[] = ['set', 'append', 'call']
-  export const PLUGIN_PALETTE_KINDS: readonly AddableNodeKind[] = ['plugin_query', 'call']
-  export const MAP_PLUGIN_PALETTE_KINDS: readonly AddableNodeKind[] = ['plugin_query']
+  export const ACTION_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
+    'Write Page Value',
+    'Plugin Calls',
+  ]
+
+  export const PLUGIN_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
+    'Plugin Queries',
+    'Plugin Calls',
+  ]
+
+  export const MAP_PLUGIN_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
+    'Plugin Queries',
+  ]
+
+  export function toolbarPaletteGroupsFor(
+    mode: ToolbarPaletteMode,
+    inMapScope: boolean,
+  ): readonly FlowPaletteGroup[] {
+    if (mode === 'transform') return TRANSFORM_PALETTE_GROUPS
+    if (mode === 'action') return ACTION_PALETTE_GROUPS
+    return inMapScope ? MAP_PLUGIN_PALETTE_GROUPS : PLUGIN_PALETTE_GROUPS
+  }
 </script>
 
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
+    type AddableNodeKind,
     canAddNodeKind,
     type FlowGraph,
     MAX_FLOW_NODES,
@@ -57,7 +73,7 @@
     ontogglewiremotion: () => void
     onaddtrigger: () => void
     onaddstep: (kind: AddableNodeKind) => void
-    onopenfilteredpalette: (filterKinds: readonly AddableNodeKind[], anchor: HTMLElement) => void
+    onopenfilteredpalette: (mode: ToolbarPaletteMode, anchor: HTMLElement) => void
   }
 
   let {
@@ -359,7 +375,7 @@
           aria-disabled={atNodeLimit ? 'true' : undefined}
           onclick={(event) => {
             if (atNodeLimit) return
-            onopenfilteredpalette(TRANSFORM_PALETTE_KINDS, event.currentTarget)
+            onopenfilteredpalette('transform', event.currentTarget)
           }}
         >
           <Icon name="plus" size={12} />
@@ -372,14 +388,14 @@
           bind:this={actionBtnEl}
           aria-label="Add Action"
           title={inMapScope
-            ? 'Actions run outside Map List — return mapped items and wire Result to Set Value'
+            ? 'Actions run outside Map List — return mapped items and connect Result to a reference block Set port'
             : atNodeLimit
               ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-              : 'Add an Action block (6)'}
+              : 'Write a page value or run a plugin command (6)'}
           aria-disabled={actionDisabled ? 'true' : undefined}
           onclick={(event) => {
             if (actionDisabled) return
-            onopenfilteredpalette(ACTION_PALETTE_KINDS, event.currentTarget)
+            onopenfilteredpalette('action', event.currentTarget)
           }}
         >
           <Icon name="plus" size={12} />
@@ -398,10 +414,7 @@
           aria-disabled={pluginBtnHardDisabled ? 'true' : undefined}
           onclick={(event) => {
             if (pluginBtnHardDisabled) return
-            onopenfilteredpalette(
-              inMapScope ? MAP_PLUGIN_PALETTE_KINDS : PLUGIN_PALETTE_KINDS,
-              event.currentTarget,
-            )
+            onopenfilteredpalette('plugin', event.currentTarget)
           }}
         >
           <Icon name="plus" size={12} />

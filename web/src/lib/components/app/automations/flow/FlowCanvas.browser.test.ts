@@ -1132,7 +1132,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       canvasSurface.getBoundingClientRect().right + 2,
     )
     await userEvent.click(
-      within(dropDialog).getByRole('button', { name: /Set Value/ }),
+      within(dropDialog).getByRole('button', { name: /Set Page Value/ }),
     )
     await nextFrame()
     expect(trigCard.style.left).toBe(trigLeftBefore)
@@ -1140,9 +1140,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(container.querySelectorAll('[data-category="action"]').length).toBe(
       1,
     )
-    // Set Value inspector omits Available Data wall & inline If/Else toggle (singular action block!)
+    // Reference write gate inspector omits Available Data wall & inline If/Else toggle (FR-AUTO-268)
     const setInspector = screen.getByRole('complementary', {
-      name: /Inspector: Set Value/,
+      name: /Inspector: Set Page value/,
     })
     expect(within(setInspector).queryByText('Available Data')).toBeNull()
     expect(
@@ -1718,5 +1718,192 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
     await nextFrame()
     expect(world.style.transform).toBe(transformBeforeRightClick)
+  })
+
+  // FR-AUTO-267 (DR-0089): Real Chromium wire-drag and pixel-geometry verification
+  // for root-canvas `Trigger -> Plugin Query (When/Then) -> Math (When/Then) -> Set Value`
+  // and `If / Else` (`Condition` predicate label vs `When` causality port).
+  it('wires When -> Then causality across Plugin Query, Math, and Set Value in real Chromium with 0px port drift (FR-AUTO-267)', async () => {
+    await page.viewport(1440, 900)
+    const weatherCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              about: 'Current weather',
+              kind: 'query',
+              params: [{ name: 'city', type: { type: 'string' } }],
+              returns: {
+                type: 'record',
+                fields: { temp: { type: 'float' } },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    let g = createEmptyFlowGraph('browser-267', 'rules')
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              pos: { x: 40, y: 40 },
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: scheduleFromTrigger({
+                    kind: 'schedule',
+                    every_minutes: 60,
+                  }),
+                },
+              ],
+            }
+          : n,
+      VALUES,
+      weatherCatalog,
+    )
+    const pq = addNode(g, 'plugin_query', {
+      pos: { x: 340, y: 40 },
+      values: VALUES,
+      catalog: weatherCatalog,
+    })
+    if (!pq) throw new Error('expected plugin_query')
+    const math = addNode(pq.graph, 'math', {
+      pos: { x: 660, y: 40 },
+      values: VALUES,
+      catalog: weatherCatalog,
+    })
+    if (!math) throw new Error('expected math')
+    const setAct = addNode(math.graph, 'set', {
+      pos: { x: 980, y: 40 },
+      values: VALUES,
+      catalog: weatherCatalog,
+    })
+    if (!setAct) throw new Error('expected set')
+    const ifElse = addNode(setAct.graph, 'conditional', {
+      pos: { x: 340, y: 280 },
+      values: VALUES,
+      catalog: weatherCatalog,
+    })
+    if (!ifElse) throw new Error('expected conditional')
+    g = ifElse.graph
+
+    const draft: RulesDraft = {
+      ...newRulesDraft('browser-267'),
+      name: 'Browser Causality Check',
+      flow: {
+        v: 1 as const,
+        mode: g.mode,
+        nodes: Object.values(g.nodes).map((n) => ({
+          id: n.id,
+          kind: n.kind,
+          pos: n.pos,
+          data: n as unknown as Record<string, unknown>,
+        })),
+        edges: g.edges,
+      },
+    }
+
+    const host = createHost(1440, 860)
+    const { container } = render(AutomationFlowEditor, {
+      target: host,
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'Launch Plan',
+        canEdit: true,
+        analyze: () => ({ analysis: null, problems: [], listing: null }),
+        context: () => ({ values: VALUES, env: {}, labels: {} }),
+        onsave: vi.fn(() => true),
+        onchange: vi.fn(),
+        oncancel: vi.fn(),
+      },
+    })
+    await nextFrame()
+
+    const clickPort = async (nid: string, side: 'in' | 'out', pid: string) => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${nid}"][data-port-side="${side}"][data-port-id="${pid}"]`,
+      )
+      if (!btn) throw new Error(`missing port ${nid}:${side}:${pid}`)
+      await userEvent.click(btn)
+      await nextFrame()
+    }
+
+    // Wire full causality spine via visible ports: n1 -> PQ (When/Then) -> Math (When/Then) -> Set (When)
+    await clickPort('n1', 'out', 'out')
+    await clickPort(pq.nodeId, 'in', 'gate')
+    await clickPort(pq.nodeId, 'out', 'then')
+    await clickPort(math.nodeId, 'in', 'gate')
+    await clickPort(math.nodeId, 'out', 'then')
+    await clickPort(setAct.nodeId, 'in', 'gate')
+
+    expect(container.querySelectorAll('path.flow-edge-bool').length).toBe(3)
+    expect(
+      container.querySelector(
+        `[data-edge-id*="bool:${pq.nodeId}:then->${math.nodeId}:gate"]`,
+      ),
+    ).not.toBeNull()
+    expect(
+      container.querySelector(
+        `[data-edge-id*="bool:${math.nodeId}:then->${setAct.nodeId}:gate"]`,
+      ),
+    ).not.toBeNull()
+
+    // Root-canvas `If / Else` renders separate `When` (`gate`) and `Condition` (`when`) input ports
+    const ifGate = container.querySelector<HTMLElement>(
+      `[data-port-node-id="${ifElse.nodeId}"][data-port-side="in"][data-port-id="gate"]`,
+    )
+    const ifPred = container.querySelector<HTMLElement>(
+      `[data-port-node-id="${ifElse.nodeId}"][data-port-side="in"][data-port-id="when"]`,
+    )
+    const ifThenOut = container.querySelector<HTMLElement>(
+      `[data-port-node-id="${ifElse.nodeId}"][data-port-side="out"][data-port-id="then"]`,
+    )
+    expect(ifGate).not.toBeNull()
+    expect(ifPred).not.toBeNull()
+    expect(ifThenOut).not.toBeNull()
+    expect(ifPred?.getAttribute('aria-label')).toContain('Condition')
+    // `When` sits strictly above `Condition`
+    if (ifGate && ifPred) {
+      expect(ifGate.getBoundingClientRect().top).toBeLessThan(
+        ifPred.getBoundingClientRect().top,
+      )
+    }
+
+    // FR-AUTO-270: Keyboard-only editing — Enter on focused block card focuses FlowInspector,
+    // Escape returns focus to the canvas card so Arrow keys can move across blocks.
+    const pqCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${pq.nodeId}"]`,
+    )
+    if (!pqCard) throw new Error('expected Plugin Query card')
+    pqCard.focus()
+    await userEvent.keyboard('{Enter}')
+    await nextFrame()
+    await nextFrame()
+    const pqInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    expect(pqInspector.contains(document.activeElement)).toBe(true)
+
+    await userEvent.keyboard('{Escape}')
+    await nextFrame()
+    await nextFrame()
+    expect(document.activeElement).toBe(pqCard)
+
+    await userEvent.keyboard('{ArrowRight}')
+    await nextFrame()
+    expect(document.activeElement).not.toBe(pqCard)
+    expect(
+      (document.activeElement as HTMLElement | null)?.dataset.nodeId,
+    ).toBeTruthy()
   })
 })

@@ -2102,17 +2102,21 @@ then they stand as written.
   graph edits via toolbar controls and keyboard shortcuts (`Ctrl/Cmd+Z`,
   `Ctrl/Cmd+Shift+Z`, `Ctrl+Y`) without intercepting Undo or Redo while
   focus is inside text inputs or editable fields.
-- **FR-AUTO-257** When a top-level `Plugin Query` block is placed on a rules-mode
-  visual flow canvas, the system shall expose a `When` (`gate`) boolean control-flow
-  input port above its argument ports (omitting `When` inside `Map List` to keep
-  mapping pure under `FR-AUTO-254`), accept `When` wires from triggers,
-  conditions, logic gates, and upstream actions while enforcing schedule-only
-  triggers (`FR-AUTO-133`), offer `Plugin Query` wired to `When` on canvas
-  wire-drops from boolean outputs when query plugins exist, honor triggers and
-  boolean guards wired into `Plugin Query.When` during compilation and reachability
-  so a guarded plugin query does not run when its `When` guard is false, keep
-  auto-layout tidy relative to its `When` upstream, and round-trip the `When`
-  wire losslessly through persisted flow graphs.
+- **FR-AUTO-257** (amended by `FR-AUTO-267`, DR-0089) When a top-level
+  `Plugin Query` block is placed on a rules-mode visual flow canvas, the system
+  shall expose a `When` (`gate`) boolean control-flow input port above its
+  argument ports and a `Then` (`then`) boolean control-flow output port above
+  its data outputs (omitting `When`/`Then` inside `Map List` to keep mapping
+  pure under `FR-AUTO-254`), accept `When` wires from triggers, conditions,
+  logic gates, upstream transforms, `Map List`, and actions while enforcing
+  schedule-only triggers (`FR-AUTO-133`), offer `Plugin Query` wired to `When`
+  on canvas wire-drops from boolean outputs when query plugins exist, honor
+  triggers and boolean guards wired into `Plugin Query.When` during compilation
+  and reachability so a guarded plugin query does not run when its `When` guard
+  is false, forward causality strictly through its `Then` output port (with no
+  implicit data-wire execution propagation), keep auto-layout tidy along its
+  `When` → `Then` spine, and round-trip `When`/`Then` wires losslessly through
+  persisted flow graphs.
 - **FR-AUTO-258** When authoring a `Text template` value block on the visual
   flow canvas, the system shall render it as a multi-port card with a persistent
   topmost `+ Drop input` drop-in port that creates a newly linked,
@@ -2186,13 +2190,16 @@ then they stand as written.
   that authors may freely position and wire into inner transforms (compiling in
   the parent map's enclosing expression scope, including outer nested map
   items).
-- **FR-AUTO-263** (DR-0087) The visual flow canvas shall provide a first-class
-  pure `If / Else` (`conditional`) transform card with `When` (`bool`),
-  `Then` (`T`), and `Else` (`T`) input ports and a dynamically typed `Result`
-  (`T`) output port, usable both on the root canvas and inside `Map List`,
-  compiling to canonical `if <cond> { <then> } else { <else> }` Rhai so authors
-  can conditionally update matching items in place without filtering away
-  unmatched items.
+- **FR-AUTO-263** (DR-0087; amended by `FR-AUTO-267`, DR-0089) The visual flow
+  canvas shall provide a first-class `If / Else` (`conditional`) transform card
+  with a boolean test input (`when`, labeled `Condition` on the root canvas so
+  it stays distinct from the causality `When` (`gate`) port, and `When` inside
+  `Map List`), `Then` (`T`), and `Else` (`T`) data input ports, and a
+  dynamically typed `Result` (`T`) output port (plus topmost `When` → `Then`
+  causality ports on the root canvas per `FR-AUTO-267`), usable both on the root
+  canvas and inside `Map List`, compiling to canonical
+  `if <cond> { <then> } else { <else> }` Rhai so authors can conditionally
+  update matching items in place without filtering away unmatched items.
 - **FR-AUTO-264** (DR-0087) When a `Set` (`Set Value`) action targets an
   own-page table block (`Handle::is_table_in_page()`), the system shall
   typecheck the value expression against that table's row record list type
@@ -2225,6 +2232,79 @@ then they stand as written.
   legacy inline field values (including seeded demo flows) shall materialize
   those values into visible wired `ValueSourceNode` blocks plugged into their
   field ports.
+- **FR-AUTO-267** (DR-0089; amended by `FR-AUTO-268` and `FR-AUTO-269`,
+  DR-0090) On the root visual flow canvas (both rules and
+  formula modes), every non-value operation block — `Plugin Query`, every
+  `Transform` block (`Math`, `Date / Time`, `Text Transform`, `Filter Rows`,
+  `Column Aggregate`, `Get List Item`, `Unpack Fields`, `Compose Object`,
+  `Update Object`, `Compose List`, `If / Else`, and `Expression`), and
+  `Map List` — shall expose topmost `When` (`gate`, `bool` input) and `Then`
+  (`then`, `bool` output) causality ports matching `Plugin Call` and active
+  reference write gates (`FR-AUTO-268`), while exempting unwired `Value` blocks
+  (`value_source`: pure reads, clock values, constants, Clear `()`, inline
+  records, and `Text Template`) and keeping `Map List` interiors pure data-flow
+  (no `When`/`Then` inside `Map List`); on a root-canvas `If / Else` card, its
+  boolean test port (`when`) shall be labeled `Condition` and excluded from
+  control-flow causality traversal; the compiler shall follow explicit `bool`
+  causality wires exclusively (removing implicit data-wire execution from
+  `Plugin Query`, compiling common-anchor `Condition` → `Logic Gate` trees as
+  single compound guards, and threading causality through root-canvas transforms
+  and `Map List` in both rules and formula modes); live diagnostics shall
+  enforce strict root-canvas causality by flagging any active root-canvas
+  causal block lacking an upstream `Trigger` / `Formula Inputs` along
+  causality wires and any active root-canvas block consuming data from an
+  upstream root-canvas causal producer (`Transform`, `Map List`, `Plugin Query`,
+  `Plugin Call`, or active reference write gate) that does not causally precede
+  it via `Then` →* `When`; wire drops, `+` wire splicing, and Tidy auto-layout
+  shall support and preserve `When` → `Then` causality across all root-canvas
+  operations; and `hydrateFlowGraph`, `deserializeFlowGraph`, and seeded gallery
+  flows (`FR-SEED-025`) shall migrate legacy non-causal flows into explicit
+  `When` → `Then` chains without altering already-causal graphs or unconnected
+  draft blocks.
+- **FR-AUTO-268** (DR-0090) On the root visual flow canvas, every writable page
+  reference block (an own-page property, own-page checklist, own-page table,
+  table cell, or checklist entry field, excluding read-only cross-page values,
+  trigger-specific `old`/`added`/`removed`/`edited` outputs, clock values,
+  constants, records, templates, Clear `()`, and blocks inside `Map List`) shall
+  always expose `When` (boolean input), `Then` (boolean output), and `Set`
+  (typed data input, plus `Add item` on appendable lists and checklists in rules
+  mode) alongside its `Value` output port; while its write and causality ports
+  remain unwired, the reference block shall behave as a pure data source with no
+  `When` requirement, and once `Set`, `Add item`, `When`, or `Then` is wired, it
+  shall act as an atomic causal write or append gate (`Set` and `Add item`
+  mutually exclusive per card) compiling to a canonical `Set` or `Append` action
+  at its causal position; standalone `Set Value` and `Add to List` blocks shall
+  be omitted from block-creation menus, and opening or hydrating legacy flows
+  containing `Set Value` or `Add to List` cards shall migrate them cleanly onto
+  writable reference blocks without changing runtime behavior.
+- **FR-AUTO-269** (DR-0090) When an author connects a data wire on the root
+  visual flow canvas from an actively causal producer block to a causal consumer
+  block (including wiring into a writable reference block's `Set` or `Add item`
+  port), drops a wire to create a causal block, or splices a causal block onto
+  an arrow between two causal blocks, the system shall automatically connect
+  `Then` → `When` causality whenever acyclic and valid; the flow canvas shall
+  allow `When` causality wires to fork and merge along forward paths while
+  strictly refusing any `When` connection (direct, reverse-dragged, bridged, or
+  auto-wired) that travels backward to form a loop, reporting why the loop is
+  not allowed.
+- **FR-AUTO-270** (DR-0090) On the visual flow canvas, pressing `Enter` on a
+  focused block card (other than an openable `Map List`, which opens its inner
+  canvas per `FR-AUTO-261`) shall select the block and move keyboard focus
+  directly to the first interactive control in the node inspector so authors can
+  edit any block with the keyboard alone; pressing `Escape` inside the inspector
+  (when no nested dialog, popover, or autocomplete popup is open) shall return
+  keyboard focus to the selected block card on the canvas so spatial arrow-key
+  navigation continues uninterrupted; and sequential `Tab` stops across card
+  ports shall remain scoped to the active card (plus compatible target ports
+  while a keyboard wire connection is in progress).
+- **FR-AUTO-271** (DR-0090) When an author opens a block-creation menu from the
+  flow canvas toolbar (`+ Transform`, `+ Action`, `+ Plugin`) or a node/wire `+`
+  trigger, the system shall present blocks sorted within clear categories
+  (`Inputs & Logic`, `Lists & Tables`, `Objects & Composition`,
+  `Math & Branching`, `Text & Dates`, `Write Page Value`, `Plugin Queries`, and
+  `Plugin Calls`) and list installed plugin queries and commands directly so
+  selecting one adds a pre-configured `Plugin Query` or `Plugin Call` block
+  immediately.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2331,10 +2411,13 @@ by their installation's alias.
   update of the change and reported once, refused with problems, a value's
   problem on its row and a name used twice, an empty number refused.
 - `FR-AUTO-030`–`FR-AUTO-033`, `FR-AUTO-035`, `FR-AUTO-060` —
-  `web/src/lib/components/app/automations/AutomationsPage.test.ts` (the
+  `web/src/lib/components/app/automations/AutomationsPage.test.ts` and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts` (the
   summary, invalid parts and their descriptions, the changes the editor
   holds handed on every change and restored, a fresh editor dropping
-  nothing kept, the list marking them, a refused toggle shown still off,
+  nothing kept and never marking an untouched existing or new flow automation as
+  unsaved, saving clearing unsaved state even after post-save snapshot refresh,
+  the list marking unsaved drafts reactively, a refused toggle shown still off,
   and the one heading taking the focus with a way back); `unloadGuard.ts`
   released before the reloads of `session.svelte.ts` and `socket.ts`.
   Running app ("Feature tour"): a draft left for another page, or for
@@ -3181,6 +3264,56 @@ by their installation's alias.
   `TransformObjectForm` connects/creates canvas blocks instead of inline
   values, and that Automation 3's seeded `Update { checked }` visibly wires a
   `true` value block into `checked`).
+- `FR-AUTO-267` (DR-0089) —
+  `web/src/lib/models/automations/flowGraph.test.ts`,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts`,
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+  `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`, and
+  `web/src/lib/app/workspace/demoWorkspace.test.ts` (root-canvas `When`/`Then`
+  ports on `Plugin Query`, all `Transform` kinds, `Map List`, and `If / Else`
+  with its predicate port labeled `Condition` while unwired `Value` blocks and
+  `Map List` interiors stay exempt; strict `When` → `Then` DAG compilation with
+  common-anchor `Condition` → `AND`/`OR`/`NOT` gates, pure-transform diamond
+  inlining, formula-mode transform chaining, and removal of implicit
+  `Plugin Query` data-wire execution; live diagnostics for missing `When`
+  ancestry and out-of-order producer-to-consumer data reads; wire-drop,
+  `+` splice, and Tidy spine alignment; legacy `hydrateFlowGraph` /
+  `deserializeFlowGraph` causality migration with lossless round-trip; and
+  strictly causal seeded gallery automations).
+- `FR-AUTO-268` (DR-0090) —
+  `web/src/lib/models/automations/flowGraph.test.ts`,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts`,
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.usability.test.ts`,
+  and `web/src/lib/app/workspace/demoWorkspace.test.ts` (writable root-canvas
+  page reference blocks exposing `When`/`Set`/`Then` plus `Add item` on
+  appendable lists and checklists in rules mode, staying pure reads when unwired
+  and compiling as atomic causal `Set`/`Append` actions when wired, omitting
+  standalone `Set Value`/`Add to List` from creation menus, and migrating legacy
+  `Set Value`/`Add to List` flows cleanly onto reference blocks).
+- `FR-AUTO-269` (DR-0090) —
+  `web/src/lib/models/automations/flowGraph.test.ts`,
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`, and
+  `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
+  (automatic `Then` → `When` causality connection on data wires, wire drops, and
+  wire splices between causal blocks including reference write gates; permitting
+  `When` forks and merges while strictly refusing backward `When` loop wires in
+  direct, reverse-drag, bridged, and auto-connect paths).
+- `FR-AUTO-270` (DR-0090) —
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`, and
+  `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
+  (keyboard-only editing: `Enter` on a focused block focuses `FlowInspector`'s
+  first interactive control, `Escape` inside `FlowInspector` returns focus to
+  the selected canvas block card for continued Arrow navigation, and active-card
+  port tabbing keeps keyboard traversal focused).
+- `FR-AUTO-271` (DR-0090) —
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts` and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
+  (categorized, sorted toolbar and `+` block-creation menus with direct
+  installed plugin queries, plugin calls, and writable page references).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/` (every time and duration

@@ -133,7 +133,7 @@
       </ul>
     {:else}
       <p class="muted small" style="margin: 0;">
-        Optional: wire a scheduled Trigger or Condition into <strong>When</strong> on the block to gate when this query runs.
+        Wire a scheduled Trigger or upstream step into <strong>When</strong>, and connect <strong>Then</strong> to downstream steps.
       </p>
     {/if}
   </div>

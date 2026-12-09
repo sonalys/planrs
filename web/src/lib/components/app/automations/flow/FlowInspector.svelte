@@ -31,6 +31,8 @@
     type FlowNode,
     flowTypeLabel,
     incomingDataEdge,
+    isControlFlowEdge,
+    isReferenceWriteGate,
     isSharedTriggerBranch,
     type LogicGateOp,
     loopContainerItemName,
@@ -39,6 +41,7 @@
     MAX_FLOW_NODES,
     mapInputFieldOutputs,
     mapListDefaultLabel,
+    referenceWriteActionKind,
     resolveLoopItemType,
     resolveMapInputType,
     resolveMapListOutputType,
@@ -95,6 +98,8 @@
     onsplittrigger: (triggerNodeId: string) => void
     onselectnode: (nodeId: string) => void
     onconvertformula?: () => void
+    /** Returns keyboard focus to the active canvas node card on `Escape` (`FR-AUTO-270`). */
+    onreturnfocus?: (nodeId: string) => void
     onclose: () => void
   }
 
@@ -127,12 +132,74 @@
     onsplittrigger,
     onselectnode,
     onconvertformula,
+    onreturnfocus,
     onclose,
   }: Props = $props()
 
   const uid = $props.id()
 
   let narrowViewport = $state(false)
+  let asideEl = $state<HTMLElement | null>(null)
+  let bodyEl = $state<HTMLDivElement | null>(null)
+
+  const FOCUSABLE_SELECTOR =
+    'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], button:not([disabled]):not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"]):not([disabled])'
+
+  function isVisibleFocusable(el: HTMLElement): boolean {
+    if (el.closest('[hidden], [inert]')) return false
+    if (el.hasAttribute('disabled')) return false
+    if (el.getAttribute('aria-hidden') === 'true') return false
+    return true
+  }
+
+  /** Moves keyboard focus into the inspector's first editable control (`FR-AUTO-270`). */
+  export function focusFirstControl(): void {
+    const body = bodyEl
+    if (body) {
+      const all = [...body.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+        isVisibleFocusable,
+      )
+      const formControl = all.find((el) => !el.closest('.flow-validation-banner'))
+      if (formControl) {
+        formControl.focus()
+        return
+      }
+      if (all[0]) {
+        all[0].focus()
+        return
+      }
+    }
+    const headerBtn = asideEl?.querySelector<HTMLElement>(
+      '.flow-inspector-header button:not([disabled])',
+    )
+    if (headerBtn) {
+      headerBtn.focus()
+      return
+    }
+    asideEl?.focus()
+  }
+
+  function handleInspectorKeyDown(event: KeyboardEvent): void {
+    if (!node || event.key !== 'Escape' || event.defaultPrevented) return
+    if (
+      (event.target instanceof HTMLElement &&
+        event.target.closest('dialog, [role="listbox"], [role="menu"]')) ||
+      document.querySelector(
+        'dialog[open], .flow-palette-popover, .flow-value-picker-popover',
+      )
+    ) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    if (narrowViewport) {
+      onclose()
+    } else if (onreturnfocus) {
+      onreturnfocus(node.id)
+    } else {
+      onclose()
+    }
+  }
 
   const uniqueProblems = $derived.by(() => {
     const seen = new Set<string>()
@@ -204,7 +271,7 @@
       const cur = queue.shift()
       if (cur === undefined) break
       for (const e of graph.edges) {
-        if (e.kind === 'bool' && e.fromNodeId === cur && !downstream.has(e.toNodeId)) {
+        if (isControlFlowEdge(graph, e) && e.fromNodeId === cur && !downstream.has(e.toNodeId)) {
           downstream.add(e.toNodeId)
           queue.push(e.toNodeId)
         }
@@ -260,7 +327,9 @@
         occupiedSlots += Math.max(1, tn.events.length)
       }
     }
-    const hasOutgoingWhen = graph.edges.some((e) => e.kind === 'bool' && e.fromNodeId === node.id)
+    const hasOutgoingWhen = graph.edges.some(
+      (e) => isControlFlowEdge(graph, e) && e.fromNodeId === node.id,
+    )
     const canAddSharedTrigger =
       occupiedSlots < MAX_EVENTS && Object.keys(graph.nodes).length < MAX_FLOW_NODES
     const canSplit = peerTriggerIds.size > 1 && hasOutgoingWhen
@@ -338,6 +407,9 @@
       case 'formula_source':
         return 'formula'
       case 'value_source':
+        if (isReferenceWriteGate(graph, n, values)) {
+          return referenceWriteActionKind(graph, n) === 'append' ? 'append' : 'set'
+        }
         return n.value?.kind === 'template' ? 'text' : 'value'
       case 'condition':
         return 'condition'
@@ -374,8 +446,15 @@
         return 'Trigger'
       case 'formula_source':
         return 'Formula Inputs'
-      case 'value_source':
-        return valueSourceDisplayLabel(n, values, graph)
+      case 'value_source': {
+        const label = valueSourceDisplayLabel(n, values, graph)
+        if (isReferenceWriteGate(graph, n, values)) {
+          return referenceWriteActionKind(graph, n) === 'append'
+            ? `Add to ${label}`
+            : `Set ${label}`
+        }
+        return label
+      }
       case 'condition':
         return 'Condition'
       case 'logic_gate':
@@ -476,11 +555,15 @@
     ></button>
   {/if}
 
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <aside
     class="flow-inspector"
     role={narrowViewport ? 'dialog' : undefined}
     aria-modal={narrowViewport ? 'true' : undefined}
     aria-label={`Inspector: ${titleFor(node)}`}
+    tabindex="-1"
+    bind:this={asideEl}
+    onkeydown={handleInspectorKeyDown}
   >
     <header class="flow-inspector-header">
       <div class="flow-inspector-header-title">
@@ -533,7 +616,7 @@
       </div>
     </header>
 
-    <div class="flow-inspector-body">
+    <div class="flow-inspector-body" bind:this={bodyEl}>
       {#if uniqueProblems.length > 0}
         <div class="flow-validation-banner" style="border-radius: var(--radius-md);">
           <strong>

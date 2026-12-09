@@ -22,6 +22,8 @@
     hasError?: boolean
     errorText?: string | null
     canEdit: boolean
+    /** When false, removes inactive cards' ports from the global Tab order (`FR-AUTO-270`). */
+    tabbable?: boolean
     onpointerdown?: (nodeId: string, port: NodePort, event: PointerEvent) => void
     onclick?: (nodeId: string, port: NodePort, event: MouseEvent) => void
   }
@@ -34,6 +36,7 @@
     hasError = false,
     errorText = null,
     canEdit,
+    tabbable = true,
     onpointerdown,
     onclick,
   }: Props = $props()
@@ -79,7 +82,7 @@
   style:--flow-port-y={`${port.offsetY}px`}
   aria-label={ariaLabel}
   title={tooltip}
-  tabindex={canEdit ? 0 : -1}
+  tabindex={canEdit && tabbable ? 0 : -1}
   disabled={!canEdit}
   onpointerdown={(event) => {
     event.stopPropagation()

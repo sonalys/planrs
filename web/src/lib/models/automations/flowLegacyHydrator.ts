@@ -9,9 +9,9 @@
 
 import type { ExpressionValues } from './expressionValues'
 import type { PluginCatalog } from './automations'
+import { deserializeFlowGraph, migrateLegacyCausality } from './flowSerialization'
 import {
   CHECKLIST_ENTRY_TYPE,
-  deserializeFlowGraph,
   findLoopStartNode,
   type FlowEdge,
   type FlowGraph,
@@ -151,6 +151,29 @@ export function hydrateFlowGraph(
 
   type FlowConnector = { fromNodeId: string; fromPortId: string }
 
+  const collectLeafConditions = (rootIds: readonly string[]): string[] => {
+    const leaves: string[] = []
+    const seen = new Set<string>()
+    const queue = [...rootIds]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined || seen.has(cur)) continue
+      seen.add(cur)
+      const n = nodes[cur]
+      if (!n || n.parentLoopId) continue
+      if (n.kind === 'condition') {
+        leaves.push(n.id)
+      } else if (n.kind === 'logic_gate') {
+        for (const e of edges) {
+          if (e.kind === 'bool' && e.toNodeId === n.id) {
+            queue.push(e.fromNodeId)
+          }
+        }
+      }
+    }
+    return leaves
+  }
+
   const importActionTree = (
     actions: readonly RuleActionDraft[],
     initialConnectors: readonly FlowConnector[],
@@ -226,7 +249,27 @@ export function hydrateFlowGraph(
           }
           return
         }
-        // Fallback for compound pure-guard `if` (AND/OR/NOT): attach guard roots alongside current connectors.
+        // Compound `if` (AND/OR/NOT): wire current causality connectors into every
+        // leaf Condition so strict causality (`FR-AUTO-267`) flows through the gate.
+        const leafConds = collectLeafConditions(condRoots)
+        if (leafConds.length > 0) {
+          for (const leafId of leafConds) wireFromCurrent(leafId)
+          const gateConnectors: FlowConnector[] = condRoots.map((id) => ({
+            fromNodeId: id,
+            fromPortId: 'out',
+          }))
+          importActionTree(
+            action.actions,
+            gateConnectors,
+            ctx,
+            callIdByAlias,
+            actionIds,
+            loopBodyIds,
+            null,
+            false,
+          )
+          return
+        }
         const guardConnectors: FlowConnector[] = [
           ...currentConnectors,
           ...condRoots.map((id) => ({ fromNodeId: id, fromPortId: 'out' })),
@@ -393,15 +436,34 @@ export function hydrateFlowGraph(
           listSlot.kind === 'ref' && listSlot.ref.kind === 'page_value'
             ? { ...listSlot.ref.attrs }
             : null
-        nodes[aId] = {
-          id: aId,
-          category: 'action',
-          pos: { x: 0, y: 0 },
-          kind: 'set',
-          target: setTarget,
-          value: { kind: 'ref', ref: { kind: 'transform_output', nodeId: mapId } },
+        if (setTarget && !isItemTarget(setTarget) && Object.keys(setTarget).length > 0) {
+          nodes[aId] = {
+            id: aId,
+            category: 'value_source',
+            pos: { x: 0, y: 0 },
+            kind: 'value_source',
+            ref: { kind: 'page_value', attrs: setTarget },
+            writeOp: 'set',
+            writeValue: {
+              kind: 'ref',
+              ref: { kind: 'transform_output', nodeId: mapId },
+            },
+          }
+        } else {
+          nodes[aId] = {
+            id: aId,
+            category: 'action',
+            pos: { x: 0, y: 0 },
+            kind: 'set',
+            target: setTarget,
+            value: {
+              kind: 'ref',
+              ref: { kind: 'transform_output', nodeId: mapId },
+            },
+          }
         }
-        wireFromCurrent(aId)
+        wireFromCurrent(mapId)
+        pushEdge('bool', mapId, 'then', aId, 'gate')
         actionIds.push(aId)
         currentConnectors = [{ fromNodeId: aId, fromPortId: 'then' }]
         return
@@ -418,13 +480,29 @@ export function hydrateFlowGraph(
         currentConnectors = [{ fromNodeId: aId, fromPortId: 'then' }]
         return
       }
-      nodes[aId] = {
-        id: aId,
-        category: 'action',
-        pos: { x: 0, y: 0 },
-        kind: action.kind,
-        target: action.target,
-        value: decompileSlotXml(action.value, ctx),
+      if (
+        action.target &&
+        !isItemTarget(action.target) &&
+        Object.keys(action.target).length > 0
+      ) {
+        nodes[aId] = {
+          id: aId,
+          category: 'value_source',
+          pos: { x: 0, y: 0 },
+          kind: 'value_source',
+          ref: { kind: 'page_value', attrs: { ...action.target } },
+          writeOp: action.kind,
+          writeValue: decompileSlotXml(action.value, ctx),
+        }
+      } else {
+        nodes[aId] = {
+          id: aId,
+          category: 'action',
+          pos: { x: 0, y: 0 },
+          kind: action.kind,
+          target: action.target,
+          value: decompileSlotXml(action.value, ctx),
+        }
       }
       wireFromCurrent(aId)
       actionIds.push(aId)
@@ -588,10 +666,11 @@ export function hydrateFlowGraph(
       target: RuleTarget | null,
       kind: 'set' | 'append',
       consumerLoopId?: string,
+      targetPortId: 'value' | 'set' | 'append' = 'value',
     ): SlotValue => {
       if (slot.kind === 'empty' || slot.kind === 'conditional') return slot
       if (slot.kind === 'ref') {
-        if (wireRefToPort(slot.ref, consumerId, 'value', consumerLoopId)) {
+        if (wireRefToPort(slot.ref, consumerId, targetPortId, consumerLoopId)) {
           return { kind: 'empty' }
         }
         return slot
@@ -618,7 +697,7 @@ export function hydrateFlowGraph(
         ...(recordType ? { recordType } : {}),
       }
       nodes[id] = valNode
-      pushEdge('data', id, 'out', consumerId, 'value')
+      pushEdge('data', id, 'out', consumerId, targetPortId)
       return { kind: 'empty' }
     }
 
@@ -724,6 +803,24 @@ export function hydrateFlowGraph(
         case 'map_list':
           node.list = wireSlotPort(node.list, node.id, 'list')
           break
+        case 'value_source': {
+          if (node.writeOp && node.writeValue && node.ref.kind === 'page_value') {
+            const remaining = wireActionValuePort(
+              node.writeValue,
+              node.id,
+              node.ref.attrs,
+              node.writeOp,
+              node.parentLoopId,
+              node.writeOp,
+            )
+            if (remaining.kind === 'empty') {
+              delete node.writeValue
+            } else {
+              node.writeValue = remaining
+            }
+          }
+          break
+        }
         case 'set':
         case 'append': {
           const origTarget = node.target
@@ -890,19 +987,21 @@ export function hydrateFlowGraph(
     const loopBodyIds: string[] = []
 
     // Compute initial flow-control connectors entering `rule.actions`:
-    // - 1 atomic Condition guard: Trigger(s) -> Condition (When) -> first action(s)
-    // - 0 guards or LogicGate guards: Trigger(s) -> first action(s) + guard(s) -> first action(s)
+    // Wire Trigger(s) into every leaf Condition in `rule.if` so strict causality
+    // (`FR-AUTO-267`) flows through single Conditions and compound Logic Gates alike.
     let entryConnectors: FlowConnector[]
-    if (
-      triggerIds.length > 0 &&
-      boolRootIds.length === 1 &&
-      nodes[boolRootIds[0]]?.kind === 'condition'
-    ) {
-      const condId = boolRootIds[0]
-      for (const tid of triggerIds) {
-        pushEdge('bool', tid, 'out', condId, 'gate')
+    const ruleLeafConds =
+      triggerIds.length > 0 ? collectLeafConditions(boolRootIds) : []
+    if (ruleLeafConds.length > 0 && boolRootIds.length > 0) {
+      for (const leafId of ruleLeafConds) {
+        for (const tid of triggerIds) {
+          pushEdge('bool', tid, 'out', leafId, 'gate')
+        }
       }
-      entryConnectors = [{ fromNodeId: condId, fromPortId: 'out' }]
+      entryConnectors = boolRootIds.map((rid) => ({
+        fromNodeId: rid,
+        fromPortId: 'out',
+      }))
     } else {
       entryConnectors = [
         ...triggerIds.map((tid) => ({ fromNodeId: tid, fromPortId: 'out' })),
@@ -943,6 +1042,11 @@ export function hydrateFlowGraph(
     nodes,
     edges,
   }
+
+  // FR-AUTO-267 (DR-0089): thread root-canvas `When` -> `Then` causality through
+  // all hydrated root-canvas transforms, `Map List` blocks, and `If / Else` predicates
+  // before Tidy positions are computed.
+  migrateLegacyCausality(imported)
 
   // Hydrate transform and map_list output types before Tidy positioning
   if (values || catalog) {

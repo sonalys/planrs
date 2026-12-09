@@ -3,8 +3,10 @@ import type { ExpressionValues } from '@/lib/models/automations/expressionValues
 import {
   type AddableNodeKind,
   canConnectPorts,
+  canReachNode,
   type FlowGraph,
   type InsertableStep,
+  hasWhenGatePort,
   incomingBoolEdges,
   insertableStepsForTypes,
   isTriggerSpecificRef,
@@ -31,11 +33,7 @@ import {
   type Viewport,
   zoomAt,
 } from '@/lib/models/canvas/canvas'
-import {
-  ACTION_PALETTE_KINDS,
-  PLUGIN_PALETTE_KINDS,
-  TRANSFORM_PALETTE_KINDS,
-} from './FlowToolbar.svelte'
+import type { ToolbarPaletteMode } from './FlowToolbar.svelte'
 import type {
   FlowAnchorBox,
   FlowValuePickerState,
@@ -96,7 +94,7 @@ function isEditableCanvasTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true
   return Boolean(
     target.closest(
-      'input, textarea, select, [contenteditable="true"], [contenteditable=""], dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+      'input, textarea, select, [contenteditable="true"], [contenteditable=""], dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .flow-inspector',
     ),
   )
 }
@@ -122,6 +120,8 @@ export function bridgeStepsBetween(
   const toNode = graph.nodes[toNodeId]
   if (!fromNode || !toNode) return null
   if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) return null
+  // FR-AUTO-269: never bridge backward into an ancestor to form a causality loop.
+  if (canReachNode(graph.edges, toNodeId, fromNodeId)) return null
 
   let srcRef: ValueRef | null = null
   if (
@@ -210,10 +210,7 @@ export function bridgeStepsBetween(
   }
 
   const isGateTarget =
-    toNode.kind === 'set' ||
-    toNode.kind === 'append' ||
-    toNode.kind === 'call' ||
-    (toNode.kind === 'transform' && toNode.config.kind === 'plugin_query')
+    hasWhenGatePort(toNode, graph.mode, values) && toNode.kind !== 'condition'
   const isConditionalWhenTarget =
     toNode.kind === 'transform' &&
     toNode.config.kind === 'conditional' &&
@@ -227,7 +224,7 @@ export function bridgeStepsBetween(
         incomingBoolEdges(graph, toNode.id).length >= 1
       )) ||
     isConditionalWhenTarget ||
-    (!toNode.parentLoopId && isGateTarget && toPortId === 'gate')
+    (isGateTarget && toPortId === 'gate')
   if (!isValidBoolTarget) return null
 
   const sourceType = resolveValueRefType(srcRef, graph, values, catalog)
@@ -281,11 +278,10 @@ function sharedBridgeBlockReason(
   if (!srcRef || !isTriggerSpecificRef(srcRef)) return null
   const isBoolTarget =
     toNode.kind === 'logic_gate' ||
-    ((toNode.kind === 'set' ||
-      toNode.kind === 'append' ||
-      toNode.kind === 'call' ||
-      (toNode.kind === 'transform' && toNode.config.kind === 'plugin_query')) &&
-      toPortId === 'gate')
+    (hasWhenGatePort(toNode, graph.mode, values) && toPortId === 'gate')
+  if (isBoolTarget && canReachNode(graph.edges, toNodeId, fromNodeId)) {
+    return 'Cannot connect When backward to form a loop'
+  }
   if (
     isBoolTarget &&
     upstreamTriggerIds(graph, toNodeId).length > 0 &&
@@ -503,10 +499,7 @@ export interface FlowCanvasGestureHost {
   onPointer?: (point: { x: number; y: number } | null) => void
   onStopFollow?: () => void
   onCloseMap?: () => void
-  openFilteredPalette: (
-    filterKinds: readonly AddableNodeKind[],
-    toolbarBtn: 'transform' | 'action' | 'plugin',
-  ) => void
+  openFilteredPalette: (mode: ToolbarPaletteMode) => void
   openBridgePalette: (
     fromNodeId: string,
     fromPortId: string,
@@ -1531,20 +1524,17 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     } else if (event.key === '5') {
       if (!atNodeLimit) {
         event.preventDefault()
-        host.openFilteredPalette(TRANSFORM_PALETTE_KINDS, 'transform')
+        host.openFilteredPalette('transform')
       }
     } else if (event.key === '6') {
       if (!inMapScope && !atNodeLimit) {
         event.preventDefault()
-        host.openFilteredPalette(ACTION_PALETTE_KINDS, 'action')
+        host.openFilteredPalette('action')
       }
     } else if (event.key === '7') {
       if (!isFormula && !atNodeLimit) {
         event.preventDefault()
-        host.openFilteredPalette(
-          inMapScope ? ['plugin_query'] : PLUGIN_PALETTE_KINDS,
-          'plugin',
-        )
+        host.openFilteredPalette('plugin')
       }
     }
   }

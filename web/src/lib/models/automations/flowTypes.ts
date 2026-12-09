@@ -595,6 +595,13 @@ export type ValueSourceNode = FlowNodeBase & {
   value?: SlotValue
   /** Optional expected record schema (e.g. checklist entry) guiding field ports/forms. */
   recordType?: DslType
+  /**
+   * Optional write operation when this writable page reference block acts as a
+   * causal write/append gate (`FR-AUTO-268`, DR-0090).
+   */
+  writeOp?: 'set' | 'append'
+  /** Optional inline write value fallback when `set`/`append` input port is unwired (`FR-AUTO-268`). */
+  writeValue?: SlotValue
 }
 
 /**
@@ -761,6 +768,7 @@ export interface DataPill {
 }
 
 type InsertableStepKind =
+  | 'value_source'
   | 'condition'
   | 'logic_gate'
   | 'filter_rows'
@@ -800,6 +808,8 @@ export interface InsertableStep {
     stringOp?: StringOp
     pluginAlias?: string
     functionName?: string
+    ref?: ValueRef
+    writeOp?: 'set' | 'append'
   }
 }
 
@@ -956,6 +966,42 @@ export function isLoopContainerNode(
   node: FlowNode | undefined,
 ): node is MapListNode {
   return Boolean(node && node.kind === 'map_list')
+}
+
+/**
+ * True when `node` is a root-canvas operation block (`transform` or `map_list`)
+ * that passes explicit `When` (`gate`) → `Then` (`then`) causality through
+ * (`FR-AUTO-267`, DR-0089). `Map List` interiors stay pure data-flow, and
+ * unwired `Value` (`value_source`) references/inlined values are exempt.
+ */
+export function isCausalOperationNode(
+  node: FlowNode | undefined,
+): node is TransformNode | MapListNode {
+  if (!node || node.parentLoopId) return false
+  return node.kind === 'transform' || node.kind === 'map_list'
+}
+
+/**
+ * Pure structural predicate for a root-canvas page reference `ValueSourceNode`
+ * that can potentially act as a write/append gate (`FR-AUTO-268`, DR-0090).
+ * Use `isWritableReferenceNode(node, values)` when `ExpressionValues` are
+ * available to exclude read-only views/rows/entries.
+ */
+export function isPageReferenceValueNode(
+  node: FlowNode | undefined,
+): node is ValueSourceNode {
+  if (!node || node.parentLoopId || node.kind !== 'value_source') return false
+  if (node.value !== undefined) return false
+  if (node.ref.kind !== 'page_value') return false
+  if (
+    node.ref.of !== undefined ||
+    (node.ref.path && node.ref.path.length > 0) ||
+    node.ref.column !== undefined ||
+    node.ref.field !== undefined
+  ) {
+    return false
+  }
+  return Object.keys(node.ref.attrs).length > 0 || node.writeOp === 'set'
 }
 
 /** Returns the active item variable name of a `MapListNode`. */

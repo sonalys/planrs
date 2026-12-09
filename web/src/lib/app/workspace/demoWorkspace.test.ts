@@ -48,6 +48,8 @@ import {
   findLoopEndNode,
   findLoopStartNode,
   graphProblems,
+  nodeHasUpstreamFlowRoot,
+  serializeFlowGraph,
 } from '@/lib/models/automations/flowGraph'
 import { computeFlowLayout } from '@/lib/models/automations/flowLayout'
 import { type DocumentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
@@ -1142,6 +1144,24 @@ describe('FR-SEED-025 gallery automations', () => {
             [],
           )
           expect(graphProblems(deserialized), automation.name).toEqual([])
+          // FR-AUTO-267: every root-canvas non-value block in seeded gallery flows
+          // participates in strict `When` -> `Then` causality and round-trips without edge migration diffs.
+          for (const node of Object.values(hydrated.nodes)) {
+            if (
+              node.parentLoopId ||
+              node.kind === 'trigger' ||
+              node.kind === 'formula_source' ||
+              node.kind === 'value_source'
+            ) {
+              continue
+            }
+            expect(
+              nodeHasUpstreamFlowRoot(hydrated, node.id),
+              `${automation.name}: root node ${node.id} (${node.kind}) must reach a trigger via When`,
+            ).toBe(true)
+          }
+          const roundStored = serializeFlowGraph(hydrated)
+          expect(roundStored?.edges).toEqual(draft.flow.edges)
           expect(compileFlowWithMap(hydrated, values).draft.rules).toEqual(
             draft.rules,
           )
@@ -1212,7 +1232,18 @@ describe('FR-SEED-025 gallery automations', () => {
                 n.config.mode === 'object',
             ),
           ).toBe(true)
-          expect(nodes1.filter((n) => n.kind === 'set')).toHaveLength(2)
+          expect(
+            nodes1.filter(
+              (n) =>
+                n.kind === 'value_source' &&
+                g1.edges.some(
+                  (e) =>
+                    e.kind === 'data' &&
+                    e.toNodeId === n.id &&
+                    e.toPortId === 'set',
+                ),
+            ),
+          ).toHaveLength(2)
         }
 
         // Automation 2: scheduled trigger (0 9 * * *, Europe/Berlin), Map List + Map Start/End + Uppercase -> Set Normalized tags.
@@ -1275,7 +1306,16 @@ describe('FR-SEED-025 gallery automations', () => {
           )
           expect(mapNode3).toBeDefined()
           expect(
-            Object.values(g3.nodes).some((n) => n.kind === 'set'),
+            Object.values(g3.nodes).some(
+              (n) =>
+                n.kind === 'value_source' &&
+                g3.edges.some(
+                  (e) =>
+                    e.kind === 'data' &&
+                    e.toNodeId === n.id &&
+                    e.toPortId === 'set',
+                ),
+            ),
           ).toBe(true)
           if (mapNode3?.kind === 'map_list') {
             const mapStart = findLoopStartNode(g3, mapNode3.id)

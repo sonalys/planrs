@@ -15,6 +15,7 @@ import type { ExpressionValues } from './expressionValues'
 import type { DslType, PluginCatalog } from './automations'
 import {
   type AddableNodeKind,
+  canReachControlFlow,
   type ConditionGroup,
   type ConditionRow,
   createEmptyConditionGroup,
@@ -29,11 +30,19 @@ import {
   type FlowGraph,
   type FlowNode,
   flowTypeLabel,
+  hasActiveCausalityOut,
+  hasThenPort,
+  hasWhenGatePort,
   incomingDataEdge,
+  isCausalOperationNode,
+  isConditionBearingBoolNode,
+  isControlFlowEdge,
   isLoopContainerNode,
   isLoopReadOnly,
+  isReferenceWriteGate,
   isTriggerSpecificRef,
   isTypeCompatible,
+  isWritableReferenceNode,
   type LogicGateOp,
   loopContainerItemName,
   MAX_EVENTS,
@@ -45,6 +54,7 @@ import {
   type MapPassInput,
   mapAncestorIds,
   mapNestingDepth,
+  nodeHasUpstreamFlowRoot,
   nodeHasUpstreamTrigger,
   type NodePosition,
   operatorsForType,
@@ -734,6 +744,11 @@ interface AddNodeOptions {
   value?: SlotValue
   /** Optional expected record schema (e.g. checklist entry) for a record-mode `value_source` block. */
   recordType?: DslType
+  /** When true alongside `afterNodeId`, auto-wires `When` into a writable reference block (`FR-AUTO-268`). */
+  connectGate?: boolean
+  /** Optional initial plugin alias & function for pre-configured `plugin_query` or `call` blocks (`FR-AUTO-271`). */
+  pluginAlias?: string
+  functionName?: string
   gateOp?: LogicGateOp
   row?: ConditionRow
   transformConfig?: TransformConfig
@@ -967,15 +982,21 @@ export function addNode(
       }
       break
     case 'plugin_query': {
-      const firstPlugin = opts?.catalog?.plugins.find((p) =>
-        p.functions.some((f) => f.kind === 'query'),
-      )
-      const firstQuery = firstPlugin?.functions.find((f) => f.kind === 'query')
+      const targetPlugin = opts?.pluginAlias
+        ? opts.catalog?.plugins.find((p) => p.alias === opts.pluginAlias)
+        : opts?.catalog?.plugins.find((p) =>
+            p.functions.some((f) => f.kind === 'query'),
+          )
+      const targetQuery = opts?.functionName
+        ? targetPlugin?.functions.find(
+            (f) => f.name === opts.functionName && f.kind === 'query',
+          )
+        : targetPlugin?.functions.find((f) => f.kind === 'query')
       const config: TransformConfig = opts?.transformConfig ?? {
         kind: 'plugin_query',
-        pluginAlias: firstPlugin?.alias ?? '',
-        functionName: firstQuery?.name ?? '',
-        args: (firstQuery?.params ?? []).map(() => ({
+        pluginAlias: opts?.pluginAlias ?? targetPlugin?.alias ?? '',
+        functionName: opts?.functionName ?? targetQuery?.name ?? '',
+        args: (targetQuery?.params ?? []).map(() => ({
           kind: 'empty' as const,
         })),
       }
@@ -986,7 +1007,7 @@ export function addNode(
         pos,
         ...(parentLoopId ? { parentLoopId } : {}),
         config,
-        outputType: firstQuery?.returns ?? { type: 'any' },
+        outputType: targetQuery?.returns ?? { type: 'any' },
       }
       break
     }
@@ -1016,19 +1037,25 @@ export function addNode(
       }
       break
     case 'call': {
-      const firstPlugin = opts?.catalog?.plugins.find((p) =>
-        p.functions.some((f) => f.kind === 'command'),
-      )
-      const firstCmd = firstPlugin?.functions.find((f) => f.kind === 'command')
+      const targetPlugin = opts?.pluginAlias
+        ? opts.catalog?.plugins.find((p) => p.alias === opts.pluginAlias)
+        : opts?.catalog?.plugins.find((p) =>
+            p.functions.some((f) => f.kind === 'command'),
+          )
+      const targetCmd = opts?.functionName
+        ? targetPlugin?.functions.find(
+            (f) => f.name === opts.functionName && f.kind === 'command',
+          )
+        : targetPlugin?.functions.find((f) => f.kind === 'command')
       created = {
         id: nodeId,
         category: 'plugin',
         kind: 'call',
         pos,
         ...(parentLoopId ? { parentLoopId } : {}),
-        pluginAlias: firstPlugin?.alias ?? '',
-        functionName: firstCmd?.name ?? '',
-        args: (firstCmd?.params ?? []).map(() => ({ kind: 'empty' as const })),
+        pluginAlias: opts?.pluginAlias ?? targetPlugin?.alias ?? '',
+        functionName: opts?.functionName ?? targetCmd?.name ?? '',
+        args: (targetCmd?.params ?? []).map(() => ({ kind: 'empty' as const })),
         as: '',
       }
       break
@@ -1075,9 +1102,6 @@ export function addNode(
     })
   }
 
-  const isAction =
-    created.kind === 'set' || created.kind === 'append' || created.kind === 'call'
-
   if (parentLoopId) {
     const parentMap = nextNodes[parentLoopId]
     if (parentMap?.kind === 'map_list') {
@@ -1091,9 +1115,8 @@ export function addNode(
     }
   } else if (
     !parentLoopId &&
-    (isAction ||
-      (created.kind === 'transform' &&
-        created.config.kind === 'plugin_query')) &&
+    hasWhenGatePort(created, graph.mode, opts?.values) &&
+    (created.kind !== 'value_source' || opts?.connectGate === true) &&
     opts?.afterNodeId
   ) {
     const afterNode = nextNodes[opts.afterNodeId]
@@ -1104,17 +1127,9 @@ export function addNode(
         afterNode.kind === 'formula_source' ||
         afterNode.kind === 'condition' ||
         afterNode.kind === 'logic_gate' ||
-        afterNode.kind === 'set' ||
-        afterNode.kind === 'append' ||
-        afterNode.kind === 'call')
+        hasActiveCausalityOut(graph, afterNode, opts?.values))
     ) {
-      const fromPortId =
-        afterNode.kind === 'trigger' ||
-        afterNode.kind === 'formula_source' ||
-        afterNode.kind === 'condition' ||
-        afterNode.kind === 'logic_gate'
-          ? 'out'
-          : 'then'
+      const fromPortId = hasThenPort(afterNode, opts?.values) ? 'then' : 'out'
       nextEdges.push({
         id: makeEdgeId(
           'bool',
@@ -1572,9 +1587,16 @@ export function canConnectPorts(
     }
   }
 
-  // Cycle prevention across all directed edges
+  // Cycle prevention across all directed edges (`FR-AUTO-269`: `When` arrows
+  // may fork and merge forward, never go backward to form a loop).
   if (canReachNode(graph.edges, toNodeId, fromNodeId)) {
-    return { ok: false, reason: 'Connection would create a cycle' }
+    return {
+      ok: false,
+      reason:
+        fromPort.kind === 'bool'
+          ? 'Cannot connect When backward to form a loop'
+          : 'Connection would create a cycle',
+    }
   }
 
   // Spawning a new pass-through Input block inside `map_list` respects MAX_FLOW_NODES
@@ -1589,10 +1611,9 @@ export function canConnectPorts(
     }
   }
 
-  // Unified `bool` (`When`) wire checks (Triggers, Conditions, Logic Gates, Conditional `If / Else`, and Action chains)
+  // Unified `bool` (`When`) wire checks (Triggers, Conditions, Logic Gates,
+  // Conditional `If / Else`, root-canvas Transforms & Map List, and Action chains; `FR-AUTO-267`)
   if (fromPort.kind === 'bool') {
-    const isActionNode = (n: FlowNode): boolean =>
-      n.kind === 'set' || n.kind === 'append' || n.kind === 'call'
     const isConditionalWhen =
       toNode.kind === 'transform' &&
       toNode.config.kind === 'conditional' &&
@@ -1615,25 +1636,29 @@ export function canConnectPorts(
       return { ok: true }
     }
     if (isConditionalWhen) {
-      const pureBoolSource =
-        fromNode.kind === 'condition' ||
-        (fromNode.kind === 'logic_gate' &&
-          !nodeHasUpstreamTrigger(graph, fromNodeId))
-      if (!pureBoolSource) {
+      const validCondSource =
+        fromNode.kind === 'condition' || fromNode.kind === 'logic_gate'
+      if (!validCondSource) {
         return {
           ok: false,
           reason:
-            'If / Else When accepts a Condition or Logic Gate, not a Trigger or Action',
+            'If / Else Condition accepts a Condition or Logic Gate, not a Trigger, Transform, or Action',
         }
       }
       return { ok: true }
     }
     if (graph.mode === 'formula') {
-      const validFormulaWire =
-        (fromNode.kind === 'formula_source' || fromNode.kind === 'set') &&
-        toNode.kind === 'set' &&
+      const validFormulaFrom =
+        fromNode.kind === 'formula_source' ||
+        fromNode.kind === 'set' ||
+        isCausalOperationNode(fromNode) ||
+        isWritableReferenceNode(fromNode, values)
+      const validFormulaTo =
+        (toNode.kind === 'set' ||
+          isCausalOperationNode(toNode) ||
+          isWritableReferenceNode(toNode, values)) &&
         toPortId === 'gate'
-      if (!validFormulaWire) {
+      if (!validFormulaFrom || !validFormulaTo) {
         return {
           ok: false,
           reason:
@@ -1642,27 +1667,25 @@ export function canConnectPorts(
             fromNode.kind === 'condition' ||
             fromNode.kind === 'logic_gate'
               ? 'Formulas cannot use conditions or logic gates'
-              : 'Formulas only run Set Value actions',
+              : 'Formulas only run Transforms, Map List, and writable page references',
         }
       }
       return { ok: true }
     }
     const fromCarriesFlow =
       fromNode.kind === 'trigger' ||
-      isActionNode(fromNode) ||
+      hasThenPort(fromNode, values) ||
       nodeHasUpstreamTrigger(graph, fromNodeId)
     if (toNode.kind === 'logic_gate' && toNode.op === 'not') {
       if (toPortId !== 'in:0') {
         return { ok: false, reason: 'NOT gate accepts only 1 condition input' }
       }
-      const allowedNotSource =
-        fromNode.kind === 'condition' ||
-        (fromNode.kind === 'logic_gate' &&
-          !nodeHasUpstreamTrigger(graph, fromNodeId))
+      const allowedNotSource = isConditionBearingBoolNode(graph, fromNodeId)
       if (!allowedNotSource) {
         return {
           ok: false,
-          reason: 'NOT gate negates conditions, not triggers or actions',
+          reason:
+            'NOT gate negates conditions, not triggers, transforms, or actions',
         }
       }
     }
@@ -1675,7 +1698,7 @@ export function canConnectPorts(
         if (!other) continue
         const otherCarriesFlow =
           other.kind === 'trigger' ||
-          isActionNode(other) ||
+          hasThenPort(other, values) ||
           nodeHasUpstreamTrigger(graph, other.id)
         if (otherCarriesFlow !== fromCarriesFlow) {
           return {
@@ -1687,7 +1710,7 @@ export function canConnectPorts(
       }
     }
 
-    // Simulate adding edge to check MAX_EVENTS & FR-AUTO-133 across reachable downstream actions
+    // Simulate adding edge to check MAX_EVENTS & FR-AUTO-133 across reachable downstream actions/plugins
     const simulated: FlowGraph = {
       ...graph,
       edges: [
@@ -1709,7 +1732,7 @@ export function canConnectPorts(
       if (cur === undefined) break
       for (const e of simulated.edges) {
         if (
-          e.kind === 'bool' &&
+          isControlFlowEdge(simulated, e) &&
           e.fromNodeId === cur &&
           !downstream.has(e.toNodeId)
         ) {
@@ -1826,12 +1849,15 @@ export function canConnectPorts(
     return { ok: true }
   }
 
-  // Clear (`()`) value blocks only connect to `Set Value.value`
+  // Clear (`()`) value blocks only connect to `Set` (`value_source.set` or legacy `set.value`)
   if (fromNode.kind === 'value_source' && fromNode.value?.kind === 'clear') {
-    if (!(toNode.kind === 'set' && toPortId === 'value')) {
+    const isSetValuePort =
+      (toNode.kind === 'set' && toPortId === 'value') ||
+      (toNode.kind === 'value_source' && toPortId === 'set')
+    if (!isSetValuePort) {
       return {
         ok: false,
-        reason: 'Clear () can only connect to Set Value',
+        reason: 'Clear () can only connect to Set',
       }
     }
   }
@@ -1872,6 +1898,9 @@ export function canConnectPorts(
   }
 
   // Plugin Call result must strictly precede execution of the consumer
+  // (`FR-AUTO-269`: when wiring into a root-canvas causal target whose `When`
+  // can be auto-connected from `call.then`, allow it so `connectPorts` links
+  // causality automatically!).
   if (fromNode.kind === 'call' && fromPortId === 'result') {
     if (fromNode.as.trim() === '') {
       return {
@@ -1887,13 +1916,34 @@ export function canConnectPorts(
           'Plugin Call results cannot feed conditions before the Call runs',
       }
     }
-    if (
+    const isActionTarget =
       toNode.kind === 'set' ||
       toNode.kind === 'append' ||
-      toNode.kind === 'call'
-    ) {
+      toNode.kind === 'call' ||
+      (toNode.kind === 'value_source' &&
+        (toPortId === 'set' || toPortId === 'append'))
+    if (isActionTarget) {
       const preceding = precedingCallNodes(graph, toNodeId)
-      if (!preceding.some((c) => c.id === fromNodeId)) {
+      const fromHasCtrlIn = graph.edges.some(
+        (e) => isControlFlowEdge(graph, e) && e.toNodeId === fromNodeId,
+      )
+      const toHasCtrlIn = graph.edges.some(
+        (e) => isControlFlowEdge(graph, e) && e.toNodeId === toNodeId,
+      )
+      const canAutoChain =
+        !toNode.parentLoopId &&
+        (fromHasCtrlIn || !toHasCtrlIn) &&
+        hasWhenGatePort(toNode, graph.mode, values) &&
+        canConnectPorts(
+          graph,
+          fromNodeId,
+          'then',
+          toNodeId,
+          'gate',
+          values,
+          catalog,
+        ).ok
+      if (!preceding.some((c) => c.id === fromNodeId) && !canAutoChain) {
         return {
           ok: false,
           reason:
@@ -1922,8 +1972,8 @@ export function canConnectPorts(
     if (fromType && toExpected) {
       const clearSetAllowed =
         fromType.type === 'nothing' &&
-        toNode.kind === 'set' &&
-        toPortId === 'value'
+        ((toNode.kind === 'set' && toPortId === 'value') ||
+          (toNode.kind === 'value_source' && toPortId === 'set'))
       const durationAbsAllowed =
         toNode.kind === 'transform' &&
         toNode.config.kind === 'math' &&
@@ -2169,11 +2219,25 @@ export function connectPorts(
 
   // Single-arity target ports replace ONLY a prior wire on that exact target port.
   // Multi-arity target port (`gate` / `When`) appends without replacing!
+  // On writable reference blocks (`FR-AUTO-268`), `set` and `append` are mutually
+  // exclusive per card so each reference gate stays a single atomic write.
   const isMultiArityTarget = actualToPortId === 'gate'
+  const oppositeRefWritePort =
+    toNode.kind === 'value_source' && actualToPortId === 'set'
+      ? 'append'
+      : toNode.kind === 'value_source' && actualToPortId === 'append'
+        ? 'set'
+        : null
   const nextEdges = isMultiArityTarget
     ? [...graph.edges]
     : graph.edges.filter(
-        (e) => !(e.toNodeId === toNodeId && e.toPortId === actualToPortId),
+        (e) =>
+          !(
+            e.toNodeId === toNodeId &&
+            (e.toPortId === actualToPortId ||
+              (oppositeRefWritePort !== null &&
+                e.toPortId === oppositeRefWritePort))
+          ),
       )
 
   nextEdges.push({
@@ -2192,9 +2256,15 @@ export function connectPorts(
     toPortId: actualToPortId,
   })
 
-  // When wiring `Set Value`, `Add to List`, `Map List`, or `Loop End`, clear inline fallbacks
-  // so the explicit wire is the single source of truth.
-  if (toNode.kind === 'set' || toNode.kind === 'append') {
+  // When wiring `ValueSource` write gate (`set`/`append`), `Set Value`, `Add to List`,
+  // `Map List`, or `Loop End`, clear inline fallbacks so the explicit wire is the single source of truth.
+  if (
+    toNode.kind === 'value_source' &&
+    (actualToPortId === 'set' || actualToPortId === 'append')
+  ) {
+    const { writeValue: _wv, ...rest } = toNode
+    nextNodes[toNodeId] = { ...rest, writeOp: actualToPortId }
+  } else if (toNode.kind === 'set' || toNode.kind === 'append') {
     if (actualToPortId === 'target' && toNode.target !== null) {
       nextNodes[toNodeId] = { ...toNode, target: null }
     } else if (actualToPortId === 'value' && toNode.value.kind !== 'empty') {
@@ -2257,6 +2327,74 @@ export function connectPorts(
             }
           }
         }
+      }
+    }
+  }
+
+  const intermediateGraph: FlowGraph = {
+    ...graph,
+    nextId,
+    nodes: nextNodes,
+    edges: nextEdges,
+  }
+
+  // FR-AUTO-269: when wiring a root-canvas `data` edge from an actively causal
+  // producer (`hasActiveCausalityOut`) into a root-canvas causal consumer
+  // (`When` gate port, including a reference block's `Set` / `Add item` port),
+  // automatically connect `Then -> When` whenever acyclic and not already
+  // causally ordered.
+  if (
+    fromPort.kind === 'data' &&
+    !fromNode.parentLoopId &&
+    !toNode.parentLoopId &&
+    hasActiveCausalityOut(graph, fromNode, values)
+  ) {
+    const updatedTo = intermediateGraph.nodes[toNodeId]
+    const fromHasCtrlIn =
+      fromNode.kind === 'trigger' ||
+      fromNode.kind === 'formula_source' ||
+      graph.edges.some(
+        (e) => isControlFlowEdge(graph, e) && e.toNodeId === fromNodeId,
+      )
+    const toHasCtrlIn = graph.edges.some(
+      (e) => isControlFlowEdge(graph, e) && e.toNodeId === toNodeId,
+    )
+    const targetAcceptsCausality =
+      (fromHasCtrlIn || !toHasCtrlIn) &&
+      hasWhenGatePort(updatedTo, intermediateGraph.mode, values) &&
+      (updatedTo?.kind !== 'value_source' ||
+        actualToPortId === 'set' ||
+        actualToPortId === 'append')
+    if (
+      targetAcceptsCausality &&
+      !canReachControlFlow(intermediateGraph, fromNodeId, toNodeId) &&
+      !canReachNode(intermediateGraph.edges, toNodeId, fromNodeId)
+    ) {
+      const gateCheck = canConnectPorts(
+        intermediateGraph,
+        fromNodeId,
+        'then',
+        toNodeId,
+        'gate',
+        values,
+        catalog,
+      )
+      if (gateCheck.ok && !gateCheck.noop) {
+        nextEdges.push({
+          id: makeEdgeId(
+            'bool',
+            fromNodeId,
+            'then',
+            toNodeId,
+            'gate',
+            nextEdges,
+          ),
+          kind: 'bool',
+          fromNodeId,
+          fromPortId: 'then',
+          toNodeId,
+          toPortId: 'gate',
+        })
       }
     }
   }
@@ -2381,7 +2519,13 @@ export function connectNodes(
     )
   }
 
-  for (const fp of fromPorts) {
+  const orderedFromPorts =
+    fromNode.kind === 'value_source' &&
+    !isReferenceWriteGate(graph, fromNode, values)
+      ? fromPorts.filter((p) => p.id !== 'then')
+      : fromPorts
+
+  for (const fp of orderedFromPorts) {
     if (fp.kind === 'bool' && toNode.kind === 'logic_gate') {
       if (toNode.op === 'not') {
         return connectPorts(
@@ -3004,6 +3148,61 @@ export function removeNode(
   const nextEdges = graph.edges.filter(
     (e) => !removedIds.has(e.fromNodeId) && !removedIds.has(e.toNodeId),
   )
+
+  // FR-AUTO-267 / FR-AUTO-268: when deleting a root-canvas causal passthrough
+  // (`transform`, `map_list`, or active reference write gate), bridge its
+  // incoming `When` (`gate`) wires to its outgoing `Then` (`then`) targets so
+  // removing an intermediate block never orphans the rest of the causality spine.
+  if (
+    isCausalOperationNode(target) ||
+    isReferenceWriteGate(graph, target, values)
+  ) {
+    const incomingCtrl = removedEdges.filter(
+      (e) =>
+        isControlFlowEdge(graph, e) &&
+        e.toNodeId === target.id &&
+        e.toPortId === 'gate' &&
+        !removedIds.has(e.fromNodeId),
+    )
+    const outgoingCtrl = removedEdges.filter(
+      (e) =>
+        isControlFlowEdge(graph, e) &&
+        e.fromNodeId === target.id &&
+        e.fromPortId === 'then' &&
+        !removedIds.has(e.toNodeId),
+    )
+    for (const inc of incomingCtrl) {
+      for (const out of outgoingCtrl) {
+        if (inc.fromNodeId === out.toNodeId) continue
+        if (canReachNode(nextEdges, out.toNodeId, inc.fromNodeId)) continue
+        const dup = nextEdges.some(
+          (e) =>
+            e.kind === 'bool' &&
+            e.fromNodeId === inc.fromNodeId &&
+            e.fromPortId === inc.fromPortId &&
+            e.toNodeId === out.toNodeId &&
+            e.toPortId === out.toPortId,
+        )
+        if (dup) continue
+        nextEdges.push({
+          id: makeEdgeId(
+            'bool',
+            inc.fromNodeId,
+            inc.fromPortId,
+            out.toNodeId,
+            out.toPortId,
+            nextEdges,
+          ),
+          kind: 'bool',
+          fromNodeId: inc.fromNodeId,
+          fromPortId: inc.fromPortId,
+          toNodeId: out.toNodeId,
+          toPortId: out.toPortId,
+        })
+      }
+    }
+  }
+
   const prunedNodes = pruneUnwiredEmptyComposeFields(
     nextNodes,
     removedEdges,
@@ -3028,16 +3227,19 @@ function findSwappableActionPair(
     Boolean(
       n &&
         !n.parentLoopId &&
-        (n.kind === 'set' || n.kind === 'append' || n.kind === 'call'),
+        (n.kind === 'set' ||
+          n.kind === 'append' ||
+          n.kind === 'call' ||
+          isReferenceWriteGate(graph, n)),
     )
   if (!isTopAction(node)) return null
 
   const isFlowChainEdge = (e: FlowEdge): boolean =>
-    e.kind === 'bool' &&
+    isControlFlowEdge(graph, e) &&
     (e.fromPortId === 'then' ||
       graph.nodes[e.fromNodeId]?.kind === 'trigger' ||
       graph.nodes[e.fromNodeId]?.kind === 'formula_source' ||
-      nodeHasUpstreamTrigger(graph, e.fromNodeId))
+      nodeHasUpstreamFlowRoot(graph, e.fromNodeId))
 
   let firstId: string
   let secondId: string
@@ -3108,12 +3310,12 @@ export function moveActionNode(
   const { firstId, secondId, directEdge } = pair
 
   const isFlowChainEdge = (e: FlowEdge): boolean =>
-    e.kind === 'bool' &&
+    isControlFlowEdge(graph, e) &&
     (e.id === directEdge.id ||
       e.fromPortId === 'then' ||
       graph.nodes[e.fromNodeId]?.kind === 'trigger' ||
       graph.nodes[e.fromNodeId]?.kind === 'formula_source' ||
-      nodeHasUpstreamTrigger(graph, e.fromNodeId))
+      nodeHasUpstreamFlowRoot(graph, e.fromNodeId))
 
   const remapped: FlowEdge[] = []
   for (const e of graph.edges) {

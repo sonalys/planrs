@@ -270,6 +270,7 @@ function buildConditionsGatesTransformsFlow(
     'composeNode',
   )
 
+  // FR-AUTO-268: reference blocks `#Summary` and `#Meta` serve directly as causal write gates.
   const vSummary = mustStep(
     addNode(composeNode.graph, 'value_source', {
       ref: {
@@ -291,35 +292,10 @@ function buildConditionsGatesTransformsFlow(
     'vMeta',
   )
 
-  const setSummary = mustStep(
-    addNode(vMeta.graph, 'set', { afterNodeId: 'n1', values }),
-    'setSummary',
-  )
-  const setMeta = mustStep(
-    addNode(setSummary.graph, 'set', {
-      afterNodeId: setSummary.nodeId,
-      values,
-    }),
-    'setMeta',
-  )
-
-  graph = connectPorts(
-    setMeta.graph,
-    vSummary.nodeId,
-    'out',
-    setSummary.nodeId,
-    'target',
-    values,
-  )
-  graph = connectPorts(
-    graph,
-    vMeta.nodeId,
-    'out',
-    setMeta.nodeId,
-    'target',
-    values,
-  )
-
+  // FR-AUTO-267, FR-AUTO-268: strict `When` -> `Then` causality spine:
+  // Trigger -> (cScore, cApproved) -> AND -> mulNode -> roundNode -> composeNode -> #Summary (Set) -> #Meta (Set)
+  graph = connectPorts(vMeta.graph, 'n1', 'out', cScore.nodeId, 'gate', values)
+  graph = connectPorts(graph, 'n1', 'out', cApproved.nodeId, 'gate', values)
   graph = connectPorts(
     graph,
     vScore.nodeId,
@@ -356,7 +332,39 @@ function buildConditionsGatesTransformsFlow(
     graph,
     andGate.nodeId,
     'out',
-    setSummary.nodeId,
+    mulNode.nodeId,
+    'gate',
+    values,
+  )
+  graph = connectPorts(
+    graph,
+    mulNode.nodeId,
+    'then',
+    roundNode.nodeId,
+    'gate',
+    values,
+  )
+  graph = connectPorts(
+    graph,
+    roundNode.nodeId,
+    'then',
+    composeNode.nodeId,
+    'gate',
+    values,
+  )
+  graph = connectPorts(
+    graph,
+    composeNode.nodeId,
+    'then',
+    vSummary.nodeId,
+    'gate',
+    values,
+  )
+  graph = connectPorts(
+    graph,
+    vSummary.nodeId,
+    'then',
+    vMeta.nodeId,
     'gate',
     values,
   )
@@ -404,16 +412,16 @@ function buildConditionsGatesTransformsFlow(
     graph,
     tplNode.nodeId,
     'out',
-    setSummary.nodeId,
-    'value',
+    vSummary.nodeId,
+    'set',
     values,
   )
   graph = connectPorts(
     graph,
     composeNode.nodeId,
     'out',
-    setMeta.nodeId,
-    'value',
+    vMeta.nodeId,
+    'set',
     values,
   )
 
@@ -455,7 +463,7 @@ function buildMapListFlow(
     'vTags',
   )
   const mapNode = mustStep(
-    addNode(vTags.graph, 'map_list', { values }),
+    addNode(vTags.graph, 'map_list', { afterNodeId: 'n1', values }),
     'mapNode',
   )
   graph = connectPorts(
@@ -501,6 +509,8 @@ function buildMapListFlow(
     values,
   )
 
+  // FR-AUTO-268, FR-AUTO-269: `#Normalized tags` reference block acts directly as the Set write gate
+  // (`connectPorts` auto-connects `mapNode.then -> vNormalizedTags.gate` when wiring `out -> set`).
   const vNormalizedTags = mustStep(
     addNode(graph, 'value_source', {
       ref: {
@@ -511,24 +521,12 @@ function buildMapListFlow(
     }),
     'vNormalizedTags',
   )
-  const setNormalized = mustStep(
-    addNode(vNormalizedTags.graph, 'set', { afterNodeId: 'n1', values }),
-    'setNormalized',
-  )
   graph = connectPorts(
-    setNormalized.graph,
-    vNormalizedTags.nodeId,
-    'out',
-    setNormalized.nodeId,
-    'target',
-    values,
-  )
-  graph = connectPorts(
-    graph,
+    vNormalizedTags.graph,
     mapNode.nodeId,
     'out',
-    setNormalized.nodeId,
-    'value',
+    vNormalizedTags.nodeId,
+    'set',
     values,
   )
 
@@ -668,12 +666,28 @@ function buildChecklistMapReplaceFlow(
     values,
   )
 
-  const setChecklist = mustStep(
-    addNode(graph, 'set', { afterNodeId: 'n1', values }),
-    'setChecklist',
+  // FR-AUTO-268, FR-AUTO-269: separate downstream write-gate reference block for `#Local checklist`
+  // keeps causality strictly acyclic (read old checklist -> Map List -> write new checklist).
+  const vChecklistWrite = mustStep(
+    addNode(graph, 'value_source', {
+      ref: {
+        kind: 'page_value',
+        attrs: { doc: galleryId, block: checklistId },
+      },
+      values,
+    }),
+    'vChecklistWrite',
   )
   graph = connectPorts(
-    setChecklist.graph,
+    vChecklistWrite.graph,
+    'n1',
+    'out',
+    cStatus.nodeId,
+    'gate',
+    values,
+  )
+  graph = connectPorts(
+    graph,
     vStatus.nodeId,
     'out',
     cStatus.nodeId,
@@ -684,24 +698,16 @@ function buildChecklistMapReplaceFlow(
     graph,
     cStatus.nodeId,
     'out',
-    setChecklist.nodeId,
+    mapNode.nodeId,
     'gate',
-    values,
-  )
-  graph = connectPorts(
-    graph,
-    vChecklist.nodeId,
-    'out',
-    setChecklist.nodeId,
-    'target',
     values,
   )
   graph = connectPorts(
     graph,
     mapNode.nodeId,
     'out',
-    setChecklist.nodeId,
-    'value',
+    vChecklistWrite.nodeId,
+    'set',
     values,
   )
 

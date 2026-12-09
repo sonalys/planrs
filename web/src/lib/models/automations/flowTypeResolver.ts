@@ -22,7 +22,9 @@ import {
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
+  isCausalOperationNode,
   isLoopContainerNode,
+  isPageReferenceValueNode,
   type LoopEndNode,
   type LoopStartNode,
   loopContainerItemName,
@@ -292,6 +294,7 @@ export function valueRefToRuleTarget(
     if (ref.of !== undefined || ref.path?.length || ref.column || ref.field) {
       return null
     }
+    if (Object.keys(ref.attrs).length === 0) return null
     if (!values) return { ...ref.attrs }
     const hit = findVariableByAttrs(ref.attrs, values)
     if (!hit) {
@@ -340,6 +343,174 @@ export function valueRefToRuleTarget(
     return null
   }
   return null
+}
+
+/**
+ * True when `node` is a writable root-canvas page reference block that exposes
+ * `When` (`gate`), `Set` (`set`), and `Then` (`then`) write-gate ports
+ * alongside its `Value` (`out`) output (`FR-AUTO-268`, DR-0090).
+ */
+export function isWritableReferenceNode(
+  node: FlowNode | undefined,
+  values?: ExpressionValues,
+): node is ValueSourceNode {
+  if (!isPageReferenceValueNode(node)) return false
+  if (valueRefToRuleTarget(node.ref, 'set', values) !== null) return true
+  return (
+    node.writeOp === 'set' &&
+    node.ref.kind === 'page_value' &&
+    Object.keys(node.ref.attrs).length === 0
+  )
+}
+
+/**
+ * True when `node` is an appendable root-canvas list/checklist reference block
+ * in rules mode that also exposes an `Add item` (`append`) input port
+ * (`FR-AUTO-268`, DR-0090).
+ */
+export function isAppendableReferenceNode(
+  node: FlowNode | undefined,
+  mode: FlowGraph['mode'],
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+): node is ValueSourceNode {
+  if (mode !== 'rules' || !isWritableReferenceNode(node, values)) return false
+  if (values) {
+    return valueRefToRuleTarget(node.ref, 'append', values) !== null
+  }
+  return (
+    node.writeOp === 'append' ||
+    Boolean(graph && incomingDataEdge(graph, node.id, 'append'))
+  )
+}
+
+/**
+ * Resolves the active write operation (`'set'` or `'append'`) configured on a
+ * writable reference block, or `null` when no write value/port is connected
+ * (`FR-AUTO-268`).
+ */
+export function referenceWriteActionKind(
+  graph: FlowGraph,
+  node: FlowNode | undefined,
+): 'set' | 'append' | null {
+  if (node?.kind !== 'value_source' || node.parentLoopId) return null
+  if (incomingDataEdge(graph, node.id, 'append')) return 'append'
+  if (incomingDataEdge(graph, node.id, 'set')) return 'set'
+  if (node.writeValue && node.writeValue.kind !== 'empty') {
+    return node.writeOp ?? 'set'
+  }
+  return null
+}
+
+/**
+ * Resolves the effective `SlotValue` written by an active reference write gate
+ * (`set` or `append` edge wins over optional inline `writeValue`, `FR-AUTO-268`).
+ */
+export function effectiveReferenceWriteSlot(
+  graph: FlowGraph,
+  node: ValueSourceNode,
+): SlotValue {
+  const kind = referenceWriteActionKind(graph, node)
+  if (kind === 'append') {
+    return effectivePortSlot(
+      graph,
+      node.id,
+      'append',
+      node.writeValue ?? { kind: 'empty' },
+    )
+  }
+  if (kind === 'set') {
+    return effectivePortSlot(
+      graph,
+      node.id,
+      'set',
+      node.writeValue ?? { kind: 'empty' },
+    )
+  }
+  return { kind: 'empty' }
+}
+
+/**
+ * True when a writable root-canvas page reference block is actively acting as a
+ * causal write/append gate (has `set`/`append` wired, inline `writeValue`, or
+ * any `When`/`Then` control-flow wire; `FR-AUTO-268`, DR-0090). Unwired pure
+ * read reference blocks return `false` and require no `When` wire.
+ */
+export function isReferenceWriteGate(
+  graph: FlowGraph,
+  node: FlowNode | undefined,
+  values?: ExpressionValues,
+): boolean {
+  if (!isWritableReferenceNode(node, values)) return false
+  if (referenceWriteActionKind(graph, node) !== null) return true
+  return graph.edges.some(
+    (e) =>
+      isControlFlowEdge(graph, e) &&
+      (e.fromNodeId === node.id || e.toNodeId === node.id),
+  )
+}
+
+/**
+ * True when `node` exposes a topmost `When` (`gate`, `bool`) causality input
+ * port (`condition` in rules mode, every root-canvas `transform` and `map_list`,
+ * actions `set` / `append` / `call`, and writable page reference blocks;
+ * `FR-AUTO-267`, `FR-AUTO-268`).
+ */
+export function hasWhenGatePort(
+  node: FlowNode | undefined,
+  mode: FlowGraph['mode'],
+  values?: ExpressionValues,
+): boolean {
+  if (!node || node.parentLoopId) return false
+  if (node.kind === 'set' || node.kind === 'append' || node.kind === 'call') {
+    return true
+  }
+  if (node.kind === 'condition') return mode !== 'formula'
+  if (isCausalOperationNode(node)) return true
+  return isWritableReferenceNode(node, values)
+}
+
+/**
+ * True when `node` exposes a topmost `Then` (`then`, `bool`) causality output
+ * port (`set`, `append`, `call`, every root-canvas `transform` and `map_list`,
+ * and writable page reference blocks; `FR-AUTO-267`, `FR-AUTO-268`).
+ */
+export function hasThenPort(
+  node: FlowNode | undefined,
+  values?: ExpressionValues,
+): boolean {
+  if (!node || node.parentLoopId) return false
+  if (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'call' ||
+    isCausalOperationNode(node)
+  ) {
+    return true
+  }
+  return isWritableReferenceNode(node, values)
+}
+
+/**
+ * True when `node` actively emits `Then` causality on the root canvas
+ * (excludes unwired pure-read page reference blocks; `FR-AUTO-268`,
+ * `FR-AUTO-269`).
+ */
+export function hasActiveCausalityOut(
+  graph: FlowGraph,
+  node: FlowNode | undefined,
+  values?: ExpressionValues,
+): boolean {
+  if (!node || node.parentLoopId) return false
+  if (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'call' ||
+    isCausalOperationNode(node)
+  ) {
+    return true
+  }
+  return isReferenceWriteGate(graph, node, values)
 }
 
 /** Resolves the effective `RuleTarget` of a `SetNode` or `AppendNode`: wired `target` port wins over legacy inline `node.target`. */
@@ -444,13 +615,93 @@ export function logicGateInputIds(graph: FlowGraph, gateId: string): string[] {
   return logicGateInputEntries(graph, gateId).map((e) => e.nodeId)
 }
 
-/** True when `nodeId` is a `TriggerNode` or reaches at least one `TriggerNode` backward along `bool` (`When`) edges. */
-export function nodeHasUpstreamTrigger(
+/**
+ * True when `edge` is a causal control-flow wire (`bool` edge targeting `gate`
+ * or a `logic_gate` `in:*` port, excluding `If / Else`'s boolean predicate port
+ * `when`; `FR-AUTO-267`, DR-0089).
+ */
+export function isControlFlowEdge(
+  graph: Pick<FlowGraph, 'nodes'>,
+  edge: Pick<FlowEdge, 'kind' | 'toNodeId' | 'toPortId'>,
+): boolean {
+  if (edge.kind !== 'bool') return false
+  const toNode = graph.nodes[edge.toNodeId]
+  if (
+    toNode?.kind === 'transform' &&
+    toNode.config.kind === 'conditional' &&
+    edge.toPortId === 'when'
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
+ * True when `nodeId` is a `ConditionNode` or a `LogicGateNode` carrying at
+ * least one condition predicate (excluding pure trigger/action/transform flow
+ * merges; `FR-AUTO-267`).
+ */
+export function isConditionBearingBoolNode(
+  graph: Pick<FlowGraph, 'nodes' | 'edges'>,
+  nodeId: string,
+  visited: Set<string> = new Set(),
+): boolean {
+  if (visited.has(nodeId)) return false
+  const node = graph.nodes[nodeId]
+  if (!node) return false
+  if (node.kind === 'condition') return true
+  if (node.kind !== 'logic_gate') return false
+  visited.add(nodeId)
+  const inputs = graph.edges.filter(
+    (e) =>
+      e.kind === 'bool' && e.toNodeId === nodeId && /^in:\d+$/.test(e.toPortId),
+  )
+  if (inputs.length === 0) return false
+  return inputs.some((e) =>
+    isConditionBearingBoolNode(graph, e.fromNodeId, visited),
+  )
+}
+
+/**
+ * True when `fromNodeId` causally precedes `toNodeId` along directed
+ * control-flow `bool` edges (`isControlFlowEdge`, excluding `conditional:when`;
+ * `FR-AUTO-267`, DR-0089).
+ */
+export function canReachControlFlow(
+  graph: Pick<FlowGraph, 'nodes' | 'edges'>,
+  fromNodeId: string,
+  toNodeId: string,
+): boolean {
+  if (fromNodeId === toNodeId) return true
+  const visited = new Set<string>([fromNodeId])
+  const queue = [fromNodeId]
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined) break
+    for (const edge of graph.edges) {
+      if (edge.fromNodeId !== cur || !isControlFlowEdge(graph, edge)) continue
+      if (edge.toNodeId === toNodeId) return true
+      if (!visited.has(edge.toNodeId)) {
+        visited.add(edge.toNodeId)
+        queue.push(edge.toNodeId)
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * True when `nodeId` is a causality root (`trigger` in rules mode,
+ * `formula_source` in formula mode) or reaches at least one causality root
+ * backward along control-flow `bool` (`When`) edges (`FR-AUTO-267`, DR-0089).
+ */
+export function nodeHasUpstreamFlowRoot(
   graph: FlowGraph,
   nodeId: string,
 ): boolean {
   const start = graph.nodes[nodeId]
-  if (!start || graph.mode === 'formula') return false
+  if (!start) return false
+  const targetKind = graph.mode === 'formula' ? 'formula_source' : 'trigger'
   const rootId = start.parentLoopId ?? start.id
   const visited = new Set<string>([rootId])
   const queue = [rootId]
@@ -458,9 +709,9 @@ export function nodeHasUpstreamTrigger(
     const cur = queue.shift()
     if (cur === undefined) break
     const cn = graph.nodes[cur]
-    if (cn?.kind === 'trigger') return true
+    if (cn?.kind === targetKind) return true
     for (const edge of graph.edges) {
-      if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
+      if (edge.toNodeId !== cur || !isControlFlowEdge(graph, edge)) continue
       if (!visited.has(edge.fromNodeId)) {
         visited.add(edge.fromNodeId)
         queue.push(edge.fromNodeId)
@@ -468,6 +719,15 @@ export function nodeHasUpstreamTrigger(
     }
   }
   return false
+}
+
+/** True when `nodeId` is a `TriggerNode` or reaches at least one `TriggerNode` backward along control-flow `bool` (`When`) edges. */
+export function nodeHasUpstreamTrigger(
+  graph: FlowGraph,
+  nodeId: string,
+): boolean {
+  if (graph.mode === 'formula') return false
+  return nodeHasUpstreamFlowRoot(graph, nodeId)
 }
 
 /** Direct boolean guard entries wired into a node's `'gate'` (`When`) port (including `else` negation). */
@@ -1716,6 +1976,12 @@ export function resolvePortOutputType(
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
 ): DslType | null {
+  if (node.kind === 'trigger' || node.kind === 'formula_source') {
+    return portId === 'out' ? { type: 'boolean' } : null
+  }
+  if (portId === 'then' && hasThenPort(node)) {
+    return { type: 'boolean' }
+  }
   if (node.kind === 'condition') {
     return portId === 'out' || portId === 'else' ? { type: 'boolean' } : null
   }
@@ -1838,6 +2104,11 @@ export function resolvePortExpectedType(
 ): DslType | null {
   switch (node.kind) {
     case 'value_source': {
+      if (portId === 'set' || portId === 'append') {
+        if (!values) return null
+        const target = valueRefToRuleTarget(node.ref, portId, values)
+        return targetExpectedType(target, portId, values)
+      }
       if (portId === 'input:__add__' || portId.startsWith('input:')) {
         return null
       }
@@ -2053,7 +2324,7 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
         continue
       }
       for (const edge of graph.edges) {
-        if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
+        if (edge.toNodeId !== cur || !isControlFlowEdge(graph, edge)) continue
         if (!visited.has(edge.fromNodeId)) {
           visited.add(edge.fromNodeId)
           queue.push(edge.fromNodeId)
@@ -2063,8 +2334,13 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     return found
   }
 
-  // Action node -> reverse-BFS along `bool` (`When`) edges
-  if (node.kind === 'set' || node.kind === 'append' || node.kind === 'call') {
+  // Action node (or active reference write gate) -> reverse-BFS along control-flow `bool` (`When`) edges
+  if (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'call' ||
+    isReferenceWriteGate(graph, node)
+  ) {
     return [...reverseBoolTriggers(node.id)].sort(compareNodeIds)
   }
 
@@ -2077,19 +2353,19 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     return []
   }
 
-  // Chained Condition / LogicGate with upstream Triggers on its own `When`/`In` ports
-  if (node.kind === 'condition' || node.kind === 'logic_gate') {
+  // Chained Condition / LogicGate / root-canvas Transform / MapList with upstream Triggers on `When`/`In` ports (`FR-AUTO-267`)
+  if (
+    node.kind === 'condition' ||
+    node.kind === 'logic_gate' ||
+    isCausalOperationNode(node)
+  ) {
     const direct = reverseBoolTriggers(node.id)
     if (direct.size > 0) return [...direct].sort(compareNodeIds)
   }
 
-  // Pure Condition / LogicGate / Transform / MapList / ValueSource -> forward-BFS along `data` & `bool`
+  // Pure ValueSource (or unwired Condition / LogicGate / Transform / MapList while editing) -> forward-BFS along `data` & `bool`
   // edges to downstream Trigger-bearing / Action nodes, then union their upstream triggers!
-  // For `plugin_query`, ALSO union direct `bool` (`When`) triggers wired into its `gate` port (`FR-AUTO-257`).
   const found = new Set<string>()
-  if (node.kind === 'transform' && node.config.kind === 'plugin_query') {
-    for (const tid of reverseBoolTriggers(node.id)) found.add(tid)
-  }
   const visited = new Set<string>([node.id])
   const queue = [node.id]
   while (queue.length > 0) {
@@ -2097,7 +2373,12 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     if (cur === undefined) break
     const cn = graph.nodes[cur]
     if (!cn) continue
-    if (cn.kind === 'set' || cn.kind === 'append' || cn.kind === 'call') {
+    if (
+      cn.kind === 'set' ||
+      cn.kind === 'append' ||
+      cn.kind === 'call' ||
+      isReferenceWriteGate(graph, cn)
+    ) {
       for (const tid of reverseBoolTriggers(cn.id)) found.add(tid)
       continue
     }
@@ -2112,12 +2393,12 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
       cur !== node.id &&
       (cn.kind === 'condition' ||
         cn.kind === 'logic_gate' ||
-        (cn.kind === 'transform' && cn.config.kind === 'plugin_query'))
+        isCausalOperationNode(cn))
     ) {
       const direct = reverseBoolTriggers(cn.id)
       if (direct.size > 0) {
         for (const tid of direct) found.add(tid)
-        if (cn.kind !== 'transform') continue
+        if (!isCausalOperationNode(cn)) continue
       }
     }
     for (const edge of graph.edges) {
@@ -2220,7 +2501,7 @@ export function precedingCallNodes(
       const cur = queue.shift()
       if (cur === undefined) break
       for (const edge of graph.edges) {
-        if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
+        if (edge.toNodeId !== cur || !isControlFlowEdge(graph, edge)) continue
         const fromId = edge.fromNodeId
         if (visited.has(fromId)) continue
         visited.add(fromId)
@@ -2247,10 +2528,8 @@ export function precedingCallNodes(
   ) {
     addAncestorsOf(node.id)
   } else if (node.kind === 'transform' || node.kind === 'map_list') {
-    if (node.kind === 'transform' && node.config.kind === 'plugin_query') {
-      addAncestorsOf(node.id)
-    }
-    // If this transform/map feeds downstream actions, intersect their preceding calls
+    addAncestorsOf(node.id)
+    // If this transform/map feeds downstream actions, also intersect their preceding calls
     const consumerActionIds: string[] = []
     const visited = new Set<string>([node.id])
     const queue = [node.id]
@@ -2501,6 +2780,7 @@ export function valueRefLabel(
     case 'clock':
       return ref.which
     case 'page_value': {
+      if (Object.keys(ref.attrs).length === 0) return 'Page value'
       const base = values
         ? (findVariableByAttrs(ref.attrs, values)?.exprValue.name ??
           'Missing value')

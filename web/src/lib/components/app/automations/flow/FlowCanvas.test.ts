@@ -372,24 +372,28 @@ describe('FlowCanvas', () => {
     })
     const dialog = screen.getByRole('dialog', { name: 'Connect new block' })
     const pluginBtn = within(dialog).getByRole('button', {
-      name: /Plugin Call/,
+      name: /slack\.post/,
     })
     expect(pluginBtn).toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(pluginBtn)
     expect(handlers.oncreatedropnode).not.toHaveBeenCalled()
 
-    // Search filters to Set Value and allows creating+connecting after loopId
+    // Search filters to Write #Status reference gate and allows creating+connecting after loopId
     await fireEvent.input(within(dialog).getByRole('searchbox'), {
-      target: { value: 'Set Value' },
+      target: { value: 'Status' },
     })
     await fireEvent.click(
-      within(dialog).getByRole('button', { name: /Set Value/ }),
+      within(dialog).getByRole('button', { name: /Set #Status/ }),
     )
     expect(handlers.oncreatedropnode).toHaveBeenCalledWith(
       loopId,
       'then',
       'out',
-      expect.objectContaining({ kind: 'set', connectPortId: 'gate' }),
+      expect.objectContaining({
+        kind: 'value_source',
+        category: 'action',
+        connectPortId: 'gate',
+      }),
       expect.any(Object),
     )
 
@@ -780,7 +784,7 @@ describe('FlowCanvas', () => {
 
     // 3. Click-to-connect from #Confidence (integer) highlights compatible Condition.left and rejects incompatible Set #Title.value
     const confOutPort = container.querySelector<HTMLButtonElement>(
-      `[data-port-node-id="${CSS.escape(confVal.nodeId)}"][data-port-side="out"]`,
+      `[data-port-node-id="${CSS.escape(confVal.nodeId)}"][data-port-side="out"][data-port-id="out"]`,
     )
     const setValuePort = container.querySelector<HTMLButtonElement>(
       `[data-port-node-id="${CSS.escape(setRes.nodeId)}"][data-port-id="value"]`,
@@ -1100,7 +1104,7 @@ describe('FlowCanvas', () => {
     expect(trigText).toContain('weekdays at 09:00')
     expect(trigText).toContain('0 9 * * 1-5')
 
-    // `+ Plugin` (8) on scheduled flow opens palette with BOTH Plugin Query and Plugin Call enabled!
+    // `+ Plugin` (7) on scheduled flow opens categorized palette with direct installed Plugin Queries & Plugin Calls!
     const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
     const pluginBtn = within(blockBar).getByRole('button', {
       name: 'Add Plugin',
@@ -1109,19 +1113,28 @@ describe('FlowCanvas', () => {
     await fireEvent.click(pluginBtn)
     const pluginDialog = screen.getByRole('dialog', { name: 'Add step' })
     expect(
-      within(pluginDialog).getByRole('button', { name: /Plugin Query/ }),
+      within(pluginDialog).getByRole('group', { name: 'Plugin Queries' }),
+    ).toBeInTheDocument()
+    expect(
+      within(pluginDialog).getByRole('group', { name: 'Plugin Calls' }),
+    ).toBeInTheDocument()
+    expect(
+      within(pluginDialog).getByRole('button', { name: /slack\.status/ }),
     ).not.toHaveAttribute('aria-disabled', 'true')
     expect(
-      within(pluginDialog).getByRole('button', { name: /Plugin Call/ }),
+      within(pluginDialog).getByRole('button', { name: /slack\.post/ }),
     ).not.toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(
-      within(pluginDialog).getByRole('button', { name: /Plugin Query/ }),
+      within(pluginDialog).getByRole('button', { name: /slack\.status/ }),
     )
-    expect(handlers.onaddstep).toHaveBeenCalledWith({}, 'plugin_query')
+    expect(handlers.onaddstep).toHaveBeenCalledWith(
+      { pluginAlias: 'slack', functionName: 'status' },
+      'plugin_query',
+    )
 
     // Numeric #Confidence -> AND in:add highlights compatible, excludes is_empty, bridges on >=
     const confOut = container.querySelector<HTMLButtonElement>(
-      `[data-port-node-id="${CSS.escape(confRes.nodeId)}"][data-port-side="out"]`,
+      `[data-port-node-id="${CSS.escape(confRes.nodeId)}"][data-port-side="out"][data-port-id="out"]`,
     )
     const gateInAdd = container.querySelector<HTMLButtonElement>(
       `[data-port-node-id="${CSS.escape(gateRes.nodeId)}"][data-port-id="in:add"]`,
@@ -1151,7 +1164,7 @@ describe('FlowCanvas', () => {
 
     // Text #Status -> AND in:add includes is empty
     const statusOut = container.querySelector<HTMLButtonElement>(
-      `[data-port-node-id="${CSS.escape(statusRes.nodeId)}"][data-port-side="out"]`,
+      `[data-port-node-id="${CSS.escape(statusRes.nodeId)}"][data-port-side="out"][data-port-id="out"]`,
     )
     if (!statusOut) throw new Error('expected #Status out port')
     await fireEvent.click(statusOut)
@@ -2037,5 +2050,283 @@ describe('FlowCanvas', () => {
 
     expect(onconnectports).not.toHaveBeenCalled()
     expect(container.querySelector('.flow-wire-notice')).toBeNull()
+  })
+
+  // FR-AUTO-267 (DR-0089): Renders `When` (`in:gate`) and `Then` (`out:then`) ports on
+  // root-canvas `Plugin Query`, `Transform`, `Map List`, and `If / Else` (with `Condition`
+  // predicate label), omits them on `Value` blocks, and highlights `in:gate` on causality errors.
+  it('renders When/Then ports on root-canvas Plugin Query, Transform, Map List, and If/Else (with Condition label) and highlights gate errors (FR-AUTO-267)', () => {
+    let graph = createEmptyFlowGraph('canvas-267', 'rules')
+    const trigId = Object.keys(graph.nodes)[0]
+    const pq = addNode(graph, 'plugin_query', {
+      pos: { x: 320, y: 40 },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!pq) throw new Error('expected plugin_query')
+    const math = addNode(pq.graph, 'math', {
+      pos: { x: 640, y: 40 },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!math) throw new Error('expected math')
+    const mapList = addNode(math.graph, 'map_list', {
+      pos: { x: 960, y: 40 },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!mapList) throw new Error('expected map_list')
+    const ifElse = addNode(mapList.graph, 'conditional', {
+      pos: { x: 320, y: 260 },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!ifElse) throw new Error('expected conditional')
+    const valNode = addNode(ifElse.graph, 'value_source', {
+      pos: { x: 40, y: 260 },
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!valNode) throw new Error('expected value_source')
+
+    graph = connectPorts(
+      valNode.graph,
+      trigId,
+      'out',
+      pq.nodeId,
+      'gate',
+      VALUES,
+      CATALOG,
+    )
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {
+        [math.nodeId]: [
+          {
+            part: 'definition',
+            nodeId: math.nodeId,
+            message: 'Connect When from a trigger or earlier step',
+          },
+        ],
+      },
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: null,
+      canEdit: true,
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      onaddtrigger: vi.fn(),
+      oninsertstep: vi.fn(),
+      onconnectports: vi.fn(),
+      ondisconnectedge: vi.fn(),
+      onremovenode: vi.fn(),
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+    })
+
+    for (const opId of [pq.nodeId, math.nodeId, mapList.nodeId, ifElse.nodeId]) {
+      expect(
+        container.querySelector(
+          `[data-port-node-id="${opId}"][data-port-side="in"][data-port-id="gate"]`,
+        ),
+        `expected in:gate on ${opId}`,
+      ).not.toBeNull()
+      expect(
+        container.querySelector(
+          `[data-port-node-id="${opId}"][data-port-side="out"][data-port-id="then"]`,
+        ),
+        `expected out:then on ${opId}`,
+      ).not.toBeNull()
+    }
+
+    // Root-canvas `If / Else` predicate port (`when`) is labeled `Condition`
+    const ifCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${ifElse.nodeId}"]`,
+    )
+    if (!ifCard) throw new Error('expected If / Else card')
+    const predPort = ifCard.querySelector<HTMLElement>(
+      `[data-port-node-id="${ifElse.nodeId}"][data-port-side="in"][data-port-id="when"]`,
+    )
+    expect(predPort).not.toBeNull()
+    expect(predPort?.getAttribute('aria-label')).toContain('Condition')
+
+    // Writable page reference block (`#Status`) exposes optional write-gate ports (`When`/`Set`/`Then`),
+    // while pure inline literal / Clear `()` Value blocks omit `gate` and `then` (`FR-AUTO-268`).
+    expect(
+      container.querySelector(
+        `[data-port-node-id="${valNode.nodeId}"][data-port-id="gate"]`,
+      ),
+    ).not.toBeNull()
+    expect(
+      container.querySelector(
+        `[data-port-node-id="${valNode.nodeId}"][data-port-id="set"]`,
+      ),
+    ).not.toBeNull()
+    expect(
+      container.querySelector(
+        `[data-port-node-id="${valNode.nodeId}"][data-port-id="then"]`,
+      ),
+    ).not.toBeNull()
+
+    // Causality problem highlights `in:gate` port in error state directly on `math` card
+    const mathGatePort = container.querySelector<HTMLElement>(
+      `[data-port-node-id="${math.nodeId}"][data-port-side="in"][data-port-id="gate"]`,
+    )
+    expect(mathGatePort).toHaveClass('port-error')
+  })
+
+  // FR-AUTO-269, FR-AUTO-270, FR-AUTO-271
+  it('supports keyboard Enter-to-edit & scoped port tabbing, rejects backward When loops, and renders sorted categorized toolbar menus with direct plugin calls (FR-AUTO-269, FR-AUTO-270, FR-AUTO-271)', async () => {
+    let graph = createEmptyFlowGraph('kbd-cat-loop', 'rules')
+    graph = updateNode(
+      graph,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: {
+                    kind: 'schedule',
+                    mode: 'daily',
+                    time: '09:00',
+                    time_zone: 'UTC',
+                  },
+                },
+              ],
+            }
+          : n,
+      VALUES,
+      CATALOG,
+    )
+    const txA = must(
+      addNode(graph, 'string_op', {
+        afterNodeId: 'n1',
+        values: VALUES,
+        catalog: CATALOG,
+      }),
+    )
+    const txB = must(
+      addNode(txA.graph, 'string_op', {
+        afterNodeId: txA.nodeId,
+        values: VALUES,
+        catalog: CATALOG,
+      }),
+    )
+    graph = tidyFlowLayout(txB.graph, VALUES, CATALOG)
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const oneditnode = vi.fn()
+    const handlers = defaultHandlers()
+
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: 'n1',
+      canEdit: true,
+      oneditnode,
+      ...handlers,
+    })
+
+    // 1. FR-AUTO-270: scoped port tabbing — active card (`n1`) ports have tabindex="0",
+    //    inactive card (`txB`) ports have tabindex="-1", and Enter triggers `oneditnode`.
+    const n1Out = container.querySelector<HTMLButtonElement>(
+      '[data-port-node-id="n1"][data-port-id="out"]',
+    )
+    const txBGate = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${txB.nodeId}"][data-port-id="gate"]`,
+    )
+    expect(n1Out).toHaveAttribute('tabindex', '0')
+    expect(txBGate).toHaveAttribute('tabindex', '-1')
+
+    const txACell = container.querySelector<HTMLElement>(
+      `[data-node-id="${txA.nodeId}"]`,
+    )
+    if (!txACell) throw new Error('expected txA card')
+    await fireEvent.keyDown(txACell, { key: 'Enter' })
+    expect(oneditnode).toHaveBeenCalledWith(txA.nodeId)
+
+    // 2. FR-AUTO-269: clicking `txB.then` then `txA.gate` rejects backward loop with explicit status notice!
+    const txBThen = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${txB.nodeId}"][data-port-id="then"]`,
+    )
+    const txAGate = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${txA.nodeId}"][data-port-id="gate"]`,
+    )
+    if (!txBThen || !txAGate) throw new Error('expected causal ports')
+    await fireEvent.click(txBThen)
+    expect(txAGate).toHaveClass('port-incompatible')
+    await fireEvent.click(txAGate)
+    expect(
+      screen.getByText('Cannot connect When backward to form a loop'),
+    ).toBeInTheDocument()
+    expect(handlers.onconnectports).not.toHaveBeenCalled()
+
+    // 3. FR-AUTO-271: `+ Transform` displays the 4 sorted transform categories with separators
+    const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Transform' }),
+    )
+    const txMenu = screen.getByRole('dialog', { name: 'Add step' })
+    const txGroups = within(txMenu)
+      .getAllByRole('group')
+      .map((el) => el.getAttribute('aria-label'))
+    expect(txGroups).toEqual([
+      'Lists & Tables',
+      'Objects & Composition',
+      'Math & Branching',
+      'Text & Dates',
+    ])
+    const textDatesGroup = within(txMenu).getByRole('group', {
+      name: 'Text & Dates',
+    })
+    const textDatesLabels = within(textDatesGroup)
+      .getAllByRole('button')
+      .map((btn) => btn.querySelector('.flow-palette-item-title')?.textContent)
+    expect(textDatesLabels).toEqual([
+      'Date / Time',
+      'Text Template',
+      'Text Transform',
+    ])
+    await fireEvent.click(
+      within(textDatesGroup).getByRole('button', { name: /Text Template/ }),
+    )
+    expect(handlers.onaddstep).toHaveBeenCalledWith(
+      {
+        value: {
+          kind: 'template',
+          segments: [{ kind: 'text', text: '' }],
+          inputs: [],
+        },
+      },
+      'value_source',
+    )
+
+    // 4. FR-AUTO-271: `+ Action` displays `Write Page Value` (sorted) + direct `Plugin Calls` (`slack.post`)
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Action' }),
+    )
+    const actionMenu = screen.getByRole('dialog', { name: 'Add step' })
+    const actionGroups = within(actionMenu)
+      .getAllByRole('group')
+      .map((el) => el.getAttribute('aria-label'))
+    expect(actionGroups).toEqual(['Write Page Value', 'Plugin Calls'])
+    await fireEvent.click(
+      within(actionMenu).getByRole('button', { name: /slack\.post/ }),
+    )
+    expect(handlers.onaddstep).toHaveBeenCalledWith(
+      { pluginAlias: 'slack', functionName: 'post' },
+      'call',
+    )
   })
 })

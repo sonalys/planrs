@@ -70,6 +70,8 @@
     remoteSelectors?: readonly FlowRemoteSelector[]
     remoteEditingInside?: readonly FlowRemoteSelector[]
     onselect: (id: string) => void
+    /** Opens and focuses the node's Inspector controls via keyboard (`Enter` / `F2`; `FR-AUTO-270`). */
+    onedit?: (id: string) => void
     onopenmap?: (id: string) => void
     onfocus?: (id: string) => void
     ondelete?: (id: string) => void
@@ -121,6 +123,7 @@
     remoteSelectors = [],
     remoteEditingInside = [],
     onselect,
+    onedit,
     onopenmap,
     onfocus,
     ondelete,
@@ -223,11 +226,19 @@
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter') {
       event.preventDefault()
-      if (isMapList) {
+      if (isMapList && canOpenMap) {
         activateOpenMap()
+      } else if (onedit) {
+        onedit(id)
       } else {
         onselect(id)
       }
+      return
+    }
+    if (event.key === 'F2') {
+      event.preventDefault()
+      if (onedit) onedit(id)
+      else onselect(id)
       return
     }
     if (event.key === ' ') {
@@ -334,6 +345,7 @@
           class="flow-node-floating-delete"
           aria-label={`Remove ${title}`}
           title={`Remove ${title}`}
+          tabindex={focused || selected ? 0 : -1}
           onpointerdown={(event) => event.stopPropagation()}
           onclick={(event) => {
             event.stopPropagation()
@@ -349,14 +361,19 @@
   <!-- Explicit magnetic input & output port dots positioned at exact port.offsetY -->
   {#each ports as port (`${port.side}:${port.id}`)}
     {@const portKey = portStateKey(port)}
+    {@const portState = portStates[portKey]}
     <FlowPort
       nodeId={id}
       nodeTitle={title}
       {port}
-      state={portStates[portKey]}
+      state={portState}
       hasError={Boolean(errorPorts[portKey])}
       errorText={errorPorts[portKey] ?? null}
       {canEdit}
+      tabbable={focused ||
+        selected ||
+        portState === 'compatible' ||
+        portState === 'active'}
       onpointerdown={onportpointerdown}
       onclick={onportclick}
     />
@@ -499,6 +516,7 @@
             type="button"
             class="flow-map-open-btn"
             aria-label={`Open ${title} canvas`}
+            tabindex={focused || selected ? 0 : -1}
             aria-disabled={!canOpenMap ? 'true' : undefined}
             aria-describedby={!canOpenMap && openMapDisabledHint
               ? `${id}-map-hint`

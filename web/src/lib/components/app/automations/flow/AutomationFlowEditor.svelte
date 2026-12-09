@@ -97,8 +97,10 @@
     oncancel: () => void
     /** Back to the list, keeping unsaved changes (FR-AUTO-035). */
     onlist?: () => void
-    /** What it holds after each change, kept while unsaved (FR-AUTO-035). */
-    onchange?: (edited: RulesDraft) => void
+    /** What it holds after each change, or `null` when clean/reverted (FR-AUTO-035). */
+    onchange?: (edited: RulesDraft | null) => void
+    /** True when `draft` was restored from unsaved changes (`FR-AUTO-035`). */
+    restored?: boolean
     /** Active nested `Map List` block ID chain from the URL (`FR-NAV-010`). */
     mapPath?: readonly string[]
     /** Synchronizes active nested `Map List` scope changes back to URL state (`FR-NAV-010`). */
@@ -125,6 +127,7 @@
     oncancel,
     onlist,
     onchange,
+    restored = false,
     mapPath = [],
     onmappathchange,
     onbreadcrumbtrail,
@@ -289,9 +292,12 @@
   }
 
   let preRestoreSnapshot: FlowGraph | null = null
+  let userMutated = $state(false)
+  let isRestored = $state(untrack(() => restored))
   const history = createFlowUndoHistory({
     getGraph: () => graph,
     setGraph: (next) => {
+      userMutated = true
       preRestoreSnapshot = $state.snapshot(graph)
       graph = next
     },
@@ -367,6 +373,7 @@
   let nameInput = $state<HTMLInputElement | null>(null)
   let headingEl = $state<HTMLElement | null>(null)
   let canvasRef = $state<FlowCanvas | null>(null)
+  let inspectorRef = $state<FlowInspector | null>(null)
 
   const compiled = $derived(compileFlowWithMap($state.snapshot(graph), baseValues, catalog))
   const compiledDraft = $derived(compiled.draft)
@@ -740,11 +747,36 @@
     untrack(() => publishFlowSelection(id, ids))
   })
 
-  // FR-AUTO-035: persist every draft mutation (including Graph-First `flow` payload) while unsaved.
+  function draftSignature(d: RulesDraft): string {
+    return JSON.stringify(automationFromRulesDraft(d))
+  }
+
+  let baselineSignature = untrack(() =>
+    isRestored ? '' : draftSignature(compiledDraft),
+  )
+  let hasReportedDirty = untrack(() => isRestored)
+
+  // FR-AUTO-035: emit unsaved changes only after an actual user mutation differs
+  // from the clean baseline, and emit `null` when reverted back to baseline.
   $effect(() => {
     const held = compiledDraft
+    const mutated = userMutated
+    const restoredFlag = isRestored
     if (!canEdit) return
     untrack(() => {
+      const sig = draftSignature(held)
+      if (!mutated && !restoredFlag) {
+        baselineSignature = sig
+        return
+      }
+      if (sig === baselineSignature) {
+        if (hasReportedDirty) {
+          hasReportedDirty = false
+          onchange?.(null)
+        }
+        return
+      }
+      hasReportedDirty = true
       onchange?.(held)
     })
   })
@@ -881,6 +913,26 @@
     oncancel()
   }
 
+  function handleEditNode(id: string): void {
+    pinnedProblem = null
+    selectedNodeId = id
+    void tick().then(() => inspectorRef?.focusFirstControl())
+  }
+
+  function handleInspectorClose(): void {
+    const prevId = selectedNodeId
+    selectedNodeId = null
+    if (prevId && displayGraph.nodes[prevId]) {
+      void tick().then(() => canvasRef?.focusNode(prevId, { pan: false }))
+    }
+  }
+
+  function handleInspectorReturnFocus(nodeId: string): void {
+    if (displayGraph.nodes[nodeId]) {
+      canvasRef?.focusNode(nodeId, { pan: false })
+    }
+  }
+
   function focusNodeAcrossScopes(tid: string): void {
     const ancestors = mapAncestorIds(graph, tid)
     const sameScope =
@@ -993,6 +1045,11 @@
     )
     if (snapshot.name.trim() !== '' && snapshotProblems.length === 0 && onsave(snapshot)) {
       triedSave = false
+      baselineSignature = draftSignature(snapshot)
+      userMutated = false
+      isRestored = false
+      hasReportedDirty = false
+      onchange?.(null)
       setTemporarySaveFeedback('saved', SAVE_FEEDBACK_MS, snapshot)
       announceStatus('Automation saved')
       return
@@ -1097,6 +1154,9 @@
           aria-describedby={missingNameError ? `${uid}-name-error` : undefined}
           bind:this={nameInput}
           bind:value={graph.name}
+          oninput={() => {
+            userMutated = true
+          }}
           onkeydown={handleNameKeyDown}
         />
         {#if missingNameError}
@@ -1269,6 +1329,7 @@
         pinnedProblem = null
         selectedNodeId = id
       }}
+      oneditnode={handleEditNode}
       onopenmap={openMapScope}
       onclosemap={closeMapScope}
       onjumptoscope={jumpToMapScope}
@@ -1293,6 +1354,7 @@
     />
 
     <FlowInspector
+      bind:this={inspectorRef}
       node={selectedNode}
       graph={displayGraph}
       values={inspectorValues}
@@ -1321,7 +1383,8 @@
       onsplittrigger={actions.handleSplitTrigger}
       onselectnode={(id) => focusNodeAcrossScopes(id)}
       onconvertformula={graph.mode === 'formula' ? actions.handleConvertFormula : undefined}
-      onclose={() => (selectedNodeId = null)}
+      onreturnfocus={handleInspectorReturnFocus}
+      onclose={handleInspectorClose}
     />
   </div>
 

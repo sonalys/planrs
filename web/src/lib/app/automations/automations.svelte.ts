@@ -86,10 +86,11 @@ export const automationsState = new AutomationsState()
 
 /**
  * FR-AUTO-035: what the member changed in an editor and did not save, by
- * page and automation, kept while the app is open. Not reactive: the
- * editor's effect writes it, and it is read when a place is shown.
+ * page and automation, kept while the app is open. `unsavedVersion` makes
+ * `hasUnsavedChanges` reactive whenever an entry is added or cleared.
  */
 const unsaved = new Map<string, AutomationDraft>()
+let unsavedVersion = $state(0)
 
 function unsavedKey(
   pageId: string | null,
@@ -115,8 +116,19 @@ function rulesKey(
 
 /** Whether an automation of the shown page has changes that are not saved. */
 export function hasUnsavedChanges(id: string): boolean {
+  void unsavedVersion
   const key = `${automationsState.pageId ?? ''}:${id}`
   return unsaved.has(key) || unsavedRules.has(key)
+}
+
+/** Whether the open rules/flow draft was restored from unsaved changes (`FR-AUTO-035`). */
+export function hasKeptRules(): boolean {
+  void unsavedVersion
+  const rules = automationsState.rules
+  if (!rules) return false
+  return unsavedRules.has(
+    rulesKey(automationsState.pageId, automationsState.creating, rules.id),
+  )
 }
 
 /** A rules draft as it compares: what it would store. */
@@ -125,15 +137,16 @@ function storedForm(draft: RulesDraft): string {
 }
 
 /**
- * The rules editor tells what it holds; kept unless it is what is stored
- * (or, for a new automation, an untouched one), FR-AUTO-035.
+ * The rules editor tells what it holds; kept unless `null` or identical to what
+ * is stored (or, for a new automation, an untouched one), FR-AUTO-035.
  */
-export function keepUnsavedRules(edited: RulesDraft): void {
-  const key = rulesKey(
-    automationsState.pageId,
-    automationsState.creating,
-    edited.id,
-  )
+export function keepUnsavedRules(edited: RulesDraft | null): void {
+  const id = edited?.id ?? automationsState.rules?.id ?? ''
+  const key = rulesKey(automationsState.pageId, automationsState.creating, id)
+  if (!edited) {
+    if (unsavedRules.delete(key)) unsavedVersion += 1
+    return
+  }
   const stored = automationsState.creating
     ? newRulesDraft(edited.id)
     : (() => {
@@ -142,9 +155,12 @@ export function keepUnsavedRules(edited: RulesDraft): void {
           ? rulesDraftFromAutomation(found.id, found.automation)
           : null
       })()
-  if (stored && storedForm(stored) === storedForm(edited))
-    unsavedRules.delete(key)
-  else unsavedRules.set(key, edited)
+  if (stored && storedForm(stored) === storedForm(edited)) {
+    if (unsavedRules.delete(key)) unsavedVersion += 1
+  } else {
+    unsavedRules.set(key, edited)
+    unsavedVersion += 1
+  }
 }
 
 /** The editor tells what it holds: the changed draft, or `null` when none. */
@@ -156,9 +172,10 @@ export function keepUnsaved(edited: AutomationDraft | null): void {
   )
   if (edited) {
     unsaved.set(key, edited)
+    unsavedVersion += 1
     automationsState.editorTitle = edited.name
-  } else {
-    unsaved.delete(key)
+  } else if (unsaved.delete(key)) {
+    unsavedVersion += 1
   }
 }
 
@@ -184,16 +201,22 @@ export function keptDraft(): AutomationDraft | null {
 function pruneUnsaved(pageId: string | null): void {
   const prefix = `${pageId ?? ''}:`
   const held = new Set(pageAutomations().map((entry) => entry.id))
+  let changed = false
   for (const key of [...unsaved.keys()]) {
     if (!key.startsWith(prefix)) continue
     const id = key.slice(prefix.length)
-    if (id !== 'new' && !held.has(id)) unsaved.delete(key)
+    if (id !== 'new' && !held.has(id)) {
+      if (unsaved.delete(key)) changed = true
+    }
   }
   for (const key of [...unsavedRules.keys()]) {
     if (!key.startsWith(prefix)) continue
     const id = key.slice(prefix.length)
-    if (id !== 'new' && !held.has(id)) unsavedRules.delete(key)
+    if (id !== 'new' && !held.has(id)) {
+      if (unsavedRules.delete(key)) changed = true
+    }
   }
+  if (changed) unsavedVersion += 1
 }
 
 // FR-AUTO-035: closing or reloading the app would lose them.
@@ -608,10 +631,14 @@ export function showAutomationList(): void {
 export function closeEditor(): void {
   keepUnsaved(null)
   const rules = automationsState.rules
-  if (rules)
+  if (
+    rules &&
     unsavedRules.delete(
       rulesKey(automationsState.pageId, automationsState.creating, rules.id),
     )
+  ) {
+    unsavedVersion += 1
+  }
   go({ view: 'list' })
 }
 
@@ -724,9 +751,13 @@ export function saveRules(draft: RulesDraft): boolean {
   )
   if (saved) {
     const wasCreating = automationsState.creating
-    unsavedRules.delete(
+    const deletedPrev = unsavedRules.delete(
       rulesKey(automationsState.pageId, wasCreating, draft.id),
     )
+    const deletedSaved = unsavedRules.delete(
+      rulesKey(automationsState.pageId, false, draft.id),
+    )
+    if (deletedPrev || deletedSaved) unsavedVersion += 1
     automationsState.rules = draft
     automationsState.creating = false
     if (wasCreating) {
@@ -748,8 +779,9 @@ export function saveRules(draft: RulesDraft): boolean {
 export function removeAutomation(id: string): boolean {
   const removed = write((crdt) => crdt.removeAutomation(id))
   if (removed) {
-    unsaved.delete(`${automationsState.pageId ?? ''}:${id}`)
-    unsavedRules.delete(`${automationsState.pageId ?? ''}:${id}`)
+    const d1 = unsaved.delete(`${automationsState.pageId ?? ''}:${id}`)
+    const d2 = unsavedRules.delete(`${automationsState.pageId ?? ''}:${id}`)
+    if (d1 || d2) unsavedVersion += 1
   }
   return removed
 }
