@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-08)
+Status: implemented (2026-12-09)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -388,6 +388,53 @@ between them as they move a text caret.
 - **FR-SECTION-096** When a writer presses Enter while the caret is before a
   block, the system shall add an empty text block above that block and place
   the caret in the new block.
+
+#### Arrow keys across blocks
+
+The arrow keys move the caret through text, through the fields of a block (its
+checklist entries, table headers and cells, canvas, or image), onto the
+positions before and after a block, and into the page title and properties
+table. An arrow key and its opposite form a pair, and a pair always brings the
+caret back, wherever it was (DR-0085).
+
+- **FR-SECTION-134** When a writer or reader presses ArrowLeft right after
+  ArrowRight moved the caret, ArrowRight after ArrowLeft, ArrowUp after
+  ArrowDown, or ArrowDown after ArrowUp, and nothing else has moved the caret
+  since, the system shall put the caret back where it was before that key: at
+  the same place in text or in a field (including the page title and expanded
+  properties rows), or before or after the same block. A run of arrow keys
+  followed by their opposites shall retrace the run.
+- **FR-SECTION-135** When ArrowLeft or ArrowRight moves the caret into a text
+  or heading block from another block or from beside one, the system shall put
+  the caret at the end of that block for ArrowLeft and at its start for
+  ArrowRight, and never at the column of an earlier caret.
+- **FR-SECTION-136** While the caret is after a block that is followed by an
+  opaque block, ArrowRight shall move it before that block, as ArrowLeft before
+  that block moves it back (`FR-SECTION-092`). (This refines, for an opaque
+  block that follows, the start of the next block named in `FR-SECTION-028`.)
+- **FR-SECTION-137** While the caret is after a block, ArrowLeft shall put it
+  at the end of the block's last field, or before the block when the block has
+  no field of its own.
+- **FR-SECTION-138** A view of a text block or a heading shall have no caret
+  before or after it, as the text it shows has none: the arrow keys shall move
+  the caret into, through, and out of its text as through that text block.
+- **FR-SECTION-139** A view shall move the caret as the block it shows does on
+  the page, the same keys from the same place visiting the same places in it
+  and around it (except that a writer's local table exposes editable column
+  headers per `FR-TABLE-091` while a read-only table view enters its cells
+  directly); nothing in a view can be changed (`FR-SECTION-080`).
+- **FR-SECTION-140** While the caret is in the read-only text of a view or of a
+  checklist entry whose label cannot be edited, the system shall show it as a
+  blinking bar where it is, as the browser shows a caret in text that can be
+  edited, and shall show a static bar when reduced motion is requested.
+- **FR-SECTION-141** A run of ArrowUp and ArrowDown shall keep the column the
+  run started at as the caret crosses from one block or field into another,
+  as the caret keeps it from line to line within one block.
+- **FR-SECTION-142** When arrow navigation moves the caret into a rich-text
+  block or field (such as from a heading into a checklist entry, or back into
+  page text), the system shall set the editor's selection and DOM caret to the
+  target position without momentarily placing the caret at position 0 or
+  reverting it to a stale editor selection.
 
 ### Contents panel
 
@@ -1455,3 +1502,34 @@ block's text and labels as `FR-SECTION-124` says.
   `references.svelte.test.ts` (a view, its preview, the contents panel, and
   a reference's label read the stored tree through the core, with no HTML
   parsed, package 9).
+- `FR-SECTION-134` — `PageSections.arrowKeys.browser.test.ts` renders every
+  ordered pair of block kinds (`BlockType`, with a view of every kind of
+  block) and, at each caret position beside the boundary between them, presses
+  each arrow key and then its opposite and asserts the caret is back where it
+  was; it also verifies Up/Down symmetry across the page title, expanded
+  properties rows, and first block, and verifies moving focus with code between
+  keys clears the trail (`arrowTrail.ts`).
+- `FR-SECTION-135`–`FR-SECTION-138` — `PageSections.arrowKeys.browser.test.ts`
+  steps from the last entry of a checklist after it and on to the first
+  character of the heading below, and back; from the first entry before the
+  checklist and to the end of the text above, and back; from after a block to
+  before the opaque block below; and into, through, and out of a view of text,
+  which has no caret before or after it.
+- `FR-SECTION-139`, `FR-SECTION-141` — `PageSections.arrowKeys.browser.test.ts`
+  walks the same keys (ArrowRight and ArrowLeft across the page, ArrowDown and
+  ArrowUp from either end) over a block of each kind a view can show
+  (`VIEWABLE_BLOCK_TYPES`) and over a view of it, between the same long lines
+  of text, and asserts both walks visit the same places.
+- `FR-SECTION-140` — `PageSections.arrowKeys.browser.test.ts` moves the caret
+  into a checklist view's entry and asserts the entry draws it
+  (`data-read-only-caret`); `readOnlyCaret.ts` places the bar and
+  `web/src/styles/page-blocks.css` opts into blinking only under
+  `@media (prefers-reduced-motion: no-preference)` and uses a `CanvasText`
+  border in `@media (forced-colors: active)`.
+- `FR-SECTION-142` — `PageSections.arrowKeys.browser.test.ts` monitors every
+  `focusin`, `selectionchange`, `Selection.addRange`, `Selection.collapse`, and
+  animation frame across ArrowUp from a heading (`Canvas`) into a checklist
+  entry (`Check the redacted private reference`) and back, both on initial
+  focus and after visiting another offset, asserting zero transient offset-0
+  states and zero 20 ms stale-selection jumps; verified in the running app on
+  the "All features" page in Chromium and Firefox.

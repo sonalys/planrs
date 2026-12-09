@@ -13,6 +13,7 @@ import { PAGE_SECTION_LABELS } from '@/lib/models/page/pageModel'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { parseCanvasFocusKey } from '@/lib/navigation/canvasFocusKey'
 import {
+  type AdjacentSectionOptions,
   focusAdjacentPageSection as focusAdjacentSection,
   moveFromPageHeader as moveFromHeader,
 } from '@/lib/navigation/pageSectionFocus'
@@ -169,14 +170,19 @@ export function isFocusKeyAllowed(key: string): boolean {
 export function focusAdjacentPageSection(
   id: string,
   direction: -1 | 1,
-  blocksOnly = false,
+  options: boolean | AdjacentSectionOptions = false,
 ): boolean {
   // DR-0057: a block on a canvas has no neighbouring page block; the caret
   // stays in it.
   if (canvasSectionEntry(id)) return false
-  return focusAdjacentSection(pageSectionsState.pageSections, id, direction, {
-    blocksOnly,
-  })
+  const resolved: AdjacentSectionOptions =
+    typeof options === 'boolean' ? { blocksOnly: options } : options
+  return focusAdjacentSection(
+    pageSectionsState.pageSections,
+    id,
+    direction,
+    resolved,
+  )
 }
 
 /**

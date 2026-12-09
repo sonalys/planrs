@@ -276,6 +276,48 @@
   }
 }
 
+/* FR-SECTION-140, FR-CHECK-102: a read-only field (a view's text or a
+   read-only checklist label) draws its own caret bar at the collapsed
+   selection because browsers paint no caret in non-editable text. Stays solid
+   under prefers-reduced-motion: reduce and opts into blinking only when motion
+   is not reduced. */
+[data-read-only-caret]::after {
+  content: '';
+  position: fixed;
+  top: var(--read-only-caret-y);
+  left: var(--read-only-caret-x);
+  z-index: 6;
+  width: 2px;
+  height: var(--read-only-caret-height);
+  border-radius: 1px;
+  background: var(--text);
+  pointer-events: none;
+}
+
+@keyframes read-only-caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-read-only-caret]::after {
+    animation: read-only-caret-blink 1.06s steps(1, end) infinite;
+  }
+}
+
+@media (forced-colors: active) {
+  [data-read-only-caret]::after {
+    width: 0;
+    border-inline-start: 2px solid CanvasText;
+  }
+}
+
 /* Reorder mode reserves matching grip and action lanes on both sides. */
 .page.reordering {
   padding-left: 52px;

@@ -27,6 +27,7 @@ import {
   focusSectionTarget,
 } from '@/lib/navigation/focusNavigation'
 import {
+  type ArrowAxis,
   checklistLabelEditor,
   focusAdjacentChecklistEntry as focusAdjacentChecklist,
 } from '@/lib/navigation/pageSectionFocus'
@@ -67,6 +68,7 @@ export function focusAdjacentChecklistEntry(
   item: ChecklistItemState,
   direction: -1 | 1,
   sectionId: string,
+  axis: ArrowAxis = 'line',
 ): void {
   focusAdjacentChecklist({
     // DR-0057: a checklist on a canvas has no neighbouring page block; the
@@ -78,6 +80,7 @@ export function focusAdjacentChecklistEntry(
     items: blockChecklistItems(sectionId),
     itemKey: item.key,
     direction,
+    axis,
   })
 }
 
@@ -116,13 +119,7 @@ export function focusChecklistLabelEnd(
 ): boolean {
   const editor = checklistLabelEditor(sectionId, targetId)
   if (!editor) return false
-  editor.focus({ preventScroll: true })
-  const range = document.createRange()
-  range.selectNodeContents(editor)
-  range.collapse(false)
-  const selection = window.getSelection()
-  selection?.removeAllRanges()
-  selection?.addRange(range)
+  focusSectionTarget(editor, -1)
   return true
 }
 

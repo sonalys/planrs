@@ -4,6 +4,7 @@ import {
   type SectionId,
   trySectionId,
 } from '@/lib/models/ids'
+import { isViewable } from '@/lib/models/page/blockType'
 import type {
   PageSectionEntry,
   ViewBlockConfig,
@@ -173,9 +174,8 @@ export function viewSourceCandidates(
   editor: ViewSourceEditorState,
 ): PageSectionEntry[] {
   if (!editor.docId) return []
-  return (sourceOf(editor.docId)?.blocks ?? []).filter(
-    (block) =>
-      block.type !== 'view' && block.type !== 'image' && block.type !== 'link',
+  return (sourceOf(editor.docId)?.blocks ?? []).filter((block) =>
+    isViewable(block.type),
   )
 }
 

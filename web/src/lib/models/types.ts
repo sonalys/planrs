@@ -1,3 +1,4 @@
+import type { BlockType } from '@/lib/models/page/blockType'
 import type { JSONContent } from '@tiptap/core'
 import type {
   ColumnId,
@@ -320,15 +321,7 @@ type HeadingLevel = 1 | 2 | 3
 
 export interface PageSectionEntry {
   id: SectionId
-  type:
-    | 'text'
-    | 'heading'
-    | 'checklist'
-    | 'view'
-    | 'table'
-    | 'canvas'
-    | 'image'
-    | 'link'
+  type: `${BlockType}`
   level?: HeadingLevel
   value?: string
   checklist?: ChecklistBlockConfig

@@ -10,6 +10,7 @@
   import type { ChecklistItemState } from '@/lib/models/page/checklist'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+  import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type RichTextEditorComponent from '@/lib/components/editor/RichTextEditor.svelte'
   import BlockPlaceholder, { reportBlockError } from '@/lib/components/page/BlockPlaceholder.svelte'
@@ -32,7 +33,11 @@
       item: ChecklistItemState,
       entries: ChecklistClipboardEntry[],
     ) => void
-    onFocusAdjacent: (item: ChecklistItemState, direction: -1 | 1) => void
+    onFocusAdjacent: (
+      item: ChecklistItemState,
+      direction: -1 | 1,
+      axis?: ArrowAxis,
+    ) => void
     onRegisterSelectionHandle: (
       key: string,
       handle: RichTextSelectionHandle | null,
@@ -131,6 +136,7 @@
       compact
       inlineOnly
       singleLine
+      characterNavigation
       placeholder={row.config.labelName}
       ariaLabel={row.config.labelName}
       referenceOptions={row.config.linkOptions}
@@ -147,8 +153,14 @@
       onpastechecklist={(entries) => onPasteEntries(row.item, entries)}
       onselectionhandle={(handle) =>
         onRegisterSelectionHandle(row.item.key, handle)}
-      onNavigateSection={(direction) =>
-        onFocusAdjacent(row.item, direction === 'previous' ? -1 : 1)}
+      onNavigateSection={(direction, _sectionId, axis) =>
+        axis
+          ? onFocusAdjacent(
+              row.item,
+              direction === 'previous' ? -1 : 1,
+              axis,
+            )
+          : onFocusAdjacent(row.item, direction === 'previous' ? -1 : 1)}
       onchange={() => {}}
       onEnter={() => onEnterItem(row.item)}
       onBackspaceEmpty={() => {

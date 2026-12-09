@@ -57,6 +57,16 @@
     checklistItemsFor?: (sectionId: string) => ChecklistItemState[]
     /** The columns and rows of a table block, when blocks differ. */
     tableConfigFor?: ComponentProps<typeof PageSections>['tableConfigFor']
+    tableCellSnippet?: ComponentProps<typeof PageSections>['tableCellSnippet']
+    tableHeaderSnippet?: ComponentProps<
+      typeof PageSections
+    >['tableHeaderSnippet']
+    viewTableCellSnippet?: ComponentProps<
+      typeof PageSections
+    >['viewTableCellSnippet']
+    viewTableHeaderSnippet?: ComponentProps<
+      typeof PageSections
+    >['viewTableHeaderSnippet']
     onPastePageBlocks?: ComponentProps<typeof PageSections>['pastePageBlocks']
     viewTableConfigs?: ComponentProps<typeof PageSections>['viewTableConfigs']
     viewTableStatuses?: ComponentProps<
@@ -133,6 +143,10 @@
     flowRevision = 0,
     checklistItemsFor,
     tableConfigFor,
+    tableCellSnippet,
+    tableHeaderSnippet,
+    viewTableCellSnippet,
+    viewTableHeaderSnippet,
     onPastePageBlocks,
     viewTableConfigs = {},
     viewTableStatuses = {},
@@ -193,8 +207,10 @@
     // svelte-ignore state_referenced_locally
     pageSections: sections,
     viewTableErrors: {},
-    viewTableHeaderSnippet: (() => {}) as never,
-    viewTableCellSnippet: (() => {}) as never,
+    // svelte-ignore state_referenced_locally
+    viewTableHeaderSnippet: (viewTableHeaderSnippet ?? (() => {})) as never,
+    // svelte-ignore state_referenced_locally
+    viewTableCellSnippet: (viewTableCellSnippet ?? (() => {})) as never,
     discardViewDraft: (id) => onDiscardViewDraft?.(id),
     // svelte-ignore state_referenced_locally
     pageCanWrite,
@@ -238,8 +254,10 @@
       properties: [],
       sections: [],
     }),
-    tableHeaderSnippet: (() => {}) as never,
-    tableCellSnippet: (() => {}) as never,
+    // svelte-ignore state_referenced_locally
+    tableHeaderSnippet: (tableHeaderSnippet ?? (() => {})) as never,
+    // svelte-ignore state_referenced_locally
+    tableCellSnippet: (tableCellSnippet ?? (() => {})) as never,
     tableActionsSnippet: (() => {}) as never,
     tableToolsHeaderSnippet: (() => {}) as never,
     activateTableSection: (id) => onActivateTable?.(id),
@@ -311,16 +329,22 @@
     endChecklistDrag: () => {},
     endTableColumnDrag: () => {},
     endTableRowDrag: () => {},
-    focusAdjacentChecklistEntry: (item, direction, sectionId) =>
+    focusAdjacentChecklistEntry: (item, direction, sectionId, axis) =>
       focusAdjacentChecklist({
         sections,
         sectionId,
-        items: checklistItems,
+        items: checklistItemsFor?.(sectionId) ?? checklistItems,
         itemKey: item.key,
         direction,
+        axis,
       }),
-    focusAdjacentPageSection: (id, direction, blocksOnly) =>
-      focusAdjacentPageSection(sections, id, direction, { blocksOnly }),
+    focusAdjacentPageSection: (id, direction, options) =>
+      focusAdjacentPageSection(
+        sections,
+        id,
+        direction,
+        typeof options === 'boolean' ? { blocksOnly: options } : options,
+      ),
     handleChecklistDraftEnter: () => undefined,
     handleChecklistReorderKeydown: () => {},
     handleNewSectionKeydown: () => {},
@@ -366,6 +390,34 @@
     onexit={(direction, sideways) =>
       focusAdjacentPageSection(sections, section.id, direction, {
         blocksOnly: sideways,
+        columnX: null,
+      })}
+    onblockend={() => focusBlockEnd(section.id)}
+    onenter={pageCanWrite ? () => onAddSectionAfter?.(section.id) : undefined}
+  />
+{/snippet}
+{#snippet viewCanvasBlock(
+  section: PageSectionEntry,
+  _canvas: PageSectionEntry,
+)}
+  <CanvasBlock
+    sectionId={section.id}
+    objects={[]}
+    height={240}
+    canWrite={false}
+    inView
+    oncreate={async () => null}
+    onchange={() => {}}
+    onremove={() => {}}
+    onduplicate={async () => []}
+    onlayer={() => {}}
+    onheight={() => {}}
+    onlink={() => {}}
+    onunlink={() => {}}
+    onexit={(direction, sideways) =>
+      focusAdjacentPageSection(sections, section.id, direction, {
+        blocksOnly: sideways,
+        columnX: null,
       })}
     onblockend={() => focusBlockEnd(section.id)}
     onenter={pageCanWrite ? () => onAddSectionAfter?.(section.id) : undefined}
@@ -392,6 +444,7 @@
   {tableColumnEditor}
   {viewSourceEditor}
   canvasBlock={realCanvas ? canvasBlock : undefined}
+  viewCanvasBlock={realCanvas ? viewCanvasBlock : undefined}
 />
 
 <p data-testid="index">{newSectionMenuIndex}</p>

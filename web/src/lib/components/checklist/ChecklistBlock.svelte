@@ -13,6 +13,7 @@
   import { registerClipboardOwner } from '@/lib/editor/clipboardCommands'
   import { PAGE_COPY_EVENT } from '@/lib/editor/pageClipboard'
   import { PLACE_CARET_EVENT } from '@/lib/editor/richTextSelection'
+  import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
   import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
   import type { ChecklistRowConfig } from './checklistRowState.svelte'
   import { createChecklistDomPool } from './checklistDomPool'
@@ -81,7 +82,11 @@
       item: ChecklistItemState,
       entries: ChecklistClipboardEntry[],
     ) => void
-    onFocusAdjacent: (item: ChecklistItemState, direction: -1 | 1) => void
+    onFocusAdjacent: (
+      item: ChecklistItemState,
+      direction: -1 | 1,
+      axis?: ArrowAxis,
+    ) => void
     onDragStart: (event: DragEvent, key: string) => void
     onDragEnd: () => void
     onSlotDragOver: (event: DragEvent, index: number) => void
@@ -158,7 +163,10 @@
     onReferencesChange: (item, references) =>
       props.onReferencesChange(item, references),
     onPasteEntries: (item, entries) => props.onPasteEntries(item, entries),
-    onFocusAdjacent: (item, direction) => props.onFocusAdjacent(item, direction),
+    onFocusAdjacent: (item, direction, axis) =>
+      axis
+        ? props.onFocusAdjacent(item, direction, axis)
+        : props.onFocusAdjacent(item, direction),
     onDragStart: (event, key) => props.onDragStart(event, key),
     onDragEnd: () => props.onDragEnd(),
     onSlotDragOver: (event, index) => props.onSlotDragOver(event, index),

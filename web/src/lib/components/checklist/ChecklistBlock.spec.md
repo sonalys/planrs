@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-12-08)
+Status: implemented (2026-12-09)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -263,6 +263,18 @@ remain references.
 - **FR-CHECK-033** When a writer or reader presses ArrowUp or ArrowDown in an
   entry of a checklist view, the system shall move the caret to the adjacent
   entry of that view, and out of the block from its first or last entry.
+- **FR-CHECK-101** When a user presses ArrowLeft at the start of a checklist
+  entry, the system shall move the caret to the end of the entry above, or
+  from the first entry before the checklist (`FR-SECTION-089`); ArrowRight at
+  the end of an entry shall move it to the start of the entry below, or from
+  the last entry after the checklist (`FR-SECTION-010`). Where there is no
+  caret before or after a block (a reader), the caret shall go to the end of
+  the block above or the start of the block below instead.
+- **FR-CHECK-102** In an entry whose label cannot be edited, such as an entry
+  of a checklist view, the arrow keys shall move the caret through the label
+  by character and by line as in an editable entry, and on to the
+  neighboring entries and blocks (`FR-CHECK-033`, `FR-CHECK-101`), and shall
+  never leave focus in the entry while the page scrolls instead.
 
 ### Indentation
 
@@ -1134,3 +1146,14 @@ A checklist stored in a list document before is reset, not converted
   navigation crosses into deferred rows and clears containment on
   `:focus-within`, and `web/src/styles/checklist.css` provides the
   `@supports not (content-visibility: auto)` `contain: layout style` fallback.
+- `FR-CHECK-101` — `PageSections.arrowKeys.browser.test.ts` presses ArrowLeft
+  at the start of an entry and ArrowRight back, ArrowRight at the end of the
+  last entry, and ArrowLeft at the start of the first, and asserts each
+  landing (`characterNavigation` in `RichTextEditor.svelte` / `flowSync.ts`,
+  `axis` in `focusAdjacentChecklistEntry`).
+- `FR-CHECK-102` — `PageSections.arrowKeys.browser.test.ts` walks a checklist
+  view's entries with ArrowDown into the text below, moves a character with
+  ArrowRight, from one entry's start to the end of the entry above with
+  ArrowLeft, and before the view from the first entry; and walks a checklist
+  view and a checklist with the same keys and asserts the same places
+  (`FR-SECTION-139`, `readOnlyCaret.ts`).

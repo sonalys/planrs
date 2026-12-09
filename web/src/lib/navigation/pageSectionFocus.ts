@@ -1,10 +1,15 @@
 import type { PageSectionEntry } from '@/lib/models/types'
 import { caretColumnX } from '@/lib/editor/caretColumn'
 import {
+  BLOCK_FIELD_SELECTOR,
   focusBlockEnd,
+  focusBlockStart,
   focusSectionTarget,
   scrollToTarget,
 } from './focusNavigation'
+
+/** Whether an arrow move stepped across lines (Up/Down) or characters (Left/Right). */
+export type ArrowAxis = 'line' | 'character'
 import {
   focusPageHeaderEnd,
   focusPageHeaderStop,
@@ -76,7 +81,7 @@ export function focusAdjacentPageSection(
   const candidates = [
     ...content.querySelectorAll<HTMLElement>(
       // A writer's column headers come first in a table (FR-TABLE-091).
-      '.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus',
+      BLOCK_FIELD_SELECTOR,
     ),
   ]
   const target =
@@ -155,19 +160,42 @@ interface ChecklistNavigationOptions {
   items: readonly ChecklistFocusItem[]
   itemKey: string
   direction: -1 | 1
+  axis?: ArrowAxis
 }
 
 /**
  * Move between checklist labels, or out of the checklist and into the
- * neighboring page section. Every move keeps the caret column.
+ * neighboring page section. Vertical moves keep the caret column; character
+ * moves land at the start or end of the next entry or onto the block's edge
+ * caret (FR-CHECK-101, FR-CHECK-102).
  */
 export function focusAdjacentChecklistEntry(
   options: ChecklistNavigationOptions,
 ): void {
-  const { sections, sectionId, items, itemKey, direction } = options
+  const {
+    sections,
+    sectionId,
+    items,
+    itemKey,
+    direction,
+    axis = 'line',
+  } = options
+  const columnX = axis === 'character' ? null : caretColumnX()
   const index = items.findIndex((item) => item.key === itemKey)
   const target = items[index + direction]
   if (!target) {
+    if (axis === 'character') {
+      if (
+        direction < 0 ? focusBlockStart(sectionId) : focusBlockEnd(sectionId)
+      ) {
+        return
+      }
+      focusAdjacentPageSection(sections, sectionId, direction, {
+        blocksOnly: direction < 0,
+        columnX: null,
+      })
+      return
+    }
     if (focusAdjacentPageSection(sections, sectionId, direction)) return
     // FR-SECTION-029: an arrow key never adds a block. Past the last block
     // the caret stops after it, where Enter starts a new line.
@@ -178,9 +206,12 @@ export function focusAdjacentChecklistEntry(
   if (!editor) {
     // The next entry has no label editor to land in (it is still loading, or
     // it is redacted). Leave the block instead of trapping the caret here.
-    focusAdjacentPageSection(sections, sectionId, direction)
+    focusAdjacentPageSection(sections, sectionId, direction, {
+      blocksOnly: axis === 'character' && direction < 0,
+      columnX,
+    })
     return
   }
   scrollToTarget(editor)
-  focusSectionTarget(editor, direction, caretColumnX())
+  focusSectionTarget(editor, direction, columnX)
 }

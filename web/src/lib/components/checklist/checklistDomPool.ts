@@ -7,6 +7,7 @@ import type {
 } from '@/lib/models/page/checklist'
 import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
 import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
 import { checklistListHTML } from '@/lib/editor/checklistList'
 import { MAX_CHECKLIST_INDENT } from '@/lib/models/page/checklistIndent'
 import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
@@ -66,7 +67,11 @@ interface ChecklistDomPoolHost {
     item: ChecklistItemState,
     entries: ChecklistClipboardEntry[],
   ) => void
-  onFocusAdjacent: (item: ChecklistItemState, direction: -1 | 1) => void
+  onFocusAdjacent: (
+    item: ChecklistItemState,
+    direction: -1 | 1,
+    axis?: ArrowAxis,
+  ) => void
   onDragStart: (event: DragEvent, key: string) => void
   onDragEnd: () => void
   onSlotDragOver: (event: DragEvent, index: number) => void

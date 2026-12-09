@@ -15,7 +15,10 @@ import type {
   TableRowConfig,
   TableSectionConfig,
 } from '@/lib/models/types'
-import { focusTableCell } from '@/lib/navigation/focusNavigation'
+import {
+  focusBlockEnd,
+  focusTableCell,
+} from '@/lib/navigation/focusNavigation'
 import {
   adjacentTableCell,
   type TableCellDirection,
@@ -132,7 +135,9 @@ export function moveViewTableCellFocus(
   }
   if (!sectionId) return
   if (direction === 'up') focusAdjacentPageSection(sectionId, -1)
-  else if (direction === 'down') focusAdjacentPageSection(sectionId, 1)
+  else if (direction === 'down' && !focusAdjacentPageSection(sectionId, 1)) {
+    focusBlockEnd(sectionId)
+  }
 }
 
 export async function removeTableRow(
