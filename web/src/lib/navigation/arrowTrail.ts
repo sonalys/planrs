@@ -207,12 +207,14 @@ export function installArrowTrail(root: HTMLElement): () => void {
       !(target instanceof Node) ||
       !root.contains(target) ||
       (target instanceof Element &&
-        target.closest('[role="dialog"], [role="menu"], [role="listbox"]') !==
-          null)
+        target.closest(
+          '[role="dialog"], [role="menu"], [role="listbox"], [data-canvas-entered]',
+        ) !== null)
     ) {
       // Any other key (typing, Home, Enter, Shift+arrow), a key outside the
-      // page, or navigation inside a dialog/menu moves focus some other way;
-      // the trail no longer describes it.
+      // page, navigation inside a dialog/menu, or arrow movement captured by
+      // an entered canvas (FR-SECTION-144) moves focus some other way; the
+      // trail no longer describes it.
       clear()
       return
     }

@@ -849,6 +849,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
     }
     if (event.button === 1 || (event.button === 0 && ctx.getPanning())) {
       event.preventDefault()
+      ctx.getSurface()?.focus({ preventScroll: true })
       ctx.setGesture({ kind: 'pan', start: screen, origin: viewport })
       capture()
       return

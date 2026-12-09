@@ -4,6 +4,7 @@
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import { createDraft } from '@/lib/utils/draft.svelte'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
+  import type { CanvasChange, CanvasObject } from '@/lib/models/canvas/canvas'
   import type { ChecklistItemState } from '@/lib/models/page/checklist'
   import type { SectionCommand } from '@/lib/models/page/sectionCommands'
   import type { PageSectionEntry } from '@/lib/models/types'
@@ -86,6 +87,9 @@
      * wires it (`PageCanvas.svelte`); without it a canvas is an empty frame.
      */
     realCanvas?: boolean
+    /** Optional objects rendered inside real canvases (`realCanvas: true`). */
+    canvasObjects?: CanvasObject[]
+    onCanvasChange?: (changes: CanvasChange[]) => void
     /** FR-LINK: what the app does for link blocks; nothing unless given. */
     linkPreviewPending?: ComponentProps<typeof PageSections>['linkPreviewPending']
     onRequestLinkBlockPreview?: ComponentProps<
@@ -156,6 +160,8 @@
     onPasteImageFiles,
     imageUploads = 0,
     realCanvas = false,
+    canvasObjects = [],
+    onCanvasChange,
     linkPreviewPending,
     onRequestLinkBlockPreview,
     onShowLinkBlockAsLink,
@@ -376,11 +382,11 @@
 {#snippet canvasBlock(section: PageSectionEntry)}
   <CanvasBlock
     sectionId={section.id}
-    objects={[]}
+    objects={canvasObjects}
     height={240}
     canWrite={pageCanWrite}
     oncreate={async () => null}
-    onchange={() => {}}
+    onchange={(changes) => onCanvasChange?.(changes)}
     onremove={() => {}}
     onduplicate={async () => []}
     onlayer={() => {}}
@@ -393,7 +399,6 @@
         columnX: null,
       })}
     onblockend={() => focusBlockEnd(section.id)}
-    onenter={pageCanWrite ? () => onAddSectionAfter?.(section.id) : undefined}
   />
 {/snippet}
 {#snippet viewCanvasBlock(
@@ -402,7 +407,7 @@
 )}
   <CanvasBlock
     sectionId={section.id}
-    objects={[]}
+    objects={canvasObjects}
     height={240}
     canWrite={false}
     inView
@@ -420,7 +425,6 @@
         columnX: null,
       })}
     onblockend={() => focusBlockEnd(section.id)}
-    onenter={pageCanWrite ? () => onAddSectionAfter?.(section.id) : undefined}
   />
 {/snippet}
 

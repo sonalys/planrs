@@ -2275,11 +2275,12 @@ describe('CanvasBlock', () => {
     expect(onexit).toHaveBeenLastCalledWith(1)
   })
 
-  // FR-CANVAS-155
-  it('takes part in the page caret moves as an image block does', async () => {
+  // FR-CANVAS-155, FR-CANVAS-224
+  it('takes part in outer page caret moves and enters the canvas on Enter', async () => {
     const onblockend = vi.fn(() => true)
-    const onenter = vi.fn()
-    const { surface, pointer, onexit } = setup({ onblockend, onenter })
+    const { container, surface, pointer, onexit } = setup({ onblockend })
+    const root = container.querySelector('.canvas-root') as HTMLElement
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
     // Right is the caret after the block; left the end of the block above.
     await fireEvent.keyDown(surface, { key: 'ArrowRight' })
     expect(onblockend).toHaveBeenCalledTimes(1)
@@ -2291,24 +2292,39 @@ describe('CanvasBlock', () => {
     await fireEvent.keyDown(surface, { key: 'ArrowDown' })
     expect(onexit).toHaveBeenLastCalledWith(1)
     expect(onblockend).toHaveBeenCalledTimes(2)
+    // Enter enters the canvas instead of escaping to a new page block.
     await fireEvent.keyDown(surface, { key: 'Enter' })
-    expect(onenter).toHaveBeenCalledTimes(1)
-    // While an object is selected the keys keep their canvas meaning.
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    // While entered, arrow keys stay inside the canvas and never exit.
+    onexit.mockClear()
+    await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+    await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
+    expect(onblockend).toHaveBeenCalledTimes(2)
+    expect(onexit).not.toHaveBeenCalled()
+    // Escape returns to the outer block-focused level.
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+    // Selecting an object also enters and keeps canvas meaning for arrows/Enter.
     await pointer('pointerdown', 150, 130)
     await pointer('pointerup', 150, 130)
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
     onexit.mockClear()
     await fireEvent.keyDown(surface, { key: 'ArrowRight' })
     await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
     await fireEvent.keyDown(surface, { key: 'Enter' })
     expect(onblockend).toHaveBeenCalledTimes(2)
     expect(onexit).not.toHaveBeenCalled()
-    expect(onenter).toHaveBeenCalledTimes(1)
   })
 
-  // FR-CANVAS-155, FR-CANVAS-004
-  it('moves a reader caret out of the canvas but adds nothing on Enter', async () => {
+  // FR-CANVAS-155, FR-CANVAS-004, FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226
+  it('lets a reader navigate around, enter, pan with arrows, and exit with Escape', async () => {
     const onblockend = vi.fn(() => false)
-    const { surface, onexit, oncreate } = setup({ canWrite: false, onblockend })
+    const { container, surface, onexit, oncreate, onchange } = setup({
+      canWrite: false,
+      onblockend,
+    })
+    const root = container.querySelector('.canvas-root') as HTMLElement
+    const world = container.querySelector('.canvas-world') as HTMLElement
     // A reader has no caret after the block: the canvas keeps the focus.
     const right = new KeyboardEvent('keydown', {
       key: 'ArrowRight',
@@ -2321,8 +2337,89 @@ describe('CanvasBlock', () => {
     // A sideways move stays among the page's blocks (FR-SECTION-111).
     await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
     expect(onexit).toHaveBeenLastCalledWith(-1, true)
+    // Enter enters the read-only canvas without writing anything.
     await fireEvent.keyDown(surface, { key: 'Enter' })
     expect(oncreate).not.toHaveBeenCalled()
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    // While entered, arrow keys pan the viewport (and Shift pans further)
+    // without calling onexit or onchange.
+    const translateOf = (el: HTMLElement): [number, number] => {
+      const m = /translate\((-?\d+(?:\.\d+)?)px(?:,\s*(-?\d+(?:\.\d+)?)px)?\)/.exec(
+        el.style.transform,
+      )
+      return m ? [Number(m[1]), Number(m[2] ?? 0)] : [0, 0]
+    }
+    onexit.mockClear()
+    await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+    expect(translateOf(world)).toEqual([-40, 0])
+    await fireEvent.keyDown(surface, { key: 'ArrowDown', shiftKey: true })
+    expect(translateOf(world)).toEqual([-40, -120])
+    await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
+    expect(translateOf(world)).toEqual([0, -120])
+    await fireEvent.keyDown(surface, { key: 'ArrowUp' })
+    expect(translateOf(world)).toEqual([0, -80])
+    expect(onexit).not.toHaveBeenCalled()
+    expect(onchange).not.toHaveBeenCalled()
+    // Even with a selection, a reader's arrows still pan instead of writing.
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+    expect(translateOf(world)).toEqual([-40, -80])
+    expect(onchange).not.toHaveBeenCalled()
+    // Escape unwinds selection first, then exits entered mode.
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+    // Outer arrows leave the canvas again.
+    await fireEvent.keyDown(surface, { key: 'ArrowUp' })
+    expect(onexit).toHaveBeenCalledWith(-1)
+  })
+
+  // FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226
+  it('unwinds tool, selection, fullscreen, and entered state in order and clears on focusout', async () => {
+    const { container, surface, pointer, onexit } = setup()
+    const root = container.querySelector('.canvas-root') as HTMLElement
+    const world = container.querySelector('.canvas-world') as HTMLElement
+
+    // Clicking empty canvas enters it so arrow keys pan instead of escaping.
+    await pointer('pointerdown', 20, 400)
+    await pointer('pointerup', 20, 400)
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    await fireEvent.keyDown(surface, { key: 'ArrowDown' })
+    expect(world.style.transform).toContain('translate(0px, -40px)')
+    expect(onexit).not.toHaveBeenCalled()
+
+    // Select all, switch to rectangle tool, expand fullscreen, and unwind with Escape.
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await fireEvent.keyDown(surface, { key: 'r' })
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Expand canvas to full screen' }),
+    )
+    expect(root.classList.contains('expanded')).toBe(true)
+    // 1. Escape returns tool from rectangle to select.
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(
+      screen.getByRole('button', { name: 'Selection' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(root.classList.contains('expanded')).toBe(true)
+    // 2. Escape exits full screen while staying entered.
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(root.classList.contains('expanded')).toBe(false)
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    // 3. Escape from a toolbar button exits entered mode and returns focus to surface.
+    const zoomIn = screen.getByRole('button', { name: 'Zoom in' })
+    zoomIn.focus()
+    await fireEvent.keyDown(zoomIn, { key: 'Escape' })
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+    expect(document.activeElement).toBe(surface)
+
+    // Focus moving outside canvas-root clears entered state; moving inside keeps it.
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    await fireEvent.focusOut(surface, { relatedTarget: zoomIn })
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    await fireEvent.focusOut(surface, { relatedTarget: document.body })
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
   })
 
   // FR-CANVAS-038

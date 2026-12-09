@@ -38,6 +38,10 @@ export const ADD_PAGE_KEY = '7'
 /** FR-CANVAS-173: the key of Insert, after "Add an object from a page". */
 export const INSERT_KEY = '8'
 
+/** FR-CANVAS-225: viewport pan step in screen pixels for entered arrow keys. */
+const CANVAS_KEY_PAN_STEP = 40
+const CANVAS_KEY_PAN_SHIFT_STEP = 120
+
 const RICH_TEXT_POPUP_SELECTOR =
   '.slash-picker, .mention-picker, .reference-picker, .rich-text-link-popup, .rich-text-link-panel, .rich-text-aligns, .rich-text-colors'
 
@@ -47,6 +51,9 @@ export interface CanvasKeyboardContext {
   getSurface: () => HTMLDivElement | null
   getCanWrite: () => boolean
   getExpanded: () => boolean
+  getEntered: () => boolean
+  setEntered: (next: boolean) => void
+  panBy: (dx: number, dy: number) => void
   getTool: () => Tool
   setTool: (next: Tool) => void
   getShapeTool: () => boolean
@@ -91,7 +98,6 @@ export interface CanvasKeyboardContext {
     | ((direction: -1 | 1, sideways?: boolean) => unknown)
     | undefined
   getOnBlockEnd: () => (() => boolean) | undefined
-  getOnEnter: () => (() => void) | undefined
   getOnPasteFiles: () => ((files: File[], at: Point) => void) | undefined
   getOnPasteLink: () => ((href: string, at: Point) => void) | undefined
 }
@@ -170,6 +176,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     event.preventDefault()
     event.stopPropagation()
     const id = content.dataset.canvasBlockContent as DocumentId | undefined
+    ctx.setEntered(true)
     ctx.setTool('select')
     ctx.closeMenu()
     if (id) ctx.setSelection(withGroups(ctx.getShown(), [id]))
@@ -227,6 +234,24 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       } else {
         void ctx.toggleExpanded()
       }
+      return
+    }
+    if (ctx.getEntered()) {
+      // FR-CANVAS-226: Escape from toolbar/zoom/expand controls unwinds back
+      // to the canvas surface and out of the entered state.
+      event.preventDefault()
+      event.stopPropagation()
+      flushNudge()
+      if (ctx.hasGesture()) {
+        ctx.cancelActiveGesture()
+      } else if (ctx.getTool() !== 'select') {
+        ctx.setTool('select')
+      } else if (ctx.getSelection().length > 0) {
+        ctx.setSelection([])
+      } else {
+        ctx.setEntered(false)
+      }
+      surface?.focus({ preventScroll: true })
     }
   }
 
@@ -266,6 +291,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     }
     const command = event.ctrlKey || event.metaKey
     if (event.key === ' ') {
+      ctx.setEntered(true)
       ctx.setSpaceHeld(true)
       handled()
       return
@@ -299,46 +325,70 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       else if (ctx.getTool() !== 'select') ctx.setTool('select')
       else if (ctx.getSelection().length > 0) ctx.setSelection([])
       else if (ctx.getExpanded()) void ctx.toggleExpanded()
+      else if (ctx.getEntered()) ctx.setEntered(false)
       else return
       handled()
       return
     }
     if (event.key.startsWith('Arrow')) {
-      if (selected.length === 0 || !canWrite) {
-        if (ctx.getExpanded()) return
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-          if (command || event.altKey) return
-          // FR-CANVAS-155: right is the caret position after the block, left
-          // the end of the block above; with neither the canvas keeps focus.
-          if (event.key === 'ArrowRight') ctx.getOnBlockEnd()?.()
-          else ctx.getOnExit()?.(-1, true)
-          handled()
-          return
-        }
-        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-        // Past the page's last block the caret stops after it (FR-CANVAS-155,
-        // FR-SECTION-029). At the edge of the page the key is left to the
-        // page.
-        if (
-          ctx.getOnExit()?.(event.key === 'ArrowUp' ? -1 : 1) === false &&
-          (event.key === 'ArrowUp' || ctx.getOnBlockEnd()?.() !== true)
-        ) {
-          return
-        }
+      if (
+        event.key !== 'ArrowLeft' &&
+        event.key !== 'ArrowRight' &&
+        event.key !== 'ArrowUp' &&
+        event.key !== 'ArrowDown'
+      ) {
+        return
+      }
+      const active = ctx.getEntered() || ctx.getExpanded()
+      if (selected.length > 0 && canWrite) {
+        if (!active) ctx.setEntered(true)
+        const step = event.shiftKey ? 10 : 1
+        if (event.key === 'ArrowLeft') nudge(-step, 0)
+        else if (event.key === 'ArrowRight') nudge(step, 0)
+        else if (event.key === 'ArrowUp') nudge(0, -step)
+        else nudge(0, step)
         handled()
         return
       }
-      const step = event.shiftKey ? 10 : 1
-      if (event.key === 'ArrowLeft') nudge(-step, 0)
-      else if (event.key === 'ArrowRight') nudge(step, 0)
-      else if (event.key === 'ArrowUp') nudge(0, -step)
-      else nudge(0, step)
+      if (active) {
+        // FR-CANVAS-225: while entered or full screen, arrow keys never escape
+        // the canvas; without a movable selection they pan the viewport.
+        if (command || event.altKey) return
+        const step = event.shiftKey
+          ? CANVAS_KEY_PAN_SHIFT_STEP
+          : CANVAS_KEY_PAN_STEP
+        if (event.key === 'ArrowLeft') ctx.panBy(step, 0)
+        else if (event.key === 'ArrowRight') ctx.panBy(-step, 0)
+        else if (event.key === 'ArrowUp') ctx.panBy(0, step)
+        else ctx.panBy(0, -step)
+        handled()
+        return
+      }
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        if (command || event.altKey) return
+        // FR-CANVAS-155: right is the caret position after the block, left
+        // the end of the block above; with neither the canvas keeps focus.
+        if (event.key === 'ArrowRight') ctx.getOnBlockEnd()?.()
+        else ctx.getOnExit()?.(-1, true)
+        handled()
+        return
+      }
+      // Past the page's last block the caret stops after it (FR-CANVAS-155,
+      // FR-SECTION-029). At the edge of the page the key is left to the
+      // page.
+      if (
+        ctx.getOnExit()?.(event.key === 'ArrowUp' ? -1 : 1) === false &&
+        (event.key === 'ArrowUp' || ctx.getOnBlockEnd()?.() !== true)
+      ) {
+        return
+      }
       handled()
       return
     }
     if (command) {
       const key = event.key.toLowerCase()
       if (key === 'a') {
+        ctx.setEntered(true)
         ctx.setTool('select')
         ctx.setSelection(ctx.getObjects().map((object) => object.id))
         handled()
@@ -362,32 +412,34 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     }
     const single = ctx.getSingle()
     if (event.key === 'Enter' && single && single.shape !== 'arrow') {
+      ctx.setEntered(true)
       ctx.startEditing(single)
       handled()
       return
     }
-    const onenter = ctx.getOnEnter()
     if (
       event.key === 'Enter' &&
       !event.shiftKey &&
       selected.length === 0 &&
-      !ctx.getExpanded() &&
-      onenter
+      !ctx.getExpanded()
     ) {
-      // FR-CANVAS-155: Enter on the canvas starts a new line below it.
-      onenter()
+      // FR-CANVAS-224: Enter on an outer-focused canvas enters it for both
+      // writers and readers; while already entered it stays inside.
+      if (!ctx.getEntered()) ctx.setEntered(true)
       handled()
       return
     }
     const key = event.key.toLowerCase()
     if (key === ADD_PAGE_KEY && canWrite) {
       // FR-CANVAS-170: the key of "Add an object from a page".
+      ctx.setEntered(true)
       ctx.addFromPage()
       handled()
       return
     }
     if (key === INSERT_KEY && canWrite && ctx.canInsert()) {
       // FR-CANVAS-173: the key of Insert opens its menu, at its first item.
+      ctx.setEntered(true)
       ctx.openInsertMenu(true)
       handled()
       return

@@ -1,6 +1,6 @@
 # Canvas Block Specification
 
-Status: implemented (2026-12-08)
+Status: implemented (2026-12-09)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -65,7 +65,9 @@ list of a canvas is merged, and
 [DR-0044](../../../../../docs/design/0044-canvas-named-inks.md) for the
 named inks, and
 [DR-0057](../../../../../docs/design/0057-canvas-block-objects.md) for block
-objects; they build on
+objects, and
+[DR-0086](../../../../../docs/design/0086-opaque-block-focus-selection-and-canvas-entry.md)
+for distinct focus/selection states and two-level keyboard entry; they build on
 [DR-0014](../../../../../docs/design/0014-sectionless-page-blocks.md) and
 [DR-0023](../../../../../docs/design/0023-part-ownership.md).
 
@@ -146,18 +148,49 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-005** When a canvas has the focus, nothing is selected, and the
   viewer presses Arrow Up or Arrow Down, the system shall move the focus to the
   block above or below.
-- **FR-CANVAS-155** A canvas shall take part in the page's caret moves as an
-  image block does (`FR-IMAGE-029`): when the canvas has the focus and nothing
-  is selected, ArrowRight shall move the caret to the position after the
-  block (`FR-SECTION-010`, shown as in `FR-SECTION-050`), ArrowLeft shall move
-  it to the end of the block above (keeping the focus when there is none),
+- **FR-CANVAS-155** A canvas in its outer block-focused state (`FR-CANVAS-224`)
+  shall take part in the page's caret moves as an image block does
+  (`FR-IMAGE-029`): when the canvas has outer focus and is not entered,
+  ArrowRight shall move the caret to the position after the block
+  (`FR-SECTION-010`, shown as in `FR-SECTION-050`), ArrowLeft shall move it to
+  the end of the block above (keeping the focus when there is none), and
   ArrowDown on the page's last block shall move it to the position after the
-  block (`FR-SECTION-029`), and a writer's Enter shall add an empty text block
-  below the canvas with the caret in it. From the position after the block,
-  ArrowLeft and ArrowUp shall give the canvas the focus again
-  (`FR-SECTION-028`), and a press right of the canvas shall place the caret
-  there (`FR-SECTION-083`). While objects are selected, the keys keep their
-  canvas meaning.
+  block (`FR-SECTION-029`). From the position after the block, ArrowLeft and
+  ArrowUp shall give the canvas outer focus again (`FR-SECTION-028`), a press
+  right of the canvas shall place the caret there (`FR-SECTION-083`), and
+  Enter at the position after the block adds a new line below (`FR-SECTION-029`).
+  *(Amended by DR-0086: pressing Enter directly on an outer-focused canvas
+  enters the canvas per `FR-CANVAS-224` rather than adding a text block below.)*
+- **FR-CANVAS-224** (DR-0086) A canvas and a canvas view shall distinguish an
+  outer block-focused state from an active entered state:
+  - Arriving at the canvas via page arrow navigation, Tab, or exiting via
+    `Escape` shall focus the canvas at the outer block level with a crisp outer
+    focus outline (`>= 3:1` contrast, `Highlight` under forced colors), distinct
+    from the page selection tint (`FR-SECTION-143`).
+  - Pressing `Enter` with nothing selected in the outer block-focused state
+    (for both writers and readers), pressing or clicking inside the canvas
+    surface, using canvas toolbar/zoom/expand controls, or invoking a canvas
+    tool or selection shortcut shall enter the canvas (`entered`), rendering a
+    distinct active frame/border (with a `Highlight` border/outline fallback
+    under forced colors).
+  - Moving keyboard focus outside the canvas block shall clear the entered
+    state.
+- **FR-CANVAS-225** (DR-0086) While a canvas or canvas view is in its entered
+  state (or expanded full screen), plain and Shift-modified arrow keys shall
+  never escape the canvas to neighboring page blocks or block-edge carets: when
+  a writer has one or more objects selected, arrow keys shall nudge the
+  selection (`1px`, or `10px` with Shift, `FR-CANVAS-028`); otherwise (no
+  object selected, or a reader / canvas view), arrow keys shall pan the canvas
+  viewport in the pressed direction (`40px`, or `120px` with Shift) and stop
+  any active follow mode (`FR-CANVAS-066`).
+- **FR-CANVAS-226** (DR-0086) When the viewer presses `Escape` while inside a
+  canvas or canvas view (from the canvas surface or from toolbar, zoom, or
+  expand controls, after any inline text/value editor or embedded block-content
+  Escape per `FR-CANVAS-189`), the system shall unwind inner states in order:
+  open menu or style panel → active gesture → non-select tool → object
+  selection → full screen → exit the entered state back to the outer
+  block-focused state with focus on the canvas surface so subsequent arrow keys
+  navigate the page again.
 
 ### Objects are documents
 
@@ -900,14 +933,25 @@ style panel for the selection, and zoom controls in a corner.
 
 - `FR-CANVAS-155` — `PageSections.navigation.browser.test.ts` ("caret moves
   around a real canvas", with the harness's `realCanvas`) focuses a real
-  canvas between two paragraphs and presses ArrowRight, ArrowLeft, ArrowDown
-  on a last canvas, and Enter, comes back from the position after it with
-  ArrowLeft and ArrowUp, checks that a reader's Enter adds nothing, and
-  presses with a real pointer right of the real canvas and asserts the caret
-  is after it; `CanvasBlock.test.ts` asserts that the keys keep their canvas
-  meaning while an object is selected. The keys are handled in
-  `CanvasBlock.svelte` (`onblockend`, `onenter`), wired in `PageCanvas.svelte`
-  and `ViewCanvas.svelte`.
+  canvas between two paragraphs at the outer block-focused level and presses
+  ArrowRight, ArrowLeft, and ArrowDown on a last canvas, comes back from the
+  position after it with ArrowLeft and ArrowUp, verifies Enter at the block-end
+  caret adds a line below, and presses with a real pointer right of the real
+  canvas and asserts the caret is after it; `CanvasBlock.test.ts` verifies the
+  same outer-level callbacks (`onblockend`, `onexit`). Wired in
+  `PageCanvas.svelte` and `ViewCanvas.svelte`.
+- `FR-CANVAS-224`–`FR-CANVAS-226` — `CanvasBlock.test.ts` and
+  `PageSections.navigation.browser.test.ts` verify the complete keyboard-only
+  and click-to-enter flows on both writable canvases and read-only canvas views:
+  navigating onto the canvas with arrow keys lands in outer focus (outer focus
+  outline, `data-canvas-entered` absent), pressing `Enter` or clicking inside
+  enters the canvas (`data-canvas-entered` present, distinct active border),
+  arrow keys and `Shift+Arrow` pan the viewport (or nudge selected objects for
+  writers) without escaping the canvas, `Escape` unwinds menu → gesture → tool
+  → selection → full screen → exits entered state back to outer focus on
+  `.canvas-surface`, leaving the canvas via focusout clears entered state, and
+  arrow keys from outer focus resume page navigation; verified in the running
+  app on the "All features" page in Chromium and Firefox.
 - `FR-CANVAS-001` — `sectionCommands.test.ts` finds the command by an alias;
   `virtualSections.test.ts` keeps the `canvas` kind through the page document;
   running app: `/canvas` inserts the block.

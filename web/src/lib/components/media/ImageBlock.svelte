@@ -1,36 +1,7 @@
-<script module lang="ts">
-  /**
-   * FR-IMAGE-024, FR-IMAGE-028: every image block on the page follows the
-   * selection through one document listener, which looks at the selection
-   * once per change; a collapsed one (typing) selects no block.
-   */
-  type SelectionWatcher = (selection: Selection | null) => void
-
-  const selectionWatchers = new Set<SelectionWatcher>()
-
-  function selectionChanged(): void {
-    const selection = document.getSelection()
-    const ranged = selection !== null && !selection.isCollapsed ? selection : null
-    for (const watch of selectionWatchers) watch(ranged)
-  }
-
-  function watchSelection(watch: SelectionWatcher): () => void {
-    if (selectionWatchers.size === 0) {
-      document.addEventListener('selectionchange', selectionChanged)
-    }
-    selectionWatchers.add(watch)
-    return () => {
-      selectionWatchers.delete(watch)
-      if (selectionWatchers.size === 0) {
-        document.removeEventListener('selectionchange', selectionChanged)
-      }
-    }
-  }
-</script>
-
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import { blockSelectionState, watchSelection } from '@/lib/editor/blockSelection'
   import { rememberShownImage } from '@/lib/editor/shownImages'
   import {
     type BlobQueueEvent,
@@ -232,21 +203,6 @@
     layoutToggle?.focus({ preventScroll: true })
   }
 
-  /** A range around `node`, from just before it to just after it. */
-  function rangeAround(node: Node): Range {
-    const range = document.createRange()
-    range.selectNode(node)
-    return range
-  }
-
-  /** Whether `outer` reaches from before `inner` starts to after it ends. */
-  function encloses(outer: Range, inner: Range): boolean {
-    return (
-      outer.compareBoundaryPoints(Range.START_TO_START, inner) <= 0 &&
-      outer.compareBoundaryPoints(Range.END_TO_END, inner) >= 0
-    )
-  }
-
   $effect(() => {
     if (networkOnline) untrack(loader.reconnect)
   })
@@ -291,24 +247,9 @@
   // selection it paints, which the page editor's select all hides.
   $effect(() =>
     watchSelection((selection) => {
-      const element = figure
-      let covered = false
-      let shared = false
-      if (selection !== null && element?.parentNode) {
-        const own = rangeAround(element)
-        // A click selects the block's frame on the page, and nothing else.
-        const block = rangeAround(
-          element.closest('[data-section-widget-frame]') ?? element,
-        )
-        for (let index = 0; index < selection.rangeCount; index += 1) {
-          const range = selection.getRangeAt(index)
-          if (!encloses(range, own)) continue
-          covered = true
-          if (selection.rangeCount > 1 || !encloses(block, range)) shared = true
-        }
-      }
-      if (covered !== selected) selected = covered
-      if (shared !== inSelection) inSelection = shared
+      const state = blockSelectionState(figure, selection)
+      if (state.selected !== selected) selected = state.selected
+      if (state.inSelection !== inSelection) inSelection = state.inSelection
     }),
   )
 

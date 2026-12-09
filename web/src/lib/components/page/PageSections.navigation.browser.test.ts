@@ -2,9 +2,10 @@ import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import type { CanvasChange, CanvasObject } from '@/lib/models/canvas/canvas'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId, trySectionId } from '@/lib/models/ids'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { PageSectionEntry, ViewTarget } from '@/lib/models/types'
 
 /*
  * Requirements: arrow keys move through the page one section at a time, in
@@ -383,14 +384,60 @@ describe('PageSections caret moves around a real canvas', () => {
   const before = '0190a000-0000-7000-8000-000000000d01'
   const canvas = '0190a000-0000-7000-8000-000000000d02'
   const after = '0190a000-0000-7000-8000-000000000d03'
+  const sourceDoc = documentId('0190a000-0000-7000-8000-000000000d09')
+  const shapeId = documentId('0190a000-0000-7000-8000-000000000d10')
 
-  /** A real canvas between two paragraphs, or the page's last block. */
-  async function setup(options: { last?: boolean; pageCanWrite?: boolean } = {}) {
+  const sampleObject: CanvasObject = {
+    id: shapeId,
+    shape: 'rectangle',
+    x: 80,
+    y: 60,
+    width: 100,
+    height: 60,
+    text: 'Box',
+    fill: 'transparent',
+    stroke: 'ink',
+    stroke_width: 2,
+    stroke_style: 'solid',
+    corner: 'round',
+    text_align: 'center',
+    text_valign: 'middle',
+    scale: 1,
+    links: {},
+    locked: [],
+    start: null,
+    end: null,
+    start_anchor: null,
+    end_anchor: null,
+    points: [],
+    group: null,
+  }
+
+  /** A real canvas (or canvas view) between two paragraphs, or the page's last block. */
+  async function setup(
+    options: {
+      last?: boolean
+      pageCanWrite?: boolean
+      asView?: boolean
+      objects?: CanvasObject[]
+    } = {},
+  ) {
     const onAddSectionAfter = vi.fn()
+    const onCanvasChange = vi.fn<(changes: CanvasChange[]) => void>()
+    const targetCanvas = section('0190a000-0000-7000-8000-000000000d11', {
+      type: 'canvas',
+      canvas: { objects: [] },
+    })
+    const middle = options.asView
+      ? section(canvas, {
+          type: 'view',
+          view: { $ref: sourceDoc, block: targetCanvas.id },
+        })
+      : section(canvas, { type: 'canvas', canvas: { objects: [] } })
     const { container } = render(PageSectionsHarness, {
       sections: [
         section(before, { type: 'text', value: '<p>before the canvas</p>' }),
-        section(canvas, { type: 'canvas', canvas: { objects: [] } }),
+        middle,
         ...(options.last
           ? []
           : [section(after, { type: 'text', value: '<p>after the canvas</p>' })]),
@@ -398,6 +445,15 @@ describe('PageSections caret moves around a real canvas', () => {
       newSectionAfterKey: null,
       pageCanWrite: options.pageCanWrite ?? true,
       realCanvas: true,
+      canvasObjects: options.objects ?? [],
+      onCanvasChange,
+      resolveView: options.asView
+        ? (): ViewTarget => ({
+            status: 'ready',
+            block: targetCanvas,
+            content: null,
+          })
+        : undefined,
       onAddSectionAfter,
     })
     // Margins beside the text column, as the app's page has.
@@ -409,12 +465,25 @@ describe('PageSections caret moves around a real canvas', () => {
       if (!found) throw new Error('canvas surface missing')
       return found
     })
+    const root = surface.closest<HTMLElement>('.canvas-root')
+    const world = surface.querySelector<HTMLElement>('.canvas-world')
+    if (!root || !world) throw new Error('canvas root/world missing')
     await waitFor(() =>
       expect(
         container.querySelector(`[data-flow-editor] [data-page-section="${before}"] p`),
       ).not.toBeNull(),
     )
-    return { container, surface, onAddSectionAfter }
+    return { container, surface, root, world, onAddSectionAfter, onCanvasChange }
+  }
+
+  function parseTranslate(world: HTMLElement): { x: number; y: number } {
+    const match =
+      /translate\((-?\d+(?:\.\d+)?)px(?:,\s*(-?\d+(?:\.\d+)?)px)?\)/.exec(
+        world.style.transform,
+      )
+    return match
+      ? { x: Number(match[1]), y: Number(match[2] ?? 0) }
+      : { x: 0, y: 0 }
   }
 
   function caretAfterCanvas(): HTMLElement | null {
@@ -436,8 +505,8 @@ describe('PageSections caret moves around a real canvas', () => {
     return range.toString()
   }
 
-  // FR-CANVAS-155, FR-SECTION-028
-  it('moves the caret right of a canvas, back into it, to the block above, and adds a line on Enter', async () => {
+  // FR-CANVAS-155, FR-SECTION-028, FR-SECTION-029
+  it('moves the caret right of a canvas, back into it, to the block above, and adds a line from block-end', async () => {
     const { surface, onAddSectionAfter } = await setup()
 
     surface.focus()
@@ -445,7 +514,12 @@ describe('PageSections caret moves around a real canvas', () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(caretAfterCanvas()),
     )
-    // From the caret after it, left and up give the canvas the focus again.
+    // Enter at the block-end caret still starts a new line below the canvas.
+    await userEvent.keyboard('{Enter}')
+    expect(onAddSectionAfter).toHaveBeenCalledTimes(1)
+    expect(onAddSectionAfter).toHaveBeenLastCalledWith(canvas)
+
+    // From the caret after it, left and up give the canvas outer focus again.
     for (const key of ['{ArrowLeft}', '{ArrowUp}']) {
       caretAfterCanvas()?.focus()
       await userEvent.keyboard(key)
@@ -463,12 +537,6 @@ describe('PageSections caret moves around a real canvas', () => {
     surface.focus()
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(textBeforeCaret(after)).not.toBeNull())
-
-    // A writer's Enter starts a new line below the canvas.
-    surface.focus()
-    await userEvent.keyboard('{Enter}')
-    expect(onAddSectionAfter).toHaveBeenCalledTimes(1)
-    expect(onAddSectionAfter).toHaveBeenLastCalledWith(canvas)
   })
 
   // FR-CANVAS-155, FR-SECTION-029
@@ -483,17 +551,188 @@ describe('PageSections caret moves around a real canvas', () => {
     await waitFor(() => expect(document.activeElement).toBe(surface))
   })
 
-  // FR-CANVAS-155
-  it('moves a reader with the arrows but adds nothing on Enter', async () => {
-    const { surface, onAddSectionAfter } = await setup({ pageCanWrite: false })
+  // FR-CANVAS-155, FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226
+  it('lets a reader enter the canvas with Enter, pan with arrows, and exit with Escape', async () => {
+    const { surface, root, world, onAddSectionAfter } = await setup({
+      pageCanWrite: false,
+    })
     expect(caretAfterCanvas()).toBeNull()
     surface.focus()
     // A reader has no caret after the block: the canvas keeps the focus.
     await userEvent.keyboard('{ArrowRight}')
     expect(document.activeElement).toBe(surface)
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+    // Enter enters the canvas without adding a page block.
     await userEvent.keyboard('{Enter}')
     expect(onAddSectionAfter).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(surface)
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    const origin = parseTranslate(world)
+    await userEvent.keyboard('{ArrowRight}')
+    expect(parseTranslate(world)).toEqual({ x: origin.x - 40, y: origin.y })
+    expect(document.activeElement).toBe(surface)
+    await userEvent.keyboard('{Escape}')
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+    expect(document.activeElement).toBe(surface)
+    // Once exited, ArrowDown leaves the canvas for the next block.
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).not.toBe(surface))
+  })
+
+  // FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226, FR-SECTION-143, FR-SECTION-144
+  it('enters and exits a canvas using only the keyboard without escaping while entered', async () => {
+    const { container, surface, root, world, onCanvasChange } = await setup({
+      objects: [sampleObject],
+    })
+    const beforeParagraph = container.querySelector<HTMLElement>(
+      `[data-flow-editor] [data-page-section="${before}"] p`,
+    )
+    if (!beforeParagraph) throw new Error('before paragraph missing')
+
+    // Start in text above and move onto the canvas with ArrowDown (outer level).
+    await userEvent.click(beforeParagraph)
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+    // Outer focus shows a solid focus outline and no selection tint.
+    expect(getComputedStyle(root).outlineStyle).toBe('solid')
+    expect(
+      root.closest('.page-block-content')?.hasAttribute('data-in-selection'),
+    ).toBe(false)
+
+    // ArrowUp from outer level returns to text above; ArrowDown returns to outer canvas.
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(textBeforeCaret(before)).not.toBeNull())
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+
+    // Enter enters the canvas: switches from outer outline to entered frame.
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(root.hasAttribute('data-canvas-entered')).toBe(true),
+    )
+    expect(getComputedStyle(root).outlineStyle).toBe('none')
+
+    // Pan with all four arrows and Shift+Arrow: viewport moves, focus never escapes,
+    // and arrowTrail never hijacks opposite directions.
+    const start = parseTranslate(world)
+    await userEvent.keyboard('{ArrowRight}')
+    expect(parseTranslate(world)).toEqual({ x: start.x - 40, y: start.y })
+    expect(document.activeElement).toBe(surface)
+
+    await userEvent.keyboard('{ArrowDown}')
+    expect(parseTranslate(world)).toEqual({ x: start.x - 40, y: start.y - 40 })
+    expect(document.activeElement).toBe(surface)
+
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(parseTranslate(world)).toEqual({ x: start.x, y: start.y - 40 })
+    expect(document.activeElement).toBe(surface)
+
+    await userEvent.keyboard('{ArrowUp}')
+    expect(parseTranslate(world)).toEqual({ x: start.x, y: start.y })
+    expect(document.activeElement).toBe(surface)
+
+    await userEvent.keyboard('{Shift>}{ArrowRight}{/Shift}')
+    expect(parseTranslate(world)).toEqual({ x: start.x - 120, y: start.y })
+    expect(document.activeElement).toBe(surface)
+
+    // Select object with Ctrl+A, nudge with ArrowRight, then unwind with two Escapes.
+    const beforeNudge = parseTranslate(world)
+    await userEvent.keyboard('{Control>}a{/Control}')
+    await userEvent.keyboard('{ArrowRight}')
+    expect(parseTranslate(world)).toEqual(beforeNudge)
+    expect(document.activeElement).toBe(surface)
+
+    // First Escape clears object selection and flushes the nudge, staying entered.
+    await userEvent.keyboard('{Escape}')
+    expect(onCanvasChange).toHaveBeenCalledWith([
+      { id: shapeId, values: { x: 81, y: 60 } },
+    ])
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    expect(document.activeElement).toBe(surface)
+    // Arrows still pan rather than escaping.
+    await userEvent.keyboard('{ArrowDown}')
+    expect(parseTranslate(world)).toEqual({
+      x: beforeNudge.x,
+      y: beforeNudge.y - 40,
+    })
+    expect(document.activeElement).toBe(surface)
+
+    // Second Escape exits back to outer block focus.
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(root.hasAttribute('data-canvas-entered')).toBe(false),
+    )
+    expect(document.activeElement).toBe(surface)
+    expect(getComputedStyle(root).outlineStyle).toBe('solid')
+
+    // Outer arrow navigation resumes cleanly to blocks above and below.
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(textBeforeCaret(before)).not.toBeNull())
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(textBeforeCaret(after)).not.toBeNull())
+  })
+
+  // FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226, FR-SECTION-144
+  it('enters and exits a read-only canvas view using only the keyboard', async () => {
+    const { container, surface, root, world } = await setup({
+      asView: true,
+      objects: [sampleObject],
+    })
+    const beforeParagraph = container.querySelector<HTMLElement>(
+      `[data-flow-editor] [data-page-section="${before}"] p`,
+    )
+    if (!beforeParagraph) throw new Error('before paragraph missing')
+
+    await userEvent.click(beforeParagraph)
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(root.hasAttribute('data-canvas-entered')).toBe(true),
+    )
+    const start = parseTranslate(world)
+    await userEvent.keyboard('{ArrowRight}{ArrowDown}')
+    expect(parseTranslate(world)).toEqual({ x: start.x - 40, y: start.y - 40 })
+    expect(document.activeElement).toBe(surface)
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(root.hasAttribute('data-canvas-entered')).toBe(false),
+    )
+    expect(document.activeElement).toBe(surface)
+
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(textBeforeCaret(after)).not.toBeNull())
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(textBeforeCaret(before)).not.toBeNull())
+  })
+
+  // FR-CANVAS-224, FR-CANVAS-225, FR-CANVAS-226
+  it('clicking inside a canvas enters it so arrow keys stay captured until Escape', async () => {
+    const { surface, root, world } = await setup()
+    await userEvent.click(surface, { position: { x: 40, y: 80 } })
+    await waitFor(() => expect(document.activeElement).toBe(surface))
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+
+    const start = parseTranslate(world)
+    await userEvent.keyboard('{ArrowUp}{ArrowDown}{ArrowLeft}{ArrowRight}')
+    expect(document.activeElement).toBe(surface)
+    expect(parseTranslate(world)).toEqual(start)
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(root.hasAttribute('data-canvas-entered')).toBe(false),
+    )
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(textBeforeCaret(before)).not.toBeNull())
   })
 
   // FR-CANVAS-155, FR-SECTION-083

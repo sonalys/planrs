@@ -116,6 +116,19 @@
   outline-offset: 2px;
 }
 
+.page-block-content[data-in-selection] .link-card:has(.card-link:focus-visible) {
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  .link-card:has(.card-link:focus-visible),
+  .link-card-actions > button:focus-visible,
+  .link-copy-button:focus-visible,
+  .link-layout-choice button:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
 .link-card:has(.card-link:hover) {
   border-color: var(--border-strong);
   background: var(--hover);

@@ -17,6 +17,7 @@
     refuseBlockCaretInput,
     showBlockCaret,
   } from '@/lib/editor/blockCaret'
+  import { opaqueBlockSelection } from '@/lib/editor/blockSelection'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type {
     ColumnId,
@@ -448,6 +449,7 @@
     class="page-block-content"
     data-focus-key={entry.id}
     inert={pageReorderMode}
+    use:opaqueBlockSelection
   >
     <BlockPlaceholder
       type={entry.type}
@@ -515,6 +517,7 @@
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
+        use:opaqueBlockSelection
       >
         {#if readOnlyView}
           {@render viewSourceBanner(section, viewTarget)}
@@ -623,6 +626,7 @@
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
+        use:opaqueBlockSelection={!showsTextView}
       >
         {@render viewSourceBanner(section, viewTarget)}
         {#if viewTarget?.status === 'loading'}
@@ -737,6 +741,7 @@
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
+        use:opaqueBlockSelection
       >
         {@render canvasBlock?.(section)}
       </div>
@@ -840,6 +845,7 @@
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
+        use:opaqueBlockSelection
       >
         <LinkBlock
           link={section.link}
@@ -899,6 +905,7 @@
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
+        use:opaqueBlockSelection
         onpointerdowncapture={() => activateTableSection(section.id)}
         onfocusincapture={() => activateTableSection(section.id)}
       >
