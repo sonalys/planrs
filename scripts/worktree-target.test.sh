@@ -85,22 +85,33 @@ chmod +x "$fake_bin/sccache"
 main_env=$(
   env -i PATH="$fake_bin:/usr/bin:/bin" HOME="$HOME" \
     PLANRS_CARGO_DEFAULT_TARGET="$cargo_default" \
-    bash -c '. "$1/scripts/worktree-env.sh"; printf "%s|%s|%s|%s" "${CARGO_TARGET_DIR:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_DIR:-}" "${SCCACHE_CACHE_SIZE:-}"' \
+    bash -c '. "$1/scripts/worktree-env.sh"; printf "%s|%s|%s|%s|%s" "${CARGO_TARGET_DIR:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_DIR:-}" "${SCCACHE_CACHE_SIZE:-}" "${CARGO_INCREMENTAL:-}"' \
     _ "$main_wt"
 )
-assert_eq "worktree-env main enables sccache" \
+assert_eq "worktree-env main enables sccache + CARGO_INCREMENTAL=0" \
   "$main_env" \
-  "|$fake_bin/sccache|$build_root/sccache|25G"
+  "|$fake_bin/sccache|$build_root/sccache|25G|0"
 
 wt_env=$(
   env -i PATH="$fake_bin:/usr/bin:/bin" HOME="$HOME" \
     PLANRS_CARGO_DEFAULT_TARGET="$cargo_default" \
-    bash -c '. "$1/scripts/worktree-env.sh"; printf "%s|%s|%s|%s" "${CARGO_TARGET_DIR:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_DIR:-}" "${SCCACHE_CACHE_SIZE:-}"' \
+    bash -c '. "$1/scripts/worktree-env.sh"; printf "%s|%s|%s|%s|%s" "${CARGO_TARGET_DIR:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_DIR:-}" "${SCCACHE_CACHE_SIZE:-}" "${CARGO_INCREMENTAL:-}"' \
     _ "$wt_a"
 )
-assert_eq "worktree-env linked sets target + sccache" \
+assert_eq "worktree-env linked sets target + sccache + CARGO_INCREMENTAL=0" \
   "$wt_env" \
-  "$cargo_default/planrs-worktrees/wt-alpha|$fake_bin/sccache|$build_root/sccache|25G"
+  "$cargo_default/planrs-worktrees/wt-alpha|$fake_bin/sccache|$build_root/sccache|25G|0"
+
+inc_override_env=$(
+  env -i PATH="$fake_bin:/usr/bin:/bin" HOME="$HOME" \
+    PLANRS_CARGO_DEFAULT_TARGET="$cargo_default" \
+    CARGO_INCREMENTAL="1" \
+    bash -c '. "$1/scripts/worktree-env.sh"; printf "%s" "${CARGO_INCREMENTAL:-}"' \
+    _ "$wt_a"
+)
+assert_eq "worktree-env respects explicit CARGO_INCREMENTAL override" \
+  "$inc_override_env" \
+  "1"
 
 disabled_env=$(
   env -i PATH="$fake_bin:/usr/bin:/bin" HOME="$HOME" \
@@ -191,10 +202,11 @@ wasm_key=$(
   PATH="$fake_wasm_bin:/usr/bin:/bin" bash -c '
     cd "$1"
     {
-      printf "v1\n"
+      printf "v2\n"
+      printf "profile=%s\n" "wasm-dev"
       printf "rustc=%s\n" "$(rustc --version --verbose)"
       printf "wasm-bindgen=%s\n" "$(wasm-bindgen --version)"
-      printf "wasm-opt=%s\n" "none"
+      printf "wasm-opt=%s\n" "skipped"
       printf "RUSTFLAGS=\nCARGO_ENCODED_RUSTFLAGS=\n"
       sha256sum scripts/session-build.sh
       printf "%s\n" Cargo.lock Cargo.toml crates/planrs-api/src/lib.rs crates/planrs-wasm/src/lib.rs | LC_ALL=C sort -u | xargs -d "\n" sha256sum

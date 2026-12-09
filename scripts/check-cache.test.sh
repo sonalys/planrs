@@ -121,11 +121,11 @@ assert_eq "server-only crate edit affects only Rust checks" \
   "fmt-check,machete,clippy,test,"
 git -C "$wt" checkout -- crates/planrs-plugins/src/lib.rs
 
-# 4. Shared WASM Rust edit -> Rust + WASM-dependent web checks.
+# 4. Shared WASM Rust edit -> Rust + clippy-wasm + WASM-dependent web checks.
 printf '\n// wasm edit\n' >>"$wt/crates/planrs-wasm/src/lib.rs"
-assert_eq "WASM crate affects Rust + web-check/test/build" \
+assert_eq "WASM crate affects Rust + clippy-wasm + web-check/test/build" \
   "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
-  "fmt-check,machete,clippy,web-check,test,web-test,web-build,"
+  "fmt-check,machete,clippy,clippy-wasm,web-check,test,web-test,web-build,"
 git -C "$wt" checkout -- crates/planrs-wasm/src/lib.rs
 
 # 5. Web-only edit -> web checks only (no Rust!).
@@ -145,11 +145,14 @@ k_web_after=$(bash "$wt/scripts/check-cache.sh" key web-test)
 assert_eq "web spec edit does not invalidate web-test key" "$k_web_after" "$k_web_before"
 git -C "$wt" checkout -- web/src/app.spec.md
 
-# 7. Server-only edits (src/* and server-only crates) do NOT change web-test key, while WASM crate edits DO!
+# 7. Server-only edits (src/* and server-only crates) do NOT change web-test or clippy-wasm keys, while WASM crate edits DO!
 k_before=$(bash "$wt/scripts/check-cache.sh" key web-test)
+k_wasm_clippy_before=$(bash "$wt/scripts/check-cache.sh" key clippy-wasm)
 printf '\n// server change\n' >>"$wt/src/controller/mod.rs"
 assert_eq "server-only edit preserves web-test key" \
   "$(bash "$wt/scripts/check-cache.sh" key web-test)" "$k_before"
+assert_eq "server-only edit preserves clippy-wasm key" \
+  "$(bash "$wt/scripts/check-cache.sh" key clippy-wasm)" "$k_wasm_clippy_before"
 git -C "$wt" checkout -- src/controller/mod.rs
 
 printf '\n// root lib change\n' >>"$wt/src/lib.rs"
@@ -165,6 +168,8 @@ git -C "$wt" checkout -- crates/planrs-plugins/src/lib.rs
 printf '\n// wasm change\n' >>"$wt/crates/planrs-wasm/src/lib.rs"
 assert_neq "WASM edit invalidates web-test key" \
   "$(bash "$wt/scripts/check-cache.sh" key web-test)" "$k_before"
+assert_neq "WASM edit invalidates clippy-wasm key" \
+  "$(bash "$wt/scripts/check-cache.sh" key clippy-wasm)" "$k_wasm_clippy_before"
 git -C "$wt" checkout -- crates/planrs-wasm/src/lib.rs
 
 # 7b. T-M2: any *.md edit (including web/README.md and crates/*/README.md) and
@@ -332,18 +337,18 @@ chmod +x "$par_runner"
 
 : >"$par_log"
 t0=$(date +%s%3N)
-par_out=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,web-lint,spec-check)
+par_out=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,clippy-wasm,web-lint,spec-check)
 t1=$(date +%s%3N)
 par_ms=$((t1 - t0))
-assert_contains "parallel run reports 3 lanes" "$par_out" "running 3 lane(s) in parallel"
-assert_contains "parallel run completed all 3" "$par_out" "0 cached, 3 run"
+assert_contains "parallel run reports 4 lanes" "$par_out" "running 4 lane(s) in parallel"
+assert_contains "parallel run completed all 4" "$par_out" "0 cached, 4 run"
 if ((par_ms >= 650)); then
-  printf 'FAIL [parallel lanes ran sequentially]: took %dms (expected <650ms for three 250ms lanes)\n' "$par_ms" >&2
+  printf 'FAIL [parallel lanes ran sequentially]: took %dms (expected <650ms for four 250ms lanes)\n' "$par_ms" >&2
   fail=1
 fi
-# Second run hits all 3 from cache.
-par_hit=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,web-lint,spec-check)
-assert_contains "second run hits all 3 parallel checks" "$par_hit" "3 cached, 0 run"
+# Second run hits all 4 from cache.
+par_hit=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,clippy-wasm,web-lint,spec-check)
+assert_contains "second run hits all 4 parallel checks" "$par_hit" "4 cached, 0 run"
 
 # Failing check in one parallel lane does not cache that check, while passing sibling is cached.
 printf 'clippy' >"$par_fail"

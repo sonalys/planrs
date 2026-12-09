@@ -418,8 +418,7 @@ cmd_land() {
   fi
 }
 
-print_status_locked() {
-  prune_dead_entries_locked
+print_status_body() {
   local entries=("$entries_dir"/*.entry)
   echo "queue_dir: $qdir"
   if ((${#entries[@]} == 0)); then
@@ -444,9 +443,26 @@ print_status_locked() {
   fi
 }
 
+print_status_locked() {
+  prune_dead_entries_locked
+  print_status_body
+}
+
 cmd_status() {
-  init_queue_dirs
-  with_queue_lock print_status_locked
+  qdir=$(queue_base_dir)
+  entries_dir="$qdir/entries"
+  lock_file="$qdir/queue.lock"
+  seq_file="$qdir/next_seq"
+  history_file="$qdir/history.log"
+  if [[ -w $qdir || (! -e $qdir && -w $(dirname "$qdir")) ]]; then
+    mkdir -p "$entries_dir"
+    with_queue_lock print_status_locked
+  elif [[ -d $qdir ]]; then
+    print_status_body
+  else
+    echo "queue_dir: $qdir"
+    echo "queue: empty"
+  fi
 }
 
 cmd_clear_stale() {

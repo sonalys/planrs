@@ -212,8 +212,9 @@ git -C "$wt_fifo" commit -q -m "fifo"
 # the queue while the synthetic head holder is still alive.
 (cd "$wt_fifo" && PLANRS_CHECK_RUNNER="$overlap_runner" bash scripts/check-cache.sh run --base main >/dev/null)
 
-# Spawn a short-lived background process holding sequence #0 in the queue.
-sleep 0.8 &
+# Spawn a background holder occupying sequence #0 until feat/fifo observes it
+# in the queue, avoiding timing flakes under heavy CPU load.
+sleep 30 &
 holder_pid=$!
 read -r _stat_line <"/proc/$holder_pid/stat"
 read -ra _stat_fields <<<"${_stat_line##*)}"
@@ -230,8 +231,21 @@ ENQUEUED_AT=2026-12-08T00:00:00Z
 UPDATED_AT=2026-12-08T00:00:00Z
 EOF
 
-fifo_out=$(cd "$wt_fifo" && PLANRS_CHECK_RUNNER="$overlap_runner" bash scripts/merge-queue.sh land 2>&1)
-wait "$holder_pid" || true
+fifo_log="$tmp/fifo.log"
+: >"$fifo_log"
+(cd "$wt_fifo" && PLANRS_CHECK_RUNNER="$overlap_runner" bash scripts/merge-queue.sh land >"$fifo_log" 2>&1) &
+fifo_pid=$!
+for _ in $(seq 1 200); do
+  if grep -q "waiting at position 2/2 (head: feat/in-flight \[verifying\])" "$fifo_log" 2>/dev/null; then
+    break
+  fi
+  kill -0 "$fifo_pid" 2>/dev/null || break
+  sleep 0.05
+done
+kill "$holder_pid" 2>/dev/null || true
+wait "$holder_pid" 2>/dev/null || true
+wait "$fifo_pid"
+fifo_out=$(cat "$fifo_log")
 assert_contains "fifo waiter observed head" "$fifo_out" "waiting at position 2/2 (head: feat/in-flight [verifying])"
 assert_contains "fifo waiter landed after holder exited" "$fifo_out" "landed 'feat/fifo'"
 

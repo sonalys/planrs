@@ -17,7 +17,7 @@
 
 set -euo pipefail
 
-CACHE_SCHEMA="v2"
+CACHE_SCHEMA="v3"
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
@@ -28,6 +28,7 @@ ALL_CHECKS=(
   fmt-check
   machete
   clippy
+  clippy-wasm
   install-test
   script-test
   web-check
@@ -162,6 +163,12 @@ check_key() {
           plugins/index plugins/published plugins/fixture/dist \
           README.md web/src/lib/api/wire.vectors.json
         ;;
+      clippy-wasm)
+        printf 'rustc=%s\n' "$(rustc --version --verbose 2>/dev/null || echo none)"
+        printf 'clippy=%s\n' "$(cargo clippy --version 2>/dev/null || echo none)"
+        printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
+        hash_pathspecs clippy.toml "${WASM_RUST_SPECS[@]}"
+        ;;
       test)
         printf 'rustc=%s\n' "$(rustc --version --verbose 2>/dev/null || echo none)"
         printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
@@ -170,7 +177,7 @@ check_key() {
         printf 'has_planrs_pg=%s\n' "$([[ -n ${PLANRS_TEST_DATABASE_URL:-} ]] && echo 1 || echo 0)"
         printf 'has_authz_pg=%s\n' "$([[ -n ${AUTHZ_POSTGRES_URL:-} ]] && echo 1 || echo 0)"
         hash_pathspecs \
-          Cargo.toml Cargo.lock .cargo \
+          Cargo.toml Cargo.lock .cargo scripts/cargo-test-parallel.sh \
           src crates tests migrations wit fixtures \
           plugins/index plugins/published plugins/fixture/dist \
           README.md web/src/lib/api/wire.vectors.json
@@ -190,6 +197,7 @@ check_key() {
           scripts/worktree-env.sh \
           scripts/worktree-new.sh \
           scripts/cargo \
+          scripts/cargo-test-parallel.sh \
           scripts/session-build.sh \
           scripts/web-install.sh \
           scripts/check-cache.sh \
@@ -347,7 +355,7 @@ affected_checks() {
         add_checks web-check web-lint web-cache web-deadcode web-test web-build
         ;;
       clippy.toml)
-        add_checks clippy
+        add_checks clippy clippy-wasm
         ;;
       rustfmt.toml | .rustfmt.toml)
         add_checks fmt-check
@@ -359,24 +367,27 @@ affected_checks() {
         add_checks fmt-check clippy machete test
         ;;
       Cargo.toml)
-        add_checks fmt-check clippy machete script-test test web-check web-test web-build
+        add_checks fmt-check clippy clippy-wasm machete script-test test web-check web-test web-build
         ;;
       Cargo.lock | .cargo/* | \
       crates/authz/* | crates/planrs-api/* | crates/planrs-auth/* | \
       crates/planrs-automation/* | crates/planrs-crdt/* | \
       crates/planrs-local-graphql/* | crates/planrs-richtext/* | \
       crates/planrs-wasm/*)
-        add_checks fmt-check clippy machete test web-check web-test web-build
+        add_checks fmt-check clippy clippy-wasm machete test web-check web-test web-build
         ;;
       crates/*)
         # Conservative fallback for any newly added crate until classified.
-        add_checks fmt-check clippy machete script-test test web-check web-test web-build
+        add_checks fmt-check clippy clippy-wasm machete script-test test web-check web-test web-build
         ;;
       scripts/install.sh | scripts/install.test.sh | compose.yaml)
         add_checks install-test
         ;;
       scripts/session-build.sh | scripts/web-install.sh)
         add_checks script-test web-check web-test web-build
+        ;;
+      scripts/cargo-test-parallel.sh)
+        add_checks script-test test
         ;;
       scripts/worktree-target.sh | scripts/worktree-env.sh | scripts/worktree-new.sh | scripts/cargo | \
       scripts/check-cache.sh | scripts/merge-queue.sh | scripts/agent-guard-main.sh | \
@@ -424,6 +435,7 @@ cleanup_lane_tmp() {
 check_lane() {
   case "$1" in
     fmt-check | machete | clippy | test) printf 'rust\n' ;;
+    clippy-wasm) printf 'wasm\n' ;;
     web-check | web-lint | web-cache | web-deadcode | web-test | web-build) printf 'web\n' ;;
     *) printf 'misc\n' ;;
   esac
@@ -435,24 +447,55 @@ execute_check() {
     "$PLANRS_CHECK_RUNNER" "$check"
     return $?
   fi
-  # Ensure web-check/web-build have web deps & WASM bindings when running solo.
-  if [[ $check == web-check || $check == web-build ]]; then
-    ((web_deps_ready)) || bash "$root/scripts/web-install.sh"
-    ((wasm_ready)) || bash "$root/scripts/session-build.sh" wasm --if-stale
-  fi
-  make --no-print-directory -C "$root" "$check"
+  # Ensure web-check/web-build/web-test have web deps & WASM bindings when running.
+  case "$check" in
+    web-check | web-test | web-build)
+      if ((web_deps_ready == 0)); then
+        bash "$root/scripts/web-install.sh"
+        web_deps_ready=1
+      fi
+      if ((wasm_ready == 0)); then
+        bash "$root/scripts/session-build.sh" wasm --if-stale
+        wasm_ready=1
+      fi
+      ;;
+  esac
+  case "$check" in
+    clippy)
+      make --no-print-directory -C "$root" clippy-native
+      ;;
+    *)
+      make --no-print-directory -C "$root" "$check"
+      ;;
+  esac
 }
 
 run_one_check() {
-  local cdir=$1 c=$2 key=$3
-  local t0 t1 elapsed_ms
-  printf 'check-cache: RUN  %-14s (%s)\n' "$c" "${key:0:12}"
+  local cdir=$1 c=$2 key=$3 status_fd=${4:-1} log_file=${5:-}
+  local t0 t1 elapsed_ms rc=0
+  printf 'check-cache: RUN  %-14s (%s)\n' "$c" "${key:0:12}" >&"$status_fd"
   t0=$(date +%s%3N)
-  execute_check "$c"
+  if [[ -n $log_file ]]; then
+    execute_check "$c" >"$log_file" 2>&1 || rc=$?
+  else
+    execute_check "$c" || rc=$?
+  fi
   t1=$(date +%s%3N)
   elapsed_ms=$((t1 - t0))
+  if ((rc != 0)); then
+    printf 'check-cache: FAIL %-14s (%s, %dms, exit=%d)\n' "$c" "${key:0:12}" "$elapsed_ms" "$rc" >&"$status_fd"
+    if [[ -n $log_file && -s $log_file ]]; then
+      printf -- '--- output of %s ---\n' "$c" >&2
+      cat "$log_file" >&2
+      printf -- '--- end %s ---\n' "$c" >&2
+    fi
+    return "$rc"
+  fi
   store_cache_hit "$cdir" "$c" "$key" "$elapsed_ms"
-  printf 'check-cache: PASS %-14s (%s, %dms)\n' "$c" "${key:0:12}" "$elapsed_ms"
+  printf 'check-cache: PASS %-14s (%s, %dms)\n' "$c" "${key:0:12}" "$elapsed_ms" >&"$status_fd"
+  if [[ -n $log_file && ${PLANRS_CHECK_VERBOSE:-0} == 1 && -s $log_file ]]; then
+    cat "$log_file" >&"$status_fd"
+  fi
 }
 
 store_cache_hit() {
@@ -542,8 +585,8 @@ cmd_run() {
   local hits=0 ran=0 key entry
   local -A key_of=()
   local -a misses=()
-  local -a rust_lane=() web_lane=() misc_lane=()
-  local needs_web_deps=0 needs_wasm=0
+  local -a rust_lane=() wasm_lane=() web_lane=() misc_lane=()
+  local needs_web_deps=0
 
   for c in "${checks[@]}"; do
     key=$(check_key "$c")
@@ -567,16 +610,13 @@ cmd_run() {
     misses+=("$c")
     case "$(check_lane "$c")" in
       rust) rust_lane+=("$c") ;;
+      wasm) wasm_lane+=("$c") ;;
       web) web_lane+=("$c") ;;
       misc) misc_lane+=("$c") ;;
     esac
     case "$c" in
-      wire-check | web-lint | web-cache | web-deadcode)
+      wire-check | web-lint | web-cache | web-deadcode | web-check | web-test | web-build)
         needs_web_deps=1
-        ;;
-      web-check | web-test | web-build)
-        needs_web_deps=1
-        needs_wasm=1
         ;;
     esac
   done
@@ -593,6 +633,7 @@ cmd_run() {
 
   local active_lanes=0
   ((${#rust_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
+  ((${#wasm_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
   ((${#web_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
   ((${#misc_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
 
@@ -605,34 +646,33 @@ cmd_run() {
     return 0
   fi
 
-  # Prepare shared web dependencies and WASM artifacts once before spawning
-  # parallel lanes so Rust, Web, and wire-check never contend on bun or Cargo.
-  if [[ -z ${PLANRS_CHECK_RUNNER:-} ]]; then
-    if ((needs_web_deps)); then
-      bash "$root/scripts/web-install.sh"
-      web_deps_ready=1
-    fi
-    if ((needs_wasm)); then
-      bash "$root/scripts/session-build.sh" wasm --if-stale
-      wasm_ready=1
-    fi
+  # Sync web node_modules once up front (~170ms when warm) so web and wire-check
+  # never race bun install; WASM builds run inside the web lane in its own
+  # wasm-target subdir so rust and misc lanes start immediately.
+  if [[ -z ${PLANRS_CHECK_RUNNER:-} ]] && ((needs_web_deps)); then
+    bash "$root/scripts/web-install.sh"
+    web_deps_ready=1
   fi
 
   lane_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/planrs-check-lanes.XXXXXX")
   trap cleanup_lane_tmp EXIT
 
+  # Stream live RUN/PASS/FAIL lines on fd 3 while buffering per-check output.
+  exec 3>&1
+
   local -a lane_names=() lane_pids=() lane_logs=()
   spawn_lane() {
     local name=$1
     shift
-    local log="$lane_tmp_dir/$name.log"
+    local log="$lane_tmp_dir/$name.err"
     (
       set -euo pipefail
-      local item
+      local item item_log
       for item in "$@"; do
-        run_one_check "$cdir" "$item" "${key_of[$item]}"
+        item_log="$lane_tmp_dir/${name}-${item}.log"
+        run_one_check "$cdir" "$item" "${key_of[$item]}" 3 "$item_log"
       done
-    ) >"$log" 2>&1 &
+    ) 2>"$log" &
     lane_names+=("$name")
     lane_pids+=("$!")
     lane_logs+=("$log")
@@ -641,20 +681,22 @@ cmd_run() {
   printf 'check-cache: running %d lane(s) in parallel (%d check(s) to run)\n' "$active_lanes" "${#misses[@]}"
   ((${#misc_lane[@]} > 0)) && spawn_lane misc "${misc_lane[@]}"
   ((${#web_lane[@]} > 0)) && spawn_lane web "${web_lane[@]}"
+  ((${#wasm_lane[@]} > 0)) && spawn_lane wasm "${wasm_lane[@]}"
   ((${#rust_lane[@]} > 0)) && spawn_lane rust "${rust_lane[@]}"
 
   local failed=0 i rc
   for ((i = 0; i < ${#lane_pids[@]}; i++)); do
     rc=0
     wait "${lane_pids[$i]}" || rc=$?
-    if [[ -s ${lane_logs[$i]} ]]; then
-      cat "${lane_logs[$i]}"
-    fi
     if ((rc != 0)); then
       failed=$rc
+      if [[ -s ${lane_logs[$i]} ]]; then
+        cat "${lane_logs[$i]}" >&2
+      fi
     fi
   done
 
+  exec 3>&-
   cleanup_lane_tmp
   lane_tmp_dir=''
   trap - EXIT

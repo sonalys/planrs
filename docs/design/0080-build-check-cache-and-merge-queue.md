@@ -200,3 +200,41 @@ executed independent stacks serially while `main` advanced concurrently:
 - **`session-build.sh` cleanup trap**: `wasm_tmp` was moved out of `local`
   function scope so `EXIT` cleanup never trips `set -u` after a cold WASM
   build (landed with `ca38ea24`).
+
+## Settled follow-up: merge-land throughput (2026-12-09)
+
+Profiling `make merge-land` landings on 2026-12-09 showed Rust checks taking
+4–5 minutes (`clippy` 69–90s + `test` 164–208s) plus cold `wasm-release`
+fat-LTO blocking all parallel lanes up front:
+
+- **`CARGO_INCREMENTAL=0` with `sccache`**: `Makefile` and
+  `scripts/worktree-env.sh` export `CARGO_INCREMENTAL=0` whenever `sccache` is
+  auto-enabled (respecting explicit caller overrides) so `sccache` caches
+  workspace library crates across linked worktrees instead of marking them
+  non-cacheable.
+- **Optimized dev/test dependencies (`Cargo.toml`)**: `[profile.dev.package."*"]`
+  and `[profile.dev.package.planrs-richtext]` set `opt-level = 2` so Rhai, Yrs,
+  JSON, crypto, and rich-text fuzz suites execute at near-release speed while
+  workspace crates keep fast `opt-level = 0` compiles and line-table backtraces.
+- **Parallel Rust test execution (`scripts/cargo-test-parallel.sh`,
+  `crates/planrs-automation/tests/robustness.rs`)**: `make test` compiles all
+  workspace test binaries in one Cargo pass and runs them concurrently
+  (heaviest suites scheduled first; `PLANRS_TEST_SERIAL=1` falls back to serial
+  `cargo test`), and `no_expression_stops_the_language_service_or_a_run`
+  evaluates its deterministic seeded rounds across worker threads via
+  `std::thread::scope`.
+- **Fast `wasm-dev` profile and isolated `wasm-target` (`Cargo.toml`,
+  `scripts/session-build.sh`, `Makefile`)**: local WASM builds default to
+  `[profile.wasm-dev]` (skipping fat-LTO and `wasm-opt -Oz` while preserving
+  `yrs` `overflow-checks = true`; `Dockerfile`, `CI=true`, and `--release` keep
+  `wasm-release`) inside `$CARGO_TARGET_DIR/wasm-target`. `clippy-wasm` splits
+  into its own cached check and lane (`CACHE_SCHEMA=v3`), and WASM builds run
+  lazily inside the `web` lane so `rust`, `wasm`, `web`, and `misc` run
+  concurrently without `.cargo-lock` contention.
+- **Faster `spec-check` and live progress (`scripts/check-specs.sh`,
+  `scripts/check-cache.sh`, `scripts/merge-queue.sh`)**: `check-specs.sh`
+  validates all relative Markdown links in one Python pass concurrently with
+  fixture checks; parallel lanes stream live `RUN`/`PASS`/`FAIL` status lines
+  immediately while dumping full logs on failure; `merge-queue.sh status`
+  degrades cleanly to lockless read-only display inside read-only `.git/`
+  sandboxes.
