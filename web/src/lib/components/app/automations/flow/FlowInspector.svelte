@@ -30,8 +30,10 @@
     type FlowGraph,
     type FlowNode,
     flowTypeLabel,
+    incomingBoolEdges,
     incomingDataEdge,
     isControlFlowEdge,
+    isLoopContainerNode,
     isReferenceWriteGate,
     isSharedTriggerBranch,
     type LogicGateOp,
@@ -87,6 +89,7 @@
     onclosemap?: () => void
     onrenamepassinput?: (mapNodeId: string, passInputId: string, name: string) => void
     onremovepassinput?: (mapNodeId: string, passInputId: string) => void
+    onflipfilterend?: (endNodeId: string, targetPort: 'keep' | 'discard') => void
     onrequestvalue?: (
       targetNodeId: string,
       targetPortId: string,
@@ -125,6 +128,7 @@
     onclosemap,
     onrenamepassinput,
     onremovepassinput,
+    onflipfilterend,
     onrequestvalue,
     ondisconnectedge,
     onaddconditiontogate,
@@ -305,7 +309,7 @@
           hasPluginCall = true
           break
         }
-        if (n?.kind === 'map_list') {
+        if (isLoopContainerNode(n)) {
           for (const bid of n.bodyNodeIds) {
             if (!seenData.has(bid)) dataQueue.push(bid)
           }
@@ -372,7 +376,7 @@
   const loopItemName = $derived.by(() => {
     if (!node?.parentLoopId) return ''
     const parent = graph.nodes[node.parentLoopId]
-    return parent?.kind === 'map_list' ? loopContainerItemName(parent) : ''
+    return isLoopContainerNode(parent) ? loopContainerItemName(parent) : ''
   })
 
   const exprContext = $derived<FlowExpressionContext>({
@@ -424,6 +428,7 @@
               ? 'text'
               : 'transform'
       case 'map_list':
+      case 'filter_list':
         return 'transform'
       case 'loop_start':
         return 'play'
@@ -478,16 +483,19 @@
         return n.label?.trim() || 'Data Transform'
       case 'map_list':
         return 'Map List'
+      case 'filter_list':
+        return 'Filter List'
       case 'loop_start':
         return 'Each item'
       case 'loop_end':
-        return 'Mapped item'
+        return graph.nodes[n.parentLoopId]?.kind === 'filter_list'
+          ? 'Keep or Discard'
+          : 'Mapped item'
       case 'map_input': {
         const parent = graph.nodes[n.parentLoopId]
-        const pass =
-          parent?.kind === 'map_list'
-            ? (parent.passInputs ?? []).find((p) => p.id === n.inputId)
-            : undefined
+        const pass = isLoopContainerNode(parent)
+          ? (parent.passInputs ?? []).find((p) => p.id === n.inputId)
+          : undefined
         return pass?.key.trim() || 'Input'
       }
       case 'set':
@@ -516,18 +524,17 @@
       label = valueSourceDisplayLabel(src, values, graph)
     } else if (src.kind === 'transform') {
       label = src.label?.trim() || transformDefaultLabel(src, values, graph)
-    } else if (src.kind === 'map_list') {
+    } else if (isLoopContainerNode(src)) {
       label = mapListDefaultLabel(src, values, graph)
     } else if (src.kind === 'map_input') {
       const parent = graph.nodes[src.parentLoopId]
-      const pass =
-        parent?.kind === 'map_list'
-          ? (parent.passInputs ?? []).find((p) => p.id === src.inputId)
-          : undefined
+      const pass = isLoopContainerNode(parent)
+        ? (parent.passInputs ?? []).find((p) => p.id === src.inputId)
+        : undefined
       label = pass?.key.trim() || src.inputId
     } else if (src.kind === 'loop_start') {
       const parent = graph.nodes[src.parentLoopId]
-      const itemName = parent?.kind === 'map_list' ? loopContainerItemName(parent) : 'item'
+      const itemName = isLoopContainerNode(parent) ? loopContainerItemName(parent) : 'item'
       label = slot && slot.kind === 'ref' ? slotShortSummary(slot, values, graph) : itemName
     } else if (src.kind === 'call') {
       label = src.as.trim() || `${src.pluginAlias}.${src.functionName}`
@@ -542,6 +549,32 @@
       label,
       type: outType,
     }
+  }
+
+  function wiredBoolInputInfo(
+    targetNodeId: string,
+    portId: string,
+  ): { edgeId: string; fromNodeId: string; label: string } | null {
+    const edge = incomingBoolEdges(graph, targetNodeId).find((e) => e.toPortId === portId)
+    if (!edge) return null
+    const src = graph.nodes[edge.fromNodeId]
+    if (!src) return null
+    let label: string
+    if (src.kind === 'condition') {
+      label = edge.fromPortId === 'else' ? 'Condition (Not match)' : 'Condition'
+    } else if (src.kind === 'loop_start' && edge.fromPortId === 'always') {
+      label = 'Always (Each item)'
+    } else if (src.kind === 'logic_gate') {
+      label =
+        src.op === 'and'
+          ? 'Match All (AND)'
+          : src.op === 'or'
+            ? 'Match Any (OR)'
+            : 'NOT Gate'
+    } else {
+      label = titleFor(src)
+    }
+    return { edgeId: edge.id, fromNodeId: src.id, label }
   }
 </script>
 
@@ -754,7 +787,10 @@
             ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
             : undefined}
         />
-      {:else if node.kind === 'map_list'}
+      {:else if node.kind === 'map_list' || node.kind === 'filter_list'}
+        {@const isFilter = node.kind === 'filter_list'}
+        {@const containerTitle = isFilter ? 'Filter List' : 'Map List'}
+        {@const openCanvasLabel = isFilter ? 'Open Filter Canvas' : 'Open Map Canvas'}
         {@const wiredList = wiredInputInfo(node.id, 'list')}
         {@const mapOutType = resolveMapListOutputType(node, graph, values, catalog)}
         {@const openable = canOpenMapList(node, graph, values, catalog)}
@@ -767,13 +803,13 @@
                 class="secondary small flow-map-inspector-open-btn"
                 aria-disabled={!openable ? 'true' : undefined}
                 aria-describedby={!openable ? `${uid}-map-open-hint` : undefined}
-                title={!openable ? 'Connect a list first' : 'Open Map Canvas'}
+                title={!openable ? 'Connect a list first' : openCanvasLabel}
                 onclick={() => {
                   if (!openable) return
                   onopenmap(node.id)
                 }}
               >
-                <span>Open Map Canvas</span>
+                <span>{openCanvasLabel}</span>
                 <Icon name="chevron-right" size={12} />
               </button>
               {#if !openable}
@@ -827,7 +863,7 @@
                 ? (anchor) => onrequestvalue(node.id, 'list', anchor)
                 : undefined}
               onchange={(list) =>
-                onupdate(node.id, (n) => (n.kind === 'map_list' ? { ...n, list } : n))}
+                onupdate(node.id, (n) => (isLoopContainerNode(n) ? { ...n, list } : n))}
             />
           {:else}
             <div class="flow-field">
@@ -863,7 +899,7 @@
             {#if passInputs.length === 0}
               <p class="muted small" style="margin: 0;">
                 Drop an outer value onto <strong>+ Drop input</strong> to create a separate
-                <strong>Input</strong> block inside this map.
+                <strong>Input</strong> block inside this {isFilter ? 'filter' : 'map'}.
               </p>
             {:else}
               <div class="flow-object-fields">
@@ -889,7 +925,7 @@
                             onrenamepassinput(node.id, pass.id, nextName)
                           } else {
                             onupdate(node.id, (n) =>
-                              n.kind === 'map_list'
+                              isLoopContainerNode(n)
                                 ? {
                                     ...n,
                                     passInputs: (n.passInputs ?? []).map((p) =>
@@ -970,7 +1006,7 @@
               oninput={(e) => {
                 const nextName = e.currentTarget.value
                 onupdate(node.id, (n) =>
-                  n.kind === 'map_list' ? { ...n, itemName: nextName } : n,
+                  isLoopContainerNode(n) ? { ...n, itemName: nextName } : n,
                 )
               }}
             />
@@ -982,12 +1018,16 @@
               <span class="flow-type-badge" title={flowTypeLabel(mapOutType)}>
                 {compactTypeLabel(mapOutType)}
               </span>
+              {#if isFilter}
+                <span class="muted small">Same item shape as {containerTitle} input</span>
+              {/if}
             </div>
           </div>
         </div>
       {:else if node.kind === 'map_input'}
         {@const parent = graph.nodes[node.parentLoopId]}
-        {@const mapParent = parent?.kind === 'map_list' ? parent : null}
+        {@const mapParent = isLoopContainerNode(parent) ? parent : null}
+        {@const parentTitle = mapParent?.kind === 'filter_list' ? 'Filter List' : 'Map List'}
         {@const passDef = mapParent
           ? (mapParent.passInputs ?? []).find((p) => p.id === node.inputId)
           : undefined}
@@ -1000,7 +1040,7 @@
         <div class="flow-inspector-section">
           <p class="muted small" style="margin: 0;">
             Pass-through value from the enclosing canvas. Manage its source wire on the outer
-            <strong>Map List</strong> card.
+            <strong>{parentTitle}</strong> card.
           </p>
           {#if mapParent && passDef}
             <div class="flow-field">
@@ -1055,14 +1095,16 @@
                   else onselectnode(mapParent.id)
                 }}
               >
-                Back to Map List
+                Back to {parentTitle}
               </button>
             </div>
           {/if}
         </div>
       {:else if node.kind === 'loop_start'}
         {@const parent = graph.nodes[node.parentLoopId]}
-        {@const mapParent = parent?.kind === 'map_list' ? parent : null}
+        {@const mapParent = isLoopContainerNode(parent) ? parent : null}
+        {@const isFilter = mapParent?.kind === 'filter_list'}
+        {@const parentTitle = isFilter ? 'Filter List' : 'Map List'}
         {@const itemName = mapParent ? loopContainerItemName(mapParent) : 'item'}
         {@const itemType = mapParent
           ? resolveLoopItemType(mapParent, graph, values, catalog)
@@ -1072,8 +1114,14 @@
           : []}
         <div class="flow-inspector-section">
           <p class="muted small" style="margin: 0;">
-            Entry anchor for this Map List. Wire <code>{itemName}</code> or its fields through
-            transforms into <strong>Mapped item</strong>.
+            {#if isFilter}
+              Entry anchor for this Filter List. <strong>Always</strong> keeps every item by default;
+              click <strong>+</strong> on the wire or connect <code>{itemName}</code> or its fields
+              through conditions into <strong>Keep</strong> or <strong>Discard</strong>.
+            {:else}
+              Entry anchor for this Map List. Wire <code>{itemName}</code> or its fields through
+              transforms into <strong>Mapped item</strong>.
+            {/if}
           </p>
           <div class="flow-field">
             <span class="flow-field-label">Item output</span>
@@ -1090,7 +1138,7 @@
           {#if fieldOutputs.length > 0}
             <div class="flow-field">
               <span class="flow-field-label">Available fields</span>
-              <ul class="flow-event-chips" aria-label="Map item field outputs">
+              <ul class="flow-event-chips" aria-label="List item field outputs">
                 {#each fieldOutputs as fo (fo.portId)}
                   <li class="flow-event-chip">
                     <span>{fo.label}</span>
@@ -1112,96 +1160,199 @@
                   else onselectnode(mapParent.id)
                 }}
               >
-                Back to Map List
+                Back to {parentTitle}
               </button>
             </div>
           {/if}
         </div>
       {:else if node.kind === 'loop_end'}
         {@const parent = graph.nodes[node.parentLoopId]}
-        {@const mapParent = parent?.kind === 'map_list' ? parent : null}
-        {@const wiredOutput = wiredInputInfo(node.id, 'result')}
-        <div class="flow-inspector-section">
-          <p class="muted small" style="margin: 0;">
-            Exit anchor for this Map List. Connect the transformed value for each item to
-            <strong>Output</strong>.
-          </p>
-          {#if wiredOutput}
+        {@const mapParent = isLoopContainerNode(parent) ? parent : null}
+        {@const isFilter = mapParent?.kind === 'filter_list'}
+        {@const parentTitle = isFilter ? 'Filter List' : 'Map List'}
+        {#if isFilter}
+          {@const wiredKeep = wiredBoolInputInfo(node.id, 'keep')}
+          {@const wiredDiscard = wiredBoolInputInfo(node.id, 'discard')}
+          <div class="flow-inspector-section">
+            <p class="muted small" style="margin: 0;">
+              Exit anchor for this Filter List. Connect a Condition or Logic Gate to either
+              <strong>Keep</strong> (retain matching items) or <strong>Discard</strong> (remove matching items).
+            </p>
             <div class="flow-field">
-              <span class="flow-field-label">Output</span>
-              <div class="flow-wired-pill-row">
-                <button
-                  type="button"
-                  class="flow-wire-target-btn"
-                  onclick={() => onselectnode(wiredOutput.fromNodeId)}
-                >
-                  <FlowRefText text={wiredOutput.label} />
-                  {#if wiredOutput.type.type !== 'any'}
-                    <span class="flow-type-badge" title={flowTypeLabel(wiredOutput.type)}>
-                      {compactTypeLabel(wiredOutput.type)}
-                    </span>
+              <span class="flow-field-label">Keep</span>
+              {#if wiredKeep}
+                <div class="flow-wired-pill-row">
+                  <button
+                    type="button"
+                    class="flow-wire-target-btn"
+                    onclick={() => onselectnode(wiredKeep.fromNodeId)}
+                  >
+                    <span>{wiredKeep.label}</span>
+                  </button>
+                  {#if canEdit}
+                    <button
+                      type="button"
+                      class="flow-node-action-btn danger"
+                      aria-label={`Disconnect ${wiredKeep.label} from Keep`}
+                      title="Disconnect"
+                      onclick={() => ondisconnectedge(wiredKeep.edgeId)}
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
                   {/if}
-                </button>
-                {#if canEdit}
-                  <button
-                    type="button"
-                    class="flow-node-action-btn danger"
-                    aria-label={`Disconnect ${wiredOutput.label} from Output`}
-                    title="Disconnect"
-                    onclick={() => ondisconnectedge(wiredOutput.edgeId)}
-                  >
-                    <Icon name="close" size={13} />
-                  </button>
-                {/if}
-              </div>
-            </div>
-          {:else if node.result && node.result.kind !== 'empty'}
-            <SlotValueField
-              value={node.result}
-              label="Output"
-              expectedType={{ type: 'any' }}
-              {values}
-              {graph}
-              {pills}
-              {exprContext}
-              disabled={!canEdit}
-              onconnectvalue={onrequestvalue
-                ? (anchor) => onrequestvalue(node.id, 'result', anchor)
-                : undefined}
-              onchange={(result) =>
-                onupdate(node.id, (n) => (n.kind === 'loop_end' ? { ...n, result } : n))}
-            />
-          {:else}
-            <div class="flow-field">
-              <span class="flow-field-label">Output</span>
-              {#if canEdit && onrequestvalue}
-                <div>
-                  <button
-                    type="button"
-                    class="secondary small"
-                    onclick={(event) => onrequestvalue(node.id, 'result', event.currentTarget)}
-                  >
-                    <Icon name="plus" size={12} /> Connect a value
-                  </button>
                 </div>
+                {#if canEdit && onflipfilterend && !wiredDiscard}
+                  <div>
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={() => onflipfilterend(node.id, 'discard')}
+                    >
+                      Switch to Discard
+                    </button>
+                  </div>
+                {/if}
+              {:else}
+                <span class="muted small">Not connected</span>
               {/if}
             </div>
-          {/if}
-          {#if mapParent}
-            <div>
-              <button
-                type="button"
-                class="secondary small"
-                onclick={() => {
-                  if (onclosemap) onclosemap()
-                  else onselectnode(mapParent.id)
-                }}
-              >
-                Back to Map List
-              </button>
+            <div class="flow-field">
+              <span class="flow-field-label">Discard</span>
+              {#if wiredDiscard}
+                <div class="flow-wired-pill-row">
+                  <button
+                    type="button"
+                    class="flow-wire-target-btn"
+                    onclick={() => onselectnode(wiredDiscard.fromNodeId)}
+                  >
+                    <span>{wiredDiscard.label}</span>
+                  </button>
+                  {#if canEdit}
+                    <button
+                      type="button"
+                      class="flow-node-action-btn danger"
+                      aria-label={`Disconnect ${wiredDiscard.label} from Discard`}
+                      title="Disconnect"
+                      onclick={() => ondisconnectedge(wiredDiscard.edgeId)}
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  {/if}
+                </div>
+                {#if canEdit && onflipfilterend && !wiredKeep}
+                  <div>
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={() => onflipfilterend(node.id, 'keep')}
+                    >
+                      Switch to Keep
+                    </button>
+                  </div>
+                {/if}
+              {:else}
+                <span class="muted small">Not connected</span>
+              {/if}
             </div>
-          {/if}
-        </div>
+            {#if mapParent}
+              <div>
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => {
+                    if (onclosemap) onclosemap()
+                    else onselectnode(mapParent.id)
+                  }}
+                >
+                  Back to {parentTitle}
+                </button>
+              </div>
+            {/if}
+          </div>
+        {:else}
+          {@const wiredOutput = wiredInputInfo(node.id, 'result')}
+          <div class="flow-inspector-section">
+            <p class="muted small" style="margin: 0;">
+              Exit anchor for this Map List. Connect the transformed value for each item to
+              <strong>Output</strong>.
+            </p>
+            {#if wiredOutput}
+              <div class="flow-field">
+                <span class="flow-field-label">Output</span>
+                <div class="flow-wired-pill-row">
+                  <button
+                    type="button"
+                    class="flow-wire-target-btn"
+                    onclick={() => onselectnode(wiredOutput.fromNodeId)}
+                  >
+                    <FlowRefText text={wiredOutput.label} />
+                    {#if wiredOutput.type.type !== 'any'}
+                      <span class="flow-type-badge" title={flowTypeLabel(wiredOutput.type)}>
+                        {compactTypeLabel(wiredOutput.type)}
+                      </span>
+                    {/if}
+                  </button>
+                  {#if canEdit}
+                    <button
+                      type="button"
+                      class="flow-node-action-btn danger"
+                      aria-label={`Disconnect ${wiredOutput.label} from Output`}
+                      title="Disconnect"
+                      onclick={() => ondisconnectedge(wiredOutput.edgeId)}
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {:else if node.result && node.result.kind !== 'empty'}
+              <SlotValueField
+                value={node.result}
+                label="Output"
+                expectedType={{ type: 'any' }}
+                {values}
+                {graph}
+                {pills}
+                {exprContext}
+                disabled={!canEdit}
+                onconnectvalue={onrequestvalue
+                  ? (anchor) => onrequestvalue(node.id, 'result', anchor)
+                  : undefined}
+                onchange={(result) =>
+                  onupdate(node.id, (n) => (n.kind === 'loop_end' ? { ...n, result } : n))}
+              />
+            {:else}
+              <div class="flow-field">
+                <span class="flow-field-label">Output</span>
+                {#if canEdit && onrequestvalue}
+                  <div>
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={(event) => onrequestvalue(node.id, 'result', event.currentTarget)}
+                    >
+                      <Icon name="plus" size={12} /> Connect a value
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+            {#if mapParent}
+              <div>
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => {
+                    if (onclosemap) onclosemap()
+                    else onselectnode(mapParent.id)
+                  }}
+                >
+                  Back to {parentTitle}
+                </button>
+              </div>
+            {/if}
+          </div>
+        {/if}
       {:else}
         <ActionNodeForm
           {node}

@@ -2774,9 +2774,12 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
 
     const fromCrdt = roundTripThroughCrdt(compiled)
     const restored = hydrateFlowGraph(fromCrdt, vals)
-    expect(nodesOfKind(restored, 'condition')).toHaveLength(4)
+    // FR-AUTO-273: legacy `filter_rows` migrates losslessly to a `filter_list` sub-canvas
+    // containing its inner predicate condition (4 root conditions + 1 inner filter condition = 5).
+    expect(nodesOfKind(restored, 'condition')).toHaveLength(5)
     expect(nodesOfKind(restored, 'logic_gate')).toHaveLength(2)
-    expect(nodesOfKind(restored, 'transform')).toHaveLength(3)
+    expect(nodesOfKind(restored, 'filter_list')).toHaveLength(1)
+    expect(nodesOfKind(restored, 'transform')).toHaveLength(2)
     expect(
       Object.values(restored.nodes).filter((n) =>
         isReferenceWriteGate(restored, n, vals),
@@ -4625,7 +4628,7 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       name: 'Insert step on wire',
     })
     expect(
-      within(spliceDialog).getByRole('button', { name: /Filter Rows/i }),
+      within(spliceDialog).getByRole('button', { name: /Filter List/i }),
     ).toBeInTheDocument()
     expect(
       within(spliceDialog).queryByRole('button', { name: /is empty/i }),

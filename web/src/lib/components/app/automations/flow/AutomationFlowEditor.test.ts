@@ -7,13 +7,15 @@ import {
 } from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
+import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
+
 const DOC = '11111111-1111-4111-8111-111111111111'
 const STATUS_PROP = '22222222-2222-4222-8222-222222222222'
 const SUMMARY_PROP = '33333333-3333-4333-8333-333333333333'
 const TABLE_EXPENSES = '44444444-4444-4444-8444-444444444444'
-const COL_AMOUNT = '55555555-5555-4555-8555-555555555555'
+const COL_AMOUNT = '55555555-5555-4555-8555-455555555555'
 
-const MOCK_EXPRESSION_VALUES = {
+const MOCK_EXPRESSION_VALUES: ExpressionValues = {
   values: [
     {
       node: 'value' as const,
@@ -86,6 +88,7 @@ const MOCK_EXPRESSION_VALUES = {
       handle: {
         kind: 'list' as const,
         block: TABLE_EXPENSES,
+        in_page: true,
         fields: { amount: { name: 'Amount', type: 'float' as const } },
         source: {
           kind: 'table' as const,
@@ -126,6 +129,15 @@ import {
   FLOW_VIEW_FIELD,
 } from '@/lib/collab/awareness'
 import type { AutomationReport, DslType } from '@/lib/models/automations/automations'
+import { compileFlowToRules } from '@/lib/models/automations/flowCompile'
+import {
+  addNode,
+  connectPorts,
+  createEmptyFlowGraph,
+  findLoopEndNode,
+  findLoopStartNode,
+  updateNode,
+} from '@/lib/models/automations/flowGraph'
 import type { UserId } from '@/lib/models/ids'
 import {
   automationFromRulesDraft,
@@ -3470,5 +3482,296 @@ describe('AutomationFlowEditor', () => {
     })
     expect(onchangeNew).not.toHaveBeenCalled()
     view2.unmount()
+  })
+
+  // FR-AUTO-272, FR-AUTO-273, FR-AUTO-274 (DR-0091):
+  // - Map List & Filter List cards omit duplicated Map/Filter words in card headings
+  // - Read-mode Value cards show the `Read Value` eyebrow
+  // - Filter List opens its Hero sub-canvas with `Each item` and `Keep or Discard`
+  //   (`Keep` / `Discard` ports) and supports 1-click `Switch to Discard`
+  // - Topbar `Parallelism` selector configures `single` / `parallel` / `abort_previous`
+  //   with dirty tracking, Undo/Redo, and Save persistence
+  it('renders Read Value and deduplicated Map/Filter List card labels, opens Filter List sub-canvas, and saves parallelism policy', async () => {
+    let g = createEmptyFlowGraph('ui-followups', 'rules')
+    g = { ...g, name: 'Filter & Concurrency' }
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: STATUS_PROP },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      MOCK_EXPRESSION_VALUES,
+    )
+    const vExpenses = addNode(g, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!vExpenses) throw new Error('expected value_source')
+    const mapRes = addNode(vExpenses.graph, 'map_list', {
+      afterNodeId: 'n1',
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!mapRes) throw new Error('expected map_list')
+    g = connectPorts(
+      mapRes.graph,
+      vExpenses.nodeId,
+      'out',
+      mapRes.nodeId,
+      'list',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const mStart = findLoopStartNode(g, mapRes.nodeId)
+    const mEnd = findLoopEndNode(g, mapRes.nodeId)
+    if (!mStart || !mEnd) throw new Error('expected map anchors')
+
+    const filterRes = addNode(g, 'filter_list', {
+      afterNodeId: 'n1',
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!filterRes) throw new Error('expected filter_list')
+    g = connectPorts(
+      filterRes.graph,
+      vExpenses.nodeId,
+      'out',
+      filterRes.nodeId,
+      'list',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const fStart = findLoopStartNode(g, filterRes.nodeId)
+    const fEnd = findLoopEndNode(g, filterRes.nodeId)
+    if (!fStart || !fEnd) throw new Error('expected filter anchors')
+    const fCond = addNode(g, 'condition', {
+      parentLoopId: filterRes.nodeId,
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!fCond) throw new Error('expected condition')
+    g = connectPorts(
+      fCond.graph,
+      fStart.id,
+      `col_out:${COL_AMOUNT}`,
+      fCond.nodeId,
+      'left',
+      MOCK_EXPRESSION_VALUES,
+    )
+    g = updateNode(
+      g,
+      fCond.nodeId,
+      (n) =>
+        n.kind === 'condition' && n.row.kind === 'compare'
+          ? {
+              ...n,
+              row: {
+                ...n.row,
+                operator: 'gt',
+                right: { kind: 'literal', valueType: 'float', value: 10 },
+              },
+            }
+          : n,
+      MOCK_EXPRESSION_VALUES,
+    )
+    g = connectPorts(
+      g,
+      fCond.nodeId,
+      'out',
+      fEnd.id,
+      'keep',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const countAgg = addNode(g, 'column_aggregate', {
+      transformConfig: { kind: 'column_aggregate', source: null, op: 'count' },
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!countAgg) throw new Error('expected count aggregate')
+    g = connectPorts(
+      countAgg.graph,
+      filterRes.nodeId,
+      'out',
+      countAgg.nodeId,
+      'source',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const tpl = addNode(g, 'value_source', {
+      value: {
+        kind: 'template',
+        segments: [
+          { kind: 'text', text: 'Matching: ' },
+          { kind: 'input', inputId: 'in_n' },
+        ],
+        inputs: [{ id: 'in_n', key: 'n' }],
+      },
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!tpl) throw new Error('expected template value_source')
+    g = connectPorts(
+      tpl.graph,
+      countAgg.nodeId,
+      'out',
+      tpl.nodeId,
+      'input:in_n',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const vSummaryWrite = addNode(g, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: SUMMARY_PROP } },
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!vSummaryWrite) throw new Error('expected write ref')
+    g = connectPorts(
+      vSummaryWrite.graph,
+      countAgg.nodeId,
+      'then',
+      vSummaryWrite.nodeId,
+      'gate',
+      MOCK_EXPRESSION_VALUES,
+    )
+    g = connectPorts(
+      g,
+      tpl.nodeId,
+      'out',
+      vSummaryWrite.nodeId,
+      'set',
+      MOCK_EXPRESSION_VALUES,
+    )
+
+    const vBlock = (blockId: string) =>
+      `v_${DOC.replaceAll('-', '_')}_blk_${blockId.replaceAll('-', '_')}`
+    const vCol = (colId: string) => `v_col_${colId.replaceAll('-', '_')}`
+    const tableHandles = {
+      ...HANDLES,
+      [vBlock(TABLE_EXPENSES)]: {
+        kind: 'list',
+        block: TABLE_EXPENSES,
+        in_page: true,
+        fields: {
+          amount: { name: 'Amount', type: 'float' },
+          [vCol(COL_AMOUNT)]: { name: 'Amount', type: 'float' },
+        },
+      },
+    }
+    const tableLabels = {
+      ...LABELS,
+      [vBlock(TABLE_EXPENSES)]: 'Expenses',
+      [vCol(COL_AMOUNT)]: 'Amount',
+    }
+    const analyzeWithTable = (draft: RulesDraft): AutomationReport => {
+      const auto = automationFromRulesDraft(withTargetsOnly(draft))
+      return JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(auto),
+          DOC,
+          JSON.stringify(tableHandles),
+          JSON.stringify(tableLabels),
+        ),
+      ) as AutomationReport
+    }
+
+    const initialDraft = compileFlowToRules(g, MOCK_EXPRESSION_VALUES)
+    expect(analyzeWithTable(initialDraft).problems).toEqual([])
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const onchange = vi.fn((_d: RulesDraft | null) => {})
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initialDraft,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeWithTable,
+        context: contextFor,
+        onsave,
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // 1. FR-AUTO-272: Read-mode Value card eyebrow reads `Read Value`, Map List & Filter List cards omit duplicate words
+    const readValCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${vExpenses.nodeId}"]`,
+    )
+    expect(readValCard?.querySelector('.flow-node-kind')?.textContent?.trim()).toBe(
+      'Read Value',
+    )
+    const mapCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${mapRes.nodeId}"]`,
+    )
+    expect(mapCard?.querySelector('.flow-node-kind')?.textContent?.trim()).toBe(
+      'Map List',
+    )
+    const mapTitle = mapCard?.querySelector('.flow-node-title')?.textContent?.trim() ?? ''
+    expect(mapTitle).toContain('Expenses')
+    expect(mapTitle).not.toMatch(/^Map\b/i)
+    const filterCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${filterRes.nodeId}"]`,
+    )
+    expect(filterCard?.querySelector('.flow-node-kind')?.textContent?.trim()).toBe(
+      'Filter List',
+    )
+    const filterTitle =
+      filterCard?.querySelector('.flow-node-title')?.textContent?.trim() ?? ''
+    expect(filterTitle).toContain('Expenses')
+    expect(filterTitle).not.toMatch(/^Filter\b/i)
+
+    // 2. FR-AUTO-273: Open Filter List Hero canvas, verify single contextual Back button, inspect `Keep or Discard`, and flip to Discard
+    const openFilterBtn = filterCard?.querySelector<HTMLButtonElement>(
+      '.flow-map-open-btn',
+    )
+    if (!openFilterBtn) throw new Error('expected Filter List open button')
+    await fireEvent.click(openFilterBtn)
+    expect(container.querySelector('.flow-map-scope-back')).toBeNull()
+    expect(
+      container.querySelectorAll(
+        '.flow-topbar button[aria-label^="Back"], .flow-map-scope-bar button[aria-label^="Back"]',
+      ),
+    ).toHaveLength(1)
+    const backToParentBtn = screen.getByRole('button', {
+      name: 'Back to Filter & Concurrency',
+    })
+    expect(backToParentBtn).toBeInTheDocument()
+    const endCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${fEnd.id}"]`,
+    )
+    expect(endCard).not.toBeNull()
+    expect(endCard?.querySelector('.flow-node-kind')?.textContent?.trim()).toBe(
+      'Filter Output',
+    )
+    expect(endCard?.textContent).toContain('Keep')
+    expect(endCard?.textContent).toContain('Discard')
+    if (endCard) await fireEvent.click(endCard)
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to Discard' }))
+    expect(screen.getByRole('button', { name: 'Switch to Keep' })).toBeInTheDocument()
+
+    // Clicking the single contextual Back button returns to the root canvas without closing the editor
+    await fireEvent.click(backToParentBtn)
+    expect(screen.queryByRole('navigation', { name: 'Map scope' })).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Back to the automations' }),
+    ).toBeInTheDocument()
+
+    // 3. FR-AUTO-274: Topbar Parallelism select defaults to `single`, updates draft, supports Undo, and saves
+    const parallelismSelect = screen.getByRole('combobox', {
+      name: 'Parallelism',
+    }) as HTMLSelectElement
+    expect(parallelismSelect.value).toBe('single')
+    await fireEvent.change(parallelismSelect, { target: { value: 'abort_previous' } })
+    expect(parallelismSelect.value).toBe('abort_previous')
+    expect(onchange.mock.calls.at(-1)?.[0]?.concurrency).toBe('abort_previous')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
+    expect(onsave).toHaveBeenCalledOnce()
+    const saved = onsave.mock.calls[0]?.[0]
+    expect(saved?.concurrency).toBe('abort_previous')
+    const savedAction = saved?.rules[0]?.actions[0]
+    expect(savedAction?.kind).toBe('set')
+    if (savedAction?.kind === 'set') {
+      expect(savedAction.value).toContain('.filter(|item| !(item.')
+    }
   })
 })

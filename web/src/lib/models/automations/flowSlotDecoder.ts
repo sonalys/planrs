@@ -449,7 +449,52 @@ function tryParseValueRef(
       if (lambda) {
         const source = tryParseValueRef(receiver, nodes, ctx)
         if (source) {
-          const predicate = parseConditionGroupMasked(lambda[2], nodes, {
+          let bodyExpr = lambda[2].trim()
+          let negated = false
+          if (bodyExpr.startsWith('!(') && bodyExpr.endsWith(')')) {
+            let depth = 0
+            let wrapsAll = true
+            let inStr: string | null = null
+            for (let i = 1; i < bodyExpr.length; i += 1) {
+              const ch = bodyExpr[i]
+              if (inStr) {
+                if (ch === '\\') i += 1
+                else if (ch === inStr) inStr = null
+                continue
+              }
+              if (ch === '"' || ch === "'" || ch === '`') {
+                inStr = ch
+                continue
+              }
+              if (ch === '(') depth += 1
+              else if (ch === ')') {
+                depth -= 1
+                if (depth === 0 && i < bodyExpr.length - 1) {
+                  wrapsAll = false
+                  break
+                }
+              }
+            }
+            if (wrapsAll && depth === 0) {
+              bodyExpr = bodyExpr.slice(2, -1).trim()
+              negated = true
+            }
+          }
+          if (bodyExpr === 'true' || bodyExpr === 'false') {
+            const discard = bodyExpr === 'false' ? !negated : negated
+            return registerTransform(
+              {
+                kind: 'filter_rows',
+                source,
+                itemName: lambda[1],
+                predicate: { combinator: 'and', rows: [] },
+                ...(discard ? { negated: true } : {}),
+              },
+              `filter:${s}`,
+              ctx,
+            )
+          }
+          const predicate = parseConditionGroupMasked(bodyExpr, nodes, {
             ...ctx,
             lambdaItem: lambda[1],
           })
@@ -459,6 +504,7 @@ function tryParseValueRef(
               source,
               itemName: lambda[1],
               predicate,
+              ...(negated ? { negated: true } : {}),
             },
             `filter:${s}`,
             ctx,

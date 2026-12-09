@@ -733,3 +733,92 @@ fn a_rule_not_understood_is_newer_or_damaged_and_never_read() {
     // Shape 1 is never told so: it has no rules.
     assert_eq!(unread(&json!({ "name": "x", "when": [] })), None);
 }
+
+// FR-AUTO-273: `filter_list` sub-canvas containers validate identically to `map_list`
+// including recursive nesting up to `MAX_FLOW_NESTING_DEPTH`.
+#[test]
+fn filter_list_flow_containers_validate_and_enforce_nesting_depth() {
+    let mut stored = close_when_done();
+    stored["flow"] = json!({
+        "v": 1,
+        "mode": "rules",
+        "nodes": [
+            { "id": "f1", "kind": "filter_list", "pos": { "x": 100.0, "y": 100.0 }, "data": {} },
+            { "id": "fs1", "kind": "loop_start", "pos": { "x": 40.0, "y": 80.0 }, "parentLoopId": "f1", "data": {} },
+            { "id": "fe1", "kind": "loop_end", "pos": { "x": 420.0, "y": 80.0 }, "parentLoopId": "f1", "data": {} },
+            { "id": "m2", "kind": "map_list", "pos": { "x": 200.0, "y": 80.0 }, "parentLoopId": "f1", "data": {} },
+            { "id": "ms2", "kind": "loop_start", "pos": { "x": 40.0, "y": 80.0 }, "parentLoopId": "m2", "data": {} },
+            { "id": "me2", "kind": "loop_end", "pos": { "x": 420.0, "y": 80.0 }, "parentLoopId": "m2", "data": {} }
+        ],
+        "edges": []
+    });
+    let parsed = parse(&stored).expect("valid nested filter_list + map_list flow");
+    assert_eq!(parsed.flow.as_ref().unwrap().nodes.len(), 6);
+
+    // Nesting beyond MAX_FLOW_NESTING_DEPTH (6) is refused.
+    let mut deep_nodes = Vec::new();
+    for depth in 0..=MAX_FLOW_NESTING_DEPTH {
+        let kind = if depth % 2 == 0 {
+            "filter_list"
+        } else {
+            "map_list"
+        };
+        let mut node = json!({
+            "id": format!("c{depth}"),
+            "kind": kind,
+            "pos": { "x": 100.0, "y": 100.0 },
+            "data": {}
+        });
+        if depth > 0 {
+            node["parentLoopId"] = json!(format!("c{}", depth - 1));
+        }
+        deep_nodes.push(node);
+    }
+    stored["flow"]["nodes"] = Value::Array(deep_nodes);
+    let err = parse(&stored).unwrap_err();
+    assert!(err.contains("exceeds maximum nesting depth"), "{err}");
+}
+
+// FR-AUTO-274: `concurrency` defaults to `single`, parses `parallel` and
+// `abort_previous` in both shapes, and rejects unknown policy values.
+#[test]
+fn automation_concurrency_policy_round_trips_and_rejects_unknown_values() {
+    let default_rules = parse(&close_when_done()).unwrap();
+    assert_eq!(default_rules.concurrency, ConcurrencyPolicy::Single);
+    assert_eq!(
+        read_concurrency(&close_when_done()),
+        ConcurrencyPolicy::Single
+    );
+
+    let mut parallel_rules = close_when_done();
+    parallel_rules["concurrency"] = json!("parallel");
+    assert_eq!(
+        parse(&parallel_rules).unwrap().concurrency,
+        ConcurrencyPolicy::Parallel
+    );
+    assert_eq!(
+        read_concurrency(&parallel_rules),
+        ConcurrencyPolicy::Parallel
+    );
+
+    let mut abort_rules = close_when_done();
+    abort_rules["concurrency"] = json!("abort_previous");
+    assert_eq!(
+        parse(&abort_rules).unwrap().concurrency,
+        ConcurrencyPolicy::AbortPrevious
+    );
+
+    let mut bad_rules = close_when_done();
+    bad_rules["concurrency"] = json!("drop_newest");
+    assert!(parse(&bad_rules).is_err());
+
+    let shape1 = json!({
+        "name": "Shape 1",
+        "concurrency": "abort_previous",
+        "when": []
+    });
+    assert_eq!(
+        parse(&shape1).unwrap().concurrency,
+        ConcurrencyPolicy::AbortPrevious
+    );
+}

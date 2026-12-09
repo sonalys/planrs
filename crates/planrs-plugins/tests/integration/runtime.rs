@@ -99,6 +99,78 @@ async fn the_weather_plugin_answers_a_typed_object() {
     );
 }
 
+// FR-PLUGIN-088
+#[tokio::test]
+async fn the_weather_plugin_resolves_a_place_name_to_coordinates() {
+    const OPEN_METEO_GEOCODING: &str = r#"{
+        "results": [
+            { "name": "Berlin", "latitude": 52.52437, "longitude": 13.41053 }
+        ]
+    }"#;
+    let runtime = Runtime::new().unwrap();
+    let loaded = runtime
+        .load(LoadSpec {
+            grants: vec![https("geocoding-api.open-meteo.com")],
+            ..spec(WEATHER)
+        })
+        .await
+        .unwrap();
+
+    // Blank names fail before making any network request.
+    let blank = loaded.call("location", vec![json!("   ")], quiet()).await;
+    assert_eq!(blank.answer.unwrap_err(), "Enter a place name to look up.");
+    assert_eq!(blank.requests, 0);
+
+    // Valid place name queries Open-Meteo geocoding, returns a typed `place`, and caches it.
+    let transport = Arc::new(FakeTransport::new(200, OPEN_METEO_GEOCODING));
+    let outcome = loaded
+        .call(
+            "location",
+            vec![json!("Berlin")],
+            context(transport.clone()),
+        )
+        .await;
+    assert_eq!(
+        outcome.answer.unwrap(),
+        json!({ "lat": 52.52437, "lng": 13.41053 })
+    );
+    assert_eq!(outcome.requests, 1);
+    let requests = transport.requests();
+    let url = requests[0].url.as_str();
+    assert_eq!(
+        url,
+        "https://geocoding-api.open-meteo.com/v1/search?name=Berlin&count=1&format=json"
+    );
+    let stored = outcome.storage.unwrap();
+    assert_eq!(stored.len(), 1);
+
+    // A second call with the cached storage hits cache without another HTTP request.
+    let mut cached_ctx = context(transport.clone());
+    cached_ctx.storage = stored;
+    let cached = loaded
+        .call("location", vec![json!("berlin")], cached_ctx)
+        .await;
+    assert_eq!(
+        cached.answer.unwrap(),
+        json!({ "lat": 52.52437, "lng": 13.41053 })
+    );
+    assert_eq!(cached.requests, 0);
+
+    // Unmatched place names return a clear error.
+    let empty_transport = Arc::new(FakeTransport::new(200, "{}"));
+    let missing = loaded
+        .call(
+            "location",
+            vec![json!("AtlantisNowhere")],
+            context(empty_transport),
+        )
+        .await;
+    assert_eq!(
+        missing.answer.unwrap_err(),
+        "No place matched \"AtlantisNowhere\"."
+    );
+}
+
 fn everything() -> Value {
     json!({
         "yes": true,

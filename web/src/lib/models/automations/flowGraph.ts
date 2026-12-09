@@ -38,6 +38,7 @@ export {
   convertFormulaToRules,
   createEmptyFlowGraph,
   disconnectEdge,
+  flipFilterLoopEndPort,
   moveActionNode,
   removeMapPassInput,
   removeNode,

@@ -7,6 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use planrs_automation::ConcurrencyPolicy;
 use serde_json::Value;
 
 use super::{DocumentId, RepositoryResult, UserId};
@@ -340,6 +341,8 @@ pub struct DueAutomation {
     pub author_id: UserId,
     /// Its name, for a run that fails before it starts.
     pub name: String,
+    /// How overlapping executions of this automation coordinate (`FR-AUTO-274`).
+    pub concurrency: ConcurrencyPolicy,
 }
 
 /// What the server's run of a scheduled automation stored and came to.

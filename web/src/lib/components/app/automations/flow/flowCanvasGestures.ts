@@ -9,7 +9,9 @@ import {
   hasWhenGatePort,
   incomingBoolEdges,
   insertableStepsForTypes,
+  isLoopContainerNode,
   isTriggerSpecificRef,
+  loopContainerItemName,
   type NodePort,
   type NodePosition,
   type PortConnectionCheck,
@@ -115,10 +117,10 @@ export function bridgeStepsBetween(
   toPortId: string,
 ): InsertableStep[] | null {
   if (!hasInsertBridge || fromNodeId === toNodeId) return null
-  if (graph.mode === 'formula') return null
   const fromNode = graph.nodes[fromNodeId]
   const toNode = graph.nodes[toNodeId]
   if (!fromNode || !toNode) return null
+  if (graph.mode === 'formula' && !fromNode.parentLoopId) return null
   if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) return null
   // FR-AUTO-269: never bridge backward into an ancestor to form a causality loop.
   if (canReachNode(graph.edges, toNodeId, fromNodeId)) return null
@@ -132,7 +134,9 @@ export function bridgeStepsBetween(
     srcRef = fromNode.ref
   } else if (fromNode.kind === 'loop_start') {
     const parent = graph.nodes[fromNode.parentLoopId]
-    const itemName = parent?.kind === 'map_list' ? parent.itemName || 'item' : 'item'
+    const itemName = isLoopContainerNode(parent)
+      ? loopContainerItemName(parent)
+      : 'item'
     if (fromPortId === 'item') {
       srcRef = { kind: 'item_field', item: itemName, loopId: fromNode.parentLoopId }
     } else if (fromPortId.startsWith('field_out:')) {
@@ -176,7 +180,7 @@ export function bridgeStepsBetween(
     } else {
       return null
     }
-  } else if (fromNode.kind === 'map_list' && fromPortId === 'out') {
+  } else if (isLoopContainerNode(fromNode) && fromPortId === 'out') {
     srcRef = { kind: 'transform_output', nodeId: fromNode.id }
   } else if (fromNode.kind === 'transform') {
     if (fromPortId === 'out') {
@@ -215,6 +219,16 @@ export function bridgeStepsBetween(
     toNode.kind === 'transform' &&
     toNode.config.kind === 'conditional' &&
     toPortId === 'when'
+  const isFilterLoopEndTarget =
+    toNode.kind === 'loop_end' &&
+    graph.nodes[toNode.parentLoopId]?.kind === 'filter_list' &&
+    (toPortId === 'keep' || toPortId === 'discard') &&
+    !graph.edges.some(
+      (e) =>
+        e.kind === 'bool' &&
+        e.toNodeId === toNode.id &&
+        e.toPortId === (toPortId === 'keep' ? 'discard' : 'keep'),
+    )
   const isValidBoolTarget =
     (toNode.kind === 'logic_gate' &&
       (toPortId === 'in:add' || /^in:\d+$/.test(toPortId)) &&
@@ -224,6 +238,7 @@ export function bridgeStepsBetween(
         incomingBoolEdges(graph, toNode.id).length >= 1
       )) ||
     isConditionalWhenTarget ||
+    isFilterLoopEndTarget ||
     (isGateTarget && toPortId === 'gate')
   if (!isValidBoolTarget) return null
 

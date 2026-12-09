@@ -8,8 +8,15 @@
  */
 
 import type { ExpressionValues } from './expressionValues'
-import type { PluginCatalog } from './automations'
-import { deserializeFlowGraph, migrateLegacyCausality } from './flowSerialization'
+import {
+  normalizeConcurrencyPolicy,
+  type PluginCatalog,
+} from './automations'
+import {
+  deserializeFlowGraph,
+  migrateLegacyCausality,
+  migrateLegacyFilterRows,
+} from './flowSerialization'
 import {
   CHECKLIST_ENTRY_TYPE,
   findLoopStartNode,
@@ -17,6 +24,8 @@ import {
   type FlowGraph,
   type FlowNode,
   isItemTarget,
+  isLoopContainerNode,
+  loopContainerItemName,
   makeEdgeId,
   type MapListNode,
   type ObjectTransformField,
@@ -82,6 +91,7 @@ export function hydrateFlowGraph(
       watches,
       values,
       catalog,
+      draft.concurrency,
     )
   }
 
@@ -626,7 +636,7 @@ export function hydrateFlowGraph(
       nodes[id] = valNode
       if (consumerLoopId) {
         const parentMap = nodes[consumerLoopId]
-        if (parentMap?.kind === 'map_list') {
+        if (isLoopContainerNode(parentMap)) {
           parentMap.bodyNodeIds.push(id)
         }
       }
@@ -643,10 +653,9 @@ export function hydrateFlowGraph(
       let ref: ValueRef
       if (isItemTarget(target)) {
         const parentLoop = consumerLoopId ? nodes[consumerLoopId] : undefined
-        const item =
-          parentLoop?.kind === 'map_list'
-            ? parentLoop.itemName || 'item'
-            : 'item'
+        const item = isLoopContainerNode(parentLoop)
+          ? loopContainerItemName(parentLoop)
+          : 'item'
         ref =
           'column' in target.item
             ? { kind: 'item_field', item, column: target.item.column }
@@ -801,6 +810,7 @@ export function hydrateFlowGraph(
           break
         }
         case 'map_list':
+        case 'filter_list':
           node.list = wireSlotPort(node.list, node.id, 'list')
           break
         case 'value_source': {
@@ -1033,22 +1043,30 @@ export function hydrateFlowGraph(
     )
   })
 
+  const normalizedConcurrency = normalizeConcurrencyPolicy(draft.concurrency)
   const imported: FlowGraph = {
     id: draft.id,
     name: draft.name,
     enabled: draft.enabled,
+    ...(normalizedConcurrency !== 'single'
+      ? { concurrency: normalizedConcurrency }
+      : {}),
     mode: isFormula ? 'formula' : 'rules',
     nextId: Math.max(2, nextNum),
     nodes,
     edges,
   }
 
+  // FR-AUTO-273 (DR-0091): upgrade decoded `.filter(...)` transforms into
+  // first-class `Filter List` sub-canvas blocks before causality & layout.
+  migrateLegacyFilterRows(imported)
+
   // FR-AUTO-267 (DR-0089): thread root-canvas `When` -> `Then` causality through
-  // all hydrated root-canvas transforms, `Map List` blocks, and `If / Else` predicates
-  // before Tidy positions are computed.
+  // all hydrated root-canvas transforms, `Map List` / `Filter List` blocks, and
+  // `If / Else` predicates before Tidy positions are computed.
   migrateLegacyCausality(imported)
 
-  // Hydrate transform and map_list output types before Tidy positioning
+  // Hydrate transform and map/filter container output types before Tidy positioning
   if (values || catalog) {
     for (const node of Object.values(imported.nodes)) {
       if (node.kind === 'transform') {
@@ -1058,7 +1076,7 @@ export function hydrateFlowGraph(
           values,
           catalog,
         )
-      } else if (node.kind === 'map_list') {
+      } else if (isLoopContainerNode(node)) {
         node.outputType = resolveMapListOutputType(
           node,
           imported,
@@ -1069,14 +1087,14 @@ export function hydrateFlowGraph(
     }
   }
 
-  // Assign crisp 20px-grid Tidy positions for root + every hydrated Map List scope,
+  // Assign crisp 20px-grid Tidy positions for root + every hydrated sub-canvas scope,
   // then apply any legacy `draft.ui.nodes` overrides.
   const tidy = computeTidyPositions(imported, values, catalog, null)
   for (const [id, pos] of Object.entries(tidy)) {
     if (imported.nodes[id]) imported.nodes[id].pos = pos
   }
   for (const node of Object.values(imported.nodes)) {
-    if (node.kind !== 'map_list') continue
+    if (!isLoopContainerNode(node)) continue
     const innerTidy = computeTidyPositions(imported, values, catalog, node.id)
     for (const [id, pos] of Object.entries(innerTidy)) {
       if (imported.nodes[id]) imported.nodes[id].pos = pos

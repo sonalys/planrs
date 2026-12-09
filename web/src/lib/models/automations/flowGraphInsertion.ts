@@ -24,6 +24,7 @@ import {
   type InsertableStep,
   isConditionBearingBoolNode,
   isControlFlowEdge,
+  isLoopContainerNode,
   isReferenceWriteGate,
   isTypeCompatible,
   listBlockFromRef,
@@ -120,7 +121,7 @@ export function insertableStepsForTypes(
 
   // 1. Boolean -> Boolean: Logic Gates (AND / OR / NOT) ONLY
   if (options?.sourcePortKind === 'bool' && targetPortKind === 'bool') {
-    if (options.laneIsFormula) return []
+    if (options.laneIsFormula && !options.inMapList) return []
     const gateDefs: Array<{ op: LogicGateOp; label: string; detail: string }> =
       [
         {
@@ -157,7 +158,7 @@ export function insertableStepsForTypes(
   // 2. Data -> Boolean (`bool` port): atomic Condition operators valid for `sourceType`
   if (
     targetPortKind === 'bool' &&
-    !options?.laneIsFormula &&
+    (!options?.laneIsFormula || options?.inMapList) &&
     fitsRight({ type: 'boolean' })
   ) {
     for (const opSpec of operatorsForType(sourceType)) {
@@ -253,11 +254,23 @@ export function insertableStepsForTypes(
     }
   }
 
-  // 3d. List / Table / Checklist operations (`map_list`, `filter_rows`, `list_item`, `object_transform`, `column_aggregate`)
+  // 3d. List / Table / Checklist operations (`filter_list`, `map_list`, `list_item`, `object_transform`, `column_aggregate`)
   if (sourceType.type === 'list') {
     const itemType = sourceType.item ?? ({ type: 'any' } as DslType)
     const canNestMap =
       (options?.enclosingMapDepth ?? 0) < MAX_FLOW_NESTING_DEPTH
+    if (canNestMap && fitsRight(sourceType)) {
+      steps.push({
+        id: 'tx:filter_list',
+        category: 'transform',
+        kind: 'filter_list',
+        label: 'Filter List',
+        detail:
+          'Keep or discard items in the list inside a filter sub-canvas (list.filter)',
+        inputType: sourceType,
+        outputType: sourceType,
+      })
+    }
     if (canNestMap && fitsRight({ type: 'list', item: { type: 'any' } })) {
       steps.push({
         id: 'tx:map_list',
@@ -325,17 +338,6 @@ export function insertableStepsForTypes(
       })
     }
     if (itemType.type === 'record') {
-      if (fitsRight(sourceType)) {
-        steps.push({
-          id: 'tx:filter_rows',
-          category: 'transform',
-          kind: 'filter_rows',
-          label: 'Filter Rows',
-          detail: 'Keep only rows/entries matching a predicate',
-          inputType: sourceType,
-          outputType: sourceType,
-        })
-      }
       for (const opSpec of aggregateOpsForType(itemType)) {
         const outType = opSpec.resultType(itemType)
         if (fitsRight(outType)) {
@@ -520,9 +522,11 @@ export function insertableStepsBetween(
         ? fromNode.parentLoopId
         : undefined
     const isPredicateWire =
-      toNode.kind === 'transform' &&
-      toNode.config.kind === 'conditional' &&
-      edge.toPortId === 'when'
+      (toNode.kind === 'transform' &&
+        toNode.config.kind === 'conditional' &&
+        edge.toPortId === 'when') ||
+      (toNode.kind === 'loop_end' &&
+        (edge.toPortId === 'keep' || edge.toPortId === 'discard'))
     const fromCarriesFlow =
       fromNode.kind === 'trigger' ||
       fromNode.kind === 'formula_source' ||
@@ -531,8 +535,30 @@ export function insertableStepsBetween(
 
     const steps: InsertableStep[] = []
 
-    if (graph.mode === 'rules') {
+    const isFilterIdentityWire =
+      fromNode.kind === 'loop_start' &&
+      edge.fromPortId === 'always' &&
+      toNode.kind === 'loop_end' &&
+      (edge.toPortId === 'keep' || edge.toPortId === 'discard')
+
+    if (isFilterIdentityWire) {
+      if (canAddNodeKind(graph, 'condition', { parentLoopId, catalog }).allowed) {
+        steps.push({
+          id: 'bool:filter_condition',
+          category: 'condition',
+          kind: 'condition',
+          label: 'Condition',
+          detail: 'Filter items using a comparison condition',
+          inputType: { type: 'boolean' },
+          outputType: { type: 'boolean' },
+        })
+      }
+      return steps
+    }
+
+    if (graph.mode === 'rules' || Boolean(parentLoopId)) {
       if (
+        graph.mode === 'rules' &&
         !parentLoopId &&
         !isPredicateWire &&
         fromCarriesFlow &&
@@ -554,7 +580,7 @@ export function insertableStepsBetween(
         { type: 'boolean' },
         { type: 'boolean' },
         {
-          laneIsFormula: false,
+          laneIsFormula: graph.mode === 'formula',
           inMapList: Boolean(parentLoopId),
           sourcePortKind: 'bool',
           targetPortKind: 'bool',
@@ -574,11 +600,11 @@ export function insertableStepsBetween(
           | 'call'
           | 'plugin_query'
           | 'map_list'
+          | 'filter_list'
           | 'conditional'
           | 'math'
           | 'date_calc'
           | 'string_op'
-          | 'filter_rows'
           | 'column_aggregate'
           | 'list_item'
           | 'object_transform'
@@ -596,11 +622,11 @@ export function insertableStepsBetween(
           detail: 'Aggregate a list or column on this causal branch',
         },
         {
-          id: 'bool:filter_rows',
-          kind: 'filter_rows',
+          id: 'bool:filter_list',
+          kind: 'filter_list',
           category: 'transform',
-          label: 'Filter Rows',
-          detail: 'Filter rows or checklist entries on this causal branch',
+          label: 'Filter List',
+          detail: 'Keep or discard items in a list on this causal branch',
         },
         {
           id: 'bool:list_item',
@@ -835,14 +861,13 @@ export function insertableStepsBetween(
   const parentContainer = toNode.parentLoopId
     ? graph.nodes[toNode.parentLoopId]
     : undefined
-  const enclosingMapDepth =
-    parentContainer?.kind === 'map_list'
-      ? mapNestingDepth(graph, parentContainer.id)
-      : 0
+  const enclosingMapDepth = isLoopContainerNode(parentContainer)
+    ? mapNestingDepth(graph, parentContainer.id)
+    : 0
 
   return insertableStepsForTypes(sourceType, targetExpected, {
     laneIsFormula: graph.mode === 'formula',
-    inMapList: parentContainer?.kind === 'map_list',
+    inMapList: isLoopContainerNode(parentContainer),
     enclosingMapDepth,
     sourcePortKind: 'data',
     targetPortKind: 'data',
@@ -1128,6 +1153,7 @@ export function insertStepOnEdge(
       step.kind === 'call' ||
       step.kind === 'plugin_query' ||
       step.kind === 'map_list' ||
+      step.kind === 'filter_list' ||
       step.kind === 'compose' ||
       step.kind === 'filter_rows' ||
       step.kind === 'column_aggregate' ||
@@ -1166,6 +1192,7 @@ export function insertStepOnEdge(
                 step.kind !== 'append' &&
                 step.kind !== 'call' &&
                 step.kind !== 'map_list' &&
+                step.kind !== 'filter_list' &&
                 step.kind !== 'plugin_query'
               ? buildSplicedTransformConfig(step)?.config
               : undefined
@@ -1222,6 +1249,54 @@ export function insertStepOnEdge(
     }
 
     if (step.kind === 'condition') {
+      const isFilterIdentityWire =
+        fromNode.kind === 'loop_start' &&
+        edge.fromPortId === 'always' &&
+        toNode.kind === 'loop_end' &&
+        (edge.toPortId === 'keep' || edge.toPortId === 'discard') &&
+        Boolean(spliceBoolParentLoopId)
+      if (isFilterIdentityWire && spliceBoolParentLoopId) {
+        const condSpace = expandInnerMapSpaceForSplice(
+          graph,
+          spliceBoolParentLoopId,
+          fromNode,
+          toNode,
+          NODE_WIDTH,
+        )
+        const added = addNode(condSpace.graph, 'condition', {
+          pos: condSpace.pos,
+          parentLoopId: spliceBoolParentLoopId,
+          values,
+          catalog,
+        })
+        if (!added) return null
+        const withoutIdentity: FlowGraph = {
+          ...added.graph,
+          edges: added.graph.edges.filter((e) => e.id !== edgeId),
+        }
+        let nextGraph = connectPorts(
+          withoutIdentity,
+          fromNode.id,
+          'item',
+          added.nodeId,
+          'left',
+          values,
+          catalog,
+        )
+        nextGraph = connectPorts(
+          nextGraph,
+          added.nodeId,
+          'out',
+          edge.toNodeId,
+          edge.toPortId,
+          values,
+          catalog,
+        )
+        return {
+          graph: nextGraph,
+          nodeId: added.nodeId,
+        }
+      }
       const added = addNode(graph, 'condition', {
         pos: mid,
         values,
@@ -1321,9 +1396,9 @@ export function insertStepOnEdge(
     }
   }
 
-  // 3. Data edge splice: insert Map List, Compose Object, or Transform between `from` and `to`
+  // 3. Data edge splice: insert Map List, Filter List, Compose Object, or Transform between `from` and `to`
   const spliceParentLoopId =
-    toNode.parentLoopId && graph.nodes[toNode.parentLoopId]?.kind === 'map_list'
+    toNode.parentLoopId && isLoopContainerNode(graph.nodes[toNode.parentLoopId])
       ? toNode.parentLoopId
       : undefined
   const dataSpace = spliceParentLoopId
@@ -1473,8 +1548,8 @@ export function insertStepOnEdge(
     return targetGraph
   }
 
-  if (step.kind === 'map_list') {
-    const added = addNode(dataSpace.graph, 'map_list', {
+  if (step.kind === 'map_list' || step.kind === 'filter_list') {
+    const added = addNode(dataSpace.graph, step.kind, {
       pos: dataSpace.pos,
       parentLoopId: spliceParentLoopId,
       values,
@@ -1651,10 +1726,10 @@ export function insertBridgeConditionBetween(
     catalog?: PluginCatalog | null
   },
 ): { graph: FlowGraph; nodeId: string } | null {
-  if (graph.mode === 'formula') return null
   const fromNode = graph.nodes[fromNodeId]
   const toNode = graph.nodes[toNodeId]
   if (!fromNode || !toNode) return null
+  if (graph.mode === 'formula' && !fromNode.parentLoopId) return null
   if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) return null
   if (canReachNode(graph.edges, toNodeId, fromNodeId)) return null
 

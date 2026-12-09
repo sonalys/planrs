@@ -6,7 +6,7 @@
     {
       "id": "planrs-examples.weather",
       "name": "Weather",
-      "summary": "The weather now and a forecast for any place, from Open-Meteo.",
+      "summary": "The weather now, a forecast, and place lookup from Open-Meteo.",
       "publisher": "planrs examples",
       "homepage": "https://open-meteo.com",
       "license": "MIT",
@@ -19,10 +19,10 @@
         {
           "version": "0.1.0",
           "url": "../index/weather-0.1.0.wasm",
-          "sha256": "fa1645c2cfb663ff53404f96209c04af9586ec4f6f4608fe6eef125372720096",
-          "size": 161017,
+          "sha256": "1c927e98e38eeb2a4ae6a2dea3ca527766bcd3ac5bf66abd91c9fea77d063da4",
+          "size": 177273,
           "host": "planrs:plugin@0.1.0",
-          "signature": "PFofDe7aa4WzcvUFKH7ijFuFFb74FEADYeByYxNXwBMCSYTpx/hPmKYfwUeeEkkz8kEDnkP//Qo0wFZEen1PAQ=="
+          "signature": "yGOutrn7v/62qLHt5S6vAVhfQhAU+xyTek4r5py9XJ0Ilf7rQicRPfDifmOKMctUMvhvNAJCd38aIB/yttU1Dg=="
         }
       ]
     }

@@ -29,7 +29,6 @@ import {
   loopItemFieldOutputs,
   mapInputFieldOutputs,
   mapListDefaultLabel,
-  type MapListNode,
   precedingCallNodes,
   recordShapeOf,
   resolveLoopItemType,
@@ -380,7 +379,7 @@ export function availableDataPills(
     }
   }
   const mapLists = Object.values(graph.nodes)
-    .filter((n): n is MapListNode => n.kind === 'map_list')
+    .filter(isLoopContainerNode)
     .sort((a, b) => compareNodeIds(a.id, b.id))
   for (const ml of mapLists) {
     if (
@@ -398,7 +397,7 @@ export function availableDataPills(
       id: `tx:${ml.id}`,
       label: baseLabel,
       group: 'upstream',
-      detail: 'Map List output',
+      detail: ml.kind === 'filter_list' ? 'Filter List output' : 'Map List output',
       type: outType,
       typeLabel: flowTypeLabel(outType),
       ref: { kind: 'transform_output', nodeId: ml.id },
@@ -946,6 +945,37 @@ export function valueCreateOptionsForPort(
           },
         },
         keywords: `create new list compose array items inline ${listCompact}`,
+      })
+    }
+    const canFilterList =
+      opts?.allowBlockDrop !== false &&
+      canAddNodeKind(graph, 'filter_list', {
+        parentLoopId: targetNode.parentLoopId,
+        catalog,
+      }).allowed
+    if (canFilterList) {
+      options.push({
+        id: 'create:filter_list',
+        title: 'Filter List',
+        detail:
+          'Keep or discard items in a list with a Filter List sub-canvas',
+        typeLabel: listCompact,
+        fullTypeLabel: flowTypeLabel(expected),
+        valueTypeName: 'list',
+        action: {
+          kind: 'drop',
+          step: {
+            id: 'drop:in:filter_list',
+            kind: 'filter_list',
+            connectPortId: 'out',
+            group: 'Lists & Tables',
+            category: 'transform',
+            title: 'Filter List',
+            description: 'Keep or discard items in a list (list.filter).',
+            disabledReason: null,
+          },
+        },
+        keywords: `create new filter list keep discard array items ${listCompact}`,
       })
     }
     const canMapList =

@@ -33,11 +33,14 @@
   import PresenceAvatars, {
     type PresenceUser,
   } from '@/lib/components/common/PresenceAvatars.svelte'
+  import Select from '@/lib/components/forms/Select.svelte'
   import {
     type AutomationProblem,
     type AutomationReport,
+    type ConcurrencyPolicy,
     type DslType,
     locationLabels,
+    normalizeConcurrencyPolicy,
     partLabel,
     type SchedulePreview,
     type ScheduleTrigger,
@@ -186,7 +189,7 @@
     let expectedParent: string | null = null
     for (const id of path) {
       const node = targetGraph.nodes[id]
-      if (node?.kind !== 'map_list') break
+      if (!isLoopContainerNode(node)) break
       if ((node.parentLoopId ?? null) !== expectedParent) break
       if (!canOpenMapList(node, targetGraph, vals, cat)) break
       valid.push(id)
@@ -251,7 +254,7 @@
     ])) {
       const b = before.nodes[id]
       const a = after.nodes[id]
-      if ((b?.kind === 'map_list' && !a) || (a?.kind === 'map_list' && !b)) {
+      if ((isLoopContainerNode(b) && !a) || (isLoopContainerNode(a) && !b)) {
         addedOrRemovedMaps.add(id)
       }
     }
@@ -285,7 +288,7 @@
     if (touchedScopes.size === 0) return undefined
     if (touchedScopes.has(activeScopeId)) return undefined
     const validScopes = [...touchedScopes].filter(
-      (s) => s === null || after.nodes[s]?.kind === 'map_list',
+      (s) => s === null || isLoopContainerNode(after.nodes[s]),
     )
     if (validScopes.length === 0) return null
     return validScopes[0]
@@ -401,11 +404,11 @@
     computeFlowLayout(displayGraph, baseValues, catalog, activeScopeId),
   )
 
-  // Keep `activeMapStack` valid if an ancestor map node is deleted.
+  // Keep `activeMapStack` valid if an ancestor map/filter container node is deleted.
   $effect(() => {
     if (activeMapStack.length === 0) return
     const firstMissing = activeMapStack.findIndex(
-      (id) => graph.nodes[id]?.kind !== 'map_list',
+      (id) => !isLoopContainerNode(graph.nodes[id]),
     )
     if (firstMissing >= 0) {
       const nextStack = activeMapStack.slice(0, firstMissing)
@@ -479,10 +482,9 @@
       const node = displayGraph.nodes[id]
       return {
         id,
-        label:
-          node?.kind === 'map_list'
-            ? mapScopeBreadcrumbLabel(node, baseValues, displayGraph)
-            : 'Map List',
+        label: isLoopContainerNode(node)
+          ? mapScopeBreadcrumbLabel(node, baseValues, displayGraph)
+          : 'Map List',
       }
     })
     untrack(() => onbreadcrumbtrail?.(title, scopes))
@@ -498,7 +500,7 @@
       if (targetScope === null) {
         activeMapStack = []
         syncRouteMapStack([], false)
-      } else if (graph.nodes[targetScope]?.kind === 'map_list') {
+      } else if (isLoopContainerNode(graph.nodes[targetScope])) {
         const nextStack = [...mapAncestorIds(graph, targetScope), targetScope]
         activeMapStack = nextStack
         syncRouteMapStack(nextStack, false)
@@ -508,7 +510,7 @@
 
   function openMapScope(mapNodeId: string): void {
     const mapNode = graph.nodes[mapNodeId]
-    if (mapNode?.kind !== 'map_list') return
+    if (!isLoopContainerNode(mapNode)) return
     if (!canOpenMapList(mapNode, graph, baseValues, catalog)) {
       announceStatus('Connect a list first')
       return
@@ -901,7 +903,22 @@
     else publishFlowPointer(automationId, point, activeScopeId)
   }
 
+  const parentScopeLabel = $derived.by(() => {
+    if (activeMapStack.length === 0) return null
+    if (activeMapStack.length > 1) {
+      const parentNode = displayGraph.nodes[activeMapStack[activeMapStack.length - 2] ?? '']
+      return isLoopContainerNode(parentNode)
+        ? mapScopeBreadcrumbLabel(parentNode, baseValues, displayGraph)
+        : 'parent canvas'
+    }
+    return graph.name.trim() || 'Flow'
+  })
+
   function handleBack(): void {
+    if (activeMapStack.length > 0) {
+      closeMapScope()
+      return
+    }
     following = null
     clearFlowAwareness(automationId)
     ;(onlist ?? oncancel)()
@@ -1131,8 +1148,8 @@
       <button
         type="button"
         class="settings-back"
-        aria-label="Back to the automations"
-        title="Back to the automations"
+        aria-label={parentScopeLabel ? `Back to ${parentScopeLabel}` : 'Back to the automations'}
+        title={parentScopeLabel ? `Back to ${parentScopeLabel} (Esc)` : 'Back to the automations'}
         onclick={handleBack}
       >
         <Icon name="arrow-left" />
@@ -1174,6 +1191,21 @@
         />
         <span>Enabled</span>
       </label>
+
+      <div class="flow-concurrency-control">
+        <Select
+          id={`${uid}-concurrency`}
+          ariaLabel="Parallelism"
+          disabled={!canEdit}
+          value={normalizeConcurrencyPolicy(graph.concurrency)}
+          options={[
+            { value: 'single', label: 'Limit to 1 at a time' },
+            { value: 'parallel', label: 'Allow parallel' },
+            { value: 'abort_previous', label: 'Abort previous' },
+          ]}
+          onchange={(value) => actions.handleSetConcurrency(value as ConcurrencyPolicy)}
+        />
+      </div>
 
       {#if graph.mode === 'formula'}
         <span class="flow-pill flow-pill-formula">
@@ -1376,6 +1408,7 @@
       onclosemap={closeMapScope}
       onrenamepassinput={actions.handleRenameMapPassInput}
       onremovepassinput={actions.handleRemoveMapPassInput}
+      onflipfilterend={actions.handleFlipFilterEndPort}
       onrequestvalue={handleRequestValueForPort}
       ondisconnectedge={actions.handleDisconnectEdge}
       onaddconditiontogate={actions.handleAddConditionToGate}

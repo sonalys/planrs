@@ -87,6 +87,27 @@ impl Guest for Weather {
             })
             .collect())
     }
+
+    fn location(name: String) -> Result<Place, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Enter a place name to look up.".to_owned());
+        }
+        let settings = Settings::read();
+        let answer = ask_location(trimmed, &settings)?;
+        let Some(first) = answer["results"].as_array().and_then(|list| list.first()) else {
+            return Err(format!("No place matched \"{trimmed}\"."));
+        };
+        let (Some(lat), Some(lng)) = (first["latitude"].as_f64(), first["longitude"].as_f64())
+        else {
+            return Err(format!(
+                "Open-Meteo returned no coordinates for \"{trimmed}\"."
+            ));
+        };
+        let place = Place { lat, lng };
+        check_place(&place)?;
+        Ok(place)
+    }
 }
 
 export!(Weather);
@@ -100,7 +121,8 @@ struct Settings {
 
 impl Settings {
     fn read() -> Self {
-        let imperial = matches!(config::get("units"), Some(config::Value::Text(units)) if units == "imperial");
+        let imperial =
+            matches!(config::get("units"), Some(config::Value::Text(units)) if units == "imperial");
         let cache_minutes = match config::get("cache_minutes") {
             Some(config::Value::Integer(minutes)) => minutes.clamp(0, 120),
             _ => 10,
@@ -193,21 +215,115 @@ fn ask(kind: &str, at: &Place, settings: &Settings, query: &str) -> Result<Json,
 
     let body = String::from_utf8(response.body)
         .map_err(|_| "Open-Meteo answered with something that is not text.".to_owned())?;
-    let answer: Json = serde_json::from_str(&body)
-        .map_err(|_| format!("Open-Meteo answered {} with something that is not JSON.", response.status))?;
+    let answer: Json = serde_json::from_str(&body).map_err(|_| {
+        format!(
+            "Open-Meteo answered {} with something that is not JSON.",
+            response.status
+        )
+    })?;
     if response.status != 200 {
-        let reason = answer["reason"]
-            .as_str()
-            .map_or_else(|| format!("Open-Meteo answered {}.", response.status), str::to_owned);
-        log::log(Level::Warn, &format!("{kind} at {:.3}, {:.3}: {reason}", at.lat, at.lng));
+        let reason = answer["reason"].as_str().map_or_else(
+            || format!("Open-Meteo answered {}.", response.status),
+            str::to_owned,
+        );
+        log::log(
+            Level::Warn,
+            &format!("{kind} at {:.3}, {:.3}: {reason}", at.lat, at.lng),
+        );
         return Err(reason);
     }
     log::log(
         Level::Info,
-        &format!("Asked Open-Meteo for the {kind} at {:.3}, {:.3} ({})", at.lat, at.lng, settings.units()),
+        &format!(
+            "Asked Open-Meteo for the {kind} at {:.3}, {:.3} ({})",
+            at.lat,
+            at.lng,
+            settings.units()
+        ),
     );
 
     if settings.cache_millis > 0 {
+        keep(&key, &Stored { at: now, body }, now, settings.cache_millis);
+    }
+    Ok(answer)
+}
+
+/// Open-Meteo's geocoding answer for `name`: a stored one younger than the
+/// settings allow, or a fresh request, which is then stored.
+fn ask_location(name: &str, settings: &Settings) -> Result<Json, String> {
+    let key = format!("location:{}", name.to_lowercase());
+    let now = now_millis();
+    if settings.cache_millis > 0
+        && let Some(bytes) = storage::get(&key)
+        && let Ok(stored) = serde_json::from_slice::<Stored>(&bytes)
+        && now.saturating_sub(stored.at) < settings.cache_millis
+        && let Ok(answer) = serde_json::from_str(&stored.body)
+    {
+        log::log(Level::Debug, &format!("{key}: read the stored answer"));
+        return Ok(answer);
+    }
+
+    let host = if settings.api_key.is_some() {
+        "https://customer-geocoding-api.open-meteo.com"
+    } else {
+        "https://geocoding-api.open-meteo.com"
+    };
+    let mut url = format!(
+        "{host}/v1/search?name={}&count=1&format=json",
+        percent_encode(name)
+    );
+    if let Some(api_key) = &settings.api_key {
+        url.push_str("&apikey=");
+        url.push_str(&percent_encode(api_key));
+    }
+
+    let response = http::send(&http::Request {
+        method: http::Method::Get,
+        url,
+        headers: vec![http::Header {
+            name: "accept".to_owned(),
+            value: "application/json".to_owned(),
+        }],
+        body: None,
+    })
+    .map_err(|error| {
+        let message = match error {
+            http::Error::Denied(why) => format!("Open-Meteo geocoding is not allowed: {why}"),
+            http::Error::Timeout => "Open-Meteo geocoding did not answer in time.".to_owned(),
+            http::Error::TooLarge => "Open-Meteo geocoding answer is too large.".to_owned(),
+            http::Error::TooManyRequests => "Too many requests in one call.".to_owned(),
+            http::Error::Failed(why) => format!("Open-Meteo geocoding could not be reached: {why}"),
+        };
+        log::log(Level::Warn, &message);
+        message
+    })?;
+
+    let body = String::from_utf8(response.body)
+        .map_err(|_| "Open-Meteo geocoding answered with something that is not text.".to_owned())?;
+    let answer: Json = serde_json::from_str(&body).map_err(|_| {
+        format!(
+            "Open-Meteo geocoding answered {} with something that is not JSON.",
+            response.status
+        )
+    })?;
+    if response.status != 200 {
+        let reason = answer["reason"].as_str().map_or_else(
+            || format!("Open-Meteo geocoding answered {}.", response.status),
+            str::to_owned,
+        );
+        log::log(Level::Warn, &format!("location \"{name}\": {reason}"));
+        return Err(reason);
+    }
+    log::log(
+        Level::Info,
+        &format!("Asked Open-Meteo geocoding for \"{name}\""),
+    );
+
+    if settings.cache_millis > 0
+        && answer["results"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+    {
         keep(&key, &Stored { at: now, body }, now, settings.cache_millis);
     }
     Ok(answer)
@@ -239,7 +355,11 @@ fn keep(key: &str, stored: &Stored, now: i64, cache_millis: i64) {
     if let Err(full) = storage::set(key, &bytes) {
         log::log(
             Level::Warn,
-            &format!("An answer of {} bytes does not fit the {} bytes of storage.", bytes.len(), full.limit),
+            &format!(
+                "An answer of {} bytes does not fit the {} bytes of storage.",
+                bytes.len(),
+                full.limit
+            ),
         );
     }
 }
@@ -247,7 +367,9 @@ fn keep(key: &str, stored: &Stored, now: i64, cache_millis: i64) {
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 fn number(value: &Json) -> f64 {

@@ -5,7 +5,10 @@
  */
 
 import type { ExpressionValues } from './expressionValues'
-import type { PluginCatalog } from './automations'
+import {
+  normalizeConcurrencyPolicy,
+  type PluginCatalog,
+} from './automations'
 import {
   type CallNode,
   compareNodeIds,
@@ -23,6 +26,7 @@ import {
   type GuardInputRef,
   isCausalOperationNode,
   isControlFlowEdge,
+  isLoopContainerNode,
   isReferenceWriteGate,
   logicGateInputEntries,
   nodeHasUpstreamTrigger,
@@ -242,6 +246,7 @@ function collectInlineTransformIdsOfNode(node: FlowNode): string[] {
       break
     }
     case 'map_list':
+    case 'filter_list':
       collectSlotTransformIds(node.list, out)
       break
     case 'loop_end':
@@ -377,14 +382,18 @@ function collectConsumedPluginQueryGuards(
       }
     }
     for (const edge of graph.edges) {
-      if (edge.kind === 'data' && edge.toNodeId === cur) {
+      if (
+        (edge.kind === 'data' ||
+          (edge.kind === 'bool' && node.parentLoopId !== undefined)) &&
+        edge.toNodeId === cur
+      ) {
         enqueue(edge.fromNodeId)
       }
     }
     for (const txId of collectInlineTransformIdsOfNode(node)) {
       enqueue(txId)
     }
-    if (node.kind === 'map_list') {
+    if (isLoopContainerNode(node)) {
       const endNode = findLoopEndNode(graph, node.id)
       if (endNode) enqueue(endNode.id)
     }
@@ -1781,11 +1790,13 @@ export function compileFlowWithMap(
   }
 
   const flow = serializeFlowGraph(graph)
+  const concurrency = normalizeConcurrencyPolicy(graph.concurrency)
   return {
     draft: {
       id: graph.id,
       name: graph.name,
       enabled: graph.enabled,
+      ...(concurrency !== 'single' ? { concurrency } : {}),
       rules,
       ...(functions.length > 0 ? { functions } : {}),
       ...(flow ? { flow } : {}),

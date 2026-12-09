@@ -14,6 +14,7 @@ import {
   handleSlots,
   hasRules,
   locationLabels,
+  normalizeConcurrencyPolicy,
   parseAutomations,
   type RuleRun,
   type Slot,
@@ -317,7 +318,9 @@ async function writeDocument(
   pageId: string,
   document: string,
   writes: Write[],
+  isAborted: () => boolean = () => false,
 ): Promise<Write[]> {
+  if (isAborted()) return []
   const json = JSON.stringify(
     writes.map(({ block, property, value, append_entry }) => ({
       ...(block ? { block } : {}),
@@ -340,7 +343,7 @@ async function writeDocument(
   }
   const crdt = pageDocumentState.crdt
   if (document === pageId) {
-    if (!crdt || routingState.selectedId !== pageId) return []
+    if (isAborted() || !crdt || routingState.selectedId !== pageId) return []
     const { update, changed } = apply(crdt)
     if (addsNothing(update)) return []
     sendPageUpdate(update)
@@ -349,12 +352,13 @@ async function writeDocument(
   }
   let changed: Write[] = []
   await withDocumentSocket(document as DocumentId, (copy, socket) => {
+    if (isAborted()) return
     const applied = apply(copy)
     if (addsNothing(applied.update)) return
     socket.sendUpdate(applied.update)
     changed = applied.changed
   })
-  if (changed.length === 0) return []
+  if (isAborted() || changed.length === 0) return []
   // A table shows its cells from what it last read: show the new ones now.
   const shown = tableDataState.tableDocValues[document as DocumentId]
   if (shown) {
@@ -560,7 +564,9 @@ async function run(
   pageId: string,
   definition: Automation,
   changed: { document: string; changes: LocalChanges },
+  isAborted: () => boolean = () => false,
 ): Promise<void> {
+  if (isAborted()) return
   const name = definition.name || 'An automation'
   // DR-0074 package E4a: one stored with rules runs by the values its page
   // resolves for it, named as the app names them; it gathers them as one
@@ -585,6 +591,7 @@ async function run(
   await readOtherPages([definition], pageId, true, (_other, error) => {
     readError ??= error
   })
+  if (isAborted()) return
   if (readError) {
     showError(`Automation “${name}” failed: ${errorText(readError)}`)
     return
@@ -594,7 +601,9 @@ async function run(
   try {
     automation = resolvedForRun(definition, pageId, handles)
   } catch (error) {
-    showError(`Automation “${name}” failed: ${errorText(error)}`)
+    if (!isAborted()) {
+      showError(`Automation “${name}” failed: ${errorText(error)}`)
+    }
     return
   }
   const onPage = changed.document === pageId
@@ -606,7 +615,9 @@ async function run(
     problem,
   } = membersOf(automation, onPage ? changed.changes.inside : {})
   if (problem) {
-    showError(`Automation “${name}” failed: ${problem}`)
+    if (!isAborted()) {
+      showError(`Automation “${name}” failed: ${problem}`)
+    }
     return
   }
   if (!mayRun(definition, pageId, automation, members, membersBefore)) return
@@ -626,13 +637,16 @@ async function run(
     const documents = [...new Set(slots.map((slot) => slot.document ?? pageId))]
     const read = new Map<string, Record<string, unknown>>()
     for (let start = 0; start < documents.length; start += READS_AT_ONCE) {
+      if (isAborted()) return
       const batch = documents.slice(start, start + READS_AT_ONCE)
       const properties = await Promise.all(
         batch.map((document) => readProperties(pageId, document)),
       )
+      if (isAborted()) return
       for (const [index, document] of batch.entries())
         read.set(document, properties[index])
     }
+    if (isAborted()) return
     const {
       properties: before,
       fields: fieldsBefore,
@@ -690,6 +704,7 @@ async function run(
               : {}),
           },
     )
+    if (isAborted()) return
     const report = JSON.parse(
       runAutomation(
         JSON.stringify(definition),
@@ -704,6 +719,7 @@ async function run(
         JSON.stringify(labels),
       ),
     ) as Report
+    if (isAborted()) return
     // Idle: the change touched a watched value and fired no trigger (a
     // list that only lost an item, watched for getting one).
     if (report.outcome === 'skipped' || report.outcome === 'idle') return
@@ -725,9 +741,13 @@ async function run(
     const changedLabels = (): string =>
       written.map((write) => writeLabel(automation, members, write)).join(', ')
     for (const [document, writes] of byDocument) {
+      if (isAborted()) return
       try {
-        written.push(...(await writeDocument(pageId, document, writes)))
+        written.push(
+          ...(await writeDocument(pageId, document, writes, isAborted)),
+        )
       } catch (error) {
+        if (isAborted()) return
         showError(
           written.length > 0
             ? `Automation “${name}” failed after it changed ${changedLabels()}: ${errorText(error)}`
@@ -736,10 +756,13 @@ async function run(
         return
       }
     }
+    if (isAborted()) return
     if (written.length > 0)
       showNotice(`Automation “${name}” changed ${changedLabels()}`)
   } catch (error) {
-    showError(`Automation “${name}” failed: ${errorText(error)}`)
+    if (!isAborted()) {
+      showError(`Automation “${name}” failed: ${errorText(error)}`)
+    }
   }
 }
 
@@ -751,6 +774,15 @@ async function run(
  * changed. `changes` holds each changed value as it was before. Not
  * awaited by the writer: a document the automation reads may be the one
  * that writer still holds.
+ *
+ * Honors each automation's configured `concurrency` policy (`FR-AUTO-274`,
+ * `DR-0091`):
+ * - `'single'` (default): runs sequentially FIFO on the shared single-run lane
+ *   (also preserving `FR-AUTO-010` id ordering across default automations).
+ * - `'parallel'`: launches overlapping triggers concurrently without waiting.
+ * - `'abort_previous'`: cancels any in-flight run of that automation via a
+ *   monotonic generation token before starting the new run so stale writes or
+ *   notices never land.
  */
 export function runAutomationsWatching(
   document: string,
@@ -763,21 +795,68 @@ export function runAutomationsWatching(
       ? leftToDevice(changes.automations)
       : watching(document, Object.keys(changes.properties))
   if (fired.length === 0) return
-  // One after another, in order of id, each reading what the ones before
-  // it wrote (FR-AUTO-010), and after every run a change before this one
-  // started: two changes in a row never read the same values.
-  queue = queue.then(async () => {
-    for (const { automation } of fired)
-      await run(pageId, automation, { document, changes })
-  })
+
+  const track = (task: Promise<void>): void => {
+    inFlight.add(task)
+    void task.finally(() => {
+      inFlight.delete(task)
+    })
+  }
+
+  const singleFired: Fired[] = []
+  for (const item of fired) {
+    const policy = normalizeConcurrencyPolicy(item.automation.concurrency)
+    if (policy === 'single') {
+      singleFired.push(item)
+      continue
+    }
+    if (policy === 'parallel') {
+      track(run(pageId, item.automation, { document, changes }))
+      continue
+    }
+    // `abort_previous`: bump generation so any earlier in-flight run stops
+    // before executing stale evaluations or writes (`FR-AUTO-274`).
+    const key = `${pageId}:${item.id}`
+    const generation = (abortGeneration.get(key) ?? 0) + 1
+    abortGeneration.set(key, generation)
+    track(
+      run(
+        pageId,
+        item.automation,
+        { document, changes },
+        () => abortGeneration.get(key) !== generation,
+      ),
+    )
+  }
+
+  if (singleFired.length > 0) {
+    // One after another, in order of id, each reading what the ones before
+    // it wrote (FR-AUTO-010), and after every run a change before this one
+    // started: two changes in a row never read the same values.
+    const next = singleQueue.then(async () => {
+      for (const { automation } of singleFired) {
+        await run(pageId, automation, { document, changes })
+      }
+    })
+    singleQueue = next
+    track(next)
+  }
 }
 
-/** The runs still to make, one after another; a run never rejects. */
-let queue: Promise<void> = Promise.resolve()
+/** Sequential FIFO lane for `'single'` (default) automations; never rejects. */
+let singleQueue: Promise<void> = Promise.resolve()
 
-/** Resolves once every run asked for so far was made. */
-export function automationRunsSettled(): Promise<void> {
-  return queue
+/** Monotonic cancellation token per `(pageId, automationId)` for `'abort_previous'`. */
+const abortGeneration = new Map<string, number>()
+
+/** Every currently scheduled or in-flight local automation run. */
+const inFlight = new Set<Promise<void>>()
+
+/** Resolves once every run asked for so far has settled across all policies. */
+export async function automationRunsSettled(): Promise<void> {
+  while (inFlight.size > 0) {
+    await Promise.all([...inFlight])
+  }
 }
 
 onLocalChanges(runAutomationsWatching)

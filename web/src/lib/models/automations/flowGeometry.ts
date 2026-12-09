@@ -928,7 +928,8 @@ export function computeNodePorts(
       return [...leftPorts, ...rightPorts]
     }
 
-    case 'map_list': {
+    case 'map_list':
+    case 'filter_list': {
       const hasCausality = !node.parentLoopId
       const outType = resolveMapListOutputType(node, graph, values, catalog)
       const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
@@ -1005,10 +1006,9 @@ export function computeNodePorts(
 
     case 'map_input': {
       const parent = graph.nodes[node.parentLoopId]
-      const pass =
-        parent?.kind === 'map_list'
-          ? parent.passInputs?.find((p) => p.id === node.inputId)
-          : undefined
+      const pass = isLoopContainerNode(parent)
+        ? parent.passInputs?.find((p) => p.id === node.inputId)
+        : undefined
       const label = pass?.key.trim() || node.inputId
       const inputType = resolveMapInputType(
         node.parentLoopId,
@@ -1050,16 +1050,25 @@ export function computeNodePorts(
       const itemType = container
         ? resolveLoopItemType(container, graph, values, catalog)
         : undefined
-      const ports: NodePort[] = [
-        {
-          id: 'item',
+      const ports: NodePort[] = []
+      if (container?.kind === 'filter_list') {
+        ports.push({
+          id: 'always',
           side: 'out',
-          kind: 'data',
-          label: itemName,
-          valueType: itemType ?? { type: 'any' },
+          kind: 'bool',
+          label: 'Always',
+          valueType: { type: 'boolean' },
           offsetY: portRowCenter(0),
-        },
-      ]
+        })
+      }
+      ports.push({
+        id: 'item',
+        side: 'out',
+        kind: 'data',
+        label: itemName,
+        valueType: itemType ?? { type: 'any' },
+        offsetY: portRowCenter(ports.length),
+      })
       const seenPortIds = new Set(ports.map((p) => p.id))
       if (container) {
         for (const fo of loopItemFieldOutputs(
@@ -1123,6 +1132,27 @@ export function computeNodePorts(
     }
 
     case 'loop_end': {
+      const parent = graph.nodes[node.parentLoopId]
+      if (parent?.kind === 'filter_list') {
+        return [
+          {
+            id: 'keep',
+            side: 'in',
+            kind: 'bool',
+            label: 'Keep',
+            valueType: { type: 'boolean' },
+            offsetY: portRowCenter(0),
+          },
+          {
+            id: 'discard',
+            side: 'in',
+            kind: 'bool',
+            label: 'Discard',
+            valueType: { type: 'boolean' },
+            offsetY: portRowCenter(1),
+          },
+        ]
+      }
       let resultType: DslType | null = null
       if (values) {
         const resSlot = effectivePortSlot(

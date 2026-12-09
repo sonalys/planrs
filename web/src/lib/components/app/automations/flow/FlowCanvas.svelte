@@ -43,6 +43,7 @@
     flowTypeLabel,
     type InsertableStep,
     insertableStepsBetween,
+    isLoopContainerNode,
     isNodeInScope,
     isReferenceWriteGate,
     MAX_FLOW_NODES,
@@ -257,7 +258,6 @@
 
   let surface = $state<HTMLDivElement | null>(null)
   let toolbarRef = $state<FlowToolbar | null>(null)
-  let scopeBackBtnEl = $state<HTMLButtonElement | null>(null)
   let surfaceSize = $state({ width: 960, height: 560 })
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 })
   let hasInitialFit = false
@@ -276,7 +276,7 @@
     activeScopeId ? (graph.nodes[activeScopeId] ?? null) : null,
   )
   const activeScopeTypePill = $derived.by(() => {
-    if (activeMapNode?.kind !== 'map_list') return null
+    if (!isLoopContainerNode(activeMapNode)) return null
     const inItem = resolveLoopItemType(activeMapNode, graph, values, catalog) ?? {
       type: 'any' as const,
     }
@@ -286,12 +286,14 @@
     return `${inLabel} → ${outLabel}`
   })
   const activeScopeTypeTitle = $derived.by(() => {
-    if (activeMapNode?.kind !== 'map_list') return null
+    if (!isLoopContainerNode(activeMapNode)) return null
     const inItem = resolveLoopItemType(activeMapNode, graph, values, catalog) ?? {
       type: 'any' as const,
     }
     const outList = resolveMapListOutputType(activeMapNode, graph, values, catalog)
-    return `Maps ${flowTypeLabel({ type: 'list', item: inItem })} to ${flowTypeLabel(outList)}`
+    return activeMapNode.kind === 'filter_list'
+      ? `Filters ${flowTypeLabel({ type: 'list', item: inItem })}`
+      : `Maps ${flowTypeLabel({ type: 'list', item: inItem })} to ${flowTypeLabel(outList)}`
   })
 
   let spaceHeld = $state(false)
@@ -496,7 +498,7 @@
       }
     }
     const markAncestors = (targetNodeId: string, person: FlowRemoteSelector, includeSelf: boolean) => {
-      if (includeSelf && graph.nodes[targetNodeId]?.kind === 'map_list') {
+      if (includeSelf && isLoopContainerNode(graph.nodes[targetNodeId])) {
         add(targetNodeId, person)
       }
       for (const ancId of mapAncestorIds(graph, targetNodeId)) {
@@ -1407,18 +1409,13 @@
     const routePostTransitionFocus = async (): Promise<void> => {
       await tick()
       if (opts.direction === 'open') {
-        if (scopeBackBtnEl) {
-          scopeBackBtnEl.focus()
-        } else {
-          const startId = opts.nextScopeId
-            ? findLoopStartNode(graph, opts.nextScopeId)?.id
-            : null
-          if (startId) focusNodeById(startId)
-        }
+        const startId = opts.nextScopeId
+          ? findLoopStartNode(graph, opts.nextScopeId)?.id
+          : null
+        if (startId) focusNodeById(startId)
+        else surface?.focus()
       } else if (opts.heroNodeId && graph.nodes[opts.heroNodeId]) {
         focusNodeById(opts.heroNodeId)
-      } else if (scopeBackBtnEl) {
-        scopeBackBtnEl.focus()
       } else {
         surface?.focus()
       }
@@ -1547,28 +1544,11 @@
   style:view-transition-name={heroStageActive ? 'map-scope-hero' : undefined}
 >
   {#if inMapScope}
-    {@const parentScopeLabel =
-      mapStack.length > 1
-        ? (() => {
-            const parentNode = graph.nodes[mapStack[mapStack.length - 2] ?? '']
-            return parentNode?.kind === 'map_list'
-              ? mapScopeBreadcrumbLabel(parentNode, values, graph)
-              : 'parent canvas'
-          })()
-        : graph.name.trim() || 'Flow'}
+    {@const closeScopeLabel =
+      activeMapNode?.kind === 'filter_list'
+        ? 'Close filter canvas'
+        : 'Close map canvas'}
     <div class="flow-map-scope-bar">
-      <button
-        type="button"
-        class="flow-map-scope-back"
-        bind:this={scopeBackBtnEl}
-        aria-label={`Back to ${parentScopeLabel}`}
-        title={`Back to ${parentScopeLabel} (Esc)`}
-        onclick={() => onclosemap?.()}
-      >
-        <Icon name="arrow-left" size={13} />
-        <span>Back</span>
-      </button>
-
       <nav class="flow-map-breadcrumbs" aria-label="Map scope">
         <ol>
           <li>
@@ -1583,10 +1563,9 @@
           {#each mapStack as mid, idx (mid)}
             {@const mNode = graph.nodes[mid]}
             {@const isCurrent = idx === mapStack.length - 1}
-            {@const label =
-              mNode?.kind === 'map_list'
-                ? mapScopeBreadcrumbLabel(mNode, values, graph)
-                : 'Map List'}
+            {@const label = isLoopContainerNode(mNode)
+              ? mapScopeBreadcrumbLabel(mNode, values, graph)
+              : 'Map List'}
             <li>
               {#if isCurrent}
                 <span class="flow-map-crumb current" aria-current="page">
@@ -1615,8 +1594,8 @@
       <button
         type="button"
         class="flow-map-scope-close"
-        aria-label="Close map canvas"
-        title="Close map canvas (Esc)"
+        aria-label={closeScopeLabel}
+        title={`${closeScopeLabel} (Esc)`}
         onclick={() => onclosemap?.()}
       >
         <Icon name="close" size={14} />
@@ -1632,7 +1611,11 @@
     class:dragging-wire={Boolean(wireDrag?.moved)}
     role="grid"
     tabindex="-1"
-    aria-label={inMapScope ? 'Map List flow canvas' : 'Automation flow canvas'}
+    aria-label={inMapScope
+      ? activeMapNode?.kind === 'filter_list'
+        ? 'Filter List flow canvas'
+        : 'Map List flow canvas'
+      : 'Automation flow canvas'}
     bind:this={surface}
     style:--flow-grid-size={`${Math.max(10, FLOW_GRID_SIZE * viewport.zoom)}px`}
     style:--flow-grid-x={`${viewport.x}px`}
@@ -1695,7 +1678,7 @@
             portY: NODE_PORT_Y,
             ports: [],
           }}
-          {@const isMapNode = node.kind === 'map_list'}
+          {@const isMapNode = isLoopContainerNode(node)}
           {@const problems = isMapNode
             ? aggregatedProblemsForScope(graph, node.id, problemsByNode)
             : (problemsByNode[node.id] ?? [])}

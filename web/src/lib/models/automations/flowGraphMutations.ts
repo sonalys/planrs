@@ -143,7 +143,7 @@ export function canAddNodeKind(
   kind: AddableNodeKind,
   opts?: CanAddNodeOptions,
 ): { allowed: true } | { allowed: false; reason: string } {
-  const neededNodes = kind === 'map_list' ? 3 : 1
+  const neededNodes = kind === 'map_list' || kind === 'filter_list' ? 3 : 1
   if (Object.keys(graph.nodes).length + neededNodes > MAX_FLOW_NODES) {
     return {
       allowed: false,
@@ -154,8 +154,8 @@ export function canAddNodeKind(
   if (graph.mode === 'formula') {
     if (
       kind === 'trigger' ||
-      kind === 'condition' ||
-      kind === 'logic_gate' ||
+      ((kind === 'condition' || kind === 'logic_gate') &&
+        !opts?.parentLoopId) ||
       kind === 'append' ||
       kind === 'call' ||
       kind === 'plugin_query'
@@ -171,32 +171,33 @@ export function canAddNodeKind(
   if (opts?.parentLoopId) {
     const parentMap = graph.nodes[opts.parentLoopId]
     if (!isLoopContainerNode(parentMap)) {
-      return { allowed: false, reason: 'Enclosing Map List not found' }
+      return { allowed: false, reason: 'Enclosing list sub-canvas not found' }
     }
-    // Inside `map_list`: allow pure values, transforms, conditions, logic gates,
-    // conditional (`If / Else`), scheduled plugin queries, and nested `map_list`
-    // up to `MAX_FLOW_NESTING_DEPTH`; forbid triggers and mutating actions
-    // (`FR-AUTO-254`, `FR-AUTO-261`, `FR-AUTO-263`).
+    const containerLabel =
+      parentMap.kind === 'filter_list' ? 'Filter List' : 'Map List'
+    // Inside `map_list` / `filter_list`: allow pure values, transforms, conditions,
+    // logic gates, conditional (`If / Else`), scheduled plugin queries, and nested
+    // `map_list` / `filter_list` up to `MAX_FLOW_NESTING_DEPTH`; forbid triggers
+    // and mutating actions (`FR-AUTO-254`, `FR-AUTO-261`, `FR-AUTO-263`, `FR-AUTO-273`).
     if (kind === 'trigger') {
       return {
         allowed: false,
-        reason: 'Triggers cannot live inside a Map List',
+        reason: `Triggers cannot live inside a ${containerLabel}`,
       }
     }
     if (kind === 'set' || kind === 'append' || kind === 'call') {
       return {
         allowed: false,
-        reason:
-          'Actions cannot run inside a Map List; return mapped items and wire the result to Set Value',
+        reason: `Actions cannot run inside a ${containerLabel}; return the list result and wire it to Set Value`,
       }
     }
     if (
-      kind === 'map_list' &&
+      (kind === 'map_list' || kind === 'filter_list') &&
       mapNestingDepth(graph, opts.parentLoopId) >= MAX_FLOW_NESTING_DEPTH
     ) {
       return {
         allowed: false,
-        reason: `Map List nesting is limited to ${MAX_FLOW_NESTING_DEPTH} levels`,
+        reason: `Map/Filter List nesting is limited to ${MAX_FLOW_NESTING_DEPTH} levels`,
       }
     }
   }
@@ -283,7 +284,7 @@ function estimatedSizeForKind(
       height: gateOp === 'not' ? 76 : 132,
     }
   }
-  if (kind === 'map_list') {
+  if (kind === 'map_list' || kind === 'filter_list') {
     return { width: NODE_WIDTH, height: NODE_HEIGHT + 56 }
   }
   return { width: NODE_WIDTH, height: NODE_HEIGHT + 28 }
@@ -324,6 +325,7 @@ function defaultPreferredPosForKind(
     case 'logic_gate':
       return { x: 680, y: 200 }
     case 'filter_rows':
+    case 'filter_list':
     case 'column_aggregate':
     case 'list_item':
     case 'object_transform':
@@ -513,6 +515,7 @@ export function collectDirectConsumedRefs(
       break
     }
     case 'map_list':
+    case 'filter_list':
       if (!incomingDataEdge(graph, node.id, 'list')) {
         collectInlineSlotRefs(node.list, out)
       }
@@ -562,7 +565,7 @@ export function upstreamTriggerSpecificRefs(
       found.push(...upstreamTriggerSpecificRefs(graph, ref.nodeId, visited))
     }
   }
-  if (node.kind === 'map_list') {
+  if (isLoopContainerNode(node)) {
     const endNode = findLoopEndNode(graph, node.id)
     if (endNode) {
       found.push(...upstreamTriggerSpecificRefs(graph, endNode.id, visited))
@@ -627,7 +630,7 @@ export function refreshTransformTypes(
         if (nextNode !== node) {
           nextNodes[node.id] = nextNode
         }
-      } else if (node.kind === 'map_list') {
+      } else if (isLoopContainerNode(node)) {
         const nextType = resolveMapListOutputType(
           node,
           current,
@@ -659,7 +662,7 @@ function pickNonCollidingItemName(
   const ancestors = [...mapAncestorIds(graph, parentLoopId), parentLoopId]
   for (const aid of ancestors) {
     const node = graph.nodes[aid]
-    if (node?.kind === 'map_list') used.add(loopContainerItemName(node))
+    if (isLoopContainerNode(node)) used.add(loopContainerItemName(node))
   }
   if (!used.has('item')) return 'item'
   let idx = 2
@@ -1024,6 +1027,19 @@ export function addNode(
         outputType: { type: 'list', item: { type: 'any' } },
       }
       break
+    case 'filter_list':
+      created = {
+        id: nodeId,
+        category: 'transform',
+        kind: 'filter_list',
+        pos,
+        ...(parentLoopId ? { parentLoopId } : {}),
+        list: { kind: 'empty' },
+        itemName: pickNonCollidingItemName(graph, parentLoopId, opts?.itemName),
+        bodyNodeIds: [],
+        outputType: { type: 'list', item: { type: 'any' } },
+      }
+      break
     case 'set':
     case 'append':
       created = {
@@ -1069,10 +1085,11 @@ export function addNode(
   const nextEdges: FlowEdge[] = [...graph.edges]
   let nextId = graph.nextId + 1
 
-  // FR-AUTO-254 & FR-AUTO-262: Map List blocks always spawn anchored,
-  // non-deletable `loop_start` (`Each item`) and `loop_end` (`Mapped item`)
-  // nodes on their independent local-coordinate canvas.
-  if (created.kind === 'map_list') {
+  // FR-AUTO-254, FR-AUTO-262 & FR-AUTO-273: Map List and Filter List blocks
+  // always spawn anchored, non-deletable `loop_start` (`Each item`) and
+  // `loop_end` (`Mapped item` or `Keep or Discard`) nodes on their independent
+  // local-coordinate canvas.
+  if (created.kind === 'map_list' || created.kind === 'filter_list') {
     const startId = `n${nextId}`
     const endId = `n${nextId + 1}`
     nextId += 2
@@ -1087,24 +1104,36 @@ export function addNode(
       id: endId,
       category: 'transform',
       kind: 'loop_end',
-      pos: { x: 500, y: 120 },
+      pos: { x: created.kind === 'filter_list' ? 560 : 500, y: 120 },
       parentLoopId: nodeId,
-      result: { kind: 'empty' },
+      ...(created.kind === 'map_list' ? { result: { kind: 'empty' } } : {}),
     }
-    // Instant identity map + 1-click `+` splice wire (`FR-AUTO-254`, `FR-AUTO-262`)
-    nextEdges.push({
-      id: makeEdgeId('data', startId, 'item', endId, 'result', nextEdges),
-      kind: 'data',
-      fromNodeId: startId,
-      fromPortId: 'item',
-      toNodeId: endId,
-      toPortId: 'result',
-    })
+    if (created.kind === 'map_list') {
+      // Instant identity map + 1-click `+` splice wire (`FR-AUTO-254`, `FR-AUTO-262`)
+      nextEdges.push({
+        id: makeEdgeId('data', startId, 'item', endId, 'result', nextEdges),
+        kind: 'data',
+        fromNodeId: startId,
+        fromPortId: 'item',
+        toNodeId: endId,
+        toPortId: 'result',
+      })
+    } else if (created.kind === 'filter_list') {
+      // Instant identity filter (`Each item:Always -> Keep`) + 1-click `+` splice wire (`FR-AUTO-273`)
+      nextEdges.push({
+        id: makeEdgeId('bool', startId, 'always', endId, 'keep', nextEdges),
+        kind: 'bool',
+        fromNodeId: startId,
+        fromPortId: 'always',
+        toNodeId: endId,
+        toPortId: 'keep',
+      })
+    }
   }
 
   if (parentLoopId) {
     const parentMap = nextNodes[parentLoopId]
-    if (parentMap?.kind === 'map_list') {
+    if (isLoopContainerNode(parentMap)) {
       const nextBody = [...parentMap.bodyNodeIds]
       const afterIdx = opts?.afterNodeId
         ? nextBody.indexOf(opts.afterNodeId)
@@ -1409,7 +1438,7 @@ function isDuplicateWireNoOp(
   }
   if (
     edgeKind === 'data' &&
-    toNode.kind === 'map_list' &&
+    isLoopContainerNode(toNode) &&
     toPortId === 'pass:__add__'
   ) {
     return graph.edges.some(
@@ -1474,13 +1503,14 @@ function seedDynamicPortKey(
       : 'item'
   } else if (fromNode.kind === 'map_input') {
     const parent = graph.nodes[fromNode.parentLoopId]
-    const pass =
-      parent?.kind === 'map_list'
-        ? parent.passInputs?.find((p) => p.id === fromNode.inputId)
-        : undefined
+    const pass = isLoopContainerNode(parent)
+      ? parent.passInputs?.find((p) => p.id === fromNode.inputId)
+      : undefined
     rawSeed = pass?.key.trim() || fromNode.inputId
-  } else if (fromNode.kind === 'map_list') {
-    rawSeed = fromNode.label?.trim() || 'mapped'
+  } else if (isLoopContainerNode(fromNode)) {
+    rawSeed =
+      fromNode.label?.trim() ||
+      (fromNode.kind === 'filter_list' ? 'filtered' : 'mapped')
   } else if (fromNode.kind === 'value_source') {
     rawSeed = valueSourceDisplayLabel(fromNode, values, graph)
   } else if (fromNode.kind === 'transform') {
@@ -1599,9 +1629,9 @@ export function canConnectPorts(
     }
   }
 
-  // Spawning a new pass-through Input block inside `map_list` respects MAX_FLOW_NODES
+  // Spawning a new pass-through Input block inside `map_list` / `filter_list` respects MAX_FLOW_NODES
   if (
-    toNode.kind === 'map_list' &&
+    isLoopContainerNode(toNode) &&
     toPortId === 'pass:__add__' &&
     Object.keys(graph.nodes).length + 1 > MAX_FLOW_NODES
   ) {
@@ -1612,25 +1642,59 @@ export function canConnectPorts(
   }
 
   // Unified `bool` (`When`) wire checks (Triggers, Conditions, Logic Gates,
-  // Conditional `If / Else`, root-canvas Transforms & Map List, and Action chains; `FR-AUTO-267`)
+  // Conditional `If / Else`, root-canvas Transforms & Map/Filter List, and Action chains; `FR-AUTO-267`, `FR-AUTO-273`)
   if (fromPort.kind === 'bool') {
     const isConditionalWhen =
       toNode.kind === 'transform' &&
       toNode.config.kind === 'conditional' &&
       toPortId === 'when'
+    const isFilterLoopEnd =
+      toNode.kind === 'loop_end' &&
+      graph.nodes[toNode.parentLoopId]?.kind === 'filter_list' &&
+      (toPortId === 'keep' || toPortId === 'discard')
 
     if (fromNode.parentLoopId || toNode.parentLoopId) {
+      const isFilterIdentitySource =
+        fromNode.kind === 'loop_start' &&
+        fromPortId === 'always' &&
+        isFilterLoopEnd
       const validFrom =
-        fromNode.kind === 'condition' || fromNode.kind === 'logic_gate'
-      const validTo = toNode.kind === 'logic_gate' || isConditionalWhen
+        fromNode.kind === 'condition' ||
+        fromNode.kind === 'logic_gate' ||
+        isFilterIdentitySource
+      const validTo =
+        toNode.kind === 'logic_gate' || isConditionalWhen || isFilterLoopEnd
       if (!validFrom || !validTo) {
         return {
           ok: false,
           reason:
-            'Inside Map List, boolean wires connect Conditions and Logic Gates to Logic Gates or If / Else When',
+            'Inside a list sub-canvas, boolean wires connect Conditions and Logic Gates to Logic Gates, If / Else When, or Keep / Discard',
         }
       }
-      if (toNode.kind === 'logic_gate' && toNode.op === 'not' && toPortId !== 'in:0') {
+      if (isFilterLoopEnd) {
+        const otherPort = toPortId === 'keep' ? 'discard' : 'keep'
+        const otherHasUserPredicate = graph.edges.some(
+          (e) =>
+            e.kind === 'bool' &&
+            e.toNodeId === toNodeId &&
+            e.toPortId === otherPort &&
+            !(
+              graph.nodes[e.fromNodeId]?.kind === 'loop_start' &&
+              e.fromPortId === 'always'
+            ),
+        )
+        if (otherHasUserPredicate) {
+          return {
+            ok: false,
+            reason: 'Connect either Keep or Discard (not both)',
+          }
+        }
+      }
+      if (
+        toNode.kind === 'logic_gate' &&
+        toNode.op === 'not' &&
+        toPortId !== 'in:0'
+      ) {
         return { ok: false, reason: 'NOT gate accepts only 1 condition input' }
       }
       return { ok: true }
@@ -2161,7 +2225,7 @@ export function connectPorts(
   // `+ Drop input` (`pass:__add__`) port attaches a newly linked `pass:<id>`
   // input port AND spawns a separate, compact, non-deletable `map_input` block
   // inside that Map List's canvas.
-  if (toNode.kind === 'map_list' && toPortId === 'pass:__add__') {
+  if (isLoopContainerNode(toNode) && toPortId === 'pass:__add__') {
     const existingInputs = toNode.passInputs ?? []
     const takenIds = new Set(existingInputs.map((inp) => inp.id))
     let idIdx = existingInputs.length + 1
@@ -2228,6 +2292,12 @@ export function connectPorts(
       : toNode.kind === 'value_source' && actualToPortId === 'append'
         ? 'set'
         : null
+  const oppositeFilterPort =
+    toNode.kind === 'loop_end' && actualToPortId === 'keep'
+      ? 'discard'
+      : toNode.kind === 'loop_end' && actualToPortId === 'discard'
+        ? 'keep'
+        : null
   const nextEdges = isMultiArityTarget
     ? [...graph.edges]
     : graph.edges.filter(
@@ -2236,7 +2306,11 @@ export function connectPorts(
             e.toNodeId === toNodeId &&
             (e.toPortId === actualToPortId ||
               (oppositeRefWritePort !== null &&
-                e.toPortId === oppositeRefWritePort))
+                e.toPortId === oppositeRefWritePort) ||
+              (oppositeFilterPort !== null &&
+                e.toPortId === oppositeFilterPort &&
+                graph.nodes[e.fromNodeId]?.kind === 'loop_start' &&
+                e.fromPortId === 'always'))
           ),
       )
 
@@ -2271,7 +2345,7 @@ export function connectPorts(
       nextNodes[toNodeId] = { ...toNode, value: { kind: 'empty' } }
     }
   } else if (
-    toNode.kind === 'map_list' &&
+    isLoopContainerNode(toNode) &&
     actualToPortId === 'list' &&
     toNode.list.kind !== 'empty'
   ) {
@@ -2407,8 +2481,9 @@ export function connectPorts(
 }
 
 /**
- * Renames an attached `Map List` pass-through input port in place without
- * breaking its `map_input` block or inner wires (`FR-AUTO-262`).
+ * Renames an attached `Map List` / `Filter List` pass-through input port in
+ * place without breaking its `map_input` block or inner wires (`FR-AUTO-262`,
+ * `FR-AUTO-273`).
  */
 export function renameMapPassInput(
   graph: FlowGraph,
@@ -2419,7 +2494,7 @@ export function renameMapPassInput(
   catalog?: PluginCatalog | null,
 ): FlowGraph {
   const node = graph.nodes[mapNodeId]
-  if (node?.kind !== 'map_list') return graph
+  if (!isLoopContainerNode(node)) return graph
   const existing = node.passInputs ?? []
   if (!existing.some((p) => p.id === inputId)) return graph
   const nextPassInputs = existing.map((p) =>
@@ -2439,9 +2514,9 @@ export function renameMapPassInput(
 }
 
 /**
- * Removes a pass-through input port from a `Map List` card along with its
- * companion `map_input` block inside the map canvas and all incident wires
- * (`FR-AUTO-262`).
+ * Removes a pass-through input port from a `Map List` / `Filter List` card
+ * along with its companion `map_input` block inside the sub-canvas and all
+ * incident wires (`FR-AUTO-262`, `FR-AUTO-273`).
  */
 export function removeMapPassInput(
   graph: FlowGraph,
@@ -2451,7 +2526,7 @@ export function removeMapPassInput(
   catalog?: PluginCatalog | null,
 ): FlowGraph {
   const node = graph.nodes[mapNodeId]
-  if (node?.kind !== 'map_list') return graph
+  if (!isLoopContainerNode(node)) return graph
   const existing = node.passInputs ?? []
   if (!existing.some((p) => p.id === inputId)) return graph
 
@@ -2474,6 +2549,54 @@ export function removeMapPassInput(
   )
   return refreshTransformTypes(
     { ...graph, nodes: nextNodes, edges: nextEdges },
+    values,
+    catalog,
+  )
+}
+
+/**
+ * Atomically retargets the incoming predicate wire on a `Filter List` exit node
+ * (`loop_end`) between `keep` and `discard` (`FR-AUTO-273`).
+ */
+export function flipFilterLoopEndPort(
+  graph: FlowGraph,
+  endNodeId: string,
+  targetPort: 'keep' | 'discard',
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  const endNode = graph.nodes[endNodeId]
+  if (endNode?.kind !== 'loop_end') return graph
+  const parent = graph.nodes[endNode.parentLoopId]
+  if (parent?.kind !== 'filter_list') return graph
+  const otherPort = targetPort === 'keep' ? 'discard' : 'keep'
+  const existing = graph.edges.find(
+    (e) =>
+      e.kind === 'bool' && e.toNodeId === endNodeId && e.toPortId === otherPort,
+  )
+  if (!existing) return graph
+  const nextEdges = graph.edges.filter(
+    (e) =>
+      !(
+        e.kind === 'bool' &&
+        e.toNodeId === endNodeId &&
+        (e.toPortId === 'keep' || e.toPortId === 'discard')
+      ),
+  )
+  nextEdges.push({
+    ...existing,
+    toPortId: targetPort,
+    id: makeEdgeId(
+      'bool',
+      existing.fromNodeId,
+      existing.fromPortId,
+      endNodeId,
+      targetPort,
+      nextEdges,
+    ),
+  })
+  return refreshTransformTypes(
+    { ...graph, edges: nextEdges },
     values,
     catalog,
   )
@@ -2748,7 +2871,7 @@ function pruneUnwiredEmptyComposeFields(
 
   for (const [mapNodeId, passIds] of mapPassCandidates) {
     const mapNode = nextNodes[mapNodeId]
-    if (mapNode?.kind !== 'map_list') continue
+    if (!isLoopContainerNode(mapNode)) continue
     const existingPass = mapNode.passInputs ?? []
     if (existingPass.length === 0) continue
     const removedInputNodeIds: string[] = []
@@ -2946,7 +3069,7 @@ export function removeNode(
       const cur = queue.shift()
       if (!cur) break
       const curNode = graph.nodes[cur]
-      if (curNode?.kind === 'map_list') {
+      if (isLoopContainerNode(curNode)) {
         for (const bid of curNode.bodyNodeIds) {
           if (!removedIds.has(bid)) {
             removedIds.add(bid)
@@ -2987,7 +3110,7 @@ export function removeNode(
         ...nextNode,
         value: scrubDeletedNodeFromSlot(nextNode.value, removedIds),
       }
-    } else if (nextNode.kind === 'map_list') {
+    } else if (isLoopContainerNode(nextNode)) {
       nextNode = {
         ...nextNode,
         list: scrubDeletedNodeFromSlot(nextNode.list, removedIds),

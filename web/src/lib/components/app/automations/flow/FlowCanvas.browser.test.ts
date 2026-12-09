@@ -1906,4 +1906,184 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       (document.activeElement as HTMLElement | null)?.dataset.nodeId,
     ).toBeTruthy()
   })
+
+  // FR-AUTO-272, FR-AUTO-273, FR-AUTO-274 (DR-0091):
+  // - Filter List starts connected end-to-end (`Each item:Always -> Keep`) with <= 1.5px SVG wire alignment
+  // - Nested scope bar sits completely flush under `.flow-topbar` (0px vertical gap, no form gap leak)
+  // - Single contextual Back button in `.flow-topbar` (no duplicate Back button in `.flow-map-scope-bar`)
+  // - Topbar Parallelism select aligns vertically with Save at 28px
+  it('renders flush nested Filter List scope bar with single Back button, aligned Always->Keep wire, and 28px Parallelism select (FR-AUTO-272, FR-AUTO-273, FR-AUTO-274)', async () => {
+    await page.viewport(1400, 900)
+    const { default: AutomationFlowEditor } = await import(
+      './AutomationFlowEditor.svelte'
+    )
+    const { compileFlowToRules } = await import(
+      '@/lib/models/automations/flowCompile'
+    )
+
+    let g = createEmptyFlowGraph('browser-filter-flush', 'rules')
+    g = { ...g, name: 'Flush Filter' }
+    const vStr = addNode(g, 'value_source', {
+      value: { kind: 'literal', valueType: 'string', value: 'alpha' },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!vStr) throw new Error('expected value_source')
+    const listComp = addNode(vStr.graph, 'compose', {
+      afterNodeId: 'n1',
+      transformConfig: {
+        kind: 'object_transform',
+        source: null,
+        itemName: 'entry',
+        mode: 'list',
+        fields: [{ id: 'f0', key: '0', value: { kind: 'empty' } }],
+      },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!listComp) throw new Error('expected compose list')
+    g = connectPorts(
+      listComp.graph,
+      vStr.nodeId,
+      'out',
+      listComp.nodeId,
+      'field:f0',
+      VALUES,
+      CATALOG,
+    )
+    const flt = addNode(g, 'filter_list', {
+      afterNodeId: listComp.nodeId,
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!flt) throw new Error('expected filter_list')
+    g = connectPorts(
+      flt.graph,
+      listComp.nodeId,
+      'out',
+      flt.nodeId,
+      'list',
+      VALUES,
+      CATALOG,
+    )
+
+    const draft = compileFlowToRules(g, VALUES, CATALOG)
+
+    const host = document.createElement('div')
+    host.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;'
+    document.body.appendChild(host)
+    try {
+      const { container } = render(AutomationFlowEditor, {
+        target: host,
+        props: {
+          draft,
+          page: DOC,
+          pageTitle: 'Expenses',
+          canEdit: true,
+          analyze: () => ({
+            problems: [],
+            analysis: {
+              reads: [],
+              writes: [],
+              every_minutes: null,
+              watches: [],
+              documents: [],
+              runs_offline: true,
+              needs_server: false,
+            },
+            listing: '',
+          }),
+          context: () => ({ env: {}, labels: {} }),
+          onsave: vi.fn(() => true),
+          oncancel: vi.fn(),
+        },
+      })
+      await nextFrame()
+      await nextFrame()
+
+      // Topbar Parallelism select aligns vertically with Save at 28px
+      const topbar = container.querySelector<HTMLElement>('.flow-topbar')
+      const parallelism = container.querySelector<HTMLSelectElement>(
+        'select[aria-label="Parallelism"]',
+      )
+      const saveBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Save automation"]',
+      )
+      if (!topbar || !parallelism || !saveBtn) {
+        throw new Error('expected topbar, parallelism select, and save button')
+      }
+      expect(
+        Math.abs(
+          parallelism.getBoundingClientRect().height -
+            saveBtn.getBoundingClientRect().height,
+        ),
+      ).toBeLessThanOrEqual(1)
+      expect(
+        Math.abs(
+          parallelism.getBoundingClientRect().top -
+            saveBtn.getBoundingClientRect().top,
+        ),
+      ).toBeLessThanOrEqual(1.5)
+
+      // Open Filter List sub-canvas -> verify 0px gap between .flow-topbar bottom and .flow-map-scope-bar top
+      const openBtn = container.querySelector<HTMLButtonElement>(
+        `[data-node-id="${flt.nodeId}"] .flow-map-open-btn`,
+      )
+      if (!openBtn) throw new Error('expected Open button on Filter List')
+      openBtn.click()
+      await nextFrame()
+      await nextFrame()
+
+      const scopeBar = container.querySelector<HTMLElement>('.flow-map-scope-bar')
+      if (!scopeBar) throw new Error('expected .flow-map-scope-bar')
+      const topGap =
+        scopeBar.getBoundingClientRect().top - topbar.getBoundingClientRect().bottom
+      expect(Math.abs(topGap)).toBeLessThanOrEqual(1)
+
+      // Exactly 1 Back button in the topbar/scope header (zero duplicate Back buttons in .flow-map-scope-bar)
+      expect(container.querySelector('.flow-map-scope-back')).toBeNull()
+      expect(
+        container.querySelectorAll(
+          '.flow-topbar button[aria-label^="Back"], .flow-map-scope-bar button[aria-label^="Back"]',
+        ).length,
+      ).toBe(1)
+
+      // Default end-to-end Always -> Keep wire is rendered and aligns <= 1.5px to both ports
+      const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
+      const defaultPath = container.querySelector<SVGPathElement>(
+        'path.flow-edge-path[data-edge-id*=":always->"][data-edge-id$=":keep"]',
+      )
+      if (!svg || !defaultPath) {
+        throw new Error('expected default Always -> Keep SVG path')
+      }
+      const total = defaultPath.getTotalLength()
+      const screenStart = svgPointToClient(svg, defaultPath.getPointAtLength(0))
+      const screenEnd = svgPointToClient(svg, defaultPath.getPointAtLength(total))
+      const fromPort = container.querySelector<HTMLElement>(
+        '[data-port-side="out"][data-port-id="always"]',
+      )
+      const toPort = container.querySelector<HTMLElement>(
+        '[data-port-side="in"][data-port-id="keep"]',
+      )
+      if (!fromPort || !toPort) {
+        throw new Error('expected rendered Always and Keep ports')
+      }
+      const fromRect = fromPort.getBoundingClientRect()
+      const toRect = toPort.getBoundingClientRect()
+      expect(
+        Math.hypot(
+          screenStart.x - (fromRect.left + fromRect.width / 2),
+          screenStart.y - (fromRect.top + fromRect.height / 2),
+        ),
+      ).toBeLessThanOrEqual(1.5)
+      expect(
+        Math.hypot(
+          screenEnd.x - (toRect.left + toRect.width / 2),
+          screenEnd.y - (toRect.top + toRect.height / 2),
+        ),
+      ).toBeLessThanOrEqual(1.5)
+    } finally {
+      host.remove()
+    }
+  })
 })

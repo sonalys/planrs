@@ -3,7 +3,12 @@
  * `FR-AUTO-237`).
  */
 
-import type { DslType, PluginCatalog } from './automations'
+import {
+  type ConcurrencyPolicy,
+  type DslType,
+  normalizeConcurrencyPolicy,
+  type PluginCatalog,
+} from './automations'
 import type { ExpressionValues } from './expressionValues'
 import {
   canReachControlFlow,
@@ -20,19 +25,23 @@ import {
   resolveTransformOutputType,
 } from './flowTypeResolver'
 import {
+  type ConditionNode,
   type ConditionRow,
   compareNodeIds,
   createEmptyConditionRow,
+  type FilterListNode,
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
   isCausalOperationNode,
   isLoopContainerNode,
+  type LogicGateNode,
   type LogicGateOp,
   MAX_FLOW_NESTING_DEPTH,
   type MapPassInput,
   makeEdgeId,
   mapAncestorIds,
+  mapNestingDepth,
   nodeNumericId,
   type SlotValue,
   type TransformConfig,
@@ -41,6 +50,7 @@ import {
 } from './flowTypes'
 import {
   FLOW_SCHEMA_VERSION,
+  MAX_FLOW_NODES,
   MAX_UI_COORD,
   MIN_UI_COORD,
   type NodePosition,
@@ -100,6 +110,7 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
         ...(node.outputType ? { outputType: node.outputType } : {}),
       }
     case 'map_list':
+    case 'filter_list':
       return {
         list: node.list,
         itemName: node.itemName,
@@ -258,7 +269,8 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
           : {}),
       }
     }
-    case 'map_list': {
+    case 'map_list':
+    case 'filter_list': {
       const passInputs: MapPassInput[] = Array.isArray(d.passInputs)
         ? d.passInputs
             .filter(
@@ -273,7 +285,7 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
       return {
         ...base,
         category: 'transform',
-        kind: 'map_list',
+        kind: entry.kind,
         ...(typeof d.label === 'string' && d.label.trim() !== ''
           ? { label: d.label }
           : {}),
@@ -358,6 +370,7 @@ export function deserializeFlowGraph(
   watches: readonly string[] = [],
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  concurrency?: ConcurrencyPolicy,
 ): FlowGraph {
   const nodes: Record<string, FlowNode> = {}
   let maxId = 0
@@ -373,8 +386,8 @@ export function deserializeFlowGraph(
     if (Number.isFinite(num) && num > maxId) maxId = num
   }
 
-  // Validate recursive `map_list` parent chains (depth <= MAX_FLOW_NESTING_DEPTH,
-  // acyclic, and every parentLoopId names a `map_list` node; `FR-AUTO-261`).
+  // Validate recursive `map_list` / `filter_list` parent chains (depth <= MAX_FLOW_NESTING_DEPTH,
+  // acyclic, and every parentLoopId names a `map_list` or `filter_list` node; `FR-AUTO-261`, `FR-AUTO-273`).
   const isValidParentChain = (node: FlowNode): boolean => {
     if (!node.parentLoopId) return true
     const seen = new Set<string>([node.id])
@@ -384,9 +397,9 @@ export function deserializeFlowGraph(
       if (seen.has(cur)) return false
       seen.add(cur)
       const parent: FlowNode | undefined = nodes[cur]
-      if (parent?.kind !== 'map_list') return false
+      if (!isLoopContainerNode(parent)) return false
       ancestors += 1
-      if (node.kind === 'map_list' && ancestors >= MAX_FLOW_NESTING_DEPTH) {
+      if (isLoopContainerNode(node) && ancestors >= MAX_FLOW_NESTING_DEPTH) {
         return false
       }
       cur = parent.parentLoopId
@@ -406,12 +419,12 @@ export function deserializeFlowGraph(
       }
     }
   }
-  // Remove any `map_input` whose `inputId` no longer exists on its parent `map_list`
+  // Remove any `map_input` whose `inputId` no longer exists on its parent container
   for (const node of Object.values(nodes)) {
     if (node.kind === 'map_input') {
       const parent = nodes[node.parentLoopId]
       const exists =
-        parent?.kind === 'map_list' &&
+        isLoopContainerNode(parent) &&
         (parent.passInputs ?? []).some((p) => p.id === node.inputId)
       if (!exists) delete nodes[node.id]
     }
@@ -602,7 +615,7 @@ export function deserializeFlowGraph(
         kind: 'loop_end',
         pos: { x: 560, y: 80 },
         parentLoopId: container.id,
-        result: { kind: 'empty' },
+        ...(container.kind === 'map_list' ? { result: { kind: 'empty' } } : {}),
       }
       nodes[endId] = endNode
     }
@@ -623,8 +636,20 @@ export function deserializeFlowGraph(
       }
     })
 
-    if (missingStart && missingEnd && container.bodyNodeIds.length === 0) {
+    if (
+      container.kind === 'map_list' &&
+      missingStart &&
+      missingEnd &&
+      container.bodyNodeIds.length === 0
+    ) {
       pushSynthEdge('data', startNode.id, 'item', endNode.id, 'result')
+    } else if (
+      container.kind === 'filter_list' &&
+      missingStart &&
+      missingEnd &&
+      container.bodyNodeIds.length === 0
+    ) {
+      pushSynthEdge('bool', startNode.id, 'always', endNode.id, 'keep')
     }
   }
 
@@ -794,7 +819,7 @@ export function deserializeFlowGraph(
             ...(txNode.parentLoopId ? { parentLoopId: txNode.parentLoopId } : {}),
             ref: val.ref,
           }
-          if (parentMap?.kind === 'map_list') {
+          if (isLoopContainerNode(parentMap)) {
             parentMap.bodyNodeIds.push(sourceId)
           }
           pushSynthEdge('data', sourceId, 'out', txNode.id, portId)
@@ -813,7 +838,7 @@ export function deserializeFlowGraph(
         ref: { kind: 'clock', which: 'today' },
         value: val,
       }
-      if (parentMap?.kind === 'map_list') {
+      if (isLoopContainerNode(parentMap)) {
         parentMap.bodyNodeIds.push(sourceId)
       }
       pushSynthEdge('data', sourceId, 'out', txNode.id, portId)
@@ -821,22 +846,30 @@ export function deserializeFlowGraph(
     })
   }
 
+  const normalizedConcurrency = normalizeConcurrencyPolicy(concurrency)
   const graph: FlowGraph = {
     id,
     name,
     enabled,
+    ...(normalizedConcurrency !== 'single'
+      ? { concurrency: normalizedConcurrency }
+      : {}),
     mode: stored.mode,
     nextId: Math.max(2, maxId + 1),
     nodes,
     edges,
   }
 
+  // FR-AUTO-273 (DR-0091): idempotently migrate legacy `filter_rows` transforms
+  // into first-class `Filter List` sub-canvas blocks.
+  migrateLegacyFilterRows(graph)
+
   // FR-AUTO-267 (DR-0089): idempotently migrate pre-DR-0089 non-causal flows
   // into explicit root-canvas `When` -> `Then` chains without touching
   // already-causal graphs or unconnected draft blocks.
   migrateLegacyCausality(graph)
 
-  // Refresh derived `outputType` on Transform and MapList nodes when live schema or catalog is available
+  // Refresh derived `outputType` on Transform, MapList, and FilterList nodes when live schema or catalog is available
   if (values || catalog) {
     for (const node of Object.values(graph.nodes)) {
       if (node.kind === 'transform') {
@@ -846,13 +879,230 @@ export function deserializeFlowGraph(
           values,
           catalog,
         )
-      } else if (node.kind === 'map_list') {
+      } else if (isLoopContainerNode(node)) {
         node.outputType = resolveMapListOutputType(node, graph, values, catalog)
       }
     }
   }
 
   return graph
+}
+
+function rewriteLegacyFilterItemLoopId(
+  slot: SlotValue,
+  itemName: string,
+  loopId: string,
+): SlotValue {
+  if (slot.kind === 'ref' && slot.ref.kind === 'item_field') {
+    if (!slot.ref.loopId && (slot.ref.item || 'item') === itemName) {
+      return { kind: 'ref', ref: { ...slot.ref, loopId } }
+    }
+    return slot
+  }
+  if (slot.kind === 'template') {
+    return {
+      ...slot,
+      segments: slot.segments.map((seg) =>
+        seg.kind === 'ref' &&
+        seg.ref.kind === 'item_field' &&
+        !seg.ref.loopId &&
+        (seg.ref.item || 'item') === itemName
+          ? { kind: 'ref', ref: { ...seg.ref, loopId } }
+          : seg,
+      ),
+    }
+  }
+  if (slot.kind === 'record') {
+    const nextFields: Record<string, SlotValue> = {}
+    for (const [k, v] of Object.entries(slot.fields)) {
+      nextFields[k] = rewriteLegacyFilterItemLoopId(v, itemName, loopId)
+    }
+    return { kind: 'record', fields: nextFields }
+  }
+  return slot
+}
+
+/**
+ * Losslessly upgrades legacy `filter_rows` `TransformNode`s (from persisted
+ * pre-DR-0091 `StoredFlowGraph`s or decoded `.filter(|item| ...)` Rhai rules)
+ * in-place into first-class `FilterListNode` sub-canvas blocks (`FR-AUTO-273`,
+ * `DR-0091`).
+ */
+export function migrateLegacyFilterRows(graph: FlowGraph): void {
+  const candidates = Object.values(graph.nodes)
+    .filter((n) => n.kind === 'transform' && n.config.kind === 'filter_rows')
+    .sort((a, b) => compareNodeIds(a.id, b.id))
+
+  for (const tx of candidates) {
+    if (tx.kind !== 'transform' || tx.config.kind !== 'filter_rows') continue
+    if (
+      tx.parentLoopId &&
+      mapNestingDepth(graph, tx.parentLoopId) >= MAX_FLOW_NESTING_DEPTH
+    ) {
+      continue
+    }
+    const cfg = tx.config
+    const rows = Array.isArray(cfg.predicate?.rows) ? cfg.predicate.rows : []
+    const needed = 2 + rows.length + (rows.length > 1 ? 1 : 0)
+    if (Object.keys(graph.nodes).length + needed > MAX_FLOW_NODES) {
+      continue
+    }
+
+    const alloc = (): string => {
+      const id = `n${graph.nextId}`
+      graph.nextId += 1
+      return id
+    }
+
+    const itemName =
+      (typeof cfg.itemName === 'string' ? cfg.itemName.trim() : '') || 'item'
+    const startId = alloc()
+    const endId = alloc()
+
+    const wiredSourceEdge = graph.edges.find(
+      (e) => e.kind === 'data' && e.toNodeId === tx.id && e.toPortId === 'source',
+    )
+    if (wiredSourceEdge) {
+      wiredSourceEdge.toPortId = 'list'
+    }
+    graph.edges = graph.edges.filter(
+      (e) =>
+        !(
+          e.kind === 'data' &&
+          e.toNodeId === tx.id &&
+          e.toPortId === 'predicate'
+        ),
+    )
+
+    const filterNode: FilterListNode = {
+      id: tx.id,
+      category: 'transform',
+      kind: 'filter_list',
+      pos: tx.pos,
+      ...(tx.parentLoopId ? { parentLoopId: tx.parentLoopId } : {}),
+      ...(tx.label ? { label: tx.label } : {}),
+      list:
+        !wiredSourceEdge && cfg.source
+          ? { kind: 'ref', ref: cfg.source }
+          : { kind: 'empty' },
+      itemName,
+      bodyNodeIds: [],
+      ...(tx.outputType ? { outputType: tx.outputType } : {}),
+    }
+    graph.nodes[tx.id] = filterNode
+
+    graph.nodes[startId] = {
+      id: startId,
+      category: 'trigger',
+      kind: 'loop_start',
+      pos: { x: 40, y: 120 },
+      parentLoopId: tx.id,
+    }
+    graph.nodes[endId] = {
+      id: endId,
+      category: 'transform',
+      kind: 'loop_end',
+      pos: { x: rows.length > 1 ? 820 : 560, y: 120 },
+      parentLoopId: tx.id,
+    }
+
+    const pushEdge = (
+      kind: 'bool' | 'data',
+      fromNodeId: string,
+      fromPortId: string,
+      toNodeId: string,
+      toPortId: string,
+    ): void => {
+      graph.edges.push({
+        id: makeEdgeId(kind, fromNodeId, fromPortId, toNodeId, toPortId, graph.edges),
+        kind,
+        fromNodeId,
+        fromPortId,
+        toNodeId,
+        toPortId,
+      })
+    }
+
+    const condIds: string[] = []
+    rows.forEach((rawRow, idx) => {
+      const condId = alloc()
+      let nextRow: ConditionRow = rawRow
+      let wireFromStartPort: string | null = null
+      if (rawRow.kind === 'compare') {
+        const leftRewritten = rewriteLegacyFilterItemLoopId(
+          rawRow.left,
+          itemName,
+          tx.id,
+        )
+        const rightRewritten = rewriteLegacyFilterItemLoopId(
+          rawRow.right,
+          itemName,
+          tx.id,
+        )
+        if (
+          leftRewritten.kind === 'ref' &&
+          leftRewritten.ref.kind === 'item_field' &&
+          !leftRewritten.ref.old &&
+          leftRewritten.ref.loopId === tx.id
+        ) {
+          wireFromStartPort = leftRewritten.ref.column
+            ? `col_out:${leftRewritten.ref.column}`
+            : leftRewritten.ref.field
+              ? `field_out:${leftRewritten.ref.field}`
+              : 'item'
+          nextRow = {
+            ...rawRow,
+            left: { kind: 'empty' },
+            right: rightRewritten,
+          }
+        } else {
+          nextRow = {
+            ...rawRow,
+            left: leftRewritten,
+            right: rightRewritten,
+          }
+        }
+      }
+      const condNode: ConditionNode = {
+        id: condId,
+        category: 'condition',
+        kind: 'condition',
+        pos: { x: 300, y: 120 + idx * 160 },
+        parentLoopId: tx.id,
+        row: nextRow,
+      }
+      graph.nodes[condId] = condNode
+      condIds.push(condId)
+      filterNode.bodyNodeIds.push(condId)
+      if (wireFromStartPort) {
+        pushEdge('data', startId, wireFromStartPort, condId, 'left')
+      }
+    })
+
+    const targetEndPort = cfg.negated ? 'discard' : 'keep'
+    if (condIds.length === 0) {
+      pushEdge('bool', startId, 'always', endId, targetEndPort)
+    } else if (condIds.length === 1) {
+      pushEdge('bool', condIds[0], 'out', endId, targetEndPort)
+    } else if (condIds.length > 1) {
+      const gateId = alloc()
+      const gateNode: LogicGateNode = {
+        id: gateId,
+        category: 'logic_gate',
+        kind: 'logic_gate',
+        pos: { x: 600, y: 120 },
+        parentLoopId: tx.id,
+        op: cfg.predicate.combinator === 'or' ? 'or' : 'and',
+        inputCount: condIds.length,
+      }
+      graph.nodes[gateId] = gateNode
+      filterNode.bodyNodeIds.push(gateId)
+      condIds.forEach((cid, idx) => {
+        pushEdge('bool', cid, 'out', gateId, `in:${idx}`)
+      })
+      pushEdge('bool', gateId, 'out', endId, targetEndPort)
+    }
+  }
 }
 
 function collectSlotTransformRefIds(
@@ -953,6 +1203,7 @@ function directDataInputsOfNode(graph: FlowGraph, nodeId: string): string[] {
       break
     }
     case 'map_list':
+    case 'filter_list':
       collectSlotTransformRefIds(node.list, out)
       break
     case 'set':
@@ -1100,7 +1351,7 @@ export function migrateLegacyCausality(graph: FlowGraph): void {
           }
           continue
         }
-        const nextId = topNode.kind === 'map_list' ? topNode.id : toNode.id
+        const nextId = isLoopContainerNode(topNode) ? topNode.id : toNode.id
         if (!visited.has(nextId)) {
           visited.add(nextId)
           queue.push(nextId)

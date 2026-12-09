@@ -15,8 +15,9 @@ import {
   isLoopContainerNode,
   isReferenceWriteGate,
   isWritableReferenceNode,
+  listContainerTargetLabel,
+  type LoopContainerNode,
   loopContainerItemName,
-  type MapListNode,
   mapListDefaultLabel,
   nodeSummary,
   referenceWriteActionKind,
@@ -87,6 +88,7 @@ export function cardCategory(
     case 'transform':
       return node.config.kind === 'plugin_query' ? 'plugin' : 'transform'
     case 'map_list':
+    case 'filter_list':
       return 'transform'
     case 'loop_end':
       return 'map_anchor'
@@ -149,6 +151,7 @@ export function cardIcon(
               ? 'text'
               : 'transform'
     case 'map_list':
+    case 'filter_list':
       return 'transform'
     case 'loop_start':
       return 'play'
@@ -179,7 +182,7 @@ export function nodeKindLabel(
           ? 'Add to List'
           : 'Set Value'
       }
-      return node.value?.kind === 'template' ? 'Template' : 'Value'
+      return node.value?.kind === 'template' ? 'Template' : 'Read Value'
     case 'map_input':
       return 'Input'
     case 'condition':
@@ -214,10 +217,16 @@ export function nodeKindLabel(
                         : 'Expression'
     case 'map_list':
       return 'Map List'
+    case 'filter_list':
+      return 'Filter List'
     case 'loop_start':
-      return 'Map Input'
+      return graph.nodes[node.parentLoopId]?.kind === 'filter_list'
+        ? 'Filter Input'
+        : 'Map Input'
     case 'loop_end':
-      return 'Map Output'
+      return graph.nodes[node.parentLoopId]?.kind === 'filter_list'
+        ? 'Filter Output'
+        : 'Map Output'
     case 'set':
       return 'Set Value'
     case 'append':
@@ -228,7 +237,7 @@ export function nodeKindLabel(
 }
 
 export function mapScopeBreadcrumbLabel(
-  node: MapListNode,
+  node: LoopContainerNode,
   values: ExpressionValues,
   graph: FlowGraph,
 ): string {
@@ -264,10 +273,9 @@ export function nodeTitle(
       return valueSourceDisplayLabel(node, values, graph)
     case 'map_input': {
       const parent = graph.nodes[node.parentLoopId]
-      const pass =
-        parent?.kind === 'map_list'
-          ? parent.passInputs?.find((p) => p.id === node.inputId)
-          : undefined
+      const pass = isLoopContainerNode(parent)
+        ? parent.passInputs?.find((p) => p.id === node.inputId)
+        : undefined
       return pass?.key.trim() || node.inputId
     }
     case 'condition':
@@ -289,11 +297,14 @@ export function nodeTitle(
       }
       return node.label?.trim() || nodeKindLabel(graph, node)
     case 'map_list':
-      return mapListDefaultLabel(node, values, graph)
+    case 'filter_list':
+      return node.label?.trim() || listContainerTargetLabel(node, values, graph)
     case 'loop_start':
       return 'Each item'
     case 'loop_end':
-      return 'Mapped item'
+      return graph.nodes[node.parentLoopId]?.kind === 'filter_list'
+        ? 'Keep or Discard'
+        : 'Mapped item'
     case 'set':
       return 'Set Value'
     case 'append':
@@ -320,6 +331,9 @@ export function edgeEndLabel(
         ? 'Match Any (OR)'
         : 'NOT'
   }
+  if (isLoopContainerNode(node)) {
+    return node.label?.trim() || mapListDefaultLabel(node, values, graph)
+  }
   return nodeTitle(graph, values, node)
 }
 
@@ -334,8 +348,8 @@ export function cardSummary(
     const raw = title === 'Trigger' ? nodeSummary(node, values, graph) : title
     return raw.replace(/^When\s+/, '')
   }
-  if (node.kind === 'map_list') {
-    return mapListDefaultLabel(node, values, graph)
+  if (isLoopContainerNode(node)) {
+    return node.label?.trim() || listContainerTargetLabel(node, values, graph)
   }
   if (node.kind === 'loop_start') {
     const parent = graph.nodes[node.parentLoopId]
@@ -348,6 +362,9 @@ export function cardSummary(
     return nodeTitle(graph, values, node)
   }
   if (node.kind === 'loop_end') {
+    if (graph.nodes[node.parentLoopId]?.kind === 'filter_list') {
+      return nodeSummary(node, values, graph)
+    }
     return 'Mapped item'
   }
   if (node.kind === 'set' || node.kind === 'append') {
@@ -459,7 +476,7 @@ export function cardMapSummary(
   values: ExpressionValues,
   node: FlowNode,
 ): string | null {
-  if (node.kind !== 'map_list') return null
+  if (!isLoopContainerNode(node)) return null
   return summarizeMapListChain(node, graph, values)
 }
 

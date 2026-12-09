@@ -98,12 +98,12 @@
       description: 'Sum, average, min, max, median, percentile, count, unique, or join.',
     },
     {
-      kind: 'filter_rows',
+      kind: 'filter_list',
       group: 'Lists & Tables',
       category: 'transform',
       icon: 'transform',
-      title: 'Filter Rows / Entries',
-      description: 'Keep table rows or checklist items matching a predicate.',
+      title: 'Filter List',
+      description: 'Keep or discard items in a list inside an expandable sub-canvas.',
     },
     {
       kind: 'list_item',
@@ -389,6 +389,7 @@
       case 'date_calc':
         return 'schedule'
       case 'map_list':
+      case 'filter_list':
       case 'filter_rows':
       case 'column_aggregate':
       case 'list_item':
@@ -426,6 +427,7 @@
       case 'date_calc':
         return 'schedule'
       case 'map_list':
+      case 'filter_list':
       case 'filter_rows':
       case 'column_aggregate':
       case 'list_item':

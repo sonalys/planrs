@@ -1239,4 +1239,180 @@ describe('table block automations in-write and on the device (FR-AUTO-223–227)
     ])
     expect(device.runs).toBe(0)
   })
+
+  // FR-AUTO-274 (DR-0091): default `'single'` concurrency queues overlapping
+  // local async runs FIFO so at most one executes at a time.
+  it('queues overlapping runs sequentially FIFO when concurrency is single (default)', async () => {
+    const remote = otherDocument({ Bonus: integer(10) })
+    const page = openPage([], {
+      a1: {
+        name: 'Mirror',
+        enabled: true,
+        context: {
+          input: { kind: 'property', name: 'Input', type: 'integer' },
+          bonus: { kind: 'property', name: 'Bonus', document: remote, type: 'integer' },
+          out: { kind: 'property', name: 'Out', type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'input' }],
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+        then: [{ kind: 'set', handle: 'out', value: 'input + bonus' }],
+      },
+    })
+
+    const gates: Array<() => void> = []
+    let activeReads = 0
+    let maxConcurrentReads = 0
+    elsewhere.beforeRead = async (id: string) => {
+      if (id !== remote) return
+      activeReads += 1
+      maxConcurrentReads = Math.max(maxConcurrentReads, activeReads)
+      await new Promise<void>((resolve) => {
+        gates.push(resolve)
+      })
+      activeReads -= 1
+    }
+
+    page.setProperty('Input', JSON.stringify(integer(1)))
+    reportLocalChanges(routingState.selectedId ?? '', page.takeLocalChanges())
+    await vi.waitFor(() => expect(gates.length).toBe(1))
+
+    // Trigger a second overlapping run while the first is still awaiting remote read.
+    page.setProperty('Input', JSON.stringify(integer(2)))
+    reportLocalChanges(routingState.selectedId ?? '', page.takeLocalChanges())
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Still only 1 active read — second run is queued FIFO behind the first.
+    expect(gates.length).toBe(1)
+    expect(maxConcurrentReads).toBe(1)
+
+    // Release first run -> second run starts immediately after.
+    gates[0]()
+    await vi.waitFor(() => expect(gates.length).toBe(2))
+    expect(maxConcurrentReads).toBe(1)
+
+    gates[1]()
+    await automationRunsSettled()
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(2)
+    expect(property(page, 'Out')).toEqual(integer(12))
+  })
+
+  // FR-AUTO-274 (DR-0091): `'parallel'` concurrency allows overlapping runs
+  // of the same automation to execute concurrently without waiting.
+  it('runs overlapping triggers concurrently when concurrency is parallel', async () => {
+    const remote = otherDocument({ Bonus: integer(5) })
+    const page = openPage([], {
+      a1: {
+        name: 'Parallel Mirror',
+        enabled: true,
+        concurrency: 'parallel',
+        context: {
+          input: { kind: 'property', name: 'Input', type: 'integer' },
+          bonus: { kind: 'property', name: 'Bonus', document: remote, type: 'integer' },
+          out: { kind: 'property', name: 'Out', type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'input' }],
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+        then: [{ kind: 'set', handle: 'out', value: 'input + bonus' }],
+      },
+    })
+
+    const gates: Array<() => void> = []
+    let activeReads = 0
+    let maxConcurrentReads = 0
+    elsewhere.beforeRead = async (id: string) => {
+      if (id !== remote) return
+      activeReads += 1
+      maxConcurrentReads = Math.max(maxConcurrentReads, activeReads)
+      await new Promise<void>((resolve) => {
+        gates.push(resolve)
+      })
+      activeReads -= 1
+    }
+
+    page.setProperty('Input', JSON.stringify(integer(10)))
+    reportLocalChanges(routingState.selectedId ?? '', page.takeLocalChanges())
+    await vi.waitFor(() => expect(gates.length).toBe(1))
+
+    page.setProperty('Input', JSON.stringify(integer(20)))
+    reportLocalChanges(routingState.selectedId ?? '', page.takeLocalChanges())
+    await vi.waitFor(() => expect(gates.length).toBe(2))
+
+    expect(maxConcurrentReads).toBe(2)
+
+    // Release both runs and confirm both complete cleanly.
+    gates[0]()
+    gates[1]()
+    await automationRunsSettled()
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(2)
+    expect(property(page, 'Out')).toEqual(integer(25))
+  })
+
+  // FR-AUTO-274 (DR-0091): `'abort_previous'` immediately cancels an in-flight
+  // run so stale evaluations, writes, and notices never land when a newer run starts.
+  it('aborts an in-flight run and prevents stale writes when concurrency is abort_previous', async () => {
+    const remote = otherDocument({ Bonus: integer(1) })
+    const target = otherDocument({})
+    const page = openPage([], {
+      a1: {
+        name: 'Latest Only',
+        enabled: true,
+        concurrency: 'abort_previous',
+        context: {
+          input: { kind: 'property', name: 'Input', type: 'integer' },
+          bonus: { kind: 'property', name: 'Bonus', document: remote, type: 'integer' },
+          result: { kind: 'property', name: 'Result', document: target, type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'input' }],
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+        then: [{ kind: 'set', handle: 'result', value: 'input + bonus' }],
+      },
+    })
+
+    let firstReadGate: (() => void) | null = null
+    let readCall = 0
+    elsewhere.beforeRead = async (id: string) => {
+      if (id !== remote) return
+      readCall += 1
+      if (readCall === 1) {
+        // Hold the first run's remote read while the second run overtakes it.
+        await new Promise<void>((resolve) => {
+          firstReadGate = resolve
+        })
+      }
+    }
+
+    page.setProperty('Input', JSON.stringify(integer(100)))
+    reportLocalChanges(routingState.selectedId ?? '', page.takeLocalChanges())
+    await vi.waitFor(() => expect(firstReadGate).not.toBeNull())
+
+    // Start the second run with a newer value; it must abort run 1 and write 201.
+    page.setProperty('Input', JSON.stringify(integer(200)))
+    reportLocalChanges(routingState.selectedId ?? '', page.takeLocalChanges())
+    await vi.waitFor(() =>
+      expect(property(elsewhere.documents.get(target) as WasmCrdtDocument, 'Result')).toEqual(
+        integer(201),
+      ),
+    )
+
+    // Now release the stalled first run; it must NOT overwrite Result with 101 or emit a second notice.
+    const releaseFirst = firstReadGate as (() => void) | null
+    releaseFirst?.()
+    await automationRunsSettled()
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(1)
+    expect(property(elsewhere.documents.get(target) as WasmCrdtDocument, 'Result')).toEqual(
+      integer(201),
+    )
+    expect(elsewhere.sent).toEqual([target])
+    expect(told.notices).toEqual(['Automation “Latest Only” changed Result'])
+  })
 })

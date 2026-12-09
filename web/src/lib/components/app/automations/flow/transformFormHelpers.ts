@@ -9,6 +9,7 @@ import {
   type FlowNode,
   fieldTypeOnListOrRecord,
   incomingDataEdge,
+  isLoopContainerNode,
   loopContainerItemName,
   mapListDefaultLabel,
   type ObjectTransformField,
@@ -73,19 +74,19 @@ export function resolveWiredTransformPort(
   } else if (fromNode.kind === 'transform') {
     label =
       fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
-  } else if (fromNode.kind === 'map_list') {
+  } else if (isLoopContainerNode(fromNode)) {
     label = mapListDefaultLabel(fromNode, values, graph)
   } else if (fromNode.kind === 'map_input') {
     const parent = graph.nodes[fromNode.parentLoopId]
-    const pass =
-      parent?.kind === 'map_list'
-        ? (parent.passInputs ?? []).find((p) => p.id === fromNode.inputId)
-        : undefined
+    const pass = isLoopContainerNode(parent)
+      ? (parent.passInputs ?? []).find((p) => p.id === fromNode.inputId)
+      : undefined
     label = pass?.key.trim() || fromNode.inputId
   } else if (fromNode.kind === 'loop_start') {
     const parent = graph.nodes[fromNode.parentLoopId]
-    const itemName =
-      parent?.kind === 'map_list' ? loopContainerItemName(parent) : 'item'
+    const itemName = isLoopContainerNode(parent)
+      ? loopContainerItemName(parent)
+      : 'item'
     label =
       slot && slot.kind === 'ref'
         ? slotShortSummary(slot, values, graph)
@@ -121,10 +122,20 @@ export function fieldsOfTransformSource(
     if (rootRef.kind === 'transform_output' && !seen.has(rootRef.nodeId)) {
       seen.add(rootRef.nodeId)
       const upstream: FlowNode | undefined = graph.nodes[rootRef.nodeId]
-      rootRef =
-        upstream?.kind === 'transform' && upstream.config.kind === 'filter_rows'
-          ? effectiveTransformSource(graph, upstream)
-          : null
+      if (upstream?.kind === 'filter_list') {
+        const listSlot = effectivePortSlot(
+          graph,
+          upstream.id,
+          'list',
+          upstream.list,
+        )
+        rootRef = listSlot.kind === 'ref' ? listSlot.ref : null
+      } else {
+        rootRef =
+          upstream?.kind === 'transform' && upstream.config.kind === 'filter_rows'
+            ? effectiveTransformSource(graph, upstream)
+            : null
+      }
       continue
     }
     if (
@@ -136,7 +147,7 @@ export function fieldsOfTransformSource(
     ) {
       seen.add(`loop:${rootRef.loopId}`)
       const mapNode = graph.nodes[rootRef.loopId]
-      if (mapNode?.kind === 'map_list') {
+      if (isLoopContainerNode(mapNode)) {
         const listSlot = effectivePortSlot(
           graph,
           mapNode.id,

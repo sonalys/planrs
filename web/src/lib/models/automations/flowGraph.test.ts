@@ -38,6 +38,7 @@ import {
   findLoopEndNode,
   findLoopStartNode,
   findMapInputNodes,
+  flipFilterLoopEndPort,
   flowTypeLabel,
   graphProblems,
   insertableStepsBetween,
@@ -48,9 +49,11 @@ import {
   isLoopReadOnly,
   isSharedTriggerBranch,
   isTypeCompatible,
+  listContainerTargetLabel,
   logicGateInputIds,
   loopItemFieldOutputs,
   MAX_FLOW_NESTING_DEPTH,
+  mapListDefaultLabel,
   mapProblemsToNodes,
   mathOpsForType,
   moveActionNode,
@@ -1202,9 +1205,9 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
       ]),
     )
     expect(expFloatIds).not.toContain(`agg:join:${COL_CATEGORY}`)
-    expect(expFloatIds).not.toContain('tx:filter_rows')
+    expect(expFloatIds).not.toContain('tx:filter_list')
 
-    // 5. [#Expenses : []row] -> [Map List : []any] => Filter Rows + list-preserving ops (excludes scalar aggregates like sum)
+    // 5. [#Expenses : []row] -> [Map List : []any] => Filter List + list-preserving ops (excludes scalar aggregates like sum)
     let g5 = createEmptyFlowGraph('bi-5', 'rules')
     const map5 = must(addNode(g5, 'map_list', { values }))
     const sp5 = must(
@@ -1220,7 +1223,7 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     g5 = sp5.graph
     const expLoopSteps = insertableStepsBetween(g5, sp5.edgeId, values)
     const expLoopIds = expLoopSteps.map((s) => s.id)
-    expect(expLoopIds).toContain('tx:filter_rows')
+    expect(expLoopIds).toContain('tx:filter_list')
     expect(expLoopIds).toContain('agg:reverse')
     expect(expLoopIds).toContain('agg:take')
     expect(expLoopIds).not.toContain(`agg:sum:${COL_AMOUNT}`)
@@ -3540,7 +3543,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       ).map((o) => o.title),
     ).toEqual(['New int value'])
 
-    // List port offers `New list` (Compose List) and `Map List` (FR-AUTO-254), never `New text value`
+    // List port offers `New list` (Compose List), `Filter List`, and `Map List` (FR-AUTO-254, FR-AUTO-273), never `New text value`
     const listCreate = valueCreateOptionsForPort(
       customPq.graph,
       customPq.nodeId,
@@ -3548,9 +3551,17 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       richValues,
       customCatalog,
     )
-    expect(listCreate.map((o) => o.title)).toEqual(['New list', 'Map List'])
+    expect(listCreate.map((o) => o.title)).toEqual([
+      'New list',
+      'Filter List',
+      'Map List',
+    ])
     expect(listCreate[0]?.action.kind).toBe('drop')
     expect(listCreate[1]?.action).toMatchObject({
+      kind: 'drop',
+      step: { kind: 'filter_list', connectPortId: 'out' },
+    })
+    expect(listCreate[2]?.action).toMatchObject({
       kind: 'drop',
       step: { kind: 'map_list', connectPortId: 'out' },
     })
@@ -6774,5 +6785,296 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(mergeCheck.ok).toBe(true)
     g = connectPorts(g, txFork.nodeId, 'then', vTitle.nodeId, 'gate', values)
     expect(graphProblems(g, values)).toEqual([])
+  })
+
+  // FR-AUTO-272, FR-AUTO-273, FR-AUTO-274 (DR-0091): Filter List sub-canvas,
+  // mutually-exclusive Keep/Discard ports, pass-through inputs, mixed nesting depth,
+  // card target labels without duplicate Map/Filter wording, and concurrency compilation.
+  it('supports Filter List sub-canvas (Keep/Discard exclusivity, pass-throughs, mixed nesting), concise container labels, and concurrency policy', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('filter-subcanvas-1', 'rules')
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+
+    // 1. Add Filter List -> spawns anchored loop_start + loop_end with Keep & Discard bool ports
+    const filterAdded = must(
+      addNode(g, 'filter_list', { afterNodeId: 'n1', values }),
+    )
+    g = filterAdded.graph
+    const filterId = filterAdded.nodeId
+    const filterNode = g.nodes[filterId]
+    expect(filterNode?.kind).toBe('filter_list')
+    expect(isLoopContainerNode(filterNode)).toBe(true)
+    if (!isLoopContainerNode(filterNode)) throw new Error('expected filter_list')
+
+    // FR-AUTO-272: unwired card target label is `Pick a list` (never repeating `Filter` / `Map`),
+    // while descriptive default label keeps `Filter List` for breadcrumbs & pills.
+    expect(listContainerTargetLabel(filterNode, values, g)).toBe('Pick a list')
+    expect(mapListDefaultLabel(filterNode, values, g)).toBe('Filter List')
+    expect(canOpenMapList(filterNode, g, values)).toBe(false)
+
+    const startNode = must(findLoopStartNode(g, filterId))
+    const endNode = must(findLoopEndNode(g, filterId))
+    const endPorts = computeNodePorts(endNode, g, values)
+    expect(endPorts.map((p) => `${p.side}:${p.kind}:${p.id}:${p.label}`)).toEqual([
+      'in:bool:keep:Keep',
+      'in:bool:discard:Discard',
+    ])
+
+    // FR-AUTO-273: Filter List starts connected end-to-end (`Each item:Always -> Keep`)
+    // so it is a valid identity filter by default, mirroring Map List!
+    const defaultEdge = g.edges.find(
+      (e) =>
+        e.kind === 'bool' &&
+        e.fromNodeId === startNode.id &&
+        e.fromPortId === 'always' &&
+        e.toNodeId === endNode.id &&
+        e.toPortId === 'keep',
+    )
+    expect(defaultEdge).toBeDefined()
+
+    // Wire #Expenses into Filter List.list -> item shape becomes known, card label drops duplicate Filter word,
+    // and default identity Filter List is immediately valid (`0` errors, compiles to `.filter(|item| true)`).
+    const vExp = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        values,
+      }),
+    )
+    g = connectPorts(vExp.graph, vExp.nodeId, 'out', filterId, 'list', values)
+    const wiredFilter = g.nodes[filterId]
+    if (!isLoopContainerNode(wiredFilter)) throw new Error('expected filter_list')
+    expect(canOpenMapList(wiredFilter, g, values)).toBe(true)
+    expect(listContainerTargetLabel(wiredFilter, values, g)).toBe('#Expenses')
+    expect(mapListDefaultLabel(wiredFilter, values, g)).toBe('Filter #Expenses')
+    expect(nodeSummary(wiredFilter, values, g)).toBe('Keep all (identity)')
+    expect(nodeSummary(endNode, values, g)).toBe('Keep all')
+    expect(
+      graphProblems(g, values).filter(
+        (p) => p.nodeId === filterId || p.nodeId === endNode.id,
+      ),
+    ).toEqual([])
+
+    // 1-click `+` splice on default `Always -> Keep` offers `Condition` and replaces `Always` with `Each item:item -> Condition -> Keep`
+    if (defaultEdge) {
+      const steps = insertableStepsBetween(g, defaultEdge.id, values)
+      expect(steps.map((s) => s.kind)).toEqual(['condition'])
+      const spliced = must(insertStepOnEdge(g, defaultEdge.id, steps[0], values))
+      expect(
+        spliced.graph.edges.some(
+          (e) =>
+            e.kind === 'data' &&
+            e.fromNodeId === startNode.id &&
+            e.fromPortId === 'item' &&
+            e.toNodeId === spliced.nodeId &&
+            e.toPortId === 'left',
+        ),
+      ).toBe(true)
+      expect(
+        spliced.graph.edges.some(
+          (e) =>
+            e.kind === 'bool' &&
+            e.fromNodeId === spliced.nodeId &&
+            e.fromPortId === 'out' &&
+            e.toNodeId === endNode.id &&
+            e.toPortId === 'keep',
+        ),
+      ).toBe(true)
+    }
+
+    // Wiring a user Condition directly onto `Discard` automatically replaces the default `Always -> Keep` wire!
+    const discardTestCond = must(
+      addNode(g, 'condition', { parentLoopId: filterId, values }),
+    )
+    expect(
+      canConnectPorts(
+        discardTestCond.graph,
+        discardTestCond.nodeId,
+        'out',
+        endNode.id,
+        'discard',
+        values,
+      ).ok,
+    ).toBe(true)
+    const afterDirectDiscard = connectPorts(
+      discardTestCond.graph,
+      discardTestCond.nodeId,
+      'out',
+      endNode.id,
+      'discard',
+      values,
+    )
+    expect(
+      afterDirectDiscard.edges.some(
+        (e) => e.toNodeId === endNode.id && e.toPortId === 'keep',
+      ),
+    ).toBe(false)
+    expect(
+      afterDirectDiscard.edges.some(
+        (e) =>
+          e.fromNodeId === discardTestCond.nodeId &&
+          e.toNodeId === endNode.id &&
+          e.toPortId === 'discard',
+      ),
+    ).toBe(true)
+
+    // Output type preserves table row item schema (unlike Map List which resolves from loop_end.result)
+    const outType = resolveMapListOutputType(wiredFilter, g, values)
+    expect(outType.type).toBe('list')
+    expect(loopItemFieldOutputs(wiredFilter, g, values).map((f) => f.label)).toContain(
+      '#Amount',
+    )
+
+    // Pass-through input works identically on Filter List (`+ Drop input` -> `map_input`)
+    const vLimit = must(
+      addNode(g, 'value_source', {
+        value: { kind: 'literal', valueType: 'float', value: 50 },
+        values,
+      }),
+    )
+    g = connectPorts(vLimit.graph, vLimit.nodeId, 'out', filterId, 'pass:__add__', values)
+    const mapInputs = findMapInputNodes(g, filterId)
+    expect(mapInputs).toHaveLength(1)
+
+    // Wire Condition inside Filter List: `item.#Amount > pass_input` -> Keep
+    const condAdded = must(
+      addNode(g, 'condition', { parentLoopId: filterId, values }),
+    )
+    g = condAdded.graph
+    g = connectPorts(
+      g,
+      startNode.id,
+      `col_out:${COL_AMOUNT}`,
+      condAdded.nodeId,
+      'left',
+      values,
+    )
+    g = updateNode(
+      g,
+      condAdded.nodeId,
+      (n) =>
+        n.kind === 'condition' && n.row.kind === 'compare'
+          ? { ...n, row: { ...n.row, operator: 'gt' } }
+          : n,
+      values,
+    )
+    g = connectPorts(g, mapInputs[0].id, 'out', condAdded.nodeId, 'right', values)
+    expect(
+      canConnectPorts(g, condAdded.nodeId, 'out', endNode.id, 'keep', values).ok,
+    ).toBe(true)
+    g = connectPorts(g, condAdded.nodeId, 'out', endNode.id, 'keep', values)
+
+    // Mutual exclusivity: connecting Discard while Keep is wired is refused cleanly
+    const cond2 = must(addNode(g, 'condition', { parentLoopId: filterId, values }))
+    const doubleWireCheck = canConnectPorts(
+      cond2.graph,
+      cond2.nodeId,
+      'out',
+      endNode.id,
+      'discard',
+      values,
+    )
+    expect(doubleWireCheck.ok).toBe(false)
+    if (!doubleWireCheck.ok) {
+      expect(doubleWireCheck.reason).toBe('Connect either Keep or Discard (not both)')
+    }
+
+    // Wire Filter List result into a root-canvas Set action (auto-causality links Then -> When)
+    const setTarget = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        values,
+      }),
+    )
+    g = connectPorts(setTarget.graph, filterId, 'out', setTarget.nodeId, 'set', values)
+    expect(graphProblems(g, values)).toEqual([])
+
+    const keepDraft = compileFlowWithMap(g, values).draft
+    const keepAction = keepDraft.rules[0]?.actions[0]
+    expect(keepAction?.kind).toBe('set')
+    if (keepAction?.kind === 'set') {
+      expect(keepAction.value).toContain('.filter(|item| item.')
+      expect(keepAction.value).toContain('&gt; 50)')
+      expect(keepAction.value).not.toContain('!(')
+    }
+
+    // 1-click flip Keep -> Discard compiles to `.filter(|item| !(pred))`
+    const flipped = flipFilterLoopEndPort(g, endNode.id, 'discard', values)
+    expect(graphProblems(flipped, values)).toEqual([])
+    const discardDraft = compileFlowWithMap(flipped, values).draft
+    const discardAction = discardDraft.rules[0]?.actions[0]
+    expect(discardAction?.kind).toBe('set')
+    if (discardAction?.kind === 'set') {
+      expect(discardAction.value).toContain('.filter(|item| !(item.')
+      expect(discardAction.value).toContain('&gt; 50))')
+    }
+
+    // Hand-crafted graph wiring BOTH Keep and Discard surfaces a live diagnostic
+    const bothWired: FlowGraph = {
+      ...cond2.graph,
+      edges: [
+        ...cond2.graph.edges,
+        {
+          id: 'e_both_discard',
+          kind: 'bool',
+          fromNodeId: cond2.nodeId,
+          fromPortId: 'out',
+          toNodeId: endNode.id,
+          toPortId: 'discard',
+        },
+      ],
+    }
+    expect(
+      graphProblems(bothWired, values).some(
+        (p) =>
+          p.live === true &&
+          /Connect either Keep or Discard \(not both\)/i.test(p.message),
+      ),
+    ).toBe(true)
+
+    // Mixed Map List <-> Filter List nesting enforces MAX_FLOW_NESTING_DEPTH = 6
+    let nestG = createEmptyFlowGraph('nest-mixed', 'rules')
+    let parentId: string | undefined
+    for (let depth = 0; depth < MAX_FLOW_NESTING_DEPTH; depth += 1) {
+      const kind = depth % 2 === 0 ? 'filter_list' : 'map_list'
+      const res = addNode(nestG, kind, { parentLoopId: parentId, values })
+      expect(res).not.toBeNull()
+      if (!res) break
+      nestG = res.graph
+      parentId = res.nodeId
+    }
+    expect(
+      canAddNodeKind(nestG, 'filter_list', { parentLoopId: parentId }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(nestG, 'map_list', { parentLoopId: parentId }).allowed,
+    ).toBe(false)
+
+    // FR-AUTO-274: concurrency policy compiles onto RulesDraft (omitted when default `single`)
+    expect(compileFlowWithMap(g, values).draft.concurrency).toBeUndefined()
+    expect(
+      compileFlowWithMap({ ...g, concurrency: 'parallel' }, values).draft
+        .concurrency,
+    ).toBe('parallel')
+    expect(
+      compileFlowWithMap({ ...g, concurrency: 'abort_previous' }, values).draft
+        .concurrency,
+    ).toBe('abort_previous')
   })
 })

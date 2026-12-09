@@ -105,6 +105,7 @@
 
   const pluginBtnHardDisabled = $derived(isFormula || atNodeLimit)
   const triggerDisabled = $derived(isFormula || inMapScope || atNodeLimit)
+  const logicDisabled = $derived((isFormula && !inMapScope) || atNodeLimit)
   const actionDisabled = $derived(inMapScope || atNodeLimit)
   const pluginBtnReason = $derived.by((): string | null => {
     if (isFormula) return 'Plugins require a scheduled flow (convert Formula to Flow first)'
@@ -329,14 +330,14 @@
           type="button"
           class="flow-tool-btn has-key"
           aria-label="Add Condition"
-          title={isFormula
+          title={isFormula && !inMapScope
             ? 'Conditions are not available in Formula mode'
             : atNodeLimit
               ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
               : 'Add an atomic Condition block (3)'}
-          aria-disabled={isFormula || atNodeLimit ? 'true' : undefined}
+          aria-disabled={logicDisabled ? 'true' : undefined}
           onclick={() => {
-            if (!isFormula && !atNodeLimit) onaddstep('condition')
+            if (!logicDisabled) onaddstep('condition')
           }}
         >
           <Icon name="plus" size={12} />
@@ -347,14 +348,14 @@
           type="button"
           class="flow-tool-btn has-key"
           aria-label="Add Logic Gate (AND / OR)"
-          title={isFormula
+          title={isFormula && !inMapScope
             ? 'Logic Gates are not available in Formula mode'
             : atNodeLimit
               ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
               : 'Add an AND / OR / NOT Logic Gate (4)'}
-          aria-disabled={isFormula || atNodeLimit ? 'true' : undefined}
+          aria-disabled={logicDisabled ? 'true' : undefined}
           onclick={() => {
-            if (!isFormula && !atNodeLimit) onaddstep('logic_gate')
+            if (!logicDisabled) onaddstep('logic_gate')
           }}
         >
           <Icon name="plus" size={12} />

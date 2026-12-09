@@ -23,6 +23,39 @@ use serde::{Deserialize, Serialize};
 
 use crate::dsl::{Env, Type};
 
+/// Execution parallelism policy for overlapping triggers of one automation
+/// (`FR-AUTO-274`, DR-0091).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ConcurrencyPolicy {
+    /// Limit to 1 execution at a time; overlapping triggers queue FIFO sequentially.
+    #[default]
+    Single,
+    /// Allow overlapping executions to run concurrently.
+    Parallel,
+    /// Abort any in-flight execution of this automation before running the new one.
+    AbortPrevious,
+}
+
+impl ConcurrencyPolicy {
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Single)
+    }
+}
+
+/// Reads an automation's `concurrency` policy from stored JSON, defaulting to
+/// [`ConcurrencyPolicy::Single`] when omitted (`FR-AUTO-274`).
+#[must_use]
+pub fn read_concurrency(value: &serde_json::Value) -> ConcurrencyPolicy {
+    value
+        .get("concurrency")
+        .and_then(|raw| serde_json::from_value(raw.clone()).ok())
+        .unwrap_or_default()
+}
+
 /// One automation: WHEN any trigger fires, IF every condition holds, THEN
 /// every action runs, in order.
 /// Unknown fields are refused here and in every part, so an automation a
@@ -35,6 +68,9 @@ pub struct Automation {
     /// A disabled automation is kept but never runs.
     #[serde(default = "enabled")]
     pub enabled: bool,
+    /// How overlapping executions of this automation coordinate (`FR-AUTO-274`).
+    #[serde(default, skip_serializing_if = "ConcurrencyPolicy::is_default")]
+    pub concurrency: ConcurrencyPolicy,
     /// The values the automation reads and writes, by the name its
     /// expressions use: its scope.
     #[serde(default)]

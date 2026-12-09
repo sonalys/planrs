@@ -31,15 +31,26 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use futures_util::{FutureExt as _, StreamExt as _, stream};
+use futures_util::FutureExt as _;
+#[cfg(test)]
+use futures_util::{StreamExt as _, stream};
 use planrs_automation::{
-    Answers, Part,
+    Answers, ConcurrencyPolicy, Part,
     plugins::{
         MAX_PLUGIN_CALLS, PluginAnswers, PluginCall, PluginCatalog, PluginFunctionKind,
         catalog as global_catalog,
     },
 };
-use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    panic::AssertUnwindSafe,
+    sync::{
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use tracing::Instrument;
 
 /// How many due automations one tick claims at most (`NFR-AUTO-001`); the
@@ -62,7 +73,104 @@ pub(super) const PLUGINS_OFF: &str = "plugins are turned off on this server";
 /// most once a run (`FR-AUTO-136`).
 pub(super) const PAGE_CHANGED: &str = "the page changed while a command was being made";
 
+/// Why an in-flight run stopped when a newer execution superseded it under
+/// `ConcurrencyPolicy::AbortPrevious` (`FR-AUTO-274`).
+pub(super) const ABORTED_BY_NEWER_RUN: &str = "Aborted by a newer run";
+
+#[derive(Default)]
+struct AutomationLane {
+    /// Strictly fair FIFO mutex for `ConcurrencyPolicy::Single`.
+    serial: AsyncMutex<()>,
+    /// Active cancellation token for `ConcurrencyPolicy::AbortPrevious`.
+    abortable: StdMutex<Option<(u64, watch::Sender<bool>)>>,
+    next_generation: AtomicU64,
+}
+
+/// Coordinates per-automation execution concurrency (`single` FIFO queue,
+/// `parallel`, and `abort_previous`) across overlapping ticks (`FR-AUTO-274`).
+#[derive(Default)]
+pub(super) struct AutomationRunCoordinator {
+    lanes: StdMutex<HashMap<(DocumentId, String), Arc<AutomationLane>>>,
+}
+
+struct AbortSlotGuard {
+    lane: Arc<AutomationLane>,
+    generation: u64,
+}
+
+impl Drop for AbortSlotGuard {
+    fn drop(&mut self) {
+        let mut slot = self
+            .lane
+            .abortable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .is_some_and(|(active_gen, _)| *active_gen == self.generation)
+        {
+            *slot = None;
+        }
+    }
+}
+
+impl AutomationRunCoordinator {
+    fn lane(&self, document_id: DocumentId, automation_id: &str) -> Arc<AutomationLane> {
+        let mut lanes = self
+            .lanes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lanes
+            .entry((document_id, automation_id.to_owned()))
+            .or_insert_with(|| Arc::new(AutomationLane::default()))
+            .clone()
+    }
+
+    fn begin_abortable(lane: &Arc<AutomationLane>) -> (watch::Receiver<bool>, AbortSlotGuard) {
+        let generation = lane.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = watch::channel(false);
+        let previous = {
+            let mut slot = lane
+                .abortable
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.replace((generation, tx))
+        };
+        if let Some((_, prev_tx)) = previous {
+            let _ = prev_tx.send(true);
+        }
+        (
+            rx,
+            AbortSlotGuard {
+                lane: Arc::clone(lane),
+                generation,
+            },
+        )
+    }
+}
+
+fn is_cancelled(cancel: Option<&watch::Receiver<bool>>) -> bool {
+    cancel.is_some_and(|rx| *rx.borrow())
+}
+
+async fn wait_cancelled(cancel: &mut Option<watch::Receiver<bool>>) {
+    let Some(rx) = cancel.as_mut() else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
 /// What one tick did.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ticked {
     /// Due automations claimed.
@@ -117,18 +225,39 @@ async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResul
 /// plugin calls it reaches by `catalog`, and relays what it stored. `None`
 /// when its document no longer exists: there is nothing to record.
 /// Otherwise the run, and whether it stored an update.
+#[cfg(test)]
 pub(super) async fn run_one(
     state: &AppState,
     due: &DueAutomation,
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
 ) -> Option<(AutomationRun, bool)> {
+    run_one_cancellable(state, due, now, catalog, None).await
+}
+
+async fn run_one_cancellable(
+    state: &AppState,
+    due: &DueAutomation,
+    now: DateTime<Utc>,
+    catalog: &PluginCatalog,
+    mut cancel: Option<watch::Receiver<bool>>,
+) -> Option<(AutomationRun, bool)> {
     let failed = |message: String| AutomationRun {
         automation: due.automation_id.clone(),
         name: due.name.clone(),
         result: AutomationResult::Failed { message },
     };
-    match author_access(state, due).await {
+    if is_cancelled(cancel.as_ref()) {
+        return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+    }
+    let access = tokio::select! {
+        biased;
+        () = wait_cancelled(&mut cancel) => {
+            return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+        }
+        res = author_access(state, due) => res,
+    };
+    match access {
         Ok(AuthorAccess::Writes) => {}
         Ok(AuthorAccess::DocumentGone) => return None,
         // FR-AUTO-022: nothing is written; the next due time tries again.
@@ -150,21 +279,29 @@ pub(super) async fn run_one(
     // Each round but the last makes one call; a run makes at most
     // MAX_PLUGIN_CALLS, so this many rounds end every run that ends.
     for _ in 0..=MAX_PLUGIN_CALLS {
+        if is_cancelled(cancel.as_ref()) {
+            return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+        }
         // The document is held only inside this call (FR-AUTO-135).
-        let ran = state
-            .dependencies
-            .document_repository
-            .run_scheduled_automation_with(
-                due.document_id,
-                &due.automation_id,
-                due.author_id,
-                now,
-                Answers {
-                    catalog,
-                    answers: &answers,
-                },
-            )
-            .await;
+        let ran = tokio::select! {
+            biased;
+            () = wait_cancelled(&mut cancel) => {
+                return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+            }
+            res = state
+                .dependencies
+                .document_repository
+                .run_scheduled_automation_with(
+                    due.document_id,
+                    &due.automation_id,
+                    due.author_id,
+                    now,
+                    Answers {
+                        catalog,
+                        answers: &answers,
+                    },
+                ) => res,
+        };
         let ScheduledRun { outcome, run } = match ran {
             Ok(Some(ran)) => ran,
             Ok(None) => return None,
@@ -196,17 +333,22 @@ pub(super) async fn run_one(
             commands.push((part, call.clone()));
         }
         // A failure is the run's, named by the run (`FR-AUTO-137`).
-        let answer = plugins
-            .call(
+        let call_ctx = CallContext {
+            automation_id: Some(due.automation_id.clone()),
+            document_id: Some(due.document_id.as_uuid()),
+        };
+        let answer = tokio::select! {
+            biased;
+            () = wait_cancelled(&mut cancel) => {
+                return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+            }
+            res = plugins.call(
                 &call.alias,
                 &call.function,
                 call.args.clone(),
-                &CallContext {
-                    automation_id: Some(due.automation_id.clone()),
-                    document_id: Some(due.document_id.as_uuid()),
-                },
-            )
-            .await;
+                &call_ctx,
+            ) => res,
+        };
         answers.insert(call, answer);
     }
     Some((
@@ -234,18 +376,33 @@ async fn tick_catalog(state: &AppState) -> Arc<PluginCatalog> {
     plugins.catalog()
 }
 
-/// Runs `due` and records what it came to: whether it stored an update and
-/// whether it failed, or `None` when there was nothing to record.
+/// Runs `due` honoring its `concurrency` policy (`FR-AUTO-274`) and records
+/// what it came to: whether it stored an update and whether it failed, or
+/// `None` when there was nothing to record.
 async fn run_and_record(
     state: &AppState,
     due: DueAutomation,
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
 ) -> Option<(bool, bool)> {
+    let lane = state
+        .automation_runs
+        .lane(due.document_id, &due.automation_id);
+    let _serial_guard = match due.concurrency {
+        ConcurrencyPolicy::Single => Some(lane.serial.lock().await),
+        ConcurrencyPolicy::Parallel | ConcurrencyPolicy::AbortPrevious => None,
+    };
+    let (cancel, _abort_guard) = match due.concurrency {
+        ConcurrencyPolicy::AbortPrevious => {
+            let (rx, guard) = AutomationRunCoordinator::begin_abortable(&lane);
+            (Some(rx), Some(guard))
+        }
+        ConcurrencyPolicy::Single | ConcurrencyPolicy::Parallel => (None, None),
+    };
     // A run that panics is recorded as failed, and the tick goes on with
     // the others it claimed (`NFR-AUTO-001`): they were moved on already,
     // so dropping them would skip them a whole interval.
-    let ran = AssertUnwindSafe(run_one(state, &due, now, catalog))
+    let ran = AssertUnwindSafe(run_one_cancellable(state, &due, now, catalog, cancel))
         .catch_unwind()
         .await
         .unwrap_or_else(|_| {
@@ -297,6 +454,7 @@ async fn run_and_record(
 /// [`MAX_RUNS_PER_TICK`] automations due at `now`, runs them, at most
 /// [`CONCURRENT_RUNS`] at a time, and records what each came to
 /// (`FR-AUTO-020`–`FR-AUTO-024`).
+#[cfg(test)]
 pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) -> Ticked {
     let catalog = tick_catalog(state).await;
     let repository = &state.dependencies.document_repository;
@@ -332,7 +490,7 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
 
 /// The scheduler of a running server (`NFR-AUTO-001`).
 pub struct AutomationScheduler {
-    stop: tokio::sync::watch::Sender<bool>,
+    stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -355,7 +513,7 @@ impl AutomationScheduler {
 /// Runs [`run_due_automations`] every `tick`, starting one tick from now,
 /// until [`AutomationScheduler::stop`] (`NFR-AUTO-001`).
 pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> AutomationScheduler {
-    let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    let (stop, mut stopped) = watch::channel(false);
     let task = tokio::spawn(async move {
         // FR-AUTO-069: what an older version could not read, this one may.
         match state
@@ -378,43 +536,57 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
         }
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let semaphore = Arc::new(Semaphore::new(CONCURRENT_RUNS));
+        let mut active_runs: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _ = ticks.tick() => {}
-                // Asked to stop, or the handle is gone.
-                _ = stopped.changed() => return,
-            }
-            // Each tick is a task of its own, so a panic in one is reported
-            // and the next tick runs as usual.
-            let span = tracing::debug_span!(
-                "automations.tick",
-                claimed = tracing::field::Empty,
-                stored = tracing::field::Empty,
-                failed = tracing::field::Empty,
-            );
-            let ticked = tokio::spawn({
-                let state = state.clone();
-                async move {
-                    let outcome = run_due_automations(&state, Utc::now()).await;
-                    tracing::Span::current().record("claimed", outcome.claimed);
-                    tracing::Span::current().record("stored", outcome.stored);
-                    tracing::Span::current().record("failed", outcome.failed);
-                    outcome
+                // Asked to stop, or the handle is gone: drain in-flight runs cleanly.
+                _ = stopped.changed() => {
+                    while active_runs.join_next().await.is_some() {}
+                    return;
                 }
-                .instrument(span)
-            });
-            match ticked.await {
-                Ok(ticked) if ticked.failed > 0 => tracing::warn!(
-                    claimed = ticked.claimed,
-                    stored = ticked.stored,
-                    failed = ticked.failed,
-                    "Some scheduled automations failed"
-                ),
-                Ok(_) => {}
-                Err(error) => tracing::error!(
-                    error = &error as &dyn std::error::Error,
-                    "An automation tick failed; the next one runs as usual"
-                ),
+            }
+            while active_runs.try_join_next().is_some() {}
+            let now = Utc::now();
+            let catalog = tick_catalog(&state).await;
+            let due = match state
+                .dependencies
+                .document_repository
+                .claim_due_automations(now, MAX_RUNS_PER_TICK)
+                .await
+            {
+                Ok(due) => due,
+                Err(error) => {
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to claim due automations"
+                    );
+                    continue;
+                }
+            };
+            for item in due {
+                let state = Arc::clone(&state);
+                let catalog = Arc::clone(&catalog);
+                let semaphore = Arc::clone(&semaphore);
+                let span = tracing::debug_span!(
+                    "automations.run",
+                    document_id = %item.document_id,
+                    automation = %item.automation_id,
+                );
+                active_runs.spawn(
+                    async move {
+                        let Ok(_permit) = semaphore.acquire_owned().await else {
+                            return;
+                        };
+                        if let Some((_, true)) =
+                            run_and_record(&state, item, now, catalog.as_ref()).await
+                        {
+                            tracing::warn!("A scheduled automation run failed");
+                        }
+                    }
+                    .instrument(span),
+                );
             }
         }
     });
