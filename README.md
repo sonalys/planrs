@@ -215,12 +215,16 @@ PLANRS_OIDC_ROLE_MAP="planrs_admins=admin"
 PLANRS_OIDC_AUTO_REDIRECT=true
 ```
 
-OTLP export uses gRPC and is enabled when an endpoint is configured through the
-standard OpenTelemetry variables:
+OTLP export defaults to gRPC (`grpc`) and also supports `http/json` and
+`http/protobuf` via `OTEL_EXPORTER_OTLP_PROTOCOL` (or signal-specific
+`OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` / `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL`) when
+an endpoint is configured through the standard OpenTelemetry variables:
 
 ```sh
 OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
 OTEL_SERVICE_NAME=planrs
+# Optional protocol (`grpc` by default, `http/json`, or `http/protobuf`):
+# OTEL_EXPORTER_OTLP_PROTOCOL=grpc
 # Optional signal-specific endpoints:
 # OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
 # OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://otel-collector:4317

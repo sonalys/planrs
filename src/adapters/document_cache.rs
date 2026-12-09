@@ -1136,10 +1136,20 @@ impl<S: DocumentStore> DocumentCache<S> {
                 // Each tick is a task of its own, so a panic in one is
                 // reported and the next tick runs as usual: without the
                 // flush nothing changed would be stored or let go again.
+                let span = tracing::debug_span!(
+                    "document_cache.flush",
+                    written = tracing::field::Empty,
+                    failed = tracing::field::Empty,
+                );
                 let tick = tokio::spawn({
                     let cache = cache.clone();
-                    async move { cache.maintain(idle_after, Instant::now()).await }
-                        .instrument(tracing::debug_span!("document_cache.flush"))
+                    async move {
+                        let flushed = cache.maintain(idle_after, Instant::now()).await;
+                        tracing::Span::current().record("written", flushed.written);
+                        tracing::Span::current().record("failed", flushed.failed);
+                        flushed
+                    }
+                    .instrument(span)
                 });
                 match tick.await {
                     Ok(flushed) if flushed.failed > 0 => tracing::warn!(

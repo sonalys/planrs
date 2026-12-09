@@ -386,10 +386,22 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
             }
             // Each tick is a task of its own, so a panic in one is reported
             // and the next tick runs as usual.
+            let span = tracing::debug_span!(
+                "automations.tick",
+                claimed = tracing::field::Empty,
+                stored = tracing::field::Empty,
+                failed = tracing::field::Empty,
+            );
             let ticked = tokio::spawn({
                 let state = state.clone();
-                async move { run_due_automations(&state, Utc::now()).await }
-                    .instrument(tracing::debug_span!("automations.tick"))
+                async move {
+                    let outcome = run_due_automations(&state, Utc::now()).await;
+                    tracing::Span::current().record("claimed", outcome.claimed);
+                    tracing::Span::current().record("stored", outcome.stored);
+                    tracing::Span::current().record("failed", outcome.failed);
+                    outcome
+                }
+                .instrument(span)
             });
             match ticked.await {
                 Ok(ticked) if ticked.failed > 0 => tracing::warn!(

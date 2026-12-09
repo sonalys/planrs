@@ -4,11 +4,17 @@
 # loopback address of its own, an administrator, and the demo content. It
 # automates "Run the real app" in docs/agents/frontend-browser-testing.md.
 #
-#   scripts/agent-env.sh up [--empty] [--fresh] [--rebuild]   (the default)
+#   scripts/agent-env.sh up [--empty] [--fresh] [--rebuild] [--otlp-forward URL]
 #   scripts/agent-env.sh wait [--page TITLE] [--timeout SECONDS]
 #   scripts/agent-env.sh shot [--page TITLE] [--out FILE] [--width N]
 #                             [--height N] [--full]
 #   scripts/agent-env.sh blocks [--page TITLE]
+#   scripts/agent-env.sh mark
+#   scripts/agent-env.sh inspect [digest|errors|http|sql|auth|ws|crdt|cache|
+#                                 automation|plugins|audit|frontend|traces|
+#                                 logs|metrics|trace ID|span ID|
+#                                 baseline save NAME|diff NAME|query SQL] [flags]
+#   scripts/agent-env.sh run -- <command...>
 #   scripts/agent-env.sh status
 #   scripts/agent-env.sh down
 #
@@ -81,11 +87,13 @@ build_server_log=$deploy/$name.build-server.log
 build_wasm_log=$deploy/$name.build-wasm.log
 backend_log=$deploy/$name.backend.log
 vite_log=$deploy/$name.vite.log
+otel_db=$deploy/$name.otel.db
+otel_log=$deploy/$name.otel.log
 session_log=$deploy/$name.session.log
 shot_log=$deploy/$name.shot.log
 preview_logs=("$supervisor_log" "$reaper_log" "$pg_log" "$install_log"
   "$build_server_log" "$build_wasm_log" "$backend_log" "$vite_log"
-  "$session_log" "$shot_log")
+  "$otel_log" "$session_log" "$shot_log")
 
 # The session logic (web/scripts/agent-session.ts), run by bun with the
 # app's tsconfig so its `@/` imports resolve. The preview is on loopback; a
@@ -94,6 +102,12 @@ session_cmd=(env -C "$root/web"
   -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY
   bun --tsconfig-override=./tsconfig.app.json run ./scripts/agent-session.ts
   --credentials "$credentials_file" --cookies "$cookie_jar" --log "$session_log")
+
+# Ephemeral per-worktree OTLP/HTTP JSON receiver and progressive-disclosure
+# query CLI (DR-0088).
+otel_cmd=(env -C "$root/web"
+  -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY
+  bun run ./scripts/agent-otel.ts)
 
 docker=docker
 command -v docker >/dev/null 2>&1 || docker=podman
@@ -138,8 +152,8 @@ read_env() {
   return 0
 }
 
-state=starting app_port='' web_port='' db_port='' web_host='' web_url=''
-database_url='' pg_container='' backend_pid='' vite_pid=''
+state=starting app_port='' web_port='' db_port='' otel_port='' web_host='' web_url=''
+database_url='' pg_container='' backend_pid='' vite_pid='' otel_pid=''
 supervisor_start='' reaper_pid='' step='' step_pid=''
 
 write_env() {
@@ -155,6 +169,7 @@ WORKTREE=$root
 APP_PORT=$app_port
 WEB_PORT=$web_port
 DB_PORT=$db_port
+OTEL_PORT=$otel_port
 WEB_HOST=$web_host
 WEB_URL=$web_url
 DATABASE_URL=$database_url
@@ -162,6 +177,8 @@ PG_CONTAINER=$pg_container
 BACKEND_BIN=$backend_bin
 BACKEND_PID=$backend_pid
 VITE_PID=$vite_pid
+OTEL_PID=$otel_pid
+OTEL_DB=$otel_db
 SUPERVISOR_LOG=$supervisor_log
 REAPER_LOG=$reaper_log
 PG_LOG=$pg_log
@@ -170,6 +187,7 @@ BUILD_SERVER_LOG=$build_server_log
 BUILD_WASM_LOG=$build_wasm_log
 BACKEND_LOG=$backend_log
 VITE_LOG=$vite_log
+OTEL_LOG=$otel_log
 EOF
   mv -f "$tmp" "$env_file"
 }
@@ -206,9 +224,11 @@ access_lines() {
     echo "password: $cred_password"
   fi
   echo "containers: ${E[PG_CONTAINER]:-$container} (postgres on 127.0.0.1:${E[DB_PORT]:-})"
+  echo "telemetry: ${E[OTEL_DB]:-$otel_db} (OTLP/HTTP on 127.0.0.1:${E[OTEL_PORT]:-})"
   echo "pids: supervisor ${E[SUPERVISOR_PID]:-}," \
     "backend ${E[BACKEND_PID]:-} (127.0.0.1:${E[APP_PORT]:-})," \
     "vite ${E[VITE_PID]:-} (${E[WEB_HOST]:-}:${E[WEB_PORT]:-})," \
+    "otel ${E[OTEL_PID]:-} (127.0.0.1:${E[OTEL_PORT]:-})," \
     "reaper ${E[REAPER_PID]:-}"
 }
 
@@ -319,6 +339,7 @@ step_marker() { # step
 # nothing there then looks like a preview that is still running.
 forget_preview() {
   rm -f "$env_file" "$credentials_file" "$cookie_jar" "$backend_bin" \
+    "$otel_db" "$otel_db-wal" "$otel_db-shm" \
     "${preview_logs[@]}" "$deploy/$name".*.png
 }
 
@@ -346,6 +367,11 @@ stop_recorded() {
   t=$(owned_target "${E[STEP_PID]:-}" "$(step_marker "${E[STEP]:-}")")
   [[ -z $t ]] || targets+=("$t")
   stop_targets "${targets[@]}"
+  # Stop the OTLP receiver last so backend shutdown spans flush first.
+  t=$(owned_target "${E[OTEL_PID]:-}" "agent-otel.ts")
+  if [[ -n $t ]]; then
+    stop_targets "$t"
+  fi
 }
 
 # Remove everything an env file records whose supervisor is gone: its
@@ -377,7 +403,7 @@ load_claimed() {
   claimed=''
   for f in "$deploy"/*.env; do
     [[ -e $f && $f != "$env_file" ]] || continue
-    claimed+=$(grep -hE '^(APP_PORT|WEB_PORT|DB_PORT|WEB_HOST)=' "$f" | cut -d= -f2 || true)
+    claimed+=$(grep -hE '^(APP_PORT|WEB_PORT|DB_PORT|OTEL_PORT|WEB_HOST)=' "$f" | cut -d= -f2 || true)
     claimed+=$'\n'
   done
 }
@@ -492,9 +518,12 @@ teardown() {
   t=$(owned_target "$backend_pid" "$backend_bin")
   [[ -z $t ]] || targets+=("$t")
   # The backend writes the documents it holds back to Postgres as it stops,
-  # so the database goes only after it: removed first, the write would hang
-  # until the KILL.
+  # so the database and OTLP sink go only after it.
   stop_targets "${targets[@]}"
+  t=$(owned_target "$otel_pid" "agent-otel.ts")
+  if [[ -n $t ]]; then
+    stop_targets "$t"
+  fi
   if [[ -n $pg_owned ]]; then
     rm -f "$credentials_file" "$cookie_jar"
     setsid "$docker" rm -f -v "$container" >/dev/null 2>&1 </dev/null &
@@ -582,12 +611,16 @@ running() { # pid
 }
 
 cmd_up() {
-  local fresh='' rebuild='' empty='' args=("$@")
+  local fresh='' rebuild='' empty='' otlp_forward=${PLANRS_OTEL_FORWARD:-} args=("$@")
   while (($#)); do
     case $1 in
       --fresh) fresh=1 ;;
       --rebuild) rebuild=1 ;;
       --empty) empty=1 ;;
+      --otlp-forward)
+        otlp_forward=${2:?--otlp-forward needs a URL}
+        shift
+        ;;
       -h | --help)
         usage
         return 0
@@ -655,13 +688,14 @@ cmd_up() {
   fi
   pick_port $((3000 + slug)) app_port
   pick_port $((5173 + slug)) web_port
+  pick_port $((4318 + slug)) otel_port
   web_host=$(pick_host) || fail "host allocation"
   web_url=http://$web_host:$web_port/
   database_url=postgres://planrs:planrs@127.0.0.1:$db_port/planrs
   pg_container=$container
   supervisor_start=$(start_of $$)
-  # Logs a failed start left behind would read as this one's.
-  rm -f "${preview_logs[@]}"
+  # Logs and telemetry a failed start left behind would read as this one's.
+  rm -f "${preview_logs[@]}" "$otel_db" "$otel_db-wal" "$otel_db-shm"
   : >"$supervisor_log"
   write_env
 
@@ -704,7 +738,34 @@ cmd_up() {
     fail "postgres" "$pg_log"
   fi
 
-  DATABASE_URL=$database_url PLANRS_ADDR=127.0.0.1:$app_port PLANRS_COOKIE_SECURE=false \
+  local otel_args=(serve --db "$otel_db" --host 127.0.0.1 --port "$otel_port")
+  if [[ -n $otlp_forward ]]; then
+    otel_args+=(--forward "$otlp_forward")
+  fi
+  setsid "${otel_cmd[@]}" "${otel_args[@]}" >"$otel_log" 2>&1 </dev/null &
+  otel_pid=$!
+  write_env
+  ok=''
+  for _ in {1..100}; do
+    if grep -q "Listening on" "$otel_log" 2>/dev/null; then
+      ok=1
+      break
+    fi
+    running "$otel_pid" || break
+    sleep 0.1
+  done
+  [[ -n $ok ]] || fail "otel" "$otel_log"
+
+  DATABASE_URL=$database_url \
+    PLANRS_ADDR=127.0.0.1:$app_port \
+    PLANRS_COOKIE_SECURE=false \
+    NO_PROXY=127.0.0.1,localhost \
+    OTEL_SERVICE_NAME=planrs \
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:$otel_port \
+    OTEL_EXPORTER_OTLP_PROTOCOL=http/json \
+    OTEL_BSP_SCHEDULE_DELAY=100 \
+    OTEL_BLRP_SCHEDULE_DELAY=100 \
+    RUST_LOG="${RUST_LOG:-info,sqlx::query=debug,planrs::adapters::document_cache=debug,planrs::controller::automations=debug}" \
     setsid "$backend_bin" >"$backend_log" 2>&1 </dev/null &
   backend_pid=$!
   write_env
@@ -720,6 +781,7 @@ cmd_up() {
   [[ -n $ok ]] || fail "backend" "$backend_log"
 
   PLANRS_API_TARGET=http://127.0.0.1:$app_port \
+    PLANRS_AGENT_OTEL_URL=http://127.0.0.1:$otel_port \
     setsid bun run --cwd web dev --host "$web_host" --port "$web_port" --strictPort \
     >"$vite_log" 2>&1 </dev/null &
   vite_pid=$!
@@ -758,6 +820,7 @@ cmd_up() {
   # Serve until signalled; a server that exits ends the preview.
   while :; do
     wait -n || true
+    running "$otel_pid" || fail "otel exited" "$otel_log"
     running "$backend_pid" || fail "backend exited" "$backend_log"
     running "$vite_pid" || fail "vite exited" "$vite_log"
   done
@@ -829,6 +892,10 @@ cmd_shot() {
     return 2
   fi
   require_ready || return 1
+  local mark=''
+  if [[ -f ${E[OTEL_DB]:-$otel_db} ]]; then
+    mark=$("${otel_cmd[@]}" mark --db "${E[OTEL_DB]:-$otel_db}" 2>/dev/null || true)
+  fi
   target=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --target-json "${page[@]}") ||
     return 1
   if [[ -z $out ]]; then
@@ -844,6 +911,12 @@ cmd_shot() {
     tail -n 20 "$shot_log" >&2
     return 1
   }
+  if [[ -n $mark ]]; then
+    sleep 0.2
+    "${otel_cmd[@]}" footer --db "${E[OTEL_DB]:-$otel_db}" --since "$mark" \
+      --vite-log "$vite_log" --pg-log "$pg_log" --session-log "$session_log" \
+      --shot-log "$shot_log" --backend-log "$backend_log" 2>/dev/null || true
+  fi
 }
 
 cmd_blocks() {
@@ -862,7 +935,66 @@ cmd_blocks() {
     shift
   done
   require_ready || return 1
+  local mark=''
+  if [[ -f ${E[OTEL_DB]:-$otel_db} ]]; then
+    mark=$("${otel_cmd[@]}" mark --db "${E[OTEL_DB]:-$otel_db}" 2>/dev/null || true)
+  fi
   "${session_cmd[@]}" --url "${E[WEB_URL]}" --blocks "${page[@]}"
+  if [[ -n $mark ]]; then
+    sleep 0.2
+    "${otel_cmd[@]}" footer --db "${E[OTEL_DB]:-$otel_db}" --since "$mark" \
+      --vite-log "$vite_log" --pg-log "$pg_log" --session-log "$session_log" \
+      --shot-log "$shot_log" --backend-log "$backend_log" 2>/dev/null || true
+  fi
+}
+
+otel_db_path() {
+  read_env 2>/dev/null || true
+  printf '%s\n' "${E[OTEL_DB]:-$otel_db}"
+}
+
+cmd_mark() {
+  local db
+  db=$(otel_db_path)
+  "${otel_cmd[@]}" mark --db "$db"
+}
+
+cmd_inspect() {
+  local arg
+  for arg in "$@"; do
+    if [[ $arg == -h || $arg == --help || $arg == help ]]; then
+      "${otel_cmd[@]}" --help
+      return 0
+    fi
+  done
+  local db
+  db=$(otel_db_path)
+  "${otel_cmd[@]}" inspect --db "$db" \
+    --vite-log "$vite_log" --pg-log "$pg_log" --session-log "$session_log" \
+    --shot-log "$shot_log" --backend-log "$backend_log" "$@"
+}
+
+cmd_run() {
+  if [[ ${1:-} == -- ]]; then
+    shift
+  fi
+  if (($# == 0)); then
+    echo "Usage: scripts/agent-env.sh run -- <command...>" >&2
+    return 2
+  fi
+  local db mark='' status=0
+  db=$(otel_db_path)
+  if [[ -f $db ]]; then
+    mark=$("${otel_cmd[@]}" mark --db "$db" 2>/dev/null || true)
+  fi
+  (cd "$caller_dir" && "$@") || status=$?
+  if [[ -n $mark ]]; then
+    sleep 0.2
+    "${otel_cmd[@]}" footer --db "$db" --since "$mark" \
+      --vite-log "$vite_log" --pg-log "$pg_log" --session-log "$session_log" \
+      --shot-log "$shot_log" --backend-log "$backend_log" 2>/dev/null || true
+  fi
+  return "$status"
 }
 
 cmd_status() {
@@ -907,6 +1039,9 @@ case $cmd in
   wait) cmd_wait "$@" ;;
   shot) cmd_shot "$@" ;;
   blocks) cmd_blocks "$@" ;;
+  mark) cmd_mark "$@" ;;
+  inspect) cmd_inspect "$@" ;;
+  run) cmd_run "$@" ;;
   status) cmd_status ;;
   down) cmd_down ;;
   __reap) cmd_reap "$@" ;;

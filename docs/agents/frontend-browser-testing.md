@@ -84,8 +84,15 @@ read-only look needs no worktree of its own.
      write ad-hoc Playwright scripts for screenshots.
 
 `bash scripts/agent-env.sh blocks --page "Feature tour"` prints stored blocks
-(e.g. `blocks: text×10, checklist, view(canvas)`) without a browser. For API
-checks, reuse the session cookie jar:
+(e.g. `blocks: text×10, checklist, view(canvas)`) without a browser. Both `shot`
+and `blocks` append a compact 1-line `telemetry:` footer summarizing traces,
+SQL counts, and any backend/browser errors emitted during the check (DR-0088).
+For deeper inspection, run `bash scripts/agent-env.sh mark` before an action
+and `bash scripts/agent-env.sh inspect [digest|errors|sql|http|auth|ws|crdt|frontend|trace <prefix>] --since <mark>`
+afterward (see [`workspace-workflow.md`](workspace-workflow.md#token-efficient-telemetry-queries-dr-0088));
+pass `--otlp-forward <url>` to `up` if you also want to tee OTLP to a local UI
+(such as Grafana `otel-lgtm` or Aspire Dashboard). For API checks, reuse the
+session cookie jar:
 `curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/…"`.
 
 Leave the daemon running when finished so the user can inspect or stop it. If

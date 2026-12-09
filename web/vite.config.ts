@@ -144,6 +144,52 @@ const PREBUNDLED_DEPENDENCIES = [
   'yjs',
 ]
 
+/**
+ * Dev-only proxy from `/__agent_otel/v1/*` to `PLANRS_AGENT_OTEL_URL` so the
+ * browser can emit OTLP/HTTP JSON into `scripts/agent-env.sh`'s ephemeral
+ * SQLite collector without CORS preflights (DR-0088).
+ */
+function agentOtelProxy(otelUrl: string): Plugin {
+  const targetBase = otelUrl.replace(/\/+$/, '')
+  return {
+    name: 'planrs-agent-otel-proxy',
+    apply: 'serve',
+    configureServer(server) {
+      if (!targetBase) return
+      server.middlewares.use('/__agent_otel', (req, res, next) => {
+        const subPath = req.url ?? ''
+        if (
+          req.method !== 'POST' ||
+          (subPath !== '/v1/traces' &&
+            subPath !== '/v1/logs' &&
+            subPath !== '/v1/metrics')
+        ) {
+          next()
+          return
+        }
+        const chunks: Buffer[] = []
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => {
+          const body = Buffer.concat(chunks)
+          void fetch(`${targetBase}${subPath}`, {
+            method: 'POST',
+            headers: {
+              'content-type':
+                req.headers['content-type'] ?? 'application/json',
+            },
+            body: new Uint8Array(body),
+          }).catch(() => {
+            // Never fail dev UI requests if the local telemetry sink stopped.
+          })
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end('{}')
+        })
+      })
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ command }) => {
   const buildVersion =
@@ -151,12 +197,20 @@ export default defineConfig(({ command }) => {
       ? process.env.PLANRS_BUILD_VERSION?.trim() ||
         `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`
       : ''
+  const agentOtelUrl =
+    command === 'serve' ? (process.env.PLANRS_AGENT_OTEL_URL?.trim() ?? '') : ''
 
   return {
     define: {
       __PLANRS_BUILD_VERSION__: JSON.stringify(buildVersion),
+      __PLANRS_AGENT_OTEL__: JSON.stringify(Boolean(agentOtelUrl)),
     },
-    plugins: [svelte(), offlineAssetManifest(buildVersion), precompressAssets()],
+    plugins: [
+      svelte(),
+      offlineAssetManifest(buildVersion),
+      precompressAssets(),
+      agentOtelProxy(agentOtelUrl),
+    ],
     resolve: {
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),

@@ -80,11 +80,12 @@ spec-check: ## Validate requirement ids, spec index coverage, and doc links
 install-test: ## Test the self-host installer against a fake Docker (INSTALL_SHELL=dash to pick the shell)
 	bash scripts/install.test.sh
 
-script-test: ## Test worktree target isolation, check cache, merge queue, and agent guard scripts
+script-test: ## Test worktree target isolation, check cache, merge queue, agent guard, and telemetry scripts
 	bash scripts/worktree-target.test.sh
 	bash scripts/check-cache.test.sh
 	bash scripts/merge-queue.test.sh
 	bash scripts/agent-guard-main.test.sh
+	bash scripts/agent-otel.test.sh
 
 test: ## Run the Rust test suite in parallel (set PLANRS_TEST_DATABASE_URL for Postgres, PLANRS_TEST_SERIAL=1 for cargo test)
 	bash scripts/cargo-test-parallel.sh

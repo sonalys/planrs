@@ -11,9 +11,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use async_trait::async_trait;
 use axum::{
     extract::{MatchedPath, Request},
-    http::{HeaderMap, header::USER_AGENT},
+    http::{HeaderMap, HeaderName, HeaderValue, header::USER_AGENT},
     middleware::Next,
     response::Response,
 };
@@ -23,7 +24,12 @@ use opentelemetry::{
     trace::{Span, SpanKind, Status, TraceContextExt, Tracer, TracerProvider as _},
 };
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
-use opentelemetry_otlp::{LogExporter, SpanExporter};
+use opentelemetry_http::{
+    Bytes as OtelBytes, HttpClient, HttpError, Request as OtelRequest, Response as OtelResponse,
+};
+use opentelemetry_otlp::{
+    LogExporter, Protocol, SpanExporter, WithExportConfig as _, WithHttpConfig as _,
+};
 use opentelemetry_sdk::{
     Resource,
     logs::SdkLoggerProvider,
@@ -46,6 +52,150 @@ use tracing_subscriber::{
 
 const DEFAULT_FILTER: &str = "info,sqlx::query=debug";
 const DEFAULT_SERVICE_NAME: &str = "planrs";
+const SERVER_TIMING_HEADER: HeaderName = HeaderName::from_static("server-timing");
+const TRACERESPONSE_HEADER: HeaderName = HeaderName::from_static("traceresponse");
+
+/// Supported OTLP transport protocols (`NFR-OBS-003`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OtlpProtocol {
+    Grpc,
+    HttpJson,
+    HttpProtobuf,
+}
+
+fn parse_otlp_protocol(var_name: &str, value: &str) -> Result<OtlpProtocol, String> {
+    match value.trim() {
+        "grpc" => Ok(OtlpProtocol::Grpc),
+        "http/json" => Ok(OtlpProtocol::HttpJson),
+        "http/protobuf" => Ok(OtlpProtocol::HttpProtobuf),
+        other => Err(format!(
+            "{var_name} must be grpc, http/json, or http/protobuf, got {other:?}"
+        )),
+    }
+}
+
+/// Resolves the OTLP transport for one signal from its signal-specific
+/// protocol variable, falling back to `OTEL_EXPORTER_OTLP_PROTOCOL`, and
+/// defaulting to `grpc` for backward compatibility (`NFR-OBS-003`).
+fn resolve_otlp_protocol(
+    signal_var: &str,
+    signal_value: Option<&str>,
+    general_value: Option<&str>,
+) -> Result<OtlpProtocol, String> {
+    if let Some(value) = signal_value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return parse_otlp_protocol(signal_var, value);
+    }
+    if let Some(value) = general_value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return parse_otlp_protocol("OTEL_EXPORTER_OTLP_PROTOCOL", value);
+    }
+    Ok(OtlpProtocol::Grpc)
+}
+
+/// Adapts `planrs`'s existing `reqwest` (`rustls` + `ring`) client to
+/// `opentelemetry-http`, avoiding a second TLS stack or blocking client while
+/// safely executing from `opentelemetry_sdk`'s dedicated batch thread.
+#[derive(Clone, Debug)]
+struct OtlpReqwestClient {
+    client: reqwest::Client,
+    runtime: tokio::runtime::Handle,
+}
+
+impl OtlpReqwestClient {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        Ok(Self {
+            client,
+            runtime: tokio::runtime::Handle::current(),
+        })
+    }
+
+    async fn execute(
+        &self,
+        request: OtelRequest<OtelBytes>,
+    ) -> Result<OtelResponse<OtelBytes>, HttpError> {
+        let (parts, body) = request.into_parts();
+        let mut builder = self
+            .client
+            .request(parts.method, parts.uri.to_string())
+            .body(body);
+        for (name, value) in &parts.headers {
+            builder = builder.header(name, value);
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| -> HttpError { Box::new(error) })?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| -> HttpError { Box::new(error) })?;
+        let mut out = OtelResponse::builder().status(status);
+        if let Some(out_headers) = out.headers_mut() {
+            *out_headers = headers;
+        }
+        out.body(bytes)
+            .map_err(|error| -> HttpError { Box::new(error) })
+    }
+}
+
+#[async_trait]
+impl HttpClient for OtlpReqwestClient {
+    async fn send_bytes(
+        &self,
+        request: OtelRequest<OtelBytes>,
+    ) -> Result<OtelResponse<OtelBytes>, HttpError> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.execute(request).await
+        } else {
+            let this = self.clone();
+            self.runtime.block_on(this.execute(request))
+        }
+    }
+}
+
+fn build_span_exporter(protocol: OtlpProtocol) -> Result<SpanExporter, Box<dyn Error>> {
+    let exporter = match protocol {
+        OtlpProtocol::Grpc => SpanExporter::builder().with_tonic().build()?,
+        OtlpProtocol::HttpJson => SpanExporter::builder()
+            .with_http()
+            .with_http_client(OtlpReqwestClient::new()?)
+            .with_protocol(Protocol::HttpJson)
+            .build()?,
+        OtlpProtocol::HttpProtobuf => SpanExporter::builder()
+            .with_http()
+            .with_http_client(OtlpReqwestClient::new()?)
+            .with_protocol(Protocol::HttpBinary)
+            .build()?,
+    };
+    Ok(exporter)
+}
+
+fn build_log_exporter(protocol: OtlpProtocol) -> Result<LogExporter, Box<dyn Error>> {
+    let exporter = match protocol {
+        OtlpProtocol::Grpc => LogExporter::builder().with_tonic().build()?,
+        OtlpProtocol::HttpJson => LogExporter::builder()
+            .with_http()
+            .with_http_client(OtlpReqwestClient::new()?)
+            .with_protocol(Protocol::HttpJson)
+            .build()?,
+        OtlpProtocol::HttpProtobuf => LogExporter::builder()
+            .with_http()
+            .with_http_client(OtlpReqwestClient::new()?)
+            .with_protocol(Protocol::HttpBinary)
+            .build()?,
+    };
+    Ok(exporter)
+}
 
 /// Keeps the SDK providers alive for the process lifetime and flushes them on
 /// shutdown.
@@ -98,14 +248,27 @@ pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
         env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| DEFAULT_SERVICE_NAME.to_string());
     let resource = Resource::builder().with_service_name(service_name).build();
 
+    let general_protocol = env::var("OTEL_EXPORTER_OTLP_PROTOCOL").ok();
     let mut tracer_builder = SdkTracerProvider::builder().with_resource(resource.clone());
     let mut logger_builder = SdkLoggerProvider::builder().with_resource(resource);
     if export_traces {
-        let exporter = SpanExporter::builder().with_tonic().build()?;
+        let trace_protocol = env::var("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL").ok();
+        let protocol = resolve_otlp_protocol(
+            "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+            trace_protocol.as_deref(),
+            general_protocol.as_deref(),
+        )?;
+        let exporter = build_span_exporter(protocol)?;
         tracer_builder = tracer_builder.with_batch_exporter(exporter);
     }
     if export_logs {
-        let exporter = LogExporter::builder().with_tonic().build()?;
+        let log_protocol = env::var("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL").ok();
+        let protocol = resolve_otlp_protocol(
+            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+            log_protocol.as_deref(),
+            general_protocol.as_deref(),
+        )?;
+        let exporter = build_log_exporter(protocol)?;
         logger_builder = logger_builder.with_batch_exporter(exporter);
     }
 
@@ -333,7 +496,7 @@ pub async fn trace_http(request: Request, next: Next) -> Response {
     let _ = span.set_parent(parent);
 
     let started = Instant::now();
-    let response = next.run(request).instrument(span.clone()).await;
+    let mut response = next.run(request).instrument(span.clone()).await;
     let elapsed = started.elapsed();
     let status = response.status();
 
@@ -344,6 +507,27 @@ pub async fn trace_http(request: Request, next: Next) -> Response {
     }
     if status.is_server_error() {
         span.set_status(Status::error("HTTP server error"));
+    }
+
+    // NFR-OBS-004: expose request duration and active W3C trace correlation
+    // on HTTP responses for local probes, browser DevTools, and agents.
+    let timing = format!("app;dur={:.2}", elapsed.as_secs_f64() * 1000.0);
+    if let Ok(value) = HeaderValue::from_str(&timing) {
+        response.headers_mut().append(SERVER_TIMING_HEADER, value);
+    }
+    let context = span.context();
+    let otel_span = context.span();
+    let span_context = otel_span.span_context();
+    if span_context.is_valid() {
+        let traceresponse = format!(
+            "00-{}-{}-{:02x}",
+            span_context.trace_id(),
+            span_context.span_id(),
+            span_context.trace_flags().to_u8(),
+        );
+        if let Ok(value) = HeaderValue::from_str(&traceresponse) {
+            response.headers_mut().insert(TRACERESPONSE_HEADER, value);
+        }
     }
 
     response
@@ -357,7 +541,7 @@ impl Extractor for HeaderExtractor<'_> {
     }
 
     fn keys(&self) -> Vec<&str> {
-        self.0.keys().map(axum::http::HeaderName::as_str).collect()
+        self.0.keys().map(HeaderName::as_str).collect()
     }
 }
 
@@ -487,5 +671,85 @@ mod tests {
             loggable_query("document=0190a000-0000-7000-8000-000000000001&name=Payroll%202026.pdf"),
             "document=0190a000-0000-7000-8000-000000000001&name=[redacted]"
         );
+    }
+
+    // NFR-OBS-003
+    #[test]
+    fn otlp_protocol_defaults_to_grpc_and_validates_overrides() {
+        let resolve = |signal, general| {
+            resolve_otlp_protocol("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", signal, general)
+        };
+        assert_eq!(resolve(None, None), Ok(OtlpProtocol::Grpc));
+        assert_eq!(resolve(Some("  "), Some("")), Ok(OtlpProtocol::Grpc));
+        assert_eq!(resolve(None, Some("grpc")), Ok(OtlpProtocol::Grpc));
+        assert_eq!(resolve(None, Some("http/json")), Ok(OtlpProtocol::HttpJson));
+        assert_eq!(
+            resolve(None, Some(" http/protobuf ")),
+            Ok(OtlpProtocol::HttpProtobuf)
+        );
+        assert_eq!(
+            resolve(Some("http/json"), Some("grpc")),
+            Ok(OtlpProtocol::HttpJson)
+        );
+
+        let err = resolve(Some("udp"), Some("grpc")).unwrap_err();
+        assert!(err.contains("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"), "{err}");
+        let err = resolve(None, Some("http/xml")).unwrap_err();
+        assert!(err.contains("OTEL_EXPORTER_OTLP_PROTOCOL"), "{err}");
+    }
+
+    // NFR-OBS-004
+    #[tokio::test]
+    async fn http_responses_carry_server_timing_and_traceresponse_when_traced() {
+        use axum::{Router, body::Body, middleware::from_fn, routing::get};
+        use tower::ServiceExt as _;
+        use tracing::instrument::WithSubscriber as _;
+
+        global::set_text_map_propagator(TraceContextPropagator::new());
+        let provider = SdkTracerProvider::builder().build();
+        let tracer = provider.tracer("planrs-test");
+        let subscriber =
+            tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
+
+        let app = Router::new()
+            .route("/api/ping", get(|| async { "ok" }))
+            .layer(from_fn(trace_http));
+
+        let incoming_trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let request = Request::builder()
+            .uri("/api/ping")
+            .header(
+                "traceparent",
+                format!("00-{incoming_trace}-00f067aa0ba902b7-01"),
+            )
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app
+            .oneshot(request)
+            .with_subscriber(subscriber)
+            .await
+            .unwrap();
+
+        let server_timing = response
+            .headers()
+            .get(&SERVER_TIMING_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .expect("Server-Timing header should be set");
+        assert!(server_timing.starts_with("app;dur="), "{server_timing}");
+
+        let traceresponse = response
+            .headers()
+            .get(&TRACERESPONSE_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .expect("traceresponse header should be set");
+        let parts: Vec<&str> = traceresponse.split('-').collect();
+        assert_eq!(parts.len(), 4, "{traceresponse}");
+        assert_eq!(parts[0], "00");
+        assert_eq!(parts[1], incoming_trace);
+        assert_eq!(parts[2].len(), 16);
+        assert_eq!(parts[3].len(), 2);
+
+        let _ = provider.shutdown();
     }
 }

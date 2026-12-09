@@ -143,6 +143,49 @@ bun run --cwd web test src/lib/api/workspaceSocket.test.ts
 - **Permissions / relations:** check `FR-ACCESS` in
   `docs/specs/product.spec.md`, DR-0003, and `crates/planrs-auth/tests/rebac.rs`.
 
+## Token-efficient telemetry queries (DR-0088)
+
+Every preview started by `scripts/agent-env.sh up` runs a per-worktree OTLP
+collector writing to `/tmp/opencode/deployments/<checkout>.otel.db` (`0600`,
+SQLite WAL, readable directly inside no-network sandboxes). Start at L0 and
+drill down only when an anomaly appears:
+
+```sh
+# Action-scoped window (eliminates startup/demo noise):
+M=$(bash scripts/agent-env.sh mark)
+# ... trigger UI gesture, curl, or browser probe ...
+bash scripts/agent-env.sh inspect digest --since "$M"       # L0: 1-line verdict or anomaly pointers
+
+# Or wrap any probe command for an automatic 1-line telemetry footer:
+bash scripts/agent-env.sh run -- curl -fsS -b /tmp/opencode/deployments/<name>.cookies "<url>api/setup"
+
+# L1 aspect lenses (pick only the facet you need):
+bash scripts/agent-env.sh inspect errors --since "$M"       # clustered warn/err logs + 4xx/5xx traces
+bash scripts/agent-env.sh inspect sql --since "$M"          # SQL profile + automatic N+1 detector
+bash scripts/agent-env.sh inspect http --since "$M"         # route/GraphQL p50/p95/max + DB/CRDT share
+bash scripts/agent-env.sh inspect auth --since "$M"         # ReBAC denials (allowed=false) + session/audit
+bash scripts/agent-env.sh inspect ws --since "$M"           # WS sessions, message variants, resync bursts
+bash scripts/agent-env.sh inspect crdt --since "$M"         # crdt.* latencies + payload bytes + Yrs errors
+bash scripts/agent-env.sh inspect frontend --since "$M"     # LoAF heavy scripts, INP subparts, console errors
+
+# L2 folded trace waterfall (8-char trace prefix; folds repeated siblings + inline warn/err logs):
+bash scripts/agent-env.sh inspect trace <prefix>
+
+# L3 raw escape hatch (single span full SQL/attrs, or bounded read-only SQLite query):
+bash scripts/agent-env.sh inspect span <span-prefix>
+bash scripts/agent-env.sh inspect query "SELECT name, COUNT(*) AS n FROM spans GROUP BY name"
+
+# Objective before/after performance diff:
+bash scripts/agent-env.sh inspect baseline save before --since "$M1"
+bash scripts/agent-env.sh inspect diff before --since "$M2"
+```
+
+Additional lenses: `cache`, `automation`, `plugins`, `audit`, `traces`, `logs`
+(FTS5 `--grep`), `metrics`. Pass `--include-idle` to include zero-work
+`document_cache.flush` / `automations.tick` cycles, or `--json` for scripts.
+Runtimes loading `.opencode/opencode.json` also expose read-only `telemetry_*`
+MCP tools (`scripts/agent-otel-mcp.sh`).
+
 ## Optional LSP bridge (OpenCode / `mcpls`)
 
 `.opencode/opencode.json` registers a local MCP-to-LSP bridge (`mcpls`, DR-0012)
