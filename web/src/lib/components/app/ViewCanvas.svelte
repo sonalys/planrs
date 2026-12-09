@@ -79,7 +79,10 @@
   onlink={ignore}
   onunlink={ignore}
   onexit={(direction, sideways) =>
-    focusAdjacentPageSection(section.id, direction, sideways)}
+    focusAdjacentPageSection(section.id, direction, {
+      blocksOnly: sideways,
+      columnX: null,
+    })}
   onblockend={() => focusBlockEnd(section.id)}
   onenter={accessState.pageCanWrite
     ? () => void addSectionAfter(section.id)

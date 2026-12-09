@@ -8,8 +8,29 @@
  * of snapping to the start or end of the target text.
  */
 
-/** Viewport x of the caret in the currently focused element. */
+/**
+ * The column a run of ArrowUp and ArrowDown keeps, as the browser keeps one
+ * inside an editor: set when the run starts, so a move through a field whose
+ * text starts further in (a view, an entry after its checkbox) does not pull
+ * the caret along (FR-SECTION-141). Null outside such a run.
+ */
+let goalColumn: number | null = null
+
+/** Start (a number) or end (null) the column a vertical run keeps. */
+export function setGoalColumn(x: number | null): void {
+  goalColumn = x
+}
+
+/**
+ * Viewport x the caret keeps when it crosses into another field: the column
+ * of a run of ArrowUp and ArrowDown, or else where the caret is.
+ */
 export function caretColumnX(): number | null {
+  return goalColumn ?? measuredCaretColumnX()
+}
+
+/** Viewport x of the caret in the currently focused element. */
+export function measuredCaretColumnX(): number | null {
   const active = document.activeElement
   if (
     active instanceof HTMLInputElement ||
@@ -19,6 +40,52 @@ export function caretColumnX(): number | null {
     return index === null ? null : fieldCaretX(active, index)
   }
   return caretColumnXFromSelection()
+}
+
+function isSignificantChild(node: Node): boolean {
+  if (node.nodeType === Node.ELEMENT_NODE) return true
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.textContent?.length ?? 0) > 0
+  }
+  return false
+}
+
+/**
+ * The same caret position at the deepest node: (an element, child i) becomes
+ * the start of child i, down to a text node or an empty element. Code that
+ * places a caret often names the element (`selectNodeContents`), and the
+ * editor then moves the selection into its text, with nothing moving.
+ */
+export function leafPoint(
+  node: Node,
+  offset: number,
+): { node: Node; offset: number } {
+  let current = node
+  let at = offset
+  while (current.nodeType === Node.ELEMENT_NODE && current.hasChildNodes()) {
+    const children = current.childNodes
+    if (at < children.length) {
+      let child: Node | null = children[at] ?? null
+      while (child && !isSignificantChild(child)) {
+        child = child.nextSibling
+      }
+      if (!child) break
+      current = child
+      at = 0
+    } else {
+      let child: Node | null = current.lastChild
+      while (child && !isSignificantChild(child)) {
+        child = child.previousSibling
+      }
+      if (!child) break
+      current = child
+      at =
+        child.nodeType === Node.TEXT_NODE
+          ? (child.textContent?.length ?? 0)
+          : child.childNodes.length
+    }
+  }
+  return { node: current, offset: at }
 }
 
 /** Viewport x of a collapsed DOM selection. */
@@ -151,15 +218,16 @@ export function caretRangeAtPoint(x: number, y: number): Range | null {
 }
 
 /**
- * Place a collapsed caret at the horizontal position closest to `columnX` on
- * the first (`direction > 0`) or last visual line of a contenteditable target.
- * Returns false when the target has no measurable text.
+ * Compute a collapsed Range at the horizontal position closest to `columnX` on
+ * the first (`direction > 0`) or last visual line of a rich-text target without
+ * mutating focus or selection (FR-SECTION-142). Returns null when the target
+ * has no measurable text.
  */
-export function setContentEditableCaretAtColumn(
+export function contentEditableCaretRangeAtColumn(
   target: HTMLElement,
   columnX: number,
   direction: -1 | 1,
-): boolean {
+): Range | null {
   const rect = target.getBoundingClientRect()
   if (rect.height > 0) {
     const style = getComputedStyle(target)
@@ -169,16 +237,12 @@ export function setContentEditableCaretAtColumn(
       direction > 0 ? rect.top + lineHeight / 2 : rect.bottom - lineHeight / 2
     const point = caretRangeAtPoint(columnX, y)
     if (point && target.contains(point.startContainer)) {
-      const selection = window.getSelection()
-      if (selection) {
-        selection.removeAllRanges()
-        selection.addRange(point)
-        return true
-      }
+      point.collapse(true)
+      return point
     }
   }
   const candidates = caretCandidates(target)
-  if (candidates.length === 0) return false
+  if (candidates.length === 0) return null
   const lineTop =
     direction > 0
       ? Math.min(...candidates.map((candidate) => candidate.top))
@@ -187,7 +251,7 @@ export function setContentEditableCaretAtColumn(
     (candidate) => Math.abs(candidate.top - lineTop) < candidate.height / 2,
   )
   const first = line[0]
-  if (!first) return false
+  if (!first) return null
   let best = first
   for (const candidate of line) {
     if (Math.abs(candidate.left - columnX) < Math.abs(best.left - columnX)) {
@@ -197,9 +261,5 @@ export function setContentEditableCaretAtColumn(
   const range = document.createRange()
   range.setStart(best.node, best.offset)
   range.collapse(true)
-  const selection = window.getSelection()
-  if (!selection) return false
-  selection.removeAllRanges()
-  selection.addRange(range)
-  return true
+  return range
 }

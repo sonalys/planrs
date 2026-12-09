@@ -43,6 +43,7 @@ import { flowContentExtensions } from './editorCollaboration'
 import {
   type FlowSyncController,
   flowSectionValueEmpty,
+  focusViewSelection,
   inlineTextSelection,
   ownsDOMPosition,
   pageRangePosition,
@@ -898,8 +899,7 @@ export function createEditorClipboardController(
               ? inlineTextSelection(view.state.doc, from, to)
               : TextSelection.near(view.state.doc.resolve(from))
           if (!selection) return false
-          view.dispatch(view.state.tr.setSelection(selection))
-          view.focus()
+          focusViewSelection(view, selection)
           return true
         } catch {
           return false

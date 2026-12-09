@@ -142,8 +142,8 @@
     onDraftBackspace={() => void backspaceEmptyChecklistEntry(id, null)}
     onReferencesChange={(item, ids) =>
       updateRichTextReferences(`checklist:${item.targetId}`, ids)}
-    onFocusAdjacent={(item, direction) =>
-      focusAdjacentChecklistEntry(item, direction, id)}
+    onFocusAdjacent={(item, direction, axis) =>
+      focusAdjacentChecklistEntry(item, direction, id, axis)}
     onDragStart={(event, key) => beginChecklistDrag(event, key, id)}
     onDragEnd={endChecklistDrag}
     onSlotDragOver={(event, slotIndex) =>

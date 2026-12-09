@@ -1,0 +1,1176 @@
+import { render, waitFor } from '@testing-library/svelte'
+import { createRawSnippet } from 'svelte'
+import { describe, expect, it } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
+import {
+  BLOCK_TYPES,
+  BlockType,
+  VIEWABLE_BLOCK_TYPES,
+} from '@/lib/models/page/blockType'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
+import {
+  documentId,
+  newColumnId,
+  newRowId,
+  type SectionId,
+  trySectionId,
+} from '@/lib/models/ids'
+import type {
+  PageSectionEntry,
+  TableSectionConfig,
+  ViewBlockConfig,
+  ViewTarget,
+} from '@/lib/models/types'
+import { leafPoint } from '@/lib/navigation/arrowTrail'
+import {
+  blockFields,
+  focusBlockEnd,
+  focusSectionTarget,
+} from '@/lib/navigation/focusNavigation'
+import {
+  focusAdjacentPageSection,
+  moveFromPageHeader,
+} from '@/lib/navigation/pageSectionFocus'
+import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+
+/*
+ * Requirements (FR-SECTION-134–FR-SECTION-142, FR-CHECK-101, FR-CHECK-102,
+ * DR-0085): an arrow key and its opposite bring the caret back where it was,
+ * wherever it was: in text, in a block's field, before or after a block, or in
+ * the page title and properties table. Moving between editors places the caret
+ * directly at its destination without transiently visiting position 0.
+ *
+ * The block kinds come from `BlockType`: `FIXTURES` must name a fixture for
+ * each (`satisfies Record<BlockType, …>`), and a view is built for every kind
+ * of block it can show, so a new block kind is covered as soon as it compiles.
+ */
+
+const SOURCE = documentId('0190a000-0000-7000-8000-00000000e000')
+
+let blockCounter = 0
+function nextBlockId(): SectionId {
+  blockCounter += 1
+  const suffix = blockCounter.toString(16).padStart(12, '0')
+  return trySectionId(`0190a000-0000-7000-8000-${suffix}`) as SectionId
+}
+
+interface Fixture {
+  /** Shown in the test name. */
+  name: string
+  /** A new block of this kind, with an id of its own. */
+  create: () => PageSectionEntry
+  /** For a view: the block it shows. */
+  shows?: PageSectionEntry
+}
+
+const entries: ChecklistItemState[] = ['first entry', 'second entry'].map(
+  (label, index) => ({
+    key: `checklist:${index}`,
+    index,
+    indent: 0,
+    targetId: documentId(`0190a000-0000-7000-8000-00000000e10${index}`),
+    mapping: { label: 'label', done: 'checked' },
+    values: { label, checked: false },
+    labelIsProperty: true,
+    label,
+    done: false,
+    loaded: true,
+    status: 'live',
+  }),
+)
+
+function tableConfig(): TableSectionConfig {
+  const colId = newColumnId()
+  return {
+    columns: [{ id: colId, name: 'Name', type: 'string' as const }],
+    rows: [{ id: newRowId(), cells: { [colId]: 'cell' } }],
+  }
+}
+
+/** The blocks of each kind; a view gets one per kind of block it shows. */
+const BLOCKS = {
+  [BlockType.Text]: () => ({
+    id: nextBlockId(),
+    type: 'text',
+    value: '<p>plain text words</p>',
+  }),
+  [BlockType.Heading]: () => ({
+    id: nextBlockId(),
+    type: 'heading',
+    level: 2,
+    value: 'Heading words',
+  }),
+  [BlockType.Checklist]: () => ({ id: nextBlockId(), type: 'checklist' }),
+  [BlockType.View]: () => {
+    throw new Error('a view is built by viewOf')
+  },
+  [BlockType.Table]: () => ({
+    id: nextBlockId(),
+    type: 'table',
+  }),
+  [BlockType.Canvas]: () => ({
+    id: nextBlockId(),
+    type: 'canvas',
+    canvas: { objects: [] },
+  }),
+  [BlockType.Image]: () => ({
+    id: nextBlockId(),
+    type: 'image',
+    image: {
+      blob: documentId('0190a000-0000-7000-8000-00000000e301'),
+      alt: 'Plan',
+      width: 200,
+      height: 100,
+    },
+  }),
+  [BlockType.Link]: () => ({
+    id: nextBlockId(),
+    type: 'link',
+    link: {
+      href: 'https://example.com/a',
+      preview: { title: 'Example article', site: 'Example' },
+    },
+  }),
+} satisfies Record<BlockType, () => PageSectionEntry>
+
+/** A view of a block of `kind` on another page. */
+function viewOf(kind: BlockType): Fixture {
+  const shows = BLOCKS[kind]()
+  return {
+    name: `view of ${kind}`,
+    shows,
+    create: () => ({
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: shows.id },
+    }),
+  }
+}
+
+const FIXTURES = {
+  [BlockType.Text]: [{ name: 'text', create: BLOCKS[BlockType.Text] }],
+  [BlockType.Heading]: [{ name: 'heading', create: BLOCKS[BlockType.Heading] }],
+  [BlockType.Checklist]: [
+    { name: 'checklist', create: BLOCKS[BlockType.Checklist] },
+  ],
+  [BlockType.View]: VIEWABLE_BLOCK_TYPES.map(viewOf),
+  [BlockType.Table]: [{ name: 'table', create: BLOCKS[BlockType.Table] }],
+  [BlockType.Canvas]: [{ name: 'canvas', create: BLOCKS[BlockType.Canvas] }],
+  [BlockType.Image]: [{ name: 'image', create: BLOCKS[BlockType.Image] }],
+  [BlockType.Link]: [{ name: 'link', create: BLOCKS[BlockType.Link] }],
+} satisfies Record<BlockType, readonly Fixture[]>
+
+const ALL_FIXTURES: Fixture[] = BLOCK_TYPES.flatMap((kind) => FIXTURES[kind])
+
+const PAIRS: Array<[string, Fixture, Fixture]> = ALL_FIXTURES.flatMap((from) =>
+  ALL_FIXTURES.map((to): [string, Fixture, Fixture] => [
+    `${from.name} → ${to.name}`,
+    from,
+    to,
+  ]),
+)
+
+const OPPOSITE = {
+  ArrowLeft: 'ArrowRight',
+  ArrowRight: 'ArrowLeft',
+  ArrowUp: 'ArrowDown',
+  ArrowDown: 'ArrowUp',
+} as const
+type ArrowKey = keyof typeof OPPOSITE
+const ARROWS = Object.keys(OPPOSITE) as ArrowKey[]
+
+/** Where the caret is: the focused element and the caret inside it. */
+interface Spot {
+  element: Element | null
+  node: Node | null
+  offset: number | null
+}
+
+function where(): Spot {
+  const element = document.activeElement
+  const selection = window.getSelection()
+  const node = selection?.focusNode ?? null
+  if (!element || !node || !element.contains(node)) {
+    return { element, node: null, offset: null }
+  }
+  // The same position, whether it names an element or the text inside it.
+  const leaf = leafPoint(node, selection?.focusOffset ?? 0)
+  return { element, node: leaf.node, offset: leaf.offset }
+}
+
+function describeSpot(spot: Spot): string {
+  const element = spot.element
+  if (!element) return 'nothing'
+  const block =
+    element.closest<HTMLElement>('[data-page-section]')?.dataset.pageSection ??
+    element.getAttribute('data-block-end') ??
+    element.getAttribute('data-block-start') ??
+    '?'
+  const kind = element.matches('[data-block-end]')
+    ? 'after'
+    : element.matches('[data-block-start]')
+      ? 'before'
+      : (element.className.toString().split(' ')[0] ?? element.tagName)
+  const text = spot.node?.textContent?.slice(0, 16) ?? ''
+  return `${kind} ${block.slice(-4)} "${text}"@${spot.offset ?? '-'}`
+}
+
+function sameSpot(a: Spot, b: Spot): boolean {
+  return a.element === b.element && a.node === b.node && a.offset === b.offset
+}
+
+/** Let the editors take the selection change the last step made. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()))
+}
+
+/** A table cell that takes focus and leaves its table as the app's does. */
+function tableCell(sections: () => PageSectionEntry[]) {
+  return createRawSnippet(() => ({
+    render: () => '<div class="table-cell" tabindex="0">cell</div>',
+    setup: (cell: Element) => {
+      // FR-TABLE-027: Up and Down leave the table from its only row; Left and
+      // Right stay in its only column.
+      cell.addEventListener('keydown', (event) => {
+        const key = (event as KeyboardEvent).key
+        if (key !== 'ArrowUp' && key !== 'ArrowDown') return
+        event.preventDefault()
+        const id = cell.closest<HTMLElement>('[data-page-section]')?.dataset
+          .pageSection
+        if (!id) return
+        const direction = key === 'ArrowUp' ? -1 : 1
+        if (
+          !focusAdjacentPageSection(sections(), id, direction, {
+            columnX: null,
+          })
+        ) {
+          if (direction > 0) focusBlockEnd(id)
+        }
+      })
+    },
+  }))
+}
+
+function buildTableMaps(
+  blocks: readonly PageSectionEntry[],
+  shown: ReadonlyMap<string, PageSectionEntry>,
+) {
+  const localTables = new Map<string, TableSectionConfig>()
+  const viewTableConfigs: Record<string, TableSectionConfig> = {}
+  const viewTableStatuses: Record<string, 'ready'> = {}
+  for (const block of blocks) {
+    if (block.type === 'table') {
+      localTables.set(block.id, tableConfig())
+    }
+    const target = shown.get(block.id)
+    if (block.type === 'view' && target?.type === 'table') {
+      viewTableConfigs[block.id] = tableConfig()
+      viewTableStatuses[block.id] = 'ready'
+    }
+  }
+  return {
+    tableConfigFor: (sectionId: string): TableSectionConfig =>
+      localTables.get(sectionId) ?? { columns: [], rows: [] },
+    viewTableConfigs,
+    viewTableStatuses,
+  }
+}
+
+function isFlowBlock(block: PageSectionEntry): boolean {
+  return block.type === 'text' || block.type === 'heading'
+}
+
+/** How many fields a block of each kind renders here, once it is ready. */
+function fieldsOf(block: PageSectionEntry, shown?: PageSectionEntry): number {
+  switch (block.type) {
+    case 'checklist':
+      return entries.length
+    case 'table':
+    case 'canvas':
+    case 'image':
+      return 1
+    case 'view':
+      // A view of text holds its text as one field (FR-SECTION-139).
+      return shown ? (isFlowBlock(shown) ? 1 : fieldsOf(shown)) : 0
+    default:
+      return 0
+  }
+}
+
+/**
+ * Whether a block has rendered what the caret moves through: the text of a
+ * text block, or every field of another block (label editors load lazily).
+ */
+function isReady(block: PageSectionEntry, shown?: PageSectionEntry): boolean {
+  const wrapper = document.querySelector(`[data-page-section="${block.id}"]`)
+  if (!wrapper) return false
+  const viewed = block.type === 'view' ? shown : block
+  const text = (viewed?.value ?? '').replace(/<[^>]+>/g, '')
+  if (
+    viewed &&
+    isFlowBlock(viewed) &&
+    !(wrapper.textContent ?? '').includes(text)
+  ) {
+    return false
+  }
+  return blockFields(block.id).length >= fieldsOf(block, shown)
+}
+
+async function renderPair(from: Fixture, to: Fixture) {
+  const blocks = [from.create(), to.create()]
+  const shown = new Map<string, PageSectionEntry>()
+  for (const [fixture, block] of [
+    [from, blocks[0]],
+    [to, blocks[1]],
+  ] as const) {
+    if (fixture.shows && block) shown.set(block.id, fixture.shows)
+  }
+  const resolveView = (view: ViewBlockConfig): ViewTarget => {
+    const block = [...shown.values()].find((entry) => entry.id === view.block)
+    if (!block) return { status: 'loading' }
+    return {
+      status: 'ready',
+      block,
+      content:
+        block.type === 'text'
+          ? { kind: 'text', doc: block.value ?? '' }
+          : block.type === 'heading'
+            ? {
+                kind: 'heading',
+                level: block.level ?? 2,
+                text: block.value ?? '',
+              }
+            : null,
+    }
+  }
+  const tables = buildTableMaps(blocks, shown)
+  const { container } = render(PageSectionsHarness, {
+    sections: blocks,
+    newSectionAfterKey: null,
+    checklistItems: entries,
+    checklistSupported: true,
+    realCanvas: true,
+    resolveView,
+    ...tables,
+    tableCellSnippet: tableCell(() => blocks) as never,
+    viewTableCellSnippet: tableCell(() => blocks) as never,
+  })
+  await waitFor(
+    () => {
+      for (const block of blocks) {
+        if (!isReady(block, shown.get(block.id))) {
+          throw new Error(`${block.type} not ready`)
+        }
+      }
+    },
+    { timeout: 5000 },
+  )
+  await settle()
+  return { blocks, container }
+}
+
+/** Put the caret at the start or end of a text block of the page text. */
+function placeInText(block: PageSectionEntry, atEnd: boolean): boolean {
+  const flow = document
+    .querySelector(`[data-page-section="${block.id}"]`)
+    ?.closest<HTMLElement>('[data-flow-editor]')
+  if (!flow) throw new Error('page text missing')
+  flow.dispatchEvent(
+    new CustomEvent('planrs-focus-section', {
+      bubbles: true,
+      detail: { id: block.id, atEnd, columnX: null },
+    }),
+  )
+  return true
+}
+
+/** Put the caret at character `offset` inside flow text/heading block `id`. */
+function placeInTextAt(id: string, offset: number): void {
+  const host = document.querySelector<HTMLElement>(
+    `[data-flow-editor] [data-page-section="${id}"] :is(p, h1, h2, h3)`,
+  )
+  const textNode = host?.firstChild
+  if (!host || !textNode) throw new Error(`text node missing for ${id}`)
+  const clamped = Math.max(0, Math.min(offset, textNode.textContent?.length ?? 0))
+  const detail = { node: textNode, offset: clamped, placed: false }
+  host.dispatchEvent(
+    new CustomEvent('planrs-place-caret', { detail, bubbles: true }),
+  )
+  if (!detail.placed) throw new Error(`failed to place caret in ${id}`)
+}
+
+/** Put the caret at character `offset` inside a rich-text element. */
+function placeInElementAt(element: HTMLElement, offset: number): void {
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+  const textNode = walker.nextNode()
+  if (!textNode) throw new Error('element text node missing')
+  const clamped = Math.max(0, Math.min(offset, textNode.textContent?.length ?? 0))
+  const detail = { node: textNode, offset: clamped, placed: false }
+  element.dispatchEvent(
+    new CustomEvent('planrs-place-caret', { detail, bubbles: true }),
+  )
+  if (!detail.placed) {
+    const selection = window.getSelection()
+    selection?.setBaseAndExtent(textNode, clamped, textNode, clamped)
+    element.focus({ preventScroll: true })
+  }
+}
+
+/** Put the caret on a position; false when the page has no such position. */
+type Placer = () => boolean
+
+function focusIfThere(selector: string): boolean {
+  const found = document.querySelector<HTMLElement>(selector)
+  found?.focus()
+  return found !== null
+}
+
+function fieldEdge(id: string, side: 'first' | 'last'): boolean {
+  const fields = blockFields(id)
+  const field = side === 'first' ? fields[0] : fields.at(-1)
+  if (!field) return false
+  focusSectionTarget(field, side === 'first' ? 1 : -1)
+  return true
+}
+
+function boundaryPlaces(
+  first: PageSectionEntry,
+  second: PageSectionEntry,
+): Array<[string, Placer]> {
+  const places: Array<[string, Placer]> = []
+  if (isFlowBlock(first)) {
+    places.push(['end of the first block', () => placeInText(first, true)])
+  } else {
+    places.push([
+      'last field of the first block',
+      () => fieldEdge(first.id, 'last'),
+    ])
+    places.push([
+      'after the first block',
+      () => focusIfThere(`[data-block-end="${first.id}"]`),
+    ])
+  }
+  if (isFlowBlock(second)) {
+    places.push(['start of the second block', () => placeInText(second, false)])
+  } else {
+    places.push([
+      'before the second block',
+      () => focusIfThere(`[data-block-start="${second.id}"]`),
+    ])
+    places.push([
+      'first field of the second block',
+      () => fieldEdge(second.id, 'first'),
+    ])
+  }
+  return places
+}
+
+/** The label editor of entry `index` in the checklist block `id`. */
+function label(id: string, index: number): HTMLElement {
+  const found = document.querySelectorAll<HTMLElement>(
+    `[data-page-section="${id}"] .check-row .rich-text-content`,
+  )[index]
+  if (!found) throw new Error(`entry ${index} of ${id} missing`)
+  return found
+}
+
+function caretBeside(side: 'start' | 'end', id: string): HTMLElement {
+  const found = document.querySelector<HTMLElement>(
+    `[data-block-${side}="${id}"]`,
+  )
+  if (!found) throw new Error(`caret ${side} ${id} missing`)
+  return found
+}
+
+/** The caret's text offset in `element`, or null when it is not there. */
+function offsetIn(element: HTMLElement): number | null {
+  const selection = window.getSelection()
+  if (
+    document.activeElement !== element &&
+    !element.contains(document.activeElement)
+  ) {
+    return null
+  }
+  if (!selection?.focusNode || !element.contains(selection.focusNode)) {
+    return null
+  }
+  const range = document.createRange()
+  range.setStart(element, 0)
+  range.setEnd(selection.focusNode, selection.focusOffset)
+  return range.toString().length
+}
+
+/** The caret's text offset in the page text block `id`, or null. */
+function offsetInText(id: string): number | null {
+  const paragraph = document.querySelector<HTMLElement>(
+    `[data-flow-editor] [data-page-section="${id}"] :is(p, h1, h2, h3)`,
+  )
+  if (!paragraph) return null
+  const selection = window.getSelection()
+  if (!selection?.focusNode || !paragraph.contains(selection.focusNode)) {
+    return null
+  }
+  const range = document.createRange()
+  range.setStart(paragraph, 0)
+  range.setEnd(selection.focusNode, selection.focusOffset)
+  return range.toString().length
+}
+
+async function press(key: ArrowKey): Promise<void> {
+  await userEvent.keyboard(`{${key}}`)
+  await settle()
+}
+
+describe('single arrow steps between checklist entries and their neighbors', () => {
+  async function renderPage(
+    blocks: PageSectionEntry[],
+    views?: Map<string, PageSectionEntry>,
+    items: ChecklistItemState[] = entries,
+  ) {
+    const { container } = render(PageSectionsHarness, {
+      sections: blocks,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistSupported: true,
+      resolveView: (view: ViewBlockConfig): ViewTarget => {
+        const block = views?.get(view.block)
+        if (!block) return { status: 'loading' }
+        return {
+          status: 'ready',
+          block,
+          content:
+            block.type === 'text'
+              ? { kind: 'text', doc: block.value ?? '' }
+              : block.type === 'heading'
+                ? {
+                    kind: 'heading',
+                    level: block.level ?? 2,
+                    text: block.value ?? '',
+                  }
+                : null,
+        }
+      },
+    })
+    await waitFor(
+      () => {
+        for (const block of blocks) {
+          const shown = block.view ? views?.get(block.view.block) : undefined
+          const expectedFields =
+            block.type === 'checklist' ||
+            (block.type === 'view' && shown?.type === 'checklist')
+              ? items.length
+              : fieldsOf(block, shown)
+          const wrapper = document.querySelector(
+            `[data-page-section="${block.id}"]`,
+          )
+          if (!wrapper) throw new Error(`${block.type} wrapper missing`)
+          if (blockFields(block.id).length < expectedFields) {
+            throw new Error(`${block.type} fields not ready`)
+          }
+        }
+      },
+      { timeout: 5000 },
+    )
+    await settle()
+    return container
+  }
+
+  // FR-CHECK-101
+  it('moves Left from the start of an entry to the end of the one above, and back', async () => {
+    const checklist = BLOCKS[BlockType.Checklist]()
+    await renderPage([BLOCKS[BlockType.Text](), checklist])
+    focusSectionTarget(label(checklist.id, 1), 1)
+    await settle()
+
+    await press('ArrowLeft')
+    expect(offsetIn(label(checklist.id, 0))).toBe('first entry'.length)
+
+    await press('ArrowRight')
+    expect(offsetIn(label(checklist.id, 1))).toBe(0)
+  })
+
+  // FR-CHECK-101, FR-SECTION-135, FR-SECTION-136
+  it('moves Right from the last entry after the checklist, then to the start of the heading below', async () => {
+    const checklist = BLOCKS[BlockType.Checklist]()
+    const heading = BLOCKS[BlockType.Heading]()
+    await renderPage([checklist, heading])
+    focusSectionTarget(label(checklist.id, 1), -1)
+    await settle()
+
+    await press('ArrowRight')
+    expect(document.activeElement).toBe(caretBeside('end', checklist.id))
+
+    await press('ArrowRight')
+    expect(offsetInText(heading.id)).toBe(0)
+
+    // Back the same way: before the heading's first character is after the
+    // checklist (FR-SECTION-026), and Left from there is the end of the last
+    // entry.
+    await press('ArrowLeft')
+    expect(document.activeElement).toBe(caretBeside('end', checklist.id))
+    await press('ArrowLeft')
+    expect(offsetIn(label(checklist.id, 1))).toBe('second entry'.length)
+  })
+
+  // FR-CHECK-101, FR-SECTION-092
+  it('moves Left from the first entry before the checklist, then to the end of the text above', async () => {
+    const text = BLOCKS[BlockType.Text]()
+    const checklist = BLOCKS[BlockType.Checklist]()
+    await renderPage([text, checklist])
+    focusSectionTarget(label(checklist.id, 0), 1)
+    await settle()
+
+    await press('ArrowLeft')
+    expect(document.activeElement).toBe(caretBeside('start', checklist.id))
+
+    await press('ArrowLeft')
+    expect(offsetInText(text.id)).toBe('plain text words'.length)
+
+    // FR-SECTION-093, FR-SECTION-092: and Right walks back into the entry.
+    await press('ArrowRight')
+    expect(document.activeElement).toBe(caretBeside('start', checklist.id))
+    await press('ArrowRight')
+    expect(offsetIn(label(checklist.id, 0))).toBe(0)
+  })
+
+  // FR-SECTION-136, FR-SECTION-137
+  it('moves Right from after a block to before the opaque block below, and Left across a fieldless block', async () => {
+    const first = BLOCKS[BlockType.Checklist]()
+    const second = BLOCKS[BlockType.Link]()
+    await renderPage([first, second])
+    caretBeside('end', first.id).focus()
+
+    await press('ArrowRight')
+    expect(document.activeElement).toBe(caretBeside('start', second.id))
+
+    await press('ArrowRight')
+    expect(document.activeElement).toBe(caretBeside('end', second.id))
+
+    await press('ArrowLeft')
+    expect(document.activeElement).toBe(caretBeside('start', second.id))
+  })
+
+  // FR-CHECK-102, FR-SECTION-139, FR-SECTION-140
+  it('moves a read-only caret through a checklist view as through a checklist', async () => {
+    const above = BLOCKS[BlockType.Text]()
+    const shown = BLOCKS[BlockType.Checklist]()
+    const view: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: shown.id },
+    }
+    const below = BLOCKS[BlockType.Text]()
+    await renderPage([above, view, below], new Map([[shown.id, shown]]))
+    placeInText(above, true)
+    await settle()
+
+    // Up and Down walk the entries and leave the view at its end.
+    await press('ArrowDown')
+    expect(offsetIn(label(view.id, 0))).not.toBeNull()
+    await press('ArrowDown')
+    expect(offsetIn(label(view.id, 1))).not.toBeNull()
+    await press('ArrowDown')
+    expect(offsetInText(below.id)).not.toBeNull()
+
+    // Left and Right move character by character, and from one entry's
+    // start to the end of the entry above, as in an editable entry.
+    focusSectionTarget(label(view.id, 1), 1)
+    await press('ArrowRight')
+    expect(offsetIn(label(view.id, 1))).toBe(1)
+    focusSectionTarget(label(view.id, 1), 1)
+    await press('ArrowLeft')
+    expect(offsetIn(label(view.id, 0))).toBe('first entry'.length)
+    // And the caret is drawn there, though the browser draws none.
+    await settle()
+    expect(label(view.id, 0).hasAttribute('data-read-only-caret')).toBe(true)
+
+    focusSectionTarget(label(view.id, 0), 1)
+    await press('ArrowLeft')
+    expect(document.activeElement).toBe(caretBeside('start', view.id))
+  })
+
+  // FR-SECTION-138, FR-SECTION-139
+  it('moves the caret into, through, and out of a view of text as through text', async () => {
+    const above = BLOCKS[BlockType.Text]()
+    const shown = BLOCKS[BlockType.Text]()
+    const view: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: shown.id },
+    }
+    const below = BLOCKS[BlockType.Text]()
+    await renderPage([above, view, below], new Map([[shown.id, shown]]))
+    const viewed = blockFields(view.id)[0]
+    if (!viewed) throw new Error('viewed text missing')
+
+    // No caret before or after it: Right from the end of the text above is
+    // its first character.
+    expect(document.querySelector(`[data-block-start="${view.id}"]`)).toBeNull()
+    expect(document.querySelector(`[data-block-end="${view.id}"]`)).toBeNull()
+    placeInText(above, true)
+    await settle()
+    await press('ArrowRight')
+    expect(offsetIn(viewed)).toBe(0)
+    await press('ArrowRight')
+    expect(offsetIn(viewed)).toBe(1)
+
+    // Its last character, then the start of the text below.
+    fieldEdge(view.id, 'last')
+    await settle()
+    await press('ArrowRight')
+    expect(offsetInText(below.id)).toBe(0)
+    // And Left from there is its end again.
+    placeInText(below, false)
+    await settle()
+    await press('ArrowLeft')
+    expect(offsetIn(viewed)).toBe('plain text words'.length)
+  })
+
+  // FR-SECTION-142, FR-SECTION-134: regression test for the "Canvas" ->
+  // "Check the redacted private reference" pos-0 flicker and 20 ms stale-caret
+  // snap-back.
+  it('moves from heading Canvas into checklist entry without transiently jumping to pos 0 or snapping back', async () => {
+    const checklist = BLOCKS[BlockType.Checklist]()
+    const heading: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Canvas',
+    }
+    const items: ChecklistItemState[] = [
+      'Review the table view above',
+      'Check the redacted private reference',
+    ].map((text, index) => ({
+      key: `checklist:flicker:${index}`,
+      index,
+      indent: 0,
+      targetId: documentId(`0190a000-0000-7000-8000-00000000f10${index}`),
+      mapping: { label: 'label', done: 'checked' },
+      values: { label: text, checked: false },
+      labelIsProperty: true,
+      label: text,
+      done: false,
+      loaded: true,
+      status: 'live',
+    }))
+    await renderPage([checklist, heading], undefined, items)
+    const targetLabel = label(checklist.id, 1)
+
+    // Pre-seed a stale ProseMirror selection at offset 18 inside the target
+    // checklist entry so ProseMirror's 20 ms focus sync would snap back if
+    // `view.state.selection` were not updated before focusing.
+    placeInElementAt(targetLabel, 18)
+    await settle()
+    expect(offsetIn(targetLabel)).toBe(18)
+
+    for (const startOffset of [0, 1, 3, 5, 6]) {
+      placeInTextAt(heading.id, startOffset)
+      await settle()
+      expect(offsetInText(heading.id)).toBe(startOffset)
+
+      const observedOffsets: number[] = []
+      const recordIfInside = (): void => {
+        const selection = window.getSelection()
+        if (!selection?.focusNode || !targetLabel.contains(selection.focusNode)) {
+          return
+        }
+        const range = document.createRange()
+        range.setStart(targetLabel, 0)
+        range.setEnd(selection.focusNode, selection.focusOffset)
+        observedOffsets.push(range.toString().length)
+      }
+      const onFocusIn = (event: FocusEvent): void => {
+        if (event.target === targetLabel) recordIfInside()
+      }
+      const onSelectionChange = (): void => recordIfInside()
+      document.addEventListener('focusin', onFocusIn, true)
+      document.addEventListener('selectionchange', onSelectionChange)
+
+      await userEvent.keyboard('{ArrowUp}')
+      for (let frame = 0; frame < 4; frame += 1) {
+        recordIfInside()
+        await settle()
+      }
+      // Wait past ProseMirror's 20 ms focus sync timer.
+      await new Promise((resolve) => setTimeout(resolve, 45))
+      recordIfInside()
+
+      document.removeEventListener('focusin', onFocusIn, true)
+      document.removeEventListener('selectionchange', onSelectionChange)
+
+      const finalOffset = offsetIn(targetLabel)
+      expect(finalOffset).not.toBeNull()
+      // Never transiently visit pos 0 when the destination offset is non-zero,
+      // and never snap back to the stale offset (18) when landing at pos 0 or
+      // any other offset.
+      if (finalOffset !== 0) {
+        expect(observedOffsets).not.toContain(0)
+      }
+      expect(new Set(observedOffsets)).toEqual(new Set([finalOffset]))
+
+      // Symmetric return: ArrowDown returns to the exact starting offset in Canvas.
+      await press('ArrowDown')
+      expect(offsetInText(heading.id)).toBe(startOffset)
+    }
+
+    // Immediate ArrowLeft to offset 0 within 200 ms of entering a checklist
+    // editor must not be snapped back to offset 1 by ProseMirror's focus guard.
+    placeInElementAt(targetLabel, 1)
+    await settle()
+    expect(offsetIn(targetLabel)).toBe(1)
+    await press('ArrowLeft')
+    expect(offsetIn(targetLabel)).toBe(0)
+  })
+
+  // FR-SECTION-134, FR-SECTION-141: moving between textual blocks returns to
+  // the exact same caret offset in both directions.
+  it('preserves exact caret position on Up/Down, Down/Up, Left/Right, and Right/Left between textual blocks', async () => {
+    const para: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<p>First paragraph line</p>',
+    }
+    const heading: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Canvas',
+    }
+    const checklist = BLOCKS[BlockType.Checklist]()
+    const shownText: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<p>Viewed paragraph text</p>',
+    }
+    const viewText: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: shownText.id },
+    }
+    await renderPage(
+      [para, heading, checklist, viewText],
+      new Map([[shownText.id, shownText]]),
+    )
+    const viewed = blockFields(viewText.id)[0]
+    if (!viewed) throw new Error('viewed text missing')
+
+    // Paragraph <-> Heading (Down/Up and Up/Down at multiple offsets)
+    for (const pos of [0, 3, 10, 'First paragraph line'.length]) {
+      placeInTextAt(para.id, pos)
+      await settle()
+      await press('ArrowDown')
+      expect(offsetInText(heading.id)).not.toBeNull()
+      await press('ArrowUp')
+      expect(offsetInText(para.id)).toBe(pos)
+    }
+    for (const pos of [0, 2, 6]) {
+      placeInTextAt(heading.id, pos)
+      await settle()
+      await press('ArrowUp')
+      expect(offsetInText(para.id)).not.toBeNull()
+      await press('ArrowDown')
+      expect(offsetInText(heading.id)).toBe(pos)
+    }
+
+    // Heading <-> Checklist first entry (Down/Up and Up/Down)
+    for (const pos of [0, 3, 6]) {
+      placeInTextAt(heading.id, pos)
+      await settle()
+      await press('ArrowDown')
+      expect(offsetIn(label(checklist.id, 0))).not.toBeNull()
+      await press('ArrowUp')
+      expect(offsetInText(heading.id)).toBe(pos)
+    }
+
+    // Checklist entry 1 <-> Checklist entry 2 (Down/Up and Up/Down)
+    for (const pos of [0, 4, 'first entry'.length]) {
+      placeInElementAt(label(checklist.id, 0), pos)
+      await settle()
+      await press('ArrowDown')
+      expect(offsetIn(label(checklist.id, 1))).not.toBeNull()
+      await press('ArrowUp')
+      expect(offsetIn(label(checklist.id, 0))).toBe(pos)
+    }
+
+    // Checklist last entry <-> Viewed text (Down/Up and Up/Down)
+    for (const pos of [0, 5, 'second entry'.length]) {
+      placeInElementAt(label(checklist.id, 1), pos)
+      await settle()
+      await press('ArrowDown')
+      expect(offsetIn(viewed)).not.toBeNull()
+      await press('ArrowUp')
+      expect(offsetIn(label(checklist.id, 1))).toBe(pos)
+    }
+
+    // Left/Right and Right/Left across textual block boundaries
+    placeInTextAt(para.id, 'First paragraph line'.length)
+    await settle()
+    await press('ArrowRight')
+    expect(offsetInText(heading.id)).toBe(0)
+    await press('ArrowLeft')
+    expect(offsetInText(para.id)).toBe('First paragraph line'.length)
+
+    placeInTextAt(heading.id, 0)
+    await settle()
+    await press('ArrowLeft')
+    expect(offsetInText(para.id)).toBe('First paragraph line'.length)
+    await press('ArrowRight')
+    expect(offsetInText(heading.id)).toBe(0)
+  })
+
+  // FR-SECTION-134, FR-SECTION-108, FR-SECTION-109: page header stops retrace
+  // cleanly with the arrow trail installed on `.page`.
+  it('retraces ArrowDown/ArrowUp across PageTitle, PageProperties, and the first block without changing caret offset', async () => {
+    const first = BLOCKS[BlockType.Text]()
+    const blocks = [first]
+    const pageArticle = document.createElement('article')
+    pageArticle.className = 'page'
+    const title = document.createElement('input')
+    title.className = 'page-title-input'
+    title.value = 'All features'
+    title.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowDown') return
+      if (moveFromPageHeader(blocks, title, 1)) event.preventDefault()
+    })
+    const table = document.createElement('table')
+    table.id = 'page-properties-table'
+    const row = document.createElement('tr')
+    row.tabIndex = 0
+    row.setAttribute('data-property-stop', '')
+    row.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+      if (moveFromPageHeader(blocks, row, event.key === 'ArrowDown' ? 1 : -1)) {
+        event.preventDefault()
+      }
+    })
+    const cell = document.createElement('td')
+    cell.textContent = 'Status: Open'
+    row.append(cell)
+    table.append(row)
+    const body = document.createElement('div')
+    pageArticle.append(title, table, body)
+    document.body.append(pageArticle)
+
+    try {
+      render(PageSectionsHarness, {
+        target: body,
+        props: {
+          sections: blocks,
+          newSectionAfterKey: null,
+        },
+      })
+      await waitFor(() => {
+        if (!isReady(first)) throw new Error('first block not ready')
+      })
+      await settle()
+
+      title.focus()
+      title.setSelectionRange(5, 5)
+      await settle()
+
+      await press('ArrowDown')
+      expect(document.activeElement).toBe(row)
+
+      await press('ArrowUp')
+      expect(document.activeElement).toBe(title)
+      expect(title.selectionStart).toBe(5)
+      expect(title.selectionEnd).toBe(5)
+
+      await press('ArrowDown')
+      expect(document.activeElement).toBe(row)
+      await press('ArrowDown')
+      expect(offsetInText(first.id)).not.toBeNull()
+      await press('ArrowUp')
+      expect(document.activeElement).toBe(row)
+    } finally {
+      pageArticle.remove()
+    }
+  })
+})
+
+/**
+ * Where the caret is, by its place on the page rather than by element: the
+ * block's index, then a text position (`field:offset`, a text block being one
+ * field) or the caret before or after the block.
+ */
+function pagePlace(blocks: PageSectionEntry[]): string {
+  const active = document.activeElement
+  if (!active) return 'nowhere'
+  const index = blocks.findIndex((block) =>
+    document
+      .querySelector(`[data-page-section="${block.id}"]`)
+      ?.contains(
+        active.matches('[data-flow-editor]')
+          ? (window.getSelection()?.focusNode ?? null)
+          : active,
+      ),
+  )
+  const block = blocks[index]
+  if (!block) return 'outside'
+  if (active.matches('[data-block-start]')) return `${index} before`
+  if (active.matches('[data-block-end]')) return `${index} after`
+  const fields = blockFields(block.id)
+  const field = active.matches('[data-flow-editor]')
+    ? 0
+    : fields.findIndex((entry) => entry === active || entry.contains(active))
+  const host = active.matches('[data-flow-editor]')
+    ? document.querySelector<HTMLElement>(
+        `[data-flow-editor] [data-page-section="${block.id}"] :is(p, h1, h2, h3)`,
+      )
+    : (fields[field] ?? null)
+  const selection = window.getSelection()
+  let offset = '-'
+  if (host && selection?.focusNode && host.contains(selection.focusNode)) {
+    const range = document.createRange()
+    range.setStart(host, 0)
+    range.setEnd(selection.focusNode, selection.focusOffset)
+    offset = String(range.toString().length)
+  }
+  return `${index} field ${field}:${offset}`
+}
+
+describe('a view moves the caret exactly as the block it shows', () => {
+  // FR-SECTION-139, FR-SECTION-141: the same keys over a block and over a view
+  // of a block of the same kind, between the same neighbors, visit the same
+  // places.
+  it.each(VIEWABLE_BLOCK_TYPES.map((kind) => [kind]))(
+    'a view of %s',
+    async (kind) => {
+      // The neighbors' lines reach past every block's content, so a run of
+      // ArrowUp or ArrowDown from either end of them keeps a column at the
+      // start or past the end of each line it crosses: the walk compares
+      // where the keys go, not how far a view's frame indents its text.
+      await page.viewport(1024, 768)
+      const LONG =
+        'a line of page text that reaches well past the content of every block'
+      const walk = async (
+        middle: PageSectionEntry,
+        shown?: PageSectionEntry,
+      ) => {
+        const above: PageSectionEntry = {
+          ...BLOCKS[BlockType.Text](),
+          value: `<p>${LONG}</p>`,
+        }
+        const below: PageSectionEntry = {
+          ...BLOCKS[BlockType.Text](),
+          value: `<p>${LONG}</p>`,
+        }
+        const blocks: PageSectionEntry[] = [above, middle, below]
+        const shownBySection = new Map<string, PageSectionEntry>(
+          shown ? [[middle.id, shown]] : [],
+        )
+        const viewsByBlock = new Map<string, PageSectionEntry>(
+          shown ? [[shown.id, shown]] : [],
+        )
+        const tables = buildTableMaps(blocks, shownBySection)
+        const { unmount } = render(PageSectionsHarness, {
+          sections: blocks,
+          newSectionAfterKey: null,
+          checklistItems: entries,
+          checklistSupported: true,
+          realCanvas: true,
+          ...tables,
+          resolveView: (view: ViewBlockConfig): ViewTarget => {
+            const block = viewsByBlock.get(view.block)
+            if (!block) return { status: 'loading' }
+            return {
+              status: 'ready',
+              block,
+              content:
+                block.type === 'text'
+                  ? { kind: 'text', doc: block.value ?? '' }
+                  : block.type === 'heading'
+                    ? {
+                        kind: 'heading',
+                        level: block.level ?? 2,
+                        text: block.value ?? '',
+                      }
+                    : null,
+            }
+          },
+          tableCellSnippet: tableCell(() => blocks) as never,
+          viewTableCellSnippet: tableCell(() => blocks) as never,
+        })
+        await waitFor(
+          () => {
+            for (const block of blocks) {
+              const viewed = block.view
+                ? viewsByBlock.get(block.view.block)
+                : undefined
+              if (!isReady(block, viewed)) throw new Error('not ready')
+            }
+          },
+          { timeout: 5000 },
+        )
+        await settle()
+        const places: string[] = []
+        const run = async (
+          start: () => boolean,
+          key: ArrowKey,
+          times: number,
+        ) => {
+          start()
+          await settle()
+          places.push(`start ${pagePlace(blocks)}`)
+          for (let step = 0; step < times; step += 1) {
+            await press(key)
+            places.push(`${key} ${pagePlace(blocks)}`)
+          }
+        }
+        await run(() => placeInText(above, false), 'ArrowRight', LONG.length + 40)
+        await run(() => placeInText(below, true), 'ArrowLeft', LONG.length + 40)
+        await run(() => placeInText(above, false), 'ArrowDown', 6)
+        await run(() => placeInText(below, true), 'ArrowUp', 6)
+        unmount()
+        return places
+      }
+
+      const block = BLOCKS[kind]()
+      const fixture = viewOf(kind)
+      const plain = await walk(block)
+      const viewed = await walk(fixture.create(), fixture.shows)
+      expect(viewed).toEqual(plain)
+    },
+    120_000,
+  )
+})
+
+describe('arrow keys and their opposites across every pair of blocks', () => {
+  it('has a fixture for every block type and a view of every other one', () => {
+    expect(Object.keys(FIXTURES).sort()).toEqual([...BLOCK_TYPES].sort())
+    expect(
+      FIXTURES[BlockType.View].map((fixture) => fixture.shows?.type),
+    ).toEqual(VIEWABLE_BLOCK_TYPES)
+  })
+
+  // FR-SECTION-134, FR-SECTION-135–140, FR-CHECK-101, FR-CHECK-102
+  it.each(PAIRS)('%s', async (_name, from, to) => {
+    const { blocks } = await renderPair(from, to)
+    const [first, second] = blocks
+    if (!first || !second) throw new Error('blocks missing')
+    const failures: string[] = []
+    for (const [place, put] of boundaryPlaces(first, second)) {
+      for (const key of ARROWS) {
+        // A position this pair does not have: no field, or no caret beside a
+        // block (a view of text has none).
+        if (!put()) break
+        await settle()
+        const start = where()
+        await userEvent.keyboard(`{${key}}`)
+        await settle()
+        const moved = where()
+        // FR-SECTION-134 holds for a key that moved the caret.
+        if (sameSpot(moved, start)) continue
+        await userEvent.keyboard(`{${OPPOSITE[key]}}`)
+        await settle()
+        const back = where()
+        if (!sameSpot(back, start)) {
+          failures.push(
+            `${place}: ${key} then ${OPPOSITE[key]} went ${describeSpot(start)} → ${describeSpot(moved)} → ${describeSpot(back)}`,
+          )
+        }
+      }
+    }
+    expect(failures).toEqual([])
+  })
+})

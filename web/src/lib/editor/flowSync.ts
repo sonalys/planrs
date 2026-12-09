@@ -21,8 +21,13 @@ import {
   setPageBlock,
 } from '@/lib/collab/pageBlocks'
 import { newSectionId } from '@/lib/models/ids'
+import {
+  blockFields,
+  focusSectionTarget,
+} from '@/lib/navigation/focusNavigation'
+import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
 import { isBlockCaret } from './blockCaret'
-import { caretRangeAtPoint } from './caretColumn'
+import { caretColumnX, caretRangeAtPoint } from './caretColumn'
 import {
   type CollaborationConfig,
   flowContentExtensions,
@@ -230,6 +235,50 @@ function sameFlowStructure(
   )
 }
 
+/**
+ * Apply `selection` and focus `view` without letting `dom.focus()` place the
+ * caret at position 0 or schedule ProseMirror's stale-selection sync timer
+ * (FR-SECTION-142).
+ */
+export function focusViewSelection(
+  view: EditorView,
+  selection: Selection,
+): void {
+  view.dispatch(view.state.tr.setSelection(selection))
+  if (!view.hasFocus() || !view.editable) {
+    const domSelection = view.dom.ownerDocument.getSelection()
+    if (domSelection) {
+      try {
+        const from = view.domAtPos(selection.from)
+        const to =
+          selection.to === selection.from ? from : view.domAtPos(selection.to)
+        domSelection.setBaseAndExtent(
+          from.node,
+          from.offset,
+          to.node,
+          to.offset,
+        )
+      } catch {
+        // Fall back to letting view.focus() sync the DOM selection below.
+      }
+    }
+  }
+  if (view.editable) {
+    view.focus()
+  } else {
+    view.dom.focus({ preventScroll: true })
+  }
+  // ProseMirror treats any DOM selection move to document start within 200 ms
+  // of `focus` as a browser focus-reset glitch and snaps it back to the
+  // previous state selection. `focusViewSelection` has already synced both
+  // ProseMirror state and the DOM selection to the target, so clear
+  // `lastFocus` to allow an immediate ArrowLeft to offset 0 (FR-SECTION-142).
+  const input = (view as EditorView & { input?: { lastFocus?: number } }).input
+  if (input && typeof input.lastFocus === 'number') {
+    input.lastFocus = 0
+  }
+}
+
 /** Make the editor's selection the one the browser placed in its text. */
 export function adoptNativeSelection(view: EditorView): void {
   if (view.isDestroyed || !view.editable || !view.hasFocus()) return
@@ -399,6 +448,7 @@ export function flowSectionTextEnd(
 export interface FlowSyncHost {
   getEditor: () => Editor | null
   isFlowMode: () => boolean
+  isCharacterNavigation: () => boolean
   isReadOnly: () => boolean
   isSchemaBlocked: () => boolean
   hasSectionContext: () => boolean
@@ -414,7 +464,11 @@ export interface FlowSyncHost {
   getOnBackspaceEmptySection: () => ((sectionId: string) => boolean) | undefined
   getOnEnterAtEnd: () => ((sectionId?: string) => void) | undefined
   getOnNavigateSection: () =>
-    | ((direction: 'previous' | 'next', sectionId?: string) => void)
+    | ((
+        direction: 'previous' | 'next',
+        sectionId?: string,
+        axis?: ArrowAxis,
+      ) => void)
     | undefined
   getOnRemoveCoveredSections: () =>
     | ((
@@ -458,7 +512,7 @@ export interface FlowSyncController {
   ) => { replaced: boolean } | null
   writePageBlockValue: (id: string, block: object) => boolean
   focusBlockEndBefore: (view: EditorView, backspace: boolean) => boolean
-  focusBlockStartAfter: (view: EditorView) => boolean
+  focusBlockStartAfter: (view: EditorView, del?: boolean) => boolean
   moveAcrossFlowSection: (view: EditorView, direction: -1 | 1) => boolean
   focusSection: (
     id: string,
@@ -1075,8 +1129,15 @@ export function createFlowSyncController(
     const caret = view.dom.querySelector<HTMLElement>(
       `[data-block-end="${CSS.escape(previousId)}"]`,
     )
-    if (!caret) return false
-    caret.focus()
+    if (!caret) {
+      // FR-SECTION-138: a view of text has no caret after it; ArrowLeft goes
+      // on into its text, as into the text block it shows.
+      const last = backspace ? undefined : blockFields(previousId).at(-1)
+      if (!last) return false
+      focusSectionTarget(last, -1)
+      return true
+    }
+    caret.focus({ preventScroll: true })
     return true
   }
 
@@ -1085,7 +1146,7 @@ export function createFlowSyncController(
    * followed by an opaque block, step onto the caret target before that
    * block, where Delete removes it.
    */
-  function focusBlockStartAfter(view: EditorView): boolean {
+  function focusBlockStartAfter(view: EditorView, del = false): boolean {
     const { doc, selection } = view.state
     const currentId = sectionIdAt(doc, selection.from)
     if (!currentId) return false
@@ -1102,8 +1163,15 @@ export function createFlowSyncController(
     const caret = view.dom.querySelector<HTMLElement>(
       `[data-block-start="${CSS.escape(nextId)}"]`,
     )
-    if (!caret) return false
-    caret.focus()
+    if (!caret) {
+      // FR-SECTION-138: a view of text has no caret before it; ArrowRight goes
+      // on into its text, as into the text block it shows.
+      const first = del ? undefined : blockFields(nextId)[0]
+      if (!first) return false
+      focusSectionTarget(first, 1)
+      return true
+    }
+    caret.focus({ preventScroll: true })
     return true
   }
 
@@ -1161,7 +1229,8 @@ export function createFlowSyncController(
       direction > 0 ? sibling.from : sibling.to,
     )
     const hit = view.posAtCoords({
-      left: cursor.left,
+      // FR-SECTION-141: keep the column of a vertical arrow run across blocks.
+      left: caretColumnX() ?? cursor.left,
       top: anchor.bottom - 1,
     })
     const position = hit
@@ -1203,8 +1272,7 @@ export function createFlowSyncController(
     }
     const selection = inlineTextSelection(editor.state.doc, position)
     if (!selection) return false
-    editor.view.dispatch(editor.state.tr.setSelection(selection))
-    editor.view.focus()
+    focusViewSelection(editor.view, selection)
     return true
   }
 
@@ -1362,9 +1430,37 @@ export function createFlowSyncController(
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
-      (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') ||
       !view.state.selection.empty
     ) {
+      return false
+    }
+    const onNavigateSection = host.getOnNavigateSection()
+    if (
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      !host.isFlowMode() &&
+      host.isCharacterNavigation() &&
+      onNavigateSection
+    ) {
+      const bounds = documentTextBounds(view.state.doc)
+      if (
+        event.key === 'ArrowLeft' &&
+        view.state.selection.from <= bounds.first
+      ) {
+        event.preventDefault()
+        onNavigateSection('previous', undefined, 'character')
+        return true
+      }
+      if (
+        event.key === 'ArrowRight' &&
+        view.state.selection.to >= bounds.last
+      ) {
+        event.preventDefault()
+        onNavigateSection('next', undefined, 'character')
+        return true
+      }
+      return false
+    }
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
       return false
     }
     if (
@@ -1374,7 +1470,6 @@ export function createFlowSyncController(
       event.preventDefault()
       return true
     }
-    const onNavigateSection = host.getOnNavigateSection()
     if (!onNavigateSection) return false
     try {
       const current = view.coordsAtPos(view.state.selection.from)

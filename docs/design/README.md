@@ -1,6 +1,6 @@
 # Design records
 
-Status: maintained (2026-12-08)
+Status: maintained (2026-12-09)
 
 Design records explain **why** planrs works the way it does and what a change
 would cost. They are not requirement lists; behavior lives in the specs. Read
@@ -100,6 +100,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0082](0082-server-service-layer-and-module-conventions.md) | Accepted (2026-12-08): introduce server `src/services/` application layer (`plugins`, `oidc`, `onboarding`, `seed`, `password`, `documents`, `workspace`, `planning`) between thin `src/controller/` transport and pure aggregate-split `src/ports/repository/{accounts,access,documents,batch}.rs` traits; standardize Rust 2024 `foo.rs` + `foo/` modules (no `mod.rs`) and sibling `tests.rs` submodules (amends DR-0033) | `FR-AUTH`, `FR-API`, `FR-DOC`, `FR-OIDC`, `FR-PLUGIN` |
 | [DR-0083](0083-frontend-domain-layout-and-boundaries.md) | Accepted (2026-12-08): organize `web/src/lib/{app,models}/` into domain subdirectories, split `lib/storage/` leaf and pure `lib/models/`, enforce strict DR-0028 Option A boundaries (`components/app/` exclusive store-bound shells, pure `lib/*`, zero `lib/app -> components`), break the `lib/app/core` SCC via `core/lifecycle.ts` wired in `boot.ts`, remove detached `$effect.root` from `lib/app/`, and enforce all 8 invariants in `web/src/lib/architecture.test.ts` (amends DR-0028) | — |
 | [DR-0084](0084-plugin-store-developer-signing-and-upgrades.md) | Accepted (2026-12-09): URL-only format-v2 plugin store indexes (dropping index-level public keys), per-plugin developer ed25519 artifact signing verified against manifest + index and pinned on installations, bundled-only data-URI icons (<= 32 KiB, zero external image requests) with generic fallback, automatic store/update checks on page open, pre-update API & manifest breaking-change inspection and mandatory acknowledgement, in-place upgrades, and extensible capability declarations (amends DR-0072) | `FR-PLUGIN`, `NFR-PLUGIN` |
+| [DR-0085](0085-arrow-keys-retrace-their-steps.md) | Accepted (2026-12-09): page-level arrow trail (`arrowTrail.ts`) guarantees opposite arrow keys (`Up`/`Down`, `Down`/`Up`, `Left`/`Right`, `Right`/`Left`) restore the exact caret across blocks, fields, block-edge carets, and header stops; vertical runs keep a goal column; read-only fields in views and checklists move and draw a read-only caret (`readOnlyCaret.ts`) with reduced-motion and forced-colors support; rich-text editor focus updates ProseMirror state and DOM selection before focusing `view.dom` to prevent pos-0 flicker and stale-selection snap-back; `BlockType` enforces exhaustive pair and view-parity test coverage | `FR-SECTION`, `FR-CHECK` |
 
 ## Conventions
 

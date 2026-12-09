@@ -44,6 +44,7 @@
     ViewBlockConfig,
     ViewTarget,
   } from '@/lib/models/types'
+  import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
   import BlockPlaceholder, { reportBlockError } from './BlockPlaceholder.svelte'
   import ViewTextContent from './ViewTextContent.svelte'
 
@@ -126,6 +127,12 @@
       item: ChecklistItemState,
       direction: -1 | 1,
       sectionId: string,
+      axis?: ArrowAxis,
+    ) => void
+    leaveViewedText?: (
+      sectionId: string,
+      direction: -1 | 1,
+      axis: ArrowAxis,
     ) => void
     handleChecklistDraftEnter: (
       sectionId: string,
@@ -274,6 +281,7 @@
     dropChecklistSlot,
     endChecklistDrag,
     focusAdjacentChecklistEntry,
+    leaveViewedText,
     handleChecklistDraftEnter,
     navigateChecklistDraft,
     backspaceEmptyChecklistEntry,
@@ -353,6 +361,12 @@
     section.type === 'view' && !section.draft && section.view
       ? resolveView(section.view)
       : null,
+  )
+  // FR-SECTION-138: a view of text or a heading behaves as text without
+  // block-start/block-end carets beside it.
+  const showsTextView = $derived(
+    viewTarget?.status === 'ready' &&
+      (viewTarget.block.type === 'text' || viewTarget.block.type === 'heading'),
   )
 </script>
 
@@ -558,8 +572,8 @@
               `checklist:${item.targetId}`,
               ids,
             )}
-          onFocusAdjacent={(item, direction) =>
-            focusAdjacentChecklistEntry(item, direction, section.id)}
+          onFocusAdjacent={(item, direction, axis) =>
+            focusAdjacentChecklistEntry(item, direction, section.id, axis)}
           onDragStart={(event, key) =>
             beginChecklistDrag(event, key, section.id)}
           onDragEnd={endChecklistDrag}
@@ -633,8 +647,8 @@
         {:else if viewTarget?.block.type === 'canvas'}
           {@render viewCanvasBlock?.(section, viewTarget.block)}
         {:else if viewTarget}
-          <!-- FR-SECTION-080: a text block or heading of another page,
-               read-only. -->
+          <!-- FR-SECTION-080, FR-SECTION-139: a text block or heading of
+               another page, read-only with a read-only caret. -->
           <ViewTextContent
             content={viewTarget.content}
             editorProps={{
@@ -648,6 +662,14 @@
               currentUser: currentUserSummary,
               linkOptions,
             }}
+            onNavigate={leaveViewedText
+              ? (direction, axis) =>
+                  leaveViewedText(
+                    section.id,
+                    direction === 'previous' ? -1 : 1,
+                    axis,
+                  )
+              : undefined}
           />
         {:else}
           <button
@@ -687,8 +709,10 @@
       {@render viewSourceControl(section)}
     {/if}
     {@render pageSectionArrangeChrome(section.id)}
-    {@render blockStartCaret(section.id)}
-    {@render blockEndCaret(section.id)}
+    {#if !showsTextView}
+      {@render blockStartCaret(section.id)}
+      {@render blockEndCaret(section.id)}
+    {/if}
   </section>
 {:else if section.type === 'canvas'}
   <section

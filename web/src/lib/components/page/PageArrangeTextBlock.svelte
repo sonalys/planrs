@@ -11,6 +11,7 @@
     SectionCommandId,
   } from '@/lib/models/page/sectionCommands'
   import type { PageSectionEntry } from '@/lib/models/types'
+  import type { AdjacentSectionOptions } from '@/lib/navigation/pageSectionFocus'
   import type { Draft } from '@/lib/utils/draft.svelte'
 
   type HeadingLevel = 1 | 2 | 3
@@ -59,7 +60,7 @@
     focusAdjacentPageSection: (
       id: string,
       direction: -1 | 1,
-      blocksOnly?: boolean,
+      options?: boolean | AdjacentSectionOptions,
     ) => boolean
     saveHeadingSection: (id: string, value: string) => void
     saveSection: (id: string, html: string) => void
@@ -317,10 +318,11 @@
             sectionCommands={editorSectionCommands}
             onSectionCommand={(commandId: SectionCommandId, html: string) =>
               applyTextSectionCommand(section.id, commandId, html)}
-            onNavigateSection={(direction: 'previous' | 'next') => {
+            onNavigateSection={(direction, _sectionId, axis) => {
               focusAdjacentPageSection(
                 section.id,
                 direction === 'previous' ? -1 : 1,
+                axis === 'character' ? { columnX: null } : undefined,
               )
             }}
             onchange={(html: string) => {

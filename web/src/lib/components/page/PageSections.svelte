@@ -62,6 +62,16 @@
     ViewBlockConfig,
     ViewTarget,
   } from '@/lib/models/types'
+  import { installArrowTrail } from '@/lib/navigation/arrowTrail'
+  import {
+    focusBlockEnd,
+    focusBlockStart,
+  } from '@/lib/navigation/focusNavigation'
+  import type {
+    AdjacentSectionOptions,
+    ArrowAxis,
+  } from '@/lib/navigation/pageSectionFocus'
+  import { installReadOnlyCaret } from '@/lib/navigation/readOnlyCaret'
   import type { Draft } from '@/lib/utils/draft.svelte'
   import PageArrangeTextBlock from './PageArrangeTextBlock.svelte'
   import PageBlockRenderer from './PageBlockRenderer.svelte'
@@ -302,6 +312,7 @@
       item: ChecklistItemState,
       direction: -1 | 1,
       sectionId: string,
+      axis?: ArrowAxis,
     ) => void
     /**
      * The block before or after `id`; above the first block, the page title
@@ -312,7 +323,7 @@
     focusAdjacentPageSection: (
       id: string,
       direction: -1 | 1,
-      blocksOnly?: boolean,
+      options?: boolean | AdjacentSectionOptions,
     ) => boolean
     handleChecklistDraftEnter: (
       sectionId: string,
@@ -518,13 +529,33 @@
   const usePageRoot = $derived(!pageReorderMode)
   const pageBodyCollaboration = $derived(collaborationFor(PAGE_BODY_ROOT))
 
+  /**
+   * FR-SECTION-138: a view of a text block or heading moves like the block it
+   * shows, without carets before or after it.
+   */
+  function showsText(section: PageSectionEntry | undefined): boolean {
+    if (section?.type !== 'view' || section.draft || !section.view) {
+      return false
+    }
+    const target = resolveView(section.view)
+    return (
+      target.status === 'ready' &&
+      (target.block.type === 'text' || target.block.type === 'heading')
+    )
+  }
+
+  function hasBlockCarets(section: PageSectionEntry | undefined): boolean {
+    return isOpaqueSection(section) && !showsText(section)
+  }
+
   const caretNav = createPageBlockCaretNav({
     getBridgeElement: () => selectionBridgeElement,
     isPageCanWrite: () => pageCanWrite,
     getPageSections: () => pageSections,
     getFlowSelectionHandles: () => flowSelectionHandles,
-    focusAdjacentPageSection: (id, direction, blocksOnly) =>
-      focusAdjacentPageSection(id, direction, blocksOnly),
+    focusAdjacentPageSection: (id, direction, options) =>
+      focusAdjacentPageSection(id, direction, options),
+    hasBlockCarets,
     addSectionAfter: (afterKey, value) => addSectionAfter(afterKey, value),
     addSectionBefore: (beforeKey) => {
       void addSectionBefore?.(beforeKey)
@@ -584,6 +615,23 @@
       paste: clipboard.pasteOutsidePageText,
     }),
   )
+
+  // FR-SECTION-134, DR-0085: keep an arrow trail across the whole page
+  // (title, properties table, and blocks) so every plain arrow key is retraced
+  // by its opposite.
+  $effect(() => {
+    const element = selectionBridgeElement
+    if (!element) return
+    return installArrowTrail(element.closest<HTMLElement>('.page') ?? element)
+  })
+
+  // FR-SECTION-139, FR-SECTION-140, FR-CHECK-102: draw the caret bar on
+  // focused read-only fields (views and read-only checklist entries).
+  $effect(() => {
+    const element = selectionBridgeElement
+    if (!element) return
+    return installReadOnlyCaret(element)
+  })
 
   function registerFlowSelectionHandle(
     key: string,
@@ -762,9 +810,47 @@
   function handleFlowNavigate(
     direction: 'previous' | 'next',
     sectionId?: string,
+    axis: ArrowAxis = 'line',
   ): void {
     if (!sectionId) return
-    focusAdjacentPageSection(sectionId, direction === 'previous' ? -1 : 1)
+    const delta: -1 | 1 = direction === 'previous' ? -1 : 1
+    focusAdjacentPageSection(
+      sectionId,
+      delta,
+      axis === 'character'
+        ? { blocksOnly: delta < 0, columnX: null }
+        : undefined,
+    )
+  }
+
+  /**
+   * FR-SECTION-138, FR-SECTION-139: leaving a view of text or a heading moves
+   * as leaving the block it shows does — sideways onto a neighbouring block's
+   * edge caret when it has one, otherwise into its start or end; vertically
+   * keeping the caret column.
+   */
+  function leaveViewedText(
+    sectionId: string,
+    direction: -1 | 1,
+    axis: ArrowAxis,
+  ): void {
+    if (axis === 'character') {
+      const index = pageSections.findIndex((entry) => entry.id === sectionId)
+      const next = index >= 0 ? pageSections[index + direction] : undefined
+      if (
+        hasBlockCarets(next) &&
+        next &&
+        (direction > 0 ? focusBlockStart(next.id) : focusBlockEnd(next.id))
+      ) {
+        return
+      }
+      focusAdjacentPageSection(sectionId, direction, {
+        blocksOnly: direction < 0,
+        columnX: null,
+      })
+      return
+    }
+    focusAdjacentPageSection(sectionId, direction)
   }
 </script>
 
@@ -809,9 +895,10 @@
 {/snippet}
 
 {#snippet blockEndCaret(sectionId: PageSectionKey)}
-  <!-- FR-SECTION-098: only an opaque block has a caret position after it; the
-       end of a text or heading block is a position in its own text. -->
-  {#if pageCanWrite && isOpaqueSection(pageSections.find((entry) => entry.id === sectionId))}
+  <!-- FR-SECTION-098, FR-SECTION-138: only an opaque block (not a view of
+       text or heading) has a caret position after it; the end of a text or
+       heading block is a position in its own text. -->
+  {#if pageCanWrite && hasBlockCarets(pageSections.find((entry) => entry.id === sectionId))}
     <!-- FR-SECTION-050, FR-SECTION-097: an empty editing host, so the caret
          shown here is the browser's own and blinks as the caret in text does
          (blockCaret.ts). Nothing is ever typed into it. -->
@@ -882,6 +969,7 @@
     {dropChecklistSlot}
     {endChecklistDrag}
     {focusAdjacentChecklistEntry}
+    {leaveViewedText}
     {handleChecklistDraftEnter}
     {navigateChecklistDraft}
     {backspaceEmptyChecklistEntry}

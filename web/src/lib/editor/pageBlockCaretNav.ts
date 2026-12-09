@@ -1,5 +1,11 @@
 import type { PageSectionEntry } from '@/lib/models/types'
-import { focusSectionTarget } from '@/lib/navigation/focusNavigation'
+import {
+  blockFields,
+  focusBlockEnd,
+  focusBlockStart,
+  focusSectionTarget,
+} from '@/lib/navigation/focusNavigation'
+import type { AdjacentSectionOptions } from '@/lib/navigation/pageSectionFocus'
 import { isOpaqueSection, widgetFrame } from './pageSelectionBridge'
 import { isRichTextEmpty } from './richText'
 import type { RichTextSelectionHandle } from './richTextSelection'
@@ -12,8 +18,10 @@ interface PageBlockCaretNavDeps {
   focusAdjacentPageSection: (
     id: string,
     direction: -1 | 1,
-    blocksOnly?: boolean,
+    options?: AdjacentSectionOptions,
   ) => boolean
+  /** Whether a section renders block-start and block-end carets (FR-SECTION-138). */
+  hasBlockCarets?: (section: PageSectionEntry | undefined) => boolean
   addSectionAfter: (afterKey: string, value?: string) => Promise<void>
   addSectionBefore: (beforeKey: string) => void
   removeEmptyTextSection: (id: string) => void
@@ -21,41 +29,14 @@ interface PageBlockCaretNavDeps {
   registerPageCutUndo: (undo: () => void) => void
 }
 
-function blockCaret(
-  side: 'start' | 'end',
-  sectionId: string,
-): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    `[data-block-${side}="${CSS.escape(sectionId)}"]`,
-  )
-}
-
-/** FR-SECTION-089: put the caret before a block; false without one. */
-function focusBlockStart(sectionId: string): boolean {
-  const caret = blockCaret('start', sectionId)
-  if (!caret) return false
-  caret.focus({ preventScroll: true })
-  return true
-}
-
-/** FR-SECTION-010: put the caret after a block; false without one. */
-function focusBlockEndOf(sectionId: string): boolean {
-  const caret = blockCaret('end', sectionId)
-  if (!caret) return false
-  caret.focus({ preventScroll: true })
-  return true
-}
-
 /**
  * FR-SECTION-092: step from the caret before a block into its first field,
  * or onto the caret after it when it has none.
  */
 function focusBlockFirstControl(sectionId: string): void {
-  const first = document.querySelector<HTMLElement>(
-    `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus)`,
-  )
+  const first = blockFields(sectionId)[0]
   if (first) focusSectionTarget(first, 1)
-  else focusBlockEndOf(sectionId)
+  else focusBlockEnd(sectionId)
 }
 
 /** Whether the text block `sectionId` shows no text, image, or rule. */
@@ -71,6 +52,8 @@ function textSectionEmpty(sectionId: string): boolean {
  * image-block keyboard handling for `PageSections.svelte`.
  */
 export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
+  const hasBlockCarets = (section: PageSectionEntry | undefined): boolean =>
+    deps.hasBlockCarets ? deps.hasBlockCarets(section) : isOpaqueSection(section)
   /**
    * FR-IMAGE-024: select the whole opaque block `sectionId`, as a selection
    * from just before it to just after it, which copy and cut take as a
@@ -107,8 +90,16 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
    * blocks (FR-SECTION-110).
    */
   function removePlaceholderBlock(sectionId: string): void {
-    if (!deps.focusAdjacentPageSection(sectionId, 1, true)) {
-      deps.focusAdjacentPageSection(sectionId, -1, true)
+    if (
+      !deps.focusAdjacentPageSection(sectionId, 1, {
+        blocksOnly: true,
+        columnX: null,
+      })
+    ) {
+      deps.focusAdjacentPageSection(sectionId, -1, {
+        blocksOnly: true,
+        columnX: null,
+      })
     }
     deps.onRemoveBlockEnd(sectionId)
   }
@@ -130,8 +121,16 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     range.setEndAfter(frame)
     // Land in a neighboring block first: this one is about to disappear.
     // Never above the page's blocks (FR-SECTION-110).
-    if (!deps.focusAdjacentPageSection(sectionId, 1, true)) {
-      deps.focusAdjacentPageSection(sectionId, -1, true)
+    if (
+      !deps.focusAdjacentPageSection(sectionId, 1, {
+        blocksOnly: true,
+        columnX: null,
+      })
+    ) {
+      deps.focusAdjacentPageSection(sectionId, -1, {
+        blocksOnly: true,
+        columnX: null,
+      })
     }
     const undo = handle.cutPageRange(range)
     if (undo) deps.registerPageCutUndo(undo)
@@ -155,13 +154,9 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
       // block, or that position after the page's last block.
       if (
         event.key === 'ArrowRight' ||
-        !deps.focusAdjacentPageSection(sectionId, 1)
+        !deps.focusAdjacentPageSection(sectionId, 1, { columnX: null })
       ) {
-        document
-          .querySelector<HTMLElement>(
-            `[data-block-end="${CSS.escape(sectionId)}"]`,
-          )
-          ?.focus()
+        focusBlockEnd(sectionId)
       }
       return
     }
@@ -172,7 +167,10 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
       // the block above.
       // Left stays among the blocks (FR-SECTION-111).
       if (event.key === 'ArrowUp' || !focusBlockStart(sectionId)) {
-        deps.focusAdjacentPageSection(sectionId, -1, event.key === 'ArrowLeft')
+        deps.focusAdjacentPageSection(sectionId, -1, {
+          blocksOnly: event.key === 'ArrowLeft',
+          columnX: null,
+        })
       }
       return
     }
@@ -182,7 +180,7 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Home') focusBlockStart(sectionId)
-      else focusBlockEndOf(sectionId)
+      else focusBlockEnd(sectionId)
       return
     }
     if (!deps.isPageCanWrite()) return
@@ -201,16 +199,25 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
   }
 
   /** Step from the caret target after a block into the block's last field. */
-  function focusBlockLastControl(sectionId: string, sideways: boolean): void {
-    const fields = document.querySelectorAll<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus)`,
-    )
-    const last = fields[fields.length - 1]
-    // A block with no field of its own is stepped over; an image block
-    // takes focus itself (FR-IMAGE-028).
-    if (last) last.focus()
-    // Left stays among the blocks (FR-SECTION-111).
-    else deps.focusAdjacentPageSection(sectionId, -1, sideways)
+  function focusBlockLastControl(
+    sectionId: string,
+    key: 'ArrowLeft' | 'ArrowUp',
+  ): void {
+    const last = blockFields(sectionId).at(-1)
+    // A block with no field of its own sits between its two carets: ArrowLeft
+    // steps onto the caret before it (FR-SECTION-137), while ArrowUp moves on
+    // to the block above. An image block takes focus itself (FR-IMAGE-028).
+    if (last) {
+      focusSectionTarget(last, -1)
+    } else if (key === 'ArrowLeft' && focusBlockStart(sectionId)) {
+      return
+    } else {
+      // Left stays among the blocks (FR-SECTION-111).
+      deps.focusAdjacentPageSection(sectionId, -1, {
+        blocksOnly: key === 'ArrowLeft',
+        columnX: null,
+      })
+    }
   }
 
   /**
@@ -222,13 +229,13 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     const index = sections.findIndex((section) => section.id === sectionId)
     const previous = index > 0 ? sections[index - 1] : undefined
     if (!previous) return
-    if (isOpaqueSection(previous)) {
-      focusBlockEndOf(previous.id)
+    if (hasBlockCarets(previous)) {
+      focusBlockEnd(previous.id)
     } else if (previous.type === 'text' && textSectionEmpty(previous.id)) {
       // The caret stays before this block, which moves up into the gap.
       deps.removeEmptyTextSection(previous.id)
     } else {
-      deps.focusAdjacentPageSection(sectionId, -1)
+      deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })
     }
   }
 
@@ -244,13 +251,21 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     const previous = index > 0 ? sections[index - 1] : undefined
     // Land in a neighboring block first: this one is about to disappear.
     const landedAfter =
-      (isOpaqueSection(next) && focusBlockStart(next?.id ?? '')) ||
-      deps.focusAdjacentPageSection(sectionId, 1, true)
+      (hasBlockCarets(next) && focusBlockStart(next?.id ?? '')) ||
+      deps.focusAdjacentPageSection(sectionId, 1, {
+        blocksOnly: true,
+        columnX: null,
+      })
     if (!landedAfter) {
       const landedBefore =
-        isOpaqueSection(previous) && focusBlockEndOf(previous?.id ?? '')
+        hasBlockCarets(previous) && focusBlockEnd(previous?.id ?? '')
       // Never above the page's blocks (FR-SECTION-110).
-      if (!landedBefore) deps.focusAdjacentPageSection(sectionId, -1, true)
+      if (!landedBefore) {
+        deps.focusAdjacentPageSection(sectionId, -1, {
+          blocksOnly: true,
+          columnX: null,
+        })
+      }
     }
     deps.onRemoveBlockEnd(sectionId)
   }
@@ -268,7 +283,7 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
         return
       case 'End':
         handled()
-        focusBlockEndOf(sectionId)
+        focusBlockEnd(sectionId)
         return
       case 'ArrowRight':
       case 'ArrowDown':
@@ -286,18 +301,19 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
         // FR-SECTION-109).
         if (!previous) {
           if (event.key === 'ArrowUp') {
-            deps.focusAdjacentPageSection(sectionId, -1)
+            deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })
           }
           return
         }
         if (
           event.key === 'ArrowLeft' &&
-          isOpaqueSection(previous) &&
-          focusBlockEndOf(previous.id)
+          hasBlockCarets(previous) &&
+          focusBlockEnd(previous.id)
         ) {
           return
         }
-        deps.focusAdjacentPageSection(sectionId, -1)
+        // FR-SECTION-135: a block caret carries no text column.
+        deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })
         return
       }
       case 'Enter':
@@ -334,16 +350,28 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
       return
     }
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
-      // FR-SECTION-028: the caret target behaves like a caret position.
+      // FR-SECTION-028, FR-SECTION-135, FR-SECTION-136: the caret target
+      // behaves like a caret position; ArrowRight steps onto the next block's
+      // leading caret when it has one, otherwise into its start.
       event.preventDefault()
       event.stopPropagation()
-      deps.focusAdjacentPageSection(sectionId, 1)
+      const sections = deps.getPageSections()
+      const index = sections.findIndex((entry) => entry.id === sectionId)
+      const next = index >= 0 ? sections[index + 1] : undefined
+      if (
+        event.key === 'ArrowRight' &&
+        hasBlockCarets(next) &&
+        focusBlockStart(next?.id ?? '')
+      ) {
+        return
+      }
+      deps.focusAdjacentPageSection(sectionId, 1, { columnX: null })
       return
     }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault()
       event.stopPropagation()
-      focusBlockLastControl(sectionId, event.key === 'ArrowLeft')
+      focusBlockLastControl(sectionId, event.key)
       return
     }
     if (event.key !== 'Backspace' && event.key !== 'Delete') return
@@ -352,8 +380,16 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     // Land in a neighboring block first: this one is about to disappear.
     // The caret sat just before the next block, so that is where it stays.
     // Never above the page's blocks (FR-SECTION-110).
-    if (!deps.focusAdjacentPageSection(sectionId, 1, true)) {
-      deps.focusAdjacentPageSection(sectionId, -1, true)
+    if (
+      !deps.focusAdjacentPageSection(sectionId, 1, {
+        blocksOnly: true,
+        columnX: null,
+      })
+    ) {
+      deps.focusAdjacentPageSection(sectionId, -1, {
+        blocksOnly: true,
+        columnX: null,
+      })
     }
     deps.onRemoveBlockEnd(sectionId)
   }
@@ -372,14 +408,10 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     const previous = sections[index - 1]
     // FR-SECTION-027: above an opaque block the caret stops after the block,
     // where the next Backspace removes it, instead of inside its last field.
-    const blockEnd =
-      previous && previous.type !== 'text' && previous.type !== 'heading'
-        ? document.querySelector<HTMLElement>(
-            `[data-block-end="${CSS.escape(previous.id)}"]`,
-          )
-        : null
-    if (blockEnd) blockEnd.focus()
-    else if (!deps.focusAdjacentPageSection(sectionId, -1)) return false
+    const landed = hasBlockCarets(previous) && focusBlockEnd(previous?.id ?? '')
+    if (!landed && !deps.focusAdjacentPageSection(sectionId, -1, { columnX: null })) {
+      return false
+    }
     deps.removeEmptyTextSection(sectionId)
     return true
   }

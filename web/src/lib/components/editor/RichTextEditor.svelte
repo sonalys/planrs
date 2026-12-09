@@ -112,6 +112,11 @@
     sectionIdAt,
     serializeFlowSections,
   } from '@/lib/editor/virtualSections'
+  import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
+  import {
+    isReadOnlyField,
+    moveReadOnlyCaret,
+  } from '@/lib/navigation/readOnlyCaret'
   import {
     type DocumentId,
     isDocumentId,
@@ -156,6 +161,11 @@
     compact?: boolean
     inlineOnly?: boolean
     singleLine?: boolean
+    /**
+     * Step across entries/blocks on ArrowLeft at the start and ArrowRight at
+     * the end of a non-flow editor (FR-CHECK-101).
+     */
+    characterNavigation?: boolean
     readOnly?: boolean
     nativeSelection?: boolean
     collaboration?: CollaborationConfig | null
@@ -209,6 +219,7 @@
     onNavigateSection?: (
       direction: 'previous' | 'next',
       sectionId?: string,
+      axis?: ArrowAxis,
     ) => void
     sectionCommands?: readonly SectionCommand[]
     onSectionCommand?: (
@@ -320,6 +331,7 @@
     compact = false,
     inlineOnly = false,
     singleLine = false,
+    characterNavigation = false,
     readOnly = false,
     nativeSelection = false,
     collaboration = null,
@@ -577,6 +589,7 @@
   const flowSync = createFlowSyncController({
     getEditor: () => editor,
     isFlowMode: () => flowMode,
+    isCharacterNavigation: () => characterNavigation,
     isReadOnly: () => readOnly,
     isSchemaBlocked: () => schemaBlocked,
     hasSectionContext: () => Boolean(sectionContext),
@@ -1279,6 +1292,17 @@
               users.find((user) => user.id === userId)?.username || label,
           ),
         handleDOMEvents: {
+          // FR-CHECK-102, FR-SECTION-139: ProseMirror hands keys to
+          // `handleKeyDown` only while editable, and browsers move no caret in
+          // read-only text. Move a read-only caret through views and read-only
+          // checklist labels, and leave at their edges.
+          keydown: (view, event) => {
+            if (view.editable || !onNavigateSection) return false
+            if (!isReadOnlyField(view.dom)) return false
+            return moveReadOnlyCaret(view.dom, event, (direction, axis) =>
+              onNavigateSection(direction, undefined, axis),
+            )
+          },
           mousedown: (view, event) => {
             const target = event.target
             if (
@@ -1476,7 +1500,7 @@
             !event.metaKey &&
             !event.altKey &&
             view.state.selection.empty &&
-            flowSync.focusBlockStartAfter(view)
+            flowSync.focusBlockStartAfter(view, event.key === 'Delete')
           ) {
             event.preventDefault()
             return true
@@ -1770,7 +1794,9 @@
         detail.node instanceof Element ? detail.node : detail.node.parentElement
       if (element?.closest('.rich-text-content') !== view.dom) return
       const frame = element.closest('[data-section-widget-frame]')
-      if (!view.editable || (frame && view.dom.contains(frame))) return
+      if (frame && view.dom.contains(frame)) return
+      // FR-SECTION-139, FR-CHECK-102: a read-only field holds a caret too.
+      if (!view.editable && !isReadOnlyField(view.dom)) return
       const range = document.createRange()
       try {
         range.setStart(detail.node, detail.offset)

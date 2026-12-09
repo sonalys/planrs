@@ -7,9 +7,53 @@ import {
 } from '@/lib/table/tableCells'
 import { isBlockCaret } from '@/lib/editor/blockCaret'
 import {
+  contentEditableCaretRangeAtColumn,
   fieldOffsetForColumn,
-  setContentEditableCaretAtColumn,
+  leafPoint,
 } from '@/lib/editor/caretColumn'
+import {
+  PLACE_CARET_EVENT,
+  type PlaceCaretDetail,
+} from '@/lib/editor/richTextSelection'
+import { isReadOnlyField } from './readOnlyCaret'
+
+/** Focusable fields inside an opaque page block, in document order. */
+export const BLOCK_FIELD_SELECTOR =
+  ':is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus)'
+
+/** The focusable fields inside page section `sectionId`. */
+export function blockFields(sectionId: string): HTMLElement[] {
+  const wrapper = document.querySelector<HTMLElement>(
+    `[data-page-section="${CSS.escape(sectionId)}"]`,
+  )
+  if (!wrapper) return []
+  const content =
+    wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
+  return [...content.querySelectorAll<HTMLElement>(BLOCK_FIELD_SELECTOR)]
+}
+
+/**
+ * Hand a collapsed DOM point to the owning rich-text editor (`PLACE_CARET_EVENT`)
+ * so the editor updates its selection state and focuses without momentarily
+ * placing the caret at position 0 (FR-SECTION-142). Returns false when no
+ * rich-text editor claimed the point.
+ */
+export function placeEditorCaret(node: Node, offset: number): boolean {
+  const target = node instanceof Element ? node : node.parentElement
+  if (!target) return false
+  const detail: PlaceCaretDetail = { node, offset, placed: false }
+  target.dispatchEvent(
+    new CustomEvent(PLACE_CARET_EVENT, { detail, bubbles: true }),
+  )
+  return detail.placed
+}
+
+function boundaryRange(target: HTMLElement, atStart: boolean): Range {
+  const range = document.createRange()
+  range.selectNodeContents(target)
+  range.collapse(atStart)
+  return range
+}
 
 /**
  * Move the caret into a focusable section target. When `columnX` is known the
@@ -21,11 +65,11 @@ export function focusSectionTarget(
   direction: -1 | 1,
   columnX: number | null = null,
 ): void {
-  target.focus()
   if (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement
   ) {
+    target.focus()
     const position =
       columnX !== null
         ? fieldOffsetForColumn(target, columnX)
@@ -33,20 +77,47 @@ export function focusSectionTarget(
           ? target.value.length
           : 0
     target.setSelectionRange(position, position)
-  } else if (target.isContentEditable) {
-    if (
-      columnX !== null &&
-      setContentEditableCaretAtColumn(target, columnX, direction)
-    ) {
+    return
+  }
+  if (target.isContentEditable || isReadOnlyField(target)) {
+    // FR-CHECK-098: a deferred checklist row (`content-visibility: auto`) has
+    // no laid-out box until focused; only pre-focus in that case so visible
+    // editors never visit offset 0 before caret placement (FR-SECTION-142).
+    if (target.getBoundingClientRect().height === 0) {
+      target.focus({ preventScroll: true })
+    }
+    const range =
+      (columnX !== null
+        ? contentEditableCaretRangeAtColumn(target, columnX, direction)
+        : null) ?? boundaryRange(target, direction > 0)
+    if (placeEditorCaret(range.startContainer, range.startOffset)) {
       return
     }
-    const range = document.createRange()
-    range.selectNodeContents(target)
-    range.collapse(direction > 0)
+    const point = leafPoint(range.startContainer, range.startOffset)
     const selection = window.getSelection()
-    selection?.removeAllRanges()
-    selection?.addRange(range)
+    selection?.setBaseAndExtent(
+      point.node,
+      point.offset,
+      point.node,
+      point.offset,
+    )
+    target.focus({ preventScroll: true })
+    if (
+      selection &&
+      (selection.focusNode !== point.node ||
+        selection.focusOffset !== point.offset ||
+        !selection.isCollapsed)
+    ) {
+      selection.setBaseAndExtent(
+        point.node,
+        point.offset,
+        point.node,
+        point.offset,
+      )
+    }
+    return
   }
+  target.focus()
 }
 
 export function focusKeyFromTarget(target: EventTarget | null): string | null {
@@ -205,13 +276,7 @@ export function focusChecklistDraftLabel(
   )
   if (!editor) return false
   if (document.activeElement === editor) return true
-  editor.focus()
-  const range = document.createRange()
-  range.selectNodeContents(editor)
-  range.collapse(false)
-  const selection = window.getSelection()
-  selection?.removeAllRanges()
-  selection?.addRange(range)
+  focusSectionTarget(editor, -1)
   return true
 }
 
@@ -313,6 +378,19 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
 }
 
 /**
+ * Put the caret before a page block (FR-SECTION-089). Only writers have that
+ * position; returns false when the block offers none.
+ */
+export function focusBlockStart(sectionId: string): boolean {
+  const caret = document.querySelector<HTMLElement>(
+    `[data-block-start="${CSS.escape(sectionId)}"]`,
+  )
+  if (!caret) return false
+  caret.focus({ preventScroll: true })
+  return true
+}
+
+/**
  * Put the caret after a page block (FR-SECTION-010). Only writers have that
  * position; returns false when the block offers none.
  */
@@ -321,6 +399,6 @@ export function focusBlockEnd(sectionId: string): boolean {
     `[data-block-end="${CSS.escape(sectionId)}"]`,
   )
   if (!caret) return false
-  caret.focus()
+  caret.focus({ preventScroll: true })
   return true
 }
