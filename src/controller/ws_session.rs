@@ -382,6 +382,7 @@ pub(super) fn ws_message_span(
     session_id: &str,
     actor_id: Option<UserId>,
     kind: &str,
+    document_id: Option<DocumentId>,
     bytes: usize,
 ) -> tracing::Span {
     tracing::info_span!(
@@ -390,6 +391,7 @@ pub(super) fn ws_message_span(
         session_id = %session_id,
         actor_id = ?actor_id,
         kind = %kind,
+        document_id = ?document_id,
         bytes,
     )
 }
@@ -419,7 +421,15 @@ pub(super) fn message_span(
     message: &WsClientMessage,
     bytes: usize,
 ) -> Option<tracing::Span> {
-    (!message.is_awareness()).then(|| ws_message_span(session_id, actor_id, "message", bytes))
+    (!message.is_awareness()).then(|| {
+        ws_message_span(
+            session_id,
+            actor_id,
+            message.kind_name(),
+            Some(message.document_id()),
+            bytes,
+        )
+    })
 }
 
 pub(super) fn ws_event_span(
@@ -512,7 +522,13 @@ impl WsSession<'_> {
                     },
                     bytes,
                 )) => {
-                    let span = ws_message_span(self.session_id, self.actor_id, "update", bytes);
+                    let span = ws_message_span(
+                        self.session_id,
+                        self.actor_id,
+                        "update",
+                        Some(document_id),
+                        bytes,
+                    );
                     self.handle_update(socket, document_id, &payload)
                         .instrument(span)
                         .await

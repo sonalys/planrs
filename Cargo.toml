@@ -141,7 +141,8 @@ openidconnect = { version = "4.1.0", default-features = false, features = [
 ] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "logs"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "logs"] }
-opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "logs", "grpc-tonic"] }
+opentelemetry-http = { version = "0.33.1", default-features = false }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "logs", "grpc-tonic", "http-json", "http-proto"] }
 opentelemetry-appender-tracing = "0.33.1"
 rand = "0.10.4"
 reqwest = { workspace = true, features = ["rustls-tls"] }

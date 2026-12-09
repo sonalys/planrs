@@ -24,6 +24,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use juniper::{EmptySubscription, FieldResult, GraphQLObject, RootNode, Variables, graphql_object};
+use opentelemetry::trace::Status as OtelStatus;
 use planrs_api::graphql::{
     AccessRelation as GraphqlAccessRelation, Document as GraphqlDocument,
     DocumentPage as GraphqlDocumentPage,
@@ -38,6 +39,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     sync::{Arc, LazyLock},
 };
+use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 /// What kind of failure a GraphQL error is, as its `extensions.code`, so a
 /// client can tell a refusal from a server that failed to store a request
@@ -829,12 +831,103 @@ pub(super) struct GraphqlRequest {
     pub(super) operation_name: Option<String>,
 }
 
-#[tracing::instrument(name = "graphql.request", skip_all)]
+/// Extracts a low-cardinality GraphQL operation name for tracing spans without
+/// reading variable values or string literals (`NFR-OBS-005`).
+fn graphql_operation_name(operation_name: Option<&str>, query: &str) -> String {
+    if let Some(name) = operation_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return name.chars().take(128).collect();
+    }
+    let trimmed = skip_graphql_trivia(query);
+    for keyword in ["query", "mutation", "subscription"] {
+        if let Some(after) = trimmed.strip_prefix(keyword)
+            && after
+                .chars()
+                .next()
+                .is_some_and(|ch| !is_graphql_name_cont(ch))
+        {
+            let rest = skip_graphql_trivia(after);
+            if let Some(name) = leading_graphql_name(rest) {
+                return name.chars().take(128).collect();
+            }
+            if let Some(field) = first_selection_name(rest) {
+                return field.chars().take(128).collect();
+            }
+            return keyword.to_string();
+        }
+    }
+    first_selection_name(trimmed).map_or_else(
+        || "anonymous".to_string(),
+        |name| name.chars().take(128).collect(),
+    )
+}
+
+fn skip_graphql_trivia(mut input: &str) -> &str {
+    loop {
+        input = input.trim_start_matches(|ch: char| ch.is_whitespace() || ch == ',');
+        if let Some(after_hash) = input.strip_prefix('#') {
+            match after_hash.find('\n') {
+                Some(idx) => input = &after_hash[idx + 1..],
+                None => return "",
+            }
+        } else {
+            return input;
+        }
+    }
+}
+
+fn is_graphql_name_start(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || ch == '_'
+}
+
+fn is_graphql_name_cont(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
+fn leading_graphql_name(input: &str) -> Option<&str> {
+    let mut chars = input.char_indices();
+    let (_, first) = chars.next()?;
+    if !is_graphql_name_start(first) {
+        return None;
+    }
+    let end = chars
+        .find(|(_, ch)| !is_graphql_name_cont(*ch))
+        .map_or(input.len(), |(idx, _)| idx);
+    Some(&input[..end])
+}
+
+fn first_selection_name(input: &str) -> Option<&str> {
+    let open = input.find('{')?;
+    let body = skip_graphql_trivia(&input[open + 1..]);
+    let first = leading_graphql_name(body)?;
+    let after = skip_graphql_trivia(&body[first.len()..]);
+    // If an alias (`alias: field`) is present, report the canonical field name.
+    if let Some(rest) = after.strip_prefix(':') {
+        let target = skip_graphql_trivia(rest);
+        return leading_graphql_name(target).or(Some(first));
+    }
+    Some(first)
+}
+
+#[tracing::instrument(
+    name = "graphql.request",
+    skip_all,
+    fields(
+        graphql.operation.name = tracing::field::Empty,
+        graphql.errors.count = tracing::field::Empty,
+    )
+)]
 pub(super) async fn execute_graphql(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Json(request): Json<GraphqlRequest>,
 ) -> Response {
+    let span = tracing::Span::current();
+    let operation_name = graphql_operation_name(request.operation_name.as_deref(), &request.query);
+    span.record("graphql.operation.name", operation_name.as_str());
+
     let principal = AccessPrincipal::from_extension(user.as_ref());
     let user = user.map(|Extension(user)| user);
     let context = GraphqlContext {
@@ -846,6 +939,7 @@ pub(super) async fn execute_graphql(
         Some(value) => match serde_json::from_value(value) {
             Ok(variables) => variables,
             Err(error) => {
+                span.record("graphql.errors.count", 1_u64);
                 return (
                     StatusCode::BAD_REQUEST,
                     format!("Invalid variables: {error}"),
@@ -864,22 +958,35 @@ pub(super) async fn execute_graphql(
     )
     .await
     {
-        Ok((data, errors)) => Json(serde_json::json!({
-            "data": data,
-            "errors": errors
+        Ok((data, errors)) => {
+            let error_json: Vec<Value> = errors
                 .iter()
                 .map(|error| graphql_error_json(error.error()))
-                .collect::<Vec<_>>()
-        }))
-        .into_response(),
-        Err(error) => (
-            StatusCode::BAD_REQUEST,
+                .collect();
+            span.record("graphql.errors.count", errors.len() as u64);
+            let has_internal = error_json
+                .iter()
+                .any(|entry| entry["extensions"]["code"].as_str() == Some("INTERNAL"));
+            if has_internal {
+                span.set_status(OtelStatus::error("GraphQL internal error"));
+            }
             Json(serde_json::json!({
-                "data": null,
-                "errors": [{ "message": error.to_string() }]
-            })),
-        )
-            .into_response(),
+                "data": data,
+                "errors": error_json,
+            }))
+            .into_response()
+        }
+        Err(error) => {
+            span.record("graphql.errors.count", 1_u64);
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "data": null,
+                    "errors": [{ "message": error.to_string() }]
+                })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -973,5 +1080,32 @@ mod error_code_tests {
         ] {
             assert_eq!(code_of(&error).as_deref(), Some(code.as_str()));
         }
+    }
+
+    // NFR-OBS-005
+    #[test]
+    fn graphql_operation_name_is_extracted_without_variables() {
+        use super::graphql_operation_name;
+
+        assert_eq!(
+            graphql_operation_name(Some("LoadWorkspace"), "query Ignored { me { id } }"),
+            "LoadWorkspace"
+        );
+        assert_eq!(
+            graphql_operation_name(
+                None,
+                "mutation UpdateDoc($secret: String!) { updateDocument(title: \"s3cr3t\") { id } }"
+            ),
+            "UpdateDoc"
+        );
+        assert_eq!(
+            graphql_operation_name(
+                None,
+                "# leading comment\nquery { documents(limit: 10) { id } }"
+            ),
+            "documents"
+        );
+        assert_eq!(graphql_operation_name(None, "{ current: me { id } }"), "me");
+        assert_eq!(graphql_operation_name(None, "   "), "anonymous");
     }
 }

@@ -46,7 +46,7 @@ fn websocket_message_spans_are_explicit_roots() {
     with_default(subscriber, || {
         let session = tracing::info_span!("websocket.session");
         session.in_scope(|| {
-            let _ = ws_message_span("session-id", None, "text", 4);
+            let _ = ws_message_span("session-id", None, "text", None, 4);
             let _ = ws_event_span(
                 "session-id",
                 None,
@@ -149,5 +149,93 @@ fn websocket_event_spans_skip_cheap_relay_events() {
             2
         )
         .is_some()
+    );
+}
+
+// NFR-OBS-005
+#[test]
+fn websocket_message_spans_record_variant_kind_and_document_id() {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing::subscriber::with_default;
+    use tracing_subscriber::{
+        Layer, layer::Context as LayerContext, layer::SubscriberExt, registry::LookupSpan,
+    };
+
+    #[derive(Default)]
+    struct FieldCollector(BTreeMap<String, String>);
+
+    impl Visit for FieldCollector {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordedFields(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+    impl<S> Layer<S> for RecordedFields
+    where
+        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::Id,
+            _ctx: LayerContext<'_, S>,
+        ) {
+            if attrs.metadata().name() == "ws.message" {
+                let mut collector = FieldCollector::default();
+                attrs.record(&mut collector);
+                self.0.lock().unwrap().push(collector.0);
+            }
+        }
+    }
+
+    let document_id = DocumentId::new();
+    let recorded = RecordedFields::default();
+    let subscriber = tracing_subscriber::registry().with(recorded.clone());
+    with_default(subscriber, || {
+        let _ = message_span(
+            "session-id",
+            None,
+            &WsClientMessage::GetSection {
+                document_id,
+                section: "tree".to_string(),
+            },
+            12,
+        );
+        let _ = message_span(
+            "session-id",
+            None,
+            &WsClientMessage::Unsubscribe {
+                document_id,
+                mode: WsSubscriptionMode::Stream,
+            },
+            8,
+        );
+    });
+
+    let entries = recorded.0.lock().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].get("kind").map(String::as_str),
+        Some("get_section")
+    );
+    assert!(
+        entries[0]
+            .get("document_id")
+            .is_some_and(|value| value.contains(&document_id.to_string()))
+    );
+    assert_eq!(
+        entries[1].get("kind").map(String::as_str),
+        Some("unsubscribe")
     );
 }

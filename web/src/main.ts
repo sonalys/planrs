@@ -3,6 +3,20 @@ import './app.css'
 import { resetLegacyWorkspaceCaches } from '@/lib/api/offline'
 import { watchServiceWorkerRegistration } from '@/lib/app/core/appUpdate.svelte'
 
+// Ephemeral dev preview telemetry bridge (DR-0088); dead-code eliminated in
+// production builds (`__PLANRS_AGENT_OTEL__` is false for `vite build`).
+if (
+  import.meta.env.DEV &&
+  typeof __PLANRS_AGENT_OTEL__ === 'boolean' &&
+  __PLANRS_AGENT_OTEL__
+) {
+  void import('@/lib/api/devTelemetry')
+    .then(({ installDevTelemetry }) => installDevTelemetry())
+    .catch(() => {
+      // Dev telemetry must never block booting the app.
+    })
+}
+
 // Start fetching and compiling WASM immediately; it does not read workspace
 // caches, so it overlaps with cache migration and loading the App chunk.
 void import('@/lib/api/wasm')

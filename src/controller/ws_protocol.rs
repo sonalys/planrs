@@ -51,6 +51,20 @@ impl WsClientMessage {
     pub(super) fn is_awareness(&self) -> bool {
         matches!(self, Self::Awareness { .. } | Self::AwarenessRequest { .. })
     }
+
+    /// Low-cardinality span label for this client message (`NFR-OBS-005`).
+    pub(super) const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Update { .. } => "update",
+            Self::Awareness { .. } => "awareness",
+            Self::Subscribe { .. } => "subscribe",
+            Self::Unsubscribe { .. } => "unsubscribe",
+            Self::AwarenessRequest { .. } => "awareness_request",
+            Self::GetSection { .. } => "get_section",
+            Self::SetSection { .. } => "set_section",
+            Self::DefineShape { .. } => "define_shape",
+        }
+    }
 }
 
 impl WsSubscriptionMode {
