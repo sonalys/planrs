@@ -892,6 +892,7 @@
         showWireNotice(check.reason)
         return
       }
+      if (check.noop) return
       onconnectports(pill.ref.nodeId, fromPortId, nodeId, portId)
       announceStatus(`Connected ${pill.label}`)
       return
@@ -910,6 +911,7 @@
         showWireNotice(check.reason)
         return
       }
+      if (check.noop) return
       onconnectports(pill.sourceNodeId, 'result', nodeId, portId)
       announceStatus(`Connected ${pill.label}`)
       return
@@ -935,6 +937,7 @@
           catalog,
         )
         if (check.ok) {
+          if (check.noop) return
           onconnectports(startNode.id, fromPortId, nodeId, portId)
           announceStatus(`Connected ${pill.label}`)
           return

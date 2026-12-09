@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import type { DslType } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -13,11 +14,14 @@
     type DataPill,
     type FlowGraph,
     flowTypeLabel,
+    incomingBoolEdges,
     isTypeCompatible,
     type TransformConfig,
   } from '@/lib/models/automations/flowGraph'
+  import FlowRefText from './FlowRefText.svelte'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
   import TransformWiredPortPill from './TransformWiredPortPill.svelte'
+  import { edgeEndLabel } from './flowCanvasPresentation'
   import { type QueryPluginOption, resolveWiredTransformPort } from './transformFormHelpers'
 
   type PluginQueryConfig = Extract<TransformConfig, { kind: 'plugin_query' }>
@@ -59,6 +63,20 @@
   const uid = $props.id()
   const activePlugin = $derived(queryPlugins.find((p) => p.alias === config.pluginAlias))
   const activeFn = $derived(activePlugin?.queries.find((f) => f.name === config.functionName))
+  const queryNode = $derived(graph.nodes[nodeId])
+  const showWhenSection = $derived(
+    Boolean(queryNode && !queryNode.parentLoopId && graph.mode !== 'formula'),
+  )
+  const incomingWhenWires = $derived.by(() => {
+    if (!showWhenSection) return []
+    return incomingBoolEdges(graph, nodeId)
+      .filter((e) => e.toPortId === 'gate')
+      .map((edge) => ({
+        edgeId: edge.id,
+        fromNodeId: edge.fromNodeId,
+        label: edgeEndLabel(graph, values, graph.nodes[edge.fromNodeId]),
+      }))
+  })
 
   function selectQueryPlugin(alias: string): void {
     const plugin = queryPlugins.find((p) => p.alias === alias)
@@ -84,6 +102,42 @@
     })
   }
 </script>
+
+{#if showWhenSection}
+  <div class="flow-field">
+    <span class="flow-field-label">When</span>
+    {#if incomingWhenWires.length > 0}
+      <ul class="flow-wire-list" aria-label="When triggers and conditions">
+        {#each incomingWhenWires as wire (wire.edgeId)}
+          <li class="flow-wire-item">
+            <button
+              type="button"
+              class="flow-wire-target-btn"
+              onclick={() => onselectnode?.(wire.fromNodeId)}
+            >
+              <FlowRefText text={wire.label} />
+            </button>
+            {#if !disabled && ondisconnect}
+              <button
+                type="button"
+                class="flow-node-action-btn danger"
+                aria-label={`Disconnect ${wire.label} from When`}
+                title="Disconnect"
+                onclick={() => ondisconnect(wire.edgeId)}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="muted small" style="margin: 0;">
+        Optional: wire a scheduled Trigger or Condition into <strong>When</strong> on the block to gate when this query runs.
+      </p>
+    {/if}
+  </div>
+{/if}
 
 {#if queryPlugins.length === 0}
   <p class="muted small" style="margin: 0;">

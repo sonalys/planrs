@@ -52,6 +52,7 @@ import {
   resolveTransformOutputType,
   sameValueAttrs,
   type SlotValue,
+  type TemplateInput,
   type TransformConfig,
   transformDefaultLabel,
   type TransformNode,
@@ -301,8 +302,13 @@ function defaultValueRef(values?: ExpressionValues): ValueRef {
 function estimatedSizeForKind(
   kind: AddableNodeKind,
   gateOp: LogicGateOp = 'and',
+  slotValue?: SlotValue,
 ): { width: number; height: number } {
-  if (kind === 'value_source') {
+  if (
+    kind === 'value_source' &&
+    slotValue?.kind !== 'record' &&
+    slotValue?.kind !== 'template'
+  ) {
     return { width: VALUE_NODE_WIDTH, height: VALUE_NODE_HEIGHT }
   }
   if (kind === 'logic_gate') {
@@ -326,7 +332,9 @@ function defaultPreferredPosForKind(
     const after = graph.nodes[afterNodeId]
     if (after && !after.parentLoopId) {
       const afterW =
-        after.kind === 'value_source'
+        after.kind === 'value_source' &&
+        after.value?.kind !== 'record' &&
+        after.value?.kind !== 'template'
           ? VALUE_NODE_WIDTH
           : after.kind === 'logic_gate'
             ? GATE_NODE_WIDTH
@@ -742,6 +750,7 @@ function scrubDeletedNodeFromSlot(
             deletedIds.has(seg.ref.nodeId)
           ),
       ),
+      ...(slot.inputs ? { inputs: slot.inputs } : {}),
     }
   }
   if (slot.kind === 'record') {
@@ -834,7 +843,7 @@ export function addNode(
     : findFreeNodePosition(
         graph,
         preferred,
-        estimatedSizeForKind(kind, gateOp),
+        estimatedSizeForKind(kind, gateOp, opts?.value),
         opts?.values,
         opts?.catalog,
       )
@@ -1179,7 +1188,13 @@ export function addNode(
       else nextBody.push(nodeId)
       nextNodes[parentLoopId] = { ...loop, bodyNodeIds: nextBody }
     }
-  } else if (!parentLoopId && isAction && opts?.afterNodeId) {
+  } else if (
+    !parentLoopId &&
+    (isAction ||
+      (created.kind === 'transform' &&
+        created.config.kind === 'plugin_query')) &&
+    opts?.afterNodeId
+  ) {
     const afterNode = nextNodes[opts.afterNodeId]
     if (
       afterNode &&
@@ -1302,7 +1317,9 @@ export function spawnValueForPort(
       e.toNodeId === targetNodeId &&
       (targetPortId === 'field:__add__'
         ? e.toPortId.startsWith('field:') && e.toPortId !== 'field:__add__'
-        : e.toPortId === targetPortId),
+        : targetPortId === 'input:__add__'
+          ? e.toPortId.startsWith('input:') && e.toPortId !== 'input:__add__'
+          : e.toPortId === targetPortId),
   )
   if (!edge) return null
   return { graph: connected, nodeId: added.nodeId, edgeId: edge.id }
@@ -1350,7 +1367,9 @@ export function spawnConstantForPort(
     : snapToFlowGrid({
         x:
           target.pos.x -
-          (slotValue.kind === 'record' ? NODE_WIDTH : VALUE_NODE_WIDTH) -
+          (slotValue.kind === 'record' || slotValue.kind === 'template'
+            ? NODE_WIDTH
+            : VALUE_NODE_WIDTH) -
           80,
         y: target.pos.y,
       })
@@ -1394,10 +1413,154 @@ export function spawnConstantForPort(
       e.toNodeId === targetNodeId &&
       (targetPortId === 'field:__add__'
         ? e.toPortId.startsWith('field:') && e.toPortId !== 'field:__add__'
-        : e.toPortId === targetPortId),
+        : targetPortId === 'input:__add__'
+          ? e.toPortId.startsWith('input:') && e.toPortId !== 'input:__add__'
+          : e.toPortId === targetPortId),
   )
   if (!edge) return null
   return { graph: connected, nodeId: added.nodeId, edgeId: edge.id }
+}
+
+/**
+ * FR-AUTO-260: returns `true` when wiring `(fromNodeId, fromPortId)` onto
+ * `(toNodeId, toPortId)` is a redundant duplicate connection that should be a
+ * silent no-op (no duplicate arrow, no new dynamic port, no error banner, no
+ * undo history entry):
+ * - exact duplicate `(fromNodeId, fromPortId) -> (toNodeId, toPortId)` (also
+ *   covers multi-arity `gate` / `When`),
+ * - Compose (`object_transform`) `field:__add__` when `(fromNodeId, fromPortId)`
+ *   already feeds any `field:<id>` on `toNodeId`,
+ * - Text template (`value_source` template) `input:__add__` when
+ *   `(fromNodeId, fromPortId)` already feeds any `input:<id>` on `toNodeId`,
+ * - Logic Gate `in:add` or `in:\d+` when `(fromNodeId, fromPortId)` already
+ *   feeds any `in:\d+` on `toNodeId`.
+ *
+ * Explicit wiring of the same source to a distinct already-existing named port
+ * (e.g. `Math.left` + `Math.right`, or `Compose.field:f2`) is NOT deduplicated.
+ */
+function isDuplicateWireNoOp(
+  graph: FlowGraph,
+  fromNodeId: string,
+  fromPortId: string,
+  toNodeId: string,
+  toPortId: string,
+  edgeKind: FlowEdge['kind'],
+): boolean {
+  if (
+    graph.edges.some(
+      (e) =>
+        e.kind === edgeKind &&
+        e.fromNodeId === fromNodeId &&
+        e.fromPortId === fromPortId &&
+        e.toNodeId === toNodeId &&
+        e.toPortId === toPortId,
+    )
+  ) {
+    return true
+  }
+  const toNode = graph.nodes[toNodeId]
+  if (!toNode) return false
+  if (
+    edgeKind === 'data' &&
+    toNode.kind === 'transform' &&
+    toNode.config.kind === 'object_transform' &&
+    toPortId === 'field:__add__'
+  ) {
+    return graph.edges.some(
+      (e) =>
+        e.kind === 'data' &&
+        e.fromNodeId === fromNodeId &&
+        e.fromPortId === fromPortId &&
+        e.toNodeId === toNodeId &&
+        e.toPortId.startsWith('field:') &&
+        e.toPortId !== 'field:__add__',
+    )
+  }
+  if (
+    edgeKind === 'data' &&
+    toNode.kind === 'value_source' &&
+    toNode.value?.kind === 'template' &&
+    toPortId === 'input:__add__'
+  ) {
+    return graph.edges.some(
+      (e) =>
+        e.kind === 'data' &&
+        e.fromNodeId === fromNodeId &&
+        e.fromPortId === fromPortId &&
+        e.toNodeId === toNodeId &&
+        e.toPortId.startsWith('input:') &&
+        e.toPortId !== 'input:__add__',
+    )
+  }
+  if (
+    edgeKind === 'bool' &&
+    toNode.kind === 'logic_gate' &&
+    (toPortId === 'in:add' || /^in:\d+$/.test(toPortId))
+  ) {
+    return graph.edges.some(
+      (e) =>
+        e.kind === 'bool' &&
+        e.fromNodeId === fromNodeId &&
+        e.fromPortId === fromPortId &&
+        e.toNodeId === toNodeId &&
+        /^in:\d+$/.test(e.toPortId),
+    )
+  }
+  return false
+}
+
+/** Seeds a clean unique identifier key for a dynamically spawned Compose field or Text template input port. */
+function seedDynamicPortKey(
+  graph: FlowGraph,
+  fromNode: FlowNode,
+  fromPortId: string,
+  takenKeys: ReadonlySet<string>,
+  fallbackPrefix: string,
+  fallbackIndex: number,
+  values?: ExpressionValues,
+): string {
+  const sanitizeKey = (raw: string): string => {
+    const cleaned = raw
+      .trim()
+      .replace(/^#/, '')
+      .replace(/[^A-Za-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .toLowerCase()
+    if (!cleaned) return ''
+    return /^[A-Za-z_]/.test(cleaned) ? cleaned : `${fallbackPrefix}_${cleaned}`
+  }
+
+  let rawSeed = ''
+  if (fromPortId.startsWith('field_out:')) {
+    rawSeed = fromPortId.slice('field_out:'.length)
+  } else if (fromPortId.startsWith('col_out:')) {
+    const colId = fromPortId.slice('col_out:'.length)
+    rawSeed =
+      values?.columns.find((c) => c.attrs.id === colId)?.name ?? 'column'
+  } else if (fromNode.kind === 'loop_start') {
+    const parent = graph.nodes[fromNode.parentLoopId]
+    rawSeed = isLoopContainerNode(parent)
+      ? loopContainerItemName(parent)
+      : 'item'
+  } else if (fromNode.kind === 'map_list') {
+    rawSeed = fromNode.label?.trim() || 'mapped'
+  } else if (fromNode.kind === 'value_source') {
+    rawSeed = valueSourceDisplayLabel(fromNode, values, graph)
+  } else if (fromNode.kind === 'transform') {
+    rawSeed =
+      fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+  } else if (fromNode.kind === 'call') {
+    rawSeed = fromNode.as.trim() || fromNode.functionName
+  }
+
+  const baseKey = sanitizeKey(rawSeed) || `${fallbackPrefix}_${fallbackIndex}`
+  let uniqueKey = baseKey
+  let suffix = 2
+  while (takenKeys.has(uniqueKey)) {
+    uniqueKey = `${baseKey}_${suffix}`
+    suffix += 1
+  }
+  return uniqueKey
 }
 
 /**
@@ -1463,16 +1626,17 @@ export function canConnectPorts(
     }
   }
 
-  const duplicate = graph.edges.some(
-    (e) =>
-      e.kind === fromPort.kind &&
-      e.fromNodeId === fromNodeId &&
-      e.fromPortId === fromPortId &&
-      e.toNodeId === toNodeId &&
-      e.toPortId === toPortId,
-  )
-  if (duplicate) {
-    return { ok: false, reason: 'These ports are already connected' }
+  if (
+    isDuplicateWireNoOp(
+      graph,
+      fromNodeId,
+      fromPortId,
+      toNodeId,
+      toPortId,
+      fromPort.kind,
+    )
+  ) {
+    return { ok: true, noop: true }
   }
 
   // Cycle prevention across all directed edges
@@ -1655,6 +1819,17 @@ export function canConnectPorts(
         return {
           ok: false,
           reason: 'Plugin calls can only run on scheduled triggers',
+        }
+      }
+      // FR-AUTO-133 & FR-AUTO-257: Plugin queries wired to a When trigger also require scheduled triggers
+      if (
+        an.kind === 'transform' &&
+        an.config.kind === 'plugin_query' &&
+        hasValueTrigger
+      ) {
+        return {
+          ok: false,
+          reason: 'Plugin queries require a scheduled trigger',
         }
       }
     }
@@ -1933,7 +2108,7 @@ export function connectPorts(
     values,
     catalog,
   )
-  if (!check.ok) return graph
+  if (!check.ok || check.noop) return graph
 
   const fromNode = graph.nodes[fromNodeId]
   const toNode = graph.nodes[toNodeId]
@@ -1976,47 +2151,15 @@ export function connectPorts(
     while (takenIds.has(`f${idIdx}`)) idIdx += 1
     const newRowId = `f${idIdx}`
 
-    const sanitizeKey = (raw: string): string => {
-      const cleaned = raw
-        .trim()
-        .replace(/^#/, '')
-        .replace(/[^A-Za-z0-9_]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .toLowerCase()
-      if (!cleaned) return ''
-      return /^[A-Za-z_]/.test(cleaned) ? cleaned : `f_${cleaned}`
-    }
-
-    let rawSeed = ''
-    if (fromPortId.startsWith('field_out:')) {
-      rawSeed = fromPortId.slice('field_out:'.length)
-    } else if (fromPortId.startsWith('col_out:')) {
-      const colId = fromPortId.slice('col_out:'.length)
-      rawSeed =
-        values?.columns.find((c) => c.attrs.id === colId)?.name ?? 'column'
-    } else if (fromNode.kind === 'loop_start') {
-      const parent = graph.nodes[fromNode.parentLoopId]
-      rawSeed = isLoopContainerNode(parent)
-        ? loopContainerItemName(parent)
-        : 'item'
-    } else if (fromNode.kind === 'map_list') {
-      rawSeed = fromNode.label?.trim() || 'mapped'
-    } else if (fromNode.kind === 'value_source') {
-      rawSeed = valueSourceDisplayLabel(fromNode, values, graph)
-    } else if (fromNode.kind === 'transform') {
-      rawSeed =
-        fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
-    } else if (fromNode.kind === 'call') {
-      rawSeed = fromNode.as.trim() || fromNode.functionName
-    }
-    const baseKey = sanitizeKey(rawSeed) || `field_${cfg.fields.length + 1}`
-    const takenKeys = new Set(cfg.fields.map((f) => f.key.trim()))
-    let uniqueKey = baseKey
-    let suffix = 2
-    while (takenKeys.has(uniqueKey)) {
-      uniqueKey = `${baseKey}_${suffix}`
-      suffix += 1
-    }
+    const uniqueKey = seedDynamicPortKey(
+      graph,
+      fromNode,
+      fromPortId,
+      new Set(cfg.fields.map((f) => f.key.trim())),
+      'f',
+      cfg.fields.length + 1,
+      values,
+    )
 
     actualToPortId = `field:${newRowId}`
     nextNodes[toNodeId] = {
@@ -2027,6 +2170,44 @@ export function connectPorts(
           ...cfg.fields,
           { id: newRowId, key: uniqueKey, value: { kind: 'empty' } },
         ],
+      },
+    }
+  }
+
+  // FR-AUTO-258: dropping any wire onto a Text template's persistent topmost
+  // `input:__add__` port spawns a newly linked, inline-nameable input port below
+  // while leaving `input:__add__` unchanged.
+  if (
+    toNode.kind === 'value_source' &&
+    toNode.value?.kind === 'template' &&
+    toPortId === 'input:__add__'
+  ) {
+    const existingInputs = toNode.value.inputs ?? []
+    const takenIds = new Set(existingInputs.map((inp) => inp.id))
+    let idIdx = existingInputs.length + 1
+    while (takenIds.has(`i${idIdx}`)) idIdx += 1
+    const newInputId = `i${idIdx}`
+
+    const uniqueKey = seedDynamicPortKey(
+      graph,
+      fromNode,
+      fromPortId,
+      new Set(existingInputs.map((inp) => inp.key.trim())),
+      'v',
+      existingInputs.length + 1,
+      values,
+    )
+
+    const nextInputs: TemplateInput[] = [
+      ...existingInputs,
+      { id: newInputId, key: uniqueKey },
+    ]
+    actualToPortId = `input:${newInputId}`
+    nextNodes[toNodeId] = {
+      ...toNode,
+      value: {
+        ...toNode.value,
+        inputs: nextInputs,
       },
     }
   }
@@ -2185,6 +2366,11 @@ export function connectNodes(
           catalog,
         )
       }
+      if (
+        isDuplicateWireNoOp(graph, fromNodeId, fp.id, toNodeId, 'in:add', 'bool')
+      ) {
+        return graph
+      }
       // Pick first unoccupied `in:k` before expanding via `in:add`
       const occupied = new Set(
         graph.edges
@@ -2214,10 +2400,10 @@ export function connectNodes(
         catalog,
       )
     }
-    const candidateTarget = toPorts.find(
-      (tp) =>
-        tp.kind === fp.kind &&
-        canConnectPorts(
+    const candidateTarget =
+      toPorts.find((tp) => {
+        if (tp.kind !== fp.kind) return false
+        const c = canConnectPorts(
           graph,
           fromNodeId,
           fp.id,
@@ -2225,8 +2411,22 @@ export function connectNodes(
           tp.id,
           values,
           catalog,
-        ).ok,
-    )
+        )
+        return c.ok && !c.noop
+      }) ??
+      toPorts.find(
+        (tp) =>
+          tp.kind === fp.kind &&
+          canConnectPorts(
+            graph,
+            fromNodeId,
+            fp.id,
+            toNodeId,
+            tp.id,
+            values,
+            catalog,
+          ).ok,
+      )
     if (candidateTarget) {
       return connectPorts(
         graph,
@@ -2243,36 +2443,50 @@ export function connectNodes(
 }
 
 /**
- * FR-AUTO-246: when a wire is unplugged from (or its upstream node is deleted
- * for) a Compose block's `field:<id>` input port, prune that field/item row if
- * it has no inline value or source fallback and no remaining incoming wire.
+ * FR-AUTO-246 & FR-AUTO-258: when a wire is unplugged from (or its upstream
+ * node is deleted for) a Compose block's `field:<id>` input port or a Text
+ * template's `input:<id>` port, prune that row if it has no remaining wire and
+ * no inline value / template reference.
  */
 function pruneUnwiredEmptyComposeFields(
   nodes: Record<string, FlowNode>,
   removedEdges: readonly FlowEdge[],
   remainingEdges: readonly FlowEdge[],
 ): Record<string, FlowNode> {
-  const candidatesByNode = new Map<string, Set<string>>()
+  const composeCandidates = new Map<string, Set<string>>()
+  const templateCandidates = new Map<string, Set<string>>()
   for (const edge of removedEdges) {
+    if (edge.kind !== 'data') continue
     if (
-      edge.kind !== 'data' ||
-      !edge.toPortId.startsWith('field:') ||
-      edge.toPortId === 'field:__add__'
+      edge.toPortId.startsWith('field:') &&
+      edge.toPortId !== 'field:__add__'
     ) {
-      continue
+      const fieldId = edge.toPortId.slice('field:'.length)
+      let set = composeCandidates.get(edge.toNodeId)
+      if (!set) {
+        set = new Set<string>()
+        composeCandidates.set(edge.toNodeId, set)
+      }
+      set.add(fieldId)
+    } else if (
+      edge.toPortId.startsWith('input:') &&
+      edge.toPortId !== 'input:__add__'
+    ) {
+      const inputId = edge.toPortId.slice('input:'.length)
+      let set = templateCandidates.get(edge.toNodeId)
+      if (!set) {
+        set = new Set<string>()
+        templateCandidates.set(edge.toNodeId, set)
+      }
+      set.add(inputId)
     }
-    const fieldId = edge.toPortId.slice('field:'.length)
-    let set = candidatesByNode.get(edge.toNodeId)
-    if (!set) {
-      set = new Set<string>()
-      candidatesByNode.set(edge.toNodeId, set)
-    }
-    set.add(fieldId)
   }
-  if (candidatesByNode.size === 0) return nodes
+  if (composeCandidates.size === 0 && templateCandidates.size === 0) {
+    return nodes
+  }
 
   let nextNodes = nodes
-  for (const [nodeId, fieldIds] of candidatesByNode) {
+  for (const [nodeId, fieldIds] of composeCandidates) {
     const node = nextNodes[nodeId]
     if (
       node?.kind !== 'transform' ||
@@ -2303,6 +2517,41 @@ function pruneUnwiredEmptyComposeFields(
         config: {
           ...node.config,
           fields: filtered,
+        },
+      }
+    }
+  }
+
+  for (const [nodeId, inputIds] of templateCandidates) {
+    const node = nextNodes[nodeId]
+    if (node?.kind !== 'value_source' || node.value?.kind !== 'template') {
+      continue
+    }
+    const existingInputs = node.value.inputs ?? []
+    if (existingInputs.length === 0) continue
+    const referencedInputIds = new Set<string>()
+    for (const seg of node.value.segments) {
+      if (seg.kind === 'input') referencedInputIds.add(seg.inputId)
+    }
+    const filtered = existingInputs.filter((inp) => {
+      if (!inputIds.has(inp.id)) return true
+      const stillWired = remainingEdges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.toNodeId === nodeId &&
+          e.toPortId === `input:${inp.id}`,
+      )
+      if (stillWired) return true
+      // Keep referenced unwired inputs so user gets an actionable diagnostic or can rewire them (`FR-AUTO-258`)
+      return referencedInputIds.has(inp.id)
+    })
+    if (filtered.length !== existingInputs.length) {
+      if (nextNodes === nodes) nextNodes = { ...nodes }
+      nextNodes[nodeId] = {
+        ...node,
+        value: {
+          ...node.value,
+          inputs: filtered,
         },
       }
     }

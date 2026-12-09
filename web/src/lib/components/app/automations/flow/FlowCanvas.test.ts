@@ -1763,4 +1763,164 @@ describe('FlowCanvas', () => {
       within(palette).getByRole('button', { name: /^Map List/ }),
     ).toHaveAttribute('aria-disabled', 'true')
   })
+
+  // FR-AUTO-257, FR-AUTO-258, FR-AUTO-260
+  it('renders Plugin Query When port, Text template + Drop input inline rename, and deduplicates repeat wires silently (FR-AUTO-257, FR-AUTO-258, FR-AUTO-260)', async () => {
+    let graph = createEmptyFlowGraph('dedupe-ui')
+    const trigId = Object.keys(graph.nodes)[0]
+    const pq = addNode(graph, 'plugin_query', {
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!pq) throw new Error('expected plugin_query')
+    const compose = addNode(pq.graph, 'compose', {
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!compose) throw new Error('expected compose')
+    const tpl = addNode(compose.graph, 'value_source', {
+      value: {
+        kind: 'template',
+        segments: [{ kind: 'text', text: '' }],
+        inputs: [],
+      },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!tpl) throw new Error('expected template')
+    const vStatus = addNode(tpl.graph, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!vStatus) throw new Error('expected status value')
+    const gate = addNode(vStatus.graph, 'logic_gate', {
+      gateOp: 'and',
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!gate) throw new Error('expected logic_gate')
+
+    // Wire once to Compose, Template, Logic Gate, and Plugin Query When
+    graph = connectPorts(
+      gate.graph,
+      vStatus.nodeId,
+      'out',
+      compose.nodeId,
+      'field:__add__',
+      VALUES,
+      CATALOG,
+    )
+    graph = connectPorts(
+      graph,
+      vStatus.nodeId,
+      'out',
+      tpl.nodeId,
+      'input:__add__',
+      VALUES,
+      CATALOG,
+    )
+    graph = connectPorts(
+      graph,
+      trigId,
+      'out',
+      gate.nodeId,
+      'in:0',
+      VALUES,
+      CATALOG,
+    )
+    graph = connectPorts(
+      graph,
+      trigId,
+      'out',
+      pq.nodeId,
+      'gate',
+      VALUES,
+      CATALOG,
+    )
+
+    const onconnectports = vi.fn()
+    const onrenameport = vi.fn()
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: tpl.nodeId,
+      canEdit: true,
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      onaddtrigger: vi.fn(),
+      oninsertstep: vi.fn(),
+      onconnectports,
+      ondisconnectedge: vi.fn(),
+      onremovenode: vi.fn(),
+      onmovenode: vi.fn(),
+      onrenameport,
+      ontidy: vi.fn(),
+    })
+
+    // FR-AUTO-257: Plugin Query card renders `When` (`gate`) bool input port
+    expect(
+      container.querySelector(
+        `[data-port-node-id="${pq.nodeId}"][data-port-side="in"][data-port-id="gate"]`,
+      ),
+    ).not.toBeNull()
+
+    // FR-AUTO-258: Text template card renders `+ Drop input` and inline-editable input name
+    const tplCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${tpl.nodeId}"]`,
+    )
+    if (!tplCard) throw new Error('expected Text template card')
+    expect(
+      tplCard.querySelector(
+        `[data-port-node-id="${tpl.nodeId}"][data-port-id="input:__add__"]`,
+      ),
+    ).not.toBeNull()
+    const inlineInput = within(tplCard).getByLabelText(
+      /Input name for status/i,
+    ) as HTMLInputElement
+    expect(inlineInput.value).toBe('status')
+    await fireEvent.input(inlineInput, { target: { value: 'phase' } })
+    expect(onrenameport).toHaveBeenCalledWith(tpl.nodeId, 'input:i1', 'phase')
+
+    // FR-AUTO-260: Click-connecting duplicate wires onto Compose `field:__add__`,
+    // Template `input:__add__`, Logic Gate `in:add`, and PQ `gate` all no-op silently
+    const statusOut = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${vStatus.nodeId}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    const composeAdd = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${compose.nodeId}"][data-port-side="in"][data-port-id="field:__add__"]`,
+    )
+    const tplAdd = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${tpl.nodeId}"][data-port-side="in"][data-port-id="input:__add__"]`,
+    )
+    const trigOut = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${trigId}"][data-port-side="out"][data-port-id="out"]`,
+    )
+    const gateAdd = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${gate.nodeId}"][data-port-side="in"][data-port-id="in:add"]`,
+    )
+    const pqGate = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${pq.nodeId}"][data-port-side="in"][data-port-id="gate"]`,
+    )
+    if (!statusOut || !composeAdd || !tplAdd || !trigOut || !gateAdd || !pqGate) {
+      throw new Error('expected ports for duplicate wire checks')
+    }
+
+    await fireEvent.click(statusOut)
+    await fireEvent.click(composeAdd)
+    await fireEvent.click(statusOut)
+    await fireEvent.click(tplAdd)
+    await fireEvent.click(trigOut)
+    await fireEvent.click(gateAdd)
+    await fireEvent.click(trigOut)
+    await fireEvent.click(pqGate)
+
+    expect(onconnectports).not.toHaveBeenCalled()
+    expect(container.querySelector('.flow-wire-notice')).toBeNull()
+  })
 })

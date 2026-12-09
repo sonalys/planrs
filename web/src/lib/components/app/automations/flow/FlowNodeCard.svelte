@@ -468,12 +468,19 @@
                   type="text"
                   class="flow-port-name-input"
                   value={leftPort.label}
-                  placeholder="field_name"
-                  aria-label={`Field name for ${leftPort.label || 'field'}`}
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck={false}
+                  placeholder={leftPort.id.startsWith('input:') ? 'input_name' : 'field_name'}
+                  aria-label={leftPort.id.startsWith('input:')
+                    ? `Input name for ${leftPort.label || 'input'}`
+                    : `Field name for ${leftPort.label || 'field'}`}
                   onpointerdown={(event) => event.stopPropagation()}
                   onclick={(event) => event.stopPropagation()}
                   onkeydown={(event) => {
                     event.stopPropagation()
+                    if (event.isComposing || event.keyCode === 229) return
                     if (event.key === 'Enter' || event.key === 'Escape') {
                       event.currentTarget.blur()
                     }
@@ -488,7 +495,7 @@
             {:else}
               <span
                 class="flow-port-label flow-port-label-in"
-                class:is-add={leftPort.id === 'field:__add__'}
+                class:is-add={leftPort.id === 'field:__add__' || leftPort.id === 'input:__add__'}
                 data-port-kind={leftPort.kind}
               >
                 <span>{leftPort.label}</span>

@@ -654,33 +654,61 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     portId: string,
     nextName: string,
   ): void {
-    if (!deps.canEdit() || !portId.startsWith('field:')) return
-    const rowId = portId.slice('field:'.length)
-    deps.history.commit(
-      updateNode(
-        deps.getGraph(),
-        nodeId,
-        (node) => {
-          if (
-            node.kind !== 'transform' ||
-            node.config.kind !== 'object_transform'
-          ) {
-            return node
-          }
-          return {
-            ...node,
-            config: {
-              ...node.config,
-              fields: node.config.fields.map((f) =>
-                f.id === rowId ? { ...f, key: nextName } : f,
-              ),
-            },
-          }
-        },
-        deps.getValues(),
-        deps.getCatalog(),
-      ),
-    )
+    if (!deps.canEdit()) return
+    if (portId.startsWith('field:')) {
+      const rowId = portId.slice('field:'.length)
+      deps.history.commit(
+        updateNode(
+          deps.getGraph(),
+          nodeId,
+          (node) => {
+            if (
+              node.kind !== 'transform' ||
+              node.config.kind !== 'object_transform'
+            ) {
+              return node
+            }
+            return {
+              ...node,
+              config: {
+                ...node.config,
+                fields: node.config.fields.map((f) =>
+                  f.id === rowId ? { ...f, key: nextName } : f,
+                ),
+              },
+            }
+          },
+          deps.getValues(),
+          deps.getCatalog(),
+        ),
+      )
+      return
+    }
+    if (portId.startsWith('input:')) {
+      const inputId = portId.slice('input:'.length)
+      deps.history.commit(
+        updateNode(
+          deps.getGraph(),
+          nodeId,
+          (node) => {
+            if (node.kind !== 'value_source' || node.value?.kind !== 'template') {
+              return node
+            }
+            return {
+              ...node,
+              value: {
+                ...node.value,
+                inputs: (node.value.inputs ?? []).map((inp) =>
+                  inp.id === inputId ? { ...inp, key: nextName } : inp,
+                ),
+              },
+            }
+          },
+          deps.getValues(),
+          deps.getCatalog(),
+        ),
+      )
+    }
   }
 
   function handleTidy(): void {

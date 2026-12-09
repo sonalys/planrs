@@ -44,6 +44,7 @@ export interface DroppableStep {
   kind: AddableNodeKind
   gateOp?: LogicGateOp
   objectTransformMode?: 'object' | 'merge' | 'list' | 'extract'
+  valueMode?: 'template'
   pluginAlias?: string
   functionName?: string
   /** Port ID on the newly spawned node that wires to the dragged anchor port. */
@@ -207,6 +208,26 @@ export function droppableStepsForPort(
           },
           { afterNodeId: anchorNodeId },
         )
+        if (
+          !parentLoopId &&
+          (catalog?.plugins ?? []).some((p) =>
+            p.functions.some((f) => f.kind === 'query'),
+          )
+        ) {
+          addKindOption(
+            {
+              id: 'drop:plugin_query:gate',
+              kind: 'plugin_query',
+              connectPortId: 'gate',
+              group: 'Plugins',
+              category: 'plugin',
+              title: 'Plugin Query',
+              description:
+                'Fetch data from an installed plugin when this trigger or condition holds.',
+            },
+            { afterNodeId: anchorNodeId },
+          )
+        }
       }
       return outSteps
     }
@@ -355,6 +376,17 @@ export function droppableStepsForPort(
         title: 'Compose List',
         description:
           'Drop values into input dots to build a single list output.',
+      })
+      addKindOption({
+        id: 'drop:template',
+        kind: 'value_source',
+        valueMode: 'template',
+        connectPortId: 'input:__add__',
+        group: 'Transforms',
+        category: 'value_source',
+        title: 'Text Template',
+        description:
+          'Attach inputs and compose text with inline #references.',
       })
       if (
         isAny ||
@@ -609,7 +641,7 @@ export function createNodeFromWireDrop(
   const cardWidth =
     step.kind === 'logic_gate'
       ? GATE_NODE_WIDTH
-      : step.kind === 'value_source'
+      : step.kind === 'value_source' && step.valueMode !== 'template'
         ? VALUE_NODE_WIDTH
         : step.kind === 'for_each' || step.kind === 'map_list'
           ? 480
@@ -617,7 +649,7 @@ export function createNodeFromWireDrop(
   const portY =
     step.kind === 'logic_gate'
       ? Math.round(GATE_NODE_HEIGHT / 2)
-      : step.kind === 'value_source'
+      : step.kind === 'value_source' && step.valueMode !== 'template'
         ? Math.round(VALUE_NODE_HEIGHT / 2)
         : step.kind === 'for_each' || step.kind === 'map_list'
           ? LOOP_PORT_Y
@@ -665,6 +697,15 @@ export function createNodeFromWireDrop(
     parentLoopId: anchorNode.parentLoopId,
     ...(anchorNode.kind === 'loop_start' && direction === 'out'
       ? { afterNodeId: anchorNodeId }
+      : {}),
+    ...(step.valueMode === 'template'
+      ? {
+          value: {
+            kind: 'template' as const,
+            segments: [{ kind: 'text' as const, text: '' }],
+            inputs: [],
+          },
+        }
       : {}),
     transformConfig,
     values,

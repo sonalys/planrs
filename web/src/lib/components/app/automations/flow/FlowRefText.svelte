@@ -31,7 +31,7 @@
    * operators, event suffixes, and punctuation.
    */
   const REF_STOP_RE =
-    /\s+(?:(?:==|!=|>=|<=|[=><+→])(?=\s|$)|(?:changed|changes|added|removed|equals|does not equal|contains|does not contain|greater than|greater or equal|less than|less or equal|after|on or after|before|on or before|is empty|is not empty|is set|starts with|ends with|matches|any item|every item)\b)|\s*[›()[\]{},"]|\.(?:checked|label|changed|added|removed|trim|lower|upper|length|count|sum|first|last|nth|map|filter)\b/i
+    /\s+(?:(?:==|!=|>=|<=|[=><+→])(?=\s|$)|(?:changed|changes|added|removed|equals|does not equal|contains|does not contain|greater than|greater or equal|less than|less or equal|after|on or after|before|on or before|is empty|is not empty|is set|starts with|ends with|matches|any item|every item)\b)|\s*[›()[\]{},"#]|\.(?:checked|label|changed|added|removed|trim|lower|upper|length|count|sum|first|last|nth|map|filter)\b/i
 
   const segments = $derived.by<Segment[]>(() => {
     if (!text.includes('#')) return [{ kind: 'text', text }]

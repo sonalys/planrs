@@ -208,6 +208,56 @@ export function computeNodePorts(
           },
         ]
       }
+      if (node.value?.kind === 'template') {
+        const inputs = node.value.inputs ?? []
+        const leftPorts: NodePort[] = [
+          {
+            id: 'input:__add__',
+            side: 'in',
+            kind: 'data',
+            label: '+ Drop input',
+            valueType: null,
+            offsetY: portRowCenter(0),
+          },
+        ]
+        inputs.forEach((inp) => {
+          const portId = `input:${inp.id}`
+          const wiredEdge = incomingDataEdge(graph, node.id, portId)
+          let portType: DslType | null = null
+          if (wiredEdge && values) {
+            const slot = edgeSourceSlot(graph, wiredEdge)
+            if (slot) {
+              const resolved = resolveSlotValueType(
+                slot,
+                graph,
+                values,
+                catalog,
+              )
+              if (resolved.type !== 'any') portType = resolved
+            }
+          }
+          leftPorts.push({
+            id: portId,
+            side: 'in',
+            kind: 'data',
+            label: inp.key,
+            valueType: portType,
+            offsetY: portRowCenter(leftPorts.length),
+            editable: true,
+          })
+        })
+        return [
+          ...leftPorts,
+          {
+            id: 'out',
+            side: 'out',
+            kind: 'data',
+            label: 'Text',
+            valueType: { type: 'string' },
+            offsetY: portRowCenter(0),
+          },
+        ]
+      }
       return [
         {
           id: 'out',
@@ -560,6 +610,18 @@ export function computeNodePorts(
           offsetY: portRowCenter(0),
         })
       } else if (cfg.kind === 'plugin_query') {
+        // FR-AUTO-257: top-level plugin queries expose a `When` (`gate`) bool port;
+        // keep `map_list`-scoped queries pure (`FR-AUTO-254`).
+        if (!node.parentLoopId && graph.mode !== 'formula') {
+          leftPorts.push({
+            id: 'gate',
+            side: 'in',
+            kind: 'bool',
+            label: 'When',
+            valueType: { type: 'boolean' },
+            offsetY: portRowCenter(leftPorts.length),
+          })
+        }
         const plugin = catalog?.plugins.find((p) => p.alias === cfg.pluginAlias)
         const fn = plugin?.functions.find(
           (f) => f.name === cfg.functionName && f.kind === 'query',
@@ -581,7 +643,7 @@ export function computeNodePorts(
             kind: 'data',
             label: param?.name ?? `Arg ${i + 1}`,
             valueType: param?.type ?? null,
-            offsetY: portRowCenter(i),
+            offsetY: portRowCenter(leftPorts.length),
           })
         }
       } else {

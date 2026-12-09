@@ -71,9 +71,17 @@ export type ValueRef =
       which: 'today' | 'now'
     }
 
-/** One piece of a visual text template (`<template>…</template>`, FR-AUTO-216). */
+/** One dynamically attached input port on a Text template block (`FR-AUTO-258`). */
+export interface TemplateInput {
+  id: string
+  /** User-editable identifier referenced as `#key` in the template editor. */
+  key: string
+}
+
+/** One piece of a visual text template (`<template>…</template>`, FR-AUTO-216, FR-AUTO-258). */
 export type TemplateSegment =
   | { kind: 'text'; text: string }
+  | { kind: 'input'; inputId: string }
   | { kind: 'ref'; ref: ValueRef }
   | { kind: 'expr'; xml: string }
 
@@ -205,7 +213,14 @@ export type SlotValue =
       value: string | number | boolean
     }
   | { kind: 'ref'; ref: ValueRef }
-  | { kind: 'template'; segments: TemplateSegment[] }
+  | {
+      kind: 'template'
+      segments: TemplateSegment[]
+      /** Dynamically attached input ports on a Text template block (`FR-AUTO-258`). */
+      inputs?: TemplateInput[]
+      /** Ephemeral wired input slots populated by `effectiveValueSourceSlot` (never persisted). */
+      resolvedInputs?: Readonly<Record<string, SlotValue>>
+    }
   | { kind: 'clear' }
   | {
       kind: 'record'
@@ -753,7 +768,9 @@ export interface InsertableStep {
   }
 }
 
-export type PortConnectionCheck = { ok: true } | { ok: false; reason: string }
+export type PortConnectionCheck =
+  | { ok: true; noop?: true }
+  | { ok: false; reason: string }
 
 /**
  * Client or WASM problem enriched with `incomplete` so the canvas can keep

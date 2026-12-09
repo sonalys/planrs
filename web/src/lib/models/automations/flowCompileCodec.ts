@@ -969,13 +969,7 @@ export function compileBoolNodeInner(
   return ''
 }
 
-function compileTemplateSegment(seg: TemplateSegment, ctx: CompileCtx): string {
-  if (seg.kind === 'text') return escapeXmlText(seg.text)
-  if (seg.kind === 'expr') {
-    const inner = unwrapExpressionInner(seg.xml)
-    return inner ? `<code>${inner}</code>` : ''
-  }
-  const ref = seg.ref
+function compileTemplateRef(ref: ValueRef, ctx: CompileCtx): string {
   if (
     ref.kind === 'page_value' &&
     !ref.path?.length &&
@@ -993,6 +987,30 @@ function compileTemplateSegment(seg: TemplateSegment, ctx: CompileCtx): string {
   }
   const inner = compileValueRefInner(ref, ctx)
   return inner ? `<code>${inner}</code>` : ''
+}
+
+function compileTemplateSegment(
+  seg: TemplateSegment,
+  ctx: CompileCtx,
+  resolvedInputs?: Readonly<Record<string, SlotValue>>,
+): string {
+  if (seg.kind === 'text') return escapeXmlText(seg.text)
+  if (seg.kind === 'expr') {
+    const inner = unwrapExpressionInner(seg.xml)
+    return inner ? `<code>${inner}</code>` : ''
+  }
+  if (seg.kind === 'input') {
+    const bound = resolvedInputs?.[seg.inputId]
+    if (!bound || bound.kind === 'empty') return ''
+    if (bound.kind === 'ref') return compileTemplateRef(bound.ref, ctx)
+    if (bound.kind === 'expr') {
+      const inner = unwrapExpressionInner(bound.xml)
+      return inner ? `<code>${inner}</code>` : ''
+    }
+    const inner = compileSlotInner(bound, ctx)
+    return inner ? `<code>${inner}</code>` : ''
+  }
+  return compileTemplateRef(seg.ref, ctx)
 }
 
 export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
@@ -1040,6 +1058,11 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
           if (seg.kind === 'expr') {
             return `\${${unwrapExpressionInner(seg.xml)}}`
           }
+          if (seg.kind === 'input') {
+            const bound = slot.resolvedInputs?.[seg.inputId]
+            const inner = bound ? compileSlotInner(bound, ctx) : ''
+            return inner ? `\${${inner}}` : ''
+          }
           return `\${${compileValueRefInner(seg.ref, ctx)}}`
         })
         .join('')
@@ -1080,7 +1103,7 @@ export function compileSlotToXml(
   if (slot.kind === 'expr') return slot.xml
   if (slot.kind === 'template') {
     const inner = slot.segments
-      .map((seg) => compileTemplateSegment(seg, ctx))
+      .map((seg) => compileTemplateSegment(seg, ctx, slot.resolvedInputs))
       .join('')
     return inner === ''
       ? '<expression v="1"><template/></expression>'

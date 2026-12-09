@@ -308,7 +308,11 @@ function computeNodeSize(
   if (visited.has(node.id)) {
     return { width: NODE_WIDTH, height: NODE_HEIGHT }
   }
-  if (node.kind === 'value_source' && node.value?.kind !== 'record') {
+  if (
+    node.kind === 'value_source' &&
+    node.value?.kind !== 'record' &&
+    node.value?.kind !== 'template'
+  ) {
     return { width: VALUE_NODE_WIDTH, height: VALUE_NODE_HEIGHT }
   }
   if (node.kind === 'logic_gate') {
@@ -865,8 +869,24 @@ export function computeTidyPositions(
     //        5. The next logical branch starts on the row after the shared band.
     const isTriggerKind = (k: FlowNode['kind']): boolean =>
       k === 'trigger' || k === 'formula_source'
-    const isDataKind = (k: FlowNode['kind']): boolean =>
-      k === 'value_source' || k === 'transform' || k === 'map_list'
+    const isGatedPluginQuery = (id: string): boolean => {
+      const n = graph.nodes[id]
+      return (
+        n?.kind === 'transform' &&
+        n.config.kind === 'plugin_query' &&
+        (inEdges.get(id) ?? []).some((e) => e.kind === 'bool')
+      )
+    }
+    const isDataNode = (id: string): boolean => {
+      const n = graph.nodes[id]
+      if (!n) return false
+      if (isGatedPluginQuery(id)) return false
+      return (
+        n.kind === 'value_source' ||
+        n.kind === 'transform' ||
+        n.kind === 'map_list'
+      )
+    }
 
     const boolOut = (id: string) =>
       (outEdges.get(id) ?? [])
@@ -874,7 +894,10 @@ export function computeTidyPositions(
         .sort(
           (a, b) =>
             (a.fromPortId === 'else' ? 1 : 0) -
-              (b.fromPortId === 'else' ? 1 : 0) || compareNodeIds(a.to, b.to),
+              (b.fromPortId === 'else' ? 1 : 0) ||
+            (isGatedPluginQuery(a.to) ? 1 : 0) -
+              (isGatedPluginQuery(b.to) ? 1 : 0) ||
+            compareNodeIds(a.to, b.to),
         )
 
     const branchesOf = new Map<string, Set<number>>()
@@ -884,6 +907,30 @@ export function computeTidyPositions(
 
     const markBranch = (id: string, b: number): void => {
       branchesOf.get(id)?.add(b)
+    }
+
+    /** Finds downstream control-flow nodes fed via `data` from a gated `plugin_query` that have no `bool` input of their own (`FR-AUTO-257`). */
+    const pluginQueryDataFlowTargets = (pqId: string): string[] => {
+      const targets: string[] = []
+      const seen = new Set<string>([pqId])
+      const queue = [pqId]
+      while (queue.length > 0) {
+        const cur = queue.shift()
+        if (cur === undefined) break
+        for (const e of outEdges.get(cur) ?? []) {
+          if (e.kind !== 'data' || seen.has(e.to)) continue
+          seen.add(e.to)
+          if (!isDataNode(e.to) && !isTriggerKind(graph.nodes[e.to].kind)) {
+            const hasOwnBool = (inEdges.get(e.to) ?? []).some(
+              (ie) => ie.kind === 'bool',
+            )
+            if (!hasOwnBool) targets.push(e.to)
+          } else {
+            queue.push(e.to)
+          }
+        }
+      }
+      return targets.sort(compareNodeIds)
     }
 
     const walkFlow = (
@@ -908,6 +955,16 @@ export function computeTidyPositions(
         const nextPath = new Set(path)
         nextPath.add(e.to)
         walkFlow(e.to, targetBranch, nextPath)
+      }
+      if (isGatedPluginQuery(id)) {
+        for (const targetId of pluginQueryDataFlowTargets(id)) {
+          if (path.has(targetId)) continue
+          const targetBranch = !usedSameBranch ? branchId : nextBranchId++
+          usedSameBranch = true
+          const nextPath = new Set(path)
+          nextPath.add(targetId)
+          walkFlow(targetId, targetBranch, nextPath)
+        }
       }
     }
 
@@ -964,7 +1021,7 @@ export function computeTidyPositions(
     const unreachedPipeRoots = comp
       .filter((id) => {
         if ((branchesOf.get(id)?.size ?? 0) > 0) return false
-        if (isDataKind(graph.nodes[id].kind)) return false
+        if (isDataNode(id)) return false
         return !(inEdges.get(id) ?? []).some((e) => e.kind === 'bool')
       })
       .sort(compareNodeIds)
@@ -980,7 +1037,7 @@ export function computeTidyPositions(
     // Fallback for any remaining non-data nodes (e.g. bool cycle without a root)
     for (const id of comp) {
       if ((branchesOf.get(id)?.size ?? 0) > 0) continue
-      if (isDataKind(graph.nodes[id].kind)) continue
+      if (isDataNode(id)) continue
       const b = nextBranchId
       nextBranchId += 1
       walkFlow(id, b, new Set([id]))
@@ -1092,7 +1149,7 @@ export function computeTidyPositions(
           (id) =>
             !rowOf.has(id) &&
             !isTriggerKind(graph.nodes[id].kind) &&
-            !isDataKind(graph.nodes[id].kind) &&
+            !isDataNode(id) &&
             minBranchOf(id) === b,
         )
         .sort((a, d) => {
@@ -1153,7 +1210,7 @@ export function computeTidyPositions(
           (id) =>
             !rowOf.has(id) &&
             colOf.get(id) === c &&
-            isDataKind(graph.nodes[id].kind) &&
+            isDataNode(id) &&
             (branchesOf.get(id)?.size ?? 0) === 1 &&
             branchesOf.get(id)?.has(b),
         )
@@ -1183,7 +1240,7 @@ export function computeTidyPositions(
           (id) =>
             !rowOf.has(id) &&
             colOf.get(id) === c &&
-            isDataKind(graph.nodes[id].kind) &&
+            isDataNode(id) &&
             (branchesOf.get(id)?.size ?? 0) > 1 &&
             minBranchOf(id) === b,
         )

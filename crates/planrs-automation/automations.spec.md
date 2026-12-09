@@ -32,7 +32,9 @@ and status endpoint (`src/controller/automations.rs`, `src/services/planning.rs`
 `FlowValuePickerPopover.svelte`, `FlowNodeCard.svelte`, `FlowPort.svelte`,
 `flowCardTypes.ts`, `TransformNodeForm.svelte` + per-category subforms
 `Transform{List,Object,Math,Text,Date,Plugin}Form.svelte`,
-`TransformWiredPortPill.svelte`, `transformFormHelpers.ts`),
+`TransformWiredPortPill.svelte`, `transformFormHelpers.ts`,
+`ValueSourceNodeForm.svelte`, `TemplatePillInput.svelte`,
+`templateRichEditor.ts`),
 `web/src/styles/automation-flow.css` (barrel importing
 `web/src/styles/automation-flow/{canvas,edges,nodes,inspector}.css`),
 and `web/src/lib/editor/userMentionNode.ts` (the expression field's
@@ -2106,6 +2108,47 @@ then they stand as written.
   graph edits via toolbar controls and keyboard shortcuts (`Ctrl/Cmd+Z`,
   `Ctrl/Cmd+Shift+Z`, `Ctrl+Y`) without intercepting Undo or Redo while
   focus is inside text inputs or editable fields.
+- **FR-AUTO-257** When a top-level `Plugin Query` block is placed on a rules-mode
+  visual flow canvas, the system shall expose a `When` (`gate`) boolean control-flow
+  input port above its argument ports (omitting `When` inside `Map List` to keep
+  mapping pure under `FR-AUTO-254`), accept `When` wires from triggers,
+  conditions, logic gates, and upstream actions while enforcing schedule-only
+  triggers (`FR-AUTO-133`), offer `Plugin Query` wired to `When` on canvas
+  wire-drops from boolean outputs when query plugins exist, honor triggers and
+  boolean guards wired into `Plugin Query.When` during compilation and reachability
+  so a guarded plugin query does not run when its `When` guard is false, keep
+  auto-layout tidy relative to its `When` upstream, and round-trip the `When`
+  wire losslessly through persisted flow graphs.
+- **FR-AUTO-258** When authoring a `Text template` value block on the visual
+  flow canvas, the system shall render it as a multi-port card with a persistent
+  topmost `+ Drop input` drop-in port that creates a newly linked,
+  inline-nameable input port below it whenever any data output is connected
+  while leaving the topmost port unchanged, allow referencing attached inputs
+  by stable ID so renaming an attached input updates all `#name` references
+  live without breaking bindings, auto-prune unwired unreferenced inputs when
+  disconnected or when their upstream block is deleted while flagging unwired
+  inputs that remain referenced in the template, compile plugged-input
+  references directly into canonical `<template>` XML and Rhai backtick
+  templates, and persist and round-trip attached inputs and segments losslessly
+  in `StoredFlowGraph`.
+- **FR-AUTO-259** When editing a string template in the flow inspector (both on
+  a `Text template` value block and inline inside a slot field), the system
+  shall provide a single continuous rich-text editor with atomic inline
+  `#Reference` chips rather than split text inputs and a separate dropdown;
+  typing `#` shall open a keyboard-accessible, IME-safe autocomplete popover
+  filtered as the author types over the block's plugged inputs (or available
+  value pills when edited inline), live-updating chip labels on input rename,
+  supporting Backspace/Delete and chip removal buttons, preserving legacy
+  `ref` and `expr` segments, and operating cleanly in read-only mode.
+- **FR-AUTO-260** When connecting ports on the visual flow canvas, if an output
+  `(fromNodeId, fromPortId)` is already wired to any dynamic input port on a
+  `Compose` block (`field:*`), a `Text template` block (`input:*`), a `Logic Gate`
+  (`in:*`), or a multi-arity `When` (`gate`) port, dropping or connecting that
+  same output onto the dynamic add port (`field:__add__`, `input:__add__`,
+  `in:add`), onto `gate`, or onto the exact same `(toNodeId, toPortId)` shall
+  perform a silent no-op without creating a duplicate port or edge, displaying
+  an error notice, or pushing an undo history entry, while preserving explicit
+  connections of the same output to distinct already-existing named ports.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2980,6 +3023,47 @@ by their installation's alias.
   (workspace-`Canvas`-aligned pan/zoom gestures and floating zoom/fit controls;
   Undo/Redo toolbar controls and `Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`, `Ctrl+Y`
   history over graph edits with drag-move coalescing and input-focus guards).
+- `FR-AUTO-257` —
+  `web/src/lib/models/automations/flowGraph.test.ts` (top-level `plugin_query`
+  exposing `When` (`gate`) above `arg:0..N` while `map_list`-scoped
+  `plugin_query` omits `gate`, `canConnectPorts` enforcing `FR-AUTO-133`
+  schedule-only triggers on `plugin_query.gate`, `droppableStepsForPort`
+  offering `Plugin Query` on `bool` wire-drops, `upstreamTriggerIds`,
+  `compileFlowWithMap` inheriting/merging `When` guards and routing
+  `Trigger -> Plugin Query -> downstream` execution, `computeTidyPositions`,
+  and lossless `serializeFlowGraph`/`deserializeFlowGraph`),
+  `web/src/lib/models/automations/flowRoundTrip.test.ts` (real WASM check and
+  round-trip of guarded `When -> Plugin Query -> Set Value` flows), and
+  `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
+  (Chromium canvas verification of `Plugin Query` `When` port wiring).
+- `FR-AUTO-258`, `FR-AUTO-259` —
+  `web/src/lib/models/automations/flowGraph.test.ts` and
+  `web/src/lib/models/automations/flowRoundTrip.test.ts` (Text template block
+  persistent topmost `+ Drop input` (`input:__add__`) creating inline-nameable
+  `input:<id>` ports, live rename propagation, unused input auto-pruning vs
+  referenced-unwired diagnostics, canonical `<template>` XML and Rhai backtick
+  compilation with real WASM check, and lossless `StoredFlowGraph` round-trip);
+  `web/src/lib/components/app/automations/flow/TemplatePillInput.test.ts`
+  (single continuous ProseMirror rich-text editor, atomic inline `#Reference`
+  chips, `#` filter-as-you-type autocomplete with keyboard Arrow/Enter/Tab/Escape
+  and IME safety, live rename redraw, Backspace/remove button, legacy `ref`/`expr`
+  compatibility, inline `pills` mode, and read-only mode); and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
+  and `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
+  (end-to-end canvas wire-drop to `+ Drop input`, inline rename, and `#Reference`
+  rich-text editing in Chromium).
+- `FR-AUTO-260` —
+  `web/src/lib/models/automations/flowGraph.test.ts` (`canConnectPorts`
+  returning `{ ok: true, noop: true }` and `connectPorts` returning the exact
+  unchanged graph on duplicate connections to `Compose` `field:__add__`,
+  `Text template` `input:__add__`, `Logic Gate` `in:*`/`in:add`, `When` `gate`,
+  and exact existing port pairs while preserving explicit wiring to distinct
+  named ports like `Math.left` + `Math.right` or `Compose.field:f2`);
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+  and `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
+  (verifying zero duplicate ports/arrows, zero rejection notice banner, and zero
+  redundant undo history entries on duplicate wire drops).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/` (every time and duration

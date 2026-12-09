@@ -1497,4 +1497,291 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       )
     }
   })
+
+  // FR-AUTO-257, FR-AUTO-258, FR-AUTO-259, FR-AUTO-260
+  it('Chromium: wires Plugin Query When, attaches & renames Text template inputs with rich-text #References, and deduplicates duplicate wire drops silently', async () => {
+    await page.viewport(1440, 900)
+    const weatherCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Current weather',
+              params: [{ name: 'city', type: { type: 'string' } }],
+              returns: { type: 'string' },
+            },
+          ],
+        },
+      ],
+    }
+
+    let g = createEmptyFlowGraph('browser-257-260', 'rules')
+    g.name = 'Browser Flow Check'
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: scheduleFromTrigger({
+                    kind: 'schedule',
+                    cron: '0 9 * * 1-5',
+                    time_zone: 'UTC',
+                  }),
+                },
+              ],
+            }
+          : n,
+      VALUES,
+      weatherCatalog,
+    )
+    const pq = addNode(g, 'plugin_query', {
+      pos: { x: 360, y: 40 },
+      values: VALUES,
+      catalog: weatherCatalog,
+    })
+    if (!pq) throw new Error('expected plugin_query')
+    const statusVal = addNode(pq.graph, 'value_source', {
+      pos: { x: 40, y: 240 },
+      ref: { kind: 'clock', which: 'today' },
+      values: VALUES,
+      catalog: weatherCatalog,
+    })
+    if (!statusVal) throw new Error('expected status value')
+    const tpl = addNode(statusVal.graph, 'value_source', {
+      pos: { x: 360, y: 240 },
+      value: {
+        kind: 'template',
+        segments: [{ kind: 'text', text: '' }],
+        inputs: [],
+      },
+      values: VALUES,
+      catalog: weatherCatalog,
+    })
+    if (!tpl) throw new Error('expected template block')
+    const compose = addNode(tpl.graph, 'compose', {
+      pos: { x: 360, y: 440 },
+      values: VALUES,
+      catalog: weatherCatalog,
+    })
+    if (!compose) throw new Error('expected compose block')
+    g = compose.graph
+
+    const compiledFlow = {
+      v: 1 as const,
+      mode: g.mode,
+      nextId: g.nextId,
+      nodes: Object.values(g.nodes).map((n) => ({
+        id: n.id,
+        kind: n.kind,
+        pos: n.pos,
+        data: n as unknown as Record<string, unknown>,
+      })),
+      edges: g.edges,
+    }
+    const draft: RulesDraft = {
+      ...newRulesDraft('browser-257-260'),
+      name: 'Browser Flow Check',
+      flow: compiledFlow,
+    }
+
+    const host = createHost(1440, 860)
+    const { container } = render(AutomationFlowEditor, {
+      target: host,
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'Launch Plan',
+        canEdit: true,
+        analyze: () => ({
+          analysis: null,
+          problems: [],
+          listing: null,
+        }),
+        context: () => ({
+          values: VALUES,
+          env: {},
+          labels: {},
+        }),
+        onsave: vi.fn(() => true),
+        onchange: vi.fn(),
+        oncancel: vi.fn(),
+      },
+    })
+    await nextFrame()
+
+    // Helper: pointer-drag from an output port to an input port in real Chromium
+    async function dragWire(
+      fromNodeId: string,
+      fromPortId: string,
+      toNodeId: string,
+      toPortId: string,
+    ): Promise<void> {
+      const surface = container.querySelector<HTMLElement>(
+        '[role="grid"][aria-label="Automation flow canvas"]',
+      )
+      const fromEl = container.querySelector<HTMLElement>(
+        `[data-port-node-id="${fromNodeId}"][data-port-side="out"][data-port-id="${fromPortId}"]`,
+      )
+      const toEl = container.querySelector<HTMLElement>(
+        `[data-port-node-id="${toNodeId}"][data-port-side="in"][data-port-id="${toPortId}"]`,
+      )
+      if (!surface || !fromEl || !toEl) {
+        throw new Error(
+          `missing ports for drag ${fromNodeId}:${fromPortId} -> ${toNodeId}:${toPortId}`,
+        )
+      }
+      const fromBox = fromEl.getBoundingClientRect()
+      const toBox = toEl.getBoundingClientRect()
+      const sx = fromBox.left + fromBox.width / 2
+      const sy = fromBox.top + fromBox.height / 2
+      const ex = toBox.left + toBox.width / 2
+      const ey = toBox.top + toBox.height / 2
+      fromEl.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 1,
+          pointerId: 77,
+          pointerType: 'mouse',
+          clientX: sx,
+          clientY: sy,
+        }),
+      )
+      surface.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          buttons: 1,
+          pointerId: 77,
+          pointerType: 'mouse',
+          clientX: (sx + ex) / 2,
+          clientY: (sy + ey) / 2,
+        }),
+      )
+      surface.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          buttons: 1,
+          pointerId: 77,
+          pointerType: 'mouse',
+          clientX: ex,
+          clientY: ey,
+        }),
+      )
+      surface.dispatchEvent(
+        new PointerEvent('pointerup', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 0,
+          pointerId: 77,
+          pointerType: 'mouse',
+          clientX: ex,
+          clientY: ey,
+        }),
+      )
+      await nextFrame()
+      await nextFrame()
+    }
+
+    // 1. FR-AUTO-257: Wire Schedule Trigger -> Plugin Query `When` (`gate`) port
+    await dragWire('n1', 'out', pq.nodeId, 'gate')
+    expect(
+      container.querySelectorAll('path.flow-edge-path').length,
+    ).toBe(1)
+
+    // 2. FR-AUTO-258: Drag #Release Status wire onto Text template `+ Drop input`
+    await dragWire(statusVal.nodeId, 'out', tpl.nodeId, 'input:__add__')
+    expect(
+      container.querySelectorAll('path.flow-edge-path').length,
+    ).toBe(2)
+    expect(
+      container.querySelector(
+        `[data-port-node-id="${tpl.nodeId}"][data-port-id="input:i1"]`,
+      ),
+    ).not.toBeNull()
+
+    // 3. FR-AUTO-260: Dragging the SAME wire onto Text template `+ Drop input` again is a silent no-op!
+    await dragWire(statusVal.nodeId, 'out', tpl.nodeId, 'input:__add__')
+    expect(
+      container.querySelectorAll('path.flow-edge-path').length,
+    ).toBe(2)
+    expect(
+      container.querySelector(
+        `[data-port-node-id="${tpl.nodeId}"][data-port-id="input:i2"]`,
+      ),
+    ).toBeNull()
+    expect(container.querySelector('.flow-wire-notice')).toBeNull()
+
+    // Same deduplication for Compose `+ Drop field`
+    await dragWire(statusVal.nodeId, 'out', compose.nodeId, 'field:__add__')
+    expect(
+      container.querySelectorAll('path.flow-edge-path').length,
+    ).toBe(3)
+    await dragWire(statusVal.nodeId, 'out', compose.nodeId, 'field:__add__')
+    expect(
+      container.querySelectorAll('path.flow-edge-path').length,
+    ).toBe(3)
+    expect(
+      container.querySelector(
+        `[data-port-node-id="${compose.nodeId}"][data-port-id="field:f2"]`,
+      ),
+    ).toBeNull()
+    expect(container.querySelector('.flow-wire-notice')).toBeNull()
+
+    // 4. FR-AUTO-259: Select Text template, type `Release: #` in the single ProseMirror rich-text editor, pick from `#` popover!
+    const tplEl = container.querySelector<HTMLElement>(
+      `[data-node-id="${tpl.nodeId}"]`,
+    )
+    if (!tplEl) throw new Error('expected template card')
+    await userEvent.click(tplEl)
+    await nextFrame()
+    const inspector = screen.getByRole('complementary', { name: /Inspector:/ })
+    expect(inspector.querySelectorAll('.flow-template-text')).toHaveLength(0)
+
+    const editorBox = within(inspector).getByRole('textbox', {
+      name: 'Text template',
+    })
+    await userEvent.click(editorBox)
+    await userEvent.keyboard('Release: #')
+    await nextFrame()
+    const listbox = within(inspector).getByRole('listbox', {
+      name: 'Insert reference into Text template',
+    })
+    const opt = within(listbox).getByRole('option', {
+      name: /#today/i,
+    })
+    expect(opt).toBeTruthy()
+    await userEvent.keyboard('{Enter}')
+    await nextFrame()
+
+    expect(
+      within(inspector).getByRole('button', {
+        name: 'Remove #today',
+      }),
+    ).toBeTruthy()
+
+    // Inline rename on canvas card updates `#today` chip live in ProseMirror!
+    const inlineInput = within(tplEl).getByLabelText(
+      /Input name for today/i,
+    )
+    await userEvent.clear(inlineInput)
+    await userEvent.type(inlineInput, 'stage')
+    await nextFrame()
+    expect(
+      within(inspector).getByRole('button', { name: 'Remove #stage' }),
+    ).toBeTruthy()
+  })
 })

@@ -16,6 +16,7 @@ import {
   directPureGuardEntries,
   effectiveActionTarget,
   effectivePortSlot,
+  findLoopEndNode,
   findLoopStartNode,
   type FlowGraph,
   type FlowNode,
@@ -24,8 +25,10 @@ import {
   logicGateInputEntries,
   nodeHasUpstreamTrigger,
   serializeFlowGraph,
+  type SlotValue,
   type TriggerEvent,
   type TriggerNode,
+  type ValueRef,
 } from './flowCatalog'
 import {
   MAX_FUNCTIONS,
@@ -202,8 +205,243 @@ function isTopLevelAction(node: FlowNode | undefined): boolean {
   )
 }
 
+function isTopLevelPluginQuery(node: FlowNode | undefined): boolean {
+  return Boolean(
+    node &&
+      !node.parentLoopId &&
+      node.kind === 'transform' &&
+      node.config.kind === 'plugin_query',
+  )
+}
+
 function guardRefKey(g: GuardInputRef): string {
   return g.negated ? `!${g.nodeId}` : g.nodeId
+}
+
+function collectSlotTransformIds(
+  slot: SlotValue | undefined,
+  out: Set<string>,
+): void {
+  if (!slot) return
+  if (slot.kind === 'ref') {
+    if (slot.ref.kind === 'transform_output') out.add(slot.ref.nodeId)
+  } else if (slot.kind === 'template') {
+    for (const seg of slot.segments) {
+      if (seg.kind === 'ref' && seg.ref.kind === 'transform_output') {
+        out.add(seg.ref.nodeId)
+      }
+    }
+  } else if (slot.kind === 'record') {
+    for (const val of Object.values(slot.fields)) {
+      collectSlotTransformIds(val, out)
+    }
+  } else if (slot.kind === 'conditional') {
+    for (const row of slot.condition.rows) {
+      if (row.kind === 'compare') {
+        collectSlotTransformIds(row.left, out)
+        collectSlotTransformIds(row.right, out)
+      }
+    }
+    collectSlotTransformIds(slot.whenTrue, out)
+    collectSlotTransformIds(slot.whenFalse, out)
+  }
+}
+
+function collectInlineTransformIdsOfNode(node: FlowNode): string[] {
+  const out = new Set<string>()
+  const addRef = (ref: ValueRef | null | undefined) => {
+    if (ref?.kind === 'transform_output') out.add(ref.nodeId)
+  }
+  switch (node.kind) {
+    case 'value_source':
+      if (node.value) collectSlotTransformIds(node.value, out)
+      else addRef(node.ref)
+      break
+    case 'condition':
+      if (node.row.kind === 'compare') {
+        collectSlotTransformIds(node.row.left, out)
+        collectSlotTransformIds(node.row.right, out)
+      }
+      break
+    case 'transform': {
+      const cfg = node.config
+      if (cfg.kind === 'filter_rows') {
+        addRef(cfg.source)
+        for (const row of cfg.predicate.rows) {
+          if (row.kind === 'compare') {
+            collectSlotTransformIds(row.left, out)
+            collectSlotTransformIds(row.right, out)
+          }
+        }
+      } else if (cfg.kind === 'column_aggregate') {
+        addRef(cfg.source)
+      } else if (cfg.kind === 'list_item') {
+        addRef(cfg.source)
+        collectSlotTransformIds(cfg.index, out)
+      } else if (cfg.kind === 'object_transform') {
+        addRef(cfg.source)
+        for (const f of cfg.fields) collectSlotTransformIds(f.value, out)
+      } else if (cfg.kind === 'math') {
+        collectSlotTransformIds(cfg.left, out)
+        collectSlotTransformIds(cfg.right, out)
+        collectSlotTransformIds(cfg.min, out)
+        collectSlotTransformIds(cfg.max, out)
+      } else if (cfg.kind === 'date_calc') {
+        collectSlotTransformIds(cfg.base, out)
+        collectSlotTransformIds(cfg.amount, out)
+      } else if (cfg.kind === 'string_op') {
+        collectSlotTransformIds(cfg.input, out)
+      } else if (cfg.kind === 'plugin_query') {
+        for (const arg of cfg.args) collectSlotTransformIds(arg, out)
+      }
+      break
+    }
+    case 'for_each':
+    case 'map_list':
+      collectSlotTransformIds(node.list, out)
+      break
+    case 'loop_end':
+      collectSlotTransformIds(node.result, out)
+      break
+    case 'set':
+    case 'append':
+      collectSlotTransformIds(node.value, out)
+      break
+    case 'call':
+      for (const arg of node.args) collectSlotTransformIds(arg, out)
+      break
+    default:
+      break
+  }
+  return [...out]
+}
+
+/**
+ * Collects all boolean guard entries wired into a `plugin_query` node's `When`
+ * (`gate`) port (including upstream conditions along a trigger-bearing chain)
+ * in upstream-first execution order (`FR-AUTO-257`).
+ */
+function collectPluginQueryGateGuards(
+  graph: FlowGraph,
+  pqId: string,
+): GuardInputRef[] {
+  const out: GuardInputRef[] = []
+  const seen = new Set<string>()
+  const visitedNodes = new Set<string>([pqId])
+  const pushGuard = (g: GuardInputRef): void => {
+    const key = guardRefKey(g)
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(g)
+    }
+  }
+  const walkGate = (targetId: string): void => {
+    for (const edge of graph.edges) {
+      if (edge.kind !== 'bool' || edge.toNodeId !== targetId) continue
+      if (targetId === pqId && edge.toPortId !== 'gate') continue
+      const src = graph.nodes[edge.fromNodeId]
+      if (!src || src.parentLoopId) continue
+      if (src.kind === 'trigger' || src.kind === 'formula_source') continue
+      if (src.kind === 'condition') {
+        if (!visitedNodes.has(src.id)) {
+          visitedNodes.add(src.id)
+          walkGate(src.id)
+        }
+        pushGuard({
+          nodeId: src.id,
+          negated: edge.fromPortId === 'else',
+        })
+      } else if (src.kind === 'logic_gate') {
+        if (src.op === 'not') {
+          pushGuard({ nodeId: src.id, negated: false })
+        } else if (src.op === 'and') {
+          if (!nodeHasUpstreamTrigger(graph, src.id)) {
+            pushGuard({ nodeId: src.id, negated: false })
+          } else if (!visitedNodes.has(src.id)) {
+            visitedNodes.add(src.id)
+            for (const inp of logicGateInputEntries(graph, src.id)) {
+              const inpNode = graph.nodes[inp.nodeId]
+              if (!inpNode) continue
+              if (!nodeHasUpstreamTrigger(graph, inp.nodeId)) {
+                pushGuard(inp)
+              } else if (inpNode.kind === 'condition') {
+                if (!visitedNodes.has(inpNode.id)) {
+                  visitedNodes.add(inpNode.id)
+                  walkGate(inpNode.id)
+                }
+                pushGuard(inp)
+              } else if (inpNode.kind === 'logic_gate') {
+                walkGate(inpNode.id)
+              }
+            }
+          }
+        } else if (src.op === 'or' && !nodeHasUpstreamTrigger(graph, src.id)) {
+          pushGuard({ nodeId: src.id, negated: false })
+        }
+      } else if (isTopLevelAction(src) && !visitedNodes.has(src.id)) {
+        visitedNodes.add(src.id)
+        walkGate(src.id)
+      }
+    }
+  }
+  walkGate(pqId)
+  return out
+}
+
+/**
+ * Collects all `When` (`gate`) guards from any top-level `plugin_query` nodes
+ * transitively consumed by `nodeId` so guarded plugin queries never execute
+ * when their `When` condition is false (`FR-AUTO-257`).
+ */
+function collectConsumedPluginQueryGuards(
+  graph: FlowGraph,
+  nodeId: string,
+): { guards: GuardInputRef[]; pqIds: string[] } {
+  const visited = new Set<string>([nodeId])
+  const queue = [nodeId]
+  const pqIds: string[] = []
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined) break
+    const node = graph.nodes[cur]
+    if (!node) continue
+    if (cur !== nodeId && isTopLevelPluginQuery(node)) {
+      pqIds.push(node.id)
+    }
+    const enqueue = (id: string) => {
+      if (!visited.has(id) && graph.nodes[id]) {
+        visited.add(id)
+        queue.push(id)
+      }
+    }
+    for (const edge of graph.edges) {
+      if (edge.kind === 'data' && edge.toNodeId === cur) {
+        enqueue(edge.fromNodeId)
+      }
+    }
+    for (const txId of collectInlineTransformIdsOfNode(node)) {
+      enqueue(txId)
+    }
+    if (node.kind === 'for_each') {
+      for (const bid of node.bodyNodeIds) enqueue(bid)
+    } else if (node.kind === 'map_list') {
+      const endNode = findLoopEndNode(graph, node.id)
+      if (endNode) enqueue(endNode.id)
+    }
+  }
+
+  const guards: GuardInputRef[] = []
+  const seen = new Set<string>()
+  for (const pqId of pqIds.sort(compareNodeIds)) {
+    for (const g of collectPluginQueryGateGuards(graph, pqId)) {
+      const key = guardRefKey(g)
+      if (!seen.has(key)) {
+        seen.add(key)
+        guards.push(g)
+      }
+    }
+  }
+  return { guards, pqIds }
 }
 
 /**
@@ -628,6 +866,52 @@ function compileRulesModeDag(
     return { matchTargets, elseTargets, bypassedNotIds }
   }
 
+  /**
+   * Resolves downstream top-level control-flow targets driven by a `When`-wired
+   * `plugin_query`'s data outputs when those targets do not already carry their
+   * own `bool` upstream trigger (`FR-AUTO-257`).
+   */
+  const findPluginQueryFlowTargets = (pqId: string): string[] => {
+    const targets: string[] = []
+    const seenTargets = new Set<string>()
+    const visited = new Set<string>([pqId])
+    const queue = [pqId]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      for (const edge of graph.edges) {
+        if (edge.kind !== 'data' || edge.fromNodeId !== cur) continue
+        const toNode = graph.nodes[edge.toNodeId]
+        if (!toNode) continue
+        const topTarget = toNode.parentLoopId
+          ? graph.nodes[toNode.parentLoopId]
+          : toNode
+        if (!topTarget || topTarget.parentLoopId) continue
+        if (
+          topTarget.kind === 'condition' ||
+          topTarget.kind === 'logic_gate' ||
+          isTopLevelAction(topTarget)
+        ) {
+          if (
+            !nodeHasUpstreamTrigger(graph, topTarget.id) &&
+            !seenTargets.has(topTarget.id)
+          ) {
+            seenTargets.add(topTarget.id)
+            targets.push(topTarget.id)
+          }
+          continue
+        }
+        const nextId =
+          topTarget.kind === 'map_list' ? topTarget.id : toNode.id
+        if (!visited.has(nextId)) {
+          visited.add(nextId)
+          queue.push(nextId)
+        }
+      }
+    }
+    return targets.sort(compareNodeIds)
+  }
+
   const flowChildrenOf = (
     nodeId: string,
   ): Array<{ toNodeId: string; branch: string }> => {
@@ -639,6 +923,12 @@ function compileRulesModeDag(
         ...matchTargets.map((toNodeId) => ({ toNodeId, branch: 'out' })),
         ...elseTargets.map((toNodeId) => ({ toNodeId, branch: 'else' })),
       ]
+    }
+    if (isTopLevelPluginQuery(node)) {
+      return findPluginQueryFlowTargets(nodeId).map((toNodeId) => ({
+        toNodeId,
+        branch: 'out',
+      }))
     }
     if (node.kind === 'logic_gate' || isTopLevelAction(node)) {
       return (boolOut.get(nodeId) ?? []).map((e) => ({
@@ -656,10 +946,18 @@ function compileRulesModeDag(
   const entryGroups: EntryGroup[] = []
   const groupByTargetSig = new Map<string, EntryGroup>()
   for (const trigger of triggers) {
-    const direct = [
+    const rawDirect = [
       ...new Set((boolOut.get(trigger.id) ?? []).map((e) => e.toNodeId)),
     ].sort(compareNodeIds)
-    if (direct.length === 0) continue
+    if (rawDirect.length === 0) continue
+    // Drop `plugin_query` roots that have no independent flow targets when sibling roots exist,
+    // so `Trigger -> PQ.gate` + `Trigger -> Set.gate` keeps Trigger grouping identical.
+    const prunedDirect = rawDirect.filter(
+      (id) =>
+        !isTopLevelPluginQuery(graph.nodes[id]) ||
+        findPluginQueryFlowTargets(id).length > 0,
+    )
+    const direct = prunedDirect.length > 0 ? prunedDirect : rawDirect
     const sig = direct.join(',')
     const existing = groupByTargetSig.get(sig)
     if (existing) {
@@ -784,9 +1082,27 @@ function compileRulesModeDag(
     ]
   }
 
+  const mergeDistinctGuards = (
+    primary: readonly GuardInputRef[],
+    extra: readonly GuardInputRef[],
+    activeGuards: ReadonlySet<string>,
+  ): GuardInputRef[] => {
+    const out: GuardInputRef[] = []
+    const seen = new Set<string>(activeGuards)
+    for (const g of [...primary, ...extra]) {
+      const key = guardRefKey(g)
+      if (!seen.has(key)) {
+        seen.add(key)
+        out.push(g)
+      }
+    }
+    return out
+  }
+
   const compileTargets = (
     targetIds: readonly string[],
     pathStack: ReadonlySet<string>,
+    activeGuards: ReadonlySet<string> = new Set(),
   ): IrAction[] => {
     const ordered = topoSortNodeIds(
       [...new Set(targetIds)].sort(compareNodeIds),
@@ -794,7 +1110,7 @@ function compileRulesModeDag(
     )
     const out: IrAction[] = []
     for (const tid of ordered) {
-      out.push(...compileFlowNode(tid, true, pathStack))
+      out.push(...compileFlowNode(tid, true, pathStack, activeGuards))
     }
     return dedupeSiblingIr(out)
   }
@@ -803,6 +1119,7 @@ function compileRulesModeDag(
     nodeId: string,
     allowFnCall: boolean,
     pathStack: ReadonlySet<string>,
+    activeGuards: ReadonlySet<string> = new Set(),
   ): IrAction[] => {
     if (pathStack.has(nodeId)) return []
     const fnName = extractedFnByNodeId.get(nodeId)
@@ -815,12 +1132,41 @@ function compileRulesModeDag(
     const nextPath = new Set(pathStack)
     nextPath.add(nodeId)
 
+    if (isTopLevelPluginQuery(node)) {
+      const ownPure = mergeDistinctGuards(
+        directPureGuardEntries(graph, node.id),
+        [],
+        activeGuards,
+      )
+      const targets = findPluginQueryFlowTargets(node.id)
+      if (targets.length === 0) return []
+      const nextActive = new Set(activeGuards)
+      for (const g of expandGuardRootsToEntries(graph, ownPure)) {
+        nextActive.add(guardRefKey(g))
+      }
+      const body = compileTargets(targets, nextPath, nextActive)
+      return wrapPureGuards(ownPure, body, node.id, [node.id])
+    }
+
     if (node.kind === 'condition') {
       const { matchTargets, elseTargets, bypassedNotIds } =
         resolveConditionOutgoing(node.id)
-      const ownPure = directPureGuardEntries(graph, node.id)
-      const thenIr = compileTargets(matchTargets, nextPath)
-      const elseIr = compileTargets(elseTargets, nextPath)
+      const pqInfo = collectConsumedPluginQueryGuards(graph, node.id)
+      const ownPure = mergeDistinctGuards(
+        directPureGuardEntries(graph, node.id),
+        pqInfo.guards,
+        activeGuards,
+      )
+      const baseActive = new Set(activeGuards)
+      for (const g of expandGuardRootsToEntries(graph, ownPure)) {
+        baseActive.add(guardRefKey(g))
+      }
+      const thenActive = new Set(baseActive)
+      thenActive.add(guardRefKey({ nodeId: node.id, negated: false }))
+      const elseActive = new Set(baseActive)
+      elseActive.add(guardRefKey({ nodeId: node.id, negated: true }))
+      const thenIr = compileTargets(matchTargets, nextPath, thenActive)
+      const elseIr = compileTargets(elseTargets, nextPath, elseActive)
       if (thenIr.length === 0 && elseIr.length === 0) return []
 
       const condXml =
@@ -829,7 +1175,7 @@ function compileRulesModeDag(
           : wrapCodeXml(
               compileBoolNodeInner(node.id, ctx, null, new Set(), false),
             )
-      const extraBase = [node.id, ...bypassedNotIds]
+      const extraBase = [node.id, ...bypassedNotIds, ...pqInfo.pqIds]
 
       let branchIr: IrAction[]
       if (condXml === '') {
@@ -881,22 +1227,41 @@ function compileRulesModeDag(
 
     if (node.kind === 'logic_gate') {
       const nextIds = (boolOut.get(node.id) ?? []).map((e) => e.toNodeId)
-      const body = compileTargets(nextIds, nextPath)
-      if (body.length === 0) return []
       if (node.op === 'and') {
-        const pureInputs = logicGateInputEntries(graph, node.id).filter(
-          (entry) => !nodeHasUpstreamTrigger(graph, entry.nodeId),
+        const pureInputs = mergeDistinctGuards(
+          logicGateInputEntries(graph, node.id).filter(
+            (entry) => !nodeHasUpstreamTrigger(graph, entry.nodeId),
+          ),
+          [],
+          activeGuards,
         )
+        const nextActive = new Set(activeGuards)
+        for (const g of expandGuardRootsToEntries(graph, pureInputs)) {
+          nextActive.add(guardRefKey(g))
+        }
+        const body = compileTargets(nextIds, nextPath, nextActive)
+        if (body.length === 0) return []
         return wrapPureGuards(pureInputs, body, node.id, [node.id])
       }
+      const body = compileTargets(nextIds, nextPath, activeGuards)
+      if (body.length === 0) return []
       return appendExtraActive(body, [node.id])
     }
 
     if (isTopLevelAction(node)) {
-      const ownPure = directPureGuardEntries(graph, node.id)
+      const pqInfo = collectConsumedPluginQueryGuards(graph, node.id)
+      const ownPure = mergeDistinctGuards(
+        directPureGuardEntries(graph, node.id),
+        pqInfo.guards,
+        activeGuards,
+      )
+      const nextActive = new Set(activeGuards)
+      for (const g of expandGuardRootsToEntries(graph, ownPure)) {
+        nextActive.add(guardRefKey(g))
+      }
       const compiled = compileActionNode(node, graph, ctx.values, ctx.catalog)
       const nextIds = (boolOut.get(node.id) ?? []).map((e) => e.toNodeId)
-      const tail = compileTargets(nextIds, nextPath)
+      const tail = compileTargets(nextIds, nextPath, nextActive)
       const seq: IrAction[] = []
       if (compiled) {
         const { writeNodeIds, callNodeIds } = collectActionWriteAndCallIds(
@@ -907,13 +1272,16 @@ function compileRulesModeDag(
           kind: 'action',
           action: compiled,
           nodeId: node.id,
-          extraActiveIds: [node.id],
+          extraActiveIds: [node.id, ...pqInfo.pqIds],
           writeNodeIds,
           callNodeIds,
         })
       }
       seq.push(...tail)
-      return wrapPureGuards(ownPure, dedupeSiblingIr(seq), node.id, [node.id])
+      return wrapPureGuards(ownPure, dedupeSiblingIr(seq), node.id, [
+        node.id,
+        ...pqInfo.pqIds,
+      ])
     }
 
     return []

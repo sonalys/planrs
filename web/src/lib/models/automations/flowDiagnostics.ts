@@ -91,7 +91,11 @@ function isSlotComplete(
       }
       return true
     case 'template':
-      return true
+      return slot.segments.every((seg) => {
+        if (seg.kind !== 'input') return true
+        const bound = slot.resolvedInputs?.[seg.inputId]
+        return Boolean(bound && isSlotComplete(bound, graph, visited))
+      })
     case 'record': {
       const vals = Object.values(slot.fields)
       const nonEmpty = vals.filter((v) => v.kind !== 'empty')
@@ -535,6 +539,48 @@ export function graphProblems(
     }
 
     if (node.kind === 'value_source' && node.value) {
+      if (node.value.kind === 'template') {
+        const inputs = node.value.inputs ?? []
+        const seenKeys = new Set<string>()
+        for (const inp of inputs) {
+          const trimmed = inp.key.trim()
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              live: true,
+              incomplete: false,
+              message:
+                'Text template: input names must start with a letter or underscore',
+            })
+          } else if (seenKeys.has(trimmed)) {
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              live: true,
+              incomplete: false,
+              message: `Text template: duplicate input name "#${trimmed}"`,
+            })
+          } else {
+            seenKeys.add(trimmed)
+          }
+        }
+        const flaggedInputs = new Set<string>()
+        for (const seg of node.value.segments) {
+          if (seg.kind !== 'input' || flaggedInputs.has(seg.inputId)) continue
+          const inp = inputs.find((i) => i.id === seg.inputId)
+          if (!inp || !incomingDataEdge(graph, node.id, `input:${seg.inputId}`)) {
+            flaggedInputs.add(seg.inputId)
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              incomplete: true,
+              message: `Text template: connect a value to "#${inp?.key.trim() || seg.inputId}" or remove it`,
+            })
+          }
+        }
+        continue
+      }
       const effSlot = effectiveValueSourceSlot(graph, node)
       if (!isSlotComplete(effSlot, graph)) {
         problems.push({
@@ -1027,6 +1073,34 @@ export function graphProblems(
           }
         }
       }
+    }
+  }
+
+  // 2b. Live FR-AUTO-133 check on any `plugin_query` wired to a value-change
+  // trigger via `When` (`gate`), even before a downstream action is connected (`FR-AUTO-257`).
+  for (const node of Object.values(graph.nodes)) {
+    if (
+      active.has(node.id) ||
+      node.kind !== 'transform' ||
+      node.config.kind !== 'plugin_query'
+    ) {
+      continue
+    }
+    const hasValueTrigger = upstreamTriggerIds(graph, node.id).some((tid) => {
+      const tn = graph.nodes[tid]
+      return (
+        tn?.kind === 'trigger' &&
+        tn.events.some((e) => e.kind === 'value_change')
+      )
+    })
+    if (hasValueTrigger) {
+      problems.push({
+        part: 'definition',
+        nodeId: node.id,
+        live: true,
+        incomplete: false,
+        message: 'Plugin queries require a scheduled trigger',
+      })
     }
   }
 
@@ -1532,14 +1606,20 @@ export function errorScopeForProblem(
     }
   }
 
-  // 5. Plugin Call under a value-change trigger (FR-AUTO-133)
+  // 5. Plugin Call / Query under a value-change trigger (FR-AUTO-133, FR-AUTO-257)
   if (
-    /plugin.*schedule|only.*schedule|command.*schedule|scheduled rule/i.test(
+    /plugin.*schedule|only.*schedule|command.*schedule|scheduled rule|scheduled trigger/i.test(
       msg,
     )
   ) {
     const callIds = new Set<string>()
-    if (primaryNode?.kind === 'call') callIds.add(primaryNode.id)
+    if (
+      primaryNode?.kind === 'call' ||
+      (primaryNode?.kind === 'transform' &&
+        primaryNode.config.kind === 'plugin_query')
+    ) {
+      callIds.add(primaryNode.id)
+    }
     for (const aid of entry?.actionIds ?? []) {
       if (graph.nodes[aid]?.kind === 'call') callIds.add(aid)
     }

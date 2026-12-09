@@ -119,6 +119,7 @@ export {
   type SetNode,
   type SlotValue,
   type StringOp,
+  type TemplateInput,
   type TemplateSegment,
   type TransformConfig,
   type TransformNode,
