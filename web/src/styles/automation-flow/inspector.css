@@ -406,66 +406,263 @@
   background: var(--accent-soft);
 }
 
-/* Template Pill Input (visual text + pill interpolator writing canonical <template> XML) */
-.flow-template-input {
+/* Rich-Text Template Editor (FR-AUTO-258, FR-AUTO-259) */
+.flow-template-field {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-height: 40px;
-  padding: 5px 8px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.flow-template-hint {
+  margin: 0;
+  line-height: 1.35;
+}
+
+.flow-template-inputs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.flow-template-input-hash {
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.flow-template-editor-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.flow-template-editor {
+  min-block-size: 64px;
+  padding: 7px 9px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--page);
   color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: 1.5;
+  cursor: text;
 }
 
-.flow-template-input:focus-within {
+.flow-template-editor-wrap.is-disabled .flow-template-editor {
+  opacity: 0.72;
+  background: var(--surface);
+  cursor: default;
+}
+
+.flow-template-editor:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
   border-color: var(--accent);
 }
 
-.flow-template-text {
-  flex: 1 1 64px;
-  min-width: 48px;
-  border: 0;
-  padding: 2px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-md);
+.flow-template-prosemirror {
+  outline: none;
+  min-block-size: 46px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
-.flow-template-text:focus {
-  outline: none;
+.flow-template-prosemirror p {
+  margin: 0;
+}
+
+.flow-template-prosemirror p.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  pointer-events: none;
+  float: inline-start;
+  height: 0;
 }
 
 .flow-template-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
+  gap: 3px;
+  vertical-align: baseline;
+  margin-inline: 1px;
+  padding: 1px 6px;
   border: 1px solid color-mix(in oklab, var(--accent) 45%, var(--border));
   border-radius: var(--radius-pill);
   background: var(--accent-soft);
   color: var(--accent);
   font-size: var(--text-xs);
   font-weight: 600;
+  line-height: 1.35;
+  user-select: none;
+}
+
+.flow-template-chip.is-missing {
+  border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
+  background: color-mix(in oklab, var(--bad-bg) 70%, var(--page));
+  color: var(--bad);
+}
+
+.flow-template-chip.ProseMirror-selectednode {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .flow-template-chip-remove {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
+  min-inline-size: 18px;
+  min-block-size: 18px;
+  margin-inline-end: -3px;
+  padding: 0 2px;
   border: 0;
   border-radius: 50%;
   background: transparent;
   color: inherit;
+  font-size: 13px;
+  line-height: 1;
   cursor: pointer;
+}
+
+.flow-template-chip-remove:hover {
+  background: color-mix(in oklab, currentColor 14%, transparent);
+}
+
+.flow-template-chip-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.flow-template-popover {
+  z-index: var(--z-popover, 60);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-block-size: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--page);
+  box-shadow: var(--shadow);
+}
+
+@supports (position-area: block-end) {
+  .flow-template-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    margin-block-start: 4px;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    min-inline-size: max(220px, anchor-size(width));
+    max-inline-size: min(360px, 90vw);
+  }
+}
+
+@supports not (position-area: block-end) {
+  .flow-template-popover {
+    position: absolute;
+    inset-block-start: calc(100% + 4px);
+    inset-inline-start: 0;
+    min-inline-size: 100%;
+    max-inline-size: min(360px, 90vw);
+  }
+}
+
+.flow-template-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: start;
+  cursor: pointer;
+}
+
+.flow-template-option:hover,
+.flow-template-option.is-active {
+  background: color-mix(in oklab, var(--accent) 12%, var(--surface));
+}
+
+.flow-template-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.flow-template-option-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.flow-template-option-label {
+  font-weight: 650;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.flow-template-option-detail {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow-template-popover-empty {
+  padding: 6px 8px;
+  line-height: 1.4;
+}
+
+.flow-template-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.flow-template-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 24px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in oklab, var(--accent) 35%, var(--border));
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, var(--accent-soft) 65%, var(--page));
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.flow-template-quick-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.flow-template-quick-chip.is-missing {
+  border-color: color-mix(in oklab, var(--bad) 50%, var(--border));
+  background: color-mix(in oklab, var(--bad-bg) 55%, var(--page));
+  color: var(--bad);
+}
+
+.flow-template-quick-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Condition / Filter row cards */
@@ -584,7 +781,9 @@
 /* Coarse pointers (touch): enlarge inspector pill and tab targets (FR-CANVAS-216) */
 @media (pointer: coarse) {
   .flow-data-pill,
-  .flow-mode-tab {
+  .flow-mode-tab,
+  .flow-template-quick-chip,
+  .flow-template-option {
     min-block-size: 36px;
   }
 }
@@ -594,7 +793,11 @@
   .flow-inspector,
   .flow-data-pill,
   .flow-wired-pill-row,
-  .flow-wired-guidance {
+  .flow-wired-guidance,
+  .flow-template-editor,
+  .flow-template-popover,
+  .flow-template-chip,
+  .flow-template-quick-chip {
     border-color: ButtonText;
     background-color: Canvas;
     color: CanvasText;
@@ -602,7 +805,8 @@
   }
 
   .flow-mode-tab[aria-pressed="true"],
-  .flow-inspector button.secondary[aria-pressed="true"] {
+  .flow-inspector button.secondary[aria-pressed="true"],
+  .flow-template-option.is-active {
     border-color: Highlight;
     outline: 2px solid Highlight;
   }

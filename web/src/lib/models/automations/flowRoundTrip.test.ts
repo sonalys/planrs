@@ -4493,4 +4493,348 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       value: 'ALPHA, BETA',
     })
   })
+
+  // FR-AUTO-257 & FR-AUTO-258: Real WASM verification + CRDT round-trip for
+  // guarded `When -> Plugin Query` and dynamic-input Text templates (`input:__add__` + `#Reference`).
+  it('compiles and round-trips guarded Plugin Query (When) and dynamic-input Text templates through real WASM and WasmCrdtDocument (FR-AUTO-257, FR-AUTO-258)', () => {
+    const weatherCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Current weather',
+              params: [{ name: 'city', type: { type: 'string' } }],
+              returns: {
+                type: 'record',
+                fields: {
+                  summary: { type: 'string' },
+                  temp: { type: 'float' },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    writePageProperty(page, DOC, 'City', { type: 'string', value: 'Paris' })
+    writePageProperty(page, DOC, 'Report', { type: 'string', value: '' })
+    const pageProps = propertiesById(page)
+    const statusProp = must(pageProps.find((p) => p.name === 'Status')?.id)
+    const cityProp = must(pageProps.find((p) => p.name === 'City')?.id)
+    const reportProp = must(pageProps.find((p) => p.name === 'Report')?.id)
+
+    const values: ExpressionValues = {
+      variables: [
+        {
+          key: 'prop:status',
+          label: 'Status',
+          description: 'Page property · string',
+          path: ['Properties'],
+          name: 'Status',
+          handle: {
+            kind: 'property',
+            name: 'Status',
+            type: 'string',
+            source: { kind: 'property', label: 'Status' },
+          },
+        },
+        {
+          key: 'prop:city',
+          label: 'City',
+          description: 'Page property · string',
+          path: ['Properties'],
+          name: 'City',
+          handle: {
+            kind: 'property',
+            name: 'City',
+            type: 'string',
+            source: { kind: 'property', label: 'City' },
+          },
+        },
+        {
+          key: 'prop:report',
+          label: 'Report',
+          description: 'Page property · string',
+          path: ['Properties'],
+          name: 'Report',
+          handle: {
+            kind: 'property',
+            name: 'Report',
+            type: 'string',
+            source: { kind: 'property', label: 'Report' },
+          },
+        },
+      ],
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: statusProp },
+          name: 'Status',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:status',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: cityProp },
+          name: 'City',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:city',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: reportProp },
+          name: 'Report',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:report',
+        },
+      ],
+      columns: [],
+    }
+
+    setPluginCatalog(JSON.stringify(weatherCatalog))
+    try {
+      let g = createEmptyFlowGraph('pq-and-tpl', 'rules')
+      g.name = 'Weather summary report'
+      g = updateNode(
+        g,
+        'n1',
+        (n) =>
+          n.kind === 'trigger'
+            ? {
+                ...n,
+                events: [
+                  {
+                    kind: 'schedule',
+                    schedule: scheduleFromTrigger({
+                      kind: 'schedule',
+                      cron: '0 9 * * 1-5',
+                      time_zone: 'UTC',
+                    }),
+                  },
+                ],
+              }
+            : n,
+        values,
+        weatherCatalog,
+      )
+
+      // Schedule Trigger -> Condition (#Status == "Open") -> Plugin Query.gate
+      const cond = must(
+        addNode(g, 'condition', {
+          row: {
+            kind: 'compare',
+            id: 'c0',
+            left: {
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: DOC, property: statusProp },
+              },
+            },
+            operator: 'eq',
+            right: { kind: 'literal', valueType: 'string', value: 'Open' },
+          },
+          values,
+          catalog: weatherCatalog,
+        }),
+      )
+      const pq = must(
+        addNode(cond.graph, 'plugin_query', {
+          transformConfig: {
+            kind: 'plugin_query',
+            pluginAlias: 'weather',
+            functionName: 'current',
+            args: [{ kind: 'empty' }],
+          },
+          values,
+          catalog: weatherCatalog,
+        }),
+      )
+      const cityVal = must(
+        addNode(pq.graph, 'value_source', {
+          ref: { kind: 'page_value', attrs: { doc: DOC, property: cityProp } },
+          values,
+          catalog: weatherCatalog,
+        }),
+      )
+      // Dynamic Text template attaching `city` and `weather.summary` via `input:__add__`
+      const tpl = must(
+        addNode(cityVal.graph, 'value_source', {
+          value: {
+            kind: 'template',
+            segments: [{ kind: 'text', text: '' }],
+            inputs: [],
+          },
+          values,
+          catalog: weatherCatalog,
+        }),
+      )
+      const setReport = must(
+        addNode(tpl.graph, 'set', { values, catalog: weatherCatalog }),
+      )
+
+      g = updateNode(
+        setReport.graph,
+        setReport.nodeId,
+        (n) =>
+          n.kind === 'set'
+            ? { ...n, target: { doc: DOC, property: reportProp } }
+            : n,
+        values,
+        weatherCatalog,
+      )
+      g = connectPorts(
+        g,
+        'n1',
+        'out',
+        cond.nodeId,
+        'gate',
+        values,
+        weatherCatalog,
+      )
+      g = connectPorts(
+        g,
+        cond.nodeId,
+        'out',
+        pq.nodeId,
+        'gate',
+        values,
+        weatherCatalog,
+      )
+      g = connectPorts(
+        g,
+        cityVal.nodeId,
+        'out',
+        pq.nodeId,
+        'arg:0',
+        values,
+        weatherCatalog,
+      )
+      g = connectPorts(
+        g,
+        cityVal.nodeId,
+        'out',
+        tpl.nodeId,
+        'input:__add__',
+        values,
+        weatherCatalog,
+      )
+      g = connectPorts(
+        g,
+        pq.nodeId,
+        'field_out:summary',
+        tpl.nodeId,
+        'input:__add__',
+        values,
+        weatherCatalog,
+      )
+      g = updateNode(
+        g,
+        tpl.nodeId,
+        (n) =>
+          n.kind === 'value_source' && n.value?.kind === 'template'
+            ? {
+                ...n,
+                value: {
+                  ...n.value,
+                  segments: [
+                    { kind: 'input', inputId: 'i1' },
+                    { kind: 'text', text: ': ' },
+                    { kind: 'input', inputId: 'i2' },
+                  ],
+                },
+              }
+            : n,
+        values,
+        weatherCatalog,
+      )
+      g = connectPorts(
+        g,
+        tpl.nodeId,
+        'out',
+        setReport.nodeId,
+        'value',
+        values,
+        weatherCatalog,
+      )
+
+      expect(graphProblems(g, values, weatherCatalog)).toEqual([])
+      const compiled = compileFlowToRules(g, values, weatherCatalog)
+      assertAllDraftXmlCanonical(compiled)
+      expect(compiled.rules).toHaveLength(1)
+      expect(compiled.rules[0].if).toHaveLength(1)
+      const reportAction = compiled.rules[0].actions[0]
+      expect(reportAction.kind).toBe('set')
+      if (reportAction.kind === 'set') {
+        expect(reportAction.value).toContain('<template>')
+        expect(reportAction.value).toContain('weather.current')
+      }
+
+      const stored = automationFromRulesDraft(compiled)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(stored), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      const labels = automationLabels(handles)
+      const report = JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(stored),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(labels),
+          '[]',
+        ),
+      ) as AutomationReport
+      expect(report.problems).toEqual([])
+      expect(report.listing).toContain('weather.current')
+
+      // Persist in WasmCrdtDocument and hydrate losslessly
+      page.setAutomation(g.id, JSON.stringify(stored))
+      const persisted = must(
+        parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
+      )
+      const loadedDraft = rulesDraftFromAutomation(g.id, persisted)
+      const hydrated = hydrateFlowGraph(
+        loadedDraft,
+        values,
+        undefined,
+        weatherCatalog,
+      )
+      expect(
+        hydrated.edges.some(
+          (e) =>
+            e.kind === 'bool' &&
+            e.fromNodeId === cond.nodeId &&
+            e.toNodeId === pq.nodeId &&
+            e.toPortId === 'gate',
+        ),
+      ).toBe(true)
+      const hydratedTpl = hydrated.nodes[tpl.nodeId]
+      expect(hydratedTpl.kind).toBe('value_source')
+      if (
+        hydratedTpl.kind === 'value_source' &&
+        hydratedTpl.value?.kind === 'template'
+      ) {
+        expect(hydratedTpl.value.inputs?.map((i) => i.id)).toEqual(['i1', 'i2'])
+        expect(hydratedTpl.value.segments).toEqual([
+          { kind: 'input', inputId: 'i1' },
+          { kind: 'text', text: ': ' },
+          { kind: 'input', inputId: 'i2' },
+        ])
+      }
+    } finally {
+      setPluginCatalog('{"plugins":[]}')
+    }
+  })
 })

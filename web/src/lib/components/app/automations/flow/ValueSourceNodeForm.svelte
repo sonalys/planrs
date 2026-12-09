@@ -17,6 +17,7 @@
   import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import { referencesState } from '@/lib/app/page/references.svelte'
   import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import ValueTreePicker from '@/lib/components/app/automations/ValueTreePicker.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
@@ -47,7 +48,8 @@
   import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
   import FlowRefText from './FlowRefText.svelte'
   import type { FlowExpressionContext } from './SlotValueField.svelte'
-  import TemplatePillInput from './TemplatePillInput.svelte'
+  import TemplatePillInput, { type TemplateInputItem } from './TemplatePillInput.svelte'
+  import TransformWiredPortPill from './TransformWiredPortPill.svelte'
 
   interface Props {
     node: ValueSourceNode
@@ -139,9 +141,17 @@
         recordType: undefined,
       })
     } else if (mode === 'template') {
+      const seedText =
+        node.value?.kind === 'literal' && typeof node.value.value === 'string'
+          ? node.value.value
+          : ''
       emitNode({
         ...node,
-        value: { kind: 'template', segments: [{ kind: 'text', text: '' }] },
+        value: {
+          kind: 'template',
+          segments: [{ kind: 'text', text: seedText }],
+          inputs: [],
+        },
         recordType: undefined,
       })
     } else if (mode === 'clear') {
@@ -190,13 +200,13 @@
     emitNode({ ...node, recordType: undefined })
   }
 
-  function wiredField(key: string): {
+  function wiredInput(portId: string): {
     edgeId: string
     fromNodeId: string
     label: string
     type: DslType
   } | null {
-    const edge = incomingDataEdge(graph, node.id, `field:${key}`)
+    const edge = incomingDataEdge(graph, node.id, portId)
     if (!edge) return null
     const fromNode = graph.nodes[edge.fromNodeId]
     if (!fromNode) return null
@@ -214,6 +224,29 @@
             : edge.fromNodeId
     return { edgeId: edge.id, fromNodeId: edge.fromNodeId, label, type: ty }
   }
+
+  function wiredField(key: string): {
+    edgeId: string
+    fromNodeId: string
+    label: string
+    type: DslType
+  } | null {
+    return wiredInput(`field:${key}`)
+  }
+
+  const templateInputItems = $derived.by<TemplateInputItem[]>(() => {
+    if (node.value?.kind !== 'template') return []
+    return (node.value.inputs ?? []).map((inp) => {
+      const wired = wiredInput(`input:${inp.id}`)
+      return {
+        id: inp.id,
+        key: inp.key,
+        type: wired?.type ?? null,
+        wired: wired !== null,
+        sourceLabel: wired?.label,
+      }
+    })
+  })
 
   function handleTreePick(key: string): void {
     const found = values.values.find((v) => v.node === 'value' && v.key === key)
@@ -456,16 +489,130 @@
       {onrequestvalue}
     />
   {:else if activeMode === 'template' && node.value?.kind === 'template'}
+    {@const tpl = node.value}
+    {@const tplInputs = tpl.inputs ?? []}
     <div class="flow-field">
-      <span class="flow-field-label">Text template</span>
+      <div class="flow-inspector-section-head">
+        <span class="flow-field-label">Attached Inputs</span>
+        {#if !disabled && onrequestvalue}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={(event) => onrequestvalue('input:__add__', event.currentTarget)}
+          >
+            <Icon name="plus" size={12} /> Connect input
+          </button>
+        {/if}
+      </div>
+
+      {#if tplInputs.length > 0}
+        <div class="flow-template-inputs-list">
+          {#each tplInputs as inp, idx (inp.id)}
+            {@const wiredPort = wiredInput(`input:${inp.id}`)}
+            <div class="flow-object-field-card">
+              <div class="flow-object-field-head">
+                <span class="flow-template-input-hash" aria-hidden="true">#</span>
+                <label for={`${uid}-tpl-in-${inp.id}`} class="visually-hidden">
+                  Input {idx + 1} name
+                </label>
+                <input
+                  id={`${uid}-tpl-in-${inp.id}`}
+                  type="text"
+                  {disabled}
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck={false}
+                  placeholder="input_name"
+                  value={inp.key}
+                  aria-label={`Input ${idx + 1} name`}
+                  oninput={(e) => {
+                    const nextInputs = tplInputs.map((item) =>
+                      item.id === inp.id ? { ...item, key: e.currentTarget.value } : item,
+                    )
+                    emitNode({
+                      ...node,
+                      value: { ...tpl, inputs: nextInputs },
+                    })
+                  }}
+                />
+                {#if !disabled}
+                  <button
+                    type="button"
+                    class="flow-node-action-btn danger"
+                    aria-label={`Remove input ${inp.key || idx + 1}`}
+                    title="Remove input"
+                    onclick={() => {
+                      const nextInputs = tplInputs.filter((item) => item.id !== inp.id)
+                      const nextSegments = tpl.segments.filter(
+                        (seg) => !(seg.kind === 'input' && seg.inputId === inp.id),
+                      )
+                      emitNode({
+                        ...node,
+                        value: {
+                          ...tpl,
+                          inputs: nextInputs,
+                          segments:
+                            nextSegments.length > 0
+                              ? nextSegments
+                              : [{ kind: 'text', text: '' }],
+                        },
+                      })
+                    }}
+                  >
+                    <Icon name="trash" size={12} />
+                  </button>
+                {/if}
+              </div>
+
+              {#if wiredPort}
+                <TransformWiredPortPill
+                  wired={wiredPort}
+                  portLabel={`#${inp.key || inp.id}`}
+                  {disabled}
+                  {onselectnode}
+                  {ondisconnect}
+                />
+              {:else}
+                <div class="flow-wired-pill-row incompatible">
+                  <span class="muted small">Not connected</span>
+                  {#if !disabled && onrequestvalue}
+                    <button
+                      type="button"
+                      class="secondary small"
+                      onclick={(event) => onrequestvalue(`input:${inp.id}`, event.currentTarget)}
+                    >
+                      <Icon name="plus" size={12} /> Connect
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    <div class="flow-field">
+      <label for={`${uid}-tpl-editor`}>Text template</label>
       <TemplatePillInput
-        segments={node.value.segments}
+        id={`${uid}-tpl-editor`}
+        segments={tpl.segments}
+        inputs={templateInputItems}
         {values}
         {graph}
         {pills}
         {disabled}
         ariaLabel="Text template"
-        onchange={(segments) => emitNode({ ...node, value: { kind: 'template', segments } })}
+        onchange={(segments) =>
+          emitNode({
+            ...node,
+            value: {
+              kind: 'template',
+              segments,
+              inputs: tplInputs,
+            },
+          })}
       />
     </div>
   {:else if activeMode === 'clear'}

@@ -163,11 +163,12 @@ export function bridgeStepsBetween(
     return null
   }
 
-  const isActionNode =
+  const isGateTarget =
     toNode.kind === 'set' ||
     toNode.kind === 'append' ||
     toNode.kind === 'for_each' ||
-    toNode.kind === 'call'
+    toNode.kind === 'call' ||
+    (toNode.kind === 'transform' && toNode.config.kind === 'plugin_query')
   const isValidBoolTarget =
     (toNode.kind === 'logic_gate' &&
       (toPortId === 'in:add' || /^in:\d+$/.test(toPortId)) &&
@@ -176,7 +177,7 @@ export function bridgeStepsBetween(
         toPortId === 'in:add' &&
         incomingBoolEdges(graph, toNode.id).length >= 1
       )) ||
-    (isActionNode && toPortId === 'gate')
+    (isGateTarget && toPortId === 'gate')
   if (!isValidBoolTarget) return null
 
   const sourceType = resolveValueRefType(srcRef, graph, values, catalog)
@@ -233,7 +234,8 @@ function sharedBridgeBlockReason(
     ((toNode.kind === 'set' ||
       toNode.kind === 'append' ||
       toNode.kind === 'for_each' ||
-      toNode.kind === 'call') &&
+      toNode.kind === 'call' ||
+      (toNode.kind === 'transform' && toNode.config.kind === 'plugin_query')) &&
       toPortId === 'gate')
   if (
     isBoolTarget &&
@@ -799,15 +801,17 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         catalog,
       )
       if (check.ok) {
-        host.onConnectPorts(
-          pendingConnect.fromNodeId,
-          pendingConnect.fromPortId,
-          nodeId,
-          port.id,
-        )
         host.setPendingConnect(null)
         host.clearWireNotice()
-        host.announce('Connected blocks')
+        if (!check.noop) {
+          host.onConnectPorts(
+            pendingConnect.fromNodeId,
+            pendingConnect.fromPortId,
+            nodeId,
+            port.id,
+          )
+          host.announce('Connected blocks')
+        }
         return
       }
       const bridgeSteps = bridgeStepsBetween(
@@ -1111,14 +1115,16 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
               catalog,
             )
             if (check.ok) {
-              host.onConnectPorts(
-                drag.anchorNodeId,
-                drag.anchorPortId,
-                hit.nodeId,
-                hit.portId,
-              )
               host.clearWireNotice()
-              host.announce('Connected blocks')
+              if (!check.noop) {
+                host.onConnectPorts(
+                  drag.anchorNodeId,
+                  drag.anchorPortId,
+                  hit.nodeId,
+                  hit.portId,
+                )
+                host.announce('Connected blocks')
+              }
             } else {
               const bridgeSteps = bridgeStepsBetween(
                 graph,
@@ -1195,14 +1201,16 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
               catalog,
             )
             if (check.ok) {
-              host.onConnectPorts(
-                hit.nodeId,
-                hit.portId,
-                drag.anchorNodeId,
-                drag.anchorPortId,
-              )
               host.clearWireNotice()
-              host.announce('Connected blocks')
+              if (!check.noop) {
+                host.onConnectPorts(
+                  hit.nodeId,
+                  hit.portId,
+                  drag.anchorNodeId,
+                  drag.anchorPortId,
+                )
+                host.announce('Connected blocks')
+              }
             } else {
               host.showWireNotice(check.reason)
             }

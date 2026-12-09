@@ -144,7 +144,9 @@ export function cardCategory(
 
 export function cardVariant(node: FlowNode): 'standard' | 'value' | 'gate' {
   if (node.kind === 'value_source') {
-    return node.value?.kind === 'record' ? 'standard' : 'value'
+    return node.value?.kind === 'record' || node.value?.kind === 'template'
+      ? 'standard'
+      : 'value'
   }
   if (node.kind === 'logic_gate') return 'gate'
   return 'standard'
@@ -159,7 +161,7 @@ export function cardIcon(graph: FlowGraph, node: FlowNode): FlowIconName {
     case 'formula_source':
       return 'formula'
     case 'value_source':
-      return 'value'
+      return node.value?.kind === 'template' ? 'text' : 'value'
     case 'condition':
       return 'condition'
     case 'logic_gate':
@@ -198,7 +200,7 @@ export function nodeKindLabel(graph: FlowGraph, node: FlowNode): string {
     case 'formula_source':
       return 'Formula'
     case 'value_source':
-      return 'Value'
+      return node.value?.kind === 'template' ? 'Template' : 'Value'
     case 'condition':
       return 'Condition'
     case 'logic_gate':
@@ -393,7 +395,11 @@ export function cardOutputTypeLabel(
   // FR-AUTO-252: multi-port cards (Transforms, Plugin Queries, and Record Value blocks)
   // already display output types on their right-hand ports; keep compact type badges
   // only on compact single-row Value cards.
-  if (node.kind === 'value_source' && node.value?.kind !== 'record') {
+  if (
+    node.kind === 'value_source' &&
+    node.value?.kind !== 'record' &&
+    node.value?.kind !== 'template'
+  ) {
     return compactTypeLabel(
       resolveValueSourceType(node, graph, values, catalog),
     )
@@ -409,7 +415,11 @@ export function cardOutputTypeTitle(
 ): string | null {
   if (node.kind === 'trigger')
     return cardOutputTypeLabel(graph, values, catalog, node)
-  if (node.kind === 'value_source' && node.value?.kind !== 'record') {
+  if (
+    node.kind === 'value_source' &&
+    node.value?.kind !== 'record' &&
+    node.value?.kind !== 'template'
+  ) {
     return flowTypeLabel(resolveValueSourceType(node, graph, values, catalog))
   }
   return null

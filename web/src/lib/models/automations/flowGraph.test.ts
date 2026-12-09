@@ -2245,11 +2245,12 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(
       pg.edges.some((e) => e.toNodeId === pq.nodeId && e.toPortId === 'arg:0'),
     ).toBe(false)
+    // FR-AUTO-257: top-level 0-arg plugin_query exposes ONLY `gate` (When) and zero `arg:*` ports
     expect(
-      computeNodePorts(pg.nodes[pq.nodeId], pg, values, zeroArgCatalog).filter(
-        (p) => p.side === 'in',
-      ),
-    ).toHaveLength(0)
+      computeNodePorts(pg.nodes[pq.nodeId], pg, values, zeroArgCatalog)
+        .filter((p) => p.side === 'in')
+        .map((p) => p.id),
+    ).toEqual(['gate'])
 
     // 3. P1-7: Condition reconciling to unary op (`is_true`) AND date_calc switching to `since_now` prune orphan wires
     let cg = createEmptyFlowGraph('orphan-prune', 'rules')
@@ -4736,5 +4737,659 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         expect(triggerYs.has(node.pos.y)).toBe(false)
       }
     }
+  })
+})
+
+describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic String template inputs & arrow deduplication', () => {
+  const weatherCatalog: PluginCatalog = {
+    plugins: [
+      {
+        alias: 'weather',
+        name: 'Weather',
+        functions: [
+          {
+            name: 'current',
+            wit_name: 'current',
+            kind: 'query',
+            about: 'Current weather for city',
+            params: [{ name: 'city', type: { type: 'string' } }],
+            returns: {
+              type: 'record',
+              fields: { summary: { type: 'string' }, temp: { type: 'float' } },
+            },
+          },
+        ],
+      },
+    ],
+  }
+
+  // FR-AUTO-257
+  it('exposes When (gate) on top-level plugin_query (not inside map_list), enforces FR-AUTO-133, offers bool wire-drop, inherits guards on compile, tidies cleanly, and round-trips', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('pq-when', 'rules')
+    const trigId = 'n1'
+    g = updateNode(
+      g,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: scheduleFromTrigger({
+                    kind: 'schedule',
+                    cron: '0 8 * * 1-5',
+                    time_zone: 'UTC',
+                  }),
+                },
+              ],
+            }
+          : n,
+      values,
+      weatherCatalog,
+    )
+
+    // 1. Bool wire-drop from scheduled Trigger offers `Plugin Query` wired into `gate`
+    const boolSteps = droppableStepsForPort(
+      g,
+      trigId,
+      'out',
+      'out',
+      values,
+      weatherCatalog,
+    )
+    const pqStep = boolSteps.find((s) => s.id === 'drop:plugin_query:gate')
+    expect(pqStep).toBeDefined()
+    expect(pqStep?.disabledReason).toBeNull()
+    const dropped = must(
+      createNodeFromWireDrop(
+        g,
+        trigId,
+        'out',
+        'out',
+        must(pqStep),
+        { x: 360, y: 40 },
+        values,
+        weatherCatalog,
+      ),
+    )
+    g = dropped.graph
+    const pqId = dropped.nodeId
+
+    // Top-level plugin_query puts `gate` (When) at row 0 and shifts `arg:0` cleanly below it
+    const pqPorts = computeNodePorts(
+      g.nodes[pqId],
+      g,
+      values,
+      weatherCatalog,
+    ).filter((p) => p.side === 'in')
+    expect(pqPorts.map((p) => p.id)).toEqual(['gate', 'arg:0'])
+    expect(pqPorts[0].label).toBe('When')
+    expect(pqPorts[0].kind).toBe('bool')
+    expect(pqPorts[1].offsetY).toBeGreaterThan(pqPorts[0].offsetY)
+
+    // Verify `map_list` keeps plugin_query pure (zero `gate` port per FR-AUTO-254)
+    const mapRes = must(
+      addNode(g, 'map_list', { values, catalog: weatherCatalog }),
+    )
+    const innerPq = must(
+      addNode(mapRes.graph, 'plugin_query', {
+        parentLoopId: mapRes.nodeId,
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    expect(
+      computeNodePorts(
+        innerPq.graph.nodes[innerPq.nodeId],
+        innerPq.graph,
+        values,
+        weatherCatalog,
+      ).some((p) => p.id === 'gate'),
+    ).toBe(false)
+
+    // 2. FR-AUTO-133: value-change trigger wired into `plugin_query.gate` is refused + flagged if pre-existing
+    const valTrig = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_STATUS },
+            event: 'changed',
+          },
+        ],
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    const badCheck = canConnectPorts(
+      valTrig.graph,
+      valTrig.nodeId,
+      'out',
+      pqId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    expect(badCheck.ok).toBe(false)
+    if (!badCheck.ok) {
+      expect(badCheck.reason).toContain('scheduled trigger')
+    }
+    const mutatedToValueTrig = updateNode(
+      g,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+      weatherCatalog,
+    )
+    const diagProblems = graphProblems(
+      mutatedToValueTrig,
+      values,
+      weatherCatalog,
+    )
+    expect(
+      diagProblems.some(
+        (p) =>
+          p.nodeId === pqId && p.message.includes('scheduled trigger'),
+      ),
+    ).toBe(true)
+    const highlights = errorHighlightsForGraph(
+      mutatedToValueTrig,
+      diagProblems,
+      [],
+      values,
+    )
+    expect(highlights.nodeIds.has(pqId)).toBe(true)
+    expect(highlights.edgeIds.size).toBeGreaterThan(0)
+
+    // 3. Guard inheritance: `Schedule Trigger -> Condition -> PQ.gate` + `PQ.field_out:summary -> Set.value`
+    //    (even when Set has NO direct `bool` edge from Trigger/Condition!)
+    g = disconnectEdge(
+      g,
+      must(g.edges.find((e) => e.toNodeId === pqId && e.toPortId === 'gate')).id,
+      values,
+      weatherCatalog,
+    )
+    const cond = must(
+      addNode(g, 'condition', {
+        row: {
+          kind: 'compare',
+          id: 'c1',
+          left: {
+            kind: 'ref',
+            ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+          },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Open' },
+        },
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    g = connectPorts(cond.graph, trigId, 'out', cond.nodeId, 'gate', values, weatherCatalog)
+    g = connectPorts(g, cond.nodeId, 'out', pqId, 'gate', values, weatherCatalog)
+    g = updateNode(
+      g,
+      pqId,
+      (n) =>
+        n.kind === 'transform' && n.config.kind === 'plugin_query'
+          ? {
+              ...n,
+              config: {
+                ...n.config,
+                args: [{ kind: 'literal', valueType: 'string', value: 'Paris' }],
+              },
+            }
+          : n,
+      values,
+      weatherCatalog,
+    )
+    const setAct = must(addNode(g, 'set', { values, catalog: weatherCatalog }))
+    g = updateNode(
+      setAct.graph,
+      setAct.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TITLE } }
+          : n,
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      pqId,
+      'field_out:summary',
+      setAct.nodeId,
+      'value',
+      values,
+      weatherCatalog,
+    )
+
+    // Trigger reachability includes `trigId` through `PQ.gate`
+    expect(upstreamTriggerIds(g, pqId)).toEqual([trigId])
+    const compiled = compileFlowWithMap(g, values, weatherCatalog)
+    expect(compiled.draft.rules).toHaveLength(1)
+    expect(compiled.draft.rules[0].if).toHaveLength(1)
+    expect(compiled.draft.rules[0].if[0]).toContain('&quot;Open&quot;')
+    expect(compiled.draft.rules[0].actions).toHaveLength(1)
+
+    // Also when Trigger wires directly to `Set.gate` too, guard is inherited WITHOUT duplicating rules/guards
+    const gAlsoDirect = connectPorts(
+      g,
+      trigId,
+      'out',
+      setAct.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    const compiledDirect = compileFlowWithMap(
+      gAlsoDirect,
+      values,
+      weatherCatalog,
+    )
+    expect(compiledDirect.draft.rules).toHaveLength(1)
+    expect(compiledDirect.draft.rules[0].if).toHaveLength(1)
+
+    // When `Condition` ALSO wires to `Set.gate`, guard is deduplicated cleanly
+    const gBothCond = connectPorts(
+      g,
+      cond.nodeId,
+      'out',
+      setAct.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    expect(
+      compileFlowWithMap(gBothCond, values, weatherCatalog).draft.rules[0].if,
+    ).toHaveLength(1)
+
+    // 4. Tidy layout places Trigger -> Condition -> PQ -> Set cleanly left-to-right
+    const tidied = tidyFlowLayout(g, values, weatherCatalog)
+    expect(tidied.nodes[trigId].pos.x).toBeLessThan(tidied.nodes[cond.nodeId].pos.x)
+    expect(tidied.nodes[cond.nodeId].pos.x).toBeLessThan(tidied.nodes[pqId].pos.x)
+    expect(tidied.nodes[pqId].pos.x).toBeLessThan(tidied.nodes[setAct.nodeId].pos.x)
+
+    // 5. Lossless StoredFlowGraph round-trip preserves `When` wire on `plugin_query`
+    const stored = must(serializeFlowGraph(g))
+    const restored = deserializeFlowGraph(
+      stored,
+      g.id,
+      g.name,
+      g.enabled,
+      [],
+      values,
+      weatherCatalog,
+    )
+    expect(
+      restored.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === cond.nodeId &&
+          e.toNodeId === pqId &&
+          e.toPortId === 'gate',
+      ),
+    ).toBe(true)
+  })
+
+  // FR-AUTO-258
+  it('supports Compose-style dynamic + Drop input ports on Text template blocks, live rename, pruning vs diagnostics, compilation, and serialization', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('tpl-dynamic', 'rules')
+    const trigId = 'n1'
+    g = updateNode(
+      g,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+
+    const vStatus = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const vTotal = must(
+      addNode(vStatus.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TOTAL } },
+        values,
+      }),
+    )
+
+    // Wire-drop from data output onto empty canvas offers `Text Template` and wires into `input:__add__` -> `input:i1`
+    const dataSteps = droppableStepsForPort(
+      vTotal.graph,
+      vStatus.nodeId,
+      'out',
+      'out',
+      values,
+    )
+    const tplStep = dataSteps.find((s) => s.id === 'drop:template')
+    expect(tplStep).toBeDefined()
+    const droppedTpl = must(
+      createNodeFromWireDrop(
+        vTotal.graph,
+        vStatus.nodeId,
+        'out',
+        'out',
+        must(tplStep),
+        { x: 360, y: 200 },
+        values,
+      ),
+    )
+    g = droppedTpl.graph
+    const tplId = droppedTpl.nodeId
+
+    // Attach second input (`#Total` float) onto persistent `+ Drop input` port
+    g = connectPorts(g, vTotal.nodeId, 'out', tplId, 'input:__add__', values)
+
+    const tplPorts = computeNodePorts(g.nodes[tplId], g, values)
+    expect(tplPorts.filter((p) => p.side === 'in').map((p) => p.id)).toEqual([
+      'input:__add__',
+      'input:i1',
+      'input:i2',
+    ])
+    expect(tplPorts.find((p) => p.id === 'input:i1')?.editable).toBe(true)
+    expect(tplPorts.find((p) => p.id === 'input:i2')?.editable).toBe(true)
+    expect(tplPorts.filter((p) => p.side === 'out').map((p) => p.id)).toEqual([
+      'out',
+    ])
+
+    // Author template using `{ kind: 'input', inputId }` chips & rename `i1` -> `state`
+    g = updateNode(
+      g,
+      tplId,
+      (n) =>
+        n.kind === 'value_source' && n.value?.kind === 'template'
+          ? {
+              ...n,
+              value: {
+                kind: 'template',
+                inputs: (n.value.inputs ?? []).map((inp) =>
+                  inp.id === 'i1' ? { ...inp, key: 'state' } : inp,
+                ),
+                segments: [
+                  { kind: 'text', text: 'Status=' },
+                  { kind: 'input', inputId: 'i1' },
+                  { kind: 'text', text: ' total=' },
+                  { kind: 'input', inputId: 'i2' },
+                ],
+              },
+            }
+          : n,
+      values,
+    )
+    expect(nodeSummary(g.nodes[tplId], values, g)).toBe(
+      'Status=#state total=#total',
+    )
+
+    // Wire template output into Set Value and compile to canonical `<template>` XML
+    const setAct = must(addNode(g, 'set', { afterNodeId: trigId, values }))
+    g = updateNode(
+      setAct.graph,
+      setAct.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TITLE } }
+          : n,
+      values,
+    )
+    g = connectPorts(g, tplId, 'out', setAct.nodeId, 'value', values)
+
+    const compiled = compileFlowWithMap(g, values, null)
+    expect(compiled.draft.rules).toHaveLength(1)
+    const firstAction = compiled.draft.rules[0].actions[0]
+    expect(firstAction.kind).toBe('set')
+    if (firstAction.kind === 'set') {
+      expect(firstAction.value).toContain('<template>Status=')
+      expect(firstAction.value).toContain(PROP_STATUS)
+      expect(firstAction.value).toContain(PROP_TOTAL)
+    }
+    expect(graphProblems(g, values)).toEqual([])
+
+    // Disconnecting a REFERENCED input retains the input port & emits actionable diagnostic
+    const i2Edge = must(
+      g.edges.find((e) => e.toNodeId === tplId && e.toPortId === 'input:i2'),
+    )
+    const gUnwiredRef = disconnectEdge(g, i2Edge.id, values)
+    expect(
+      gUnwiredRef.nodes[tplId].kind === 'value_source' &&
+        gUnwiredRef.nodes[tplId].value?.kind === 'template' &&
+        gUnwiredRef.nodes[tplId].value.inputs?.some((i) => i.id === 'i2'),
+    ).toBe(true)
+    expect(
+      graphProblems(gUnwiredRef, values).some(
+        (p) =>
+          p.nodeId === tplId &&
+          p.message.includes('connect a value to "#total"'),
+      ),
+    ).toBe(true)
+
+    // Disconnecting an UNREFERENCED input auto-prunes it cleanly (like Compose FR-AUTO-246)
+    const vExtra = must(
+      addNode(g, 'value_source', {
+        value: { kind: 'literal', valueType: 'string', value: 'extra' },
+        values,
+      }),
+    )
+    const gWithExtra = connectPorts(
+      vExtra.graph,
+      vExtra.nodeId,
+      'out',
+      tplId,
+      'input:__add__',
+      values,
+    )
+    const extraEdge = must(
+      gWithExtra.edges.find(
+        (e) => e.fromNodeId === vExtra.nodeId && e.toNodeId === tplId,
+      ),
+    )
+    const gAfterPrune = disconnectEdge(gWithExtra, extraEdge.id, values)
+    expect(
+      gAfterPrune.nodes[tplId].kind === 'value_source' &&
+        gAfterPrune.nodes[tplId].value?.kind === 'template'
+        ? gAfterPrune.nodes[tplId].value.inputs?.map((i) => i.id)
+        : [],
+    ).toEqual(['i1', 'i2'])
+
+    // Serialization strips ephemeral `resolvedInputs` and round-trips `inputs` & `{ kind: 'input' }` losslessly
+    const stored = must(serializeFlowGraph(g))
+    const rawTplData = stored.nodes.find((n) => n.id === tplId)?.data as Record<
+      string,
+      unknown
+    >
+    const rawVal = rawTplData.value as Record<string, unknown>
+    expect(rawVal.resolvedInputs).toBeUndefined()
+    const restored = deserializeFlowGraph(
+      stored,
+      g.id,
+      g.name,
+      g.enabled,
+      [],
+      values,
+    )
+    expect(restored.nodes[tplId]).toEqual(g.nodes[tplId])
+  })
+
+  // FR-AUTO-260
+  it('deduplicates repeated arrows as silent no-ops on Compose, String template, Logic Gate, and When ports while allowing distinct named ports', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('dedupe-wires', 'rules')
+    const trigId = 'n1'
+
+    const vStatus = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const vTitle = must(
+      addNode(vStatus.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TITLE } },
+        values,
+      }),
+    )
+    const vNum = must(
+      addNode(vTitle.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TOTAL } },
+        values,
+      }),
+    )
+
+    // 1. Compose (`object_transform`): dropping same source onto `field:__add__` twice is a silent no-op (no `status_2`)
+    const compose = must(addNode(vNum.graph, 'compose', { values }))
+    g = connectPorts(
+      compose.graph,
+      vStatus.nodeId,
+      'out',
+      compose.nodeId,
+      'field:__add__',
+      values,
+    )
+    const composeDupCheck = canConnectPorts(
+      g,
+      vStatus.nodeId,
+      'out',
+      compose.nodeId,
+      'field:__add__',
+      values,
+    )
+    expect(composeDupCheck).toEqual({ ok: true, noop: true })
+    const gAfterComposeDup = connectPorts(
+      g,
+      vStatus.nodeId,
+      'out',
+      compose.nodeId,
+      'field:__add__',
+      values,
+    )
+    expect(gAfterComposeDup).toBe(g)
+    // Distinct existing field port (`field:f2`) STILL allows intentional wiring of the same source
+    g = connectPorts(g, vTitle.nodeId, 'out', compose.nodeId, 'field:__add__', values)
+    const distinctFieldCheck = canConnectPorts(
+      g,
+      vStatus.nodeId,
+      'out',
+      compose.nodeId,
+      'field:f2',
+      values,
+    )
+    expect(distinctFieldCheck).toEqual({ ok: true })
+    // Re-wiring exact same `(vStatus:out -> compose:field:f1)` is a silent no-op
+    expect(
+      canConnectPorts(g, vStatus.nodeId, 'out', compose.nodeId, 'field:f1', values),
+    ).toEqual({ ok: true, noop: true })
+
+    // 2. Text template: dropping same source onto `input:__add__` twice is a silent no-op (no `status_2`)
+    const tpl = must(
+      addNode(g, 'value_source', {
+        value: {
+          kind: 'template',
+          segments: [{ kind: 'text', text: '' }],
+          inputs: [],
+        },
+        values,
+      }),
+    )
+    g = connectPorts(
+      tpl.graph,
+      vStatus.nodeId,
+      'out',
+      tpl.nodeId,
+      'input:__add__',
+      values,
+    )
+    expect(
+      canConnectPorts(
+        g,
+        vStatus.nodeId,
+        'out',
+        tpl.nodeId,
+        'input:__add__',
+        values,
+      ),
+    ).toEqual({ ok: true, noop: true })
+    expect(
+      connectPorts(
+        g,
+        vStatus.nodeId,
+        'out',
+        tpl.nodeId,
+        'input:__add__',
+        values,
+      ),
+    ).toBe(g)
+
+    // 3. Logic Gate: wiring same source onto `in:add` or `in:1` when already wired to `in:0` is a silent no-op
+    const cond = must(addNode(g, 'condition', { values }))
+    const gate = must(addNode(cond.graph, 'logic_gate', { gateOp: 'and', values }))
+    g = connectPorts(gate.graph, cond.nodeId, 'out', gate.nodeId, 'in:0', values)
+    expect(
+      canConnectPorts(g, cond.nodeId, 'out', gate.nodeId, 'in:add', values),
+    ).toEqual({ ok: true, noop: true })
+    expect(
+      canConnectPorts(g, cond.nodeId, 'out', gate.nodeId, 'in:1', values),
+    ).toEqual({ ok: true, noop: true })
+    expect(
+      connectPorts(g, cond.nodeId, 'out', gate.nodeId, 'in:add', values),
+    ).toBe(g)
+    expect(connectNodes(g, cond.nodeId, gate.nodeId, undefined, values)).toBe(g)
+
+    // 4. Multi-arity `When` (`gate`) port: wiring same Trigger twice is a silent no-op
+    const setAct = must(addNode(g, 'set', { afterNodeId: trigId, values }))
+    g = setAct.graph
+    expect(
+      canConnectPorts(g, trigId, 'out', setAct.nodeId, 'gate', values),
+    ).toEqual({ ok: true, noop: true })
+    expect(connectPorts(g, trigId, 'out', setAct.nodeId, 'gate', values)).toBe(g)
+
+    // 5. Math node: wiring same numeric source to BOTH `left` and `right` (distinct named ports) STILL works!
+    const math = must(addNode(g, 'math', { values }))
+    g = connectPorts(math.graph, vNum.nodeId, 'out', math.nodeId, 'left', values)
+    expect(
+      canConnectPorts(g, vNum.nodeId, 'out', math.nodeId, 'right', values),
+    ).toEqual({ ok: true })
+    const gBothMath = connectPorts(
+      g,
+      vNum.nodeId,
+      'out',
+      math.nodeId,
+      'right',
+      values,
+    )
+    expect(
+      gBothMath.edges.filter(
+        (e) => e.fromNodeId === vNum.nodeId && e.toNodeId === math.nodeId,
+      ),
+    ).toHaveLength(2)
   })
 })

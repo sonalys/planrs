@@ -212,6 +212,7 @@
       }
       if (
         target.kind === 'call' ||
+        (target.kind === 'transform' && target.config.kind === 'plugin_query') ||
         (target.kind === 'for_each' &&
           target.bodyNodeIds.some((bid) => graph.nodes[bid]?.kind === 'call'))
       ) {
@@ -325,7 +326,7 @@
       case 'formula_source':
         return 'formula'
       case 'value_source':
-        return 'value'
+        return n.value?.kind === 'template' ? 'text' : 'value'
       case 'condition':
         return 'condition'
       case 'logic_gate':

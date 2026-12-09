@@ -59,14 +59,20 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
       return { events: node.events }
     case 'formula_source':
       return { watches: node.watches }
-    case 'value_source':
+    case 'value_source': {
+      let cleanValue = node.value
+      if (cleanValue?.kind === 'template' && 'resolvedInputs' in cleanValue) {
+        const { resolvedInputs: _drop, ...rest } = cleanValue
+        cleanValue = rest
+      }
       return {
         ref: node.ref,
-        ...(node.value !== undefined ? { value: node.value } : {}),
+        ...(cleanValue !== undefined ? { value: cleanValue } : {}),
         ...(node.recordType !== undefined
           ? { recordType: node.recordType }
           : {}),
       }
+    }
     case 'condition':
       return { row: node.row }
     case 'logic_gate':

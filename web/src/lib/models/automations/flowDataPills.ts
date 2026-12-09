@@ -652,13 +652,15 @@ export function compatibleDataPillsForPort(
     }
 
     // Confirm existing canvas nodes satisfy all live port-wiring checks (cycles, scope, etc.)
+    const isDynamicAddPort =
+      portId === 'field:__add__' || portId === 'input:__add__'
     if (pill.ref.kind === 'transform_output') {
       const fromPortId = pill.ref.column
         ? `col_out:${pill.ref.column}`
         : pill.ref.field
           ? `field_out:${pill.ref.field}`
           : 'out'
-      return canConnectPorts(
+      const check = canConnectPorts(
         graph,
         pill.ref.nodeId,
         fromPortId,
@@ -666,14 +668,15 @@ export function compatibleDataPillsForPort(
         portId,
         values,
         catalog,
-      ).ok
+      )
+      return isDynamicAddPort ? check.ok && !check.noop : check.ok
     }
     if (
       pill.ref.kind === 'call_result' &&
       !pill.ref.field &&
       pill.sourceNodeId
     ) {
-      return canConnectPorts(
+      const check = canConnectPorts(
         graph,
         pill.sourceNodeId,
         'result',
@@ -681,7 +684,8 @@ export function compatibleDataPillsForPort(
         portId,
         values,
         catalog,
-      ).ok
+      )
+      return isDynamicAddPort ? check.ok && !check.noop : check.ok
     }
 
     return true
@@ -786,6 +790,7 @@ export function valueCreateOptionsForPort(
           slotValue: {
             kind: 'template',
             segments: [{ kind: 'text', text: '' }],
+            inputs: [],
           },
         },
         keywords: 'create new string text template interpolate inline',
@@ -929,6 +934,7 @@ export function valueCreateOptionsForPort(
             slotValue: {
               kind: 'template',
               segments: [{ kind: 'text', text: '' }],
+              inputs: [],
             },
           },
           keywords: 'create new string text template interpolate inline',

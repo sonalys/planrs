@@ -537,6 +537,27 @@ export function effectiveValueSourceSlot(
   visited: Set<string> = new Set(),
 ): SlotValue {
   if (!node.value) return { kind: 'ref', ref: node.ref }
+  if (node.value.kind === 'template') {
+    if (visited.has(node.id)) return node.value
+    const inputs = node.value.inputs ?? []
+    if (inputs.length === 0) return node.value
+    const nextVisited = new Set(visited)
+    nextVisited.add(node.id)
+    const resolvedInputs: Record<string, SlotValue> = {}
+    for (const inp of inputs) {
+      const edge = incomingDataEdge(graph, node.id, `input:${inp.id}`)
+      if (edge) {
+        const srcSlot = edgeSourceSlot(graph, edge, nextVisited)
+        if (srcSlot) resolvedInputs[inp.id] = srcSlot
+      }
+    }
+    return {
+      kind: 'template',
+      segments: node.value.segments,
+      inputs,
+      resolvedInputs,
+    }
+  }
   if (node.value.kind !== 'record') return node.value
   if (visited.has(node.id)) return node.value
   const nextVisited = new Set(visited)
@@ -1563,6 +1584,9 @@ export function resolvePortExpectedType(
 ): DslType | null {
   switch (node.kind) {
     case 'value_source': {
+      if (portId === 'input:__add__' || portId.startsWith('input:')) {
+        return null
+      }
       if (portId.startsWith('field:')) {
         const key = portId.slice('field:'.length)
         if (node.recordType?.type === 'record' && node.recordType.fields[key]) {
@@ -1767,7 +1791,11 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
 
   // Pure Condition / LogicGate / Transform / MapList / ValueSource -> forward-BFS along `data` & `bool`
   // edges to downstream Trigger-bearing / Action nodes, then union their upstream triggers!
+  // For `plugin_query`, ALSO union direct `bool` (`When`) triggers wired into its `gate` port (`FR-AUTO-257`).
   const found = new Set<string>()
+  if (node.kind === 'transform' && node.config.kind === 'plugin_query') {
+    for (const tid of reverseBoolTriggers(node.id)) found.add(tid)
+  }
   const visited = new Set<string>([node.id])
   const queue = [node.id]
   while (queue.length > 0) {
@@ -1795,12 +1823,14 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     }
     if (
       cur !== node.id &&
-      (cn.kind === 'condition' || cn.kind === 'logic_gate')
+      (cn.kind === 'condition' ||
+        cn.kind === 'logic_gate' ||
+        (cn.kind === 'transform' && cn.config.kind === 'plugin_query'))
     ) {
       const direct = reverseBoolTriggers(cn.id)
       if (direct.size > 0) {
         for (const tid of direct) found.add(tid)
-        continue
+        if (cn.kind !== 'transform') continue
       }
     }
     for (const edge of graph.edges) {
@@ -1938,6 +1968,9 @@ export function precedingCallNodes(
   ) {
     addAncestorsOf(node.id)
   } else if (node.kind === 'transform') {
+    if (node.config.kind === 'plugin_query') {
+      addAncestorsOf(node.id)
+    }
     // If this transform feeds downstream actions, intersect their preceding calls
     const consumerActionIds: string[] = []
     const visited = new Set<string>([node.id])
@@ -2426,13 +2459,15 @@ export function slotShortSummary(
     case 'template':
       return (
         slot.segments
-          .map((s) =>
-            s.kind === 'text'
-              ? s.text
-              : s.kind === 'ref'
-                ? valueRefLabel(s.ref, values, graph)
-                : '{expr}',
-          )
+          .map((s) => {
+            if (s.kind === 'text') return s.text
+            if (s.kind === 'input') {
+              const inp = slot.inputs?.find((item) => item.id === s.inputId)
+              return `#${inp?.key.trim() || s.inputId}`
+            }
+            if (s.kind === 'ref') return valueRefLabel(s.ref, values, graph)
+            return '{expr}'
+          })
           .join('') || '""'
       )
     case 'record': {

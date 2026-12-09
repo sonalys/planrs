@@ -247,27 +247,27 @@ describe('AutomationFlowEditor', () => {
       within(inspector).queryByRole('button', { name: 'If / Else value' }),
     ).toBeNull()
 
-    // Jump to the wired Value block (`"Done"`), switch to Template mode, and insert #Status
+    // Jump to the wired Value block (`"Done"`), attach `#Status` as a template input, and insert `#status` chip (FR-AUTO-258, FR-AUTO-259)
     await fireEvent.click(
       within(inspector).getByRole('button', { name: /^"?Done"? string/ }),
     )
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
-    await fireEvent.change(within(valInspector).getByLabelText('Kind'), {
-      target: { value: 'template' },
-    })
-    const insertSelect = within(valInspector).getByLabelText(
-      'Insert value into Text template',
-    ) as HTMLSelectElement
-    const statusOpt = [...insertSelect.options].find((o) =>
-      o.textContent?.includes('#Status'),
+    expect(within(valInspector).queryByLabelText('Insert value into Text template')).toBeNull()
+    await fireEvent.click(
+      within(valInspector).getByRole('button', { name: /Connect input/ }),
     )
-    if (!statusOpt)
-      throw new Error('expected #Status option in template picker')
-    await fireEvent.change(insertSelect, { target: { value: statusOpt.value } })
+    const valuePicker = screen.getByRole('dialog', { name: 'Connect a value' })
+    await fireEvent.click(
+      within(valuePicker).getAllByRole('button', { name: /^#Status\b/ })[0],
+    )
+    // Click compact quick-insert `#status` chip to insert `{ kind: 'input' }` into the rich-text template editor
+    await fireEvent.click(
+      within(valInspector).getByRole('button', { name: /^#status/ }),
+    )
     expect(
-      within(valInspector).getByRole('button', { name: 'Remove #Status' }),
+      within(valInspector).getByRole('button', { name: 'Remove #status' }),
     ).toBeInTheDocument()
 
     // Open collapsible Rhai & Diagnostics drawer (FR-AUTO-008, FR-AUTO-230)
@@ -2720,6 +2720,176 @@ describe('AutomationFlowEditor', () => {
       ).toHaveAttribute('aria-selected', 'true')
     } finally {
       vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
+    }
+  })
+
+  // FR-AUTO-257, FR-AUTO-258, FR-AUTO-259, FR-AUTO-260
+  it('supports inline template input rename updating #Reference chips, Plugin Query When inspector, and silent undo-free duplicate wire deduplication', async () => {
+    const prevCatalog = pluginCatalogState.catalog
+    pluginCatalogState.catalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Current weather',
+              params: [{ name: 'city', type: { type: 'string' } }],
+              returns: { type: 'string' },
+            },
+          ],
+        },
+      ],
+    }
+
+    try {
+      const initial: RulesDraft = {
+        id: 'auto-257-260',
+        name: 'Template & Query UX',
+        enabled: true,
+        rules: [
+          {
+            on: '<expression v="1"><schedule cron="0 9 * * 1-5"/></expression>',
+            if: [],
+            actions: [
+              {
+                kind: 'set',
+                target: { doc: DOC, property: SUMMARY_PROP },
+                value: '<expression v="1"><template>Hello</template></expression>',
+              },
+            ],
+          },
+        ],
+      }
+
+      const { container } = render(AutomationFlowEditor, {
+        props: {
+          draft: initial,
+          page: DOC,
+          pageTitle: 'Launch plan',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          onchange: vi.fn(),
+          oncancel: vi.fn(),
+        },
+      })
+
+      // 1. Add Plugin Query and connect Schedule Trigger -> Plugin Query.When
+      await fireEvent.click(screen.getByRole('button', { name: /Plugin/ }))
+      const pluginMenu = screen.getByRole('dialog', { name: 'Add step' })
+      await fireEvent.click(
+        within(pluginMenu).getByRole('button', { name: /Plugin Query/ }),
+      )
+      const pqCard = container.querySelector<HTMLElement>(
+        '[data-category="plugin"]',
+      )
+      if (!pqCard) throw new Error('expected Plugin Query card')
+      const pqId = pqCard.dataset.nodeId
+      const trigCard = container.querySelector<HTMLElement>(
+        '[data-category="trigger"]',
+      )
+      const trigId = trigCard?.dataset.nodeId
+      if (!pqId || !trigId) throw new Error('expected pqId and trigId')
+
+      const trigOut = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${trigId}"][data-port-side="out"][data-port-id="out"]`,
+      )
+      const pqGate = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${pqId}"][data-port-side="in"][data-port-id="gate"]`,
+      )
+      if (!trigOut || !pqGate) throw new Error('expected Trigger out and PQ gate')
+
+      await fireEvent.click(trigOut)
+      await fireEvent.click(pqGate)
+
+      // Plugin Query inspector lists the connected When trigger
+      await fireEvent.click(pqCard)
+      const pqInspector = screen.getByRole('complementary', {
+        name: /Inspector:/,
+      })
+      expect(
+        within(pqInspector).getByRole('list', {
+          name: 'When triggers and conditions',
+        }),
+      ).toBeInTheDocument()
+
+      // 2. Select Template block, connect #Status, insert #status chip, rename inline on card -> chip updates live!
+      const tplCard = [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-category="value_source"]',
+        ),
+      ].find((el) => el.textContent?.includes('Hello'))
+      const tplId = tplCard?.dataset.nodeId
+      if (!tplCard || !tplId) throw new Error('expected Template card')
+      await fireEvent.click(tplCard)
+      const tplInspector = screen.getByRole('complementary', {
+        name: /Inspector:/,
+      })
+      await fireEvent.click(
+        within(tplInspector).getByRole('button', { name: /Connect input/ }),
+      )
+      const picker = screen.getByRole('dialog', { name: 'Connect a value' })
+      await fireEvent.click(
+        within(picker).getByRole('button', { name: /^#Status\b/ }),
+      )
+      await fireEvent.click(
+        within(tplInspector).getByRole('button', { name: /^#status/ }),
+      )
+      expect(
+        within(tplInspector).getByRole('button', { name: 'Remove #status' }),
+      ).toBeInTheDocument()
+
+      const inlinePortName = within(tplCard).getByLabelText(
+        /Input name for status/i,
+      )
+      await fireEvent.input(inlinePortName, { target: { value: 'stage' } })
+      expect(
+        within(tplInspector).getByRole('button', { name: 'Remove #stage' }),
+      ).toBeInTheDocument()
+
+      // 3. Re-connecting the same status source onto `input:__add__` is a silent no-op (no undo push, no extra port)
+      const statusNode = [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-category="value_source"]',
+        ),
+      ].find(
+        (el) =>
+          el.dataset.nodeId !== tplId && el.textContent?.includes('Status'),
+      )
+      const statusId = statusNode?.dataset.nodeId
+      if (!statusId) throw new Error('expected spawned #Status value block')
+      const statusOut = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${statusId}"][data-port-side="out"][data-port-id="out"]`,
+      )
+      const tplAdd = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${tplId}"][data-port-side="in"][data-port-id="input:__add__"]`,
+      )
+      if (!statusOut || !tplAdd) throw new Error('expected statusOut & tplAdd')
+
+      const edgeCountBefore = container.querySelectorAll('path.flow-edge-path').length
+      const undoBtn = screen.getByRole('button', { name: /^Undo/ })
+      const wasUndoDisabled = undoBtn.hasAttribute('disabled')
+
+      await fireEvent.click(statusOut)
+      await fireEvent.click(tplAdd)
+
+      expect(container.querySelectorAll('path.flow-edge-path')).toHaveLength(
+        edgeCountBefore,
+      )
+      expect(container.querySelector('.flow-wire-notice')).toBeNull()
+      expect(undoBtn.hasAttribute('disabled')).toBe(wasUndoDisabled)
+      // Clicking Undo once undoes the rename (`stage` -> `status`), proving the duplicate wire did NOT push an undo entry!
+      await fireEvent.click(undoBtn)
+      expect(
+        within(tplInspector).getByRole('button', { name: 'Remove #status' }),
+      ).toBeInTheDocument()
+    } finally {
+      pluginCatalogState.catalog = prevCatalog
     }
   })
 })
