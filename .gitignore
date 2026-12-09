@@ -6,6 +6,9 @@
 # Project-local agent tooling installed by scripts/setup-agent-lsp.sh
 /.opencode/tools/
 
+# Linked agent worktrees created via scripts/worktree-new.sh
+/.worktrees/
+
 # Generated wasm-bindgen output (build with `bun run build:wasm`)
 web/src/wasm/
 

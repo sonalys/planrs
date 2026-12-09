@@ -54,51 +54,48 @@ config afterwards; `git status` must stay clean.
 
 ## Run the real app
 
-Three calls give a signed-in tab on a page of the demo workspace:
+To look at the running app (screenshot, browser check, or API call), do not
+check ports, processes, containers, or `/tmp/opencode/deployments` first and do
+not read the scripts: `agent-env.sh up` reuses this checkout's preview when one
+is already running, picks free ports and a loopback host, builds server + WASM,
+signs in, and seeds demo content (use `up --empty` to skip demo seeding). A
+read-only look needs no worktree of its own.
 
-1. Shell tool with `background: true`, `workdir` at the checkout root, and
-   no `timeout` (a timeout stops it): `bash scripts/agent-env.sh up`
-2. Shell tool: `bash scripts/agent-env.sh wait --page "Feature tour"`, or
-   without `--page` for the welcome page. It prints one line each:
-   `ready <url>`, `env: <file>`, `username: <name>`,
-   `password: <password>`, `containers: <names>`,
-   `pids: supervisor <pid>, backend <pid> (<addr>), vite <pid> (<addr>), reaper <pid>`,
-   and `browser: <snippet>`. `up` prints the same lines but the snippet
-   once the preview is ready.
-3. `execute`: paste the snippet. It returns
-   `{ tabID, login, shown, signedIn, title, blocks }` for a signed-in tab
-   on that page.
+1. Start the preview daemon from the checkout/worktree root (background /
+   daemon mode, no timeout):
+   ```sh
+   bash scripts/agent-env.sh up
+   ```
+2. Wait until ready and get the URL, credentials, and page target:
+   ```sh
+   bash scripts/agent-env.sh wait --page "Feature tour"   # omit --page for welcome page
+   ```
+   Prints `ready <url>`, `env: <file>`, `username: <name>`,
+   `password: <password>`, `containers: <names>`, `pids: ...`, and
+   `browser: <snippet>`.
+3. Open or inspect the preview:
+   - **Antigravity (`browser` subagent):** delegate the `ready <url>` and
+     printed credentials/page to the `browser` subagent.
+   - **OpenCode (`tools.browser`):** paste the printed `browser:` snippet into
+     `execute`; it returns `{ tabID, login, shown, signedIn, title, blocks }`.
+   - **Headless screenshot (no interactive browser tool):** run
+     `bash scripts/agent-env.sh shot --page "Feature tour"` (optional `--full`,
+     `--width`, `--height`, `--out FILE`) and read the printed PNG path. Do not
+     write ad-hoc Playwright scripts for screenshots.
 
-When the session has no `tools.browser` (a `general` subagent, for
-example), replace step 3 with
-`bash scripts/agent-env.sh shot --page "Feature tour"` and read the PNG it
-names with the read tool. It prints
-`screenshot <path> (<title>, <width>x<height>)` once the page's content is
-on screen; `--full` captures the whole page, `--width`/`--height` set the
-viewport (1280x900), and `--out FILE` picks the file. It replaces any
-hand-written Playwright. `bash scripts/agent-env.sh blocks --page
-"Feature tour"` prints the page's blocks from the stored document, such as
-`blocks: text×10, checklist, view(canvas)`.
+`bash scripts/agent-env.sh blocks --page "Feature tour"` prints stored blocks
+(e.g. `blocks: text×10, checklist, view(canvas)`) without a browser. For API
+checks, reuse the session cookie jar:
+`curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/…"`.
 
-`up` is safe to run at any time without checking anything first: it reuses
-this checkout's preview when one is running (and then prints what `wait`
-prints), picks free ports and a loopback host of its own, builds the
-server and WASM core, signs in (creating the administrator on a fresh
-database), and adds the demo content. It is an OpenCode task the user can
-close; closing or killing it, or `bash scripts/agent-env.sh down`, removes
-everything it started, including this checkout's files in
-`/tmp/opencode/deployments`. A task that ends while an agent is working (an
-error such as `Shell.NotFoundError` from the shell tool) was closed by the
-user: the agent does not start it again unless asked (see `AGENTS.md`, "See
-the running app"). Only a failed `up` leaves its logs there, to
-be read; its `failed: <step>` line names the step. `--page` ignores case and
-a page's leading icon; an unknown title prints the titles there are.
-`up --empty` skips the demo, `up --fresh` discards a container left behind
-(by a reboot, say), and `up --rebuild` regenerates the WASM core. For API
-checks, use the session's cookie jar:
-`curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/…"`. Never
-start the backend, Vite, or Postgres by hand when this works. Screenshots
-`shot` writes to that folder are removed with the preview.
+Leave the daemon running when finished so the user can inspect or stop it. If
+the `up` task stops while you are working (e.g. user closed it and the preview
+no longer answers), do **not** restart `up` on your own — tell the user the
+preview is down and continue work that needs no preview. Run
+`bash scripts/agent-env.sh down` only when asked or before removing a worktree
+after merge (a preview cannot outlive its checkout). `up --fresh` discards a
+stale container; `up --rebuild` forces WASM rebuild. Never start the backend,
+Vite, or Postgres by hand when `agent-env.sh` works.
 
 Take a screenshot of the tab:
 
@@ -402,14 +399,14 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
   stale reference whose `outerHTML` is empty even though the live editor has the
   content.
 - Before fixing a failing browser test, run it at `HEAD` in a temporary worktree
-  with `web/node_modules` symlinked in. If it also fails there, decide
-  explicitly whether it belongs to the task instead of assuming the current
-  diff caused it.
-- Run the narrow browser test file after each behavior change; run the whole
-  `bun run test:browser` suite and `make check-web` (or `make check` if
-  Rust/WASM/protocol files also changed) once at the end, in the worktree after
-  rebasing onto `main`. Do not repeat them on `main` after the merge. Repeated
-  full gates dominate the session time.
+  (`bash scripts/worktree-new.sh <slug>`, never symlink `web/node_modules` —
+  `scripts/web-install.sh` hardlinks from `~/.bun/install/cache`, DR-0080). If
+  it also fails there, decide explicitly whether it belongs to the task instead
+  of assuming the current diff caused it.
+- Run the narrow browser test file after each behavior change; run
+  `bun run --cwd web test:browser` once before landing, and land via
+  `make merge-land` (see [`workspace-workflow.md`](workspace-workflow.md)). Do
+  not repeat gates on `main` after landing.
 - Destructive drag, delete, and reorder probes dirty the preview database.
   Use a session-owned database for them, or reset the preview and recreate the
   admin before the final screenshots.
@@ -422,10 +419,9 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
   (`page.on('console')` or `browser.console`).
 - Browser tests pass in Chromium, plus the Firefox subset for selection/focus,
   drag, or toolbar changes.
-- `make spec-check` for docs/spec edits; `make check-web` for frontend-only
-  changes (or `make check` when Rust/WASM/protocol files also changed) in the
-  worktree after rebasing onto `main`, before merging (not again on `main`
-  afterwards).
+- Land from the linked worktree via `make merge-land` (runs affected cached
+  checks, rebases if needed, and merges onto `main`; never re-run gates on
+  `main` afterwards).
 - Clean up: stop only the PIDs you recorded, drop your session database, remove
   temporary vitest configs and preview files, and leave `git status` clean.
 
@@ -435,7 +431,7 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
 | --- | --- |
 | `input[type="text"]` waits forever | Username input has no `type` attribute; use `input[autocomplete="username"]` |
 | Login works once, second navigation fails | Cookie/host mismatch; use the session's own `WEB_HOST` everywhere and wait for the form |
-| Signed out for no reason, or signed in as someone else | Another session's preview shares your host; move yours to its own `WEB_HOST` (step 5 of "Run the real app") |
+| Signed out for no reason, or signed in as someone else | Another session's preview shares your host; move yours to its own `WEB_HOST` (step 5 of "Manual reference") |
 | Click test passes but users see a jump | `click()` releases before measuring; hold the mouse button |
 | Drag selects a whole widget instead of text | Synthetic events or a path that never crosses an editor boundary; use real mouse moves in steps |
 | Toolbar looks below the selection | Check the centered editor's toolbar, not every `.rich-text-toolbar`; filter `parentElement === document.body` |

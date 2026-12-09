@@ -213,6 +213,14 @@ assert_eq "installer edit affects only install-test" \
   "install-test"
 git -C "$wt" checkout -- scripts/install.sh
 
+# 8b. Agent hook / worktree-new edit -> script-test only.
+mkdir -p "$wt/.agents"
+printf '{}\n' >"$wt/.agents/hooks.json"
+assert_eq ".agents/hooks.json edit affects only script-test" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main)" \
+  "script-test"
+rm -rf "$wt/.agents"
+
 # 9. PG env var changes test cache key (non-PG pass never satisfies PG run).
 k_nopg=$(PLANRS_TEST_DATABASE_URL="" AUTHZ_POSTGRES_URL="" bash "$wt/scripts/check-cache.sh" key test)
 k_pg=$(PLANRS_TEST_DATABASE_URL="postgres://x" AUTHZ_POSTGRES_URL="" bash "$wt/scripts/check-cache.sh" key test)
