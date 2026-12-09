@@ -24,7 +24,11 @@ import { suppressInternalDrag } from '@/lib/drag/internalDrag'
 import { installTouchDrag } from '@/lib/drag/touchDrag'
 import { setClipboardWarningHandler } from '@/lib/editor/clipboardCommands'
 import type { WhoAmI } from '@/lib/models/types'
-import { automationsRoute, showAutomations } from '@/lib/app/automations/automations.svelte'
+import {
+  automationBreadcrumbs,
+  automationsRoute,
+  showAutomations,
+} from '@/lib/app/automations/automations.svelte'
 import {
   applyAccessRelations,
   enterPublicMode,
@@ -223,6 +227,7 @@ export function registerAppLifecycle(): () => void {
     getPagePropertyKey: (name) => pagePropertyKey(name),
 
     getAutomationsRoute: () => automationsRoute(),
+    getAutomationBreadcrumbs: () => automationBreadcrumbs(),
     showAutomations: (route) => showAutomations(route),
   })
 }

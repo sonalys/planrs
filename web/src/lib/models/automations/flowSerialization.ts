@@ -673,6 +673,117 @@ export function deserializeFlowGraph(
     action.target = null
   }
 
+  // FR-AUTO-266: upgrade any legacy inline `object_transform` field value
+  // (`mode !== 'extract'`, `!row.fromField && !row.fromColumn`) into a visible
+  // wired canvas block plugged into `field:<id>` so no field port hides a value.
+  const objectTransforms = Object.values(nodes)
+    .filter(
+      (n) =>
+        n.kind === 'transform' &&
+        n.config.kind === 'object_transform' &&
+        n.config.mode !== 'extract',
+    )
+    .sort((a, b) => compareNodeIds(a.id, b.id))
+  for (const txNode of objectTransforms) {
+    if (txNode.kind !== 'transform' || txNode.config.kind !== 'object_transform')
+      continue
+    const scopeKey = txNode.parentLoopId ?? ''
+    const parentMap = txNode.parentLoopId
+      ? nodes[txNode.parentLoopId]
+      : undefined
+    const placeFreeSourcePos = (rowIdx: number): NodePosition => {
+      const prefX = Math.round((txNode.pos.x - 300) / 20) * 20
+      let prefY = Math.round((txNode.pos.y + rowIdx * 100) / 20) * 20
+      const scopePeers = Object.values(nodes).filter(
+        (peer) => (peer.parentLoopId ?? '') === scopeKey,
+      )
+      for (let attempt = 0; attempt < 16; attempt += 1) {
+        const collides = scopePeers.some(
+          (peer) =>
+            Math.abs(peer.pos.x - prefX) < 240 &&
+            Math.abs(peer.pos.y - prefY) < 90,
+        )
+        if (!collides) break
+        prefY += 100
+      }
+      return normalizePos({ x: prefX, y: prefY })
+    }
+    txNode.config.fields = txNode.config.fields.map((row, rowIdx) => {
+      const portId = `field:${row.id}`
+      const hasFieldWire = edges.some(
+        (e) =>
+          e.kind === 'data' && e.toNodeId === txNode.id && e.toPortId === portId,
+      )
+      if (hasFieldWire) {
+        return row.value.kind === 'empty'
+          ? row
+          : { ...row, value: { kind: 'empty' as const } }
+      }
+      if (row.fromField || row.fromColumn || row.value.kind === 'empty') {
+        return row
+      }
+      const val = row.value
+      if (val.kind === 'ref') {
+        if (val.ref.kind === 'transform_output') {
+          const srcNode = nodes[val.ref.nodeId]
+          if (srcNode && (srcNode.parentLoopId ?? '') === scopeKey) {
+            const fromPort = val.ref.column
+              ? `col_out:${val.ref.column}`
+              : val.ref.field
+                ? `field:${val.ref.field}`
+                : 'out'
+            pushSynthEdge('data', srcNode.id, fromPort, txNode.id, portId)
+            return { ...row, value: { kind: 'empty' as const } }
+          }
+        } else if (val.ref.kind === 'item_field' && txNode.parentLoopId) {
+          const startNode = findLoopStartNode({ nodes }, txNode.parentLoopId)
+          if (startNode) {
+            const fromPort = val.ref.column
+              ? `col_out:${val.ref.column}`
+              : val.ref.field
+                ? `field:${val.ref.field}`
+                : 'item'
+            pushSynthEdge('data', startNode.id, fromPort, txNode.id, portId)
+            return { ...row, value: { kind: 'empty' as const } }
+          }
+        } else {
+          maxId += 1
+          const sourceId = `n${maxId}`
+          nodes[sourceId] = {
+            id: sourceId,
+            category: 'value_source',
+            kind: 'value_source',
+            pos: placeFreeSourcePos(rowIdx),
+            ...(txNode.parentLoopId ? { parentLoopId: txNode.parentLoopId } : {}),
+            ref: val.ref,
+          }
+          if (parentMap?.kind === 'map_list') {
+            parentMap.bodyNodeIds.push(sourceId)
+          }
+          pushSynthEdge('data', sourceId, 'out', txNode.id, portId)
+          return { ...row, value: { kind: 'empty' as const } }
+        }
+      }
+      // Literal, template, record, clear, or fallback ref -> visible constant ValueSourceNode
+      maxId += 1
+      const sourceId = `n${maxId}`
+      nodes[sourceId] = {
+        id: sourceId,
+        category: 'value_source',
+        kind: 'value_source',
+        pos: placeFreeSourcePos(rowIdx),
+        ...(txNode.parentLoopId ? { parentLoopId: txNode.parentLoopId } : {}),
+        ref: { kind: 'clock', which: 'today' },
+        value: val,
+      }
+      if (parentMap?.kind === 'map_list') {
+        parentMap.bodyNodeIds.push(sourceId)
+      }
+      pushSynthEdge('data', sourceId, 'out', txNode.id, portId)
+      return { ...row, value: { kind: 'empty' as const } }
+    })
+  }
+
   const graph: FlowGraph = {
     id,
     name,

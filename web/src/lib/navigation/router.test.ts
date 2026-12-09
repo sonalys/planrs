@@ -159,6 +159,74 @@ describe('automations routes', () => {
     expect(parseRoute('#/p/automations')).toBeNull()
     expect(parseRoute(`#/p/${pageId}`)?.automations).toBeUndefined()
   })
+
+  // FR-NAV-010
+  it('round-trips nested Map List deep paths, strips them in cacheRoute, and rejects malformed map routes', () => {
+    const id = '0190a000-0000-7000-8000-0000000000f1'
+    const single = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, {
+      view: 'edit',
+      id,
+      mapPath: ['n5'],
+    })
+    expect(single).toBe(
+      `#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations/${id}/map/n5`,
+    )
+    expect(parseRoute(single)).toEqual({
+      folderKey: WORKSPACE_FOLDER_KEY,
+      pageId,
+      focus: null,
+      automations: { view: 'edit', id, mapPath: ['n5'] },
+    })
+
+    const nested = routeHash(null, pageId, null, {
+      view: 'edit',
+      id: 'a/b',
+      mapPath: ['n5', 'n12'],
+    })
+    expect(nested).toBe(`#/p/${pageId}/automations/a%2Fb/map/n5/n12`)
+    expect(parseRoute(nested)?.automations).toEqual({
+      view: 'edit',
+      id: 'a/b',
+      mapPath: ['n5', 'n12'],
+    })
+
+    const createdNested = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, {
+      view: 'new',
+      mapPath: ['n3', 'n9'],
+    })
+    expect(createdNested).toBe(
+      `#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations/new/map/n3/n9`,
+    )
+    expect(parseRoute(createdNested)?.automations).toEqual({
+      view: 'new',
+      mapPath: ['n3', 'n9'],
+    })
+
+    // Empty mapPath omits `/map/...`
+    expect(
+      routeHash(null, pageId, null, { view: 'edit', id, mapPath: [] }),
+    ).toBe(`#/p/${pageId}/automations/${id}`)
+
+    // Caching strips deep automation map routes down to the owning page, while preserving `/s/automations`
+    cacheRoute(single)
+    expect(readCachedRoute()).toBe(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`)
+    cacheRoute(createdNested)
+    expect(readCachedRoute()).toBe(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`)
+    const focusHash = routeHash(null, pageId, 'automations')
+    cacheRoute(focusHash)
+    expect(readCachedRoute()).toBe(focusHash)
+
+    // Rejects malformed, empty, duplicate, and over-depth (> 6) map routes
+    expect(parseRoute(`#/p/${pageId}/automations/${id}/map`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/automations/${id}/map/`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/automations/${id}/map/n5/`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/automations/${id}/map/n5//n6`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/automations/${id}/map/n5/n5`)).toBeNull()
+    expect(
+      parseRoute(`#/p/${pageId}/automations/${id}/map/n1/n2/n3/n4/n5/n6/n7`),
+    ).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/automations/${id}/other/n5`)).toBeNull()
+  })
 })
 
 describe('tab title', () => {

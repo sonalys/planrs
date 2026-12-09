@@ -4,7 +4,12 @@ import {
   findFolderById,
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
-import { automationsShown, closeAutomations } from '@/lib/app/automations/automations.svelte'
+import {
+  automationsShown,
+  closeAutomations,
+  navigateAutomationMapBreadcrumb,
+  showAutomationList,
+} from '@/lib/app/automations/automations.svelte'
 import type { DocumentId } from '@/lib/models/ids'
 import { fuzzyScore } from '@/lib/navigation/search'
 import {
@@ -245,9 +250,23 @@ export function navigateBreadcrumb(item: { id: string }): void {
     if (folder) openFolder(folder)
     return
   }
-  // FR-AUTO-060: from its automations, the page's crumb leads back to it.
+  // FR-AUTO-060, FR-NAV-011: from its automations, the page's crumb leads back
+  // to the page, Automations returns to the list, and flow/map crumbs jump to
+  // the matching flow scope.
   if (item.id.startsWith('page:') && automationsShown()) {
     closeAutomations()
+    return
+  }
+  if (item.id === 'automations' && automationsShown()) {
+    showAutomationList()
+    return
+  }
+  if (item.id === 'automation:root' && automationsShown()) {
+    navigateAutomationMapBreadcrumb(null)
+    return
+  }
+  if (item.id.startsWith('automation:map:') && automationsShown()) {
+    navigateAutomationMapBreadcrumb(item.id.slice('automation:map:'.length))
     return
   }
   if (!item.id.startsWith('folder:')) return

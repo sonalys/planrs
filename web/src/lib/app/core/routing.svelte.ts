@@ -90,9 +90,14 @@ class RoutingState {
     }
     if (pageId) {
       items.push({ id: `page:${pageId}`, label: pageTitle(pageId) })
-      // FR-AUTO-060: the automations page is a place under its page.
-      if (coreLifecycle.getAutomationsRoute())
+      // FR-AUTO-060, FR-NAV-011: the automations page, open automation, and
+      // any nested Map List scopes appear in the topbar breadcrumb trail.
+      if (coreLifecycle.getAutomationsRoute()) {
         items.push({ id: 'automations', label: 'Automations' })
+        for (const crumb of coreLifecycle.getAutomationBreadcrumbs()) {
+          items.push(crumb)
+        }
+      }
     } else if (items.length === 0) {
       items.push({ id: 'pages', label: 'Pages' })
     }
@@ -206,6 +211,17 @@ export function currentRouteHash(): string {
 export function pushCurrentRoute(): void {
   const hash = currentRouteHash()
   if (hash !== location.hash) window.history.pushState(null, '', hash)
+  routingState.lastAppliedHash = hash
+  cacheRoute(hash)
+}
+
+/**
+ * Replaces the current history entry with the canonical route for what the
+ * app shows now (e.g. normalizing a deep link whose target map was removed).
+ */
+export function replaceCurrentRoute(): void {
+  const hash = currentRouteHash()
+  if (hash !== location.hash) window.history.replaceState(null, '', hash)
   routingState.lastAppliedHash = hash
   cacheRoute(hash)
 }

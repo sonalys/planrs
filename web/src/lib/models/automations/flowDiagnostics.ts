@@ -778,12 +778,13 @@ export function graphProblems(
                 const fromSrc = Boolean(
                   hasSource && (row.fromField || row.fromColumn),
                 )
-                if (!wired && !fromSrc && !isSlotComplete(row.value, graph)) {
+                // FR-AUTO-266: every item port must be visibly wired from a canvas block (no hidden inline values).
+                if (!wired && !fromSrc) {
                   problems.push({
                     part: 'definition',
                     nodeId: node.id,
                     incomplete: true,
-                    message: `Compose List: connect or enter a value for Item ${idx + 1}`,
+                    message: `Compose List: connect a value block for Item ${idx + 1}`,
                   })
                 }
               })
@@ -811,12 +812,15 @@ export function graphProblems(
                 const fromSrc = Boolean(
                   hasSource && (row.fromField || row.fromColumn),
                 )
-                if (!wired && !fromSrc && !isSlotComplete(row.value, graph)) {
+                // FR-AUTO-266: every field port must be visibly wired from a canvas block (no hidden inline values).
+                if (!wired && !fromSrc) {
+                  const title =
+                    cfg.mode === 'merge' ? 'Update Object' : 'Compose Object'
                   problems.push({
                     part: 'definition',
                     nodeId: node.id,
                     incomplete: true,
-                    message: `Compose Object: connect, copy, or enter a value for "${row.key.trim()}"`,
+                    message: `${title}: connect a value block for "${row.key.trim()}"`,
                   })
                 }
               }

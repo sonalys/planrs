@@ -3882,7 +3882,7 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
             {
               id: 'f2',
               key: 'checked',
-              value: { kind: 'literal', valueType: 'boolean', value: true },
+              value: { kind: 'empty' },
             },
           ],
         },
@@ -3905,6 +3905,15 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       'field:f1',
       values,
     )
+    g = must(
+      spawnConstantForPort(
+        g,
+        updateObj.nodeId,
+        'field:f2',
+        { kind: 'literal', valueType: 'boolean', value: true },
+        { values },
+      ),
+    ).graph
     g = connectPorts(g, updateObj.nodeId, 'out', endNode.id, 'result', values)
 
     // Wire Map List into a root Set Value action so it is active (not an unconnected draft card)
@@ -4010,7 +4019,7 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
               id: 'f1',
               key: 'Category',
               keyColumn: COL_CATEGORY,
-              value: { kind: 'literal', valueType: 'string', value: 'High' },
+              value: { kind: 'empty' },
             },
           ],
         },
@@ -4027,6 +4036,15 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     )
     cg = connectPorts(cg, condCheck.nodeId, 'out', ifElse.nodeId, 'when', values)
     cg = connectPorts(cg, tStart.id, 'item', mergeRow.nodeId, 'source', values)
+    cg = must(
+      spawnConstantForPort(
+        cg,
+        mergeRow.nodeId,
+        'field:f1',
+        { kind: 'literal', valueType: 'string', value: 'High' },
+        { values },
+      ),
+    ).graph
     cg = connectPorts(cg, mergeRow.nodeId, 'out', ifElse.nodeId, 'then', values)
     cg = connectPorts(cg, tStart.id, 'item', ifElse.nodeId, 'else', values)
     cg = connectPorts(cg, ifElse.nodeId, 'out', tEnd.id, 'result', values)
@@ -4345,7 +4363,7 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
             {
               id: 'f2',
               key: 'checked',
-              value: { kind: 'literal', valueType: 'boolean', value: false },
+              value: { kind: 'empty' },
             },
           ],
         },
@@ -4368,6 +4386,15 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       'field:f1',
       values,
     )
+    objG = must(
+      spawnConstantForPort(
+        objG,
+        objCompose.nodeId,
+        'field:f2',
+        { kind: 'literal', valueType: 'boolean', value: false },
+        { values },
+      ),
+    ).graph
     objG = connectPorts(
       objG,
       objCompose.nodeId,
@@ -5609,5 +5636,150 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(targetEdge).toBeDefined()
     const targetSrc = targetEdge ? legacyStored.nodes[targetEdge.fromNodeId] : undefined
     expect(targetSrc?.kind).toBe('value_source')
+  })
+
+  // FR-AUTO-266
+  it('requires Update/Compose Object fields to be visibly wired on the canvas and materializes legacy inline literals on deserialize (FR-AUTO-266)', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('wired-object-fields', 'rules')
+    g.name = 'Wired object fields'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const tasksVal = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: CHECKLIST_TASKS } },
+        values,
+      }),
+    )
+    const mapRes = must(addNode(tasksVal.graph, 'map_list', { values }))
+    g = connectPorts(
+      mapRes.graph,
+      tasksVal.nodeId,
+      'out',
+      mapRes.nodeId,
+      'list',
+      values,
+    )
+    const mapStart = must(findLoopStartNode(g, mapRes.nodeId))
+    const mapEnd = must(findLoopEndNode(g, mapRes.nodeId))
+
+    // Construct an Update Object holding a hidden inline boolean literal on an unwired `checked` port
+    const hiddenUpdate = must(
+      addNode(g, 'compose', {
+        parentLoopId: mapRes.nodeId,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [
+            {
+              id: 'f1',
+              key: 'checked',
+              value: { kind: 'literal', valueType: 'boolean', value: true },
+            },
+          ],
+        },
+        values,
+      }),
+    )
+    g = connectPorts(
+      hiddenUpdate.graph,
+      mapStart.id,
+      'item',
+      hiddenUpdate.nodeId,
+      'source',
+      values,
+    )
+    g = connectPorts(g, hiddenUpdate.nodeId, 'out', mapEnd.id, 'result', values)
+    const setTasks = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+    g = connectPorts(
+      setTasks.graph,
+      tasksVal.nodeId,
+      'out',
+      setTasks.nodeId,
+      'target',
+      values,
+    )
+    g = connectPorts(g, mapRes.nodeId, 'out', setTasks.nodeId, 'value', values)
+
+    // 1. Live validation rejects the hidden inline value behind an unwired `checked` port
+    const probs = graphProblems(g, values)
+    expect(
+      probs.some(
+        (p) =>
+          p.nodeId === hiddenUpdate.nodeId &&
+          /Update Object: connect a value block for "checked"/.test(p.message),
+      ),
+    ).toBe(true)
+
+    // 2. Deserializing that stored graph automatically materializes a visible boolean `true`
+    //    ValueSourceNode inside the Map List wired into `field:f1`, clearing the inline value.
+    const serialized = must(serializeFlowGraph(g))
+    const migrated = deserializeFlowGraph(
+      serialized,
+      g.id,
+      g.name,
+      true,
+      [],
+      values,
+    )
+    const migUpdate = migrated.nodes[hiddenUpdate.nodeId]
+    expect(migUpdate?.kind).toBe('transform')
+    if (
+      migUpdate?.kind === 'transform' &&
+      migUpdate.config.kind === 'object_transform'
+    ) {
+      expect(migUpdate.config.fields[0]?.value).toEqual({ kind: 'empty' })
+    }
+    const fieldEdge = migrated.edges.find(
+      (e) =>
+        e.kind === 'data' &&
+        e.toNodeId === hiddenUpdate.nodeId &&
+        e.toPortId === 'field:f1',
+    )
+    expect(fieldEdge).toBeDefined()
+    const materializedVal = fieldEdge
+      ? migrated.nodes[fieldEdge.fromNodeId]
+      : undefined
+    expect(materializedVal?.kind).toBe('value_source')
+    if (materializedVal?.kind === 'value_source') {
+      expect(materializedVal.parentLoopId).toBe(mapRes.nodeId)
+      expect(materializedVal.value).toEqual({
+        kind: 'literal',
+        valueType: 'boolean',
+        value: true,
+      })
+    }
+    const migMap = migrated.nodes[mapRes.nodeId]
+    expect(
+      migMap?.kind === 'map_list' &&
+        materializedVal !== undefined &&
+        migMap.bodyNodeIds.includes(materializedVal.id),
+    ).toBe(true)
+    expect(graphProblems(migrated, values)).toEqual([])
+
+    // 3. Inner tidy layout places the rootless constant `true` block in column 0 alongside `Each item`
+    const tidied = tidyFlowLayout(migrated, values, undefined, mapRes.nodeId)
+    if (materializedVal) {
+      expect(tidied.nodes[materializedVal.id]?.pos.x).toBe(
+        tidied.nodes[mapStart.id]?.pos.x,
+      )
+      expect(tidied.nodes[hiddenUpdate.nodeId]?.pos.x).toBeGreaterThan(
+        tidied.nodes[materializedVal.id]?.pos.x ?? 0,
+      )
+    }
   })
 })

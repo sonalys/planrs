@@ -7,6 +7,7 @@ import * as accessModule from './access.svelte'
 import { authState } from './auth.svelte'
 import { connectionState } from './connection.svelte'
 import { documentsState, metadataSockets } from './documents.svelte'
+import { registerCoreLifecycle } from './lifecycle'
 import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import {
@@ -14,6 +15,7 @@ import {
   returnToPublicMode,
   routingState,
   syncRouteHash,
+  syncTabTitle,
 } from './routing.svelte'
 import { sessionState } from './session.svelte'
 import { trashState } from '@/lib/app/workspace/trash.svelte'
@@ -206,5 +208,76 @@ describe('guest sign-in teardown and Back return (FR-NAV-009)', () => {
     expect(routingState.publicReturnHash).toBeNull()
     expect(authState.publicMode).toBe(true)
     expect(routingState.selectedId).toBe(PUBLIC_PAGE)
+  })
+})
+
+describe('automation flow and nested Map List topbar breadcrumbs (FR-NAV-011)', () => {
+  // FR-NAV-011, FR-NAV-004
+  it('appends the open automation name and nested Map List scopes to breadcrumbItems and document title', () => {
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      role: 'admin',
+    }
+    routingState.selectedId = PUBLIC_PAGE
+    documentsState.documents = [
+      {
+        id: PUBLIC_PAGE,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        deleted_at: null,
+        deleted_by: null,
+        properties: { content_type: 'page', title: 'All features' },
+      } satisfies DocumentSummary,
+    ]
+    let crumbs = $state<Array<{ id: string; label: string }>>([
+      { id: 'automation:root', label: 'Complete Checklist via Map List' },
+    ])
+    let routeMapPath = $state<string[]>([])
+    const dispose = registerCoreLifecycle({
+      getAutomationsRoute: () => ({
+        view: 'edit',
+        id: 'auto-1',
+        ...(routeMapPath.length > 0 ? { mapPath: routeMapPath } : {}),
+      }),
+      getAutomationBreadcrumbs: () => crumbs,
+    })
+    try {
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([
+        { id: `page:${PUBLIC_PAGE}`, label: 'All features' },
+        { id: 'automations', label: 'Automations' },
+        { id: 'automation:root', label: 'Complete Checklist via Map List' },
+      ])
+      syncTabTitle()
+      expect(document.title).toBe('Complete Checklist via Map List · planrs')
+
+      routeMapPath = ['n5', 'n9']
+      crumbs = [
+        { id: 'automation:root', label: 'Complete Checklist via Map List' },
+        { id: 'automation:map:n5', label: 'Map Local checklist' },
+        { id: 'automation:map:n9', label: 'Map Subtasks' },
+      ]
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([
+        { id: `page:${PUBLIC_PAGE}`, label: 'All features' },
+        { id: 'automations', label: 'Automations' },
+        { id: 'automation:root', label: 'Complete Checklist via Map List' },
+        { id: 'automation:map:n5', label: 'Map Local checklist' },
+        { id: 'automation:map:n9', label: 'Map Subtasks' },
+      ])
+      syncTabTitle()
+      expect(document.title).toBe('Map Subtasks · planrs')
+    } finally {
+      dispose()
+    }
   })
 })

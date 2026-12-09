@@ -31,6 +31,7 @@ import {
   resolveLoopItemType,
   resolveMapInputType,
   resolveMapListOutputType,
+  resolvePortExpectedType,
   resolvePortOutputType,
   resolveSlotValueType,
   resolveTransformOutputType,
@@ -507,14 +508,25 @@ export function computeNodePorts(
                     )
                     if (resolved.type !== 'any') portType = resolved
                   }
-                } else if (row.value.kind !== 'empty') {
-                  const resolved = resolveSlotValueType(
-                    row.value,
+                } else {
+                  const expected = resolvePortExpectedType(
+                    node,
+                    portId,
                     graph,
                     values,
                     catalog,
                   )
-                  if (resolved.type !== 'any') portType = resolved
+                  if (expected && expected.type !== 'any') {
+                    portType = expected
+                  } else if (row.value.kind !== 'empty') {
+                    const resolved = resolveSlotValueType(
+                      row.value,
+                      graph,
+                      values,
+                      catalog,
+                    )
+                    if (resolved.type !== 'any') portType = resolved
+                  }
                 }
               }
               leftPorts.push({

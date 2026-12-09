@@ -1901,6 +1901,38 @@ export function resolvePortExpectedType(
         return null
       }
       if (cfg.kind === 'object_transform') {
+        if (
+          cfg.mode === 'merge' &&
+          values &&
+          portId.startsWith('field:') &&
+          portId !== 'field:__add__'
+        ) {
+          const fieldId = portId.slice('field:'.length)
+          const row = cfg.fields.find((f) => f.id === fieldId)
+          if (row) {
+            const srcSlot = effectiveObjectSourceSlot(graph, node)
+            if (srcSlot.kind !== 'empty') {
+              const srcTy = resolveSlotValueType(
+                srcSlot,
+                graph,
+                values,
+                catalog,
+              )
+              const rec =
+                srcTy.type === 'record'
+                  ? srcTy
+                  : srcTy.type === 'list' && srcTy.item?.type === 'record'
+                    ? srcTy.item
+                    : null
+              if (rec) {
+                const key = row.keyColumn ?? row.key.trim()
+                if (key && Object.hasOwn(rec.fields, key)) {
+                  return rec.fields[key]
+                }
+              }
+            }
+          }
+        }
         return null
       }
       if (cfg.kind === 'math') return { type: 'float' }

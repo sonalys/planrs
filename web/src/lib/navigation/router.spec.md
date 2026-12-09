@@ -51,6 +51,23 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   subscriptions and transient state before showing the sign-in screen, preserve
   the route in the address, and offer a **Back** action on the sign-in screen
   that returns to that public route.
+- **FR-NAV-010** When a member opens or navigates within a nested `Map List`
+  flow canvas inside an automation editor (existing or new, up to nesting depth
+  6), the system shall encode the nested map block chain in the hash route
+  (`…/p/<page>/automations/<automation>/map/<node-id>[/<child-id>…]` and
+  `…/p/<page>/automations/new/map/<node-id>[/<child-id>…]`), push a history
+  entry on in-app scope navigation, restore that nested scope on direct open,
+  reload, and browser Back/Forward without pushing duplicate entries, fall back
+  to the deepest valid ancestor scope (or root flow) while canonicalizing the
+  address when a map id is missing or unopenable, refuse malformed, duplicate,
+  or over-depth map paths, and cache only the owning page route so reopening
+  the app starts at the page.
+- **FR-NAV-011** When an automation editor or nested `Map List` canvas is open,
+  the system shall extend the topbar breadcrumb trail with the open automation
+  name and each nested `Map List` scope label (feeding the browser tab title
+  per `FR-NAV-004`), and activating any ancestor crumb (`<Page>`, `Automations`,
+  `<Automation Name>`, or an ancestor `Map List`) shall navigate directly to
+  that level.
 
 ## Focus and the URL
 
@@ -88,9 +105,11 @@ Canonical shapes:
 #/w/<folder-key>/p/<page-id>        page in a folder
 #/p/<page-id>                       page without a folder key
 .../p/<page-id>/s/<focus-key>       focused page area
-.../p/<page-id>/automations          the page's automations (FR-NAV-007)
-.../p/<page-id>/automations/new      a new automation
-.../p/<page-id>/automations/<id>     one automation
+.../p/<page-id>/automations                     the page's automations (FR-NAV-007)
+.../p/<page-id>/automations/new                 a new automation
+.../p/<page-id>/automations/new/map/<n1>[/…]    nested Map List inside a new automation (FR-NAV-010)
+.../p/<page-id>/automations/<id>                one automation
+.../p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List inside an automation (FR-NAV-010)
 ```
 
 The top bar is a sibling of the page's scroller (`.main`) in the same grid
@@ -152,3 +171,12 @@ it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
   changes are present, route teardown on `leavePublicMode`, and returning to
   the public route via `returnToPublicMode`; `AuthScreens.test.ts` covers the
   **Back** action on `SignInScreen.svelte`.
+- `FR-NAV-010`, `FR-NAV-011` — `router.test.ts` round-trips single and nested
+  `/map/<id1>[/<id2>…]` paths under `/automations/<id>` and `/automations/new`,
+  preserves encoded slash IDs, rejects malformed/empty/duplicate/over-depth map
+  paths, and strips deep automation paths in `cacheRoute`;
+  `routing.svelte.test.ts` verifies topbar `breadcrumbItems` and tab title
+  extension for open automations and nested map scopes;
+  `AutomationFlowEditor.test.ts` verifies initial deep-path entry, invalid-id
+  fallback, external route sync without duplicate pushes, and breadcrumb/back
+  navigation across nested map scopes.

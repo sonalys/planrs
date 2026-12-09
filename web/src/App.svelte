@@ -41,7 +41,9 @@
     rulesContext,
     saveDraft,
     saveRules,
+    setAutomationBreadcrumbTrail,
     setAutomationEnabled,
+    setAutomationMapPath,
     showAutomationList,
   } from '@/lib/app/automations/automations.svelte'
   import { pageVariables } from '@/lib/app/automations/automationValues'
@@ -401,6 +403,9 @@
           automations={pageAutomations()}
           draft={automationsState.draft}
           rules={automationsState.rules}
+          mapPath={automationsState.mapPath}
+          onmappathchange={setAutomationMapPath}
+          onbreadcrumbtrail={setAutomationBreadcrumbTrail}
           page={routingState.selectedId ?? ''}
           analyzeRules={reportForRules}
           {rulesContext}

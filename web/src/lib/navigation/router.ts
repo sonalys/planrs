@@ -9,10 +9,12 @@
  *   #/p/<page-id>                       page selected without a folder key
  *   .../p/<page-id>/s/<section-key>       the focused page section
  *   #/join/<invitation-code>            redeem an invitation link
- *   .../p/<page-id>/automations           the page's automations
- *   .../p/<page-id>/automations/new       a new automation of the page
- *   .../p/<page-id>/automations/<id>      one automation of the page
- *   #/settings/<tab>                    settings page (user|users|offline|plugins)
+ *   .../p/<page-id>/automations                     the page's automations
+ *   .../p/<page-id>/automations/new                 a new automation of the page
+ *   .../p/<page-id>/automations/new/map/<n1>[/…]    nested Map List in a new automation
+ *   .../p/<page-id>/automations/<id>                one automation of the page
+ *   .../p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List in an automation
+ *   #/settings/<tab>                                settings page (user|users|offline|plugins)
  */
 import { tryDocumentId, tryFolderKey, tryUserId } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
@@ -30,11 +32,14 @@ function isSettingsTab(value: string): value is SettingsTab {
   return (SETTINGS_TABS as readonly string[]).includes(value)
 }
 
-/** What the automations page of a page shows (FR-NAV-007). */
+/** Maximum nested `Map List` segments in an automation deep path (FR-NAV-010). */
+const MAX_MAP_ROUTE_DEPTH = 6
+
+/** What the automations page of a page shows (FR-NAV-007, FR-NAV-010). */
 export type AutomationsRoute =
   | { view: 'list' }
-  | { view: 'new' }
-  | { view: 'edit'; id: string }
+  | { view: 'new'; mapPath?: readonly string[] }
+  | { view: 'edit'; id: string; mapPath?: readonly string[] }
 
 export interface AppRoute {
   folderKey: FolderKey | null
@@ -134,20 +139,59 @@ function parsePageAndFocus(value: string): {
     value.lastIndexOf('/s/'),
     value.lastIndexOf('/f/'),
   )
-  // FR-NAV-007: the page's automations, one of them, or a new one; a focus
-  // key that holds the word is a focus key.
-  const marker = value.lastIndexOf(AUTOMATIONS)
+  // FR-NAV-007, FR-NAV-010: the page's automations, one of them, a new one,
+  // or a nested Map List scope (`/map/<nodeId>[/<childId>…]`); a focus key
+  // that holds the word is a focus key.
+  const marker = value.indexOf(AUTOMATIONS)
   if (marker >= 0 && focusMarker < 0) {
     const rest = value.slice(marker + AUTOMATIONS.length)
     if (rest === '' || rest.startsWith('/')) {
-      // Split before decoding: an id holding an encoded `/` is one id.
-      const raw = rest.slice(1)
-      if (raw.includes('/')) return { pageId: null, focus: null }
-      const id = safeDecode(raw)
       const pageId = tryDocumentId(safeDecode(value.slice(0, marker)))
-      const automations: AutomationsRoute =
-        raw === '' ? { view: 'list' } : raw === 'new' ? { view: 'new' } : { view: 'edit', id }
-      return { pageId, focus: null, extra: { automations } }
+      const raw = rest.slice(1)
+      if (raw === '') {
+        return { pageId, focus: null, extra: { automations: { view: 'list' } } }
+      }
+      // Split before decoding: an id holding an encoded `/` (`%2F`) stays one segment.
+      const segments = raw.split('/')
+      if (segments.length === 1) {
+        const id = safeDecode(segments[0])
+        if (!id) return { pageId: null, focus: null }
+        const automations: AutomationsRoute =
+          segments[0] === 'new' ? { view: 'new' } : { view: 'edit', id }
+        return { pageId, focus: null, extra: { automations } }
+      }
+      if (segments.length >= 3 && segments[1] === 'map') {
+        const rawMapSegments = segments.slice(2)
+        if (rawMapSegments.length > MAX_MAP_ROUTE_DEPTH) {
+          return { pageId: null, focus: null }
+        }
+        const mapPath: string[] = []
+        const seen = new Set<string>()
+        for (const seg of rawMapSegments) {
+          if (seg === '') return { pageId: null, focus: null }
+          const decoded = safeDecode(seg)
+          if (!decoded || seen.has(decoded)) {
+            return { pageId: null, focus: null }
+          }
+          seen.add(decoded)
+          mapPath.push(decoded)
+        }
+        if (segments[0] === 'new') {
+          return {
+            pageId,
+            focus: null,
+            extra: { automations: { view: 'new', mapPath } },
+          }
+        }
+        const id = safeDecode(segments[0])
+        if (!id) return { pageId: null, focus: null }
+        return {
+          pageId,
+          focus: null,
+          extra: { automations: { view: 'edit', id, mapPath } },
+        }
+      }
+      return { pageId: null, focus: null }
     }
   }
   if (focusMarker >= 0) {
@@ -200,17 +244,35 @@ export function routeHash(
 
 function automationsSuffix(route: AutomationsRoute): string {
   if (route.view === 'list') return AUTOMATIONS
-  if (route.view === 'new') return `${AUTOMATIONS}/new`
-  return `${AUTOMATIONS}/${encodeURIComponent(route.id)}`
+  const base =
+    route.view === 'new'
+      ? `${AUTOMATIONS}/new`
+      : `${AUTOMATIONS}/${encodeURIComponent(route.id)}`
+  if (route.mapPath && route.mapPath.length > 0) {
+    const encodedMap = route.mapPath
+      .slice(0, MAX_MAP_ROUTE_DEPTH)
+      .map((nodeId) => encodeURIComponent(nodeId))
+      .join('/')
+    return `${base}/map/${encodedMap}`
+  }
+  return base
 }
 
 /**
- * Keeps the route the app opens at next time. A page's automations are not
- * a place to start: their page is kept instead, as Settings is not kept.
+ * Keeps the route the app opens at next time. A page's automations (and any
+ * nested Map List deep path) are not a place to start: their page is kept
+ * instead, as Settings is not kept (`FR-NAV-007`, `FR-NAV-010`).
  */
 export function cacheRoute(hash: string): void {
   try {
-    localStorage.setItem(STORAGE_KEY, hash.replace(/\/automations(\/[^/]*)?$/, ''))
+    const parsed = parseRoute(hash)
+    const stored =
+      parsed?.automations && parsed.pageId
+        ? routeHash(parsed.folderKey, parsed.pageId, null)
+        : parsed
+          ? hash
+          : hash.replace(/\/automations(\/.*)?$/, '')
+    localStorage.setItem(STORAGE_KEY, stored)
   } catch {
     // Private browsing or a full quota should not break navigation.
   }

@@ -14,6 +14,7 @@ import {
   incomingDataEdge,
   isLoopContainerNode,
   loopContainerItemName,
+  type MapListNode,
   mapListDefaultLabel,
   nodeSummary,
   resolveMapInputType,
@@ -194,6 +195,16 @@ export function nodeKindLabel(_graph: FlowGraph, node: FlowNode): string {
     case 'call':
       return 'Plugin Call'
   }
+}
+
+export function mapScopeBreadcrumbLabel(
+  node: MapListNode,
+  values: ExpressionValues,
+  graph: FlowGraph,
+): string {
+  return mapListDefaultLabel(node, values, graph)
+    .replace(/#(?:Checklist|Table):\s*/gi, '')
+    .replace(/#(?=[A-Za-z_0-9])/g, '')
 }
 
 export function nodeTitle(
