@@ -362,3 +362,122 @@ async fn pending_blob_documents_are_filled_once_and_expire() {
     })
     .await;
 }
+
+// FR-TRASH-001, FR-ACCESS-003, NFR-WS-005: Postgres ancestor CTE, referencing
+// blob lookup, trashed property-update guard, and atomic owner protection.
+#[tokio::test]
+async fn postgres_rebac_queries_and_guards() {
+    with_database(|database| async move {
+        let actor = UserId::new();
+        let root = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let child = database
+            .seed(actor, json!({ "content_type": "page", "parent": root }))
+            .await;
+        let grandchild = database
+            .seed(actor, json!({ "content_type": "page", "parent": child }))
+            .await;
+        let path = "f".repeat(64);
+        let blob = database.insert(blob_properties(&path, &[grandchild])).await;
+
+        let ancestors = database
+            .repository
+            .get_document_summaries_with_ancestors(&[grandchild], 25)
+            .await
+            .unwrap();
+        let ancestor_ids: std::collections::HashSet<DocumentId> =
+            ancestors.into_iter().map(|summary| summary.id).collect();
+        assert_eq!(
+            ancestor_ids,
+            std::collections::HashSet::from([root, child, grandchild])
+        );
+
+        let blobs = database
+            .repository
+            .list_referencing_blob_ids(&[grandchild])
+            .await
+            .unwrap();
+        assert_eq!(blobs, vec![blob]);
+
+        // Atomic owner protection and batched subject/relation checks.
+        let owner = SubjectId::user(actor);
+        let other = SubjectId::user(UserId::new());
+        let doc_key = root.to_string();
+        database
+            .repository
+            .set_relation(&owner, "document", &doc_key, "owner")
+            .await
+            .unwrap();
+        assert!(
+            !database
+                .repository
+                .set_non_owner_relation(&owner, "document", &doc_key, "viewer")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            database
+                .repository
+                .delete_non_owner_relation(&owner, "document", &doc_key)
+                .await
+                .unwrap(),
+            planrs::ports::repository::DeleteRelationOutcome::ProtectedOwner
+        );
+        assert!(
+            database
+                .repository
+                .has_relation(
+                    &[owner.clone(), other.clone()],
+                    "document",
+                    &doc_key,
+                    "owner"
+                )
+                .await
+                .unwrap()
+        );
+        let previous = database
+            .repository
+            .transfer_owner("document", &doc_key, &other)
+            .await
+            .unwrap();
+        assert_eq!(previous, vec![owner]);
+
+        // Trashed documents refuse `update_document_properties`, and
+        // `delete_document_returning_ids` / `restore_document_returning_ids`
+        // return the affected subtree in one CTE.
+        let deleted_ids = database
+            .repository
+            .delete_document_returning_ids(root, actor)
+            .await
+            .unwrap();
+        assert_eq!(
+            deleted_ids
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>(),
+            std::collections::HashSet::from([root, child, grandchild])
+        );
+        assert!(
+            database
+                .repository
+                .update_document_properties(root, &json!({ "title": "After trash" }))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (restored, restored_ids) = database
+            .repository
+            .restore_document_returning_ids(root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.id, root);
+        assert_eq!(
+            restored_ids
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>(),
+            std::collections::HashSet::from([root, child, grandchild])
+        );
+    })
+    .await;
+}

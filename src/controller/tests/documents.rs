@@ -1,5 +1,7 @@
 //! Document lifecycle, listing pagination, cloning, trash, and structure tests.
 
+use std::collections::BTreeMap;
+
 use axum::{Json, body::to_bytes, extract::State, http::StatusCode};
 use planrs_api::{
     DocumentFilter, DocumentsQuery, ObjectId, SetRelationInput, WorkspaceBackend, WorkspaceError,
@@ -1459,5 +1461,286 @@ async fn folder_keys_must_be_uuid_paths() {
             })
             .await
             .is_ok()
+    );
+}
+
+// FR-TRASH-005: a trashed parent must not grant public read access to a live
+// child restored beneath it across direct reads or paged listings.
+#[tokio::test]
+async fn trashed_parent_never_grants_public_read_to_live_child() {
+    let state = test_state();
+    let parent = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER,
+            "title": "Public parent"
+        }))
+        .await
+        .unwrap();
+    let child = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "checklist",
+            "parent": parent.id.to_string(),
+            "title": "Child"
+        }))
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::public(), "folder", PUBLIC_FOLDER, "viewer")
+        .await
+        .unwrap();
+    let member_id = UserId::new();
+    let member = member_principal(member_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&member.subject_id, "folder", PUBLIC_FOLDER, "viewer")
+        .await
+        .unwrap();
+    let public = AccessPrincipal {
+        subject_id: SubjectId::public(),
+        role: Role::Public,
+        role_name: Role::Public.as_str().to_string(),
+    };
+
+    assert_eq!(
+        document_access(&state, &public, &child).await.unwrap(),
+        AccessLevel::Read
+    );
+
+    // Trash parent (cascading to child), then restore child alone.
+    state
+        .dependencies
+        .document_repository
+        .delete_document(parent.id, UserId::new())
+        .await
+        .unwrap();
+    let live_child = state
+        .dependencies
+        .document_repository
+        .restore_document(child.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(live_child.deleted_at.is_none());
+
+    assert_eq!(
+        document_access(&state, &public, &live_child).await.unwrap(),
+        AccessLevel::None
+    );
+    let public_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &public,
+    };
+    assert!(
+        public_backend
+            .document(live_child.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let listed = public_backend
+        .documents(DocumentsQuery {
+            filter: DocumentFilter(BTreeMap::from([(
+                "content_type".to_string(),
+                "checklist".to_string(),
+            )])),
+            limit: Some(50),
+            before: None,
+            trashed: false,
+        })
+        .await
+        .unwrap();
+    assert!(listed.items.is_empty());
+
+    // Authenticated readers still retain read access per FR-TRASH-001.
+    assert_eq!(
+        document_access(&state, &member, &live_child).await.unwrap(),
+        AccessLevel::Read
+    );
+}
+
+// FR-DOC-014: filtering readable documents prefetches missing parent ancestors
+// so parent-inherited documents are never dropped when their parent is absent
+// from the current filter/page batch.
+#[tokio::test]
+async fn filter_readable_documents_preserves_parent_inherited_documents() {
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let state = test_state_with(documents);
+    let member_id = UserId::new();
+    let member = member_principal(member_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&member.subject_id, "folder", PROJECTS_FOLDER, "viewer")
+        .await
+        .unwrap();
+
+    let readable_parent = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER
+        }))
+        .await
+        .unwrap();
+    let hidden_parent = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER
+        }))
+        .await
+        .unwrap();
+    let readable_child = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "checklist",
+            "parent": readable_parent.id.to_string()
+        }))
+        .await
+        .unwrap();
+    let readable_grandchild = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "checklist",
+            "parent": readable_child.id.to_string()
+        }))
+        .await
+        .unwrap();
+    let hidden_child = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "checklist",
+            "parent": hidden_parent.id.to_string()
+        }))
+        .await
+        .unwrap();
+
+    let filtered = crate::controller::access::filter_readable_documents(
+        &state,
+        &member,
+        vec![
+            readable_child.clone(),
+            readable_grandchild.clone(),
+            hidden_child.clone(),
+        ],
+    )
+    .await
+    .unwrap();
+    let ids: Vec<DocumentId> = filtered.into_iter().map(|doc| doc.id).collect();
+    assert_eq!(ids, vec![readable_child.id, readable_grandchild.id]);
+
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &member,
+    };
+    let page = backend
+        .documents(DocumentsQuery {
+            filter: DocumentFilter(BTreeMap::from([(
+                "content_type".to_string(),
+                "checklist".to_string(),
+            )])),
+            limit: Some(50),
+            before: None,
+            trashed: false,
+        })
+        .await
+        .unwrap();
+    let page_ids: std::collections::HashSet<DocumentId> =
+        page.items.into_iter().map(|doc| doc.id).collect();
+    assert_eq!(
+        page_ids,
+        std::collections::HashSet::from([readable_child.id, readable_grandchild.id])
+    );
+}
+
+// FR-DOC-004, FR-TRASH-001, FR-WORKSPACE-007: non-string folder values and
+// over-deep folder paths are rejected on create and update, and repository
+// property updates refuse trashed documents.
+#[tokio::test]
+async fn folder_property_validation_and_trashed_property_update_guard() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let doc = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": format!("/{PROJECTS_FOLDER}/") }),
+    )
+    .await
+    .unwrap();
+    // Slashed folder keys are stored normalized.
+    assert_eq!(doc.properties["folder"], json!(PROJECTS_FOLDER));
+
+    for bad_folder in [json!(123), json!(true), json!([]), json!({})] {
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &admin,
+                json!({ "content_type": "page", "folder": bad_folder })
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            update_document_properties_service(
+                &state,
+                &admin,
+                doc.id,
+                json!({ "folder": bad_folder })
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+    }
+
+    // Folder depth > MAX_ANCESTORS (25) is rejected.
+    let mut deep_segments = vec![WORKSPACE_FOLDER.to_string()];
+    for _ in 0..crate::auth::MAX_ANCESTORS {
+        deep_segments.push(DocumentId::new().to_string());
+    }
+    let too_deep = deep_segments.join("/");
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &admin,
+            json!({ "content_type": "page", "folder": too_deep })
+        )
+        .await,
+        Err(ServiceError::BadRequest(_))
+    ));
+    assert!(matches!(
+        update_document_properties_service(&state, &admin, doc.id, json!({ "folder": too_deep }))
+            .await,
+        Err(ServiceError::BadRequest(_))
+    ));
+
+    // Repository-level `update_document_properties` refuses trashed rows.
+    state
+        .dependencies
+        .document_repository
+        .delete_document(doc.id, UserId::new())
+        .await
+        .unwrap();
+    assert!(
+        state
+            .dependencies
+            .document_repository
+            .update_document_properties(doc.id, &json!({ "title": "After trash" }))
+            .await
+            .unwrap()
+            .is_none()
     );
 }

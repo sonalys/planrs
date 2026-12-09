@@ -115,6 +115,43 @@ pub trait DocumentRepository: Sync + Send {
         }
         Ok(summaries)
     }
+    /// The summaries of the documents of `ids` that exist together with every
+    /// ancestor reachable via `properties->>'parent'` within at most
+    /// `max_depth` parent hops, in no particular order. SQL repositories
+    /// override this with one bounded `WITH RECURSIVE` query.
+    async fn get_document_summaries_with_ancestors(
+        &self,
+        ids: &[DocumentId],
+        max_depth: usize,
+    ) -> RepositoryResult<Vec<DocumentSummary>> {
+        let mut known: HashMap<DocumentId, DocumentSummary> = HashMap::new();
+        let mut seen: HashSet<DocumentId> = HashSet::new();
+        let mut frontier: Vec<DocumentId> = ids.to_vec();
+        for depth in 0..=max_depth {
+            let unread: Vec<DocumentId> =
+                frontier.into_iter().filter(|id| seen.insert(*id)).collect();
+            if unread.is_empty() {
+                break;
+            }
+            let summaries = self.get_document_summaries(&unread).await?;
+            let mut next = Vec::new();
+            for summary in summaries {
+                if depth < max_depth
+                    && let Some(parent) = summary
+                        .properties
+                        .get("parent")
+                        .and_then(Value::as_str)
+                        .and_then(|parent| DocumentId::parse(parent).ok())
+                    && !seen.contains(&parent)
+                {
+                    next.push(parent);
+                }
+                known.insert(summary.id, summary);
+            }
+            frontier = next;
+        }
+        Ok(known.into_values().collect())
+    }
     /// Applies a client's update to the document and appends what it added
     /// to the log; `None` when the document does not exist. An update that
     /// adds nothing is stored nowhere and answered with the newest event
@@ -182,12 +219,46 @@ pub trait DocumentRepository: Sync + Send {
         id: DocumentId,
         properties: &Value,
     ) -> RepositoryResult<Option<DocumentSummary>>;
-    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> RepositoryResult<bool>;
-    async fn restore_document(&self, id: DocumentId) -> RepositoryResult<Option<DocumentSummary>>;
+    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> RepositoryResult<bool> {
+        Ok(!self
+            .delete_document_returning_ids(id, actor_id)
+            .await?
+            .is_empty())
+    }
+    /// Soft-deletes `id` and its live descendants in one statement and returns
+    /// every affected document id (empty when `id` did not exist or was already
+    /// in the trash).
+    async fn delete_document_returning_ids(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+    ) -> RepositoryResult<Vec<DocumentId>>;
+    async fn restore_document(&self, id: DocumentId) -> RepositoryResult<Option<DocumentSummary>> {
+        Ok(self
+            .restore_document_returning_ids(id)
+            .await?
+            .map(|(summary, _)| summary))
+    }
+    /// Restores `id` and every descendant trashed in the same cascade,
+    /// returning the restored root summary and all affected document ids.
+    async fn restore_document_returning_ids(
+        &self,
+        id: DocumentId,
+    ) -> RepositoryResult<Option<(DocumentSummary, Vec<DocumentId>)>>;
     /// All documents whose `parent` chain leads to `id`, including trashed
-    /// descendants. Used to notify live subscriptions when a subtree moves to
-    /// or out of the trash.
+    /// descendants. Used to notify live subscriptions when a subtree moves or
+    /// changes placement.
     async fn list_descendant_ids(&self, id: DocumentId) -> RepositoryResult<Vec<DocumentId>>;
+    /// Blob documents whose `referrers` array includes any id in `referrers`.
+    /// Used to revalidate live blob subscriptions when a referring document
+    /// moves or changes trash state (`FR-ACCESS-006`).
+    async fn list_referencing_blob_ids(
+        &self,
+        referrers: &[DocumentId],
+    ) -> RepositoryResult<Vec<DocumentId>> {
+        let _ = referrers;
+        Ok(Vec::new())
+    }
     async fn compact_document_updates(
         &self,
         before: DateTime<Utc>,

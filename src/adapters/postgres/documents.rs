@@ -760,6 +760,49 @@ impl DocumentRepository for PostgresRepository {
         rows.iter().map(document_summary_from_row).collect()
     }
 
+    #[tracing::instrument(
+        skip_all,
+        fields(db.system.name = "postgresql", otel.kind = "client", documents = ids.len())
+    )]
+    async fn get_document_summaries_with_ancestors(
+        &self,
+        ids: &[DocumentId],
+        max_depth: usize,
+    ) -> RepositoryResult<Vec<DocumentSummary>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let uuids: Vec<Uuid> = ids.iter().map(DocumentId::as_uuid).collect();
+        let max_depth = i32::try_from(max_depth).unwrap_or(i32::MAX);
+        let rows = sqlx::query(
+            "WITH RECURSIVE chain(id, parent_text, depth) AS ( \
+                 SELECT id, properties->>'parent', 0 \
+                 FROM documents \
+                 WHERE id = ANY($1) \
+                 UNION \
+                 SELECT parent.id, parent.properties->>'parent', chain.depth + 1 \
+                 FROM chain \
+                 JOIN documents parent \
+                   ON parent.id = CASE \
+                       WHEN chain.parent_text ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                       THEN chain.parent_text::uuid \
+                   END \
+                 WHERE chain.depth < $2 \
+             ) \
+             SELECT d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, d.properties \
+             FROM documents d \
+             WHERE d.id IN (SELECT id FROM chain)",
+        )
+        .bind(&uuids)
+        .bind(max_depth)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to load document ancestor summaries",
+        ))?;
+        rows.iter().map(document_summary_from_row).collect()
+    }
+
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn append_update(
         &self,
@@ -995,7 +1038,7 @@ impl DocumentRepository for PostgresRepository {
     ) -> RepositoryResult<Option<DocumentSummary>> {
         let row = sqlx::query(
             "UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
-             WHERE id = $1 \
+             WHERE id = $1 AND deleted_at IS NULL \
              RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
         )
         .bind(id.as_uuid())
@@ -1016,7 +1059,11 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> RepositoryResult<bool> {
+    async fn delete_document_returning_ids(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+    ) -> RepositoryResult<Vec<DocumentId>> {
         let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
             "Failed to start document deletion",
         ))?;
@@ -1028,14 +1075,14 @@ impl DocumentRepository for PostgresRepository {
         .await
         .map_err(RepositoryError::storage("Failed to lock document"))?;
         if exists.is_none() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         // Child rows and checklist pages inherit the page's access. Trash the
         // whole subtree in one statement so every row shares the same
         // `deleted_at`; restore uses that timestamp to revive exactly the
         // documents that were trashed together. Descendants already in the
         // trash keep their own deletion time.
-        sqlx::query(
+        let affected = sqlx::query_scalar::<_, Uuid>(
             "WITH RECURSIVE subtree AS ( \
                  SELECT id FROM documents WHERE id = $1 \
                  UNION \
@@ -1043,11 +1090,12 @@ impl DocumentRepository for PostgresRepository {
                  JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
              ) \
              UPDATE documents SET deleted_at = now(), deleted_by = $2, updated_at = now() \
-             WHERE id IN (SELECT id FROM subtree) AND deleted_at IS NULL",
+             WHERE id IN (SELECT id FROM subtree) AND deleted_at IS NULL \
+             RETURNING id",
         )
         .bind(id.as_uuid())
         .bind(actor_id.as_uuid())
-        .execute(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
             "Failed to move document subtree to trash",
@@ -1058,11 +1106,14 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to commit document deletion",
             ))?;
-        Ok(true)
+        Ok(affected.into_iter().map(DocumentId::from).collect())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn restore_document(&self, id: DocumentId) -> RepositoryResult<Option<DocumentSummary>> {
+    async fn restore_document_returning_ids(
+        &self,
+        id: DocumentId,
+    ) -> RepositoryResult<Option<(DocumentSummary, Vec<DocumentId>)>> {
         let mut transaction = self
             .pool
             .begin()
@@ -1080,7 +1131,7 @@ impl DocumentRepository for PostgresRepository {
         };
         // Only descendants that were trashed in the same cascade carry this
         // exact timestamp. Items trashed separately stay in the trash.
-        sqlx::query(
+        let rows = sqlx::query(
             "WITH RECURSIVE subtree AS ( \
                  SELECT id FROM documents WHERE id = $1 \
                  UNION \
@@ -1088,30 +1139,32 @@ impl DocumentRepository for PostgresRepository {
                  JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
              ) \
              UPDATE documents SET deleted_at = NULL, deleted_by = NULL, updated_at = now() \
-             WHERE id IN (SELECT id FROM subtree) AND deleted_at = $2",
+             WHERE id IN (SELECT id FROM subtree) AND deleted_at = $2 \
+             RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
         )
         .bind(id.as_uuid())
         .bind(deleted_at)
-        .execute(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
             "Failed to restore document subtree",
         ))?;
-        let row = sqlx::query(
-            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
-             FROM documents WHERE id = $1",
-        )
-        .bind(id.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage("Failed to load restored document"))?;
         transaction
             .commit()
             .await
             .map_err(RepositoryError::storage(
                 "Failed to commit document restore",
             ))?;
-        row.map(|row| document_summary_from_row(&row)).transpose()
+        let mut root = None;
+        let mut affected = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let summary = document_summary_from_row(row)?;
+            affected.push(summary.id);
+            if summary.id == id {
+                root = Some(summary);
+            }
+        }
+        Ok(root.map(|summary| (summary, affected)))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -1134,6 +1187,36 @@ impl DocumentRepository for PostgresRepository {
         rows.iter()
             .map(|row| Ok(DocumentId::from(column::<Uuid>(row, "id")?)))
             .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_referencing_blob_ids(
+        &self,
+        referrers: &[DocumentId],
+    ) -> RepositoryResult<Vec<DocumentId>> {
+        if referrers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = referrers.iter().map(ToString::to_string).collect();
+        let rows = sqlx::query_scalar::<_, Uuid>(
+            "SELECT DISTINCT blob.id \
+             FROM unnest($1::text[]) AS target(id) \
+             CROSS JOIN LATERAL ( \
+                 SELECT id FROM documents \
+                 WHERE properties @> jsonb_build_object( \
+                     'content_type', $2::text, \
+                     'referrers', jsonb_build_array(target.id) \
+                 ) \
+             ) AS blob",
+        )
+        .bind(&ids)
+        .bind(crate::auth::BLOB_CONTENT_TYPE)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list referencing blob documents",
+        ))?;
+        Ok(rows.into_iter().map(DocumentId::from).collect())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -1201,6 +1284,9 @@ impl DocumentRepository for PostgresRepository {
         allow_long_statements(&mut transaction)
             .await
             .map_err(RepositoryError::storage("Failed to start trash purge"))?;
+        // The `documents_remove_access_relations` AFTER DELETE trigger removes
+        // access_relations rows for every deleted document, so no duplicate CTE
+        // delete is needed here.
         let purged = sqlx::query(
             "WITH RECURSIVE roots AS ( \
                      SELECT id FROM documents \
@@ -1212,13 +1298,6 @@ impl DocumentRepository for PostgresRepository {
                      SELECT child.id FROM documents child \
                      JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
                      WHERE child.deleted_at IS NOT NULL \
-                 ), \
-                 removed_relations AS ( \
-                     DELETE FROM access_relations relation \
-                     USING subtree \
-                     WHERE relation.object_type = 'document' \
-                       AND relation.object_id = subtree.id::text \
-                     RETURNING 1 \
                  ) \
                  DELETE FROM documents document \
                  USING subtree \
@@ -1340,20 +1419,61 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to start the blob document purge",
             ))?;
-        // Lock the blob rows first. A reference added meanwhile waits for
-        // this transaction, and the statements below are later statements
-        // with fresh snapshots (read committed), so they see every referrer
-        // committed before the lock, including a page made just before.
-        sqlx::query("SELECT id FROM documents WHERE properties @> $1::jsonb FOR UPDATE")
-            .bind(Json(
-                serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
-            ))
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage("Failed to lock blob documents"))?;
+        // Lock only candidate blob rows (unreferenced past the grace window or
+        // holding a stale referrer), skipping any row currently locked by an
+        // in-flight upload or reference addition (`SKIP LOCKED`), so healthy
+        // blobs are never blocked. The statements below run with fresh
+        // read-committed snapshots after the locks are held, so they re-verify
+        // every referrer committed before the lock.
+        let blob_filter = serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE });
+        let candidates = sqlx::query_scalar::<_, Uuid>(
+            "SELECT blob.id \
+             FROM documents blob \
+             WHERE blob.properties @> $2::jsonb \
+               AND ( \
+                   (blob.created_at < $1 \
+                    AND NOT EXISTS ( \
+                        SELECT 1 \
+                        FROM jsonb_array_elements_text( \
+                            CASE WHEN jsonb_typeof(blob.properties->'referrers') = 'array' \
+                                 THEN blob.properties->'referrers' \
+                                 ELSE '[]'::jsonb END) AS referrer(id) \
+                        JOIN documents document ON document.id = CASE \
+                            WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                            THEN referrer.id::uuid END \
+                    )) \
+                   OR (jsonb_typeof(blob.properties->'referrers') = 'array' \
+                       AND EXISTS ( \
+                           SELECT 1 \
+                           FROM jsonb_array_elements_text(blob.properties->'referrers') AS referrer(id) \
+                           WHERE NOT EXISTS ( \
+                               SELECT 1 FROM documents document WHERE document.id = CASE \
+                                   WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                                   THEN referrer.id::uuid END \
+                           ) \
+                       )) \
+               ) \
+             ORDER BY blob.id \
+             FOR UPDATE SKIP LOCKED",
+        )
+        .bind(before)
+        .bind(Json(&blob_filter))
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage("Failed to lock candidate blob documents"))?;
+        if candidates.is_empty() {
+            transaction
+                .commit()
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to commit the blob document purge",
+                ))?;
+            return Ok(0);
+        }
         let purged = sqlx::query(
             "DELETE FROM documents blob \
-             WHERE blob.properties @> $2::jsonb \
+             WHERE blob.id = ANY($3) \
+               AND blob.properties @> $2::jsonb \
                AND blob.created_at < $1 \
                AND NOT EXISTS ( \
                    SELECT 1 \
@@ -1368,9 +1488,8 @@ impl DocumentRepository for PostgresRepository {
              RETURNING blob.id",
         )
         .bind(before)
-        .bind(Json(
-            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
-        ))
+        .bind(Json(&blob_filter))
+        .bind(&candidates)
         .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
@@ -1389,7 +1508,8 @@ impl DocumentRepository for PostgresRepository {
                      WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
                      THEN referrer.id::uuid END \
              ), '[]'::jsonb)) \
-             WHERE blob.properties @> $1::jsonb \
+             WHERE blob.id = ANY($2) \
+               AND blob.properties @> $1::jsonb \
                AND jsonb_typeof(blob.properties->'referrers') = 'array' \
                AND EXISTS ( \
                    SELECT 1 \
@@ -1401,9 +1521,8 @@ impl DocumentRepository for PostgresRepository {
                    ) \
                )",
         )
-        .bind(Json(
-            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
-        ))
+        .bind(Json(&blob_filter))
+        .bind(&candidates)
         .execute(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(

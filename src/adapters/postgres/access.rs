@@ -2,7 +2,8 @@
 
 use super::{PostgresRepository, column, rows::access_relation_from_row};
 use crate::ports::repository::{
-    AccessRelation, AccessRepository, RepositoryError, RepositoryResult, SubjectId, UserId,
+    AccessRelation, AccessRepository, DeleteRelationOutcome, RepositoryError, RepositoryResult,
+    SubjectId, UserId,
 };
 
 #[async_trait::async_trait]
@@ -75,6 +76,33 @@ impl AccessRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_subjects_relations(
+        &self,
+        subject_ids: &[SubjectId],
+    ) -> RepositoryResult<Vec<AccessRelation>> {
+        if subject_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let subjects: Vec<String> = subject_ids
+            .iter()
+            .map(|subject| subject.as_str().to_string())
+            .collect();
+        let relations = sqlx::query(
+            "SELECT subject_id, object_type, object_id, relation \
+             FROM access_relations WHERE subject_id = ANY($1) \
+             ORDER BY subject_id, object_type, object_id",
+        )
+        .bind(&subjects)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to list access relations"))?
+        .into_iter()
+        .map(|row| access_relation_from_row(&row))
+        .collect::<RepositoryResult<Vec<_>>>()?;
+        Ok(relations)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_relation(
         &self,
         subject_id: &SubjectId,
@@ -91,6 +119,39 @@ impl AccessRepository for PostgresRepository {
         .fetch_optional(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to load access relation"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn has_relation(
+        &self,
+        subject_ids: &[SubjectId],
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> RepositoryResult<bool> {
+        if subject_ids.is_empty() {
+            return Ok(false);
+        }
+        let subjects: Vec<String> = subject_ids
+            .iter()
+            .map(|subject| subject.as_str().to_string())
+            .collect();
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM access_relations \
+                 WHERE subject_id = ANY($1) \
+                   AND object_type = $2 \
+                   AND object_id = $3 \
+                   AND relation = $4 \
+             )",
+        )
+        .bind(&subjects)
+        .bind(object_type)
+        .bind(object_id)
+        .bind(relation)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to check access relation"))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -145,26 +206,59 @@ impl AccessRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn set_non_owner_relation(
+        &self,
+        subject_id: &SubjectId,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> RepositoryResult<bool> {
+        let result = sqlx::query(
+            "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (subject_id, object_type, object_id) \
+             DO UPDATE SET relation = EXCLUDED.relation \
+             WHERE access_relations.relation <> 'owner'",
+        )
+        .bind(subject_id.as_str())
+        .bind(object_type)
+        .bind(object_id)
+        .bind(relation)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to set access relation"))?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn transfer_owner(
         &self,
         object_type: &str,
         object_id: &str,
         subject_id: &SubjectId,
-    ) -> RepositoryResult<()> {
+    ) -> RepositoryResult<Vec<SubjectId>> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(RepositoryError::storage("Failed to start owner transfer"))?;
-        sqlx::query(
+        let previous_rows = sqlx::query_scalar::<_, String>(
             "DELETE FROM access_relations \
-             WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
+             WHERE object_type = $1 AND object_id = $2 AND relation = 'owner' \
+             RETURNING subject_id",
         )
         .bind(object_type)
         .bind(object_id)
-        .execute(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to clear previous owner"))?;
+        let previous = previous_rows
+            .into_iter()
+            .map(|value| {
+                SubjectId::parse(&value)
+                    .map_err(RepositoryError::corrupt("Invalid access subject id"))
+            })
+            .collect::<RepositoryResult<Vec<_>>>()?;
         sqlx::query(
             "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
              VALUES ($1, $2, $3, 'owner') \
@@ -180,7 +274,8 @@ impl AccessRepository for PostgresRepository {
         transaction
             .commit()
             .await
-            .map_err(RepositoryError::storage("Failed to commit owner transfer"))
+            .map_err(RepositoryError::storage("Failed to commit owner transfer"))?;
+        Ok(previous)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -201,5 +296,52 @@ impl AccessRepository for PostgresRepository {
         .await
         .map(|result| result.rows_affected() > 0)
         .map_err(RepositoryError::storage("Failed to delete access relation"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn delete_non_owner_relation(
+        &self,
+        subject_id: &SubjectId,
+        object_type: &str,
+        object_id: &str,
+    ) -> RepositoryResult<DeleteRelationOutcome> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start access relation deletion",
+        ))?;
+        let existing = sqlx::query_scalar::<_, String>(
+            "SELECT relation FROM access_relations \
+             WHERE subject_id = $1 AND object_type = $2 AND object_id = $3 \
+             FOR UPDATE",
+        )
+        .bind(subject_id.as_str())
+        .bind(object_type)
+        .bind(object_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage("Failed to load access relation"))?;
+        let outcome = match existing.as_deref() {
+            None => DeleteRelationOutcome::NotFound,
+            Some("owner") => DeleteRelationOutcome::ProtectedOwner,
+            Some(_) => {
+                sqlx::query(
+                    "DELETE FROM access_relations \
+                     WHERE subject_id = $1 AND object_type = $2 AND object_id = $3",
+                )
+                .bind(subject_id.as_str())
+                .bind(object_type)
+                .bind(object_id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage("Failed to delete access relation"))?;
+                DeleteRelationOutcome::Deleted
+            }
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit access relation deletion",
+            ))?;
+        Ok(outcome)
     }
 }

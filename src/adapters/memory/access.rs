@@ -1,16 +1,20 @@
 //! In-memory fake for [`AccessRepository`].
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use super::{InMemoryUserRepository, RelationStore};
 use crate::ports::repository::{
-    AccessRelation, AccessRepository, RepositoryResult, SubjectId, UserId,
+    AccessRelation, AccessRepository, DeleteRelationOutcome, RepositoryResult, SubjectId, UserId,
 };
 
 #[derive(Default)]
 pub struct InMemoryAccessRepository {
     pub(super) relations: RelationStore,
-    /// Calls of `list_subject_relations`, each one query in PostgreSQL.
+    /// Calls of `list_subject_relations` / `list_subjects_relations`, each one
+    /// query in PostgreSQL.
     subject_reads: AtomicUsize,
 }
 
@@ -77,6 +81,38 @@ impl AccessRepository for InMemoryAccessRepository {
         Ok(results)
     }
 
+    async fn list_subjects_relations(
+        &self,
+        subject_ids: &[SubjectId],
+    ) -> RepositoryResult<Vec<AccessRelation>> {
+        if subject_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.subject_reads.fetch_add(1, Ordering::Relaxed);
+        let wanted: HashSet<&str> = subject_ids.iter().map(SubjectId::as_str).collect();
+        let relations = self.relations.lock().await;
+        let mut results = relations
+            .iter()
+            .filter(|((subject, _, _), _)| wanted.contains(subject.as_str()))
+            .map(
+                |((subject_id, object_type, object_id), relation)| AccessRelation {
+                    subject_id: subject_id.parse().expect("stored subject id is valid"),
+                    object_type: object_type.clone(),
+                    object_id: object_id.clone().into(),
+                    relation: relation.clone(),
+                },
+            )
+            .collect::<Vec<_>>();
+        results.sort_by(|left, right| {
+            (left.subject_id.as_str(), &left.object_type, &left.object_id).cmp(&(
+                right.subject_id.as_str(),
+                &right.object_type,
+                &right.object_id,
+            ))
+        });
+        Ok(results)
+    }
+
     async fn get_relation(
         &self,
         subject_id: &SubjectId,
@@ -91,6 +127,26 @@ impl AccessRepository for InMemoryAccessRepository {
                 object_id.to_string(),
             ))
             .cloned())
+    }
+
+    async fn has_relation(
+        &self,
+        subject_ids: &[SubjectId],
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> RepositoryResult<bool> {
+        let relations = self.relations.lock().await;
+        Ok(subject_ids.iter().any(|subject_id| {
+            relations
+                .get(&(
+                    subject_id.to_string(),
+                    object_type.to_string(),
+                    object_id.to_string(),
+                ))
+                .map(String::as_str)
+                == Some(relation)
+        }))
     }
 
     async fn list_workspace_member_ids(
@@ -136,15 +192,45 @@ impl AccessRepository for InMemoryAccessRepository {
         Ok(())
     }
 
+    async fn set_non_owner_relation(
+        &self,
+        subject_id: &SubjectId,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> RepositoryResult<bool> {
+        let mut relations = self.relations.lock().await;
+        let key = (
+            subject_id.to_string(),
+            object_type.to_string(),
+            object_id.to_string(),
+        );
+        if relations.get(&key).map(String::as_str) == Some("owner") {
+            return Ok(false);
+        }
+        relations.insert(key, relation.to_string());
+        Ok(true)
+    }
+
     async fn transfer_owner(
         &self,
         object_type: &str,
         object_id: &str,
         subject_id: &SubjectId,
-    ) -> RepositoryResult<()> {
+    ) -> RepositoryResult<Vec<SubjectId>> {
         let mut relations = self.relations.lock().await;
-        relations.retain(|(_, kind, id), relation| {
-            !(kind == object_type && id == object_id && relation == "owner")
+        let mut previous = Vec::new();
+        relations.retain(|(existing_subject, kind, id), relation| {
+            if kind == object_type && id == object_id && relation == "owner" {
+                previous.push(
+                    existing_subject
+                        .parse()
+                        .expect("stored subject id is valid"),
+                );
+                false
+            } else {
+                true
+            }
         });
         relations.insert(
             (
@@ -154,7 +240,7 @@ impl AccessRepository for InMemoryAccessRepository {
             ),
             "owner".to_string(),
         );
-        Ok(())
+        Ok(previous)
     }
 
     async fn delete_relation(
@@ -173,5 +259,27 @@ impl AccessRepository for InMemoryAccessRepository {
                 object_id.to_string(),
             ))
             .is_some())
+    }
+
+    async fn delete_non_owner_relation(
+        &self,
+        subject_id: &SubjectId,
+        object_type: &str,
+        object_id: &str,
+    ) -> RepositoryResult<DeleteRelationOutcome> {
+        let mut relations = self.relations.lock().await;
+        let key = (
+            subject_id.to_string(),
+            object_type.to_string(),
+            object_id.to_string(),
+        );
+        match relations.get(&key).map(String::as_str) {
+            None => Ok(DeleteRelationOutcome::NotFound),
+            Some("owner") => Ok(DeleteRelationOutcome::ProtectedOwner),
+            Some(_) => {
+                relations.remove(&key);
+                Ok(DeleteRelationOutcome::Deleted)
+            }
+        }
     }
 }

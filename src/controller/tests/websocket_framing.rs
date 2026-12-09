@@ -440,9 +440,10 @@ async fn a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times() {
         costs.push((after.0 - before.0, after.1 - before.1, after.2 - before.2));
     }
     assert_eq!(costs[0], costs[1], "3 and 30 subscriptions");
-    // The entries' summaries and one read per ancestor level (the list,
-    // then the page); the member's grants and their role's; one load.
-    assert_eq!(costs[1], (3, 2, 1));
+    // The entries' summaries and one recursive ancestor read (the list and
+    // the page together); the member's and role's grants in one query; one
+    // load.
+    assert_eq!(costs[1], (2, 1, 1));
 }
 
 // FR-WS-015, NFR-WS-005: a frame of more subscriptions than one batch takes
@@ -512,11 +513,11 @@ async fn a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_tim
         .flat_map(|entry| [json!(entry), json!(entry)])
         .collect();
     assert_eq!(named, expected, "answered in order");
-    // Per batch: the entries' summaries and one read per ancestor level;
-    // the member's grants and their role's; one load.
+    // Per batch: the entries' summaries and one recursive ancestor read;
+    // the member's and role's grants in one query; one load.
     assert_eq!(
         (after.0 - before.0, after.1 - before.1, after.2 - before.2),
-        (3 * batches, 2 * batches, batches)
+        (2 * batches, batches, batches)
     );
 }
 
@@ -698,9 +699,9 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
         );
     }
     let after = reads();
-    // One check for all twenty: their summaries, then the list's and the
-    // page's a level at a time; the member's grants and their role's.
-    assert_eq!((after.0 - before.0, after.1 - before.1), (3, 2));
+    // One check for all twenty: their summaries, then the list and page in
+    // one recursive ancestor read; the member's and role's grants in one query.
+    assert_eq!((after.0 - before.0, after.1 - before.1), (2, 1));
 }
 
 // FR-COLLAB-004, NFR-WS-005: a write check covers the written document and

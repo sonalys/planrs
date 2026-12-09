@@ -1,20 +1,20 @@
 //! Atomic batch document creation and cloning orchestration (DR-0022).
 
 use super::placement::{
-    PendingParent, refuse_blob_source, stored_creation_properties,
+    PendingParent, PlacementCache, refuse_blob_source, stored_creation_properties,
     validate_document_placement_among, validate_requested_document_id,
 };
 use crate::{
-    auth::BLOB_CONTENT_TYPE,
+    auth::{BLOB_CONTENT_TYPE, MAX_ANCESTORS, blob_referrers},
     controller::{
-        access::{AccessPrincipal, document_access},
+        access::{AccessPrincipal, effective_relations},
         error::{ServiceError, service_backend},
         events::publish_subject_relations,
         router::AppState,
     },
     ports::{
         self,
-        repository::{DocumentId, DocumentSummary, RepositoryResult, SubjectId},
+        repository::{DocumentId, DocumentSummary, SubjectId},
     },
     services::planning::clone_properties,
 };
@@ -41,20 +41,6 @@ pub(crate) fn validate_document_batch_size(operations: usize) -> Result<(), Serv
     Ok(())
 }
 
-async fn is_document_owner(
-    state: &AppState,
-    principal: &AccessPrincipal,
-    document_id: DocumentId,
-) -> RepositoryResult<bool> {
-    Ok(state
-        .dependencies
-        .access_repository
-        .get_relation(&principal.subject_id, "document", &document_id.to_string())
-        .await?
-        .as_deref()
-        == Some("owner"))
-}
-
 /// A batch whose first document exists was applied before, because batches
 /// are stored whole. Answer the replay with the stored documents, provided
 /// the caller is who a first application would have made them for.
@@ -63,24 +49,51 @@ async fn replayed_document_batch(
     principal: &AccessPrincipal,
     operations: &[DocumentBatchOperation],
 ) -> Result<Vec<DocumentSummary>, ServiceError> {
-    let mut documents = Vec::with_capacity(operations.len());
-    for operation in operations {
-        let document = state
+    let ids: Vec<DocumentId> = operations.iter().map(|operation| operation.id).collect();
+    let relations = effective_relations(state, principal)
+        .await
+        .map_err(service_backend)?;
+    let owned_docs: HashSet<DocumentId> = relations
+        .iter()
+        .filter(|relation| {
+            relation.subject_id == principal.subject_id
+                && relation.object_type == "document"
+                && relation.relation == "owner"
+        })
+        .filter_map(|relation| DocumentId::parse(relation.object_id.as_str()).ok())
+        .collect();
+    let has_clones = operations
+        .iter()
+        .any(|operation| operation.source_id.is_some());
+    let summaries = if has_clones {
+        state
             .dependencies
             .document_repository
-            .get_document_summary(operation.id)
+            .get_document_summaries_with_ancestors(&ids, MAX_ANCESTORS)
             .await
             .map_err(service_backend)?
+    } else {
+        state
+            .dependencies
+            .document_repository
+            .get_document_summaries(&ids)
+            .await
+            .map_err(service_backend)?
+    };
+    let cache = PlacementCache::new(principal, relations, summaries);
+    let mut documents = Vec::with_capacity(operations.len());
+    for operation in operations {
+        let document = cache
+            .summary(operation.id)
+            .cloned()
             .ok_or(ServiceError::Forbidden)?;
         let allowed = if operation.source_id.is_some() {
-            document_access(state, principal, &document)
-                .await
-                .map_err(service_backend)?
-                .can_read()
+            cache
+                .document_access_by_id(state, principal, operation.id)
+                .await?
+                .is_some_and(crate::auth::AccessLevel::can_read)
         } else {
-            is_document_owner(state, principal, operation.id)
-                .await
-                .map_err(service_backend)?
+            owned_docs.contains(&operation.id)
         };
         if !allowed {
             return Err(ServiceError::Forbidden);
@@ -135,6 +148,83 @@ pub(crate) async fn apply_document_batch_service(
         return replayed_document_batch(state, principal, &operations).await;
     }
 
+    // Prefetch the principal's effective relations, all referenced external
+    // documents with their ancestor chains, and all external clone sources'
+    // direct relations in fixed queries instead of per operation.
+    let effective = effective_relations(state, principal)
+        .await
+        .map_err(service_backend)?;
+    let mut seen_earlier = HashSet::with_capacity(operations.len());
+    let mut external_ids = Vec::new();
+    let mut seen_external = HashSet::new();
+    let mut external_sources = Vec::new();
+    let mut seen_sources = HashSet::new();
+    for operation in &operations {
+        if let Some(source_id) = operation.source_id
+            && !seen_earlier.contains(&source_id)
+        {
+            if seen_external.insert(source_id) {
+                external_ids.push(source_id);
+            }
+            if seen_sources.insert(source_id) {
+                external_sources.push(source_id.to_string());
+            }
+        }
+        if let Some(parent_id) = operation
+            .properties
+            .get("parent")
+            .and_then(Value::as_str)
+            .and_then(|parent| DocumentId::parse(parent).ok())
+            && !seen_earlier.contains(&parent_id)
+            && seen_external.insert(parent_id)
+        {
+            external_ids.push(parent_id);
+        }
+        if operation
+            .properties
+            .get("content_type")
+            .and_then(Value::as_str)
+            == Some(BLOB_CONTENT_TYPE)
+        {
+            for referrer in blob_referrers(&operation.properties) {
+                if !seen_earlier.contains(&referrer) && seen_external.insert(referrer) {
+                    external_ids.push(referrer);
+                }
+            }
+        }
+        seen_earlier.insert(operation.id);
+    }
+    // `MAX_ANCESTORS + 1` covers both a clone source's own ancestor chain and
+    // its inherited parent's full `MAX_ANCESTORS` chain in one recursive query.
+    let summaries = if external_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .dependencies
+            .document_repository
+            .get_document_summaries_with_ancestors(&external_ids, MAX_ANCESTORS + 1)
+            .await
+            .map_err(service_backend)?
+    };
+    let mut source_relations: HashMap<DocumentId, Vec<(SubjectId, String)>> = HashMap::new();
+    if !external_sources.is_empty() {
+        let direct_rows = state
+            .dependencies
+            .access_repository
+            .list_object_relations_for("document", &external_sources)
+            .await
+            .map_err(service_backend)?;
+        for relation in direct_rows {
+            if let Ok(document_id) = DocumentId::parse(relation.object_id.as_str()) {
+                source_relations
+                    .entry(document_id)
+                    .or_default()
+                    .push((relation.subject_id, relation.relation));
+            }
+        }
+    }
+    let cache = PlacementCache::new(principal, effective, summaries);
+
     // Authorize the whole batch before anything is written. For each earlier
     // operation, keep what it is as a parent and which direct relations it
     // will carry, so later operations can use it as a parent or as a clone
@@ -161,29 +251,22 @@ pub(crate) async fn apply_document_batch_service(
                     refuse_blob_source(properties)?;
                     (*parent, direct.clone(), properties.clone())
                 } else {
-                    let source = state
-                        .dependencies
-                        .document_repository
-                        .get_document_summary(source_id)
-                        .await
-                        .map_err(service_backend)?
+                    let source = cache
+                        .summary(source_id)
+                        .cloned()
                         .ok_or(ServiceError::NotFound)?;
-                    let access = document_access(state, principal, &source)
-                        .await
-                        .map_err(service_backend)?;
+                    let access = cache
+                        .document_access_by_id(state, principal, source_id)
+                        .await?
+                        .ok_or(ServiceError::NotFound)?;
                     if !access.can_read() {
                         return Err(ServiceError::NotFound);
                     }
                     refuse_blob_source(&source.properties)?;
-                    let direct = state
-                        .dependencies
-                        .access_repository
-                        .list_object_relations("document", &source_id.to_string())
-                        .await
-                        .map_err(service_backend)?
-                        .into_iter()
-                        .map(|relation| (relation.subject_id, relation.relation))
-                        .collect();
+                    let direct = source_relations
+                        .get(&source_id)
+                        .cloned()
+                        .unwrap_or_default();
                     let parent = if access.can_write() {
                         PendingParent::Writable
                     } else {
@@ -207,6 +290,7 @@ pub(crate) async fn apply_document_batch_service(
             &properties,
             &pending,
             operation.source_id.is_some(),
+            Some(&cache),
         )
         .await?;
         let is_blob =

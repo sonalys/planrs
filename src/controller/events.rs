@@ -166,23 +166,59 @@ pub(crate) async fn publish_subject_relations(
     state: &AppState,
     subject_id: &SubjectId,
 ) -> Result<(), HandlerError> {
-    // A role grant changes access for every user with that role, so fan the
-    // effective snapshot out to each affected user channel.
+    // A role grant changes access for every connected user with that role, so
+    // fan the effective snapshot out to each active user channel without
+    // querying grants for offline users or re-fetching the role's grants per
+    // user.
     if let Some(role_name) = subject_id.role_name() {
-        let role = Role::parse(role_name);
         let users = state.dependencies.user_repository.list_users().await?;
-        for user in users {
-            if user.role != role_name {
-                continue;
+        let active_subjects: Vec<SubjectId> = users
+            .into_iter()
+            .filter(|user| user.role == role_name)
+            .map(|user| SubjectId::user(user.id))
+            .filter(|user_subject| {
+                state
+                    .access
+                    .has_listeners(&access_subject_key(user_subject))
+            })
+            .collect();
+        if active_subjects.is_empty() {
+            return Ok(());
+        }
+        let mut subjects = Vec::with_capacity(active_subjects.len() + 1);
+        subjects.push(subject_id.clone());
+        subjects.extend(active_subjects.iter().cloned());
+        let all_relations = state
+            .dependencies
+            .access_repository
+            .list_subjects_relations(&subjects)
+            .await?;
+        let mut role_relations = Vec::new();
+        let mut by_user: std::collections::HashMap<SubjectId, Vec<crate::auth::AccessRelation>> =
+            std::collections::HashMap::with_capacity(active_subjects.len());
+        for relation in all_relations {
+            if relation.subject_id == *subject_id {
+                role_relations.push(relation);
+            } else {
+                by_user
+                    .entry(relation.subject_id.clone())
+                    .or_default()
+                    .push(relation);
             }
-            let user_subject = SubjectId::user(user.id);
-            let relations = effective_relations_for(state, &user_subject, role, role_name).await?;
+        }
+        for user_subject in active_subjects {
+            let mut relations = by_user.remove(&user_subject).unwrap_or_default();
+            relations.extend(role_relations.iter().cloned());
             publish_access_event(
                 state,
                 &access_subject_key(&user_subject),
                 AccessEvent::Relations(relations),
             );
         }
+        return Ok(());
+    }
+    let key = access_subject_key(subject_id);
+    if !state.access.has_listeners(&key) {
         return Ok(());
     }
     let (role, role_name) = match subject_id.user_id() {
@@ -198,11 +234,7 @@ pub(crate) async fn publish_subject_relations(
         None => (Role::Public, Role::Public.as_str().to_string()),
     };
     let relations = effective_relations_for(state, subject_id, role, &role_name).await?;
-    publish_access_event(
-        state,
-        &access_subject_key(subject_id),
-        AccessEvent::Relations(relations),
-    );
+    publish_access_event(state, &key, AccessEvent::Relations(relations));
     Ok(())
 }
 

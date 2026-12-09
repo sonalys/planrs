@@ -565,6 +565,44 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect())
     }
 
+    async fn get_document_summaries_with_ancestors(
+        &self,
+        ids: &[DocumentId],
+        max_depth: usize,
+    ) -> RepositoryResult<Vec<DocumentSummary>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.reads.summaries.fetch_add(1, Ordering::Relaxed);
+        let documents = self.documents.lock().await;
+        let mut results: HashMap<DocumentId, DocumentSummary> = HashMap::new();
+        let mut best_remaining: HashMap<DocumentId, usize> = HashMap::new();
+        let mut queue: Vec<(DocumentId, usize)> = ids.iter().map(|id| (*id, max_depth)).collect();
+        while let Some((id, remaining)) = queue.pop() {
+            if best_remaining
+                .get(&id)
+                .is_some_and(|seen| *seen >= remaining)
+            {
+                continue;
+            }
+            best_remaining.insert(id, remaining);
+            let Some(document) = documents.get(&id) else {
+                continue;
+            };
+            results.entry(id).or_insert_with(|| document.summary(id));
+            if remaining > 0
+                && let Some(parent) = document
+                    .properties
+                    .get("parent")
+                    .and_then(Value::as_str)
+                    .and_then(|parent| DocumentId::parse(parent).ok())
+            {
+                queue.push((parent, remaining - 1));
+            }
+        }
+        Ok(results.into_values().collect())
+    }
+
     async fn append_update(
         &self,
         id: DocumentId,
@@ -805,6 +843,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
         };
+        if document.deleted_at.is_some() {
+            return Ok(None);
+        }
         let Value::Object(updates) = properties else {
             return Err(rejected("Document properties must be a JSON object"));
         };
@@ -833,13 +874,17 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }))
     }
 
-    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> RepositoryResult<bool> {
+    async fn delete_document_returning_ids(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+    ) -> RepositoryResult<Vec<DocumentId>> {
         let mut documents = self.documents.lock().await;
         let Some(document) = documents.get(&id) else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         if document.deleted_at.is_some() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let now = Utc::now();
         // Trashing a page must also trash the row/checklist documents that
@@ -847,6 +892,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         // is in the trash. Descendants already in the trash keep their own
         // deletion time so a restore does not revive them.
         let descendants = descendant_ids(&documents, id);
+        let mut affected = vec![id];
         if let Some(document) = documents.get_mut(&id) {
             document.deleted_at = Some(now);
             document.deleted_by = Some(actor_id);
@@ -859,18 +905,23 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 child.deleted_at = Some(now);
                 child.deleted_by = Some(actor_id);
                 child.updated_at = now;
+                affected.push(child_id);
             }
         }
-        Ok(true)
+        Ok(affected)
     }
 
-    async fn restore_document(&self, id: DocumentId) -> RepositoryResult<Option<DocumentSummary>> {
+    async fn restore_document_returning_ids(
+        &self,
+        id: DocumentId,
+    ) -> RepositoryResult<Option<(DocumentSummary, Vec<DocumentId>)>> {
         let mut documents = self.documents.lock().await;
         let Some(deleted_at) = documents.get(&id).and_then(|document| document.deleted_at) else {
             return Ok(None);
         };
         let now = Utc::now();
         let descendants = descendant_ids(&documents, id);
+        let mut affected = vec![id];
         for child_id in descendants {
             if let Some(child) = documents.get_mut(&child_id)
                 && child.deleted_at == Some(deleted_at)
@@ -878,6 +929,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 child.deleted_at = None;
                 child.deleted_by = None;
                 child.updated_at = now;
+                affected.push(child_id);
             }
         }
         let Some(document) = documents.get_mut(&id) else {
@@ -886,19 +938,47 @@ impl DocumentRepository for InMemoryDocumentRepository {
         document.deleted_at = None;
         document.deleted_by = None;
         document.updated_at = now;
-        Ok(Some(DocumentSummary {
-            id,
-            created_at: document.created_at,
-            updated_at: document.updated_at,
-            deleted_at: None,
-            deleted_by: None,
-            properties: document.properties.clone(),
-        }))
+        Ok(Some((
+            DocumentSummary {
+                id,
+                created_at: document.created_at,
+                updated_at: document.updated_at,
+                deleted_at: None,
+                deleted_by: None,
+                properties: document.properties.clone(),
+            },
+            affected,
+        )))
     }
 
     async fn list_descendant_ids(&self, id: DocumentId) -> RepositoryResult<Vec<DocumentId>> {
         let documents = self.documents.lock().await;
         Ok(descendant_ids(&documents, id))
+    }
+
+    async fn list_referencing_blob_ids(
+        &self,
+        referrers: &[DocumentId],
+    ) -> RepositoryResult<Vec<DocumentId>> {
+        if referrers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let targets: HashSet<DocumentId> = referrers.iter().copied().collect();
+        let documents = self.documents.lock().await;
+        Ok(documents
+            .iter()
+            .filter_map(|(id, document)| {
+                (document
+                    .properties
+                    .get("content_type")
+                    .and_then(Value::as_str)
+                    == Some(crate::auth::BLOB_CONTENT_TYPE)
+                    && crate::auth::blob_referrers(&document.properties)
+                        .iter()
+                        .any(|referrer| targets.contains(referrer)))
+                .then_some(*id)
+            })
+            .collect())
     }
 
     async fn compact_document_updates(

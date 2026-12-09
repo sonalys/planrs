@@ -1112,3 +1112,49 @@ async fn graphql_applies_a_document_batch() {
     assert_eq!(documents[1]["title"], "Batch page");
     assert_eq!(stored_document_count(&state).await, 2);
 }
+
+// Batch authorization loads effective relations and external ancestor chains
+// once per batch instead of repeating them per operation.
+#[tokio::test]
+async fn apply_document_batch_authorizes_in_fixed_queries() {
+    let server = TestServer::start().await;
+    let (alice_id, _) = server.session("alice", "member").await;
+    let alice = member_principal(alice_id);
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await;
+    let root = server
+        .document(json!({ "content_type": "page", "folder": PROJECTS_FOLDER }))
+        .await;
+    let parent = server
+        .document(json!({ "content_type": "page", "parent": root.id.to_string() }))
+        .await;
+    let operations: Vec<DocumentBatchOperation> = (0..25)
+        .map(|index| {
+            batch_create(
+                DocumentId::new(),
+                json!({
+                    "content_type": "checklist",
+                    "parent": parent.id.to_string(),
+                    "title": format!("Item {index}")
+                }),
+            )
+        })
+        .collect();
+
+    let before_subjects = server.access.subject_reads();
+    let before_summaries = server.documents.summary_reads();
+    let created = apply_document_batch_service(&server.state, &alice, operations)
+        .await
+        .unwrap();
+    assert_eq!(created.len(), 25);
+    assert_eq!(server.access.subject_reads() - before_subjects, 1);
+    // 1 summary read to check replay on the first id + 1 recursive ancestor
+    // read for all external parents.
+    assert_eq!(server.documents.summary_reads() - before_summaries, 2);
+}

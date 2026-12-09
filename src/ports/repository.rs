@@ -10,7 +10,7 @@ pub mod accounts;
 pub mod batch;
 pub mod documents;
 
-pub use self::access::AccessRepository;
+pub use self::access::{AccessRepository, DeleteRelationOutcome};
 pub use self::accounts::{
     Invitation, InvitationRepository, OnboardingRepository, RoleDeletion, RoleSummary,
     SessionRepository, User, UserProfile, UserRepository, UserSummary,

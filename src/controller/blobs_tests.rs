@@ -1815,3 +1815,110 @@ async fn bytes_a_new_upload_matches_count_as_new_again() {
     );
     assert_eq!(workspace.files(), vec![orphan.key.to_string()]);
 }
+
+// FR-TRASH-005, FR-TRASH-001, FR-BLOB-022: a trashed referrer or trashed
+// ancestor must never grant anonymous public-link blob downloads, while
+// authenticated readers of the trashed page still view its images.
+#[tokio::test]
+async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let bob = workspace.member("bob", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let child = workspace
+        .state
+        .dependencies
+        .document_repository
+        .create_document(&json!({ "content_type": "page", "parent": page }))
+        .await
+        .unwrap()
+        .id;
+    workspace
+        .grant(
+            &SubjectId::user(alice.id),
+            "document",
+            &child.to_string(),
+            "owner",
+        )
+        .await;
+    workspace
+        .grant(&SubjectId::public(), "folder", PROJECTS_FOLDER, "viewer")
+        .await;
+    workspace
+        .grant(
+            &SubjectId::user(bob.id),
+            "folder",
+            PROJECTS_FOLDER,
+            "viewer",
+        )
+        .await;
+
+    let page_blob = workspace.uploaded(&alice, page, PNG).await;
+    let child_blob = workspace.uploaded(&alice, child, PNG).await;
+
+    // Live: public visitors and authenticated readers can download both blobs.
+    assert_eq!(
+        workspace.download(None, &page_blob).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        workspace.download(None, &child_blob).await.status(),
+        StatusCode::OK
+    );
+
+    // Trash `page` (which also trashes `child`), then restore `child` alone
+    // (`FR-TRASH-004`) so `child` is a live referrer under a trashed ancestor.
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .delete_document(page, alice.id)
+        .await
+        .unwrap();
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .restore_document(child)
+        .await
+        .unwrap();
+
+    // FR-TRASH-005: public visitors cannot download via a trashed referrer OR
+    // via a live referrer whose only public access came from a trashed parent.
+    assert_eq!(
+        workspace.download(None, &page_blob).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        workspace.download(None, &child_blob).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // FR-TRASH-001 + FR-BLOB-022: authenticated readers who can still read the
+    // trashed page can still view its images.
+    assert_eq!(
+        workspace.download(Some(&bob), &page_blob).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        workspace.download(Some(&bob), &child_blob).await.status(),
+        StatusCode::OK
+    );
+
+    // Restoring `page` makes public downloads work again.
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .restore_document(page)
+        .await
+        .unwrap();
+    assert_eq!(
+        workspace.download(None, &page_blob).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        workspace.download(None, &child_blob).await.status(),
+        StatusCode::OK
+    );
+}

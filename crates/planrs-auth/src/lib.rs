@@ -124,7 +124,7 @@ type document
     define referrer_read: referrer->can_read
     define inherited_read: folder_read or parent_read
     define inherited_write: folder_write or parent_write
-    define can_read: direct or ((inherited_read or referrer_read) but not direct)
+    define can_read: direct or inherited_read or referrer_read
     define can_write: direct_write or (inherited_write but not direct)
 ";
 
@@ -181,17 +181,21 @@ fn normalize_folder(key: &str) -> String {
     key.trim_matches('/').to_string()
 }
 
-/// A folder key is a path of UUID segments. Keys that still contain names are
-/// rejected by the authorization boundary so stale caches or old relations
-/// cannot keep name-based grants alive.
-fn valid_folder_key(key: &str) -> Option<String> {
+/// A folder key is a path of at most [`MAX_ANCESTORS`] UUID segments
+/// (`FR-WORKSPACE-005`, `FR-WORKSPACE-007`). Leading and trailing slashes are
+/// trimmed; legacy name-based or overly deep keys are rejected at the
+/// authorization boundary.
+pub fn valid_folder_key(key: &str) -> Option<String> {
     let key = normalize_folder(key);
-    if key.is_empty()
-        || !key
-            .split('/')
-            .all(|segment| DocumentId::parse(segment).is_ok())
-    {
+    if key.is_empty() {
         return None;
+    }
+    let mut segments = 0_usize;
+    for segment in key.split('/') {
+        segments += 1;
+        if segments > MAX_ANCESTORS || DocumentId::parse(segment).is_err() {
+            return None;
+        }
     }
     Some(key)
 }
@@ -210,28 +214,6 @@ fn folder_id(key: &str) -> String {
         }
     }
     id
-}
-
-fn folder_parent_tuples(key: &str) -> Vec<RelationshipTuple> {
-    let chain = AccessControl::folder_chain(key);
-    let mut tuples: Vec<RelationshipTuple> = chain
-        .windows(2)
-        .map(|pair| {
-            RelationshipTuple::new(
-                format!("{}:{}", object::FOLDER, folder_id(&pair[1])),
-                relation::PARENT,
-                format!("{}:{}", object::FOLDER, folder_id(&pair[0])),
-            )
-        })
-        .collect();
-    if chain.last().is_some_and(|root| root == WORKSPACE_FOLDER) {
-        tuples.push(RelationshipTuple::new(
-            workspace_system(),
-            relation::WORKSPACE,
-            format!("{}:{}", object::FOLDER, folder_id(WORKSPACE_FOLDER)),
-        ));
-    }
-    tuples
 }
 
 /// The system resource as a tuple subject.
@@ -300,7 +282,7 @@ pub struct AccessRelation {
     pub relation: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentMeta {
     pub id: DocumentId,
     #[serde(default)]
@@ -381,6 +363,9 @@ pub fn blob_referrers(properties: &Value) -> Vec<DocumentId> {
 pub struct AccessControl {
     role: Role,
     documents: HashMap<DocumentId, DocumentMeta>,
+    /// Normalized folder keys whose outgoing `parent` (and `workspace`, for
+    /// [`WORKSPACE_FOLDER`]) structural edges are already stored in `engine`.
+    stored_folders: HashSet<String>,
     engine: Engine,
 }
 
@@ -394,10 +379,11 @@ impl AccessControl {
             .into_iter()
             .map(|document| (document.id, document))
             .collect();
-        let engine = build_engine(role, relations, &documents);
+        let (engine, stored_folders) = build_engine(role, relations, &documents);
         Self {
             role,
             documents,
+            stored_folders,
             engine,
         }
     }
@@ -460,7 +446,7 @@ impl AccessControl {
             return AccessLevel::None;
         };
         let subject = principal();
-        let context = folder_parent_tuples(&key);
+        let context = self.folder_context(&key);
         let object = AuthzObject::new(object::FOLDER, folder_id(&key));
         self.access(&subject, &object, &context)
     }
@@ -483,7 +469,7 @@ impl AccessControl {
     /// does not grant reading, each referrer is therefore asked on its own:
     /// reading any of them is reading the blob (`FR-BLOB-022`).
     fn blob_access(&self, blob: &DocumentMeta) -> AccessLevel {
-        if self.document_access_with_engine(blob).can_read() {
+        if self.document_can_read_with_engine(blob) {
             return AccessLevel::Read;
         }
         let readable_referrer = referrers_in(blob, &self.documents).any(|referrer| {
@@ -491,7 +477,7 @@ impl AccessControl {
                 // Blob documents never refer to anything; not following
                 // them also keeps this from recursing.
                 referrer.content_type != BLOB_CONTENT_TYPE
-                    && self.document_access_with_engine(referrer).can_read()
+                    && self.document_can_read_with_engine(referrer)
             })
         });
         if readable_referrer {
@@ -509,11 +495,17 @@ impl AccessControl {
     }
 
     pub fn can_read_document(&self, document: &DocumentMeta) -> bool {
-        self.document_access(document).can_read()
+        if document.content_type == BLOB_CONTENT_TYPE {
+            return self.blob_access(document).can_read();
+        }
+        self.document_can_read_with_engine(document)
     }
 
     pub fn can_write_document(&self, document: &DocumentMeta) -> bool {
-        self.document_access(document).can_write()
+        if self.role.is_public() || document.content_type == BLOB_CONTENT_TYPE {
+            return false;
+        }
+        self.document_can_write_with_engine(document)
     }
 
     pub fn has_document(&self, id: DocumentId) -> bool {
@@ -521,19 +513,44 @@ impl AccessControl {
     }
 
     pub fn can_read_document_id(&self, id: DocumentId) -> bool {
-        self.document_access_by_id(id).can_read()
+        self.documents
+            .get(&id)
+            .is_some_and(|document| self.can_read_document(document))
     }
 
     pub fn can_write_document_id(&self, id: DocumentId) -> bool {
-        self.document_access_by_id(id).can_write()
+        self.documents
+            .get(&id)
+            .is_some_and(|document| self.can_write_document(document))
     }
 
     pub fn can_read_folder(&self, key: &str) -> bool {
-        self.folder_access(key).can_read()
+        let Some(key) = valid_folder_key(key) else {
+            return false;
+        };
+        let context = self.folder_context(&key);
+        self.check(
+            &principal(),
+            relation::CAN_READ,
+            &AuthzObject::new(object::FOLDER, folder_id(&key)),
+            &context,
+        )
     }
 
     pub fn can_write_folder(&self, key: &str) -> bool {
-        self.folder_access(key).can_write()
+        if self.role.is_public() {
+            return false;
+        }
+        let Some(key) = valid_folder_key(key) else {
+            return false;
+        };
+        let context = self.folder_context(&key);
+        self.check(
+            &principal(),
+            relation::CAN_WRITE,
+            &AuthzObject::new(object::FOLDER, folder_id(&key)),
+            &context,
+        )
     }
 
     /// Whether the principal may create a new document in this folder.
@@ -553,11 +570,12 @@ impl AccessControl {
         let Some(key) = valid_folder_key(key) else {
             return false;
         };
+        let context = self.folder_context(&key);
         self.check(
             &principal(),
             relation::CAN_CREATE,
             &AuthzObject::new(object::FOLDER, folder_id(&key)),
-            &folder_parent_tuples(&key),
+            &context,
         )
     }
 
@@ -574,6 +592,36 @@ impl AccessControl {
         let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
         let context = self.document_context(document);
         self.access(&subject, &object, &context)
+    }
+
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "rebac.document_read",
+            skip_all,
+            fields(document_id = %document.id, content_type = %document.content_type)
+        )
+    )]
+    fn document_can_read_with_engine(&self, document: &DocumentMeta) -> bool {
+        let subject = principal();
+        let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
+        let context = self.document_context(document);
+        self.check(&subject, relation::CAN_READ, &object, &context)
+    }
+
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "rebac.document_write",
+            skip_all,
+            fields(document_id = %document.id, content_type = %document.content_type)
+        )
+    )]
+    fn document_can_write_with_engine(&self, document: &DocumentMeta) -> bool {
+        let subject = principal();
+        let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
+        let context = self.document_context(document);
+        self.check(&subject, relation::CAN_WRITE, &object, &context)
     }
 
     #[cfg_attr(
@@ -636,24 +684,68 @@ impl AccessControl {
         allowed
     }
 
-    /// Contextual tuples for the document's own folder and parent links. The
-    /// engine's snapshot already contains links for documents known at
-    /// construction; these also cover a document supplied directly to
-    /// [`AccessControl::document_access`].
+    /// Contextual folder-hierarchy tuples for segments of `key` that are not
+    /// already stored in `self.engine`. Stopping at the first stored segment
+    /// avoids duplicating store tuples in contextual tuples (which would
+    /// otherwise cause exponential re-traversal on deep folder paths).
+    fn folder_context(&self, key: &str) -> Vec<RelationshipTuple> {
+        if self.stored_folders.contains(key) {
+            return Vec::new();
+        }
+        let chain = Self::folder_chain(key);
+        let mut tuples = Vec::new();
+        for (index, segment) in chain.iter().enumerate() {
+            if self.stored_folders.contains(segment) {
+                break;
+            }
+            if let Some(parent) = chain.get(index + 1) {
+                tuples.push(RelationshipTuple::new(
+                    format!("{}:{}", object::FOLDER, folder_id(parent)),
+                    relation::PARENT,
+                    format!("{}:{}", object::FOLDER, folder_id(segment)),
+                ));
+            } else if segment == WORKSPACE_FOLDER {
+                tuples.push(RelationshipTuple::new(
+                    workspace_system(),
+                    relation::WORKSPACE,
+                    format!("{}:{}", object::FOLDER, folder_id(WORKSPACE_FOLDER)),
+                ));
+            }
+        }
+        tuples
+    }
+
+    /// Contextual tuples for a document's own folder, parent, referrer, and
+    /// synthetic links that are not already stored in `self.engine`.
+    ///
+    /// When `document` matches what was loaded into `self.documents` at
+    /// construction, all of its structural edges are already in `MemoryStore`
+    /// and this returns empty to avoid duplicating tuples.
     fn document_context(&self, document: &DocumentMeta) -> Vec<RelationshipTuple> {
+        let stored = self.documents.get(&document.id);
+        if stored == Some(document) {
+            return Vec::new();
+        }
         let mut context = Vec::new();
         let id = document.id.to_string();
         let inherits = !is_workspace_index(document);
-        if inherits && let Some(folder) = document.folder.as_deref() {
-            let folder = normalize_folder(folder);
-            if !folder.is_empty() {
+        let stored_inherits = stored.is_some_and(|meta| !is_workspace_index(meta));
+        if inherits && let Some(folder) = document.folder.as_deref().and_then(valid_folder_key) {
+            let stored_folder = stored_inherits
+                .then(|| {
+                    stored
+                        .and_then(|meta| meta.folder.as_deref())
+                        .and_then(valid_folder_key)
+                })
+                .flatten();
+            if stored_folder.as_deref() != Some(folder.as_str()) {
                 context.push(RelationshipTuple::new(
                     format!("{}:{}", object::FOLDER, folder_id(&folder)),
                     relation::FOLDER,
                     format!("{}:{id}", object::DOCUMENT),
                 ));
-                context.extend(folder_parent_tuples(&folder));
             }
+            context.extend(self.folder_context(&folder));
         }
         if inherits
             && let Some(parent) = document.parent.as_deref()
@@ -663,23 +755,41 @@ impl AccessControl {
                 .get(&parent_id)
                 .is_some_and(|parent| !is_workspace_index(parent))
         {
-            context.push(RelationshipTuple::new(
-                format!("{}:{parent_id}", object::DOCUMENT),
-                relation::PARENT,
-                format!("{}:{id}", object::DOCUMENT),
-            ));
+            let stored_parent = stored_inherits
+                .then(|| {
+                    stored
+                        .and_then(|meta| meta.parent.as_deref())
+                        .and_then(|parent| DocumentId::parse(parent).ok())
+                })
+                .flatten();
+            if stored_parent != Some(parent_id) {
+                context.push(RelationshipTuple::new(
+                    format!("{}:{parent_id}", object::DOCUMENT),
+                    relation::PARENT,
+                    format!("{}:{id}", object::DOCUMENT),
+                ));
+            }
         }
-        for referrer in referrers_in(document, &self.documents) {
-            context.push(RelationshipTuple::new(
-                format!("{}:{referrer}", object::DOCUMENT),
-                relation::REFERRER,
-                format!("{}:{id}", object::DOCUMENT),
-            ));
+        let stored_referrers: HashSet<DocumentId> = if stored_inherits {
+            stored.map_or_default(|meta| referrers_in(meta, &self.documents).collect())
+        } else {
+            HashSet::new()
+        };
+        if inherits {
+            for referrer in referrers_in(document, &self.documents) {
+                if !stored_referrers.contains(&referrer) {
+                    context.push(RelationshipTuple::new(
+                        format!("{}:{referrer}", object::DOCUMENT),
+                        relation::REFERRER,
+                        format!("{}:{id}", object::DOCUMENT),
+                    ));
+                }
+            }
         }
         if !self.role.is_public() {
             // System pages and legacy checklist items are represented as
             // ordinary grants so the resolver has no special cases.
-            if is_workspace_index(document) {
+            if is_workspace_index(document) && !stored.is_some_and(is_workspace_index) {
                 context.push(RelationshipTuple::new(
                     principal().to_string_form(),
                     relation::VIEWER,
@@ -692,10 +802,7 @@ impl AccessControl {
                     format!("{}:{id}", object::DOCUMENT),
                 ));
             }
-            if document.content_type == "checklist"
-                && document.parent.is_none()
-                && document.folder.is_none()
-            {
+            if is_legacy_checklist(document) && !stored.is_some_and(is_legacy_checklist) {
                 context.push(RelationshipTuple::new(
                     principal().to_string_form(),
                     LEGACY,
@@ -709,6 +816,10 @@ impl AccessControl {
 
 fn is_workspace_index(document: &DocumentMeta) -> bool {
     document.content_type == WORKSPACE_INDEX
+}
+
+fn is_legacy_checklist(document: &DocumentMeta) -> bool {
+    document.content_type == "checklist" && document.parent.is_none() && document.folder.is_none()
 }
 
 /// The referrers of a blob document that `documents` holds, and so can be
@@ -756,7 +867,7 @@ fn build_engine(
     role: Role,
     relations: Vec<AccessRelation>,
     documents: &HashMap<DocumentId, DocumentMeta>,
-) -> Engine {
+) -> (Engine, HashSet<String>) {
     let subject = principal();
     let mut store = MemoryStore::new();
     let mut folders: HashSet<String> = HashSet::new();
@@ -767,11 +878,13 @@ fn build_engine(
         if role.is_public() && relation.object_type == object::SYSTEM {
             continue;
         }
-        if relation.object_type == object::FOLDER {
-            folders.insert(normalize_folder(relation.object_id.as_str()));
-        }
         let object_id = if relation.object_type == object::FOLDER {
-            folder_id(&normalize_folder(relation.object_id.as_str()))
+            let Some(folder) = valid_folder_key(relation.object_id.as_str()) else {
+                continue;
+            };
+            let id = folder_id(&folder);
+            folders.insert(folder);
+            id
         } else {
             relation.object_id.to_string()
         };
@@ -799,11 +912,7 @@ fn build_engine(
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
         }
-        if !role.is_public()
-            && document.content_type == "checklist"
-            && document.parent.is_none()
-            && document.folder.is_none()
-        {
+        if !role.is_public() && is_legacy_checklist(document) {
             // Parentless, folderless checklist items predate the parent
             // property. They are not listed directly and are only useful
             // through a page.
@@ -818,16 +927,14 @@ fn build_engine(
             continue;
         }
 
-        if let Some(folder) = document.folder.as_deref() {
-            let folder = normalize_folder(folder);
-            if !folder.is_empty() {
-                folders.insert(folder.clone());
-                store.insert(AuthzTuple::new(
-                    AuthzSubject::new(object::FOLDER, folder_id(&folder)),
-                    relation::FOLDER,
-                    AuthzObject::new(object::DOCUMENT, id.clone()),
-                ));
-            }
+        if let Some(folder) = document.folder.as_deref().and_then(valid_folder_key) {
+            let escaped = folder_id(&folder);
+            folders.insert(folder);
+            store.insert(AuthzTuple::new(
+                AuthzSubject::new(object::FOLDER, escaped),
+                relation::FOLDER,
+                AuthzObject::new(object::DOCUMENT, id.clone()),
+            ));
         }
 
         // Every member reads the index through a synthetic grant. That grant
@@ -854,29 +961,35 @@ fn build_engine(
         }
     }
 
+    let mut stored_folders = HashSet::new();
     for folder in folders {
         if folder.is_empty() {
             continue;
         }
         let chain = AccessControl::folder_chain(&folder);
-        for pair in chain.windows(2) {
-            store.insert(AuthzTuple::new(
-                AuthzSubject::new(object::FOLDER, folder_id(&pair[1])),
-                relation::PARENT,
-                AuthzObject::new(object::FOLDER, folder_id(&pair[0])),
-            ));
-        }
-        // The workspace root belongs to the workspace, so `admin` on the
-        // workspace reaches the whole tree (FR-ACCESS-005).
-        if chain.last().is_some_and(|root| root == WORKSPACE_FOLDER) {
-            store.insert(AuthzTuple::new(
-                AuthzSubject::new(object::SYSTEM, WORKSPACE_SYSTEM),
-                relation::WORKSPACE,
-                AuthzObject::new(object::FOLDER, folder_id(WORKSPACE_FOLDER)),
-            ));
+        for (index, segment) in chain.iter().enumerate() {
+            if !stored_folders.insert(segment.clone()) {
+                break;
+            }
+            if let Some(parent) = chain.get(index + 1) {
+                store.insert(AuthzTuple::new(
+                    AuthzSubject::new(object::FOLDER, folder_id(parent)),
+                    relation::PARENT,
+                    AuthzObject::new(object::FOLDER, folder_id(segment)),
+                ));
+            } else if segment == WORKSPACE_FOLDER {
+                // The workspace root belongs to the workspace, so `admin` on the
+                // workspace reaches the whole tree (FR-ACCESS-005).
+                store.insert(AuthzTuple::new(
+                    AuthzSubject::new(object::SYSTEM, WORKSPACE_SYSTEM),
+                    relation::WORKSPACE,
+                    AuthzObject::new(object::FOLDER, folder_id(WORKSPACE_FOLDER)),
+                ));
+            }
         }
     }
 
-    Engine::with_store(authz_model().clone(), store.shared())
-        .expect("the embedded authorization snapshot is valid")
+    let engine = Engine::with_store(authz_model().clone(), store.shared())
+        .expect("the embedded authorization snapshot is valid");
+    (engine, stored_folders)
 }

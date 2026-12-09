@@ -19,16 +19,20 @@ use crate::{
     auth::DocumentMeta,
     controller::{
         access::{
-            AccessPrincipal, document_access, document_access_by_id, document_access_control,
-            effective_relations, folder_access, valid_folder_key,
+            AccessPrincipal, can_create_in_folder, document_access, document_access_by_id,
+            document_access_control, document_with_access, effective_relations,
+            normalize_folder_key,
         },
         error::{ServiceError, service_backend},
         events::{publish_document_access_change, publish_subject_relations},
         router::AppState,
     },
-    ports::repository::{DocumentId, DocumentSummary, RepositoryError},
+    ports::repository::{
+        DocumentBatchEntry, DocumentBatchError, DocumentId, DocumentSummary, RepositoryError,
+    },
 };
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// `service_backend` for writing a document under a caller-chosen id. An id
 /// taken since it was checked is someone else's document or a concurrent
@@ -37,6 +41,37 @@ fn document_write_error(error: RepositoryError) -> ServiceError {
     match error {
         RepositoryError::DocumentIdTaken(_) => ServiceError::Forbidden,
         error => service_backend(error),
+    }
+}
+
+/// Publishes `DocumentChanged` access events for every document in `affected`
+/// and every blob document that references any of them (`FR-ACCESS-006`).
+async fn publish_affected_access_changes(state: &AppState, affected: Vec<DocumentId>) {
+    let mut notified = HashSet::with_capacity(affected.len());
+    for id in &affected {
+        if notified.insert(*id) {
+            publish_document_access_change(state, *id);
+        }
+    }
+    match state
+        .dependencies
+        .document_repository
+        .list_referencing_blob_ids(&affected)
+        .await
+    {
+        Ok(blobs) => {
+            for blob_id in blobs {
+                if notified.insert(blob_id) {
+                    publish_document_access_change(state, blob_id);
+                }
+            }
+        }
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to list referencing blobs for access change notification"
+            );
+        }
     }
 }
 
@@ -61,9 +96,9 @@ pub(crate) async fn create_document_with_id_service(
     requested_id: Option<DocumentId>,
 ) -> Result<DocumentSummary, ServiceError> {
     // Every document records an owner, so creation requires a real user.
-    if principal.subject_id.user_id().is_none() {
+    let Some(actor_id) = principal.subject_id.user_id() else {
         return Err(ServiceError::Forbidden);
-    }
+    };
     if let Some(id) = requested_id {
         validate_requested_document_id(id)?;
         let existing = state
@@ -76,13 +111,11 @@ pub(crate) async fn create_document_with_id_service(
             let owned = state
                 .dependencies
                 .access_repository
-                .list_object_relations("document", &id.to_string())
+                .get_relation(&principal.subject_id, "document", &id.to_string())
                 .await
                 .map_err(service_backend)?
-                .into_iter()
-                .any(|relation| {
-                    relation.subject_id == principal.subject_id && relation.relation == "owner"
-                });
+                .as_deref()
+                == Some("owner");
             // Someone else's document: do not say more than "no".
             return if owned {
                 Ok(existing)
@@ -96,39 +129,49 @@ pub(crate) async fn create_document_with_id_service(
     let content_type = properties
         .get("content_type")
         .and_then(Value::as_str)
-        .unwrap_or("");
-    let document = state
-        .dependencies
-        .document_repository
-        .create_document_with_id(requested_id.unwrap_or_default(), &properties)
-        .await
-        .map_err(document_write_error)?;
-    // Record ownership for authenticated creators. Ownership is a relation
-    // grant: it always allows access and lets authors manage sharing.
-    if principal.subject_id.user_id().is_some() {
-        state
-            .dependencies
-            .access_repository
-            .set_relation(
-                &principal.subject_id,
-                "document",
-                &document.id.to_string(),
-                "owner",
-            )
-            .await
-            .map_err(service_backend)?;
-        publish_subject_relations(state, &principal.subject_id)
-            .await
-            .map_err(service_backend)?;
-    }
+        .unwrap_or("")
+        .to_string();
     let folder = properties
         .get("folder")
         .and_then(Value::as_str)
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_string();
     let parent = properties
         .get("parent")
         .and_then(Value::as_str)
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_string();
+    // Persist the document and its owner relation in one atomic transaction so
+    // a partial failure can never strand an ownerless document.
+    let entry = DocumentBatchEntry {
+        id: requested_id.unwrap_or_default(),
+        source: None,
+        properties,
+        update: None,
+        relations: vec![(principal.subject_id.clone(), "owner".to_string())],
+    };
+    let document = state
+        .dependencies
+        .document_batch_writer
+        .apply_document_batch(actor_id, std::slice::from_ref(&entry))
+        .await
+        .map_err(|error| match error {
+            DocumentBatchError::IdTaken(_) => ServiceError::Forbidden,
+            DocumentBatchError::Storage(error) => service_backend(error),
+            error => {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to create document"
+                );
+                ServiceError::Backend
+            }
+        })?
+        .into_iter()
+        .next()
+        .ok_or(ServiceError::Backend)?;
+    publish_subject_relations(state, &principal.subject_id)
+        .await
+        .map_err(service_backend)?;
     tracing::info!(
         target: "audit",
         event = "document.created",
@@ -229,6 +272,8 @@ pub(crate) async fn clone_document_with_id_service(
         .list_object_relations("document", &source_id.to_string())
         .await
         .map_err(service_backend)?;
+    let mut notified = HashSet::new();
+    let mut affected_subjects = Vec::new();
     for relation in relations {
         state
             .dependencies
@@ -241,7 +286,12 @@ pub(crate) async fn clone_document_with_id_service(
             )
             .await
             .map_err(service_backend)?;
-        publish_subject_relations(state, &relation.subject_id)
+        if notified.insert(relation.subject_id.clone()) {
+            affected_subjects.push(relation.subject_id);
+        }
+    }
+    for subject_id in affected_subjects {
+        publish_subject_relations(state, &subject_id)
             .await
             .map_err(service_backend)?;
     }
@@ -265,11 +315,13 @@ pub(crate) async fn update_document_properties_service(
     state: &AppState,
     principal: &AccessPrincipal,
     document_id: DocumentId,
-    properties: Value,
+    mut properties: Value,
 ) -> Result<DocumentSummary, ServiceError> {
-    let object = properties
-        .as_object()
-        .ok_or_else(|| ServiceError::BadRequest("Properties must be an object".to_string()))?;
+    let Some(object) = properties.as_object_mut() else {
+        return Err(ServiceError::BadRequest(
+            "Properties must be an object".to_string(),
+        ));
+    };
     if object.is_empty() {
         return Err(ServiceError::BadRequest(
             "At least one property is required".to_string(),
@@ -280,24 +332,28 @@ pub(crate) async fn update_document_properties_service(
             "Property names must not be empty".to_string(),
         ));
     }
-    match document_access_by_id(state, principal, document_id).await {
-        Ok(Some(access)) if access.can_write() => {}
-        Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
+    let current = match document_with_access(state, principal, document_id).await {
+        Ok(Some((summary, access))) if access.can_write() => summary,
+        Ok(Some((_, access))) if access.can_read() => return Err(ServiceError::Forbidden),
         Ok(Some(_) | None) => return Err(ServiceError::NotFound),
         Err(error) => return Err(service_backend(error)),
-    }
-    if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
-        if !valid_folder_key(folder) {
+    };
+    if let Some(folder_value) = object.get("folder").filter(|value| !value.is_null()) {
+        let Some(normalized) = folder_value.as_str().and_then(normalize_folder_key) else {
             return Err(ServiceError::BadRequest("Invalid folder key".to_string()));
-        }
+        };
         let relations = effective_relations(state, principal)
             .await
             .map_err(service_backend)?;
-        if !folder_access(principal, &relations, folder).can_write() {
+        if !can_create_in_folder(principal, &relations, &normalized) {
             return Err(ServiceError::Forbidden);
         }
+        object.insert("folder".to_string(), Value::from(normalized));
     }
-    validate_structural_update(state, principal, document_id, object).await?;
+    validate_structural_update(state, principal, &current, object).await?;
+    let structural_change = object.contains_key("folder")
+        || object.contains_key("parent")
+        || object.contains_key("content_type");
     let changed_fields = object.keys().cloned().collect::<Vec<_>>().join(",");
     let document = state
         .dependencies
@@ -314,7 +370,29 @@ pub(crate) async fn update_document_properties_service(
         changed_fields = %changed_fields,
         "Updated document properties"
     );
-    publish_document_access_change(state, document_id);
+    if structural_change {
+        // FR-ACCESS-006: moving or reparenting changes inherited access for
+        // the entire descendant subtree and any blobs referencing those docs.
+        let mut affected = vec![document_id];
+        match state
+            .dependencies
+            .document_repository
+            .list_descendant_ids(document_id)
+            .await
+        {
+            Ok(descendants) => affected.extend(descendants),
+            Err(error) => {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    document_id = %document_id,
+                    "Failed to list descendants for access change notification"
+                );
+            }
+        }
+        publish_affected_access_changes(state, affected).await;
+    } else {
+        publish_document_access_change(state, document_id);
+    }
     Ok(document)
 }
 
@@ -334,16 +412,10 @@ pub(crate) async fn delete_document_service(
         Ok(Some(_) | None) => return Err(ServiceError::NotFound),
         Err(error) => return Err(service_backend(error)),
     }
-    let descendants = state
+    let affected = state
         .dependencies
         .document_repository
-        .list_descendant_ids(document_id)
-        .await
-        .map_err(service_backend)?;
-    let deleted = state
-        .dependencies
-        .document_repository
-        .delete_document(
+        .delete_document_returning_ids(
             document_id,
             principal
                 .subject_id
@@ -352,21 +424,18 @@ pub(crate) async fn delete_document_service(
         )
         .await
         .map_err(service_backend)?;
-    if deleted {
-        for affected in std::iter::once(document_id).chain(descendants) {
-            publish_document_access_change(state, affected);
-        }
-        tracing::info!(
-            target: "audit",
-            event = "document.deleted",
-            actor_id = %principal.subject_id,
-            document_id = %document_id,
-            "Deleted document"
-        );
-        Ok(true)
-    } else {
-        Err(ServiceError::NotFound)
+    if affected.is_empty() {
+        return Err(ServiceError::NotFound);
     }
+    publish_affected_access_changes(state, affected).await;
+    tracing::info!(
+        target: "audit",
+        event = "document.deleted",
+        actor_id = %principal.subject_id,
+        document_id = %document_id,
+        "Deleted document"
+    );
+    Ok(true)
 }
 
 #[tracing::instrument(
@@ -400,16 +469,10 @@ pub(crate) async fn restore_document_service(
             ServiceError::NotFound
         });
     }
-    let descendants = state
+    let (restored, affected) = state
         .dependencies
         .document_repository
-        .list_descendant_ids(document_id)
-        .await
-        .map_err(service_backend)?;
-    let restored = state
-        .dependencies
-        .document_repository
-        .restore_document(document_id)
+        .restore_document_returning_ids(document_id)
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
@@ -420,8 +483,6 @@ pub(crate) async fn restore_document_service(
         document_id = %document_id,
         "Restored document"
     );
-    for affected in std::iter::once(document_id).chain(descendants) {
-        publish_document_access_change(state, affected);
-    }
+    publish_affected_access_changes(state, affected).await;
     Ok(restored)
 }

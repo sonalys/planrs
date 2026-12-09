@@ -2,17 +2,20 @@
 //! shared by document creation, cloning, batches, and structural updates.
 
 use crate::{
-    auth::{BLOB_CONTENT_TYPE, BLOB_PENDING, MAX_BLOB_REFERRERS},
+    auth::{
+        AccessControl, AccessLevel, AccessRelation, BLOB_CONTENT_TYPE, BLOB_PENDING, DocumentMeta,
+        MAX_ANCESTORS, MAX_BLOB_REFERRERS,
+    },
     controller::{
         access::{
-            AccessPrincipal, can_create_in_folder, can_manage_workspace, document_access_by_id,
-            effective_relations, valid_folder_key,
+            AccessPrincipal, can_create_in_folder, can_manage_workspace, document_access,
+            document_access_by_id, effective_access, effective_relations, normalize_folder_key,
         },
         blobs::{blob_name, media_type_essence},
         error::{ServiceError, service_backend},
         router::AppState,
     },
-    ports::repository::DocumentId,
+    ports::repository::{DocumentId, DocumentSummary},
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -34,6 +37,83 @@ pub(super) enum PendingParent {
     Blob,
 }
 
+/// Preloaded authorization state shared across every operation in a document
+/// batch so a 500-operation batch fetches relations and ancestor summaries once
+/// instead of per operation.
+pub(super) struct PlacementCache {
+    is_admin: bool,
+    summaries: HashMap<DocumentId, DocumentSummary>,
+    control: AccessControl,
+}
+
+impl PlacementCache {
+    pub(super) fn new(
+        principal: &AccessPrincipal,
+        relations: Vec<AccessRelation>,
+        summaries: Vec<DocumentSummary>,
+    ) -> Self {
+        let public = principal.role.is_public();
+        let mut by_id = HashMap::with_capacity(summaries.len());
+        let mut metas = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            if !(public && summary.deleted_at.is_some()) {
+                metas.push(DocumentMeta::from_properties(
+                    summary.id,
+                    &summary.properties,
+                ));
+            }
+            by_id.insert(summary.id, summary);
+        }
+        let control = AccessControl::new(principal.role, relations, metas);
+        let is_admin = control.is_admin();
+        Self {
+            is_admin,
+            summaries: by_id,
+            control,
+        }
+    }
+
+    pub(super) fn summary(&self, id: DocumentId) -> Option<&DocumentSummary> {
+        self.summaries.get(&id)
+    }
+
+    pub(super) fn is_admin(&self) -> bool {
+        self.is_admin
+    }
+
+    pub(super) fn can_create_in_folder(&self, key: &str) -> bool {
+        self.control.can_create_folder(key)
+    }
+
+    pub(super) async fn document_access_by_id(
+        &self,
+        state: &AppState,
+        principal: &AccessPrincipal,
+        id: DocumentId,
+    ) -> Result<Option<AccessLevel>, ServiceError> {
+        let Some(summary) = self.summaries.get(&id) else {
+            return Ok(None);
+        };
+        let is_blob = summary
+            .properties
+            .get("content_type")
+            .and_then(Value::as_str)
+            == Some(BLOB_CONTENT_TYPE);
+        if is_blob {
+            return document_access(state, principal, summary)
+                .await
+                .map(Some)
+                .map_err(service_backend);
+        }
+        let access = effective_access(
+            principal,
+            self.control.document_access_by_id(id),
+            summary.deleted_at.is_some(),
+        );
+        Ok(Some(access))
+    }
+}
+
 /// Validate that the principal may place a new document at the requested
 /// folder, parent, or workspace root. Shared by creation and cloning.
 pub(super) async fn validate_document_placement(
@@ -41,7 +121,8 @@ pub(super) async fn validate_document_placement(
     principal: &AccessPrincipal,
     properties: &Value,
 ) -> Result<(), ServiceError> {
-    validate_document_placement_among(state, principal, properties, &HashMap::new(), false).await
+    validate_document_placement_among(state, principal, properties, &HashMap::new(), false, None)
+        .await
 }
 
 /// Checks a pending blob document a client creates before its upload
@@ -52,6 +133,7 @@ async fn validate_pending_blob(
     principal: &AccessPrincipal,
     object: &serde_json::Map<String, Value>,
     pending: &HashMap<DocumentId, PendingParent>,
+    cache: Option<&PlacementCache>,
 ) -> Result<(), ServiceError> {
     let bad = |message: &str| ServiceError::BadRequest(message.to_string());
     if object
@@ -93,11 +175,20 @@ async fn validate_pending_blob(
             }
             None => {}
         }
-        match document_access_by_id(state, principal, referrer).await {
-            Ok(Some(access)) if access.can_write() => {}
-            Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
-            Ok(Some(_) | None) => return Err(ServiceError::NotFound),
-            Err(error) => return Err(service_backend(error)),
+        let access = match cache {
+            Some(cache) => {
+                cache
+                    .document_access_by_id(state, principal, referrer)
+                    .await?
+            }
+            None => document_access_by_id(state, principal, referrer)
+                .await
+                .map_err(service_backend)?,
+        };
+        match access {
+            Some(access) if access.can_write() => {}
+            Some(access) if access.can_read() => return Err(ServiceError::Forbidden),
+            Some(_) | None => return Err(ServiceError::NotFound),
         }
     }
     Ok(())
@@ -106,8 +197,16 @@ async fn validate_pending_blob(
 /// What a creation stores: the requested properties, and for a pending blob
 /// document the normalized ones with `state: "pending"`, which only the
 /// server sets (`FR-BLOB-019`). Call after the properties were validated.
-pub(super) fn stored_creation_properties(properties: Value) -> Value {
+pub(super) fn stored_creation_properties(mut properties: Value) -> Value {
     if properties.get("content_type").and_then(Value::as_str) != Some(BLOB_CONTENT_TYPE) {
+        if let Some(object) = properties.as_object_mut()
+            && let Some(normalized) = object
+                .get("folder")
+                .and_then(Value::as_str)
+                .and_then(normalize_folder_key)
+        {
+            object.insert("folder".to_string(), Value::from(normalized));
+        }
         return properties;
     }
     let mut stored = serde_json::Map::new();
@@ -169,6 +268,7 @@ pub(super) async fn validate_document_placement_among(
     properties: &Value,
     pending: &HashMap<DocumentId, PendingParent>,
     cloning: bool,
+    cache: Option<&PlacementCache>,
 ) -> Result<(), ServiceError> {
     let object = properties
         .as_object()
@@ -191,31 +291,41 @@ pub(super) async fn validate_document_placement_among(
                 "Blob documents are created by uploading a file".to_string(),
             ));
         }
-        return validate_pending_blob(state, principal, object, pending).await;
+        return validate_pending_blob(state, principal, object, pending, cache).await;
     }
     if matches!(content_type, "workspace-index" | "access-index") {
-        if !can_manage_workspace(state, principal)
-            .await
-            .map_err(service_backend)?
-        {
+        let is_admin = match cache {
+            Some(cache) => cache.is_admin(),
+            None => can_manage_workspace(state, principal)
+                .await
+                .map_err(service_backend)?,
+        };
+        if !is_admin {
             return Err(ServiceError::Forbidden);
         }
-    } else if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
-        if !valid_folder_key(folder) {
+    } else if let Some(folder_value) = properties.get("folder").filter(|value| !value.is_null()) {
+        let Some(folder) = folder_value.as_str().and_then(normalize_folder_key) else {
             return Err(ServiceError::BadRequest("Invalid folder key".to_string()));
-        }
-        let relations = effective_relations(state, principal)
-            .await
-            .map_err(service_backend)?;
-        if !can_create_in_folder(principal, &relations, folder) {
+        };
+        let allowed = if let Some(cache) = cache {
+            cache.can_create_in_folder(&folder)
+        } else {
+            let relations = effective_relations(state, principal)
+                .await
+                .map_err(service_backend)?;
+            can_create_in_folder(principal, &relations, &folder)
+        };
+        if !allowed {
             return Err(ServiceError::Forbidden);
         }
-    } else if let Some(parent) = properties.get("parent").and_then(Value::as_str) {
+    } else if let Some(parent_value) = properties.get("parent").filter(|value| !value.is_null()) {
         // Checklist items and table rows are child documents created under a
         // writable parent page instead of a folder, so write access to the
         // parent is the creation grant for that path.
-        let parent_id = DocumentId::parse(parent)
-            .map_err(|_| ServiceError::BadRequest("Invalid parent".to_string()))?;
+        let parent_id = parent_value
+            .as_str()
+            .and_then(|parent| DocumentId::parse(parent).ok())
+            .ok_or_else(|| ServiceError::BadRequest("Invalid parent".to_string()))?;
         if let Some(parent) = pending.get(&parent_id) {
             return match parent {
                 PendingParent::Writable => Ok(()),
@@ -229,17 +339,31 @@ pub(super) async fn validate_document_placement_among(
                 PendingParent::ReadOnlyCopy | PendingParent::Blob => Err(ServiceError::Forbidden),
             };
         }
-        match document_access_by_id(state, principal, parent_id).await {
-            Ok(Some(access)) if access.can_write() => {}
-            Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
-            Ok(Some(_) | None) => return Err(ServiceError::NotFound),
-            Err(error) => return Err(service_backend(error)),
+        let access = match cache {
+            Some(cache) => {
+                cache
+                    .document_access_by_id(state, principal, parent_id)
+                    .await?
+            }
+            None => document_access_by_id(state, principal, parent_id)
+                .await
+                .map_err(service_backend)?,
+        };
+        match access {
+            Some(access) if access.can_write() => {}
+            Some(access) if access.can_read() => return Err(ServiceError::Forbidden),
+            Some(_) | None => return Err(ServiceError::NotFound),
         }
-    } else if !can_manage_workspace(state, principal)
-        .await
-        .map_err(service_backend)?
-    {
-        return Err(ServiceError::Forbidden);
+    } else {
+        let is_admin = match cache {
+            Some(cache) => cache.is_admin(),
+            None => can_manage_workspace(state, principal)
+                .await
+                .map_err(service_backend)?,
+        };
+        if !is_admin {
+            return Err(ServiceError::Forbidden);
+        }
     }
     Ok(())
 }
@@ -257,34 +381,46 @@ pub(super) fn validate_requested_document_id(id: DocumentId) -> Result<(), Servi
 }
 
 /// Whether `candidate` is `start` or one of its ancestors, following `parent`
-/// links as far as access is resolved (`MAX_ANCESTORS`). Giving `candidate`
-/// the parent `start` would then close a loop.
+/// links as far as access is resolved (`MAX_ANCESTORS`) in one batched query.
+/// Giving `candidate` the parent `start` would then close a loop.
 async fn is_ancestor_or_self(
     state: &AppState,
     candidate: DocumentId,
     start: DocumentId,
 ) -> Result<bool, ServiceError> {
+    if start == candidate {
+        return Ok(true);
+    }
+    let summaries = state
+        .dependencies
+        .document_repository
+        .get_document_summaries_with_ancestors(&[start], MAX_ANCESTORS)
+        .await
+        .map_err(service_backend)?;
+    let parents: HashMap<DocumentId, Option<DocumentId>> = summaries
+        .into_iter()
+        .map(|summary| {
+            let parent = summary
+                .properties
+                .get("parent")
+                .and_then(Value::as_str)
+                .and_then(|parent| DocumentId::parse(parent).ok());
+            (summary.id, parent)
+        })
+        .collect();
     let mut current = Some(start);
-    for _ in 0..=crate::auth::MAX_ANCESTORS {
+    let mut visited = HashSet::new();
+    for _ in 0..=MAX_ANCESTORS {
         let Some(id) = current else {
             return Ok(false);
         };
         if id == candidate {
             return Ok(true);
         }
-        current = state
-            .dependencies
-            .document_repository
-            .get_document_summary(id)
-            .await
-            .map_err(service_backend)?
-            .and_then(|document| {
-                document
-                    .properties
-                    .get("parent")
-                    .and_then(Value::as_str)
-                    .and_then(|parent| DocumentId::parse(parent).ok())
-            });
+        if !visited.insert(id) {
+            return Ok(false);
+        }
+        current = parents.get(&id).copied().flatten();
     }
     // A chain longer than access resolves; the document is not inside it as
     // far as anyone can inherit from it.
@@ -305,7 +441,7 @@ fn is_system_content_type(content_type: &str) -> bool {
 pub(super) async fn validate_structural_update(
     state: &AppState,
     principal: &AccessPrincipal,
-    document_id: DocumentId,
+    current: &DocumentSummary,
     patch: &serde_json::Map<String, Value>,
 ) -> Result<(), ServiceError> {
     if !crate::crdt::STRUCTURAL_PROPERTY_KEYS
@@ -314,13 +450,7 @@ pub(super) async fn validate_structural_update(
     {
         return Ok(());
     }
-    let current = state
-        .dependencies
-        .document_repository
-        .get_document_summary(document_id)
-        .await
-        .map_err(service_backend)?
-        .ok_or(ServiceError::NotFound)?;
+    let document_id = current.id;
     let text = |properties: &Value, key: &str| {
         properties
             .get(key)
