@@ -29,6 +29,11 @@ if [ -z "${RUSTC_WRAPPER+x}" ] && command -v sccache >/dev/null 2>&1; then
   if [ -z "${SCCACHE_CACHE_SIZE:-}" ]; then
     export SCCACHE_CACHE_SIZE="25G"
   fi
+  # sccache cannot cache incremental Rust compilations; disabling incremental
+  # allows every workspace crate to hit the shared sccache across worktrees.
+  if [ -z "${CARGO_INCREMENTAL+x}" ]; then
+    export CARGO_INCREMENTAL="0"
+  fi
 fi
 
 unset _planrs_env_dir

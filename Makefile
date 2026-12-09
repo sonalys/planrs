@@ -33,11 +33,14 @@ endif
 ifeq ($(origin SCCACHE_CACHE_SIZE),undefined)
 export SCCACHE_CACHE_SIZE := 25G
 endif
+ifeq ($(origin CARGO_INCREMENTAL),undefined)
+export CARGO_INCREMENTAL := 0
+endif
 endif
 endif
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	spec-check install-test script-test test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
+	spec-check install-test script-test test fmt-check clippy clippy-native clippy-wasm machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check \
 	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify lsp-check \
 	merge-land merge-status cache-prune cache-gc \
@@ -83,8 +86,8 @@ script-test: ## Test worktree target isolation, check cache, merge queue, and ag
 	bash scripts/merge-queue.test.sh
 	bash scripts/agent-guard-main.test.sh
 
-test: ## Run the Rust test suite (set PLANRS_TEST_DATABASE_URL for the PostgreSQL suites)
-	cargo test --workspace --all-targets --all-features
+test: ## Run the Rust test suite in parallel (set PLANRS_TEST_DATABASE_URL for Postgres, PLANRS_TEST_SERIAL=1 for cargo test)
+	bash scripts/cargo-test-parallel.sh
 
 fmt-check: ## Check Rust formatting
 	cargo fmt --all --check
@@ -93,11 +96,16 @@ fmt-check: ## Check Rust formatting
 # Kept in lockstep with scripts/session-build.sh, scripts/check-cache.sh,
 # .gitea/workflows/ci.yml, and Dockerfile (enforced by script-test).
 WASM_CRATES := authz planrs-api planrs-auth planrs-automation planrs-crdt planrs-local-graphql planrs-richtext planrs-wasm
+WASM_CLIPPY_TARGET_DIR := $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR)/wasm-clippy,)
 
-clippy: ## Lint Rust (native and WASM, every feature) with warnings as errors
+clippy-native: ## Lint native Rust workspace (every target and feature) with warnings as errors
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
-	cargo clippy $(addprefix -p ,$(WASM_CRATES)) --lib --target wasm32-unknown-unknown -- -D warnings
-	cargo clippy -p authz --lib --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
+
+clippy-wasm: ## Lint WASM-bound crates for wasm32-unknown-unknown with warnings as errors
+	$(if $(WASM_CLIPPY_TARGET_DIR),CARGO_TARGET_DIR="$(WASM_CLIPPY_TARGET_DIR)") cargo clippy $(addprefix -p ,$(WASM_CRATES)) --lib --target wasm32-unknown-unknown -- -D warnings
+	$(if $(WASM_CLIPPY_TARGET_DIR),CARGO_TARGET_DIR="$(WASM_CLIPPY_TARGET_DIR)") cargo clippy -p authz --lib --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
+
+clippy: clippy-native clippy-wasm ## Lint Rust (native and WASM, every feature) with warnings as errors
 
 machete: ## Check for unused Rust dependencies
 	@command -v cargo-machete >/dev/null 2>&1 || { \
@@ -153,7 +161,7 @@ static-web: ## Static analysis for web-only changes (cached via check-cache.sh)
 	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,wire-check,web-check,web-lint,web-cache,web-deadcode
 
 static: ## Static analysis for the whole repo (cached via check-cache.sh): run and fix before a change goes to review
-	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check,web-check,web-lint,web-cache,web-deadcode
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,clippy-wasm,machete,wire-check,web-check,web-lint,web-cache,web-deadcode
 
 check-rust: ## Local merge gate for server-only Rust changes (cached via check-cache.sh)
 	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check,test
@@ -162,7 +170,7 @@ check-web: ## Local merge gate for web-only changes (cached via check-cache.sh)
 	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,wire-check,web-check,web-lint,web-cache,web-deadcode,web-test,web-build
 
 check: ## Run the full CI check set (cached via check-cache.sh; pass NO_CACHE=1 to force re-run)
-	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check,web-check,web-lint,web-cache,web-deadcode,install-test,script-test,test,web-test
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,clippy-wasm,machete,wire-check,web-check,web-lint,web-cache,web-deadcode,install-test,script-test,test,web-test
 
 check-affected: ## Run only checks affected since main, using the content-addressed check cache
 	bash scripts/check-cache.sh run

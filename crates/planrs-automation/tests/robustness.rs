@@ -680,12 +680,15 @@ thread_local! {
 /// Panics inside [`contained`] are findings, said once at the end; any
 /// other is said as usual.
 fn quiet_findings() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if !GUARDED.with(std::cell::Cell::get) {
-            previous(info);
-        }
-    }));
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !GUARDED.with(std::cell::Cell::get) {
+                previous(info);
+            }
+        }));
+    });
 }
 
 /// Runs `body`; a panic is a finding, kept with what caused it.
@@ -840,107 +843,155 @@ fn no_expression_stops_the_language_service_or_a_run() {
     quiet_findings();
     let mut rng = Rng(0x5eed_1234_abcd_0001);
     let env = env();
-    let mut findings = Vec::new();
-    for _ in 0..rounds(3_000) {
-        let expression = random_expression(&mut rng);
-        let expected = [
-            None,
-            Some(dsl::Type::Boolean),
-            Some(dsl::Type::String),
-            Some(dsl::Type::Time),
-        ];
-        let expected = rng.pick(&expected).clone();
-        contained(
-            &mut findings,
-            || format!("check {expression:?}"),
-            || {
-                let _ = dsl::check(&expression, &env, expected.as_ref());
-            },
-        );
-        // DR-0070: the chips of any text, and what it counts.
-        contained(
-            &mut findings,
-            || format!("scan {expression:?}"),
-            || {
-                let length = expression.encode_utf16().count();
-                let calls = dsl::scan(&expression);
-                for call in &calls {
-                    assert!(call.from < call.to && call.to <= length);
-                    assert!(expression.get(call.bytes.clone()).is_some());
-                }
-            },
-        );
-        let length = expression.encode_utf16().count();
-        for cursor in [0, length / 2, length, length + 7, usize::MAX] {
-            contained(
-                &mut findings,
-                || format!("complete {expression:?} at {cursor}"),
-                || {
-                    let _ = dsl::complete(&expression, cursor, &env, expected.as_ref());
-                },
-            );
-        }
-        let when = [
-            json!({ "kind": "changed", "handle": "task.checked" }),
-            json!({ "kind": "schedule", "every_minutes": 5 }),
-            // DR-0066: the page's entries and checklists.
-            json!({ "kind": "changed", "handle": "entry" }),
-            json!({ "kind": "changed", "handle": "page_tasks" }),
-            json!({ "kind": "changed", "handle": "page_tasks.checked" }),
-            json!({ "kind": "added", "handle": "page_tasks" }),
-            json!({ "kind": "removed", "handle": "page_tasks" }),
-        ];
-        let when = rng.pick(&when).clone();
-        let values = stored(&mut rng);
-        let members = members(&mut rng);
-        let before = members_before(&mut rng, &members);
-        let now = random_time(&mut rng);
-        for definition in [base(&expression, &when), page_base(&expression, &when)] {
-            contained(
-                &mut findings,
-                || format!("run {expression:?} at {now}"),
-                || {
-                    if let Ok(automation) = parse(&definition) {
-                        let _ = analyze(&automation);
-                        let _ = listing(&automation);
-                        let previous: BTreeMap<Location, Option<Value>> = values
-                            .iter()
-                            .map(|(place, value)| (place.clone(), Some(value.clone())))
-                            .collect();
-                        let _ = fired(&automation, &values, &previous);
-                        let _ = fired_with(&automation, &values, &previous, &members);
-                        let in_page = fired_in(&automation, &values, &previous, &members, &before);
-                        for fire in in_page.into_iter().chain([
-                            Fired::Schedule,
-                            Fired::Changed {
-                                handle: "task.checked".into(),
+    let expected_choices = [
+        None,
+        Some(dsl::Type::Boolean),
+        Some(dsl::Type::String),
+        Some(dsl::Type::Time),
+    ];
+    let when_choices = [
+        json!({ "kind": "changed", "handle": "task.checked" }),
+        json!({ "kind": "schedule", "every_minutes": 5 }),
+        // DR-0066: the page's entries and checklists.
+        json!({ "kind": "changed", "handle": "entry" }),
+        json!({ "kind": "changed", "handle": "page_tasks" }),
+        json!({ "kind": "changed", "handle": "page_tasks.checked" }),
+        json!({ "kind": "added", "handle": "page_tasks" }),
+        json!({ "kind": "removed", "handle": "page_tasks" }),
+    ];
+    // Generate every seeded round deterministically up front, then evaluate
+    // chunks concurrently across cores (identical inputs and assertions).
+    let cases: Vec<_> = (0..rounds(3_000))
+        .map(|_| {
+            let expression = random_expression(&mut rng);
+            let expected = rng.pick(&expected_choices).clone();
+            let when = rng.pick(&when_choices).clone();
+            let values = stored(&mut rng);
+            let members = members(&mut rng);
+            let before = members_before(&mut rng, &members);
+            let now = random_time(&mut rng);
+            (expression, expected, when, values, members, before, now)
+        })
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 8);
+    let chunk_size = cases.len().div_ceil(workers).max(1);
+    let env_ref = &env;
+    let findings: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut local_findings = Vec::new();
+                    for (expression, expected, when, values, members, before, now) in chunk {
+                        contained(
+                            &mut local_findings,
+                            || format!("check {expression:?}"),
+                            || {
+                                let _ = dsl::check(expression, env_ref, expected.as_ref());
                             },
-                            Fired::Added {
-                                handle: "tags".into(),
-                                items: vec![json!("x")],
+                        );
+                        // DR-0070: the chips of any text, and what it counts.
+                        contained(
+                            &mut local_findings,
+                            || format!("scan {expression:?}"),
+                            || {
+                                let length = expression.encode_utf16().count();
+                                let calls = dsl::scan(expression);
+                                for call in &calls {
+                                    assert!(call.from < call.to && call.to <= length);
+                                    assert!(expression.get(call.bytes.clone()).is_some());
+                                }
                             },
-                            Fired::Removed {
-                                handle: "page_tasks".into(),
-                                items: vec![json!({ "checked": true, "label": 1 })],
-                            },
-                        ]) {
-                            let _ = run(&automation, &values, &previous, &fire, now);
-                            let _ = run_with(&automation, &values, &previous, &members, &fire, now);
-                            let _ = run_in(
-                                &automation,
-                                &values,
-                                &previous,
-                                &members,
-                                &before,
-                                &fire,
-                                now,
+                        );
+                        let length = expression.encode_utf16().count();
+                        for cursor in [0, length / 2, length, length + 7, usize::MAX] {
+                            contained(
+                                &mut local_findings,
+                                || format!("complete {expression:?} at {cursor}"),
+                                || {
+                                    let _ = dsl::complete(
+                                        expression,
+                                        cursor,
+                                        env_ref,
+                                        expected.as_ref(),
+                                    );
+                                },
+                            );
+                        }
+                        for definition in [base(expression, when), page_base(expression, when)] {
+                            contained(
+                                &mut local_findings,
+                                || format!("run {expression:?} at {now}"),
+                                || {
+                                    if let Ok(automation) = parse(&definition) {
+                                        let _ = analyze(&automation);
+                                        let _ = listing(&automation);
+                                        let previous: BTreeMap<Location, Option<Value>> = values
+                                            .iter()
+                                            .map(|(place, value)| {
+                                                (place.clone(), Some(value.clone()))
+                                            })
+                                            .collect();
+                                        let _ = fired(&automation, values, &previous);
+                                        let _ = fired_with(&automation, values, &previous, members);
+                                        let in_page = fired_in(
+                                            &automation,
+                                            values,
+                                            &previous,
+                                            members,
+                                            before,
+                                        );
+                                        for fire in in_page.into_iter().chain([
+                                            Fired::Schedule,
+                                            Fired::Changed {
+                                                handle: "task.checked".into(),
+                                            },
+                                            Fired::Added {
+                                                handle: "tags".into(),
+                                                items: vec![json!("x")],
+                                            },
+                                            Fired::Removed {
+                                                handle: "page_tasks".into(),
+                                                items: vec![json!({ "checked": true, "label": 1 })],
+                                            },
+                                        ]) {
+                                            let _ =
+                                                run(&automation, values, &previous, &fire, *now);
+                                            let _ = run_with(
+                                                &automation,
+                                                values,
+                                                &previous,
+                                                members,
+                                                &fire,
+                                                *now,
+                                            );
+                                            let _ = run_in(
+                                                &automation,
+                                                values,
+                                                &previous,
+                                                members,
+                                                before,
+                                                &fire,
+                                                *now,
+                                            );
+                                        }
+                                    }
+                                },
                             );
                         }
                     }
-                },
-            );
+                    local_findings
+                })
+            })
+            .collect();
+        let mut all = Vec::new();
+        for handle in handles {
+            all.extend(handle.join().unwrap_or_default());
         }
-    }
+        all
+    });
     report(&findings);
 }
 

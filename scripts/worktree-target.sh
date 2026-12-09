@@ -212,7 +212,11 @@ target_is_locked() {
     "$dir/debug/.cargo-lock" \
     "$dir/debug/.cargo-build-lock" \
     "$dir/release/.cargo-lock" \
-    "$dir/wasm-release/.cargo-lock"; do
+    "$dir/wasm-release/.cargo-lock" \
+    "$dir/wasm-target/.cargo-lock" \
+    "$dir/wasm-clippy/.cargo-lock" \
+    "$dir/wasm-target/wasm32-unknown-unknown/wasm-dev/.cargo-lock" \
+    "$dir/wasm-target/wasm32-unknown-unknown/wasm-release/.cargo-lock"; do
     [[ -e $lock ]] || continue
     if ! flock -n "$lock" true 2>/dev/null; then
       return 0
@@ -325,9 +329,15 @@ gc_target_dir() {
     "$dir/debug" \
     "$dir/release" \
     "$dir/wasm-release" \
+    "$dir/wasm-dev" \
     "$dir/wasm32-unknown-unknown/debug" \
     "$dir/wasm32-unknown-unknown/release" \
-    "$dir/wasm32-unknown-unknown/wasm-release"; do
+    "$dir/wasm32-unknown-unknown/wasm-dev" \
+    "$dir/wasm32-unknown-unknown/wasm-release" \
+    "$dir/wasm-target/wasm32-unknown-unknown/debug" \
+    "$dir/wasm-target/wasm32-unknown-unknown/wasm-dev" \
+    "$dir/wasm-target/wasm32-unknown-unknown/wasm-release" \
+    "$dir/wasm-clippy/wasm32-unknown-unknown/debug"; do
     [[ -d $profile ]] || continue
     if [[ -d "$profile/incremental" ]]; then
       for sub in "$profile/incremental"/*/; do

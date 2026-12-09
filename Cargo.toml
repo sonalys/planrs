@@ -164,14 +164,21 @@ yrs.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 tokio-tungstenite = "0.30.0"
 
-# Keep file:line backtraces in workspace crates while dropping DWARF debug info
-# on third-party crates (notably wasmtime and cranelift) to keep per-worktree
-# dev/test target directories small. `[profile.test]` inherits these settings.
+# Keep file:line backtraces and fast incremental compiles in workspace crates,
+# while optimizing third-party deps (rhai, yrs, serde_json, bcrypt, wasmtime)
+# so tests and robustness suites run at near-release speed and hit sccache
+# across worktrees (DR-0080). `[profile.test]` inherits these settings.
 [profile.dev]
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = 0
+opt-level = 2
+
+# `planrs-richtext` is a small leaf crate whose robustness suite runs thousands
+# of seeded fuzz rounds; optimizing it cuts `cargo test` by ~40s.
+[profile.dev.package.planrs-richtext]
+opt-level = 2
 
 [profile.release]
 lto = "thin"
@@ -204,4 +211,17 @@ strip = "debuginfo"
 opt-level = "z"
 
 [profile.wasm-release.package.yrs]
+overflow-checks = true
+
+# Fast WebAssembly profile for local tests, typechecks, and dev previews:
+# skips single-threaded fat-LTO and wasm-opt while keeping yrs overflow-checks
+# (DR-0056). Production builds (Dockerfile, `session-build.sh wasm --release`)
+# still use `wasm-release`.
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = 1
+debug = false
+panic = "abort"
+
+[profile.wasm-dev.package.yrs]
 overflow-checks = true

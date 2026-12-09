@@ -21,12 +21,14 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: scripts/session-build.sh server [OUT]
-       scripts/session-build.sh wasm [--if-stale] [--no-cache]
+       scripts/session-build.sh wasm [--if-stale] [--no-cache] [--release]
 
 server  Build the server and copy its binary to OUT, by default
         /tmp/opencode/deployments/<checkout-directory>.planrs. Run the copy,
         never target/debug/planrs.
 wasm    Build the WASM core and generate web/src/wasm with wasm-bindgen.
+        Defaults to the fast `wasm-dev` profile locally (or `wasm-release`
+        with `--release`, `CI=true`, or `PLANRS_WASM_PROFILE=wasm-release`).
         With --if-stale, only when web/src/wasm/planrs_bg.wasm is missing
         or older than a WASM-compiled Rust source or manifest; otherwise it
         returns at once. With --no-cache, bypasses the shared WASM artifact
@@ -88,9 +90,14 @@ wasm_cache_key() {
   local rustc_ver bindgen_ver opt_ver
   rustc_ver=$(rustc --version --verbose 2>/dev/null || echo unknown)
   bindgen_ver=$(wasm-bindgen --version 2>/dev/null || echo unknown)
-  opt_ver=$(wasm-opt --version 2>/dev/null || echo none)
+  if [[ $wasm_profile == "wasm-release" ]]; then
+    opt_ver=$(wasm-opt --version 2>/dev/null || echo none)
+  else
+    opt_ver=skipped
+  fi
   {
-    printf 'v1\n'
+    printf 'v2\n'
+    printf 'profile=%s\n' "$wasm_profile"
     printf 'rustc=%s\n' "$rustc_ver"
     printf 'wasm-bindgen=%s\n' "$bindgen_ver"
     printf 'wasm-opt=%s\n' "$opt_ver"
@@ -175,6 +182,13 @@ store_wasm_cache() {
 cmd=${1:-}
 if_stale=''
 no_cache=''
+if [[ -n ${PLANRS_WASM_PROFILE:-} ]]; then
+  wasm_profile=$PLANRS_WASM_PROFILE
+elif [[ ${CI:-} == "true" || ${CI:-} == "1" ]]; then
+  wasm_profile=wasm-release
+else
+  wasm_profile=wasm-dev
+fi
 
 case "$cmd" in
   server)
@@ -186,6 +200,7 @@ case "$cmd" in
       case $1 in
         --if-stale) if_stale=1 ;;
         --no-cache) no_cache=1 ;;
+        --release) wasm_profile=wasm-release ;;
         *)
           usage >&2
           exit 2
@@ -295,11 +310,19 @@ build_wasm() {
     echo "session-build: restored $wasm_dir from cache (${wasm_key:0:12})" >&2
     return 0
   fi
+  local wasm_target_dir="$target_dir"
+  # Give WASM builds a dedicated Cargo target subdir inside an isolated
+  # worktree target so WASM builds never block native clippy/test on .cargo-lock.
+  if is_isolated_target; then
+    wasm_target_dir="$target_dir/wasm-target"
+    mkdir -p "$wasm_target_dir"
+  fi
   if ! is_isolated_target; then
-    # Shared target directory: rebuild this checkout's crate so wasm-release/planrs_wasm.wasm is its own.
+    # Shared target directory: rebuild this checkout's crate so the wasm artifact is its own.
     touch crates/planrs-wasm/src/lib.rs
   fi
-  cargo build -p planrs-wasm --target wasm32-unknown-unknown --lib --profile wasm-release
+  CARGO_TARGET_DIR="$wasm_target_dir" \
+    cargo build -p planrs-wasm --target wasm32-unknown-unknown --lib --profile "$wasm_profile"
   # Generate beside the output, then rename each file into place, the
   # binary last: a test run reading web/src/wasm meanwhile never sees a
   # half-written file, and a binary newer than the sources has its
@@ -310,9 +333,9 @@ build_wasm() {
   wasm-bindgen --target web --typescript \
     --out-name planrs \
     --remove-name-section --remove-producers-section \
-    "$target_dir/wasm32-unknown-unknown/wasm-release/planrs_wasm.wasm" \
+    "$wasm_target_dir/wasm32-unknown-unknown/$wasm_profile/planrs_wasm.wasm" \
     --out-dir "$wasm_tmp"
-  if command -v wasm-opt >/dev/null 2>&1; then
+  if [[ $wasm_profile == "wasm-release" ]] && command -v wasm-opt >/dev/null 2>&1; then
     if wasm-opt -Oz \
       --enable-bulk-memory \
       --enable-sign-ext \
