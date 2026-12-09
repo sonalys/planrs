@@ -1469,6 +1469,7 @@ impl DocumentRepository for PostgresRepository {
                     automation_id: column(row, "automation_id")?,
                     author_id: user_id_from_row(row, "author_id")?,
                     name: column(row, "name")?,
+                    concurrency: planrs_automation::read_concurrency(&definition),
                 },
                 next,
             ))

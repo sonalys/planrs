@@ -131,7 +131,7 @@ function computeNodeSize(
     )
     return { width: VALUE_NODE_WIDTH, height }
   }
-  if (node.kind === 'map_list') {
+  if (isLoopContainerNode(node)) {
     const leftCount = ports.filter((p) => p.side === 'in').length
     const rightCount = ports.filter((p) => p.side === 'out').length
     const rows = Math.max(1, leftCount, rightCount)
@@ -172,11 +172,15 @@ function edgeDisplayMeta(
     const label =
       fromNode?.kind === 'condition' && edge.fromPortId === 'else'
         ? 'Not match'
-        : isRootConditionalPredicate
-          ? 'Condition'
-          : edge.toPortId === 'gate' || edge.toPortId === 'when'
-            ? 'When'
-            : undefined
+        : toNode?.kind === 'loop_end' && edge.toPortId === 'keep'
+          ? 'Keep'
+          : toNode?.kind === 'loop_end' && edge.toPortId === 'discard'
+            ? 'Discard'
+            : isRootConditionalPredicate
+              ? 'Condition'
+              : edge.toPortId === 'gate' || edge.toPortId === 'when'
+                ? 'When'
+                : undefined
     return {
       label,
       dataType: 'bool',
@@ -207,7 +211,7 @@ function edgeDisplayMeta(
     } else {
       label = base
     }
-  } else if (fromNode.kind === 'map_list') {
+  } else if (isLoopContainerNode(fromNode)) {
     label =
       fromNode.label?.trim() || mapListDefaultLabel(fromNode, values, graph)
   } else if (fromNode.kind === 'loop_start') {
@@ -227,10 +231,9 @@ function edgeDisplayMeta(
     }
   } else if (fromNode.kind === 'map_input') {
     const parent = graph.nodes[fromNode.parentLoopId]
-    const pass =
-      parent?.kind === 'map_list'
-        ? parent.passInputs?.find((p) => p.id === fromNode.inputId)
-        : undefined
+    const pass = isLoopContainerNode(parent)
+      ? parent.passInputs?.find((p) => p.id === fromNode.inputId)
+      : undefined
     const base = pass?.key.trim() || fromNode.inputId
     if (edge.fromPortId.startsWith('field_out:')) {
       label = `${base}.${edge.fromPortId.slice('field_out:'.length)}`
@@ -751,7 +754,7 @@ export function computeTidyPositions(
       if (n.kind === 'value_source') {
         return !hasControlFlowWire(id) && !isReferenceWriteGate(graph, n, values)
       }
-      if (n.kind === 'transform' || n.kind === 'map_list') {
+      if (n.kind === 'transform' || isLoopContainerNode(n)) {
         return !hasControlFlowWire(id)
       }
       return false

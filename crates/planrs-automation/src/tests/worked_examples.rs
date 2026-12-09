@@ -2397,6 +2397,7 @@ fn table_cell_value_wrapping_clearing_and_list_appending() {
     let automation = Automation {
         name: "Dict path & DR-0067 collision".into(),
         enabled: true,
+        concurrency: ConcurrencyPolicy::Single,
         context: BTreeMap::from([
             ("flag".into(), trigger_prop),
             ("owner".into(), dict_owner),

@@ -25,11 +25,11 @@ import {
   isCausalOperationNode,
   isLoopContainerNode,
   isPageReferenceValueNode,
+  type LoopContainerNode,
   type LoopEndNode,
   type LoopStartNode,
   loopContainerItemName,
   type MapInputNode,
-  type MapListNode,
   recordShapeOf,
   type SetNode,
   type SlotValue,
@@ -633,6 +633,12 @@ export function isControlFlowEdge(
   ) {
     return false
   }
+  if (
+    toNode?.kind === 'loop_end' &&
+    (edge.toPortId === 'keep' || edge.toPortId === 'discard')
+  ) {
+    return false
+  }
   return true
 }
 
@@ -890,7 +896,7 @@ export function findMapInputNodes(
 ): MapInputNode[] {
   const mapNode = graph.nodes[mapId]
   const order = new Map<string, number>()
-  if (mapNode?.kind === 'map_list') {
+  if (isLoopContainerNode(mapNode)) {
     for (const [idx, inp] of (mapNode.passInputs ?? []).entries()) {
       order.set(inp.id, idx)
     }
@@ -1007,7 +1013,7 @@ export function mapInputFieldOutputs(
  * item shape (not empty and not unknown `any`; `FR-AUTO-261`, DR-0087).
  */
 function isMapListItemShapeKnown(
-  node: MapListNode,
+  node: LoopContainerNode,
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
@@ -1020,13 +1026,13 @@ function isMapListItemShapeKnown(
 }
 
 /**
- * Returns true when the user may open `node`'s Hero-expanded map canvas:
- * either the incoming list item shape is known, or the map already contains
- * user-authored steps so existing work is never trapped if `List` is unwired
- * (`FR-AUTO-261`, DR-0087).
+ * Returns true when the user may open `node`'s Hero-expanded sub-canvas:
+ * either the incoming list item shape is known, or the sub-canvas already
+ * contains user-authored steps so existing work is never trapped if `List` is
+ * unwired (`FR-AUTO-261`, `FR-AUTO-273`, DR-0087, DR-0091).
  */
 export function canOpenMapList(
-  node: MapListNode,
+  node: LoopContainerNode,
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
@@ -1051,7 +1057,7 @@ export function canOpenMapList(
  * any shape (`FR-AUTO-254`, `FR-AUTO-261`).
  */
 export function resolveLoopItemType(
-  container: MapListNode,
+  container: LoopContainerNode,
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
@@ -1118,7 +1124,7 @@ interface LoopItemFieldOutput {
  * `FR-AUTO-254`).
  */
 export function loopItemFieldOutputs(
-  container: MapListNode,
+  container: LoopContainerNode,
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
@@ -1207,17 +1213,44 @@ export function loopItemFieldOutputs(
 }
 
 /**
- * Dynamically resolves the output `DslType` (`[]<mappedItemType>`) of a
- * `MapListNode` from its anchored `loop_end.result` input with cycle guard (`FR-AUTO-254`).
+ * Dynamically resolves the output `DslType` of a `MapListNode` (from its
+ * anchored `loop_end.result` input) or `FilterListNode` (preserving the input
+ * list type) with cycle guard (`FR-AUTO-254`, `FR-AUTO-273`).
  */
 export function resolveMapListOutputType(
-  node: MapListNode,
+  node: LoopContainerNode,
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
   visited: Set<string> = new Set(),
 ): DslType {
   if (visited.has(node.id)) {
+    return node.outputType ?? { type: 'list', item: { type: 'any' } }
+  }
+  if (node.kind === 'filter_list') {
+    const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
+    if (listSlot.kind === 'empty') {
+      return node.outputType ?? { type: 'list', item: { type: 'any' } }
+    }
+    const nextVisited = new Set(visited)
+    nextVisited.add(node.id)
+    const itemType = resolveLoopItemType(
+      node,
+      graph,
+      values ?? EMPTY_EXPRESSION_VALUES,
+      catalog,
+      nextVisited,
+    )
+    if (itemType) {
+      if (
+        !values &&
+        itemType.type === 'any' &&
+        node.outputType?.type === 'list'
+      ) {
+        return node.outputType
+      }
+      return { type: 'list', item: itemType }
+    }
     return node.outputType ?? { type: 'list', item: { type: 'any' } }
   }
   const endNode = findLoopEndNode(graph, node.id)
@@ -1282,7 +1315,7 @@ export function edgeSourceValueRef(
     }
     return { kind: 'transform_output', nodeId: fromNode.id }
   }
-  if (fromNode.kind === 'map_list') {
+  if (isLoopContainerNode(fromNode)) {
     if (edge.fromPortId === 'out') {
       return { kind: 'transform_output', nodeId: fromNode.id }
     }
@@ -1448,10 +1481,10 @@ export function resolveValueRefType(
     case 'item_field': {
       const itemName = ref.item || 'item'
       const byId = ref.loopId ? graph.nodes[ref.loopId] : undefined
-      const loop: MapListNode | undefined = isLoopContainerNode(byId)
+      const loop: LoopContainerNode | undefined = isLoopContainerNode(byId)
         ? byId
         : Object.values(graph.nodes).find(
-            (n): n is MapListNode =>
+            (n): n is LoopContainerNode =>
               isLoopContainerNode(n) && loopContainerItemName(n) === itemName,
           )
       const itemType = loop
@@ -1504,7 +1537,7 @@ export function resolveValueRefType(
     case 'transform_output': {
       if (visited.has(ref.nodeId)) return { type: 'any' }
       const tx = graph.nodes[ref.nodeId]
-      if (tx?.kind === 'map_list') {
+      if (isLoopContainerNode(tx)) {
         const base = resolveMapListOutputType(
           tx,
           graph,
@@ -2023,7 +2056,7 @@ export function resolvePortOutputType(
       )
     }
   }
-  if (node.kind === 'map_list' && portId === 'out') {
+  if (isLoopContainerNode(node) && portId === 'out') {
     return resolveMapListOutputType(node, graph, values, catalog)
   }
   if (node.kind === 'map_input') {
@@ -2056,6 +2089,9 @@ export function resolvePortOutputType(
   if (node.kind === 'loop_start') {
     const parent = graph.nodes[node.parentLoopId]
     if (!isLoopContainerNode(parent)) return { type: 'any' }
+    if (portId === 'always' && parent.kind === 'filter_list') {
+      return { type: 'boolean' }
+    }
     const itemType = resolveLoopItemType(parent, graph, values, catalog)
     if (portId === 'item') return itemType ?? { type: 'any' }
     if (portId.startsWith('field_out:')) {
@@ -2239,11 +2275,15 @@ export function resolvePortExpectedType(
       return null
     }
     case 'map_list':
+    case 'filter_list':
       return portId === 'list' ? { type: 'list' } : null
     case 'loop_start':
     case 'map_input':
-    case 'loop_end':
       return null
+    case 'loop_end':
+      return portId === 'keep' || portId === 'discard'
+        ? { type: 'boolean' }
+        : null
     case 'set':
     case 'append': {
       if (portId === 'target') {
@@ -2344,10 +2384,10 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     return [...reverseBoolTriggers(node.id)].sort(compareNodeIds)
   }
 
-  // Map-local child inherits its enclosing map's triggers recursively
+  // Sub-canvas child inherits its enclosing map/filter container's triggers recursively
   if (node.parentLoopId) {
     const parent = graph.nodes[node.parentLoopId]
-    if (parent?.kind === 'map_list') {
+    if (isLoopContainerNode(parent)) {
       return upstreamTriggerIds(graph, parent.id)
     }
     return []
@@ -2384,7 +2424,7 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     }
     if (cn.parentLoopId && !visited.has(cn.parentLoopId)) {
       const parent = graph.nodes[cn.parentLoopId]
-      if (parent?.kind === 'map_list') {
+      if (isLoopContainerNode(parent)) {
         visited.add(parent.id)
         queue.push(parent.id)
       }
@@ -2516,9 +2556,9 @@ export function precedingCallNodes(
   }
 
   if (node.parentLoopId) {
-    // Pure map_list inner transforms inherit preceding calls from their enclosing map
+    // Pure map/filter inner transforms inherit preceding calls from their enclosing container
     const parent = graph.nodes[node.parentLoopId]
-    if (parent?.kind === 'map_list') {
+    if (isLoopContainerNode(parent)) {
       return precedingCallNodes(graph, parent.id)
     }
   } else if (
@@ -2527,9 +2567,9 @@ export function precedingCallNodes(
     node.kind === 'call'
   ) {
     addAncestorsOf(node.id)
-  } else if (node.kind === 'transform' || node.kind === 'map_list') {
+  } else if (node.kind === 'transform' || isLoopContainerNode(node)) {
     addAncestorsOf(node.id)
-    // If this transform/map feeds downstream actions, also intersect their preceding calls
+    // If this transform/container feeds downstream actions, also intersect their preceding calls
     const consumerActionIds: string[] = []
     const visited = new Set<string>([node.id])
     const queue = [node.id]
@@ -2543,7 +2583,7 @@ export function precedingCallNodes(
         const tn = graph.nodes[edge.toNodeId]
         if (tn?.kind === 'set' || tn?.kind === 'append' || tn?.kind === 'call') {
           consumerActionIds.push(tn.id)
-        } else if (tn?.kind === 'transform' || tn?.kind === 'map_list') {
+        } else if (tn?.kind === 'transform' || isLoopContainerNode(tn)) {
           queue.push(tn.id)
         }
       }
@@ -2577,6 +2617,13 @@ export function listBlockFromRef(
   if (ref.kind === 'transform_output' && !visited.has(ref.nodeId)) {
     visited.add(ref.nodeId)
     const tx = graph.nodes[ref.nodeId]
+    if (tx?.kind === 'filter_list') {
+      const listSlot = effectivePortSlot(graph, tx.id, 'list', tx.list)
+      if (listSlot.kind === 'ref') {
+        return listBlockFromRef(listSlot.ref, graph, visited)
+      }
+      return null
+    }
     if (
       tx?.kind === 'transform' &&
       (tx.config.kind === 'filter_rows' ||
@@ -2710,7 +2757,7 @@ export function transformFieldOutputs(
 }
 
 function loopBlockId(
-  loop: MapListNode,
+  loop: LoopContainerNode,
   graph: FlowGraph,
 ): string | null {
   const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
@@ -2744,6 +2791,10 @@ export function canReadOldFromRef(
     if (cur.kind === 'transform_output' && !visited.has(cur.nodeId)) {
       visited.add(cur.nodeId)
       const tx = graph.nodes[cur.nodeId]
+      if (tx?.kind === 'filter_list') {
+        const listSlot = effectivePortSlot(graph, tx.id, 'list', tx.list)
+        return listSlot.kind === 'ref' ? originRef(listSlot.ref) : null
+      }
       if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
         return originRef(effectiveTransformSource(graph, tx))
       }
@@ -2756,7 +2807,7 @@ export function canReadOldFromRef(
 }
 
 export function canReadOldLoopItem(
-  loop: MapListNode,
+  loop: LoopContainerNode,
   scope: TriggerScope | null,
   graph: FlowGraph,
 ): boolean {
@@ -2811,10 +2862,9 @@ export function valueRefLabel(
       return ref.field ? `${ref.alias}.${ref.field}` : ref.alias
     case 'map_input': {
       const mapNode = graph?.nodes[ref.mapNodeId]
-      const pass =
-        mapNode?.kind === 'map_list'
-          ? mapNode.passInputs?.find((p) => p.id === ref.inputId)
-          : undefined
+      const pass = isLoopContainerNode(mapNode)
+        ? mapNode.passInputs?.find((p) => p.id === ref.inputId)
+        : undefined
       const base = pass?.key.trim() || ref.inputId
       if (ref.column) {
         const col =
@@ -2828,7 +2878,7 @@ export function valueRefLabel(
     case 'transform_output': {
       if (visited.has(ref.nodeId)) return 'Transform'
       const tx = graph?.nodes[ref.nodeId]
-      if (tx?.kind === 'map_list') {
+      if (isLoopContainerNode(tx)) {
         const nextVisited = new Set(visited)
         nextVisited.add(ref.nodeId)
         const base =
@@ -2892,8 +2942,13 @@ export function valueSourceDisplayLabel(
   return slotShortSummary(slot, values, graph)
 }
 
-export function mapListDefaultLabel(
-  node: MapListNode,
+/**
+ * Concise target list label for a `Map List` or `Filter List` card heading
+ * (omits the leading `Map` / `Filter` verb already shown in the card eyebrow;
+ * `FR-AUTO-272`).
+ */
+export function listContainerTargetLabel(
+  node: LoopContainerNode,
   values?: ExpressionValues,
   graph?: FlowGraph,
   visited: ReadonlySet<string> = new Set(),
@@ -2904,11 +2959,25 @@ export function mapListDefaultLabel(
   const listSlot = graph
     ? effectivePortSlot(graph, node.id, 'list', node.list)
     : node.list
-  if (listSlot.kind === 'empty') return 'Map List'
+  if (listSlot.kind === 'empty') return 'Pick a list'
   if (listSlot.kind === 'ref') {
-    return `Map ${valueRefLabel(listSlot.ref, values, graph, nextVisited)}`
+    return valueRefLabel(listSlot.ref, values, graph, nextVisited)
   }
-  return `Map ${slotShortSummary(listSlot, values, graph)}`
+  return slotShortSummary(listSlot, values, graph)
+}
+
+export function mapListDefaultLabel(
+  node: LoopContainerNode,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+  visited: ReadonlySet<string> = new Set(),
+): string {
+  const verb = node.kind === 'filter_list' ? 'Filter' : 'Map'
+  const listSlot = graph
+    ? effectivePortSlot(graph, node.id, 'list', node.list)
+    : node.list
+  if (listSlot.kind === 'empty') return `${verb} List`
+  return `${verb} ${listContainerTargetLabel(node, values, graph, visited)}`
 }
 
 export function transformDefaultLabel(

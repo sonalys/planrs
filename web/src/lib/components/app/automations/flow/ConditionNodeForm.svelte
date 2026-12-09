@@ -125,10 +125,20 @@
       while (rootRef?.kind === 'transform_output' && !seen.has(rootRef.nodeId)) {
         seen.add(rootRef.nodeId)
         const upstream: FlowNode | undefined = graph.nodes[rootRef.nodeId]
-        rootRef =
-          upstream?.kind === 'transform' && upstream.config.kind === 'filter_rows'
-            ? effectiveTransformSource(graph, upstream)
-            : null
+        if (upstream?.kind === 'filter_list') {
+          const listSlot = effectivePortSlot(
+            graph,
+            upstream.id,
+            'list',
+            upstream.list,
+          )
+          rootRef = listSlot.kind === 'ref' ? listSlot.ref : null
+        } else {
+          rootRef =
+            upstream?.kind === 'transform' && upstream.config.kind === 'filter_rows'
+              ? effectiveTransformSource(graph, upstream)
+              : null
+        }
       }
       if (rootRef?.kind === 'page_value' && rootRef.attrs.block) {
         const cols = values.columns.filter((c) => c.table === rootRef?.attrs.block)

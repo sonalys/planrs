@@ -1121,6 +1121,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                         .trim()
                         .to_string(),
                     author_id: automation.author_id,
+                    concurrency: planrs_automation::read_concurrency(&automation.definition),
                     automation_id,
                 })
             })

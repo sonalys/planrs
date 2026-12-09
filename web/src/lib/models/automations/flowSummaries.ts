@@ -11,13 +11,14 @@ import {
   findLoopEndNode,
   findLoopStartNode,
   findVariableByAttrs,
+  type FlowEdge,
   type FlowGraph,
   type FlowNode,
   incomingDataEdge,
   isLoopContainerNode,
   isXmlEmpty,
+  type LoopContainerNode,
   loopContainerItemName,
-  type MapListNode,
   operatorSpec,
   resolveSlotValueType,
   slotShortSummary,
@@ -39,7 +40,7 @@ function compactConditionOp(op: ConditionOperator, leftType?: DslType): string {
  * `Map List` card (`FR-AUTO-261`, DR-0087), e.g. `item → Uppercase → Lowercase`.
  */
 export function summarizeMapListChain(
-  node: MapListNode,
+  node: LoopContainerNode,
   graph?: FlowGraph,
   values?: ExpressionValues,
 ): string {
@@ -54,6 +55,46 @@ export function summarizeMapListChain(
       n.kind !== 'loop_end' &&
       n.kind !== 'map_input',
   )
+  if (node.kind === 'filter_list') {
+    const keepEdge = endNode
+      ? graph.edges.find(
+          (e) =>
+            e.kind === 'bool' &&
+            e.toNodeId === endNode.id &&
+            e.toPortId === 'keep',
+        )
+      : undefined
+    const discardEdge = endNode
+      ? graph.edges.find(
+          (e) =>
+            e.kind === 'bool' &&
+            e.toNodeId === endNode.id &&
+            e.toPortId === 'discard',
+        )
+      : undefined
+    const predEdge = keepEdge ?? discardEdge
+    const modeLabel = discardEdge ? 'Discard' : 'Keep'
+    if (!predEdge) {
+      return innerWorkNodes.length > 0
+        ? `${innerWorkNodes.length} ${innerWorkNodes.length === 1 ? 'step' : 'steps'}`
+        : `Each ${itemName}`
+    }
+    if (
+      graph.nodes[predEdge.fromNodeId]?.kind === 'loop_start' &&
+      predEdge.fromPortId === 'always'
+    ) {
+      return discardEdge ? 'Discard all' : 'Keep all (identity)'
+    }
+    if (innerWorkNodes.length === 1) {
+      const predNode = graph.nodes[predEdge.fromNodeId]
+      if (predNode?.kind === 'condition') {
+        const condText = nodeSummary(predNode, values, graph)
+        return `${modeLabel}: ${condText}`
+      }
+    }
+    const stepWord = innerWorkNodes.length === 1 ? 'step' : 'steps'
+    return `${modeLabel} · ${innerWorkNodes.length} ${stepWord}`
+  }
   if (innerWorkNodes.length === 0) {
     const resEdge = endNode
       ? incomingDataEdge(graph, endNode.id, 'result')
@@ -96,8 +137,10 @@ export function summarizeMapListChain(
     }
     if (src.kind === 'transform') {
       chain.unshift(src.label?.trim() || transformDefaultLabel(src, values, graph))
-    } else if (src.kind === 'map_list') {
-      chain.unshift(`Map ${loopContainerItemName(src)}`)
+    } else if (isLoopContainerNode(src)) {
+      chain.unshift(
+        `${src.kind === 'filter_list' ? 'Filter' : 'Map'} ${loopContainerItemName(src)}`,
+      )
     } else if (src.kind === 'value_source') {
       chain.unshift(valueSourceDisplayLabel(src, values, graph))
     } else {
@@ -117,10 +160,10 @@ export function summarizeMapListChain(
   if (linear && chain.length > 0 && chain.length === innerWorkNodes.length) {
     return `${itemName} → ${chain.join(' → ')}`
   }
-  const nestedCount = innerWorkNodes.filter((n) => n.kind === 'map_list').length
+  const nestedCount = innerWorkNodes.filter(isLoopContainerNode).length
   const stepWord = innerWorkNodes.length === 1 ? 'step' : 'steps'
   return nestedCount > 0
-    ? `${innerWorkNodes.length} ${stepWord} · ${nestedCount} nested map${nestedCount === 1 ? '' : 's'}`
+    ? `${innerWorkNodes.length} ${stepWord} · ${nestedCount} nested ${nestedCount === 1 ? 'sub-canvas' : 'sub-canvases'}`
     : `${innerWorkNodes.length} ${stepWord}`
 }
 
@@ -194,7 +237,8 @@ export function nodeSummary(
       return 'NOT'
     case 'transform':
       return node.label?.trim() || transformDefaultLabel(node, values, graph)
-    case 'map_list': {
+    case 'map_list':
+    case 'filter_list': {
       return summarizeMapListChain(node, graph, values)
     }
     case 'loop_start': {
@@ -206,13 +250,40 @@ export function nodeSummary(
     }
     case 'map_input': {
       const parent = graph?.nodes[node.parentLoopId]
-      const pass =
-        parent?.kind === 'map_list'
-          ? parent.passInputs?.find((p) => p.id === node.inputId)
-          : undefined
+      const pass = isLoopContainerNode(parent)
+        ? parent.passInputs?.find((p) => p.id === node.inputId)
+        : undefined
       return pass?.key.trim() || node.inputId
     }
     case 'loop_end': {
+      const parent = graph?.nodes[node.parentLoopId]
+      if (parent?.kind === 'filter_list') {
+        const keepEdge = graph?.edges.find(
+          (e) =>
+            e.kind === 'bool' &&
+            e.toNodeId === node.id &&
+            e.toPortId === 'keep',
+        )
+        const discardEdge = graph?.edges.find(
+          (e) =>
+            e.kind === 'bool' &&
+            e.toNodeId === node.id &&
+            e.toPortId === 'discard',
+        )
+        const isIdentity = (edge: FlowEdge | undefined) =>
+          Boolean(
+            edge &&
+              graph?.nodes[edge.fromNodeId]?.kind === 'loop_start' &&
+              edge.fromPortId === 'always',
+          )
+        if (keepEdge && !discardEdge) {
+          return isIdentity(keepEdge) ? 'Keep all' : 'Keep matching'
+        }
+        if (discardEdge && !keepEdge) {
+          return isIdentity(discardEdge) ? 'Discard all' : 'Discard matching'
+        }
+        return 'Keep or Discard'
+      }
       const resSlot = graph
         ? effectivePortSlot(graph, node.id, 'result', node.result)
         : (node.result ?? { kind: 'empty' as const })

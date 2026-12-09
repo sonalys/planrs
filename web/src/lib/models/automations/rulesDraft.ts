@@ -5,7 +5,11 @@
  * document. The core reads, checks, and runs what this writes; nothing
  * here derives a value, a trigger, or a type.
  */
-import type { Automation } from './automations'
+import {
+  type Automation,
+  type ConcurrencyPolicy,
+  normalizeConcurrencyPolicy,
+} from './automations'
 
 /** The stored XML of an empty expression. */
 const EMPTY_EXPRESSION = '<expression v="1"/>'
@@ -122,6 +126,8 @@ export interface RulesDraft {
   id: string
   name: string
   enabled: boolean
+  /** Execution parallelism policy (`single` default; `FR-AUTO-274`, DR-0091). */
+  concurrency?: ConcurrencyPolicy
   rules: RuleDraft[]
   /** Optional named acyclic helper functions shared across branches (DR-0078, FR-AUTO-241). */
   functions?: RuleFunctionDraft[]
@@ -294,8 +300,10 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
   }
   const MAX_NESTING_DEPTH = 6
   const validNodes = nodes.filter((n) => n.kind !== 'for_each')
+  const isSubCanvasContainer = (kind: string): boolean =>
+    kind === 'map_list' || kind === 'filter_list'
   const mapIds = new Set(
-    validNodes.filter((n) => n.kind === 'map_list').map((n) => n.id),
+    validNodes.filter((n) => isSubCanvasContainer(n.kind)).map((n) => n.id),
   )
   const parentById = new Map<string, string>()
   for (const n of validNodes) {
@@ -319,7 +327,8 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
       if (seen.has(cur) || !mapIds.has(cur)) return false
       seen.add(cur)
       ancestors += 1
-      if (n.kind === 'map_list' && ancestors >= MAX_NESTING_DEPTH) return false
+      if (isSubCanvasContainer(n.kind) && ancestors >= MAX_NESTING_DEPTH)
+        return false
       cur = parentById.get(cur)
     }
     return true
@@ -428,10 +437,14 @@ export function rulesDraftFromAutomation(
     }))
   const ui = sanitizeFlowUi((automation as { ui?: unknown }).ui)
   const flow = sanitizeFlowGraph((automation as { flow?: unknown }).flow)
+  const concurrency = normalizeConcurrencyPolicy(
+    (automation as { concurrency?: unknown }).concurrency,
+  )
   return {
     id,
     name: automation.name ?? '',
     enabled: automation.enabled !== false,
+    ...(concurrency !== 'single' ? { concurrency } : {}),
     rules: rules.filter(isRecord).map((rule) => ({
       on: fieldXml(rule.on),
       if: Array.isArray(rule.if) ? rule.if.map(fieldXml) : [],
@@ -505,9 +518,11 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
           then: fn.actions.map(storedAction),
         }))
       : undefined
+  const concurrency = normalizeConcurrencyPolicy(draft.concurrency)
   const stored = {
     name: draft.name,
     enabled: draft.enabled,
+    ...(concurrency !== 'single' ? { concurrency } : {}),
     rules: draft.rules.map((rule) => ({
       ...(rule.on === '' ? {} : { on: rule.on }),
       if: rule.if.filter((condition) => condition !== '').map(storedXml),

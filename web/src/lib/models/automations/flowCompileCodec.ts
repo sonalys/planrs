@@ -17,10 +17,12 @@ import {
   effectiveObjectSourceSlot,
   effectivePortSlot,
   effectiveTransformSource,
+  type FilterListNode,
   findLoopEndNode,
   type FlowGraph,
   incomingBoolEdges,
   incomingDataEdge,
+  isLoopContainerNode,
   logicGateInputEntries,
   loopContainerItemName,
   type MapListNode,
@@ -414,7 +416,7 @@ function inferRefIsList(
   if (ref.kind === 'transform_output' && !seen.has(ref.nodeId)) {
     seen.add(ref.nodeId)
     const tx = graph.nodes[ref.nodeId]
-    if (tx?.kind === 'map_list') return true
+    if (isLoopContainerNode(tx)) return true
     if (tx?.kind !== 'transform') return false
     if (tx.outputType?.type === 'list') return true
     if (tx.config.kind === 'filter_rows') return true
@@ -502,7 +504,7 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
     case 'transform_output': {
       if (ctx.visited.has(ref.nodeId)) return ''
       const tx = ctx.graph.nodes[ref.nodeId]
-      if (tx?.kind === 'map_list') {
+      if (tx?.kind === 'map_list' || tx?.kind === 'filter_list') {
         const nextVisited = new Set(ctx.visited)
         nextVisited.add(ref.nodeId)
         const enclosingLoopId = tx.parentLoopId
@@ -510,12 +512,16 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
           ? (ctx.mapItemNameById?.get(enclosingLoopId) ??
             (enclosingLoopId === ctx.lambdaLoopId ? ctx.lambdaItem : undefined))
           : undefined
-        const base = compileMapListNodeInner(tx, {
+        const innerCtx: CompileCtx = {
           ...ctx,
           visited: nextVisited,
           lambdaItem: enclosingLambda,
           lambdaLoopId: enclosingLoopId,
-        })
+        }
+        const base =
+          tx.kind === 'filter_list'
+            ? compileFilterListNodeInner(tx, innerCtx)
+            : compileMapListNodeInner(tx, innerCtx)
         if (!base) return ''
         if (!ref.column && !ref.field) return base
         if (ref.column) return `${base}.${columnTag(ref.column)}`
@@ -626,6 +632,80 @@ function compileMapListNodeInner(
   if (!bodyXml) return ''
   const wrappedList = wrapReceiverIfNeeded(listXml)
   return `${wrappedList}.map(|${escapeXmlText(rawItem)}| ${bodyXml})`
+}
+
+/**
+ * Compiles a first-class `FilterListNode` sub-canvas block (`FR-AUTO-273`,
+ * `DR-0091`) into `<list>.filter(|<item>| <pred>)` when `Keep` is wired, or
+ * `<list>.filter(|<item>| !(<pred>))` when `Discard` is wired.
+ */
+function compileFilterListNodeInner(
+  filterNode: FilterListNode,
+  ctx: CompileCtx,
+): string {
+  const listSlot = effectivePortSlot(
+    ctx.graph,
+    filterNode.id,
+    'list',
+    filterNode.list,
+  )
+  if (listSlot.kind === 'empty') return ''
+  const listXml = compileSlotInner(listSlot, ctx)
+  if (!listXml) return ''
+  const endNode = findLoopEndNode(ctx.graph, filterNode.id)
+  if (!endNode) return ''
+  const keepEdge = ctx.graph.edges.find(
+    (e) =>
+      e.kind === 'bool' && e.toNodeId === endNode.id && e.toPortId === 'keep',
+  )
+  const discardEdge = ctx.graph.edges.find(
+    (e) =>
+      e.kind === 'bool' &&
+      e.toNodeId === endNode.id &&
+      e.toPortId === 'discard',
+  )
+  if ((keepEdge && discardEdge) || (!keepEdge && !discardEdge)) return ''
+  const predEdge = keepEdge ?? discardEdge
+  if (!predEdge) return ''
+  const isDiscard = Boolean(discardEdge)
+  const fromNode = ctx.graph.nodes[predEdge.fromNodeId]
+  const fromNegated =
+    fromNode?.kind === 'condition' && predEdge.fromPortId === 'else'
+
+  const rawItem = pickUniqueLambdaName(
+    loopContainerItemName(filterNode),
+    ctx.usedLambdaNames,
+  )
+  if (fromNode?.kind === 'loop_start' && predEdge.fromPortId === 'always') {
+    const wrapped = wrapReceiverIfNeeded(listXml)
+    return `${wrapped}.filter(|${rawItem}| ${isDiscard ? 'false' : 'true'})`
+  }
+  const nextMapNames = new Map(ctx.mapItemNameById)
+  nextMapNames.set(filterNode.id, rawItem)
+  const nextParentCtxs = new Map(ctx.parentCtxByMapId)
+  nextParentCtxs.set(filterNode.id, ctx)
+  const nextUsedNames = new Set(ctx.usedLambdaNames)
+  nextUsedNames.add(rawItem)
+
+  const bodyCtx: CompileCtx = {
+    ...ctx,
+    lambdaItem: rawItem,
+    lambdaLoopId: filterNode.id,
+    mapItemNameById: nextMapNames,
+    parentCtxByMapId: nextParentCtxs,
+    usedLambdaNames: nextUsedNames,
+  }
+  const predXml = compileBoolNodeInner(
+    predEdge.fromNodeId,
+    bodyCtx,
+    isDiscard ? 'not' : null,
+    new Set(),
+    fromNegated,
+  )
+  if (!predXml) return ''
+  const finalPred = isDiscard ? `!(${predXml})` : predXml
+  const wrappedList = wrapReceiverIfNeeded(listXml)
+  return `${wrappedList}.filter(|${escapeXmlText(rawItem)}| ${finalPred})`
 }
 
 function compileTransformNodeInner(

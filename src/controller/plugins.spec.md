@@ -280,6 +280,13 @@ without holding the document, is
   updates with version transitions, breaking/key-mismatch risk, and direct
   review-update actions across the summary banner, Installed view, Store
   cards, and extension detail page).
+- **FR-PLUGIN-088** (DR-0091) The example Weather plugin
+  (`planrs-examples.weather`) shall expose a typed
+  `location(name: string) -> place` query backed by Open-Meteo's geocoding API
+  (declaring Open-Meteo's geocoding hosts in `[sandbox].network`, honoring the
+  installation's `cache_minutes` cache and optional `api_key`, and reporting
+  clear errors for blank or unmatched names) so automations can resolve a place
+  name directly into a `place` value for `current` and `forecast`.
 
 ## Non-functional requirements
 
@@ -314,11 +321,13 @@ without holding the document, is
   index v2, pinned `public_key`, in-place upgrade, storage quota, log
   trimming; PostgreSQL only), `src/main.rs` (the switches and the secret key).
 - `FR-PLUGIN-011`, `013`, `015`, `034`, `040`–`057`, `061`, `071`, `080`,
-  `081`, `083`, `085`, `NFR-PLUGIN-001` —
+  `081`, `083`, `085`, `088`, `NFR-PLUGIN-001` —
   `crates/planrs-plugins/tests/integration.rs`
   (`crates/planrs-plugins/tests/integration/{manifest,types,index,egress,runtime,storage,secrets,compat,common}.rs`),
   with the test plugin `plugins/fixture/` (every type, a
-  loop, a memory hog, a forbidden import, requests, storage, a command).
+  loop, a memory hog, a forbidden import, requests, storage, a command) and the
+  example Weather plugin `plugins/weather/` (`current`, `forecast`, and
+  `location` geocoding).
 - `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087` —
   `web/src/lib/components/app/plugins/*.test.ts`,
   `web/src/lib/app/plugins/plugins.svelte.test.ts`,

@@ -6,7 +6,7 @@
 id = "planrs-examples.weather"
 name = "Weather"
 version = "0.1.0"
-summary = "The weather now and a forecast for any place, from Open-Meteo."
+summary = "The weather now, a forecast, and place lookup from Open-Meteo."
 publisher = "planrs examples"
 homepage = "https://open-meteo.com"
 license = "MIT"
@@ -44,6 +44,8 @@ help = "Only for a commercial Open-Meteo plan. Without one, the free API is used
 network = [
     { url = "https://api.open-meteo.com" },
     { url = "https://customer-api.open-meteo.com" },
+    { url = "https://geocoding-api.open-meteo.com" },
+    { url = "https://customer-geocoding-api.open-meteo.com" },
 ]
 storage_bytes = 16384
 memory_mib = 16

@@ -32,6 +32,7 @@
     type FlowGraph,
     flowTypeLabel,
     incomingDataEdge,
+    isLoopContainerNode,
     isTypeCompatible,
     mapListDefaultLabel,
     resolvePortOutputType,
@@ -98,7 +99,7 @@
       label = valueSourceDisplayLabel(fromNode, values, graph)
     } else if (fromNode.kind === 'transform') {
       label = fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
-    } else if (fromNode.kind === 'map_list') {
+    } else if (isLoopContainerNode(fromNode)) {
       label = mapListDefaultLabel(fromNode, values, graph)
     } else if (fromNode.kind === 'call') {
       label = fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`

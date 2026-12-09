@@ -1,7 +1,9 @@
 import type { PluginCatalog } from '@/lib/api/plugins'
-import type {
-  AutomationProblem,
-  DslType,
+import {
+  type AutomationProblem,
+  type ConcurrencyPolicy,
+  type DslType,
+  normalizeConcurrencyPolicy,
 } from '@/lib/models/automations/automations'
 import {
   type ExpressionValues,
@@ -24,6 +26,7 @@ import {
   type FlowGraph,
   type FlowNode,
   type FlowProblem,
+  flipFilterLoopEndPort,
   type InsertableStep,
   incomingBoolEdges,
   insertBridgeConditionBetween,
@@ -31,7 +34,7 @@ import {
   isControlFlowEdge,
   isReferenceWriteGate,
   type LogicGateOp,
-  type MapListNode,
+  type LoopContainerNode,
   moveActionNode,
   type NodePosition,
   referenceWriteActionKind,
@@ -213,7 +216,7 @@ export function detectCollisionNodeIds(
  */
 export function forEachListBlock(
   graph: FlowGraph,
-  loopNode: MapListNode,
+  loopNode: LoopContainerNode,
 ): string | null {
   const traceRef = (
     ref: ValueRef | null | undefined,
@@ -237,6 +240,10 @@ export function forEachListBlock(
     if (ref.kind === 'transform_output' && !seen.has(ref.nodeId)) {
       seen.add(ref.nodeId)
       const tx = graph.nodes[ref.nodeId]
+      if (tx?.kind === 'filter_list') {
+        const slot = effectivePortSlot(graph, tx.id, 'list', tx.list)
+        return slot.kind === 'ref' ? traceRef(slot.ref, seen) : null
+      }
       if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
         return traceRef(effectiveTransformSource(graph, tx), seen)
       }
@@ -301,6 +308,40 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     const graph = deps.getGraph()
     if (!deps.canEdit() || graph.enabled === enabled) return
     deps.history.commit({ ...deps.getGraphSnapshot(), enabled })
+  }
+
+  function handleSetConcurrency(concurrency: ConcurrencyPolicy): void {
+    const graph = deps.getGraph()
+    const normalized = normalizeConcurrencyPolicy(concurrency)
+    const current = normalizeConcurrencyPolicy(graph.concurrency)
+    if (!deps.canEdit() || current === normalized) return
+    const snapshot = deps.getGraphSnapshot()
+    if (normalized === 'single') {
+      const { concurrency: _removed, ...rest } = snapshot
+      deps.history.commit(rest)
+    } else {
+      deps.history.commit({ ...snapshot, concurrency: normalized })
+    }
+  }
+
+  function handleFlipFilterEndPort(
+    endNodeId: string,
+    targetPort: 'keep' | 'discard',
+  ): void {
+    if (!deps.canEdit()) return
+    const next = flipFilterLoopEndPort(
+      deps.getGraph(),
+      endNodeId,
+      targetPort,
+      deps.getValues(),
+      deps.getCatalog(),
+    )
+    if (!deps.history.commit(next)) return
+    deps.announce(
+      targetPort === 'discard'
+        ? 'Filter switched to Discard matching items'
+        : 'Filter switched to Keep matching items',
+    )
   }
 
   function handleUpdateNode(
@@ -844,6 +885,8 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
 
   return {
     handleToggleEnabled,
+    handleSetConcurrency,
+    handleFlipFilterEndPort,
     handleUpdateNode,
     handleAddStep,
     handleAddTrigger,

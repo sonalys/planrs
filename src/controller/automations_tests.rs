@@ -14,8 +14,8 @@ use chrono::{DateTime, Duration, Timelike as _, Utc};
 use serde_json::{Value, json};
 
 use super::automations::{
-    PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked, list_automations, run_due_automations, run_one,
-    spawn_scheduler,
+    ABORTED_BY_NEWER_RUN, PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked, list_automations,
+    run_due_automations, run_one, spawn_scheduler,
 };
 use super::events::subscribe_updates;
 use super::router::AppState;
@@ -1142,4 +1142,260 @@ async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
         }
     );
     assert_eq!(workspace.property("Report").await, None);
+}
+
+// FR-AUTO-274: per-automation concurrency policies (`single` FIFO queue default,
+// `parallel` concurrent execution, and `abort_previous` cancelling in-flight runs).
+struct GateTransport {
+    fallback: Arc<FakeTransport>,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    max_in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    call_count: Arc<std::sync::atomic::AtomicUsize>,
+    bodies: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+}
+
+#[async_trait::async_trait]
+impl planrs_plugins::Transport for GateTransport {
+    async fn send(
+        &self,
+        request: planrs_plugins::HttpRequest,
+        grant: &planrs_plugins::Grant,
+        limits: &planrs_plugins::TransportLimits,
+    ) -> Result<planrs_plugins::HttpResponse, planrs_plugins::HttpFailure> {
+        if !request.url.as_str().contains("api.open-meteo.com") {
+            return self.fallback.send(request, grant, limits).await;
+        }
+        let call_index = self
+            .call_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let now_active = self
+            .in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.max_in_flight
+            .fetch_max(now_active, std::sync::atomic::Ordering::SeqCst);
+        let body = self
+            .bodies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| OPEN_METEO.to_owned());
+        self.entered.notify_waiters();
+        // Hold the first request (and optional second request when testing parallel)
+        // until the test releases the gate.
+        if call_index == 0 || body.contains("HOLD") {
+            self.release.notified().await;
+        }
+        self.in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(planrs_plugins::HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.replace("HOLD", "").into_bytes(),
+        })
+    }
+}
+
+async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTransport>) {
+    let fallback = Arc::new(FakeTransport::default());
+    let index = index_bytes(&sha256_hex(FIXTURE));
+    fallback.put(INDEX_URL, index);
+    fallback.put("https://plugins.test/fixture.wasm", FIXTURE);
+    let gate = Arc::new(GateTransport {
+        fallback,
+        in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        max_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        entered: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+        call_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        bodies: Arc::new(std::sync::Mutex::new(bodies.into())),
+    });
+    let plugins = Arc::new(
+        Plugins::new(
+            Arc::new(InMemoryPluginRepository::new()),
+            gate.clone(),
+            Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
+            true,
+        )
+        .unwrap()
+        .publishing_catalog(false),
+    );
+    let example = plugins
+        .add_index(
+            AddIndexRequest {
+                url: format!(
+                    "file://{}/plugins/index/index.json",
+                    env!("CARGO_MANIFEST_DIR")
+                ),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let weather = plugins
+        .install(
+            serde_json::from_value(json!({
+                "index_id": example.id,
+                "plugin_id": "planrs-examples.weather",
+                "version": "0.1.0",
+                "alias": "weather",
+                "settings": { "cache_minutes": 0 },
+            }))
+            .unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = weather;
+    (plugins, gate)
+}
+
+fn weather_with_concurrency(policy: &str) -> Value {
+    let mut def = weather_report();
+    def["concurrency"] = json!(policy);
+    def
+}
+
+// FR-AUTO-274
+#[tokio::test]
+async fn server_concurrency_single_queues_overlapping_runs_fifo() {
+    let (plugins, gate) = installed_with_gate(vec![
+        OPEN_METEO.to_owned(),
+        OPEN_METEO.replace("21.5", "24.5"),
+    ])
+    .await;
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    workspace
+        .save_calling(
+            author,
+            "w",
+            &weather_with_concurrency("single"),
+            &plugins.catalog(),
+        )
+        .await;
+    let t1 = workspace.next_run().await;
+    let t2 = t1 + Duration::minutes(60);
+
+    let entered = gate.entered.notified();
+    let s1 = workspace.state.clone();
+    let h1 = tokio::spawn(async move { run_due_automations(&s1, t1).await });
+    entered.await;
+
+    // Start overlapping tick 2 while tick 1 is blocked inside Open-Meteo call.
+    let s2 = workspace.state.clone();
+    let h2 = tokio::spawn(async move { run_due_automations(&s2, t2).await });
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    // Strictly serialized: run 2 must wait until run 1 finishes!
+    assert_eq!(
+        gate.max_in_flight.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(gate.call_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    gate.release.notify_waiters();
+    let (r1, r2) = tokio::join!(h1, h2);
+    assert_eq!(r1.unwrap().stored, 1);
+    assert_eq!(r2.unwrap().stored, 1);
+    assert_eq!(
+        gate.max_in_flight.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(gate.call_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(
+        workspace.property("Temperature").await.unwrap()["value"],
+        json!(24.5)
+    );
+}
+
+// FR-AUTO-274
+#[tokio::test]
+async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() {
+    let (plugins, gate) = installed_with_gate(vec![
+        format!("HOLD{OPEN_METEO}"),
+        format!("HOLD{}", OPEN_METEO.replace("21.5", "28.0")),
+    ])
+    .await;
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    workspace
+        .save_calling(
+            author,
+            "w",
+            &weather_with_concurrency("parallel"),
+            &plugins.catalog(),
+        )
+        .await;
+    let t1 = workspace.next_run().await;
+    let t2 = t1 + Duration::minutes(60);
+
+    let e1 = gate.entered.notified();
+    let s1 = workspace.state.clone();
+    let h1 = tokio::spawn(async move { run_due_automations(&s1, t1).await });
+    e1.await;
+
+    let e2 = gate.entered.notified();
+    let s2 = workspace.state.clone();
+    let h2 = tokio::spawn(async move { run_due_automations(&s2, t2).await });
+    e2.await;
+
+    // Both runs are inside the plugin HTTP call concurrently!
+    assert_eq!(
+        gate.max_in_flight.load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    gate.release.notify_waiters();
+    let (r1, r2) = tokio::join!(h1, h2);
+    assert_eq!(r1.unwrap().failed, 0);
+    assert_eq!(r2.unwrap().failed, 0);
+}
+
+// FR-AUTO-274
+#[tokio::test]
+async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_stale_writes() {
+    let (plugins, gate) = installed_with_gate(vec![
+        OPEN_METEO.replace("21.5", "11.0"),
+        OPEN_METEO.replace("21.5", "33.5"),
+    ])
+    .await;
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    workspace
+        .save_calling(
+            author,
+            "w",
+            &weather_with_concurrency("abort_previous"),
+            &plugins.catalog(),
+        )
+        .await;
+    let t1 = workspace.next_run().await;
+    let t2 = t1 + Duration::minutes(60);
+
+    let e1 = gate.entered.notified();
+    let s1 = workspace.state.clone();
+    let h1 = tokio::spawn(async move { run_due_automations(&s1, t1).await });
+    e1.await;
+
+    // Trigger newer run while run 1 is still awaiting Open-Meteo -> run 1 aborts immediately!
+    let r2 = run_due_automations(&workspace.state, t2).await;
+    assert_eq!(r2.stored, 1);
+    assert_eq!(r2.failed, 0);
+
+    // Run 1 ends promptly without releasing the gate and records failure without writing stale 11.0.
+    let r1 = h1.await.unwrap();
+    assert_eq!(r1.stored, 0);
+    assert_eq!(r1.failed, 1);
+    assert_eq!(
+        workspace.property("Temperature").await.unwrap()["value"],
+        json!(33.5)
+    );
+    // Verify the aborted constant is used (and release gate cleanly).
+    gate.release.notify_waiters();
+    assert!(!ABORTED_BY_NEWER_RUN.is_empty());
 }

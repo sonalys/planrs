@@ -6,6 +6,7 @@
 
 import type {
   AutomationProblem,
+  ConcurrencyPolicy,
   DslType,
   ScheduleBlock,
   ValueType,
@@ -436,6 +437,8 @@ export type TransformConfig =
       source: ValueRef | null
       itemName: string
       predicate: ConditionGroup
+      /** Internal decoder hint when `.filter(|item| !(pred))` negates the top-level predicate (`FR-AUTO-273`). */
+      negated?: boolean
     }
   | {
       kind: 'column_aggregate'
@@ -553,6 +556,7 @@ export type AddableNodeKind =
   | 'string_op'
   | 'plugin_query'
   | 'map_list'
+  | 'filter_list'
   | 'set'
   | 'append'
   | 'call'
@@ -653,6 +657,29 @@ export type MapListNode = FlowNodeBase & {
 }
 
 /**
+ * First-class `Filter List` sub-canvas block (`FR-AUTO-273`, DR-0091):
+ * renders as a compact single-width card on its parent canvas with a `List` (`[]T`)
+ * input, optional `+ Drop input` pass-through inputs (`passInputs`), and a `Result` (`[]T`)
+ * output preserving the input list shape, expanding via Hero transition into its own full
+ * canvas containing anchored `loop_start` (`Each item`), separate `map_input` blocks, pure
+ * conditions/transforms/logic gates, and anchored `loop_end` (`Keep or Discard` with
+ * mutually-exclusive `keep` / `discard` bool input ports).
+ */
+export type FilterListNode = FlowNodeBase & {
+  kind: 'filter_list'
+  list: SlotValue
+  itemName: string
+  /** Ordered user-authored inner node IDs (excludes anchored `loop_start`, `loop_end`, and `map_input`). */
+  bodyNodeIds: string[]
+  /** Dynamically attached pass-through outer inputs (`FR-AUTO-262`, `FR-AUTO-273`). */
+  passInputs?: MapPassInput[]
+  outputType?: DslType
+}
+
+/** Shared sub-canvas list container node union (`Map List` and `Filter List`). */
+export type LoopContainerNode = MapListNode | FilterListNode
+
+/**
  * Anchored, non-deletable Trigger-like entry node (`Each item`) inside a
  * `map_list` canvas (`FR-AUTO-254`, `FR-AUTO-262`).
  */
@@ -712,6 +739,7 @@ export type FlowNode =
   | LogicGateNode
   | TransformNode
   | MapListNode
+  | FilterListNode
   | LoopStartNode
   | MapInputNode
   | LoopEndNode
@@ -738,6 +766,8 @@ export interface FlowGraph {
   id: string
   name: string
   enabled: boolean
+  /** Execution parallelism policy (`single` default; `FR-AUTO-274`, DR-0091). */
+  concurrency?: ConcurrencyPolicy
   mode: 'rules' | 'formula'
   /** Next monotonic numeric suffix for immutable node IDs (`n1`, `n2`, …). */
   nextId: number
@@ -778,6 +808,7 @@ type InsertableStepKind =
   | 'compose'
   | 'conditional'
   | 'map_list'
+  | 'filter_list'
   | 'math'
   | 'date_calc'
   | 'string_op'
@@ -963,22 +994,29 @@ export function valueRefCanonicalKey(ref: ValueRef): string {
 }
 
 export function isLoopContainerNode(
-  node: FlowNode | undefined,
-): node is MapListNode {
-  return Boolean(node && node.kind === 'map_list')
+  node: FlowNode | null | undefined,
+): node is LoopContainerNode {
+  return Boolean(
+    node && (node.kind === 'map_list' || node.kind === 'filter_list'),
+  )
 }
 
 /**
- * True when `node` is a root-canvas operation block (`transform` or `map_list`)
- * that passes explicit `When` (`gate`) → `Then` (`then`) causality through
- * (`FR-AUTO-267`, DR-0089). `Map List` interiors stay pure data-flow, and
- * unwired `Value` (`value_source`) references/inlined values are exempt.
+ * True when `node` is a root-canvas operation block (`transform`, `map_list`,
+ * or `filter_list`) that passes explicit `When` (`gate`) → `Then` (`then`)
+ * causality through (`FR-AUTO-267`, `FR-AUTO-273`, DR-0089, DR-0091).
+ * Sub-canvas interiors stay pure data-flow, and unwired `Value` (`value_source`)
+ * references/inlined values are exempt.
  */
 export function isCausalOperationNode(
   node: FlowNode | undefined,
-): node is TransformNode | MapListNode {
+): node is TransformNode | LoopContainerNode {
   if (!node || node.parentLoopId) return false
-  return node.kind === 'transform' || node.kind === 'map_list'
+  return (
+    node.kind === 'transform' ||
+    node.kind === 'map_list' ||
+    node.kind === 'filter_list'
+  )
 }
 
 /**
@@ -1004,15 +1042,15 @@ export function isPageReferenceValueNode(
   return Object.keys(node.ref.attrs).length > 0 || node.writeOp === 'set'
 }
 
-/** Returns the active item variable name of a `MapListNode`. */
-export function loopContainerItemName(container: MapListNode): string {
+/** Returns the active item variable name of a `MapListNode` or `FilterListNode`. */
+export function loopContainerItemName(container: LoopContainerNode): string {
   return container.itemName.trim() || 'item'
 }
 
 /**
- * Returns the ancestor `map_list` IDs enclosing `nodeId`, ordered from
- * outermost to innermost (`[]` for root-level nodes), with a cycle guard
- * (`FR-AUTO-261`).
+ * Returns the ancestor sub-canvas (`map_list` / `filter_list`) IDs enclosing
+ * `nodeId`, ordered from outermost to innermost (`[]` for root-level nodes),
+ * with a cycle guard (`FR-AUTO-261`, `FR-AUTO-273`).
  */
 export function mapAncestorIds(
   graph: Pick<FlowGraph, 'nodes'>,
@@ -1024,7 +1062,7 @@ export function mapAncestorIds(
   while (cur && !seen.has(cur)) {
     seen.add(cur)
     const parent = graph.nodes[cur]
-    if (parent?.kind !== 'map_list') break
+    if (!isLoopContainerNode(parent)) break
     out.push(cur)
     cur = parent.parentLoopId
   }

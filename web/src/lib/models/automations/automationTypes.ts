@@ -189,9 +189,20 @@ export type AutomationAction =
   | AutomationForEach
   | AutomationCall
 
+/** Execution parallelism policy for overlapping triggers (`FR-AUTO-274`, DR-0091). */
+export type ConcurrencyPolicy = 'single' | 'parallel' | 'abort_previous'
+
+/** Normalizes any persisted or draft concurrency value to a valid policy (`single` default). */
+export function normalizeConcurrencyPolicy(raw: unknown): ConcurrencyPolicy {
+  if (raw === 'parallel' || raw === 'abort_previous') return raw
+  return 'single'
+}
+
 export interface Automation {
   name: string
   enabled: boolean
+  /** Optional execution parallelism policy (`single` default, `FR-AUTO-274`). */
+  concurrency?: ConcurrencyPolicy
   context: Record<string, AutomationHandle>
   when: AutomationTrigger[]
   /** Rhai expressions that must all be `true`. */

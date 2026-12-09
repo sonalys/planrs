@@ -245,7 +245,7 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
                 message: format!("flow node '{}' requires a parentLoopId", node.id),
             });
         }
-        if node.kind == "map_list" {
+        if matches!(node.kind.as_str(), "map_list" | "filter_list") {
             map_containers.insert(node.id.clone());
         }
         if !node.data.0.is_object() && !node.data.0.is_null() {
@@ -291,12 +291,14 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
                 });
             }
             ancestors += 1;
-            if node.kind == "map_list" && ancestors >= MAX_FLOW_NESTING_DEPTH {
+            if matches!(node.kind.as_str(), "map_list" | "filter_list")
+                && ancestors >= MAX_FLOW_NESTING_DEPTH
+            {
                 return Err(Unread {
                     why: NotUnderstood::Damaged,
                     message: format!(
-                        "flow map_list '{}' exceeds maximum nesting depth {MAX_FLOW_NESTING_DEPTH}",
-                        node.id
+                        "flow {} '{}' exceeds maximum nesting depth {MAX_FLOW_NESTING_DEPTH}",
+                        node.kind, node.id
                     ),
                 });
             }

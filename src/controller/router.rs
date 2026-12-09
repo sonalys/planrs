@@ -257,6 +257,8 @@ pub(crate) struct AppState {
     /// Which connection publishes each awareness client (DR-0036).
     pub(super) awareness_owners: AwarenessOwners,
     pub(super) access: Topics<String, AccessEvent>,
+    /// Coordinates per-automation concurrency across overlapping runs (`FR-AUTO-274`).
+    pub(super) automation_runs: super::automations::AutomationRunCoordinator,
 }
 
 impl AppState {
@@ -267,6 +269,7 @@ impl AppState {
             awareness: Topics::new(256),
             awareness_owners: AwarenessOwners::default(),
             access: Topics::new(64),
+            automation_runs: super::automations::AutomationRunCoordinator::default(),
         }
     }
 }

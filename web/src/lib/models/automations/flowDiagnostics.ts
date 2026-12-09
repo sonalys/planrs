@@ -35,6 +35,7 @@ import {
   isCausalOperationNode,
   isControlFlowEdge,
   isItemTarget,
+  isLoopContainerNode,
   isLoopReadOnly,
   isReferenceWriteGate,
   isTriggerSpecificRef,
@@ -298,7 +299,7 @@ function activeNodeSet(
     if (cur === undefined) break
     const node = graph.nodes[cur]
     if (!node) continue
-    if (node.kind === 'map_list') {
+    if (isLoopContainerNode(node)) {
       const s = findLoopStartNode(graph, node.id)
       const e = findLoopEndNode(graph, node.id)
       if (s) enqueue(s.id)
@@ -338,7 +339,7 @@ function causalProducerLabel(
   if (node.kind === 'transform') {
     return node.label?.trim() || transformDefaultLabel(node, values, graph)
   }
-  if (node.kind === 'map_list') {
+  if (isLoopContainerNode(node)) {
     return node.label?.trim() || mapListDefaultLabel(node, values, graph)
   }
   if (node.kind === 'call') {
@@ -641,29 +642,65 @@ export function graphProblems(
       continue
     }
 
-    if (node.kind === 'map_list') {
+    if (isLoopContainerNode(node)) {
+      const label = node.kind === 'filter_list' ? 'Filter List' : 'Map List'
       const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
       if (!isSlotComplete(listSlot, graph)) {
         problems.push({
           part: 'definition',
           nodeId: node.id,
           incomplete: true,
-          message: 'Map List: connect or pick a list',
+          message: `${label}: connect or pick a list`,
         })
       }
       const endNode = findLoopEndNode(graph, node.id)
-      const resultSlot = endNode
-        ? effectivePortSlot(graph, endNode.id, 'result', endNode.result)
-        : ({ kind: 'empty' } as const)
-      if (!isSlotComplete(resultSlot, graph)) {
-        problems.push({
-          part: 'definition',
-          nodeId: node.id,
-          incomplete: true,
-          message: 'Map List: connect a value or transform to Mapped item',
-        })
+      if (node.kind === 'filter_list') {
+        const keepWired = endNode
+          ? graph.edges.some(
+              (e) =>
+                e.kind === 'bool' &&
+                e.toNodeId === endNode.id &&
+                e.toPortId === 'keep',
+            )
+          : false
+        const discardWired = endNode
+          ? graph.edges.some(
+              (e) =>
+                e.kind === 'bool' &&
+                e.toNodeId === endNode.id &&
+                e.toPortId === 'discard',
+            )
+          : false
+        if (keepWired && discardWired) {
+          problems.push({
+            part: 'definition',
+            nodeId: endNode?.id ?? node.id,
+            live: true,
+            incomplete: false,
+            message: 'Filter List: connect either Keep or Discard (not both)',
+          })
+        } else if (!keepWired && !discardWired) {
+          problems.push({
+            part: 'definition',
+            nodeId: node.id,
+            incomplete: true,
+            message: 'Filter List: connect a condition to Keep or Discard',
+          })
+        }
+      } else {
+        const resultSlot = endNode
+          ? effectivePortSlot(graph, endNode.id, 'result', endNode.result)
+          : ({ kind: 'empty' } as const)
+        if (!isSlotComplete(resultSlot, graph)) {
+          problems.push({
+            part: 'definition',
+            nodeId: node.id,
+            incomplete: true,
+            message: 'Map List: connect a value or transform to Mapped item',
+          })
+        }
       }
-      // FR-AUTO-262: validate pass-through input names and flag unwired inputs still used inside
+      // FR-AUTO-262 & FR-AUTO-273: validate pass-through input names and flag unwired inputs still used inside
       const passInputs = node.passInputs ?? []
       const seenPassKeys = new Set<string>()
       for (const inp of passInputs) {
@@ -674,8 +711,7 @@ export function graphProblems(
             nodeId: node.id,
             live: true,
             incomplete: false,
-            message:
-              'Map List: pass-through input names must start with a letter or underscore',
+            message: `${label}: pass-through input names must start with a letter or underscore`,
           })
         } else if (seenPassKeys.has(trimmed)) {
           problems.push({
@@ -683,7 +719,7 @@ export function graphProblems(
             nodeId: node.id,
             live: true,
             incomplete: false,
-            message: `Map List: duplicate pass-through input name "${trimmed}"`,
+            message: `${label}: duplicate pass-through input name "${trimmed}"`,
           })
         } else {
           seenPassKeys.add(trimmed)
@@ -698,7 +734,7 @@ export function graphProblems(
               part: 'definition',
               nodeId: node.id,
               incomplete: true,
-              message: `Map List: connect a value to "${trimmed || inp.id}" or remove it`,
+              message: `${label}: connect a value to "${trimmed || inp.id}" or remove it`,
             })
           }
         }
@@ -1347,7 +1383,7 @@ export function graphProblems(
             incomplete: false,
             message,
           })
-        } else if (node.kind === 'transform' || node.kind === 'map_list') {
+        } else if (node.kind === 'transform' || isLoopContainerNode(node)) {
           problems.push({
             part: 'definition',
             nodeId: node.id,
@@ -1416,7 +1452,7 @@ export function graphProblems(
             part:
               node.kind === 'condition'
                 ? 'condition'
-                : node.kind === 'transform' || node.kind === 'map_list'
+                : node.kind === 'transform' || isLoopContainerNode(node)
                   ? 'definition'
                   : 'action',
             index: 0,
@@ -1438,7 +1474,7 @@ export function graphProblems(
               part:
                 node.kind === 'condition'
                   ? 'condition'
-                  : node.kind === 'transform' || node.kind === 'map_list'
+                  : node.kind === 'transform' || isLoopContainerNode(node)
                     ? 'definition'
                     : 'action',
               index: 0,
@@ -1510,6 +1546,32 @@ export function graphProblems(
     }
   }
 
+  // 2d. Live mutual-exclusivity check on any Filter List exit node where both Keep and Discard are wired (`FR-AUTO-273`).
+  for (const node of Object.values(graph.nodes)) {
+    if (node.kind !== 'filter_list' || active.has(node.id)) continue
+    const endNode = findLoopEndNode(graph, node.id)
+    if (!endNode) continue
+    const keepWired = graph.edges.some(
+      (e) =>
+        e.kind === 'bool' && e.toNodeId === endNode.id && e.toPortId === 'keep',
+    )
+    const discardWired = graph.edges.some(
+      (e) =>
+        e.kind === 'bool' &&
+        e.toNodeId === endNode.id &&
+        e.toPortId === 'discard',
+    )
+    if (keepWired && discardWired) {
+      problems.push({
+        part: 'definition',
+        nodeId: endNode.id,
+        live: true,
+        incomplete: false,
+        message: 'Filter List: connect either Keep or Discard (not both)',
+      })
+    }
+  }
+
   // 3. Live semantic data-edge type-mismatch diagnostics (FR-AUTO-251, FR-AUTO-254):
   // surface incompatible connected wires immediately even when an upstream
   // block is partially unfilled and has not yet compiled for WASM checking.
@@ -1559,7 +1621,7 @@ export function graphProblems(
             toNode.kind === 'condition'
               ? 'condition'
               : toNode.kind === 'transform' ||
-                  toNode.kind === 'map_list' ||
+                  isLoopContainerNode(toNode) ||
                   toNode.kind === 'value_source'
                 ? 'definition'
                 : 'action',
@@ -2069,10 +2131,9 @@ export function errorScopeForProblem(
 
   // 6. Read-only removed(...) error (FR-AUTO-169)
   if (/read-only|removed\(/i.test(msg)) {
-    const loopId =
-      primaryNode?.kind === 'map_list'
-        ? primaryNode.id
-        : primaryNode?.parentLoopId
+    const loopId = isLoopContainerNode(primaryNode)
+      ? primaryNode.id
+      : primaryNode?.parentLoopId
     if (loopId && graph.nodes[loopId]) {
       nodeIds.add(loopId)
       addDataEdgeAndSource(incomingDataEdge(graph, loopId, 'list'))
@@ -2145,11 +2206,14 @@ export function errorScopeForProblem(
         ) {
           addDataEdgeAndSource(incomingDataEdge(graph, primaryId, 'source'))
         }
-      } else if (primaryNode.kind === 'map_list') {
+      } else if (isLoopContainerNode(primaryNode)) {
         if (/list|type|expected|mismatch/i.test(msg)) {
           addDataEdgeAndSource(incomingDataEdge(graph, primaryId, 'list'))
         }
-        if (/map end|output|result|type|expected|mismatch/i.test(msg)) {
+        if (
+          primaryNode.kind === 'map_list' &&
+          /map end|output|result|type|expected|mismatch/i.test(msg)
+        ) {
           const endNode = findLoopEndNode(graph, primaryId)
           if (endNode) {
             addDataEdgeAndSource(incomingDataEdge(graph, endNode.id, 'result'))

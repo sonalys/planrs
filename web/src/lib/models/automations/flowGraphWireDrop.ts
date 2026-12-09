@@ -12,6 +12,7 @@ import {
   hasActiveCausalityOut,
   hasWhenGatePort,
   isConditionBearingBoolNode,
+  isLoopContainerNode,
   isTypeCompatible,
   type LogicGateOp,
   type NodePosition,
@@ -137,7 +138,7 @@ export function droppableStepsForPort(
 
   const parentLoopId = anchorNode.parentLoopId
   const parentContainer = parentLoopId ? graph.nodes[parentLoopId] : undefined
-  const inMapList = parentContainer?.kind === 'map_list'
+  const inMapList = isLoopContainerNode(parentContainer)
   const outSteps: DroppableStep[] = []
   const addKindOption = (
     spec: Omit<DroppableStep, 'disabledReason'>,
@@ -156,13 +157,16 @@ export function droppableStepsForPort(
 
   if (direction === 'out') {
     if (port.kind === 'bool') {
+      if (anchorNode.kind === 'loop_start' && port.id === 'always') {
+        return []
+      }
       const anchorIsConditionBearing = isConditionBearingBoolNode(
         graph,
         anchorNodeId,
       )
 
-      if (graph.mode === 'rules') {
-        if (!inMapList) {
+      if (graph.mode === 'rules' || inMapList) {
+        if (!inMapList && graph.mode === 'rules') {
           addKindOption({
             id: 'drop:condition:gate',
             kind: 'condition',
@@ -233,14 +237,14 @@ export function droppableStepsForPort(
         )
         addKindOption(
           {
-            id: 'drop:filter_rows:gate',
-            kind: 'filter_rows',
+            id: 'drop:filter_list:gate',
+            kind: 'filter_list',
             connectPortId: 'gate',
             group: 'Lists & Tables',
             category: 'transform',
-            title: 'Filter Rows / Entries',
+            title: 'Filter List',
             description:
-              'Keep table rows or checklist items matching a predicate.',
+              'Keep or discard items in a list inside an expandable sub-canvas.',
           },
           { afterNodeId: anchorNodeId },
         )
@@ -490,7 +494,7 @@ export function droppableStepsForPort(
     )
     const isAny = !outType || outType.type === 'any'
 
-    if (graph.mode === 'rules') {
+    if (graph.mode === 'rules' || inMapList) {
       addKindOption({
         id: 'drop:condition',
         kind: 'condition',
@@ -521,14 +525,14 @@ export function droppableStepsForPort(
         description: 'Sum, average, count, min, max, unique, or join a list.',
       })
       addKindOption({
-        id: 'drop:filter_rows',
-        kind: 'filter_rows',
-        connectPortId: 'source',
+        id: 'drop:filter_list',
+        kind: 'filter_list',
+        connectPortId: 'list',
         group: 'Lists & Tables',
         category: 'transform',
-        title: 'Filter Rows / Entries',
+        title: 'Filter List',
         description:
-          'Keep table rows or checklist items matching a predicate.',
+          'Keep or discard items in this list inside a filter sub-canvas (list.filter).',
       })
       addKindOption({
         id: 'drop:list_item',
@@ -803,7 +807,7 @@ export function droppableStepsForPort(
       anchorNode.kind === 'transform' &&
       anchorNode.config.kind === 'conditional' &&
       anchorPortId === 'when'
-    if (graph.mode === 'rules') {
+    if (graph.mode === 'rules' || inMapList) {
       if (!inMapList && !isNotGate && !isConditionalWhen) {
         addKindOption({
           id: 'drop:in:trigger',
@@ -861,6 +865,15 @@ export function droppableStepsForPort(
       !isConditionalWhen &&
       anchorNode.kind !== 'logic_gate'
     ) {
+      addKindOption({
+        id: 'drop:in:filter_list',
+        kind: 'filter_list',
+        connectPortId: 'then',
+        group: 'Lists & Tables',
+        category: 'transform',
+        title: 'Filter List',
+        description: 'Run a Filter List transform right before this block.',
+      })
       addKindOption({
         id: 'drop:in:map_list',
         kind: 'map_list',

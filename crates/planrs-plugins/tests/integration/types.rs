@@ -57,7 +57,7 @@ fn queries(body: &str) -> String {
     )
 }
 
-// FR-PLUGIN-071
+// FR-PLUGIN-071, FR-PLUGIN-088
 #[test]
 fn the_weather_plugins_functions_are_typed() {
     let inspected = inspect(WEATHER).unwrap();
@@ -70,7 +70,8 @@ fn the_weather_plugins_functions_are_typed() {
         names,
         [
             ("current", PluginFunctionKind::Query),
-            ("forecast", PluginFunctionKind::Query)
+            ("forecast", PluginFunctionKind::Query),
+            ("location", PluginFunctionKind::Query),
         ]
     );
 
@@ -116,6 +117,16 @@ fn the_weather_plugins_functions_are_typed() {
     assert_eq!(
         forecast.fields["high"],
         "The highest temperature of the day."
+    );
+
+    let location = function(&inspected.functions, "location");
+    assert_eq!(
+        signature(location),
+        (vec![("name", &Type::String)], &Type::Coordinates)
+    );
+    assert_eq!(
+        location.about,
+        "Finds coordinates for a place name, such as \"Berlin\" or \"Tokyo\"."
     );
 }
 

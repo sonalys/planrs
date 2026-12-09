@@ -2305,6 +2305,34 @@ then they stand as written.
   `Plugin Calls`) and list installed plugin queries and commands directly so
   selecting one adds a pre-configured `Plugin Query` or `Plugin Call` block
   immediately.
+- **FR-AUTO-272** (DR-0091) On the visual flow canvas, `Map List` and
+  `Filter List` cards shall display the target list label (or `Pick a list` when
+  unwired) beneath the `Map List` / `Filter List` eyebrow without repeating the
+  words `Map` or `Filter`, and non-template read-mode `Value` cards shall
+  display the eyebrow `Read Value` mirroring `Set Value` and `Add to List`.
+- **FR-AUTO-273** (DR-0091) The visual flow editor shall represent list
+  filtering as a first-class `Filter List` (`filter_list`) sub-canvas block
+  matching `Map List` (`FR-AUTO-261`, `FR-AUTO-262`, `FR-AUTO-267`) — with root
+  `When` → `Then` causality, `List`, `+ Drop input` pass-through inputs,
+  list-type-preserving `Result`, shape-gated full-canvas Hero entry, breadcrumb
+  and URL navigation, recursive nesting with `Map List` up to depth 6, an
+  anchored `Each item` entry node (exposing an `Always` boolean output wired by
+  default to `Keep` so newly created `Filter List` blocks start connected
+  end-to-end as a valid identity filter `<list>.filter(|<item>| true)` with
+  1-click `+` `Condition` splicing), and a single anchored `Keep or Discard`
+  exit node exposing mutually-exclusive `Keep` and `Discard` boolean input ports
+  that compile to `<list>.filter(|<item>| <pred>)` or
+  `<list>.filter(|<item>| !(<pred>))` (and `true` / `false` for `Always`) —
+  while losslessly migrating legacy `filter_rows` transforms into `Filter List`
+  sub-canvas blocks on load.
+- **FR-AUTO-274** (DR-0091) Each automation shall support a persisted
+  `concurrency` policy (`single` by default, `parallel`, or `abort_previous`)
+  configurable in the flow editor and enforced identically across server
+  scheduled runs and client async runs: `single` shall run at most one execution
+  of that automation at a time and queue overlapping runs FIFO sequentially;
+  `parallel` shall allow overlapping executions of that automation to run
+  concurrently; and `abort_previous` shall cancel any in-flight execution of
+  that automation before running the new one so stale writes never land.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -3314,6 +3342,32 @@ by their installation's alias.
   `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
   (categorized, sorted toolbar and `+` block-creation menus with direct
   installed plugin queries, plugin calls, and writable page references).
+- `FR-AUTO-272` (DR-0091) —
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts` and
+  `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
+  (`Map List` and `Filter List` card titles omitting duplicate `Map`/`Filter`
+  prefixes and read-mode value cards displaying the `Read Value` eyebrow).
+- `FR-AUTO-273` (DR-0091) —
+  `crates/planrs-automation/src/tests.rs` (persisted `filter_list` sub-canvas
+  validation and depth enforcement),
+  `web/src/lib/models/automations/flowGraph.test.ts`,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts`,
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+  and `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
+  (`Filter List` Hero sub-canvas, `Each item` entry, mutually-exclusive `Keep`
+  and `Discard` exit ports compiling to `.filter(|item| pred)` /
+  `.filter(|item| !(pred))`, pass-through inputs, recursive nesting with
+  `Map List`, and lossless migration from legacy `filter_rows`).
+- `FR-AUTO-274` (DR-0091) —
+  `crates/planrs-automation/src/tests.rs` (`concurrency` serialization, default,
+  and unknown-value rejection), `src/controller/automations_tests.rs` (server
+  scheduled `single` FIFO queuing, `parallel` concurrent runs, and
+  `abort_previous` cancellation without stale writes),
+  `web/src/lib/app/automations/automationRunner.test.ts` (client async runner
+  `single` FIFO queue, `parallel`, and `abort_previous`), and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
+  (editor control and round-trip persistence).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/` (every time and duration

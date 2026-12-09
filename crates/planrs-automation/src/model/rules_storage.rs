@@ -10,7 +10,7 @@ use planrs_richtext::expression::{
 use serde::Deserialize;
 
 use super::flow::{FlowUi, StoredFlowGraph, validate_flow, validate_ui};
-use super::{Automation, enabled};
+use super::{Automation, ConcurrencyPolicy, enabled};
 
 /// The key of stored shape 2 that holds the rules.
 pub const RULES_FIELD: &str = "rules";
@@ -104,6 +104,8 @@ struct StoredRules {
     name: String,
     #[serde(default = "enabled")]
     enabled: bool,
+    #[serde(default)]
+    concurrency: ConcurrencyPolicy,
     rules: Vec<StoredRule>,
     #[serde(default)]
     functions: Vec<StoredFunction>,
@@ -351,6 +353,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
     Ok(Automation {
         name: stored.name,
         enabled: stored.enabled,
+        concurrency: stored.concurrency,
         context: BTreeMap::new(),
         when: Vec::new(),
         conditions: Vec::new(),

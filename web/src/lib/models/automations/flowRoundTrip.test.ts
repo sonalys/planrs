@@ -1499,9 +1499,13 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       const compiled = compileFlowToRules(g)
       assertAllDraftXmlCanonical(compiled)
       const legacy = hydrateFlowGraph({ ...compiled, flow: undefined })
+      // FR-AUTO-273: decoded `.filter(...)` upgrades losslessly to a `filter_list` sub-canvas block
+      expect(
+        Object.values(legacy.nodes).filter((n) => n.kind === 'filter_list'),
+      ).toHaveLength(1)
       expect(
         Object.values(legacy.nodes).filter((n) => n.kind === 'transform'),
-      ).toHaveLength(2)
+      ).toHaveLength(1)
       expect(compileFlowToRules(legacy).rules).toEqual(compiled.rules)
     }
 
@@ -5986,5 +5990,345 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       item_type: 'string',
       value: ['init', 'synced'],
     })
+  })
+
+  // FR-AUTO-273 & FR-AUTO-274 (DR-0091): end-to-end Filter List sub-canvas
+  // (`Keep` + `Discard`, legacy `.filter(|item| !(pred))` decoding, and
+  // `concurrency` persistence) through real Rust WASM analysis, `WasmCrdtDocument`,
+  // and live CRDT execution.
+  it('round-trips Filter List (Keep and Discard) and concurrency policy through real Rust WASM and executes live', () => {
+    const page = new WasmCrdtDocument()
+    const DOC = '0190a000-0000-7000-8000-00000000f091'
+    declarePage(page, DOC)
+    const checklistId = newSectionId()
+    const e1 = newSectionId()
+    const e2 = newSectionId()
+    page.setPageBlocks(JSON.stringify([{ id: checklistId, type: 'checklist' }]))
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: { id: e1, type: 'entry', label: 'Keep me', checked: false, indent: 0 },
+          parent: checklistId,
+        },
+        {
+          block: { id: e2, type: 'entry', label: 'Done task', checked: true, indent: 0 },
+          parent: checklistId,
+        },
+      ]),
+    )
+    writePageProperty(page, DOC, 'Run', { type: 'string', value: 'idle' })
+    writePageProperty(page, DOC, 'OpenCount', { type: 'integer', value: 0 })
+    const props = Object.fromEntries(
+      propertiesById(page).map((p) => [p.name, p.id]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const values: ExpressionValues = {
+      variables: [
+        {
+          key: 'v_run',
+          label: 'Run',
+          description: 'Run',
+          path: ['Properties'],
+          name: 'Run',
+          handle: { kind: 'property', name: 'Run', type: 'string' },
+        },
+        {
+          key: 'v_count',
+          label: 'OpenCount',
+          description: 'OpenCount',
+          path: ['Properties'],
+          name: 'OpenCount',
+          handle: { kind: 'property', name: 'OpenCount', type: 'integer' },
+        },
+        {
+          key: 'v_tasks',
+          label: 'Tasks',
+          description: 'Checklist · list of entries',
+          path: ['Tasks'],
+          name: 'Tasks',
+          handle: {
+            kind: 'list',
+            block: checklistId,
+            in_page: true,
+            fields: {
+              checked: { name: 'checked', type: 'boolean' },
+              label: { name: 'label', type: 'string' },
+            },
+            source: {
+              kind: 'checklist',
+              label: 'Tasks',
+              block: checklistId,
+              fields: { checked: 'checked', label: 'label' },
+            },
+          },
+        },
+      ],
+      values: [
+        {
+          node: 'value',
+          name: 'Run',
+          path: ['Properties'],
+          type: 'string',
+          key: 'v_run',
+          attrs: { doc: DOC, property: props.Run },
+        },
+        {
+          node: 'value',
+          name: 'OpenCount',
+          path: ['Properties'],
+          type: 'integer',
+          key: 'v_count',
+          attrs: { doc: DOC, property: props.OpenCount },
+        },
+        {
+          node: 'value',
+          name: 'Tasks',
+          path: ['Tasks'],
+          type: 'checklist',
+          key: 'v_tasks',
+          attrs: { doc: DOC, block: checklistId },
+        },
+      ],
+      columns: [],
+    }
+
+    // Build Trigger (#Run changed) -> Filter List (#Tasks, Discard where item.checked == true) -> Count -> Set #OpenCount
+    let g = createEmptyFlowGraph('filter-discard-wasm', 'rules')
+    g = { ...g, name: 'Count Open Tasks', concurrency: 'abort_previous' }
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: props.Run },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const vTasks = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: checklistId } },
+        values,
+      }),
+    )
+    const filter = must(
+      addNode(vTasks.graph, 'filter_list', { afterNodeId: 'n1', values }),
+    )
+    g = connectPorts(filter.graph, vTasks.nodeId, 'out', filter.nodeId, 'list', values)
+    const start = must(findLoopStartNode(g, filter.nodeId))
+    const end = must(findLoopEndNode(g, filter.nodeId))
+    const cond = must(addNode(g, 'condition', { parentLoopId: filter.nodeId, values }))
+    g = connectPorts(cond.graph, start.id, 'field_out:checked', cond.nodeId, 'left', values)
+    g = updateNode(
+      g,
+      cond.nodeId,
+      (n) =>
+        n.kind === 'condition' && n.row.kind === 'compare'
+          ? { ...n, row: { ...n.row, operator: 'is_true' } }
+          : n,
+      values,
+    )
+    g = connectPorts(g, cond.nodeId, 'out', end.id, 'discard', values)
+
+    const countAgg = must(
+      addNode(g, 'column_aggregate', {
+        transformConfig: { kind: 'column_aggregate', source: null, op: 'count' },
+        values,
+      }),
+    )
+    g = connectPorts(countAgg.graph, filter.nodeId, 'out', countAgg.nodeId, 'source', values)
+    const vCount = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.OpenCount } },
+        values,
+      }),
+    )
+    g = connectPorts(vCount.graph, countAgg.nodeId, 'out', vCount.nodeId, 'set', values)
+
+    expect(graphProblems(g, values)).toEqual([])
+    const compiled = compileFlowToRules(g, values)
+    expect(compiled.concurrency).toBe('abort_previous')
+    assertAllDraftXmlCanonical(compiled)
+
+    const stored = automationFromRulesDraft(compiled)
+    expect(stored.concurrency).toBe('abort_previous')
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(automationLabels(handles)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+
+    // Persist in real WasmCrdtDocument (validates `filter_list` and `concurrency` in Rust WASM!)
+    page.setAutomation(g.id, JSON.stringify(stored))
+    const reloaded = must(
+      parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
+    )
+    expect(reloaded.concurrency).toBe('abort_previous')
+    const hydrated = hydrateFlowGraph(
+      rulesDraftFromAutomation(g.id, reloaded),
+      values,
+    )
+    expect(hydrated.concurrency).toBe('abort_previous')
+    expect(hydrated.nodes).toEqual(g.nodes)
+    expect(hydrated.edges).toEqual(g.edges)
+
+    // Raw Rhai decoding without `flow` restores `Filter List` wired directly onto `discard`!
+    const rawHydrated = hydrateFlowGraph(
+      { ...compiled, flow: undefined },
+      values,
+    )
+    const rawFilter = Object.values(rawHydrated.nodes).find(
+      (n) => n.kind === 'filter_list',
+    )
+    expect(rawFilter).toBeDefined()
+    if (rawFilter) {
+      const rawEnd = must(findLoopEndNode(rawHydrated, rawFilter.id))
+      expect(
+        rawHydrated.edges.some(
+          (e) =>
+            e.kind === 'bool' &&
+            e.toNodeId === rawEnd.id &&
+            e.toPortId === 'discard',
+        ),
+      ).toBe(true)
+    }
+    expect(compileFlowToRules(rawHydrated, values).rules).toEqual(compiled.rules)
+
+    // Live execution: discards checked entry `e2`, leaving 1 open task (`e1`)!
+    writePageProperty(page, DOC, 'Run', { type: 'string', value: 'go' })
+    const afterProps = Object.fromEntries(
+      propertiesById(page).map((p) => [p.name, p.value]),
+    )
+    expect(afterProps.OpenCount).toEqual({ type: 'integer', value: 1 })
+
+    // Default connected end-to-end Filter List (`Each item:Always -> Keep`) is valid out of the box
+    // (`list.filter(|item| true)`), round-trips cleanly through raw Rhai, and keeps all 2 checklist items!
+    let idG = createEmptyFlowGraph('filter-default-identity-wasm', 'rules')
+    idG = { ...idG, name: 'Default Identity Filter' }
+    idG = updateNode(
+      idG,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: props.Run },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const idTasks = must(
+      addNode(idG, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: checklistId } },
+        values,
+      }),
+    )
+    const idFilter = must(
+      addNode(idTasks.graph, 'filter_list', { afterNodeId: 'n1', values }),
+    )
+    idG = connectPorts(
+      idFilter.graph,
+      idTasks.nodeId,
+      'out',
+      idFilter.nodeId,
+      'list',
+      values,
+    )
+    const idCount = must(
+      addNode(idG, 'column_aggregate', {
+        transformConfig: { kind: 'column_aggregate', source: null, op: 'count' },
+        values,
+      }),
+    )
+    idG = connectPorts(
+      idCount.graph,
+      idFilter.nodeId,
+      'out',
+      idCount.nodeId,
+      'source',
+      values,
+    )
+    const idWrite = must(
+      addNode(idG, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: props.OpenCount } },
+        values,
+      }),
+    )
+    idG = connectPorts(
+      idWrite.graph,
+      idCount.nodeId,
+      'out',
+      idWrite.nodeId,
+      'set',
+      values,
+    )
+    expect(graphProblems(idG, values)).toEqual([])
+    const idCompiled = compileFlowToRules(idG, values)
+    const idStored = automationFromRulesDraft(idCompiled)
+    const idHandles = JSON.parse(
+      page.automationHandles(JSON.stringify(idStored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const idReport = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(idStored),
+        DOC,
+        JSON.stringify(idHandles),
+        JSON.stringify(automationLabels(idHandles)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(idReport.problems).toEqual([])
+    const idRawHydrated = hydrateFlowGraph(
+      { ...idCompiled, flow: undefined },
+      values,
+    )
+    const idRawFilter = must(
+      Object.values(idRawHydrated.nodes).find((n) => n.kind === 'filter_list'),
+    )
+    const idRawStart = must(findLoopStartNode(idRawHydrated, idRawFilter.id))
+    const idRawEnd = must(findLoopEndNode(idRawHydrated, idRawFilter.id))
+    expect(
+      idRawHydrated.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === idRawStart.id &&
+          e.fromPortId === 'always' &&
+          e.toNodeId === idRawEnd.id &&
+          e.toPortId === 'keep',
+      ),
+    ).toBe(true)
+    expect(compileFlowToRules(idRawHydrated, values).rules).toEqual(
+      idCompiled.rules,
+    )
+    page.setAutomation(g.id, JSON.stringify(idStored))
+    writePageProperty(page, DOC, 'Run', { type: 'string', value: 'go-all' })
+    const afterAllProps = Object.fromEntries(
+      propertiesById(page).map((p) => [p.name, p.value]),
+    )
+    expect(afterAllProps.OpenCount).toEqual({ type: 'integer', value: 2 })
   })
 })

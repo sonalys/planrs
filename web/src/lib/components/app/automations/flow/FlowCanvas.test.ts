@@ -1888,7 +1888,9 @@ describe('FlowCanvas', () => {
       within(breadcrumbNav).getByRole('button', { name: /Flow/ }),
     )
     expect(onjumptoscope).toHaveBeenCalledWith(0)
-    await fireEvent.click(screen.getByRole('button', { name: /Back/ }))
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Close map canvas' }),
+    )
     expect(onclosemap).toHaveBeenCalled()
   })
 
