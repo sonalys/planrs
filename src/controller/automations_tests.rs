@@ -31,11 +31,10 @@ use crate::{
     },
     services::plugins::{
         AddIndexRequest, InstallRequest, LogsRequest, Plugins, UpdateRequest,
-        tests::{EXAMPLE_KEY, FIXTURE, FakeTransport, INDEX_URL, index_bytes},
+        tests::{FIXTURE, FakeTransport, INDEX_URL, index_bytes},
     },
 };
 use planrs_automation::plugins::PluginCatalog;
-use planrs_plugins::index::{generate_keypair, sign_index};
 use planrs_plugins::{SecretKey, sha256_hex};
 use uuid::Uuid;
 
@@ -814,12 +813,7 @@ struct Installed {
 async fn installed() -> Installed {
     let transport = Arc::new(FakeTransport::default());
     transport.put_prefix("https://api.open-meteo.com/v1/forecast?", OPEN_METEO);
-    let (signing_key, public_key) = generate_keypair();
     let index = index_bytes(&sha256_hex(FIXTURE));
-    transport.put(
-        &format!("{INDEX_URL}.sig"),
-        sign_index(&index, &signing_key).unwrap(),
-    );
     transport.put(INDEX_URL, index);
     transport.put("https://plugins.test/fixture.wasm", FIXTURE);
     let plugins = Arc::new(
@@ -839,7 +833,6 @@ async fn installed() -> Installed {
                     "file://{}/plugins/index/index.json",
                     env!("CARGO_MANIFEST_DIR")
                 ),
-                public_key: EXAMPLE_KEY.to_owned(),
             },
             None,
         )
@@ -849,7 +842,6 @@ async fn installed() -> Installed {
         .add_index(
             AddIndexRequest {
                 url: INDEX_URL.to_owned(),
-                public_key,
             },
             None,
         )

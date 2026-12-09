@@ -1,7 +1,9 @@
 /**
- * The plugins' REST surface (`src/controller/plugins.spec.md`, DR-0072):
- * the administrator's indexes, store, installations, and logs, and the
- * catalog every signed-in member reads (FR-PLUGIN-070).
+ * The plugins' REST surface (`src/controller/plugins.spec.md`, DR-0072, DR-0084):
+ * the administrator's store sources (URL-only), auto-loaded store and update
+ * checks, per-plugin developer signature inspection, pre-update breaking-change
+ * diffing, in-place upgrades, installations, logs, and the member catalog
+ * (FR-PLUGIN-070).
  */
 import { ApiError, NetworkError, UnexpectedResponseError } from './client'
 import type {
@@ -64,6 +66,9 @@ export interface PluginManifest {
     publisher?: string
     homepage?: string
     license?: string
+    public_key?: string
+    icon?: string | null
+    capabilities?: string[]
     host: string
   }
   config?: PluginSetting[]
@@ -72,7 +77,7 @@ export interface PluginManifest {
 }
 
 // ---------------------------------------------------------------------------
-// Installations
+// Installations, store, updates, and compatibility diffs
 // ---------------------------------------------------------------------------
 
 /** A destination an installation may send web requests to (FR-PLUGIN-040). */
@@ -117,11 +122,16 @@ interface LoadError {
 export interface Installation {
   id: string
   alias: string
+  index_id?: string | null
   plugin_id: string
   name: string
   summary: string
   version: string
   sha256: string
+  public_key?: string
+  public_key_fingerprint?: string
+  icon?: string | null
+  capabilities?: string[]
   enabled: boolean
   disabled_reason: null | 'admin' | 'load_failed'
   load_error: LoadError | null
@@ -138,11 +148,10 @@ export interface Installation {
   updated_at: string
 }
 
-/** An index an administrator added (`IndexView`, FR-PLUGIN-002). */
+/** A store index added by URL (FR-PLUGIN-002). */
 export interface PluginIndex {
   id: string
   url: string
-  public_key?: string
   name?: string | null
   added_at?: string
   /** Why it could not be read the last time it was (FR-PLUGIN-004). */
@@ -154,6 +163,7 @@ interface StoreVersion {
   sha256: string
   size: number
   host: string
+  signature?: string
 }
 
 export interface StorePlugin {
@@ -163,6 +173,10 @@ export interface StorePlugin {
   publisher?: string
   homepage?: string
   license?: string
+  public_key?: string
+  public_key_fingerprint?: string
+  icon?: string | null
+  capabilities?: string[]
   versions: StoreVersion[]
   /** The aliases that install it already (FR-PLUGIN-004). */
   installed: string[]
@@ -173,17 +187,65 @@ export interface StoreIndex {
   id: string
   url: string
   name?: string | null
-  /** Why it cannot be read or verified now. */
+  description?: string
+  /** Why it cannot be read now. */
   error: string | null
   plugins: StorePlugin[]
 }
 
-/** What inspecting a version found (FR-PLUGIN-010). */
+/** An available update detected for an installed plugin (FR-PLUGIN-082). */
+export interface AvailableUpdate {
+  installation_id: string
+  alias: string
+  plugin_id: string
+  current_version: string
+  latest_version: string
+  index_id: string
+  index_name: string
+  major_bump: boolean
+  host_changed: boolean
+  host_unsupported: boolean
+  key_mismatch: boolean
+}
+
+export interface StoreResponse {
+  indexes: StoreIndex[]
+  updates: AvailableUpdate[]
+}
+
+type ChangeSeverity = 'breaking' | 'warning' | 'info'
+type ChangeCategory = 'version' | 'host' | 'capability' | 'api' | 'config' | 'sandbox'
+
+export interface CompatibilityChange {
+  severity: ChangeSeverity
+  category: ChangeCategory
+  code: string
+  subject?: string | null
+  message: string
+}
+
+interface CompatibilityReport {
+  from_version: string
+  to_version: string
+  has_breaking: boolean
+  changes: CompatibilityChange[]
+}
+
+/** What inspecting a version found (FR-PLUGIN-010, FR-PLUGIN-080). */
 export interface Inspection {
   sha256: string
+  public_key: string
+  public_key_fingerprint: string
+  signature_verified: boolean
   manifest: PluginManifest | null
   functions: PluginFunction[]
+  capabilities: string[]
   problems: string[]
+}
+
+/** What inspecting a candidate update found (FR-PLUGIN-083). */
+export interface UpdateInspection extends Inspection {
+  compatibility: CompatibilityReport | null
 }
 
 export interface InstallRequest {
@@ -191,6 +253,7 @@ export interface InstallRequest {
   plugin_id: string
   version: string
   alias: string
+  expected_public_key?: string
   settings: Record<string, SettingValue>
   secrets: Record<string, string>
   grants: Grant[]
@@ -205,6 +268,16 @@ export interface InstallationPatch {
   grants?: Grant[]
   limits?: Limits
   enabled?: boolean
+}
+
+export interface UpgradeRequest {
+  index_id: string
+  version: string
+  settings?: Record<string, SettingValue>
+  secrets?: Record<string, string | null>
+  grants?: Grant[]
+  limits?: Limits
+  acknowledge_breaking: boolean
 }
 
 type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error'
@@ -343,12 +416,9 @@ export const pluginsApi = {
     return Array.isArray(answer?.indexes) ? answer.indexes : []
   },
 
-  /** FR-PLUGIN-002: added only when its signature verifies with the key. */
-  async addIndex(url: string, publicKey: string): Promise<PluginIndex> {
-    return request<PluginIndex>(
-      `${ADMIN}/indexes`,
-      json('POST', { url, public_key: publicKey }),
-    )
+  /** FR-PLUGIN-002: added by URL only (no index public key). */
+  async addIndex(url: string): Promise<PluginIndex> {
+    return request<PluginIndex>(`${ADMIN}/indexes`, json('POST', { url }))
   },
 
   /** FR-PLUGIN-005: the installations made from it stay. */
@@ -356,22 +426,58 @@ export const pluginsApi = {
     await request<null>(`${ADMIN}/indexes/${encodeURIComponent(id)}`, json('DELETE'))
   },
 
-  /** FR-PLUGIN-004: every index read again. */
-  async store(): Promise<StoreIndex[]> {
-    const answer = await request<{ indexes?: StoreIndex[] } | null>(`${ADMIN}/store`)
-    return Array.isArray(answer?.indexes) ? answer.indexes : []
+  /** FR-PLUGIN-004, FR-PLUGIN-082: every index read again plus available updates. */
+  async store(): Promise<StoreResponse> {
+    const answer = await request<Partial<StoreResponse> | null>(`${ADMIN}/store`)
+    return {
+      indexes: Array.isArray(answer?.indexes) ? answer.indexes : [],
+      updates: Array.isArray(answer?.updates) ? answer.updates : [],
+    }
   },
 
-  /** FR-PLUGIN-010. */
-  async inspect(indexId: string, pluginId: string, version: string): Promise<Inspection> {
-    const answer = await request<Partial<Inspection>>(
-      `${ADMIN}/inspect`,
-      json('POST', { index_id: indexId, plugin_id: pluginId, version }),
+  /** FR-PLUGIN-010, FR-PLUGIN-080. */
+  async inspect(
+    indexId: string,
+    pluginId: string,
+    version: string,
+    expectedPublicKey?: string,
+  ): Promise<Inspection> {
+    const payload: Record<string, string> = {
+      index_id: indexId,
+      plugin_id: pluginId,
+      version,
+    }
+    if (expectedPublicKey && expectedPublicKey.trim() !== '') {
+      payload.expected_public_key = expectedPublicKey.trim()
+    }
+    const answer = await request<Partial<Inspection>>(`${ADMIN}/inspect`, json('POST', payload))
+    return {
+      sha256: answer.sha256 ?? '',
+      public_key: answer.public_key ?? '',
+      public_key_fingerprint: answer.public_key_fingerprint ?? '',
+      signature_verified: answer.signature_verified === true,
+      manifest: answer.manifest ?? null,
+      functions: Array.isArray(answer.functions) ? answer.functions : [],
+      capabilities: Array.isArray(answer.capabilities) ? answer.capabilities : [],
+      problems: Array.isArray(answer.problems) ? answer.problems : [],
+    }
+  },
+
+  /** FR-PLUGIN-083: verifies candidate update against pinned key & computes breaking diff. */
+  async inspectUpdate(id: string, indexId: string, version: string): Promise<UpdateInspection> {
+    const answer = await request<Partial<UpdateInspection>>(
+      `${installationPath(id)}/inspect-update`,
+      json('POST', { index_id: indexId, version }),
     )
     return {
       sha256: answer.sha256 ?? '',
+      public_key: answer.public_key ?? '',
+      public_key_fingerprint: answer.public_key_fingerprint ?? '',
+      signature_verified: answer.signature_verified === true,
       manifest: answer.manifest ?? null,
       functions: Array.isArray(answer.functions) ? answer.functions : [],
+      capabilities: Array.isArray(answer.capabilities) ? answer.capabilities : [],
+      compatibility: answer.compatibility ?? null,
       problems: Array.isArray(answer.problems) ? answer.problems : [],
     }
   },
@@ -379,6 +485,11 @@ export const pluginsApi = {
   /** Throws `PluginProblemsError` for settings that do not fit (FR-PLUGIN-015). */
   async install(body: InstallRequest): Promise<Installation> {
     return request<Installation>(ADMIN, json('POST', body))
+  },
+
+  /** FR-PLUGIN-083, FR-PLUGIN-084: upgrades an installation in place. */
+  async upgrade(id: string, body: UpgradeRequest): Promise<Installation> {
+    return request<Installation>(`${installationPath(id)}/upgrade`, json('POST', body))
   },
 
   /** FR-PLUGIN-018, FR-PLUGIN-022. */

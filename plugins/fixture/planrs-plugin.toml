@@ -8,6 +8,8 @@ version = "0.1.0"
 summary = "Every type, a loop, a memory hog, requests, storage, and commands, for planrs's tests."
 publisher = "planrs tests"
 license = "MIT"
+public_key = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk="
+capabilities = ["automations"]
 host = "planrs:plugin@0.1.0"
 
 [[config]]

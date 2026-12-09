@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use planrs_plugins::index::{
-    INDEX_VERSION, IndexPlugin, IndexVersion, generate_keypair, sign_index,
+    INDEX_VERSION, IndexPlugin, IndexVersion, generate_keypair, sign_artifact,
 };
 use planrs_plugins::{
     Grant, HttpFailure, HttpRequest, HttpResponse, Index, SecretKey, Transport, TransportLimits,
-    sha256_hex,
+    pack, sha256_hex,
 };
 use serde_json::{Value, json};
 
@@ -27,7 +27,9 @@ pub(crate) const FIXTURE: &[u8] = include_bytes!(concat!(
 ));
 pub(crate) const INDEX_URL: &str = "https://plugins.test/index.json";
 const FIXTURE_URL: &str = "https://plugins.test/fixture.wasm";
-/// The public key of the example index (`plugins/index/README.md`).
+/// The example developer secret key committed for tests (`plugins/index/dev-signing-key.txt`).
+pub(crate) const DEV_SIGNING_KEY: &str = "2qKWUbcrZ53+bsxmVuIj9x22K30JwjAqzJibR9UC588=";
+/// The public key of the example developer (`plugins/index/README.md`).
 pub(crate) const EXAMPLE_KEY: &str = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=";
 pub(crate) const SECRET: &str = "s3cret-token-value";
 
@@ -98,16 +100,18 @@ impl Transport for FakeTransport {
     }
 }
 
-/// An index of the test plugin whose file has `sha256`.
+/// An index of the test plugin whose file has `sha256` and developer signature.
 pub(crate) fn index_bytes(sha256: &str) -> Vec<u8> {
     fixture_index(sha256).to_json()
 }
 
 /// [`index_bytes`], before it is written.
 fn fixture_index(sha256: &str) -> Index {
+    let signature = sign_artifact(FIXTURE, DEV_SIGNING_KEY).unwrap();
     Index {
         version: INDEX_VERSION,
         name: "Test plugins".to_owned(),
+        description: "Test store index.".to_owned(),
         plugins: vec![IndexPlugin {
             id: "planrs-test.fixture".to_owned(),
             name: "Fixture".to_owned(),
@@ -115,35 +119,53 @@ fn fixture_index(sha256: &str) -> Index {
             publisher: "planrs tests".to_owned(),
             homepage: String::new(),
             license: "MIT".to_owned(),
+            public_key: EXAMPLE_KEY.to_owned(),
+            icon: None,
+            capabilities: vec!["automations".to_owned()],
             versions: vec![IndexVersion {
                 version: "0.1.0".to_owned(),
                 url: "fixture.wasm".to_owned(),
                 sha256: sha256.to_owned(),
                 size: FIXTURE.len() as u64,
                 host: "planrs:plugin@0.1.0".to_owned(),
+                signature,
             }],
         }],
     }
+}
+
+/// Strips the trailing `planrs-plugin` custom section from [`FIXTURE`] and
+/// repacks it with a modified TOML manifest for upgrade tests.
+fn repack_fixture(manifest_toml: &str) -> Vec<u8> {
+    let marker = b"\x0dplanrs-plugin";
+    let pos = FIXTURE
+        .windows(marker.len())
+        .rposition(|window| window == marker)
+        .expect("fixture has a planrs-plugin custom section");
+    // Walk back over the custom section id (0x00) and LEB128 section length.
+    let mut start = pos - 1;
+    while start > 0 && FIXTURE[start] != 0x00 {
+        start -= 1;
+    }
+    let raw_component = &FIXTURE[..start];
+    let wit_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/fixture/wit"));
+    pack(raw_component, manifest_toml, wit_dir).unwrap()
 }
 
 struct World {
     plugins: Plugins,
     repository: Arc<InMemoryPluginRepository>,
     transport: Arc<FakeTransport>,
-    signing_key: String,
-    public_key: String,
     secret_key: Option<String>,
 }
 
 impl World {
-    /// A server with a signed index of the test plugin at [`INDEX_URL`].
+    /// A server with a format-v2 index of the developer-signed test plugin at
+    /// [`INDEX_URL`].
     fn new(with_secret_key: bool, file_indexes: bool) -> Self {
         let transport = Arc::new(FakeTransport::default());
-        let (signing_key, public_key) = generate_keypair();
         let index = index_bytes(&sha256_hex(FIXTURE));
-        let signature = sign_index(&index, &signing_key).unwrap();
         transport.put(INDEX_URL, index);
-        transport.put(&format!("{INDEX_URL}.sig"), signature);
         transport.put(FIXTURE_URL, FIXTURE);
         let secret_key = with_secret_key.then(SecretKey::generate_base64);
         let repository = Arc::new(InMemoryPluginRepository::new());
@@ -152,21 +174,15 @@ impl World {
             plugins,
             repository,
             transport,
-            signing_key,
-            public_key,
             secret_key,
         }
     }
 
-    /// Serves at [`INDEX_URL`] the test plugin's index as `change` makes
-    /// it, signed.
+    /// Serves at [`INDEX_URL`] the test plugin's index as `change` makes it.
     fn serve_index(&self, change: impl FnOnce(&mut Index)) {
         let mut index = fixture_index(&sha256_hex(FIXTURE));
         change(&mut index);
-        let bytes = index.to_json();
-        let signature = sign_index(&bytes, &self.signing_key).unwrap();
-        self.transport.put(INDEX_URL, bytes);
-        self.transport.put(&format!("{INDEX_URL}.sig"), signature);
+        self.transport.put(INDEX_URL, index.to_json());
     }
 
     /// Another server on the same store, as after a restart.
@@ -200,7 +216,6 @@ impl World {
             .add_index(
                 AddIndexRequest {
                     url: INDEX_URL.to_owned(),
-                    public_key: self.public_key.clone(),
                 },
                 None,
             )
@@ -260,57 +275,51 @@ fn none() -> CallContext {
 
 // FR-PLUGIN-002
 #[tokio::test]
-async fn an_index_is_added_only_when_its_signature_verifies() {
+async fn an_index_is_added_by_url_only_when_it_is_valid_format_v2() {
     let world = World::new(true, false);
-    let add = |public_key: &str| {
+    let add = |url: &str| {
         world.plugins.add_index(
             AddIndexRequest {
-                url: INDEX_URL.to_owned(),
-                public_key: public_key.to_owned(),
+                url: url.to_owned(),
             },
             None,
         )
     };
 
-    let (_, other_key) = generate_keypair();
-    let refused = problems(add(&other_key).await.unwrap_err());
-    assert_eq!(refused[0].field, "public_key");
-    assert!(
-        refused[0].message.contains("does not verify"),
-        "{refused:?}"
+    // Invalid URL and legacy format 1 are refused.
+    assert_eq!(fields(add("not a url").await.unwrap_err()), ["url"]);
+    world.transport.put(
+        "https://plugins.test/v1.json",
+        br#"{"version":1,"name":"Legacy","plugins":[]}"#.to_vec(),
     );
-    assert_eq!(fields(add("not a key").await.unwrap_err()), ["public_key"]);
+    let legacy_err = problems(add("https://plugins.test/v1.json").await.unwrap_err());
+    assert_eq!(legacy_err[0].field, "url");
+    assert!(legacy_err[0].message.contains("format 1"), "{legacy_err:?}");
 
-    // One byte changed after signing.
-    let mut changed = index_bytes(&sha256_hex(FIXTURE));
-    let last = changed.len() - 2;
-    changed[last] = b' ';
-    world.transport.put(INDEX_URL, changed);
-    assert_eq!(
-        fields(add(&world.public_key).await.unwrap_err()),
-        ["public_key"]
-    );
+    // Broken JSON is refused.
     world
         .transport
-        .put(INDEX_URL, index_bytes(&sha256_hex(FIXTURE)));
+        .put("https://plugins.test/broken.json", b"{".to_vec());
+    assert_eq!(
+        fields(add("https://plugins.test/broken.json").await.unwrap_err()),
+        ["url"]
+    );
 
-    let added = add(&world.public_key).await.unwrap();
+    let added = add(INDEX_URL).await.unwrap();
     assert_eq!(added.name, "Test plugins");
     assert_eq!(world.plugins.indexes().await.unwrap(), [added]);
-    assert_eq!(fields(add(&world.public_key).await.unwrap_err()), ["url"]);
+    // Duplicate URL is refused.
+    assert_eq!(fields(add(INDEX_URL).await.unwrap_err()), ["url"]);
 }
 
-// FR-PLUGIN-003, FR-PLUGIN-010
+// FR-PLUGIN-003, FR-PLUGIN-010, FR-PLUGIN-080, FR-PLUGIN-081
 #[tokio::test]
 async fn a_file_index_is_read_only_when_allowed() {
     let url = format!(
         "file://{}/plugins/index/index.json",
         env!("CARGO_MANIFEST_DIR")
     );
-    let request = || AddIndexRequest {
-        url: url.clone(),
-        public_key: EXAMPLE_KEY.to_owned(),
-    };
+    let request = || AddIndexRequest { url: url.clone() };
     let off = World::new(true, false);
     let refused = problems(off.plugins.add_index(request(), None).await.unwrap_err());
     assert_eq!(refused[0].field, "url");
@@ -328,11 +337,17 @@ async fn a_file_index_is_read_only_when_allowed() {
             index_id: index.id,
             plugin_id: "planrs-examples.weather".to_owned(),
             version: "0.1.0".to_owned(),
+            expected_public_key: Some(EXAMPLE_KEY.to_owned()),
         })
         .await
         .unwrap();
     assert_eq!(inspected.problems, Vec::<String>::new());
-    assert_eq!(inspected.manifest.unwrap().plugin.name, "Weather");
+    assert!(inspected.signature_verified);
+    assert_eq!(inspected.public_key, EXAMPLE_KEY);
+    assert!(!inspected.public_key_fingerprint.is_empty());
+    let manifest = inspected.manifest.unwrap();
+    assert_eq!(manifest.plugin.name, "Weather");
+    assert!(manifest.plugin.icon.is_some());
     assert!(!inspected.functions.is_empty());
     assert!(on.transport.asked().is_empty(), "nothing was downloaded");
 }
@@ -371,6 +386,7 @@ async fn inspecting_types_the_functions_and_refuses_a_changed_file() {
         index_id: index.id,
         plugin_id: "planrs-test.fixture".to_owned(),
         version: "0.1.0".to_owned(),
+        expected_public_key: None,
     };
     let inspected = world.plugins.inspect(request()).await.unwrap();
     assert_eq!(inspected.problems, Vec::<String>::new());
@@ -398,6 +414,7 @@ async fn inspecting_types_the_functions_and_refuses_a_changed_file() {
             index_id: index.id,
             plugin_id: "planrs-test.fixture".to_owned(),
             version: "0.1.0".to_owned(),
+            expected_public_key: None,
         })
         .await
         .unwrap();
@@ -462,6 +479,7 @@ async fn a_file_that_is_not_the_one_its_index_entry_names_is_refused() {
                 index_id: index.id,
                 plugin_id: case.plugin_id.to_owned(),
                 version: case.version.to_owned(),
+                expected_public_key: None,
             })
             .await
             .unwrap();
@@ -493,33 +511,18 @@ async fn a_file_that_is_not_the_one_its_index_entry_names_is_refused() {
 
 // FR-PLUGIN-002
 #[tokio::test]
-async fn an_index_signature_is_read_beside_an_index_url_with_a_query() {
+async fn an_index_url_with_a_query_is_fetched_directly() {
     let world = World::new(true, false);
     let url = format!("{INDEX_URL}?token=abc");
-    let signature_url = format!("{INDEX_URL}.sig?token=abc");
     let index = index_bytes(&sha256_hex(FIXTURE));
-    world.transport.put(
-        &signature_url,
-        sign_index(&index, &world.signing_key).unwrap(),
-    );
     world.transport.put(&url, index);
     let added = world
         .plugins
-        .add_index(
-            AddIndexRequest {
-                url,
-                public_key: world.public_key.clone(),
-            },
-            None,
-        )
+        .add_index(AddIndexRequest { url: url.clone() }, None)
         .await
         .unwrap();
     assert_eq!(added.name, "Test plugins");
-    assert!(
-        world.transport.asked().contains(&signature_url),
-        "{:?}",
-        world.transport.asked()
-    );
+    assert_eq!(world.transport.asked(), [url]);
 }
 
 // FR-PLUGIN-014, FR-PLUGIN-015, FR-PLUGIN-016
@@ -1073,4 +1076,247 @@ async fn removing_an_installation_removes_its_store_and_log() {
         world.plugins.remove(installed.id).await,
         Err(PluginError::NotFound)
     ));
+}
+
+// FR-PLUGIN-011, FR-PLUGIN-080: developer signature & expected key verification.
+#[tokio::test]
+async fn developer_signature_and_expected_key_are_enforced_on_inspect_and_install() {
+    let world = World::new(true, false);
+    let index = world.add_index().await;
+
+    // Optional expected_public_key mismatch is refused on inspect and install.
+    let (_, wrong_pub) = generate_keypair();
+    let mismatch = world
+        .plugins
+        .inspect(InspectRequest {
+            index_id: index.id,
+            plugin_id: "planrs-test.fixture".to_owned(),
+            version: "0.1.0".to_owned(),
+            expected_public_key: Some(wrong_pub.clone()),
+        })
+        .await
+        .unwrap();
+    assert!(!mismatch.signature_verified);
+    assert!(
+        mismatch.problems[0].contains("expected public key"),
+        "{mismatch:?}"
+    );
+    let err = world
+        .install(
+            &index,
+            "fixture",
+            json!({ "expected_public_key": wrong_pub }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(err), ["expected_public_key"]);
+
+    // Wrong signature in index is refused.
+    let (other_secret, _) = generate_keypair();
+    let bad_sig = sign_artifact(FIXTURE, &other_secret).unwrap();
+    world.serve_index(|idx| {
+        idx.plugins[0].versions[0].signature = bad_sig;
+    });
+    let refused = world
+        .plugins
+        .inspect(InspectRequest {
+            index_id: index.id,
+            plugin_id: "planrs-test.fixture".to_owned(),
+            version: "0.1.0".to_owned(),
+            expected_public_key: None,
+        })
+        .await
+        .unwrap();
+    assert!(!refused.signature_verified);
+    assert!(
+        refused.problems[0].contains("signature verification failed"),
+        "{refused:?}"
+    );
+}
+
+// FR-PLUGIN-082, FR-PLUGIN-083, FR-PLUGIN-084: update detection, pinned
+// developer key enforcement, breaking-change alert & acknowledgement, and
+// in-place upgrade preserving alias/storage/logs/key.
+#[tokio::test]
+async fn updates_detect_breaking_changes_enforce_pinned_key_and_upgrade_in_place() {
+    let world = World::new(true, false);
+    let (index, installed) = world.installed("fixture").await;
+    assert_eq!(installed.public_key, EXAMPLE_KEY);
+    // Write to storage so we can prove upgrade preserves storage.
+    world
+        .plugins
+        .call("fixture", "count", Vec::new(), &none())
+        .await
+        .unwrap();
+    let before_storage = world.repository.storage_used(installed.id).await.unwrap();
+    assert!(before_storage > 0);
+
+    // Build a v2.0.0 fixture with a new required setting (`region`) and a
+    // removed capability / major bump -> guaranteed breaking changes!
+    let v2_toml = include_str!("../../../plugins/fixture/planrs-plugin.toml")
+        .replace(r#"version = "0.1.0""#, r#"version = "2.0.0""#)
+        + r#"
+[[config]]
+key = "region"
+kind = "text"
+label = "Region"
+required = true
+"#;
+    let v2_bytes = repack_fixture(&v2_toml);
+    let v2_sha = sha256_hex(&v2_bytes);
+    let v2_sig = sign_artifact(&v2_bytes, DEV_SIGNING_KEY).unwrap();
+    world
+        .transport
+        .put("https://plugins.test/fixture-2.0.0.wasm", v2_bytes.clone());
+
+    world.serve_index(|idx| {
+        idx.plugins[0].versions.push(IndexVersion {
+            version: "2.0.0".to_owned(),
+            url: "fixture-2.0.0.wasm".to_owned(),
+            sha256: v2_sha.clone(),
+            size: v2_bytes.len() as u64,
+            host: "planrs:plugin@0.1.0".to_owned(),
+            signature: v2_sig.clone(),
+        });
+    });
+
+    // Store detects the newer version automatically (FR-PLUGIN-082).
+    let store = world.plugins.store().await.unwrap();
+    assert_eq!(store.updates.len(), 1);
+    assert_eq!(store.updates[0].installation_id, installed.id);
+    assert_eq!(store.updates[0].current_version, "0.1.0");
+    assert_eq!(store.updates[0].latest_version, "2.0.0");
+    assert!(store.updates[0].major_bump);
+    assert!(!store.updates[0].key_mismatch);
+
+    // Inspecting the update verifies the signature and reports breaking changes (FR-PLUGIN-083).
+    let preview = world
+        .plugins
+        .inspect_update(
+            installed.id,
+            InspectUpdateRequest {
+                index_id: index.id,
+                version: "2.0.0".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(preview.problems.is_empty(), "{preview:?}");
+    assert!(preview.signature_verified);
+    let compat = preview.compatibility.expect("compatibility report");
+    assert!(compat.has_breaking);
+    assert!(
+        compat
+            .changes
+            .iter()
+            .any(|c| c.code == "setting_added_required")
+    );
+    assert!(
+        compat
+            .changes
+            .iter()
+            .any(|c| c.code == "major_version_bump")
+    );
+
+    // Upgrading without acknowledge_breaking is refused (FR-PLUGIN-083).
+    let unacked = world
+        .plugins
+        .upgrade(
+            installed.id,
+            UpgradeRequest {
+                index_id: index.id,
+                version: "2.0.0".to_owned(),
+                settings: Some(json!({ "region": "eu" }).as_object().unwrap().clone()),
+                secrets: None,
+                grants: None,
+                limits: None,
+                acknowledge_breaking: false,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(unacked), ["acknowledge_breaking"]);
+
+    // Key substitution in index is refused both in store update flags and inspect/upgrade (FR-PLUGIN-080, FR-PLUGIN-083).
+    let (attacker_secret, attacker_pub) = generate_keypair();
+    let attacker_toml = v2_toml.replace(EXAMPLE_KEY, &attacker_pub);
+    let attacker_bytes = repack_fixture(&attacker_toml);
+    let attacker_sig = sign_artifact(&attacker_bytes, &attacker_secret).unwrap();
+    world
+        .transport
+        .put("https://plugins.test/attacker.wasm", attacker_bytes.clone());
+    world.serve_index(|idx| {
+        idx.plugins[0].public_key = attacker_pub.clone();
+        idx.plugins[0].versions.push(IndexVersion {
+            version: "2.0.0".to_owned(),
+            url: "attacker.wasm".to_owned(),
+            sha256: sha256_hex(&attacker_bytes),
+            size: attacker_bytes.len() as u64,
+            host: "planrs:plugin@0.1.0".to_owned(),
+            signature: attacker_sig,
+        });
+    });
+    let attacked_store = world.plugins.store().await.unwrap();
+    assert!(attacked_store.updates[0].key_mismatch);
+    let refused_update = world
+        .plugins
+        .inspect_update(
+            installed.id,
+            InspectUpdateRequest {
+                index_id: index.id,
+                version: "2.0.0".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!refused_update.signature_verified);
+    assert!(
+        refused_update.problems[0].contains("different developer key"),
+        "{refused_update:?}"
+    );
+
+    // Restore legitimate v2 index and confirm upgrade with acknowledge_breaking = true (FR-PLUGIN-084).
+    world.serve_index(|idx| {
+        idx.plugins[0].versions.push(IndexVersion {
+            version: "2.0.0".to_owned(),
+            url: "fixture-2.0.0.wasm".to_owned(),
+            sha256: v2_sha.clone(),
+            size: v2_bytes.len() as u64,
+            host: "planrs:plugin@0.1.0".to_owned(),
+            signature: v2_sig.clone(),
+        });
+    });
+    let upgraded = world
+        .plugins
+        .upgrade(
+            installed.id,
+            UpgradeRequest {
+                index_id: index.id,
+                version: "2.0.0".to_owned(),
+                settings: Some(json!({ "region": "eu" }).as_object().unwrap().clone()),
+                secrets: None,
+                grants: None,
+                limits: None,
+                acknowledge_breaking: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(upgraded.id, installed.id);
+    assert_eq!(upgraded.alias, "fixture");
+    assert_eq!(upgraded.version, "2.0.0");
+    assert_eq!(upgraded.public_key, EXAMPLE_KEY);
+    assert_eq!(upgraded.revision, installed.revision + 1);
+    assert_eq!(upgraded.settings["region"], "eu");
+    assert_eq!(upgraded.storage.used, before_storage);
+    assert!(upgraded.enabled);
+    // Unreferenced v0.1.0 artifact was pruned.
+    assert_eq!(world.repository.artifact_count(), 1);
+    // Still callable after upgrade, preserving storage counter!
+    let next_count = world
+        .plugins
+        .call("fixture", "count", Vec::new(), &none())
+        .await
+        .unwrap();
+    assert_eq!(next_count, json!(2));
 }

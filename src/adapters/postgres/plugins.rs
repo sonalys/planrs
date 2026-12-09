@@ -25,9 +25,9 @@ macro_rules! select_installations {
     ($rest:literal) => {
         concat!(
             "SELECT i.id, i.alias, i.index_id, i.plugin_id, i.version, i.artifact_sha256, \
-                i.manifest, i.functions, i.settings, i.grants, i.limits, i.enabled, \
-                i.disabled_reason, i.load_error, i.revision, i.created_by, i.created_at, \
-                i.updated_at, \
+                i.public_key, i.manifest, i.functions, i.settings, i.grants, i.limits, \
+                i.enabled, i.disabled_reason, i.load_error, i.revision, i.created_by, \
+                i.created_at, i.updated_at, \
                 ARRAY(SELECT s.key FROM plugin_secrets s \
                       WHERE s.installation_id = i.id ORDER BY s.key) AS secret_keys, \
                 (SELECT COALESCE(SUM(octet_length(t.key) + octet_length(t.value)), 0)::BIGINT \
@@ -63,7 +63,6 @@ fn index_from_row(row: &PgRow) -> RepositoryResult<PluginIndexRecord> {
     Ok(PluginIndexRecord {
         id: column(row, "id")?,
         url: column(row, "url")?,
-        public_key: column(row, "public_key")?,
         name: column(row, "name")?,
         added_by: column(row, "added_by")?,
         added_at: column(row, "added_at")?,
@@ -94,6 +93,7 @@ fn installation_from_row(row: &PgRow) -> RepositoryResult<Installation> {
         plugin_id: column(row, "plugin_id")?,
         version: column(row, "version")?,
         sha256: column(row, "artifact_sha256")?,
+        public_key: column(row, "public_key")?,
         manifest: json_column(row, "manifest")?,
         functions: json_column(row, "functions")?,
         settings: json_column(row, "settings")?,
@@ -134,7 +134,7 @@ impl PluginRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_indexes(&self) -> RepositoryResult<Vec<PluginIndexRecord>> {
         let rows = sqlx::query(
-            "SELECT id, url, public_key, name, added_by, added_at, last_error \
+            "SELECT id, url, name, added_by, added_at, last_error \
              FROM plugin_indexes ORDER BY added_at, id",
         )
         .fetch_all(&self.pool)
@@ -146,7 +146,7 @@ impl PluginRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<PluginIndexRecord>> {
         let row = sqlx::query(
-            "SELECT id, url, public_key, name, added_by, added_at, last_error \
+            "SELECT id, url, name, added_by, added_at, last_error \
              FROM plugin_indexes WHERE id = $1",
         )
         .bind(id)
@@ -159,12 +159,11 @@ impl PluginRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn add_index(&self, index: &PluginIndexRecord) -> RepositoryResult<()> {
         sqlx::query(
-            "INSERT INTO plugin_indexes (id, url, public_key, name, added_by, added_at, last_error) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO plugin_indexes (id, url, name, added_by, added_at, last_error) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(index.id)
         .bind(&index.url)
-        .bind(&index.public_key)
         .bind(&index.name)
         .bind(index.added_by)
         .bind(index.added_at)
@@ -299,11 +298,11 @@ impl PluginRepository for PostgresRepository {
         ))?;
         sqlx::query(
             "INSERT INTO plugin_installations \
-                (id, alias, index_id, plugin_id, version, artifact_sha256, manifest, functions, \
-                 settings, grants, limits, enabled, disabled_reason, load_error, revision, \
-                 created_by, created_at, updated_at) \
+                (id, alias, index_id, plugin_id, version, artifact_sha256, public_key, manifest, \
+                 functions, settings, grants, limits, enabled, disabled_reason, load_error, \
+                 revision, created_by, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
-                     $17, $18)",
+                     $17, $18, $19)",
         )
         .bind(installation.id)
         .bind(&installation.alias)
@@ -311,6 +310,7 @@ impl PluginRepository for PostgresRepository {
         .bind(&installation.plugin_id)
         .bind(&installation.version)
         .bind(&installation.sha256)
+        .bind(&installation.public_key)
         .bind(to_json(&installation.manifest)?)
         .bind(to_json(&installation.functions)?)
         .bind(to_json(&installation.settings)?)
@@ -416,6 +416,81 @@ impl PluginRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(
                 "Failed to change a plugin installation",
+            ))?;
+        Ok(Some(saved))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn upgrade_installation(
+        &self,
+        installation: &Installation,
+        secrets: &[SecretChange],
+    ) -> RepositoryResult<Option<Installation>> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start upgrading a plugin installation",
+        ))?;
+        let done = sqlx::query(
+            "UPDATE plugin_installations SET index_id = $2, version = $3, artifact_sha256 = $4, \
+                manifest = $5, functions = $6, settings = $7, grants = $8, limits = $9, \
+                enabled = $10, disabled_reason = $11, load_error = $12, \
+                revision = revision + 1, updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(installation.id)
+        .bind(installation.index_id)
+        .bind(&installation.version)
+        .bind(&installation.sha256)
+        .bind(to_json(&installation.manifest)?)
+        .bind(to_json(&installation.functions)?)
+        .bind(to_json(&installation.settings)?)
+        .bind(to_json(&installation.grants)?)
+        .bind(to_json(&installation.limits)?)
+        .bind(installation.enabled)
+        .bind(installation.disabled_reason.map(DisabledReason::as_str))
+        .bind(installation.load_error.as_ref().map(to_json).transpose()?)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to upgrade a plugin installation",
+        ))?;
+        if done.rows_affected() == 0 {
+            return Ok(None);
+        }
+        for (key, sealed) in secrets {
+            match sealed {
+                Some(sealed) => sqlx::query(
+                    "INSERT INTO plugin_secrets (installation_id, key, nonce, ciphertext) \
+                     VALUES ($1, $2, $3, $4) \
+                     ON CONFLICT (installation_id, key) \
+                     DO UPDATE SET nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext",
+                )
+                .bind(installation.id)
+                .bind(key)
+                .bind(&sealed.nonce)
+                .bind(&sealed.ciphertext),
+                None => sqlx::query(
+                    "DELETE FROM plugin_secrets WHERE installation_id = $1 AND key = $2",
+                )
+                .bind(installation.id)
+                .bind(key),
+            }
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to change a plugin secret"))?;
+        }
+        let row = sqlx::query(select_installations!("WHERE i.id = $1"))
+            .bind(installation.id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to load a plugin installation",
+            ))?;
+        let saved = installation_from_row(&row)?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to upgrade a plugin installation",
             ))?;
         Ok(Some(saved))
     }

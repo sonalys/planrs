@@ -35,7 +35,18 @@ pub enum PackError {
 /// The component with the manifest (and the WIT's docs) in its
 /// `planrs-plugin` custom section.
 pub fn pack(component: &[u8], manifest_toml: &str, wit_dir: &Path) -> Result<Vec<u8>, PackError> {
-    let mut manifest = Manifest::from_toml(manifest_toml)?;
+    pack_with_dir(component, manifest_toml, None, wit_dir)
+}
+
+/// [`pack`], additionally resolving a relative `icon` file path under
+/// `manifest_dir` into a bundled data URI (`FR-PLUGIN-081`).
+pub fn pack_with_dir(
+    component: &[u8],
+    manifest_toml: &str,
+    manifest_dir: Option<&Path>,
+    wit_dir: &Path,
+) -> Result<Vec<u8>, PackError> {
+    let mut manifest = Manifest::from_toml_in_dir(manifest_toml, manifest_dir)?;
     if manifest_section(component)?.is_some() {
         return Err(PackError::AlreadyPacked);
     }

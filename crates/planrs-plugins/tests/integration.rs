@@ -9,6 +9,8 @@
 
 #[path = "integration/common.rs"]
 mod common;
+#[path = "integration/compat.rs"]
+mod compat;
 #[path = "integration/egress.rs"]
 mod egress;
 #[path = "integration/index.rs"]

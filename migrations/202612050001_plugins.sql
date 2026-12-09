@@ -1,16 +1,15 @@
--- WebAssembly plugins (DR-0072, FR-PLUGIN): the indexes an administrator
--- trusts, the plugin files the server downloaded (keyed by SHA-256, never
--- sent to a browser, FR-PLUGIN-012), the installations with their settings,
--- grants, limits, state, and revision (FR-PLUGIN-018, FR-PLUGIN-021,
--- FR-PLUGIN-024), their secrets encrypted with `PLANRS_SECRET_KEY`
--- (FR-PLUGIN-032), their key-value stores (FR-PLUGIN-056–058), and their
--- logs (FR-PLUGIN-060–064). Removing an installation removes its secrets,
--- store, and log (FR-PLUGIN-017); removing an index keeps the installations
--- made from it (FR-PLUGIN-005).
+-- WebAssembly plugins (DR-0072, DR-0084, FR-PLUGIN): the store indexes an
+-- administrator adds by URL, the plugin files the server downloaded (keyed by
+-- SHA-256, never sent to a browser, FR-PLUGIN-012), the installations with
+-- their pinned developer public key (FR-PLUGIN-080), settings, grants, limits,
+-- state, and revision (FR-PLUGIN-018, FR-PLUGIN-021, FR-PLUGIN-024), their
+-- secrets encrypted with `PLANRS_SECRET_KEY` (FR-PLUGIN-032), their key-value
+-- stores (FR-PLUGIN-056–058), and their logs (FR-PLUGIN-060–064). Removing an
+-- installation removes its secrets, store, and log (FR-PLUGIN-017); removing an
+-- index keeps the installations made from it (FR-PLUGIN-005).
 CREATE TABLE plugin_indexes (
     id UUID PRIMARY KEY,
     url TEXT NOT NULL UNIQUE,
-    public_key TEXT NOT NULL,
     name TEXT NOT NULL,
     added_by UUID,
     added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -31,6 +30,8 @@ CREATE TABLE plugin_installations (
     plugin_id TEXT NOT NULL,
     version TEXT NOT NULL,
     artifact_sha256 TEXT NOT NULL REFERENCES plugin_artifacts(sha256),
+    -- Base64 ed25519 developer public key pinned at install time (FR-PLUGIN-080).
+    public_key TEXT NOT NULL,
     manifest JSONB NOT NULL,
     functions JSONB NOT NULL,
     settings JSONB NOT NULL,

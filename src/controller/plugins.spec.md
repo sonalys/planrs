@@ -1,13 +1,16 @@
 # Plugins Specification
 
-Status: implemented (2026-12-04)
+Status: implemented (2026-12-09)
 
-Scope: WebAssembly plugins (DR-0072): the indexes an administrator trusts,
-the store that lists their plugins, installing one, its settings and
-secrets, the network it may reach, its sandbox and storage, loading plugins
-when the server starts and turning off one that cannot load, its log, and
-the catalog that tells automations what each installation offers. How
-automations call plugins is in
+Scope: WebAssembly plugins (DR-0072, DR-0084): the store indexes an
+administrator adds by URL, per-plugin developer ed25519 signing and key
+pinning, bundled plugin icons with a generic fallback, the store that
+auto-loads and checks for updates on page open, pre-update API and manifest
+breaking-change alerts and in-place upgrades, extensible capability
+declarations, installing one, its settings and secrets, the network it may
+reach, its sandbox and storage, loading plugins when the server starts and
+turning off one that cannot load, its log, and the catalog that tells
+automations what each installation offers. How automations call plugins is in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
 (`FR-AUTO-130`–`FR-AUTO-138`, DR-0073). A proof of concept.
 
@@ -21,7 +24,7 @@ test fake), `migrations/202612050001_plugins.sql`, `src/main.rs`,
 `web/src/lib/app/plugins/pluginCatalog.svelte.ts` (the catalog kept on the device),
 `web/src/lib/components/app/plugins/`, `web/src/lib/components/app/SettingsPage.svelte`,
 `web/src/lib/navigation/router.ts` (`#/settings/plugins`);
-the example `plugins/weather/` and `plugins/index/`. Related specs:
+the example `plugins/weather/`, `plugins/index/`, and `plugins/published/`. Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-ACCESS`,
 `NFR-OBS`), [`install.spec.md`](../../scripts/install.spec.md) (the secret
 key), [`link_previews.spec.md`](link_previews.spec.md) (the address rules).
@@ -29,10 +32,16 @@ key), [`link_previews.spec.md`](link_previews.spec.md) (the address rules).
 ## Context
 
 Why plugins are WebAssembly components with WIT interfaces, run only on the
-server, from signed indexes, with an administrator's network grants, is
-[DR-0072](../../docs/design/0072-webassembly-plugins.md). Why automations
-call them as typed functions, and how a run waits for them without holding
-the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
+server, with an administrator's network grants, is
+[DR-0072](../../docs/design/0072-webassembly-plugins.md). Why store indexes
+are added by URL alone while each plugin is signed and pinned by its
+developer's ed25519 key, how bundled icons, automatic update checks,
+breaking-change alerts, in-place upgrades, and extensible capability
+declarations work, is
+[DR-0084](../../docs/design/0084-plugin-store-developer-signing-and-upgrades.md).
+Why automations call them as typed functions, and how a run waits for them
+without holding the document, is
+[DR-0073](../../docs/design/0073-automations-call-plugins.md).
 
 ## Actors
 
@@ -46,14 +55,18 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
 
 ## Definitions
 
-- **Index** — a signed JSON list of plugins and their versions at a URL,
-  trusted through the ed25519 public key an administrator pinned.
+- **Index** — a format-v2 JSON list of plugins and their versions at a URL,
+  where each plugin carries its developer's ed25519 public key and each
+  version carries the developer's ed25519 signature over its plugin file.
 - **Plugin file** (artifact) — a WebAssembly component with its manifest in
-  the custom section `planrs-plugin`, identified by its SHA-256.
-- **Manifest** — the plugin's id, name, version, host version, settings,
+  the custom section `planrs-plugin`, identified by its SHA-256 and signed by
+  its developer's ed25519 key.
+- **Manifest** — the plugin's id, name, version, developer public key,
+  optional bundled icon, declared capabilities, host version, settings,
   sandbox request, and docs.
 - **Installation** — one use of one plugin version under an **alias**, with
-  its settings, secrets, grants, limits, state, and revision.
+  its pinned developer public key, settings, secrets, grants, limits, state,
+  and revision.
 - **Grant** — a destination an installation may send web requests to: a
   scheme, a host (or `*.` and a domain), an optional port, and whether
   private addresses are allowed.
@@ -66,15 +79,17 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
 - **FR-PLUGIN-001** When `PLANRS_PLUGINS` is not `on`, the system shall load
   no plugin, answer every administrator plugin endpoint with 404, and give
   an empty catalog; any value other than `on` or `off` shall stop startup.
-- **FR-PLUGIN-002** When an administrator adds an index (an `https://` URL and
-  an ed25519 public key), the system shall fetch it and its signature and add
-  it only when the signature verifies with that key, naming why otherwise.
+- **FR-PLUGIN-002** When an administrator adds an index by its `https://` URL
+  (without needing an index public key), the system shall fetch and validate
+  the format-v2 index JSON and add it only when it is readable and valid,
+  naming why otherwise.
 - **FR-PLUGIN-003** The system shall read a `file:` index only when
   `PLANRS_PLUGIN_FILE_INDEXES` is `on`, and refuse one otherwise.
-- **FR-PLUGIN-004** When an administrator opens the store, the system shall
-  fetch every index again and list each plugin with its versions, which
-  aliases already install it, and, for an index that cannot be read or
-  verified, why.
+- **FR-PLUGIN-004** When an administrator opens the plugins page, the system
+  shall automatically fetch every index, list each plugin with its icon,
+  capabilities, developer key, versions, and which aliases already install it,
+  check every installation for newer versions, and report why any index could
+  not be read.
 - **FR-PLUGIN-005** When an administrator removes an index, the system shall
   keep the installations made from it.
 
@@ -85,8 +100,8 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
   sandbox request and its typed functions, or every problem that stops it
   from being installed.
 - **FR-PLUGIN-011** The system shall refuse a plugin file whose SHA-256,
-  size, plugin id, version, or host version is not what its index entry
-  names.
+  size, plugin id, version, host version, developer public key, or ed25519
+  artifact signature does not match what its index entry and manifest declare.
 - **FR-PLUGIN-012** The system shall download plugin files only on the
   server, keep them in its database, and never send one to a browser.
 - **FR-PLUGIN-013** The system shall refuse a plugin file with no readable
@@ -202,8 +217,9 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
 - **FR-PLUGIN-063** The system shall show an installation's log only to
   administrators, answering anyone else with 403.
 - **FR-PLUGIN-064** The system shall show an administrator an installation's
-  log, newest last, filtered by level, with earlier lines on request, and
-  add new lines while it is open.
+  log on that installation's detail page—collapsed by default—newest last,
+  filtered by level, with earlier lines on request, and add new lines while
+  it is expanded.
 
 ### The catalog
 
@@ -214,6 +230,56 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
 - **FR-PLUGIN-071** The system shall type a plugin's function in the
   automation language's types as DR-0072's table says, a record's
   `kebab-case` fields and a function's name in `snake_case`.
+
+### Developer signing, icons, updates, and capabilities (DR-0084)
+
+- **FR-PLUGIN-080** When an administrator inspects or installs a plugin from
+  an index, the system shall verify the downloaded plugin file's ed25519
+  signature against the developer's public key declared in both the index and
+  the plugin's manifest, display the developer key and fingerprint (supporting
+  optional expected-key comparison on client and server), and pin that
+  developer public key on the installation.
+- **FR-PLUGIN-081** When a plugin declares an icon in its manifest or index
+  entry, the system shall accept only a bundled base64 image data URI
+  (`svg+xml`, `png`, `webp`, or `jpeg`, at most 32 KiB, with active scripts
+  and external references rejected in SVGs), refuse external icon URLs, and
+  render a generic default plugin icon whenever a plugin provides no icon or
+  its icon fails to decode.
+- **FR-PLUGIN-082** When an administrator opens the plugins page, the system
+  shall automatically load all added indexes and check every installed plugin
+  for newer semantic versions across those indexes, surfacing available
+  updates (including major version bumps, host interface changes, and
+  developer key mismatches) without downloading plugin binaries until
+  inspected.
+- **FR-PLUGIN-083** Before updating an installation, the system shall download
+  and verify the target plugin file against the installation's pinned
+  developer public key (refusing any key mismatch or invalid signature),
+  compare the current installation's API and manifest against the candidate's
+  API and manifest (exported functions, kinds, parameters, return types and
+  record fields, host version, capabilities, settings, and sandbox requests),
+  alert the administrator to every breaking change, and require explicit
+  acknowledgement on both UI and server before applying a breaking update.
+- **FR-PLUGIN-084** When an administrator confirms an update to an
+  installation, the system shall update it in place—preserving its id, alias,
+  storage, logs, and pinned developer public key—apply any updated settings,
+  secrets, grants, and limits, raise its revision, reload it when enabled
+  (turning it off with why on failure), refresh the catalog, and remove
+  unreferenced artifacts.
+- **FR-PLUGIN-085** When a plugin declares integration `capabilities` (or
+  defaults to `["automations"]` from automation exports), the system shall
+  validate capability identifiers, preserve unknown future capabilities when
+  reading indexes, surface them in the store and dialogs, and detect removed
+  or added capabilities during upgrade compatibility checks.
+- **FR-PLUGIN-086** When an administrator browses the plugins page, the system
+  shall allow filtering store listings by search text, capability, and
+  installation state (including hiding already-installed plugins and isolating
+  plugins with available updates) and filtering installed plugins by search
+  text, capability, runtime state, or update availability.
+- **FR-PLUGIN-087** When an administrator views the plugins page, the system
+  shall clearly surface update status (checking, all up to date, or available
+  updates with version transitions, breaking/key-mismatch risk, and direct
+  review-update actions across the summary banner, Installed view, Store
+  cards, and extension detail page).
 
 ## Non-functional requirements
 
@@ -226,56 +292,82 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
 
 ## Out of scope
 
-- Who may use an installation (every member may, DR-0072), upgrades with a
-  diff and rollback, which automations use an installation, uploading a file
-  without an index, testing settings against the service, change-triggered
-  automations calling plugins (DR-0073), `wasi:http`.
+- Who may use an installation (every member may, DR-0072), rollback to a
+  previous version, developer key rotation certificates, which automations use
+  an installation, uploading a file without an index, testing settings against
+  the service, change-triggered automations calling plugins (DR-0073),
+  `wasi:http`, and runtime host interfaces for non-automation capabilities
+  such as grammar correction, image generation, or assistants.
 
 ## Acceptance criteria
 
 - `FR-PLUGIN-002`–`005`, `010`–`018`, `020`–`024`, `030`–`034`, `058`,
-  `060`–`064`, `070`, `NFR-PLUGIN-002` — `src/services/plugins/tests.rs` (the
-  service: a signed fake index of the test plugin and the example index read
-  from disk, signatures, digests, aliases and settings, state, revisions,
-  secrets, calls with storage and logs, the catalog),
+  `060`–`064`, `070`, `080`–`085`, `NFR-PLUGIN-002` — `src/services/plugins/tests.rs` (the
+  service: URL-only format-v2 indexes, per-plugin developer signatures and key
+  pinning, bundled icons, update detection, breaking-change inspection and
+  mandatory acknowledgement, in-place upgrades, digests, aliases and settings,
+  state, revisions, secrets, calls with storage and logs, the catalog),
   `src/controller/plugins_tests.rs` (the endpoints: 404 while off,
-  administrators only, problems by field, secrets never answered, log
-  paging), `tests/postgres_repository.rs` (`tests/postgres_repository/plugins.rs`: storage quota, log trimming;
-  PostgreSQL only), `src/main.rs` (the switches and the secret key).
-- `FR-PLUGIN-011`, `013`, `015`, `034`, `040`–`057`, `061`, `071`,
-  `NFR-PLUGIN-001` — `crates/planrs-plugins/tests/integration.rs`
-  (`crates/planrs-plugins/tests/integration/{manifest,types,index,egress,runtime,storage,secrets,common}.rs`),
+  administrators only, URL-only add index, inspect-update and upgrade
+  endpoints, problems by field, secrets never answered, log paging),
+  `tests/postgres_repository.rs` (`tests/postgres_repository/plugins.rs`:
+  index v2, pinned `public_key`, in-place upgrade, storage quota, log
+  trimming; PostgreSQL only), `src/main.rs` (the switches and the secret key).
+- `FR-PLUGIN-011`, `013`, `015`, `034`, `040`–`057`, `061`, `071`, `080`,
+  `081`, `083`, `085`, `NFR-PLUGIN-001` —
+  `crates/planrs-plugins/tests/integration.rs`
+  (`crates/planrs-plugins/tests/integration/{manifest,types,index,egress,runtime,storage,secrets,compat,common}.rs`),
   with the test plugin `plugins/fixture/` (every type, a
   loop, a memory hog, a forbidden import, requests, storage, a command).
-- `FR-PLUGIN-023`, `030`, `031`, `058`, `064` — `web/src/lib/components/app/plugins/*.test.ts`,
-  `web/src/lib/app/plugins/plugins.svelte.test.ts`; running-app check: install the
-  weather plugin from `plugins/index/`, set its settings, run a scheduled
-  automation that writes the weather to a page, read its log.
+- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087` —
+  `web/src/lib/components/app/plugins/*.test.ts`,
+  `web/src/lib/app/plugins/plugins.svelte.test.ts`,
+  `web/src/lib/api/plugins.test.ts`; running-app check: add the example index
+  by URL only, verify auto-loaded store with bundled Weather icon and generic
+  default icon, inspect developer key fingerprint, install, filter installed
+  and store views, verify update status and extension detail page (with logs
+  collapsed by default using the shared Select component), and verify
+  breaking-change update alerts.
 
 ## Implementation notes
 
 - **Endpoints** (JSON; administrator endpoints answer 401 signed out, 403 to
   a member, 404 when `PLANRS_PLUGINS` is off):
   - `GET /api/admin/plugins` → `{ secret_key: bool, installations:
-    [Installation] }`. An installation is `{ id, alias, plugin_id, name,
-    summary, version, sha256, enabled, disabled_reason: null | "admin" |
-    "load_failed", load_error: null | { step, message, at }, revision,
-    settings: { key: value }, secrets: { key: bool }, grants: [Grant],
-    limits: Limits, storage: { used, limit }, manifest, functions:
-    [PluginFunction], created_at, updated_at }`; a grant is `{ scheme,
-    host, port: null | number, allow_private }`; limits are `{ memory_mib,
-    call_timeout_ms, requests_per_call, storage_bytes }`.
+    [Installation] }`. An installation is `{ id, alias, index_id, plugin_id,
+    name, summary, version, sha256, public_key, public_key_fingerprint, icon,
+    capabilities, enabled, disabled_reason: null | "admin" | "load_failed",
+    load_error: null | { step, message, at }, revision, settings: { key: value
+    }, secrets: { key: bool }, grants: [Grant], limits: Limits, storage: {
+    used, limit }, manifest, functions: [PluginFunction], created_at,
+    updated_at }`; a grant is `{ scheme, host, port: null | number,
+    allow_private }`; limits are `{ memory_mib, call_timeout_ms,
+    requests_per_call, storage_bytes }`.
   - `GET /api/admin/plugins/indexes`, `POST /api/admin/plugins/indexes`
-    (`{ url, public_key }`), `DELETE /api/admin/plugins/indexes/{id}`.
-  - `GET /api/admin/plugins/store` → `{ indexes: [{ id, url, name, error,
-    plugins: [{ id, name, summary, publisher, homepage, license, versions:
-    [{ version, sha256, size, host }], installed: [alias] }] }] }`.
-  - `POST /api/admin/plugins/inspect` (`{ index_id, plugin_id, version }`) →
-    `{ sha256, manifest, functions, problems: [string] }`.
+    (`{ url }`), `DELETE /api/admin/plugins/indexes/{id}`.
+  - `GET /api/admin/plugins/store` → `{ indexes: [{ id, url, name,
+    description, error, plugins: [{ id, name, summary, publisher, homepage,
+    license, public_key, public_key_fingerprint, icon, capabilities, versions:
+    [{ version, sha256, size, host, signature }], installed: [alias] }] }],
+    updates: [{ installation_id, alias, plugin_id, current_version,
+    latest_version, index_id, index_name, major_bump, host_changed,
+    host_unsupported, key_mismatch }] }`.
+  - `POST /api/admin/plugins/inspect` (`{ index_id, plugin_id, version,
+    expected_public_key? }`) → `{ sha256, public_key, public_key_fingerprint,
+    signature_verified, manifest, functions, capabilities, problems: [string]
+    }`.
   - `POST /api/admin/plugins` (`{ index_id, plugin_id, version, alias,
-    settings, secrets: { key: text }, grants, limits, enabled }`) → 201 and
-    the installation (off with its load error when it failed to load), or 422
-    `{ problems: [{ field, message }] }`.
+    expected_public_key?, settings, secrets: { key: text }, grants, limits,
+    enabled }`) → 201 and the installation (off with its load error when it
+    failed to load), or 422 `{ problems: [{ field, message }] }`.
+  - `POST /api/admin/plugins/{id}/inspect-update` (`{ index_id, version }`) →
+    `{ sha256, public_key, public_key_fingerprint, signature_verified,
+    manifest, functions, capabilities, compatibility: null | { from_version,
+    to_version, has_breaking, changes: [{ severity, category, code, subject,
+    message }] }, problems: [string] }`.
+  - `POST /api/admin/plugins/{id}/upgrade` (`{ index_id, version, settings?,
+    secrets?, grants?, limits?, acknowledge_breaking }`) → 200 and the
+    updated installation, or 422 `{ problems: [{ field, message }] }`.
   - `PATCH /api/admin/plugins/{id}` (`{ settings?, secrets?: { key: text |
     null }, grants?, limits?, enabled? }`), `DELETE /api/admin/plugins/{id}`,
     `DELETE /api/admin/plugins/{id}/storage`.
@@ -285,21 +377,40 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
     without `after`, the newest page.
   - `GET /api/plugins/catalog` (any signed-in member) → the
     `PluginCatalog` JSON.
-- **Tables** (`migrations/202612050001_plugins.sql`): `plugin_indexes`,
-  `plugin_artifacts` (`sha256` key, `bytes`), `plugin_installations`,
-  `plugin_secrets` (nonce and ciphertext per key), `plugin_storage`,
-  `plugin_logs` (`bigserial` id).
-- The example index (`plugins/index/index.json`, its `.sig`, and the weather
-  plugin's file) is signed with a development key whose public half is in
-  `plugins/index/README.md`; read it with `PLANRS_PLUGIN_FILE_INDEXES=on`.
-- The published index (`plugins/published/index.json` and its `.sig`) names
-  the same weather file (`../index/weather-0.1.0.wasm`) and is signed with a
-  key whose secret half is kept outside every repository; the README installs
-  it over `https://` from the repository's raw GitHub URL with its public
-  key. `make plugins-publish` signs it again;
-  `crates/planrs-plugins/tests/integration/index.rs`
-  (`crates/planrs-plugins/tests/integration.rs`: `the_published_index_verifies_and_names_the_weather_file_over_https`)
-  fails when it is not signed or no longer names the file.
+- **Tables** (`migrations/202612050001_plugins.sql`): `plugin_indexes`
+  (URL-only), `plugin_artifacts` (`sha256` key, `bytes`),
+  `plugin_installations` (includes pinned `public_key`), `plugin_secrets`
+  (nonce and ciphertext per key), `plugin_storage`, `plugin_logs`
+  (`bigserial` id).
+- The example weather plugin (`plugins/index/weather-0.1.0.wasm` and its
+  `.sig`) carries a bundled SVG icon and its developer public key in its
+  manifest, signed with the example key in `plugins/index/dev-signing-key.txt`
+  and listed in both format-v2 indexes (`plugins/index/index.json` for `file:`
+  development with `PLANRS_PLUGIN_FILE_INDEXES=on`, and
+  `plugins/published/index.json` for `https://`). `make plugins` rebuilds,
+  packs, signs, and updates both indexes; `make plugins-publish` re-signs the
+  published plugin with the maintainer's key outside the repository.
+  `crates/planrs-plugins/tests/integration/index.rs` verifies both indexes and
+  the weather artifact's developer signature.
+
+## Running-app check (2026-12-09)
+
+With `PLANRS_PLUGINS=on`, `PLANRS_PLUGIN_FILE_INDEXES=on`, and a
+`PLANRS_SECRET_KEY`, an administrator opened Settings → Plugins, added
+`file://<checkout>/plugins/index/index.json` by URL alone in `Sources` (no
+public key input), saw `Store` auto-load `Weather` with its bundled SVG icon,
+`Automations` capability badge, and developer key fingerprint
+`93e4:015a:ae89:02ad`, opened the install dialog displaying the verified
+developer signature and optional public-key confirmation field, installed
+`Weather` as `weather`, confirmed the Store card showed `Installed as weather`,
+`Up to date`, and `Manage` (no `Install another`), filtered out installed apps
+with `Not installed` and reset filters, verified the `All installed plugins are
+up to date` strip and Installed filters (`All`, `Updates available`, `On`,
+`Off`), opened `Weather`'s dedicated detail page (`Manage`) confirming logs
+start collapsed by default and use the shared `Select` component for level
+filtering once expanded, and verified reloading and re-opening Settings →
+Plugins automatically refreshes indexes and checks for updates with zero
+console or page errors.
 
 ## Running-app check (2026-12-04)
 

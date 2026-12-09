@@ -1,10 +1,12 @@
-//! Signed indexes: signatures, the example index, and where a version's
-//! file is (FR-PLUGIN-002, FR-PLUGIN-003, FR-PLUGIN-011).
+//! Format-v2 plugin store indexes, per-plugin developer signatures, bundled
+//! icons, and version URL resolution (DR-0084, `FR-PLUGIN-002`, `FR-PLUGIN-003`,
+//! `FR-PLUGIN-011`, `FR-PLUGIN-080`, `FR-PLUGIN-081`).
 
 use planrs_plugins::index::{
-    Index, generate_keypair, public_key_of, resolve_artifact_url, sign_index,
+    Index, generate_keypair, key_fingerprint, public_key_of, resolve_artifact_url, sign_artifact,
+    verify_artifact,
 };
-use planrs_plugins::{IndexError, sha256_hex, verify_index};
+use planrs_plugins::{IndexError, read_manifest, sha256_hex};
 
 use super::common::WEATHER;
 
@@ -12,26 +14,20 @@ const INDEX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../plugins/index/index.json"
 ));
-const SIGNATURE: &str = include_str!(concat!(
+const WEATHER_SIG: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../plugins/index/index.json.sig"
+    "/../../plugins/index/weather-0.1.0.wasm.sig"
 ));
 const README: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../plugins/index/README.md"
 ));
-/// The example index's public key, as its README gives it.
-const PUBLIC_KEY: &str = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=";
-
-const SMALL_INDEX: &str = r#"{"version":1,"name":"Test","plugins":[]}"#;
+/// The example weather developer's public key, as its README gives it.
+const DEV_PUBLIC_KEY: &str = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=";
 
 const PUBLISHED_INDEX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../plugins/published/index.json"
-));
-const PUBLISHED_SIGNATURE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../plugins/published/index.json.sig"
 ));
 const PUBLISHED_README: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -39,90 +35,112 @@ const PUBLISHED_README: &str = include_str!(concat!(
 ));
 const REPOSITORY_README: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
-/// The published index's public key, as both READMEs give it; its secret
-/// half is in no repository (plugins/published/README.md).
-const PUBLISHED_KEY: &str = "WP1LmZgzrSb081L6fT3Akc/Q4V7q1D8u17up+wwBGl4=";
 /// Where the README installs the published index from.
 const PUBLISHED_URL: &str =
     "https://raw.githubusercontent.com/sonalys/planrs/main/plugins/published/index.json";
 
-// FR-PLUGIN-002
+// FR-PLUGIN-080
 #[test]
-fn an_index_verifies_only_with_its_key_and_its_exact_bytes() {
+fn an_artifact_signature_verifies_only_with_its_developer_key_and_exact_bytes() {
     let (secret, public) = generate_keypair();
     assert_eq!(public_key_of(&secret).unwrap(), public);
-    let signature = sign_index(SMALL_INDEX.as_bytes(), &secret).unwrap();
-    let index = verify_index(SMALL_INDEX.as_bytes(), &format!("  {signature}\n"), &public).unwrap();
-    assert_eq!(index.name, "Test");
+    let fp = key_fingerprint(&public).unwrap();
+    assert_eq!(fp.len(), 19);
+    let payload = b"wasm-plugin-artifact-bytes";
+    let signature = sign_artifact(payload, &secret).unwrap();
+    verify_artifact(payload, &format!("  {signature}\n"), &public).unwrap();
 
     // One byte changed.
-    let changed = SMALL_INDEX.replace("Test", "Tess");
+    let mut tampered = payload.to_vec();
+    tampered[0] ^= 0xff;
     assert_eq!(
-        verify_index(changed.as_bytes(), &signature, &public),
+        verify_artifact(&tampered, &signature, &public),
         Err(IndexError::NotVerified)
     );
-    // Another key.
+    // Another developer key.
     let (_, other) = generate_keypair();
     assert_eq!(
-        verify_index(SMALL_INDEX.as_bytes(), &signature, &other),
+        verify_artifact(payload, &signature, &other),
         Err(IndexError::NotVerified)
     );
     // Malformed signature and key.
     assert_eq!(
-        verify_index(SMALL_INDEX.as_bytes(), "bm9wZQ==", &public),
+        verify_artifact(payload, "bm9wZQ==", &public),
         Err(IndexError::Signature)
     );
     assert_eq!(
-        verify_index(SMALL_INDEX.as_bytes(), &signature, "not a key"),
+        verify_artifact(payload, &signature, "not a key"),
         Err(IndexError::PublicKey)
     );
 }
 
-// FR-PLUGIN-002
+// FR-PLUGIN-002, FR-PLUGIN-081
 #[test]
-fn a_signed_index_in_another_format_is_refused() {
-    let (secret, public) = generate_keypair();
-    let future = r#"{"version":2,"name":"Later","plugins":[]}"#;
-    let signature = sign_index(future.as_bytes(), &secret).unwrap();
+fn a_legacy_or_invalid_index_is_refused() {
+    let legacy = r#"{"version":1,"name":"Old","plugins":[]}"#;
     assert_eq!(
-        verify_index(future.as_bytes(), &signature, &public),
-        Err(IndexError::Version(2))
+        Index::from_json(legacy.as_bytes()),
+        Err(IndexError::Version(1))
     );
-    let broken = "{";
-    let signature = sign_index(broken.as_bytes(), &secret).unwrap();
+
+    let future = r#"{"version":3,"name":"Later","plugins":[]}"#;
+    assert_eq!(
+        Index::from_json(future.as_bytes()),
+        Err(IndexError::Version(3))
+    );
+
+    assert!(matches!(Index::from_json(b"{"), Err(IndexError::Json(_))));
+
+    // External icon URL in index is refused (FR-PLUGIN-081).
+    let (_, public) = generate_keypair();
+    let bad_icon = format!(
+        r#"{{"version":2,"name":"Bad","plugins":[{{"id":"a.b","name":"B","public_key":"{public}","icon":"https://evil.example/icon.png","versions":[]}}]}}"#
+    );
     assert!(matches!(
-        verify_index(broken.as_bytes(), &signature, &public),
-        Err(IndexError::Json(_))
+        Index::from_json(bad_icon.as_bytes()),
+        Err(IndexError::InvalidPlugin(id, _)) if id == "a.b"
     ));
 }
 
-// FR-PLUGIN-002, FR-PLUGIN-011
+// FR-PLUGIN-002, FR-PLUGIN-011, FR-PLUGIN-080, FR-PLUGIN-081
 #[test]
-fn the_example_index_verifies_and_names_the_weather_files_digest() {
-    assert!(README.contains(PUBLIC_KEY));
-    let index = verify_index(INDEX, SIGNATURE, PUBLIC_KEY).unwrap();
-    assert_eq!(index, Index::from_json(INDEX).unwrap());
+fn the_example_index_parses_and_verifies_the_weather_developer_signature_and_icon() {
+    assert!(README.contains(DEV_PUBLIC_KEY));
+    let index = Index::from_json(INDEX).unwrap();
     let (plugin, version) = index.version("planrs-examples.weather", "0.1.0").unwrap();
     assert_eq!(plugin.name, "Weather");
+    assert_eq!(plugin.public_key, DEV_PUBLIC_KEY);
+    assert_eq!(plugin.capabilities, vec!["automations"]);
+    assert!(
+        plugin
+            .icon
+            .as_deref()
+            .is_some_and(|icon| icon.starts_with("data:image/svg+xml;base64,"))
+    );
     assert_eq!(version.url, "weather-0.1.0.wasm");
     assert_eq!(version.host, "planrs:plugin@0.1.0");
     assert_eq!(version.sha256, sha256_hex(WEATHER));
     assert_eq!(version.size, WEATHER.len() as u64);
+    assert_eq!(version.signature, WEATHER_SIG.trim());
+
+    verify_artifact(WEATHER, &version.signature, &plugin.public_key).unwrap();
+    let manifest = read_manifest(WEATHER).unwrap();
+    assert_eq!(manifest.plugin.public_key, plugin.public_key);
+    assert_eq!(manifest.plugin.icon, plugin.icon);
     assert_ne!(version.sha256, sha256_hex(&WEATHER[1..]));
 }
 
-// FR-PLUGIN-002, FR-PLUGIN-011: the index the README installs the weather
-// plugin from verifies with the key both READMEs give, and its version names
-// the weather file the repository holds, at an https address next to it. A
-// rebuild that is not signed again (`make plugins-publish`) fails here.
+// FR-PLUGIN-002, FR-PLUGIN-011, FR-PLUGIN-080: the published index requires no
+// index key in README, names the weather file over https, and verifies the
+// weather file with the weather developer's key.
 #[test]
 fn the_published_index_verifies_and_names_the_weather_file_over_https() {
-    assert!(PUBLISHED_README.contains(PUBLISHED_KEY));
-    assert!(REPOSITORY_README.contains(PUBLISHED_KEY));
+    assert!(PUBLISHED_README.contains(DEV_PUBLIC_KEY));
     assert!(REPOSITORY_README.contains(PUBLISHED_URL));
-    let index = verify_index(PUBLISHED_INDEX, PUBLISHED_SIGNATURE, PUBLISHED_KEY).unwrap();
-    assert!(verify_index(PUBLISHED_INDEX, PUBLISHED_SIGNATURE, PUBLIC_KEY).is_err());
-    let (_, version) = index.version("planrs-examples.weather", "0.1.0").unwrap();
+    let index = Index::from_json(PUBLISHED_INDEX).unwrap();
+    let (plugin, version) = index.version("planrs-examples.weather", "0.1.0").unwrap();
+    assert_eq!(plugin.public_key, DEV_PUBLIC_KEY);
+    verify_artifact(WEATHER, &version.signature, &plugin.public_key).unwrap();
     assert_eq!(version.sha256, sha256_hex(WEATHER));
     assert_eq!(version.size, WEATHER.len() as u64);
     assert_eq!(

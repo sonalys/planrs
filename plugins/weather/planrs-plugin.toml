@@ -10,6 +10,9 @@ summary = "The weather now and a forecast for any place, from Open-Meteo."
 publisher = "planrs examples"
 homepage = "https://open-meteo.com"
 license = "MIT"
+public_key = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk="
+icon = "icon.svg"
+capabilities = ["automations"]
 host = "planrs:plugin@0.1.0"
 
 [[config]]

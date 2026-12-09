@@ -28,8 +28,10 @@ import {
   LOG_POLL_MS,
   PluginLogFeed,
   aliasFor,
+  capabilityLabel,
   installPlugin,
   installationStatus,
+  isSafeBundledIcon,
   removeInstallation,
   requestedDestinations,
   requestedLimits,
@@ -286,5 +288,25 @@ describe("the members' catalog after an administrator's change", () => {
     )
     expect((await installPlugin(request)).ok).toBe(false)
     expect(refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe('bundled icons and capabilities', () => {
+  // FR-PLUGIN-081
+  it('accepts only bundled base64 image data URIs and rejects external URLs', () => {
+    expect(isSafeBundledIcon('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe(true)
+    expect(isSafeBundledIcon('data:image/png;base64,iVBORw0KGgo=')).toBe(true)
+    expect(isSafeBundledIcon('https://example.com/icon.png')).toBe(false)
+    expect(isSafeBundledIcon('javascript:alert(1)')).toBe(false)
+    expect(isSafeBundledIcon(null)).toBe(false)
+  })
+
+  // FR-PLUGIN-085
+  it('formats known and future capability labels cleanly', () => {
+    expect(capabilityLabel('automations')).toBe('Automations')
+    expect(capabilityLabel('grammar')).toBe('Grammar')
+    expect(capabilityLabel('image-generation')).toBe('Image generation')
+    expect(capabilityLabel('assistant')).toBe('Assistant')
+    expect(capabilityLabel('custom-ocr-tool')).toBe('Custom Ocr Tool')
   })
 })

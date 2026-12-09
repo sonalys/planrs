@@ -1,6 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "planrs examples",
+  "description": "Example plugins for planrs development and testing.",
   "plugins": [
     {
       "id": "planrs-examples.weather",
@@ -9,13 +10,19 @@
       "publisher": "planrs examples",
       "homepage": "https://open-meteo.com",
       "license": "MIT",
+      "public_key": "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTIiIGZpbGw9IiNlOGYzZmYiLz4KICA8Y2lyY2xlIGN4PSIxOSIgY3k9IjE4IiByPSI3IiBmaWxsPSIjZjU5ZTBiIi8+CiAgPHBhdGggZD0iTTE5IDZ2M00xOSAyN3YzTTcgMThoM00yOCAxOGgzTTEwLjUgOS41bDIuMSAyLjFNMjUuNCAyNC40bDIuMSAyLjFNMjcuNSA5LjVsLTIuMSAyLjFNMTIuNiAyNC40bC0yLjEgMi4xIiBzdHJva2U9IiNmNTllMGIiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNMTggMzVoMTYuNWE2LjUgNi41IDAgMCAwIC44LTEyLjk1QTguNSA4LjUgMCAwIDAgMTguOCAyNC4xIDUuNSA1LjUgMCAwIDAgMTggMzVaIiBmaWxsPSIjM2I4MmY2Ii8+Cjwvc3ZnPgo=",
+      "capabilities": [
+        "automations"
+      ],
       "versions": [
         {
           "version": "0.1.0",
           "url": "weather-0.1.0.wasm",
-          "sha256": "60a337b16158c9169e075a8a835ebc7ed61b94632a922a2f4b86e4aaa28a38d6",
-          "size": 160262,
-          "host": "planrs:plugin@0.1.0"
+          "sha256": "fa1645c2cfb663ff53404f96209c04af9586ec4f6f4608fe6eef125372720096",
+          "size": 161017,
+          "host": "planrs:plugin@0.1.0",
+          "signature": "PFofDe7aa4WzcvUFKH7ijFuFFb74FEADYeByYxNXwBMCSYTpx/hPmKYfwUeeEkkz8kEDnkP//Qo0wFZEen1PAQ=="
         }
       ]
     }
