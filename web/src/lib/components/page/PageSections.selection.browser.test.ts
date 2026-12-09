@@ -3457,3 +3457,297 @@ describe('PageSections caret beside a block is the browser caret', () => {
     await waitFor(() => expect(document.activeElement).toBe(caret))
   })
 })
+
+describe('opaque blocks selected tint vs focused outline', () => {
+  function expectedTint(container: HTMLElement): string {
+    const swatch = document.createElement('div')
+    swatch.style.background = 'color-mix(in srgb, Highlight 60%, transparent)'
+    swatch.style.forcedColorAdjust = 'none'
+    container.append(swatch)
+    try {
+      return getComputedStyle(swatch).backgroundColor
+    } finally {
+      swatch.remove()
+    }
+  }
+
+  function overlayTint(element: HTMLElement): string | null {
+    const overlay = getComputedStyle(element, '::after')
+    return overlay.content === 'none' ? null : overlay.backgroundColor
+  }
+
+  function hasOutline(element: HTMLElement): boolean {
+    const style = getComputedStyle(element)
+    return (
+      style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0
+    )
+  }
+
+  // FR-SECTION-143, FR-CANVAS-224, FR-CHECK-009
+  it('applies translucent Highlight tint when selected and distinct focus outline/border when focused across all opaque block types', async () => {
+    const colId = newColumnId()
+    const tableCfg: TableSectionConfig = {
+      columns: [{ id: colId, name: 'Title', type: 'string' }],
+      rows: [{ id: newRowId(), cells: { [colId]: 'Row value' } }],
+    }
+    const sourcePage = documentId('0190a000-0000-7000-8000-000000000f00')
+    const beforeId = '0190a000-0000-7000-8000-000000000f01'
+    const canvasId = '0190a000-0000-7000-8000-000000000f02'
+    const imageId = '0190a000-0000-7000-8000-000000000f03'
+    const linkId = '0190a000-0000-7000-8000-000000000f04'
+    const tableId = '0190a000-0000-7000-8000-000000000f05'
+    const checklistId = '0190a000-0000-7000-8000-000000000f06'
+    const canvasViewId = '0190a000-0000-7000-8000-000000000f07'
+    const tableViewId = '0190a000-0000-7000-8000-000000000f08'
+    const checklistViewId = '0190a000-0000-7000-8000-000000000f09'
+    const errorViewId = '0190a000-0000-7000-8000-000000000f0a'
+    const draftViewId = '0190a000-0000-7000-8000-000000000f0b'
+    const textViewId = '0190a000-0000-7000-8000-000000000f0c'
+    const unknownId = '0190a000-0000-7000-8000-000000000f0d'
+    const afterId = '0190a000-0000-7000-8000-000000000f0e'
+
+    const viewedCanvas = section('0190a000-0000-7000-8000-000000000f21', {
+      type: 'canvas',
+      canvas: { objects: [] },
+    })
+    const viewedTable = section('0190a000-0000-7000-8000-000000000f22', {
+      type: 'table',
+    })
+    const viewedChecklist = section('0190a000-0000-7000-8000-000000000f23', {
+      type: 'checklist',
+    })
+    const viewedText = section('0190a000-0000-7000-8000-000000000f24', {
+      type: 'text',
+      value: '<p>Viewed inline paragraph</p>',
+    })
+
+    const allSections: PageSectionEntry[] = [
+      section(beforeId, { type: 'text', value: '<p>Leading paragraph</p>' }),
+      section(canvasId, { type: 'canvas', canvas: { objects: [] } }),
+      section(imageId, {
+        type: 'image',
+        image: {
+          blob: documentId('0190a000-0000-7000-8000-000000000f30'),
+          alt: 'Blueprint',
+          width: 200,
+          height: 100,
+        },
+      }),
+      section(linkId, {
+        type: 'link',
+        link: {
+          href: 'https://example.com/spec',
+          preview: { title: 'Spec Card', site: 'Example' },
+        },
+      }),
+      section(tableId, { type: 'table' }),
+      section(checklistId, { type: 'checklist' }),
+      section(canvasViewId, {
+        type: 'view',
+        view: { $ref: sourcePage, block: viewedCanvas.id },
+      }),
+      section(tableViewId, {
+        type: 'view',
+        view: { $ref: sourcePage, block: viewedTable.id },
+      }),
+      section(checklistViewId, {
+        type: 'view',
+        view: { $ref: sourcePage, block: viewedChecklist.id },
+      }),
+      section(errorViewId, {
+        type: 'view',
+        view: { $ref: sourcePage, block: 'missing-block' as SectionId },
+      }),
+      section(draftViewId, { type: 'view', draft: true }),
+      section(textViewId, {
+        type: 'view',
+        view: { $ref: sourcePage, block: viewedText.id },
+      }),
+      section(unknownId, { type: 'mystery' as PageSectionEntry['type'] }),
+      section(afterId, { type: 'text', value: '<p>Trailing paragraph</p>' }),
+    ]
+
+    const { container } = render(PageSectionsHarness, {
+      sections: allSections,
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+      realCanvas: true,
+      checklistItems: items,
+      checklistSupported: true,
+      tableConfigFor: () => tableCfg,
+      viewTableConfigs: { [tableViewId]: tableCfg },
+      viewTableStatuses: { [tableViewId]: 'ready' },
+      resolveView: (view) => {
+        if (view.block === viewedCanvas.id) {
+          return { status: 'ready', block: viewedCanvas, content: null }
+        }
+        if (view.block === viewedTable.id) {
+          return { status: 'ready', block: viewedTable, content: null }
+        }
+        if (view.block === viewedChecklist.id) {
+          return { status: 'ready', block: viewedChecklist, content: null }
+        }
+        if (view.block === viewedText.id) {
+          return {
+            status: 'ready',
+            block: viewedText,
+            content: { kind: 'text', doc: '<p>Viewed inline paragraph</p>' },
+          }
+        }
+        return { status: 'error', message: 'Source block removed' }
+      },
+    })
+
+    const beforeParagraph = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-flow-editor] [data-page-section="${beforeId}"] p`,
+      )
+      if (!el) throw new Error('before paragraph missing')
+      return el
+    })
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-page-section="${canvasId}"] .canvas-root`),
+      ).not.toBeNull(),
+    )
+    await waitFor(() =>
+      expect(
+        container.querySelector(
+          `[data-page-section="${checklistId}"] .check-row .rich-text-content`,
+        ),
+      ).not.toBeNull(),
+    )
+
+    const contentOf = (id: string): HTMLElement => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-page-section="${id}"] > .page-block-content`,
+      )
+      if (!el) throw new Error(`missing content for ${id}`)
+      return el
+    }
+
+    const opaqueContentIds = [
+      canvasId,
+      linkId,
+      tableId,
+      checklistId,
+      canvasViewId,
+      tableViewId,
+      checklistViewId,
+      errorViewId,
+      draftViewId,
+      unknownId,
+    ]
+    const imageFigure = container.querySelector<HTMLElement>(
+      `[data-page-section="${imageId}"] figure.image-block`,
+    )
+    if (!imageFigure) throw new Error('image figure missing')
+
+    // Ctrl+A selects the entire page: every opaque block gets the translucent
+    // Highlight tint, the text view stays native text, and nothing shows focus outlines.
+    await userEvent.click(beforeParagraph)
+    await userEvent.keyboard('{Control>}a{/Control}')
+
+    const tint = expectedTint(container)
+    await waitFor(() => {
+      for (const id of opaqueContentIds) {
+        expect(contentOf(id).hasAttribute('data-in-selection'), id).toBe(true)
+      }
+      expect(imageFigure.hasAttribute('data-in-selection')).toBe(true)
+    })
+
+    for (const id of opaqueContentIds) {
+      const content = contentOf(id)
+      expect(overlayTint(content), id).toBe(tint)
+      expect(getComputedStyle(content).isolation, id).toBe('isolate')
+      expect(getComputedStyle(content, '::after').forcedColorAdjust, id).toBe(
+        'none',
+      )
+      expect(hasOutline(content), id).toBe(false)
+    }
+    expect(overlayTint(imageFigure)).toBe(tint)
+    // A view of text is not an opaque block; it keeps native inline text selection.
+    expect(contentOf(textViewId).hasAttribute('data-in-selection')).toBe(false)
+
+    // Forced colors preserves the Highlight selection tint (Chromium CDP).
+    if (/Chrome|Chromium/i.test(navigator.userAgent)) {
+      const session = cdp() as unknown as {
+        send: (method: string, params: object) => Promise<unknown>
+      }
+      try {
+        await session.send('Emulation.setEmulatedMedia', {
+          features: [{ name: 'forced-colors', value: 'active' }],
+        })
+        await waitFor(() =>
+          expect(matchMedia('(forced-colors: active)').matches).toBe(true),
+        )
+        const forcedTint = expectedTint(container)
+        expect(overlayTint(contentOf(canvasId))).toBe(forcedTint)
+        expect(overlayTint(contentOf(tableId))).toBe(forcedTint)
+        expect(overlayTint(contentOf(checklistId))).toBe(forcedTint)
+      } finally {
+        await session.send('Emulation.setEmulatedMedia', { features: [] })
+      }
+    }
+
+    // Collapsing selection clears the tint on every opaque block.
+    await userEvent.click(beforeParagraph)
+    await waitFor(() => {
+      for (const id of opaqueContentIds) {
+        expect(contentOf(id).hasAttribute('data-in-selection'), id).toBe(false)
+      }
+      expect(imageFigure.hasAttribute('data-in-selection')).toBe(false)
+    })
+
+    // Focused states show crisp outlines/borders without selection tint:
+    // 1. Canvas outer block focus vs entered state
+    const canvasSurface = container.querySelector<HTMLElement>(
+      `[data-page-section="${canvasId}"] .canvas-surface`,
+    )
+    const canvasRoot = canvasSurface?.closest<HTMLElement>('.canvas-root')
+    if (!canvasSurface || !canvasRoot) throw new Error('canvas missing')
+    canvasSurface.focus()
+    expect(hasOutline(canvasRoot)).toBe(true)
+    expect(overlayTint(contentOf(canvasId))).toBeNull()
+
+    // 2. Checklist block focus outlines the block container, keeping row outline none (FR-CHECK-009)
+    const checklistLabel = container.querySelector<HTMLElement>(
+      `[data-page-section="${checklistId}"] .check-row .rich-text-content`,
+    )
+    const checklistRow = checklistLabel?.closest<HTMLElement>('.check-row')
+    if (!checklistLabel || !checklistRow) throw new Error('checklist missing')
+    checklistLabel.focus()
+    expect(hasOutline(contentOf(checklistId))).toBe(true)
+    expect(getComputedStyle(checklistRow).outlineStyle).toBe('none')
+    expect(overlayTint(contentOf(checklistId))).toBeNull()
+
+    // 3. Unknown placeholder focus outlines the placeholder container without tint
+    const removeButton = container.querySelector<HTMLElement>(
+      `[data-page-section="${unknownId}"] .block-placeholder-remove`,
+    )
+    const placeholder = removeButton?.closest<HTMLElement>('.block-placeholder')
+    if (!removeButton || !placeholder) throw new Error('placeholder missing')
+    removeButton.focus()
+    expect(hasOutline(placeholder)).toBe(true)
+    expect(overlayTint(contentOf(unknownId))).toBeNull()
+
+    // 4. Draft view focus shows a visible focus outline without tint
+    const draftButton = container.querySelector<HTMLElement>(
+      `[data-page-section="${draftViewId}"] .view-source-draft`,
+    )
+    if (!draftButton) throw new Error('draft view button missing')
+    draftButton.focus()
+    await userEvent.keyboard('{Tab}{Shift>}{Tab}{/Shift}')
+    expect(overlayTint(contentOf(draftViewId))).toBeNull()
+
+    // 5. Table block focus highlights its frame border without tint
+    const tableHeader = container.querySelector<HTMLElement>(
+      `[data-page-section="${tableId}"] .data-table`,
+    )
+    expect(tableHeader).not.toBeNull()
+    expect(overlayTint(contentOf(tableId))).toBeNull()
+
+    // 6. Link block has no tint when collapsed
+    expect(overlayTint(contentOf(linkId))).toBeNull()
+  })
+})

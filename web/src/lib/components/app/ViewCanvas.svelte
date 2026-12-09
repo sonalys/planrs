@@ -8,17 +8,11 @@
   import type { DocumentId } from '@/lib/models/ids'
   import { propertyLabel } from '@/lib/models/page/properties'
   import type { PageSectionEntry } from '@/lib/models/types'
-  import {
-    accessState,
-    referenceDisplayAccess,
-  } from '@/lib/app/core/access.svelte'
+  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
   import { canvasLoading, canvasObjects } from '@/lib/app/canvas/canvas.svelte'
   import { pageTitle } from '@/lib/app/core/documents.svelte'
   import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
-  import {
-    addSectionAfter,
-    focusAdjacentPageSection,
-  } from '@/lib/app/page/pageSections.svelte'
+  import { focusAdjacentPageSection } from '@/lib/app/page/pageSections.svelte'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
   import {
     loadReferenceTarget,
@@ -84,9 +78,6 @@
       columnX: null,
     })}
   onblockend={() => focusBlockEnd(section.id)}
-  onenter={accessState.pageCanWrite
-    ? () => void addSectionAfter(section.id)
-    : undefined}
   {blockContent}
   inView
 />

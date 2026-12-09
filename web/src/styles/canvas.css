@@ -237,8 +237,36 @@
   touch-action: none;
 }
 
-.canvas-surface:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--canvas-accent-soft);
+/* FR-SECTION-143, FR-CANVAS-224: outer block-focused canvas shows a crisp
+   detached focus outline; entering the canvas switches to a flush active
+   frame with a forced-colors outline fallback. */
+.canvas-root:not(.expanded):not([data-canvas-entered]):has(.canvas-surface:focus) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.canvas-root:not(.expanded)[data-canvas-entered] {
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 0 0 3px var(--accent-soft);
+}
+
+.page-block-content[data-in-selection] .canvas-root:not(.expanded) {
+  outline: none;
+  box-shadow: none;
+}
+
+@media (forced-colors: active) {
+  .canvas-root:not(.expanded):not([data-canvas-entered]):has(.canvas-surface:focus) {
+    outline-color: Highlight;
+  }
+
+  .canvas-root:not(.expanded)[data-canvas-entered] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 .canvas-surface.drawing {

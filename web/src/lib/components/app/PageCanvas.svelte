@@ -55,10 +55,7 @@
   } from '@/lib/app/page/pageDocument.svelte'
   import { reportCanvasRouteSelection } from '@/lib/app/page/presence'
   import { openUserProfile } from '@/lib/app/core/routing.svelte'
-  import {
-    addSectionAfter,
-    focusAdjacentPageSection,
-  } from '@/lib/app/page/pageSections.svelte'
+  import { focusAdjacentPageSection } from '@/lib/app/page/pageSections.svelte'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
 
   /** Binds a canvas block of the open page to the canvas module (DR-0028). */
@@ -152,9 +149,6 @@
       columnX: null,
     })}
   onblockend={() => focusBlockEnd(section.id)}
-  onenter={accessState.pageCanWrite
-    ? () => void addSectionAfter(section.id)
-    : undefined}
   {linkForm}
   {blockContent}
   selectRequest={canvasState.selectRequest?.sectionId === section.id

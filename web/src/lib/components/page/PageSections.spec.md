@@ -435,6 +435,24 @@ caret back, wherever it was (DR-0085).
   page text), the system shall set the editor's selection and DOM caret to the
   target position without momentarily placing the caret at position 0 or
   reverting it to a stale editor selection.
+- **FR-SECTION-143** (DR-0086) Every opaque page block (canvas, image, link,
+  table, checklist, opaque view blocks such as canvas, table, checklist,
+  loading, error, and draft views, and unknown or failed placeholders) shall
+  present distinct visual states for selected and focused:
+  - When wholly covered by a page selection (such as `Ctrl+A`, `Shift+Arrow`,
+    or a cross-block drag), the system shall render a translucent `Highlight`
+    selection tint over the block (preserved under forced colors), shall
+    suppress stray inner text selection painting, and shall not show a focus
+    outline on the block.
+  - When focused (and not covered by a page selection), the system shall render
+    a high-contrast focus outline or border (`>= 3:1` contrast, `Highlight`
+    under forced colors) without painting the selection tint.
+- **FR-SECTION-144** (DR-0086) When an opaque block supports two-level keyboard
+  entry (a canvas or canvas view, `FR-CANVAS-224`–`226`), its outer
+  block-focused state shall participate in page arrow navigation and the page
+  arrow trail (`FR-SECTION-134`), while its entered state shall capture arrow
+  keys inside the block without advancing or invoking the page arrow trail
+  until `Escape` returns focus to the outer block-focused level.
 
 ### Contents panel
 
@@ -1533,3 +1551,19 @@ block's text and labels as `FR-SECTION-124` says.
   focus and after visiting another offset, asserting zero transient offset-0
   states and zero 20 ms stale-selection jumps; verified in the running app on
   the "All features" page in Chromium and Firefox.
+- `FR-SECTION-143` — `PageSections.selection.browser.test.ts` renders every
+  opaque block type (canvas, image, link, table, checklist, canvas/table/
+  checklist/error/draft views, and an unknown placeholder), selects across them
+  with `Ctrl+A` and range selection, and asserts each opaque block shows
+  `data-in-selection` with the translucent `Highlight` tint (preserved under
+  emulated `forced-colors: active`) and no focus outline, and removes the tint
+  when collapsed while focused blocks show their focus outline/border without
+  the selection tint (`blockSelection.ts`, `PageBlockRenderer.svelte`,
+  `ImageBlock.svelte`, `page-blocks.css`, `canvas.css`, `table.css`,
+  `link-block.css`, `image-block.css`).
+- `FR-SECTION-144` — `PageSections.navigation.browser.test.ts` navigates from
+  adjacent text onto a canvas and a canvas view via arrow keys (outer level),
+  enters via `Enter`, pans with opposite arrow keys (`ArrowRight`/`ArrowLeft`,
+  `ArrowDown`/`ArrowUp`) without triggering `arrowTrail` or escaping the
+  canvas, exits via `Escape` to outer focus, and arrows back out to adjacent
+  text (`arrowTrail.ts`, `CanvasBlock.svelte`, `canvasKeyboard.ts`).

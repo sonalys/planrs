@@ -94,6 +94,51 @@
   min-height: 1lh;
 }
 
+.page-block-content {
+  position: relative;
+}
+
+/* FR-SECTION-143, DR-0086: uniform translucent Highlight tint across every
+   opaque block wholly covered by a page selection, matching ImageBlock
+   (FR-IMAGE-042) and strictly distinct from focus outlines/borders. */
+.page-block-content[data-in-selection] {
+  isolation: isolate;
+}
+
+.page-block-content[data-in-selection]::selection,
+.page-block-content[data-in-selection] ::selection {
+  background-color: transparent;
+}
+
+.page-block-content[data-in-selection]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border-radius: 6px;
+  background: color-mix(in srgb, Highlight 60%, transparent);
+  forced-color-adjust: none;
+  pointer-events: none;
+}
+
+.canvas-block > .page-block-content[data-in-selection]::after {
+  border-radius: 8px;
+}
+
+.link-section-block > .page-block-content[data-in-selection]::after {
+  inset: 4px 0;
+  border-radius: 8px;
+}
+
+/* FR-SECTION-143: focused checklist block draws its focus outline on the
+   block container so individual checklist rows keep outline: none
+   (FR-CHECK-009) while remaining clearly distinct from selection tinting. */
+.checklist-block > .page-block-content:focus-within:not([data-in-selection]) {
+  border-radius: 6px;
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
 /* Re-bind a view to another source (FR-SECTION-020, FR-SECTION-128).
    Keep a subtle resting affordance so writers can spot live view controls
    without hovering first. */
@@ -437,11 +482,17 @@
   cursor: pointer;
 }
 
-.view-source-draft:hover,
-.view-source-draft:focus-visible {
+.view-source-draft:hover {
   background: var(--hover);
   color: var(--text);
-  outline: none;
+}
+
+.view-source-draft:focus-visible {
+  border-color: var(--accent);
+  background: var(--hover);
+  color: var(--text);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* FR-SECTION-081: why a view has nothing to show. */
@@ -472,6 +523,31 @@
 
 .block-placeholder-remove {
   flex: none;
+}
+
+.page-block-content:not([data-in-selection]) > .block-placeholder:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.block-placeholder-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .checklist-block > .page-block-content:focus-within:not([data-in-selection]),
+  .page-block-content:not([data-in-selection]) > .block-placeholder:focus-within,
+  .block-placeholder-remove:focus-visible,
+  .view-source-draft:focus-visible,
+  .view-source-link:focus-visible,
+  .view-open-source:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .view-source-draft:focus-visible {
+    border-color: Highlight;
+  }
 }
 
 .check-row-content > .block-placeholder {

@@ -506,6 +506,29 @@ div.table-column-button:hover {
   outline-offset: -2px;
 }
 
+/* FR-SECTION-143: focused table block highlights its frame border alongside
+   the focused cell/header outline, strictly distinct from the selection tint. */
+.table-block > .page-block-content:not([data-in-selection]) .data-table:focus-within {
+  border-color: var(--accent);
+}
+
+.table-block > .page-block-content[data-in-selection] .table-cell:focus,
+.table-block > .page-block-content[data-in-selection] .table-column-button:focus-visible {
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  .table-block > .page-block-content:not([data-in-selection]) .data-table:focus-within {
+    border-color: Highlight;
+  }
+
+  .table-cell:focus,
+  .table-column-button:focus-visible,
+  .data-table-wrap.is-scrollable:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
 /* Cell-level presence: a remote viewer has this cell focused without editing
    it. Text selections inside the cell render their own overlays instead. */
 .table-cell.remote-cell-focus:not(.is-editing) {

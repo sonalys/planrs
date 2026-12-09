@@ -147,11 +147,6 @@
      * when the viewer has no such position.
      */
     onblockend?: () => boolean
-    /**
-     * FR-CANVAS-155: a writer's Enter adds an empty text block below the
-     * canvas. Left out for a viewer who may not write the page.
-     */
-    onenter?: () => void
     linkForm?: Snippet
     /**
      * FR-CANVAS-130: what a linked typed value is shown and edited with:
@@ -227,7 +222,6 @@
     onpointer,
     onexit,
     onblockend,
-    onenter,
     linkForm,
     values = { documents: [] },
     onvalue,
@@ -264,6 +258,8 @@
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
   let editing = $state<CanvasEditingState | null>(null)
   let expanded = $state(false)
+  /** FR-CANVAS-224: true while the viewer has entered the canvas (arrows captured). */
+  let entered = $state(false)
   let editingValue = $state<DocumentId | null>(null)
   let nextPanelCollapsed = $state(false)
   let feedback = $state<string | null>(null)
@@ -309,6 +305,7 @@
       menu = null
       const picked = request.ids.filter((id) => drawn.has(id))
       selection = withGroups(objects, picked)
+      if (picked.length > 0) entered = true
       if (request.reveal) {
         revealSelection()
         return
@@ -338,6 +335,7 @@
     if (bounds) {
       moveView(revealViewport(viewport, bounds, viewSize, 32, covered))
     }
+    if (ids.length > 0) entered = true
     surface?.focus({ preventScroll: true })
   }
 
@@ -425,6 +423,35 @@
   function moveView(next: Viewport): void {
     following = null
     setViewport(next)
+  }
+
+  /** FR-CANVAS-225: pan the viewport by screen-pixel deltas. */
+  function panBy(dx: number, dy: number): void {
+    moveView({ ...viewport, x: viewport.x + dx, y: viewport.y + dy })
+  }
+
+  /** FR-CANVAS-224: leaving the canvas block clears the entered state. */
+  function handleRootFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget
+    if (next instanceof Node && root?.contains(next)) return
+    if (!expanded) entered = false
+  }
+
+  function handleSurfacePointerDownCapture(event: PointerEvent): void {
+    // Non-touch presses inside the canvas enter it immediately so arrow keys
+    // stay captured until Escape (FR-CANVAS-224). Single-finger touch may still
+    // become a page scroll (FR-CANVAS-153), so touch enters on pointerup.
+    if (event.pointerType !== 'touch') entered = true
+  }
+
+  function handleSurfacePointerUp(event: PointerEvent): void {
+    gestures.handlePointerUp(event)
+    if (
+      event.pointerType === 'touch' &&
+      root?.contains(document.activeElement)
+    ) {
+      entered = true
+    }
   }
 
   // FR-CANVAS-064: the others can see, and follow, where this viewer looks.
@@ -626,6 +653,11 @@
     getSurface: () => surface,
     getCanWrite: () => canWrite,
     getExpanded: () => expanded,
+    getEntered: () => entered,
+    setEntered: (next) => {
+      entered = next
+    },
+    panBy,
     getTool: () => tool,
     setTool: (next) => {
       tool = next
@@ -687,7 +719,6 @@
     toggleExpanded,
     getOnExit: () => onexit,
     getOnBlockEnd: () => onblockend,
-    getOnEnter: () => onenter,
     getOnPasteFiles: () => onpastefiles,
     getOnPasteLink: () => onpastelink,
   })
@@ -759,6 +790,7 @@
     tool = next
     hover = null
     if (next !== 'select') selection = []
+    entered = true
     surface?.focus({ preventScroll: true })
   }
 
@@ -854,6 +886,7 @@
     dot: number | null = null,
   ): void {
     if (!canWrite) return
+    entered = true
     if (hit && !selection.includes(hit.id)) selection = grouped([hit.id])
     if (selection.length === 0) return
     tool = 'select'
@@ -1117,12 +1150,14 @@
   }
 
   function zoomBy(direction: 1 | -1): void {
+    entered = true
     moveView(
       zoomAt(viewport, gestures.viewCenter(), stepZoom(viewport.zoom, direction)),
     )
   }
 
   function resetZoom(): void {
+    entered = true
     moveView(zoomAt(viewport, gestures.viewCenter(), 1))
   }
 
@@ -1151,6 +1186,7 @@
     const timing = { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
     menu = null
     if (!expanded) {
+      entered = true
       expanded = true
       await tick()
       if (destroyed) return
@@ -1229,9 +1265,11 @@
     class:read-only={!canWrite}
     class:following={followed !== null}
     data-canvas={sectionId}
+    data-canvas-entered={entered || expanded ? '' : undefined}
     style:--canvas-inverse={1 / viewport.zoom}
     style:--canvas-follow={followed?.color}
     onkeydown={keyboard.handleRootKeydown}
+    onfocusout={handleRootFocusOut}
   >
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
@@ -1244,15 +1282,17 @@
       role="application"
       aria-label="Canvas"
       aria-roledescription="canvas"
+      aria-describedby={`${uid}-key-hint`}
       data-tool={tool}
       style:--canvas-grid={`${(viewport.zoom < 0.5 ? GRID * 5 : GRID) * viewport.zoom}px`}
       style:--canvas-grid-x={`${viewport.x}px`}
       style:--canvas-grid-y={`${viewport.y}px`}
       use:wheelAction
       use:twoFingersAction
+      onpointerdowncapture={handleSurfacePointerDownCapture}
       onpointerdown={gestures.handlePointerDown}
       onpointermove={gestures.handlePointerMove}
-      onpointerup={gestures.handlePointerUp}
+      onpointerup={handleSurfacePointerUp}
       onpointercancel={gestures.handlePointerCancel}
       onpointerleave={gestures.leavePointer}
       onauxclickcapture={gestures.handleAuxClick}
@@ -1550,6 +1590,11 @@
       {/if}
     {/if}
 
+    <span id={`${uid}-key-hint`} class="visually-hidden">
+      {entered || expanded
+        ? 'Inside canvas; use arrow keys to pan or move selection, press Escape to exit.'
+        : 'Press Enter to enter the canvas; use arrow keys to move between blocks.'}
+    </span>
     {@render linkForm?.()}
   </div>
 </div>
