@@ -14,7 +14,6 @@ import {
 import {
   computeFlowLayout,
   FLOW_GRID_SIZE,
-  LOOP_PORT_Y,
   NODE_PORT_Y,
 } from '@/lib/models/automations/flowLayout'
 import FlowCanvas from './FlowCanvas.svelte'
@@ -231,22 +230,23 @@ function buildSampleGraph() {
   )
   graph = connectPorts(graph, c2.nodeId, 'out', gate.nodeId, 'in:1', VALUES)
 
-  const loop = must(
-    addNode(graph, 'for_each', { afterNodeId: triggerId, values: VALUES }),
+  const setAction = must(
+    addNode(graph, 'set', { afterNodeId: triggerId, values: VALUES }),
   )
   graph = connectPorts(
-    loop.graph,
+    setAction.graph,
     gate.nodeId,
     'out',
-    loop.nodeId,
+    setAction.nodeId,
     'gate',
     VALUES,
   )
+  const mapList = must(addNode(graph, 'map_list', { values: VALUES }))
   graph = updateNode(
-    graph,
-    loop.nodeId,
+    mapList.graph,
+    mapList.nodeId,
     (node) =>
-      node.kind === 'for_each'
+      node.kind === 'map_list'
         ? {
             ...node,
             list: {
@@ -254,7 +254,6 @@ function buildSampleGraph() {
               ref: {
                 kind: 'page_value',
                 attrs: { doc: DOC, block: TABLE_BLOCK },
-                of: 'removed',
               },
             },
           }
@@ -262,7 +261,7 @@ function buildSampleGraph() {
     VALUES,
   )
   const inner = must(
-    addNode(graph, 'set', { parentLoopId: loop.nodeId, values: VALUES }),
+    addNode(graph, 'math', { parentLoopId: mapList.nodeId, values: VALUES }),
   )
   graph = inner.graph
 
@@ -271,7 +270,8 @@ function buildSampleGraph() {
   return {
     graph,
     triggerId,
-    loopId: loop.nodeId,
+    loopId: setAction.nodeId,
+    mapId: mapList.nodeId,
     innerId: inner.nodeId,
     trigger2Id: trig2.nodeId,
   }
@@ -337,7 +337,8 @@ describe('FlowCanvas', () => {
       container.querySelectorAll('[data-category="logic_gate"]').length,
     ).toBe(1)
     expect(screen.getByText('Match All')).toBeInTheDocument()
-    expect(screen.getByText('Read-only items')).toBeInTheDocument()
+    // Compact Map List card renders without inline dashed loop container chrome (FR-AUTO-261)
+    expect(container.querySelector('.flow-loop-container')).toBeNull()
 
     // Floating trailing `+ Add step` button is removed now that pulling wires creates blocks
     expect(container.querySelectorAll('.flow-add-step-btn')).toHaveLength(0)
@@ -392,14 +393,10 @@ describe('FlowCanvas', () => {
       expect.any(Object),
     )
 
-    // Inside For-Each container -> nested For Each must be disabled by construction
-    await fireEvent.click(
-      screen.getByRole('button', { name: /Add step inside Each item/ }),
-    )
-    const innerDialog = screen.getByRole('dialog', { name: 'Add step' })
+    // Toolbar does not offer retired For Each Loop (`DR-0087`)
     expect(
-      within(innerDialog).getByRole('button', { name: /For Each Loop/ }),
-    ).toHaveAttribute('aria-disabled', 'true')
+      screen.queryByRole('button', { name: /For Each/i }),
+    ).toBeNull()
   })
 
   // Floating trailing `+ Add step` button stays omitted on both empty and configured Triggers (users pull wires or use Block Add Bar).
@@ -492,14 +489,14 @@ describe('FlowCanvas', () => {
       expect(handlers.onselect).toHaveBeenCalledWith(movedCell.dataset.nodeId)
     }
 
-    // Floating Block Add Bar buttons + corner keycaps (1-8)
+    // Floating Block Add Bar buttons + corner keycaps (1-7)
     const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
     expect(
       within(blockBar).getByRole('button', { name: 'Add Trigger' }),
     ).toHaveTextContent('1')
     expect(
       within(blockBar).getByRole('button', { name: 'Add Plugin' }),
-    ).toHaveTextContent('8')
+    ).toHaveTextContent('7')
 
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Trigger' }),
@@ -585,33 +582,9 @@ describe('FlowCanvas', () => {
       clientY: 127,
     })
 
-    // Inner For-Each body cards cannot be dragged out of their container
-    handlers.onmovenode.mockClear()
-    const innerCell = container.querySelector<HTMLElement>(
-      `[data-node-id="${innerId}"]`,
-    )
-    const innerHeader =
-      innerCell?.querySelector<HTMLElement>('.flow-node-header')
-    if (!innerHeader) throw new Error('expected inner loop card header')
-    expect(innerHeader).not.toHaveClass('draggable')
+    // Inner Map List cards are not rendered on the root canvas (they live inside their own Hero-expanded scope)
+    expect(container.querySelector(`[data-node-id="${innerId}"]`)).toBeNull()
     expect(header).toHaveClass('draggable')
-    await fireEvent.pointerDown(innerHeader, {
-      button: 0,
-      pointerId: 2,
-      clientX: 100,
-      clientY: 100,
-    })
-    await fireEvent.pointerMove(surface, {
-      pointerId: 2,
-      clientX: 180,
-      clientY: 180,
-    })
-    await fireEvent.pointerUp(surface, {
-      pointerId: 2,
-      clientX: 180,
-      clientY: 180,
-    })
-    expect(handlers.onmovenode).not.toHaveBeenCalled()
   })
 
   // DR-0077: Pull-to-spawn from a data input port (drag out to empty canvas) AND click on
@@ -1040,7 +1013,7 @@ describe('FlowCanvas', () => {
       `${NODE_PORT_Y}px`,
     )
     expect(loopEl?.style.getPropertyValue('--flow-port-y')).toBe(
-      `${LOOP_PORT_Y}px`,
+      `${NODE_PORT_Y}px`,
     )
 
     // 2 bool (`When`) markers + 1 red error marker + 7 per-type data markers (text, number, boolean, time, list, object, default)
@@ -1238,7 +1211,7 @@ describe('FlowCanvas', () => {
         },
       })
 
-      // 1. FR-AUTO-244: delete button lives in `.flow-node-floating-actions` above card, NOT inline inside `.flow-node-header`
+      // 1. FR-AUTO-244: delete button lives in `.flow-node-floating-actions` trail under card, NOT inline inside `.flow-node-header`
       const compCard = container.querySelector<HTMLElement>(
         `[data-node-id="${CSS.escape(comp.nodeId)}"]`,
       )
@@ -1680,41 +1653,90 @@ describe('FlowCanvas', () => {
     expect(world.style.transform).not.toBe(beforeMidPan)
   })
 
-  // FR-AUTO-253, FR-AUTO-254: FlowCanvas renders anchored Start/End cards inside
-  // For Each and Map List (non-deletable) and filters Map List's + Add step palette
-  // to pure transforms/values while disabling actions & nested loops.
-  it('FR-AUTO-253, FR-AUTO-254: renders Start/End anchors and filters Map List + Add step palette', async () => {
-    let graph = createEmptyFlowGraph('Loop and Map canvas')
-    const addedLoop = addNode(graph, 'for_each', { values: VALUES })
-    if (!addedLoop) throw new Error('expected for_each')
-    graph = addedLoop.graph
-    const wiredLoop = spawnValueForPort(
-      graph,
-      addedLoop.nodeId,
+  // FR-AUTO-254, FR-AUTO-261, FR-AUTO-262, FR-AUTO-265:
+  // Compact Map List card gates opening via aria-disabled="true" until item shape
+  // is known, renders Hero-expanded canvas with accessible breadcrumbs, non-deletable
+  // Each item / Mapped item / Input anchors, remote "editing inside" avatars, and
+  // allows nested Map List while disabling side-effect actions inside Map scope.
+  it('FR-AUTO-261, FR-AUTO-262, FR-AUTO-265: renders compact shape-gated Map List card, Hero-expanded anchors & breadcrumbs, and scoped presence', async () => {
+    let graph = createEmptyFlowGraph('Hero Map canvas')
+    const emptyMap = addNode(graph, 'map_list', { values: VALUES })
+    if (!emptyMap) throw new Error('expected empty map_list')
+    graph = emptyMap.graph
+
+    const wiredMapRes = addNode(graph, 'map_list', { values: VALUES })
+    if (!wiredMapRes) throw new Error('expected wired map_list')
+    const wiredList = spawnValueForPort(
+      wiredMapRes.graph,
+      wiredMapRes.nodeId,
       'list',
       { kind: 'page_value', attrs: { doc: DOC, block: TABLE_BLOCK } },
       undefined,
       VALUES,
     )
-    if (!wiredLoop) throw new Error('expected Expenses list value')
-    graph = wiredLoop.graph
+    if (!wiredList) throw new Error('expected Expenses list value')
+    // Attach a pass-through outer value via `pass:__add__` -> spawns separate Input block (`FR-AUTO-262`)
+    const statusSrc = addNode(wiredList.graph, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      values: VALUES,
+    })
+    if (!statusSrc) throw new Error('expected status value')
+    graph = connectPorts(
+      statusSrc.graph,
+      statusSrc.nodeId,
+      'out',
+      wiredMapRes.nodeId,
+      'pass:__add__',
+      VALUES,
+    )
 
-    const addedMap = addNode(graph, 'map_list', { values: VALUES })
-    if (!addedMap) throw new Error('expected map_list')
-    graph = addedMap.graph
-
-    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const rootLayout = computeFlowLayout(graph, VALUES, CATALOG)
+    const onopenmap = vi.fn()
+    const onclosemap = vi.fn()
+    const onjumptoscope = vi.fn()
     const onremovenode = vi.fn()
-    const { container } = render(FlowCanvas, {
+    const { container, rerender } = render(FlowCanvas, {
       graph,
-      layout,
+      layout: rootLayout,
       values: VALUES,
       catalog: CATALOG,
       problemsByNode: {},
       collisionNodeIds: new Set<string>(),
-      selectedNodeId: addedMap.nodeId,
+      selectedNodeId: wiredMapRes.nodeId,
       canEdit: true,
+      mapStack: [],
+      remotePointers: [
+        {
+          clientId: 7,
+          name: 'Ada',
+          color: '#2563eb',
+          x: 100,
+          y: 100,
+          scope: wiredMapRes.nodeId,
+        },
+        {
+          clientId: 8,
+          name: 'Bob',
+          color: '#16a34a',
+          x: 120,
+          y: 120,
+        },
+      ],
+      remoteViews: [
+        {
+          clientId: 7,
+          name: 'Ada',
+          color: '#2563eb',
+          x: 200,
+          y: 150,
+          zoom: 1,
+          scope: wiredMapRes.nodeId,
+        },
+      ],
       onselect: vi.fn(),
+      onopenmap,
+      onclosemap,
+      onjumptoscope,
       onaddstep: vi.fn(),
       onaddtrigger: vi.fn(),
       oninsertstep: vi.fn(),
@@ -1725,43 +1747,136 @@ describe('FlowCanvas', () => {
       ontidy: vi.fn(),
     })
 
-    // Both containers render with Start and End anchors, all non-deletable
+    // 1. Fresh empty Map List disables Open via aria-disabled="true" + tooltip on the button (and no top error banner)
+    const emptyMapEl = container.querySelector<HTMLElement>(
+      `[data-node-id="${emptyMap.nodeId}"]`,
+    )
+    if (!emptyMapEl) throw new Error('expected empty Map List card')
+    const emptyOpenBtn = within(emptyMapEl).getByRole('button', { name: /Open/ })
+    expect(emptyOpenBtn).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      emptyMapEl.querySelector('.flow-map-open-tooltip')?.textContent?.trim(),
+    ).toBe('Connect a list first')
+    await fireEvent.click(emptyOpenBtn)
+    expect(onopenmap).not.toHaveBeenCalled()
+    expect(container.querySelector('.flow-wire-notice')).toBeNull()
+
+    // 2. Wired Map List enables Open, shows Ada's "editing inside" avatar, and hides Ada's inner pointer from root canvas
+    const wiredMapEl = container.querySelector<HTMLElement>(
+      `[data-node-id="${wiredMapRes.nodeId}"]`,
+    )
+    if (!wiredMapEl) throw new Error('expected wired Map List card')
+    expect(
+      wiredMapEl.querySelector('[data-map-inside-editor="Ada"]'),
+    ).not.toBeNull()
+    expect(container.querySelector('[data-flow-pointer="Ada"]')).toBeNull()
+    expect(container.querySelector('[data-flow-pointer="Bob"]')).not.toBeNull()
+
+    const wiredOpenBtn = within(wiredMapEl).getByRole('button', { name: /Open/ })
+    expect(wiredOpenBtn).not.toHaveAttribute('aria-disabled', 'true')
+    await fireEvent.click(wiredOpenBtn)
+    expect(onopenmap).toHaveBeenCalledWith(wiredMapRes.nodeId)
+
+    // 3. Inside expanded Hero Map Canvas: breadcrumb nav, Back/Close, non-deletable Each item / Mapped item / Input anchors, Ada's pointer visible
+    const innerLayout = computeFlowLayout(
+      graph,
+      VALUES,
+      CATALOG,
+      wiredMapRes.nodeId,
+    )
+    await rerender({
+      graph,
+      layout: innerLayout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: null,
+      canEdit: true,
+      mapStack: [wiredMapRes.nodeId],
+      remotePointers: [
+        {
+          clientId: 7,
+          name: 'Ada',
+          color: '#2563eb',
+          x: 100,
+          y: 100,
+          scope: wiredMapRes.nodeId,
+        },
+        {
+          clientId: 8,
+          name: 'Bob',
+          color: '#16a34a',
+          x: 120,
+          y: 120,
+        },
+      ],
+      remoteViews: [],
+      onselect: vi.fn(),
+      onopenmap,
+      onclosemap,
+      onjumptoscope,
+      onaddstep: vi.fn(),
+      onaddtrigger: vi.fn(),
+      oninsertstep: vi.fn(),
+      onconnectports: vi.fn(),
+      ondisconnectedge: vi.fn(),
+      onremovenode,
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+    })
+
+    const breadcrumbNav = screen.getByRole('navigation', { name: 'Map scope' })
+    expect(breadcrumbNav.querySelector('[aria-current="page"]')).not.toBeNull()
+    expect(container.querySelector('[data-flow-pointer="Ada"]')).not.toBeNull()
+    expect(container.querySelector('[data-flow-pointer="Bob"]')).toBeNull()
+
+    // Anchors: Each item (start), Mapped item (end), and separate Input block (input) — all non-deletable
     const anchors = container.querySelectorAll<HTMLElement>('.flow-node-anchor')
-    expect(anchors).toHaveLength(4)
+    expect(anchors).toHaveLength(3)
     for (const anchor of anchors) {
       expect(anchor.querySelector('.flow-node-floating-delete')).toBeNull()
       await fireEvent.keyDown(anchor, { key: 'Delete' })
     }
     expect(onremovenode).not.toHaveBeenCalled()
 
-    // For Each Loop Start exposes dynamic #Amount column output
+    // Dynamic #Amount column output is exposed on Each item
     expect(
       container.querySelector(
         `.flow-node-anchor[data-anchor="start"] [data-port-id="col_out:${AMOUNT_COL}"]`,
       ),
     ).not.toBeNull()
 
-    // Clicking `+ Add step` inside Map List enables pure transforms and disables actions/nested loops
-    const mapEl = container.querySelector<HTMLElement>(
-      `[data-node-id="${addedMap.nodeId}"]`,
-    )
-    if (!mapEl) throw new Error('expected Map List container')
+    // Toolbar inside Map scope disables Trigger & Action, allows nested Map List & If / Else in Transform palette
+    expect(
+      screen.getByRole('button', { name: 'Add Trigger' }),
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Add Action' }),
+    ).toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(
-      within(mapEl).getByRole('button', { name: /Add step/ }),
+      screen.getByRole('button', { name: 'Add Transform' }),
     )
     const palette = screen.getByRole('dialog', { name: 'Add step' })
+    expect(palette.style.maxHeight).not.toBe('')
     expect(
       within(palette).getByRole('button', { name: /Text Transform/ }),
     ).not.toHaveAttribute('aria-disabled', 'true')
     expect(
-      within(palette).getByRole('button', { name: /Set Value/ }),
-    ).toHaveAttribute('aria-disabled', 'true')
-    expect(
-      within(palette).getByRole('button', { name: /For Each Loop/ }),
-    ).toHaveAttribute('aria-disabled', 'true')
+      within(palette).getByRole('button', { name: /^If \/ Else/ }),
+    ).not.toHaveAttribute('aria-disabled', 'true')
     expect(
       within(palette).getByRole('button', { name: /^Map List/ }),
-    ).toHaveAttribute('aria-disabled', 'true')
+    ).not.toHaveAttribute('aria-disabled', 'true')
+
+    // Clicking root breadcrumb jumps to scope 0; Back/Close calls onclosemap
+    await fireEvent.keyDown(document, { key: 'Escape' }) // dismisses palette
+    await fireEvent.click(
+      within(breadcrumbNav).getByRole('button', { name: /Flow/ }),
+    )
+    expect(onjumptoscope).toHaveBeenCalledWith(0)
+    await fireEvent.click(screen.getByRole('button', { name: /Back/ }))
+    expect(onclosemap).toHaveBeenCalled()
   })
 
   // FR-AUTO-257, FR-AUTO-258, FR-AUTO-260

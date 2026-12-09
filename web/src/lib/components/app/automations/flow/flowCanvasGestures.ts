@@ -121,7 +121,7 @@ export function bridgeStepsBetween(
   const fromNode = graph.nodes[fromNodeId]
   const toNode = graph.nodes[toNodeId]
   if (!fromNode || !toNode) return null
-  if (fromNode.parentLoopId || toNode.parentLoopId) return null
+  if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) return null
 
   let srcRef: ValueRef | null = null
   if (
@@ -130,6 +130,52 @@ export function bridgeStepsBetween(
     fromPortId === 'out'
   ) {
     srcRef = fromNode.ref
+  } else if (fromNode.kind === 'loop_start') {
+    const parent = graph.nodes[fromNode.parentLoopId]
+    const itemName = parent?.kind === 'map_list' ? parent.itemName || 'item' : 'item'
+    if (fromPortId === 'item') {
+      srcRef = { kind: 'item_field', item: itemName, loopId: fromNode.parentLoopId }
+    } else if (fromPortId.startsWith('field_out:')) {
+      srcRef = {
+        kind: 'item_field',
+        item: itemName,
+        field: fromPortId.slice('field_out:'.length),
+        loopId: fromNode.parentLoopId,
+      }
+    } else if (fromPortId.startsWith('col_out:')) {
+      srcRef = {
+        kind: 'item_field',
+        item: itemName,
+        column: fromPortId.slice('col_out:'.length),
+        loopId: fromNode.parentLoopId,
+      }
+    } else {
+      return null
+    }
+  } else if (fromNode.kind === 'map_input') {
+    if (fromPortId === 'out') {
+      srcRef = {
+        kind: 'map_input',
+        mapNodeId: fromNode.parentLoopId,
+        inputId: fromNode.inputId,
+      }
+    } else if (fromPortId.startsWith('field_out:')) {
+      srcRef = {
+        kind: 'map_input',
+        mapNodeId: fromNode.parentLoopId,
+        inputId: fromNode.inputId,
+        field: fromPortId.slice('field_out:'.length),
+      }
+    } else if (fromPortId.startsWith('col_out:')) {
+      srcRef = {
+        kind: 'map_input',
+        mapNodeId: fromNode.parentLoopId,
+        inputId: fromNode.inputId,
+        column: fromPortId.slice('col_out:'.length),
+      }
+    } else {
+      return null
+    }
   } else if (fromNode.kind === 'map_list' && fromPortId === 'out') {
     srcRef = { kind: 'transform_output', nodeId: fromNode.id }
   } else if (fromNode.kind === 'transform') {
@@ -166,9 +212,12 @@ export function bridgeStepsBetween(
   const isGateTarget =
     toNode.kind === 'set' ||
     toNode.kind === 'append' ||
-    toNode.kind === 'for_each' ||
     toNode.kind === 'call' ||
     (toNode.kind === 'transform' && toNode.config.kind === 'plugin_query')
+  const isConditionalWhenTarget =
+    toNode.kind === 'transform' &&
+    toNode.config.kind === 'conditional' &&
+    toPortId === 'when'
   const isValidBoolTarget =
     (toNode.kind === 'logic_gate' &&
       (toPortId === 'in:add' || /^in:\d+$/.test(toPortId)) &&
@@ -177,7 +226,8 @@ export function bridgeStepsBetween(
         toPortId === 'in:add' &&
         incomingBoolEdges(graph, toNode.id).length >= 1
       )) ||
-    (isGateTarget && toPortId === 'gate')
+    isConditionalWhenTarget ||
+    (!toNode.parentLoopId && isGateTarget && toPortId === 'gate')
   if (!isValidBoolTarget) return null
 
   const sourceType = resolveValueRefType(srcRef, graph, values, catalog)
@@ -187,7 +237,7 @@ export function bridgeStepsBetween(
     {
       targetPortKind: 'bool',
       laneIsFormula: false,
-      inLoop: false,
+      inMapList: Boolean(toNode.parentLoopId),
       values,
       sourceRef: srcRef,
       graph,
@@ -233,7 +283,6 @@ function sharedBridgeBlockReason(
     toNode.kind === 'logic_gate' ||
     ((toNode.kind === 'set' ||
       toNode.kind === 'append' ||
-      toNode.kind === 'for_each' ||
       toNode.kind === 'call' ||
       (toNode.kind === 'transform' && toNode.config.kind === 'plugin_query')) &&
       toPortId === 'gate')
@@ -413,6 +462,7 @@ export interface FlowCanvasGestureHost {
   getCatalog: () => PluginCatalog | null
   canEdit: () => boolean
   isFormula: () => boolean
+  isInMapScope?: () => boolean
   atNodeLimit: () => boolean
   isFollowing: () => boolean
   hasInsertBridge: () => boolean
@@ -452,6 +502,7 @@ export interface FlowCanvasGestureHost {
   onTidy: () => void
   onPointer?: (point: { x: number; y: number } | null) => void
   onStopFollow?: () => void
+  onCloseMap?: () => void
   openFilteredPalette: (
     filterKinds: readonly AddableNodeKind[],
     toolbarBtn: 'transform' | 'action' | 'plugin',
@@ -662,7 +713,7 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     if (
       !spaceHeld &&
       target.closest(
-        '.flow-node, .flow-loop-container, .flow-port, button, .flow-canvas-bottom-bar',
+        '.flow-node, .flow-port, button, .flow-canvas-bottom-bar',
       )
     ) {
       return
@@ -1358,6 +1409,11 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         host.onSelect(null)
         return
       }
+      if (host.isInMapScope?.() && !isEditableCanvasTarget(event.target)) {
+        event.preventDefault()
+        host.onCloseMap?.()
+        return
+      }
       return
     }
 
@@ -1449,10 +1505,11 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     }
 
     const isFormula = host.isFormula()
+    const inMapScope = host.isInMapScope?.() ?? false
     const atNodeLimit = host.atNodeLimit()
 
     if (event.key === '1') {
-      if (!isFormula && !atNodeLimit) {
+      if (!isFormula && !inMapScope && !atNodeLimit) {
         event.preventDefault()
         host.onAddTrigger()
       }
@@ -1477,19 +1534,17 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
         host.openFilteredPalette(TRANSFORM_PALETTE_KINDS, 'transform')
       }
     } else if (event.key === '6') {
-      if (!atNodeLimit) {
+      if (!inMapScope && !atNodeLimit) {
         event.preventDefault()
         host.openFilteredPalette(ACTION_PALETTE_KINDS, 'action')
       }
     } else if (event.key === '7') {
       if (!isFormula && !atNodeLimit) {
         event.preventDefault()
-        host.onAddStep('for_each')
-      }
-    } else if (event.key === '8') {
-      if (!isFormula && !atNodeLimit) {
-        event.preventDefault()
-        host.openFilteredPalette(PLUGIN_PALETTE_KINDS, 'plugin')
+        host.openFilteredPalette(
+          inMapScope ? ['plugin_query'] : PLUGIN_PALETTE_KINDS,
+          'plugin',
+        )
       }
     }
   }

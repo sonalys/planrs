@@ -495,6 +495,17 @@ fn exec_actions(
                             location,
                         }
                     }
+                } else if !append
+                    && let Some(list @ Handle::List { fields, .. }) =
+                        automation.context.get(&target_name)
+                    && let Some(block) = list.table_block()
+                    && let Some(location) = list.members_location()
+                {
+                    PlannedTarget::TableReplace {
+                        block: block.to_owned(),
+                        location,
+                        fields: fields.clone(),
+                    }
                 } else {
                     let slot = automation
                         .slot_at(&target_name)
@@ -610,6 +621,17 @@ fn exec_actions(
                                             block: block.to_owned(),
                                             location,
                                         }
+                                    }
+                                } else if !append
+                                    && let Some(list @ Handle::List { fields, .. }) =
+                                        automation.context.get(&target_name)
+                                    && let Some(block) = list.table_block()
+                                    && let Some(location) = list.members_location()
+                                {
+                                    PlannedTarget::TableReplace {
+                                        block: block.to_owned(),
+                                        location,
+                                        fields: fields.clone(),
                                     }
                                 } else {
                                     let slot = automation

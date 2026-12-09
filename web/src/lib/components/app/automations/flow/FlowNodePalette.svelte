@@ -29,7 +29,6 @@
       | 'condition'
       | 'logic_gate'
       | 'transform'
-      | 'loop'
       | 'action'
       | 'plugin'
     icon: FlowIconName
@@ -69,7 +68,15 @@
       category: 'transform',
       icon: 'transform',
       title: 'Map List',
-      description: 'Transform every item in a list with Map Start → steps → Map End.',
+      description: 'Transform every item in a list inside an expandable sub-canvas.',
+    },
+    {
+      kind: 'conditional',
+      group: 'Transforms',
+      category: 'transform',
+      icon: 'condition',
+      title: 'If / Else',
+      description: 'Return Then when a condition holds, or Else otherwise.',
     },
     {
       kind: 'filter_rows',
@@ -152,14 +159,6 @@
       description: 'Append a wired Item block onto a wired list property, cell, or checklist.',
     },
     {
-      kind: 'for_each',
-      group: 'Actions',
-      category: 'loop',
-      icon: 'loop',
-      title: 'For Each Loop',
-      description: 'Run actions for every row or entry in a table, checklist, or filter.',
-    },
-    {
       kind: 'plugin_query',
       group: 'Plugins',
       category: 'plugin',
@@ -206,6 +205,7 @@
   function iconForSpliceStep(step: InsertableStep): FlowIconName {
     switch (step.kind) {
       case 'condition':
+      case 'conditional':
         return 'condition'
       case 'logic_gate':
         return 'gate'
@@ -221,8 +221,6 @@
       case 'compose':
       case 'math':
         return 'transform'
-      case 'for_each':
-        return 'loop'
       case 'set':
         return 'set'
       case 'append':
@@ -240,6 +238,7 @@
       case 'value_source':
         return 'value'
       case 'condition':
+      case 'conditional':
         return 'condition'
       case 'logic_gate':
         return 'gate'
@@ -255,8 +254,6 @@
       case 'compose':
       case 'math':
         return 'transform'
-      case 'for_each':
-        return 'loop'
       case 'set':
         return 'set'
       case 'append':
@@ -268,7 +265,7 @@
   }
 
   function categoryVarForSpliceStep(step: InsertableStep): string {
-    return step.category === 'for_each' ? 'loop' : step.category
+    return step.category
   }
 </script>
 
@@ -381,7 +378,12 @@
 
   const position = $derived.by(() => {
     if (!anchorRect || typeof window === 'undefined') {
-      return { left: 24, top: 80 }
+      return {
+        left: 24,
+        top: 80 as number | null,
+        bottom: null as number | null,
+        maxHeight: 440,
+      }
     }
     const minLeft = boundsRect ? Math.max(12, Math.round(boundsRect.left) + 8) : 12
     const maxRight = boundsRect
@@ -391,18 +393,19 @@
     const maxBottom = boundsRect
       ? Math.min(window.innerHeight - 12, Math.round(boundsRect.bottom) - 8)
       : window.innerHeight - 12
-    const width = Math.min(340, Math.max(220, maxRight - minLeft))
-    const maxHeight = Math.min(440, Math.max(200, maxBottom - minTop))
-    const left = Math.max(minLeft, Math.min(anchorRect.left, maxRight - width))
-    const fitsBelow = anchorRect.bottom + maxHeight + 6 <= maxBottom
-    const fitsAbove = anchorRect.top - maxHeight - 6 >= minTop
-    const rawTop = fitsBelow
-      ? anchorRect.bottom + 6
-      : fitsAbove
-        ? anchorRect.top - maxHeight - 6
-        : maxBottom - maxHeight
-    const top = Math.max(minTop, Math.min(rawTop, maxBottom - maxHeight))
-    return { left, top }
+    const width = Math.min(320, Math.max(220, maxRight - minLeft))
+    const left = Math.max(minLeft, Math.min(Math.round(anchorRect.left), maxRight - width))
+    const spaceBelow = maxBottom - (anchorRect.bottom + 6)
+    const spaceAbove = anchorRect.top - 6 - minTop
+    if (spaceBelow >= 260 || spaceBelow >= spaceAbove) {
+      const top = Math.max(minTop, Math.round(anchorRect.bottom + 6))
+      const maxHeight = Math.min(440, Math.max(160, Math.round(maxBottom - top)))
+      return { left, top, bottom: null as number | null, maxHeight }
+    }
+    const minBottom = Math.max(12, Math.round(window.innerHeight - maxBottom))
+    const bottom = Math.max(minBottom, Math.round(window.innerHeight - anchorRect.top + 6))
+    const maxHeight = Math.min(440, Math.max(160, Math.round(anchorRect.top - 6 - minTop)))
+    return { left, top: null as number | null, bottom, maxHeight }
   })
 
   $effect(() => {
@@ -493,7 +496,9 @@
     tabindex="-1"
     aria-label={isSpliceMode ? 'Insert step on wire' : isDropMode ? 'Connect new block' : 'Add step'}
     style:left={`${position.left}px`}
-    style:top={`${position.top}px`}
+    style:top={position.top !== null ? `${position.top}px` : undefined}
+    style:bottom={position.bottom !== null ? `${position.bottom}px` : undefined}
+    style:max-height={`${position.maxHeight}px`}
     bind:this={panel}
     onpointerdown={(event) => event.stopPropagation()}
   >

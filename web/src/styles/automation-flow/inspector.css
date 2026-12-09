@@ -321,6 +321,11 @@
   cursor: pointer;
 }
 
+.flow-inspector button.secondary[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .flow-mode-tab[aria-pressed="true"],
 .flow-inspector button.secondary[aria-pressed="true"] {
   background: color-mix(in oklab, var(--accent) 12%, var(--page));

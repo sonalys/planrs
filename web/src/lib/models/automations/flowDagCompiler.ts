@@ -17,12 +17,11 @@ import {
   effectiveActionTarget,
   effectivePortSlot,
   findLoopEndNode,
-  findLoopStartNode,
   type FlowGraph,
   type FlowNode,
-  type ForEachNode,
   type GuardInputRef,
   logicGateInputEntries,
+  mapAncestorIds,
   nodeHasUpstreamTrigger,
   serializeFlowGraph,
   type SlotValue,
@@ -47,74 +46,6 @@ import {
   wrapCodeXml,
 } from './flowCompileCodec'
 
-/**
- * Resolves the compiled inner action order of a `ForEachNode` (`FR-AUTO-253`):
- * follows the `bool` execution chain starting from `loop_start:run`, excludes
- * anchored `loop_start`/`loop_end` nodes, and falls back to remaining inner
- * action nodes in `bodyNodeIds` order.
- */
-function orderedForEachActionIds(
-  loop: ForEachNode,
-  graph: FlowGraph,
-): string[] {
-  const ordered: string[] = []
-  const seen = new Set<string>()
-  const isInnerAction = (n: FlowNode | undefined): boolean =>
-    Boolean(
-      n &&
-        n.parentLoopId === loop.id &&
-        (n.kind === 'set' || n.kind === 'append' || n.kind === 'call'),
-    )
-
-  const startNode = findLoopStartNode(graph, loop.id)
-  if (startNode) {
-    const queue: string[] = []
-    const visitedWalk = new Set<string>([startNode.id])
-    for (const edge of graph.edges) {
-      if (
-        edge.kind === 'bool' &&
-        edge.fromNodeId === startNode.id &&
-        edge.fromPortId === 'run' &&
-        !visitedWalk.has(edge.toNodeId)
-      ) {
-        visitedWalk.add(edge.toNodeId)
-        queue.push(edge.toNodeId)
-      }
-    }
-    while (queue.length > 0) {
-      const cur = queue.shift()
-      if (cur === undefined) break
-      const cn = graph.nodes[cur]
-      if (!cn || cn.parentLoopId !== loop.id) continue
-      if (cn.kind === 'loop_start' || cn.kind === 'loop_end') continue
-      if (isInnerAction(cn) && !seen.has(cn.id)) {
-        seen.add(cn.id)
-        ordered.push(cn.id)
-      }
-      for (const edge of graph.edges) {
-        if (
-          edge.kind === 'bool' &&
-          edge.fromNodeId === cur &&
-          !visitedWalk.has(edge.toNodeId)
-        ) {
-          visitedWalk.add(edge.toNodeId)
-          queue.push(edge.toNodeId)
-        }
-      }
-    }
-  }
-
-  for (const bid of loop.bodyNodeIds) {
-    if (bid === loop.id || seen.has(bid)) continue
-    const bn = graph.nodes[bid]
-    if (isInnerAction(bn)) {
-      seen.add(bid)
-      ordered.push(bid)
-    }
-  }
-  return ordered
-}
-
 function compileActionNode(
   node: FlowNode,
   graph: FlowGraph,
@@ -132,24 +63,6 @@ function compileActionNode(
         kind: node.kind,
         target,
         value: compileSlotToXml(valueSlot, graph, catalog, values),
-      }
-    }
-    case 'for_each': {
-      const loop = node as ForEachNode
-      const nextVisited = new Set(visited)
-      nextVisited.add(loop.id)
-      const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
-      const actions = orderedForEachActionIds(loop, graph)
-        .filter((bid) => !nextVisited.has(bid))
-        .map((bid) => graph.nodes[bid])
-        .filter((n): n is FlowNode => Boolean(n))
-        .map((n) => compileActionNode(n, graph, values, catalog, nextVisited))
-        .filter((a): a is RuleActionDraft => a !== null)
-      return {
-        kind: 'for_each',
-        list: compileSlotToXml(listSlot, graph, catalog, values),
-        item: loop.item || 'item',
-        actions,
       }
     }
     case 'call': {
@@ -197,12 +110,7 @@ function compileActionNode(
 
 function isTopLevelAction(node: FlowNode | undefined): boolean {
   if (!node || node.parentLoopId) return false
-  return (
-    node.kind === 'set' ||
-    node.kind === 'append' ||
-    node.kind === 'for_each' ||
-    node.kind === 'call'
-  )
+  return node.kind === 'set' || node.kind === 'append' || node.kind === 'call'
 }
 
 function isTopLevelPluginQuery(node: FlowNode | undefined): boolean {
@@ -291,12 +199,22 @@ function collectInlineTransformIdsOfNode(node: FlowNode): string[] {
         collectSlotTransformIds(cfg.amount, out)
       } else if (cfg.kind === 'string_op') {
         collectSlotTransformIds(cfg.input, out)
+      } else if (cfg.kind === 'conditional') {
+        if (cfg.condition) {
+          for (const row of cfg.condition.rows) {
+            if (row.kind === 'compare') {
+              collectSlotTransformIds(row.left, out)
+              collectSlotTransformIds(row.right, out)
+            }
+          }
+        }
+        collectSlotTransformIds(cfg.whenTrue, out)
+        collectSlotTransformIds(cfg.whenFalse, out)
       } else if (cfg.kind === 'plugin_query') {
         for (const arg of cfg.args) collectSlotTransformIds(arg, out)
       }
       break
     }
-    case 'for_each':
     case 'map_list':
       collectSlotTransformIds(node.list, out)
       break
@@ -422,9 +340,7 @@ function collectConsumedPluginQueryGuards(
     for (const txId of collectInlineTransformIdsOfNode(node)) {
       enqueue(txId)
     }
-    if (node.kind === 'for_each') {
-      for (const bid of node.bodyNodeIds) enqueue(bid)
-    } else if (node.kind === 'map_list') {
+    if (node.kind === 'map_list') {
       const endNode = findLoopEndNode(graph, node.id)
       if (endNode) enqueue(endNode.id)
     }
@@ -571,23 +487,16 @@ interface EntryGroup {
   rootTargets: string[]
 }
 
-function collectActionWriteAndCallIds(
-  node: FlowNode,
-  graph: FlowGraph,
-): { writeNodeIds: string[]; callNodeIds: string[] } {
+function collectActionWriteAndCallIds(node: FlowNode): {
+  writeNodeIds: string[]
+  callNodeIds: string[]
+} {
   const writeNodeIds: string[] = []
   const callNodeIds: string[] = []
   if (node.kind === 'set' || node.kind === 'append') {
     writeNodeIds.push(node.id)
   } else if (node.kind === 'call') {
     callNodeIds.push(node.id)
-  } else if (node.kind === 'for_each') {
-    for (const bid of orderedForEachActionIds(node, graph)) {
-      const bn = graph.nodes[bid]
-      if (!bn) continue
-      if (bn.kind === 'set' || bn.kind === 'append') writeNodeIds.push(bn.id)
-      else if (bn.kind === 'call') callNodeIds.push(bn.id)
-    }
   }
   return { writeNodeIds, callNodeIds }
 }
@@ -883,9 +792,10 @@ function compileRulesModeDag(
         if (edge.kind !== 'data' || edge.fromNodeId !== cur) continue
         const toNode = graph.nodes[edge.toNodeId]
         if (!toNode) continue
-        const topTarget = toNode.parentLoopId
-          ? graph.nodes[toNode.parentLoopId]
-          : toNode
+        const topTargetId = toNode.parentLoopId
+          ? (mapAncestorIds(graph, toNode.id)[0] ?? toNode.parentLoopId)
+          : toNode.id
+        const topTarget = graph.nodes[topTargetId]
         if (!topTarget || topTarget.parentLoopId) continue
         if (
           topTarget.kind === 'condition' ||
@@ -1264,10 +1174,7 @@ function compileRulesModeDag(
       const tail = compileTargets(nextIds, nextPath, nextActive)
       const seq: IrAction[] = []
       if (compiled) {
-        const { writeNodeIds, callNodeIds } = collectActionWriteAndCallIds(
-          node,
-          graph,
-        )
+        const { writeNodeIds, callNodeIds } = collectActionWriteAndCallIds(node)
         seq.push({
           kind: 'action',
           action: compiled,

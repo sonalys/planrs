@@ -88,6 +88,7 @@ fn conditions_that_hold_run_every_action_in_order() {
                     value: Some(json!({ "type": "string", "value": "Done" })),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 },
                 Write {
                     document: None,
@@ -100,6 +101,7 @@ fn conditions_that_hold_run_every_action_in_order() {
                     })),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 },
             ]
         }
@@ -629,6 +631,7 @@ fn values_of_other_documents_are_read_and_written_where_they_are() {
                     value: Some(json!({ "type": "boolean", "value": true })),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 },
                 Write {
                     document: None,
@@ -637,6 +640,7 @@ fn values_of_other_documents_are_read_and_written_where_they_are() {
                     value: Some(json!({ "type": "integer", "value": 1 })),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 },
             ]
         }
@@ -1618,6 +1622,7 @@ fn an_object_variable_is_read_by_field_and_written_by_path() {
                     value: Some(json!({ "type": "integer", "value": 1 })),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 },
                 Write {
                     document: Some("e1".into()),
@@ -1626,6 +1631,7 @@ fn an_object_variable_is_read_by_field_and_written_by_path() {
                     value: Some(json!("Write spec (done)")),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 },
             ]
         }
@@ -1690,6 +1696,7 @@ fn expressions_read_the_value_before_the_change() {
                 value: Some(json!({ "type": "string", "value": "Draft → Ready" })),
                 append_entry: false,
                 replace_checklist: false,
+                replace_table: false,
             }]
         }
     );
@@ -2208,6 +2215,7 @@ fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
                     value: Some(json!({ "type": "integer", "value": 1 })),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 },
                 Write {
                     document: None,
@@ -2216,6 +2224,7 @@ fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
                     value: Some(json!("Plan (done)")),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 },
             ]
         }
@@ -2281,6 +2290,7 @@ fn a_write_to_a_blocks_field_keeps_its_kind() {
             value: Some(json!(3)),
             append_entry: false,
             replace_checklist: false,
+            replace_table: false,
         }
     );
     // An addition is refused when saved, also in each item of a list

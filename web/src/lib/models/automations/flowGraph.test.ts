@@ -14,11 +14,13 @@ import {
 import { compileFlowWithMap } from './flowCompile'
 import {
   addNode,
+  aggregatedProblemsForScope,
   aggregateOpsForType,
   availableDataPills,
   canAddNodeKind,
   canConnectPorts,
   canMoveActionNode,
+  canOpenMapList,
   changeOfsForParts,
   compactTypeLabel,
   compatibleDataPillsForPort,
@@ -30,11 +32,11 @@ import {
   deserializeFlowGraph,
   disconnectEdge,
   droppableStepsForPort,
-  effectiveActionTarget,
   errorHighlightsForGraph,
   type FlowGraph,
   findLoopEndNode,
   findLoopStartNode,
+  findMapInputNodes,
   flowTypeLabel,
   graphProblems,
   insertableStepsBetween,
@@ -47,16 +49,18 @@ import {
   isTypeCompatible,
   logicGateInputIds,
   loopItemFieldOutputs,
+  MAX_FLOW_NESTING_DEPTH,
   mapProblemsToNodes,
   mathOpsForType,
   moveActionNode,
-  moveLoopBodyAction,
   nodeSummary,
   operatorsForType,
   precedingCallNodes,
   reachingTriggers,
   recordShapeOf,
+  removeMapPassInput,
   removeNode,
+  renameMapPassInput,
   resolveLoopItemType,
   resolveMapListOutputType,
   serializeFlowGraph,
@@ -81,6 +85,7 @@ import {
   FLOW_GRID_SIZE,
   GATE_NODE_WIDTH,
   LOOP_ANCHOR_WIDTH,
+  MAP_SUMMARY_HEIGHT,
   NODE_HEIGHT,
   NODE_WIDTH,
   snapToFlowGrid,
@@ -539,37 +544,53 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
     expect(isTypeCompatible({ type: 'any' }, { type: 'time' })).toBe(true)
   })
 
-  it('enforces loop nesting, formula mode, plugin schedule guards (commands & queries), and in-place formula conversion', () => {
+  it('enforces nested Map List depth limit, pure-only Map scope, formula mode, plugin schedule guards (commands & queries), and in-place formula conversion', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('a1', 'rules')
-    const loopRes = must(addNode(g, 'for_each', { afterNodeId: 'n1', values }))
-    g = loopRes.graph
+    const map1 = must(addNode(g, 'map_list', { values }))
+    g = map1.graph
 
+    // Inside Map List: pure transforms, conditions, logic gates, value sources, and nested Map List are allowed; side-effect actions are disallowed (`FR-AUTO-261`).
     expect(
-      canAddNodeKind(g, 'for_each', { parentLoopId: loopRes.nodeId }).allowed,
+      canAddNodeKind(g, 'map_list', { parentLoopId: map1.nodeId }).allowed,
+    ).toBe(true)
+    expect(
+      canAddNodeKind(g, 'conditional', { parentLoopId: map1.nodeId }).allowed,
+    ).toBe(true)
+    expect(
+      canAddNodeKind(g, 'logic_gate', { parentLoopId: map1.nodeId }).allowed,
+    ).toBe(true)
+    expect(
+      canAddNodeKind(g, 'value_source', { parentLoopId: map1.nodeId }).allowed,
+    ).toBe(true)
+    expect(
+      canAddNodeKind(g, 'set', { parentLoopId: map1.nodeId }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(g, 'append', { parentLoopId: map1.nodeId }).allowed,
     ).toBe(false)
     expect(
       canAddNodeKind(g, 'call', {
-        parentLoopId: loopRes.nodeId,
+        parentLoopId: map1.nodeId,
         catalog: SAMPLE_CATALOG,
       }).allowed,
     ).toBe(false)
+
+    // Nesting up to MAX_FLOW_NESTING_DEPTH (6) succeeds; depth 7 is rejected.
+    let deepestMapId = map1.nodeId
+    for (let depth = 2; depth <= MAX_FLOW_NESTING_DEPTH; depth += 1) {
+      expect(
+        canAddNodeKind(g, 'map_list', { parentLoopId: deepestMapId }).allowed,
+      ).toBe(true)
+      const nested = must(
+        addNode(g, 'map_list', { parentLoopId: deepestMapId, values }),
+      )
+      g = nested.graph
+      deepestMapId = nested.nodeId
+    }
     expect(
-      canAddNodeKind(g, 'plugin_query', {
-        parentLoopId: loopRes.nodeId,
-        catalog: SAMPLE_CATALOG,
-      }).allowed,
+      canAddNodeKind(g, 'map_list', { parentLoopId: deepestMapId }).allowed,
     ).toBe(false)
-    expect(
-      canAddNodeKind(g, 'logic_gate', { parentLoopId: loopRes.nodeId }).allowed,
-    ).toBe(false)
-    expect(
-      canAddNodeKind(g, 'set', { parentLoopId: loopRes.nodeId }).allowed,
-    ).toBe(true)
-    expect(
-      canAddNodeKind(g, 'value_source', { parentLoopId: loopRes.nodeId })
-        .allowed,
-    ).toBe(true)
 
     // Value-change trigger blocks both `call` and `plugin_query` (`FR-AUTO-133`)
     g = updateNode(
@@ -597,16 +618,17 @@ describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-
       canAddNodeKind(g, 'plugin_query', { catalog: SAMPLE_CATALOG }).allowed,
     ).toBe(false)
 
-    // Formula mode allows ValueSource, Set & pure Transforms only
+    // Formula mode allows ValueSource, Set & pure Transforms (including Map List and If / Else) only
     const formula = createEmptyFlowGraph('f1', 'formula')
     expect(canAddNodeKind(formula, 'set').allowed).toBe(true)
     expect(canAddNodeKind(formula, 'value_source').allowed).toBe(true)
     expect(canAddNodeKind(formula, 'column_aggregate').allowed).toBe(true)
     expect(canAddNodeKind(formula, 'string_op').allowed).toBe(true)
+    expect(canAddNodeKind(formula, 'conditional').allowed).toBe(true)
+    expect(canAddNodeKind(formula, 'map_list').allowed).toBe(true)
     expect(canAddNodeKind(formula, 'trigger').allowed).toBe(false)
     expect(canAddNodeKind(formula, 'condition').allowed).toBe(false)
     expect(canAddNodeKind(formula, 'logic_gate').allowed).toBe(false)
-    expect(canAddNodeKind(formula, 'for_each').allowed).toBe(false)
     expect(canAddNodeKind(formula, 'append').allowed).toBe(false)
     expect(
       canAddNodeKind(formula, 'call', { catalog: SAMPLE_CATALOG }).allowed,
@@ -643,9 +665,9 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
       'logic_gate',
       'math',
       'string_op',
+      'conditional',
       'set',
       'append',
-      'for_each',
       'map_list',
     ] as const
 
@@ -661,8 +683,8 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
         expect(g.nodes[id]?.pos).toEqual(beforePos[id])
       }
       // Adding without `afterNodeId` alters 0 existing edges and adds 0 external edges
-      // (`for_each`/`map_list` spawn only their own internal Start -> End wire).
-      if (kind === 'for_each' || kind === 'map_list') {
+      // (`map_list` spawns only its own internal Start -> End identity wire).
+      if (kind === 'map_list') {
         expect(g.edges.slice(0, beforeEdges.length)).toEqual(beforeEdges)
         expect(g.edges).toHaveLength(beforeEdges.length + 1)
         const internal = g.edges[g.edges.length - 1]
@@ -1136,7 +1158,9 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
         'math:clamp',
       ]),
     )
-    expect(intSteps.every((s) => s.kind === 'math')).toBe(true)
+    expect(
+      intSteps.every((s) => s.kind === 'math' || s.kind === 'conditional'),
+    ).toBe(true)
 
     // 4. [#Expenses : []row] -> [Set #Total : float] => numeric column aggregates + row count
     //    (Wire #Expenses before picking #Total target so the wire exists, then pick #Total and inspect splice options!)
@@ -1178,13 +1202,13 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     expect(expFloatIds).not.toContain(`agg:join:${COL_CATEGORY}`)
     expect(expFloatIds).not.toContain('tx:filter_rows')
 
-    // 5. [#Expenses : []row] -> [For-Each : []row] => Filter Rows + row-preserving ops only
+    // 5. [#Expenses : []row] -> [Map List : []any] => Filter Rows + list-preserving ops (excludes scalar aggregates like sum)
     let g5 = createEmptyFlowGraph('bi-5', 'rules')
-    const loop5 = must(addNode(g5, 'for_each', { afterNodeId: 'n1', values }))
+    const map5 = must(addNode(g5, 'map_list', { values }))
     const sp5 = must(
       spawnValueForPort(
-        loop5.graph,
-        loop5.nodeId,
+        map5.graph,
+        map5.nodeId,
         'list',
         { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
         undefined,
@@ -1198,9 +1222,6 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
     expect(expLoopIds).toContain('agg:reverse')
     expect(expLoopIds).toContain('agg:take')
     expect(expLoopIds).not.toContain(`agg:sum:${COL_AMOUNT}`)
-    expect(expLoopSteps.filter((s) => s.preset?.column !== undefined)).toEqual(
-      [],
-    )
 
     // 6. [Condition : bool] -> [Set : gate] => AND / OR / NOT logic gates only
     let g6 = createEmptyFlowGraph('bi-6', 'rules')
@@ -1641,14 +1662,14 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
           }
         : n,
     )
-    const loop = must(addNode(g, 'for_each', { afterNodeId: 'n1', values }))
-    g = updateNode(loop.graph, loop.nodeId, (n) =>
-      n.kind === 'for_each' ? { ...n, item: 'row' } : n,
+    const mapNode = must(addNode(g, 'map_list', { values }))
+    g = updateNode(mapNode.graph, mapNode.nodeId, (n) =>
+      n.kind === 'map_list' ? { ...n, itemName: 'row' } : n,
     )
     const removedVal = must(
       spawnValueForPort(
         g,
-        loop.nodeId,
+        mapNode.nodeId,
         'list',
         {
           kind: 'page_value',
@@ -1660,9 +1681,11 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
       ),
     )
     g = removedVal.graph
-    expect(isLoopReadOnly(g, loop.nodeId)).toBe(true)
+    expect(isLoopReadOnly(g, mapNode.nodeId)).toBe(false)
 
-    const inner = must(addNode(g, 'set', { parentLoopId: loop.nodeId, values }))
+    const inner = must(
+      addNode(g, 'math', { parentLoopId: mapNode.nodeId, values }),
+    )
     const innerPills = availableDataPills(inner.graph, inner.nodeId, values)
     expect(innerPills.some((p) => p.label === 'row.#Amount')).toBe(true)
     expect(innerPills.some((p) => p.label === 'old(row.#Amount)')).toBe(false)
@@ -1822,38 +1845,43 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       expect(le.to.y).toBeCloseTo(toR.y + toP.offsetY, 1)
     }
 
-    // For-Each container sizing, body reorder, and relative movement when dragged!
-    let lg = createEmptyFlowGraph('loop-layout', 'rules')
-    const loop = must(addNode(lg, 'for_each', { afterNodeId: 'n1', values }))
+    // Compact Map List card sizing & independent local inner-canvas coordinates (FR-AUTO-261)!
+    let lg = createEmptyFlowGraph('map-layout', 'rules')
+    const mapRes = must(addNode(lg, 'map_list', { values }))
     const b1 = must(
-      addNode(loop.graph, 'set', { parentLoopId: loop.nodeId, values }),
+      addNode(mapRes.graph, 'string_op', {
+        parentLoopId: mapRes.nodeId,
+        values,
+      }),
     )
     const b2 = must(
-      addNode(b1.graph, 'append', { parentLoopId: loop.nodeId, values }),
+      addNode(b1.graph, 'string_op', { parentLoopId: mapRes.nodeId, values }),
     )
     lg = b2.graph
-    const beforeDrag = computeFlowLayout(lg, values)
-    const loopR = beforeDrag.nodes[loop.nodeId]
-    const b1R = beforeDrag.nodes[b1.nodeId]
-    const b2R = beforeDrag.nodes[b2.nodeId]
-    expect(loopR.width).toBeGreaterThan(NODE_WIDTH * 2)
-    expect(loopR.height).toBeGreaterThan(NODE_HEIGHT)
-    expect(b2R.x).toBeGreaterThan(b1R.x)
+    const beforeRoot = computeFlowLayout(lg, values)
+    const beforeInner = computeFlowLayout(lg, values, undefined, mapRes.nodeId)
+    const mapR = beforeRoot.nodes[mapRes.nodeId]
+    const b1R = beforeInner.nodes[b1.nodeId]
+    const b2R = beforeInner.nodes[b2.nodeId]
+    expect(mapR.width).toBe(NODE_WIDTH)
+    expect(mapR.height).toBeGreaterThanOrEqual(NODE_HEIGHT + MAP_SUMMARY_HEIGHT)
+    expect(beforeRoot.nodes[b1.nodeId]).toBeUndefined()
+    expect(b1R).toBeDefined()
+    expect(b2R).toBeDefined()
 
-    const movedLoop = setNodePosition(lg, loop.nodeId, {
-      x: loopR.x + 100,
-      y: loopR.y + 60,
+    // Dragging the compact Map List card on the root canvas never shifts its inner canvas coordinates.
+    const movedMap = setNodePosition(lg, mapRes.nodeId, {
+      x: mapR.x + 100,
+      y: mapR.y + 60,
     })
-    const afterDrag = computeFlowLayout(movedLoop, values)
-    expect(afterDrag.nodes[b1.nodeId].x).toBeCloseTo(b1R.x + 100, 1)
-    expect(afterDrag.nodes[b1.nodeId].y).toBeCloseTo(b1R.y + 60, 1)
-
-    // `moveLoopBodyAction` reorders body actions cleanly
-    const reordered = moveLoopBodyAction(lg, b2.nodeId, -1)
-    const loopAfterMove = reordered.nodes[loop.nodeId]
-    expect(
-      loopAfterMove?.kind === 'for_each' && loopAfterMove.bodyNodeIds,
-    ).toEqual([b2.nodeId, b1.nodeId])
+    const afterInner = computeFlowLayout(
+      movedMap,
+      values,
+      undefined,
+      mapRes.nodeId,
+    )
+    expect(afterInner.nodes[b1.nodeId].x).toBe(b1R.x)
+    expect(afterInner.nodes[b1.nodeId].y).toBe(b1R.y)
 
     // `moveActionNode` swaps adjacent top-level actions cleanly
     const lin = createEmptyFlowGraph('lin-swap', 'rules')
@@ -2091,16 +2119,26 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       ],
     }
 
-    // 1. P0-1 & P0-2: Crafted cyclic ForEach bodyNodeIds and self-loop/cyclic data edges never recurse infinitely
+    // 1. P0-1 & P0-2: Crafted cyclic MapList bodyNodeIds, retired for_each nodes, and self-loop/cyclic data edges never recurse infinitely
     const crafted = sanitizeFlowGraph({
       v: 1,
       mode: 'rules',
       nodes: [
         {
           id: 'n1',
-          kind: 'for_each',
+          kind: 'map_list',
           pos: { x: 40, y: 40 },
-          data: { list: { kind: 'empty' }, item: 'item', bodyNodeIds: ['n1'] },
+          data: {
+            list: { kind: 'empty' },
+            itemName: 'item',
+            bodyNodeIds: ['n1'],
+          },
+        },
+        {
+          id: 'n_retired',
+          kind: 'for_each',
+          pos: { x: 40, y: 400 },
+          data: { list: { kind: 'empty' }, item: 'item', bodyNodeIds: [] },
         },
         {
           id: 'n2',
@@ -2155,8 +2193,9 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       ],
     })
     const safeStored = must(crafted)
-    // Self-loop rejected by sanitizeFlowGraph
+    // Self-loop and retired for_each node rejected by sanitizeFlowGraph
     expect(safeStored.edges.some((e) => e.id === 'e_self')).toBe(false)
+    expect(safeStored.nodes.some((n) => n.id === 'n_retired')).toBe(false)
 
     const hydrated = deserializeFlowGraph(
       safeStored,
@@ -2167,10 +2206,10 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       values,
       zeroArgCatalog,
     )
-    const loopNode = hydrated.nodes.n1
-    expect(loopNode?.kind).toBe('for_each')
-    if (loopNode?.kind === 'for_each') {
-      expect(loopNode.bodyNodeIds).toEqual([])
+    const mapNode = hydrated.nodes.n1
+    expect(mapNode?.kind).toBe('map_list')
+    if (mapNode?.kind === 'map_list') {
+      expect(mapNode.bodyNodeIds).toEqual([])
     }
     expect(() =>
       computeFlowLayout(hydrated, values, zeroArgCatalog),
@@ -3706,31 +3745,21 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         : n,
     )
 
-    // 1. Adding `for_each` spawns anchored `loop_start` & `loop_end` (excluded from `bodyNodeIds`)
-    const loopRes = must(addNode(g, 'for_each', { afterNodeId: 'n1', values }))
-    g = loopRes.graph
-    const loopNode = g.nodes[loopRes.nodeId]
-    expect(isLoopContainerNode(loopNode)).toBe(true)
-    expect(loopNode?.kind).toBe('for_each')
-    if (loopNode?.kind !== 'for_each') return
-    expect(loopNode.bodyNodeIds).toEqual([])
+    // 1. FR-AUTO-261, FR-AUTO-262: Adding `map_list` spawns anchored `loop_start` & `loop_end` (excluded from `bodyNodeIds`)
+    const mapRes = must(addNode(g, 'map_list', { values }))
+    g = mapRes.graph
+    const mapNode = g.nodes[mapRes.nodeId]
+    expect(isLoopContainerNode(mapNode)).toBe(true)
+    expect(mapNode?.kind).toBe('map_list')
+    if (mapNode?.kind !== 'map_list') return
+    expect(mapNode.bodyNodeIds).toEqual([])
+    // Shape-gated opening: disabled before list item shape is known (`FR-AUTO-261`)
+    expect(canOpenMapList(mapNode, g, values)).toBe(false)
 
-    const startNode = must(findLoopStartNode(g, loopNode.id))
-    const endNode = must(findLoopEndNode(g, loopNode.id))
-    expect(startNode.parentLoopId).toBe(loopNode.id)
-    expect(endNode.parentLoopId).toBe(loopNode.id)
-
-    // Initial execution wire `loop_start:run -> loop_end:done`
-    expect(
-      g.edges.some(
-        (e) =>
-          e.kind === 'bool' &&
-          e.fromNodeId === startNode.id &&
-          e.fromPortId === 'run' &&
-          e.toNodeId === endNode.id &&
-          e.toPortId === 'done',
-      ),
-    ).toBe(true)
+    const startNode = must(findLoopStartNode(g, mapNode.id))
+    const endNode = must(findLoopEndNode(g, mapNode.id))
+    expect(startNode.parentLoopId).toBe(mapNode.id)
+    expect(endNode.parentLoopId).toBe(mapNode.id)
 
     // Non-deletable directly via `removeNode`
     expect(
@@ -3738,7 +3767,7 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     ).toBeDefined()
     expect(removeNode(g, endNode.id, values).nodes[endNode.id]).toBeDefined()
 
-    // 2. Wire checklist `#Tasks` -> dynamic schema ports on `loop_start` (no hardcoded checklist assumption)
+    // 2. Wire checklist `#Tasks` -> unlocks Map List opening & exposes dynamic schema ports on `loop_start`
     const tasksVal = must(
       addNode(g, 'value_source', {
         ref: {
@@ -3752,186 +3781,192 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       tasksVal.graph,
       tasksVal.nodeId,
       'out',
-      loopNode.id,
+      mapNode.id,
       'list',
       values,
     )
-    const taskLoop = g.nodes[loopNode.id]
-    expect(taskLoop?.kind).toBe('for_each')
-    if (taskLoop?.kind !== 'for_each') return
+    const taskMap = g.nodes[mapNode.id]
+    expect(taskMap?.kind).toBe('map_list')
+    if (taskMap?.kind !== 'map_list') return
+    expect(canOpenMapList(taskMap, g, values)).toBe(true)
 
-    expect(resolveLoopItemType(taskLoop, g, values)).toEqual({
+    expect(resolveLoopItemType(taskMap, g, values)).toEqual({
       type: 'record',
       fields: {
         checked: { type: 'boolean' },
         label: { type: 'string' },
       },
     })
-    const taskFieldOuts = loopItemFieldOutputs(taskLoop, g, values)
+    const taskFieldOuts = loopItemFieldOutputs(taskMap, g, values)
     expect(taskFieldOuts.map((f) => [f.portId, f.label, f.type.type])).toEqual([
       ['field_out:checked', 'checked', 'boolean'],
       ['field_out:label', 'label', 'string'],
     ])
     const startPorts = computeNodePorts(startNode, g, values)
     expect(startPorts.map((p) => p.id)).toEqual([
-      'run',
       'item',
       'field_out:checked',
       'field_out:label',
     ])
     expect(computeNodePorts(endNode, g, values).map((p) => p.id)).toEqual([
-      'done',
+      'result',
     ])
 
-    // 3. Splice `Set Value` onto `loop_start:run -> loop_end:done`, wire `loop_start:field_out:checked -> Set:target`
-    const initExecEdge = must(
-      g.edges.find(
-        (e) => e.fromNodeId === startNode.id && e.toNodeId === endNode.id,
-      ),
-    )
-    const setStep = must(
-      insertableStepsBetween(g, initExecEdge.id, values).find(
-        (s) => s.kind === 'set',
-      ),
-    )
-    const splicedSet = must(
-      insertStepOnEdge(g, initExecEdge.id, setStep, values),
-    )
-    g = splicedSet.graph
-    expect(
-      g.edges.some(
-        (e) =>
-          e.fromNodeId === startNode.id &&
-          e.fromPortId === 'run' &&
-          e.toNodeId === splicedSet.nodeId &&
-          e.toPortId === 'gate',
-      ),
-    ).toBe(true)
-    expect(
-      g.edges.some(
-        (e) =>
-          e.fromNodeId === splicedSet.nodeId &&
-          e.fromPortId === 'then' &&
-          e.toNodeId === endNode.id &&
-          e.toPortId === 'done',
-      ),
-    ).toBe(true)
-
-    expect(
-      canConnectPorts(
-        g,
-        startNode.id,
-        'field_out:checked',
-        splicedSet.nodeId,
-        'target',
+    // 3. FR-AUTO-262: Pass-through outer input (`pass:__add__`) spawns `MapPassInput` + separate non-deletable `MapInputNode`
+    const statusVal = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
         values,
-      ).ok,
-    ).toBe(true)
+      }),
+    )
+    g = connectPorts(
+      statusVal.graph,
+      statusVal.nodeId,
+      'out',
+      mapNode.id,
+      'pass:__add__',
+      values,
+    )
+    const afterPass = g.nodes[mapNode.id]
+    expect(afterPass?.kind === 'map_list' && afterPass.passInputs).toHaveLength(
+      1,
+    )
+    const passId =
+      afterPass?.kind === 'map_list' ? afterPass.passInputs?.[0]?.id ?? '' : ''
+    expect(passId).toBeTruthy()
+    const mapInputs = findMapInputNodes(g, mapNode.id)
+    expect(mapInputs).toHaveLength(1)
+    expect(mapInputs[0]?.inputId).toBe(passId)
+
+    // FR-AUTO-260: repeat wire from same source to `pass:__add__` deduplicates silently
+    const beforeDedupCount = findMapInputNodes(g, mapNode.id).length
+    g = connectPorts(g, statusVal.nodeId, 'out', mapNode.id, 'pass:__add__', values)
+    expect(findMapInputNodes(g, mapNode.id)).toHaveLength(beforeDedupCount)
+
+    // `map_input` is non-deletable directly via `removeNode`
+    expect(
+      removeNode(g, mapInputs[0].id, values).nodes[mapInputs[0].id],
+    ).toBeDefined()
+
+    // Live rename via `renameMapPassInput`
+    g = renameMapPassInput(g, mapNode.id, passId, 'statusLabel')
+    const renamedMap = g.nodes[mapNode.id]
+    expect(
+      renamedMap?.kind === 'map_list' ? renamedMap.passInputs?.[0]?.key : '',
+    ).toBe('statusLabel')
+
+    // Disconnecting an unused pass-through wire auto-prunes the pass port and its `MapInputNode`
+    const passEdge = must(
+      g.edges.find(
+        (e) => e.toNodeId === mapNode.id && e.toPortId === `pass:${passId}`,
+      ),
+    )
+    const pruned = disconnectEdge(g, passEdge.id, values)
+    expect(findMapInputNodes(pruned, mapNode.id)).toHaveLength(0)
+    const prunedMap = pruned.nodes[mapNode.id]
+    expect(
+      prunedMap?.kind === 'map_list' ? (prunedMap.passInputs ?? []) : ['x'],
+    ).toHaveLength(0)
+
+    // When used inside the map canvas, disconnecting the outer wire preserves the pass port + flags a diagnostic
+    const updateObj = must(
+      addNode(g, 'compose', {
+        parentLoopId: mapNode.id,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [
+            { id: 'f1', key: 'label', value: { kind: 'empty' } },
+            {
+              id: 'f2',
+              key: 'checked',
+              value: { kind: 'literal', valueType: 'boolean', value: true },
+            },
+          ],
+        },
+        values,
+      }),
+    )
+    g = connectPorts(
+      updateObj.graph,
+      startNode.id,
+      'item',
+      updateObj.nodeId,
+      'source',
+      values,
+    )
     g = connectPorts(
       g,
-      startNode.id,
-      'field_out:checked',
-      splicedSet.nodeId,
+      mapInputs[0].id,
+      'out',
+      updateObj.nodeId,
+      'field:f1',
+      values,
+    )
+    g = connectPorts(g, updateObj.nodeId, 'out', endNode.id, 'result', values)
+
+    // Wire Map List into a root Set Value action so it is active (not an unconnected draft card)
+    const setTasks = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+    g = connectPorts(
+      setTasks.graph,
+      tasksVal.nodeId,
+      'out',
+      setTasks.nodeId,
       'target',
       values,
     )
-    const setNode = g.nodes[splicedSet.nodeId]
-    expect(setNode?.kind).toBe('set')
-    if (setNode?.kind === 'set') {
-      expect(effectiveActionTarget(g, setNode, values)).toEqual({
-        item: { field: 'checked' },
-      })
-    }
-    const constTrue = must(
-      spawnConstantForPort(
-        g,
-        splicedSet.nodeId,
-        'value',
-        { kind: 'literal', valueType: 'boolean', value: true },
-        { values },
+    g = connectPorts(g, mapNode.id, 'out', setTasks.nodeId, 'value', values)
+
+    const unwiredUsed = disconnectEdge(g, passEdge.id, values)
+    expect(findMapInputNodes(unwiredUsed, mapNode.id)).toHaveLength(1)
+    expect(
+      graphProblems(unwiredUsed, values).some((p) =>
+        /statusLabel/i.test(p.message),
       ),
+    ).toBe(true)
+
+    // Explicit `removeMapPassInput` deletes both pass port and `MapInputNode`
+    const afterExplicitRemove = removeMapPassInput(g, mapNode.id, passId, values)
+    expect(findMapInputNodes(afterExplicitRemove, mapNode.id)).toHaveLength(0)
+
+    // 4. FR-AUTO-263 & FR-AUTO-264: Pure `If / Else` (`conditional`) + whole-table `Set Value`
+    let cg = createEmptyFlowGraph('cond-table', 'rules')
+    cg = updateNode(cg, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
     )
-    g = constTrue.graph
-
-    // Scope rules: `loop_start` cannot escape the loop, outer nodes cannot wire to `loop_end`
-    const outsideSet = must(addNode(g, 'set', { values }))
-    expect(
-      canConnectPorts(
-        outsideSet.graph,
-        startNode.id,
-        'field_out:label',
-        outsideSet.nodeId,
-        'value',
-        values,
-      ).ok,
-    ).toBe(false)
-    expect(
-      canConnectPorts(
-        outsideSet.graph,
-        outsideSet.nodeId,
-        'then',
-        endNode.id,
-        'done',
-        values,
-      ).ok,
-    ).toBe(false)
-
-    // Compilation excludes `loop_start` & `loop_end` and emits exact action
-    const compiled = compileFlowWithMap(g, values)
-    expect(compiled.draft.rules).toHaveLength(1)
-    expect(compiled.draft.rules[0].actions).toEqual([
-      {
-        kind: 'for_each',
-        list: `<expression v="1"><value block="${CHECKLIST_TASKS}" doc="${DOC}"/></expression>`,
-        item: 'item',
-        actions: [
-          {
-            kind: 'set',
-            target: { item: { field: 'checked' } },
-            value: '<expression v="1">true</expression>',
-          },
-        ],
-      },
-    ])
-    // Zero bogus orphan/incomplete errors on `loop_start`/`loop_end`
-    expect(graphProblems(g, values)).toEqual([])
-
-    // Layout anchors `loop_start` left, middle nodes with >= 72px gap, `loop_end` rightmost
-    const layout = computeFlowLayout(g, values)
-    const loopR = layout.nodes[loopNode.id]
-    const startR = layout.nodes[startNode.id]
-    const setR = layout.nodes[splicedSet.nodeId]
-    const endR = layout.nodes[endNode.id]
-    expect(startR.width).toBe(LOOP_ANCHOR_WIDTH)
-    expect(endR.width).toBe(LOOP_ANCHOR_WIDTH)
-    expect(setR.x - (startR.x + startR.width)).toBeGreaterThanOrEqual(72)
-    expect(endR.x - (setR.x + setR.width)).toBeGreaterThanOrEqual(72)
-    expect(startR.x).toBeGreaterThanOrEqual(loopR.x)
-    expect(startR.y).toBeGreaterThanOrEqual(loopR.y + 84)
-    expect(endR.x + endR.width).toBeLessThanOrEqual(loopR.x + loopR.width)
-    expect(endR.y + endR.height).toBeLessThanOrEqual(loopR.y + loopR.height)
-
-    // 4. Table `#Expenses` -> dynamic `col_out:<uuid>` with human column labels, NEVER raw UUIDs!
-    let tg = createEmptyFlowGraph('for-each-table', 'rules')
-    const tLoop = must(addNode(tg, 'for_each', { afterNodeId: 'n1', values }))
     const expVal = must(
-      addNode(tLoop.graph, 'value_source', {
+      addNode(cg, 'value_source', {
         ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
         values,
       }),
     )
-    tg = connectPorts(
-      expVal.graph,
+    const tMap = must(addNode(expVal.graph, 'map_list', { values }))
+    cg = connectPorts(
+      tMap.graph,
       expVal.nodeId,
       'out',
-      tLoop.nodeId,
+      tMap.nodeId,
       'list',
       values,
     )
-    const tLoopNode = tg.nodes[tLoop.nodeId]
-    expect(tLoopNode?.kind).toBe('for_each')
-    if (tLoopNode?.kind === 'for_each') {
-      const colOuts = loopItemFieldOutputs(tLoopNode, tg, values)
+    const tMapNode = cg.nodes[tMap.nodeId]
+    expect(tMapNode?.kind).toBe('map_list')
+    if (tMapNode?.kind === 'map_list') {
+      // Dynamic `col_out:<uuid>` with human column labels, NEVER raw UUIDs!
+      const colOuts = loopItemFieldOutputs(tMapNode, cg, values)
       expect(colOuts.map((c) => [c.portId, c.label, c.type.type])).toEqual([
         [`col_out:${COL_AMOUNT}`, '#Amount', 'float'],
         [`col_out:${COL_CATEGORY}`, '#Category', 'string'],
@@ -3941,160 +3976,121 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         expect(c.label).not.toContain(COL_AMOUNT)
       }
     }
-
-    // Read-only `removed(#Tasks)` loop refuses wiring `loop_start:field_out:checked` to `Set:target`
-    let rog = createEmptyFlowGraph('for-each-ro', 'rules')
-    rog = updateNode(rog, 'n1', (n) =>
-      n.kind === 'trigger'
-        ? {
-            ...n,
-            events: [
-              {
-                kind: 'value_change',
-                attrs: { doc: DOC, block: CHECKLIST_TASKS },
-                event: 'removed',
-              },
-            ],
-          }
-        : n,
-    )
-    const roLoop = must(addNode(rog, 'for_each', { afterNodeId: 'n1', values }))
-    const roVal = must(
-      addNode(roLoop.graph, 'value_source', {
-        ref: {
-          kind: 'page_value',
-          attrs: { doc: DOC, block: CHECKLIST_TASKS },
-          of: 'removed',
+    const tStart = must(findLoopStartNode(cg, tMap.nodeId))
+    const tEnd = must(findLoopEndNode(cg, tMap.nodeId))
+    const condCheck = must(
+      addNode(cg, 'condition', {
+        parentLoopId: tMap.nodeId,
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'gt',
+          right: { kind: 'literal', valueType: 'integer', value: 100 },
         },
         values,
       }),
     )
-    rog = connectPorts(
-      roVal.graph,
-      roVal.nodeId,
-      'out',
-      roLoop.nodeId,
-      'list',
-      values,
-    )
-    const roSet = must(
-      addNode(rog, 'set', { parentLoopId: roLoop.nodeId, values }),
-    )
-    const roStart = must(findLoopStartNode(roSet.graph, roLoop.nodeId))
-    expect(
-      canConnectPorts(
-        roSet.graph,
-        roStart.id,
-        'field_out:checked',
-        roSet.nodeId,
-        'target',
+    const ifElse = must(
+      addNode(condCheck.graph, 'conditional', {
+        parentLoopId: tMap.nodeId,
         values,
-      ).ok,
-    ).toBe(false)
-
-    // 5. Legacy `deserializeFlowGraph` auto-synthesizes `loop_start` & `loop_end` and wires action chain
-    const legacyStored = must(
-      sanitizeFlowGraph({
-        v: 1,
-        mode: 'rules',
-        nodes: [
-          {
-            id: 'n1',
-            kind: 'trigger',
-            pos: { x: 40, y: 40 },
-            data: { events: [] },
-          },
-          {
-            id: 'n2',
-            kind: 'for_each',
-            pos: { x: 360, y: 40 },
-            data: {
-              list: { kind: 'empty' },
-              item: 'task',
-              bodyNodeIds: ['n3', 'n4'],
-            },
-          },
-          {
-            id: 'n3',
-            kind: 'set',
-            pos: { x: 0, y: 0 },
-            parentLoopId: 'n2',
-            data: {
-              target: { item: { field: 'checked' } },
-              value: { kind: 'literal', valueType: 'boolean', value: true },
-            },
-          },
-          {
-            id: 'n4',
-            kind: 'set',
-            pos: { x: 0, y: 0 },
-            parentLoopId: 'n2',
-            data: {
-              target: { item: { field: 'label' } },
-              value: { kind: 'literal', valueType: 'string', value: 'Done' },
-            },
-          },
-        ],
-        edges: [
-          {
-            id: 'e1',
-            kind: 'bool',
-            fromNodeId: 'n1',
-            fromPortId: 'out',
-            toNodeId: 'n2',
-            toPortId: 'gate',
-          },
-          {
-            id: 'e2',
-            kind: 'bool',
-            fromNodeId: 'n3',
-            fromPortId: 'then',
-            toNodeId: 'n4',
-            toPortId: 'gate',
-          },
-        ],
       }),
     )
-    const hydratedLegacy = deserializeFlowGraph(
-      legacyStored,
-      'legacy-loop',
-      'Legacy Loop',
-      true,
-      [],
+    const mergeRow = must(
+      addNode(ifElse.graph, 'compose', {
+        parentLoopId: tMap.nodeId,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [
+            {
+              id: 'f1',
+              key: 'Category',
+              keyColumn: COL_CATEGORY,
+              value: { kind: 'literal', valueType: 'string', value: 'High' },
+            },
+          ],
+        },
+        values,
+      }),
+    )
+    cg = connectPorts(
+      mergeRow.graph,
+      tStart.id,
+      `col_out:${COL_AMOUNT}`,
+      condCheck.nodeId,
+      'left',
       values,
     )
-    const synStart = must(findLoopStartNode(hydratedLegacy, 'n2'))
-    const synEnd = must(findLoopEndNode(hydratedLegacy, 'n2'))
-    const synLoop = hydratedLegacy.nodes.n2
-    expect(synLoop?.kind === 'for_each' && synLoop.bodyNodeIds).toEqual([
-      'n3',
-      'n4',
-    ])
-    expect(
-      hydratedLegacy.edges.some(
-        (e) =>
-          e.fromNodeId === synStart.id &&
-          e.fromPortId === 'run' &&
-          e.toNodeId === 'n3' &&
-          e.toPortId === 'gate',
-      ),
-    ).toBe(true)
-    expect(
-      hydratedLegacy.edges.some(
-        (e) =>
-          e.fromNodeId === 'n4' &&
-          e.fromPortId === 'then' &&
-          e.toNodeId === synEnd.id &&
-          e.toPortId === 'done',
-      ),
-    ).toBe(true)
+    cg = connectPorts(cg, condCheck.nodeId, 'out', ifElse.nodeId, 'when', values)
+    cg = connectPorts(cg, tStart.id, 'item', mergeRow.nodeId, 'source', values)
+    cg = connectPorts(cg, mergeRow.nodeId, 'out', ifElse.nodeId, 'then', values)
+    cg = connectPorts(cg, tStart.id, 'item', ifElse.nodeId, 'else', values)
+    cg = connectPorts(cg, ifElse.nodeId, 'out', tEnd.id, 'result', values)
 
-    // Deleting `for_each` removes container, `loop_start`, `loop_end`, and all inner nodes
-    const afterRemove = removeNode(g, loopNode.id, values)
-    expect(afterRemove.nodes[loopNode.id]).toBeUndefined()
-    expect(afterRemove.nodes[startNode.id]).toBeUndefined()
-    expect(afterRemove.nodes[endNode.id]).toBeUndefined()
-    expect(afterRemove.nodes[splicedSet.nodeId]).toBeUndefined()
+    const setTable = must(addNode(cg, 'set', { afterNodeId: 'n1', values }))
+    cg = connectPorts(
+      setTable.graph,
+      expVal.nodeId,
+      'out',
+      setTable.nodeId,
+      'target',
+      values,
+    )
+    cg = connectPorts(cg, tMap.nodeId, 'out', setTable.nodeId, 'value', values)
+    expect(graphProblems(cg, values)).toEqual([])
+    const tableCompiled = compileFlowWithMap(cg, values)
+    expect(tableCompiled.draft.rules[0].actions[0]).toMatchObject({
+      kind: 'set',
+      target: { doc: DOC, block: TABLE_EXPENSES },
+    })
+    if (tableCompiled.draft.rules[0].actions[0].kind === 'set') {
+      expect(tableCompiled.draft.rules[0].actions[0].value).toContain('if ')
+      expect(tableCompiled.draft.rules[0].actions[0].value).toContain(
+        `<column id="${COL_CATEGORY}"/>`,
+      )
+    }
+
+    // Inner scope layout anchors `loop_start` left and `loop_end` rightmost cleanly
+    const innerLayout = computeFlowLayout(cg, values, undefined, tMap.nodeId)
+    expect(innerLayout.nodes[tStart.id].width).toBe(LOOP_ANCHOR_WIDTH)
+    expect(innerLayout.nodes[tEnd.id].width).toBe(LOOP_ANCHOR_WIDTH)
+
+    // Scope aggregation (`aggregatedProblemsForScope`) bubbles nested errors to outer Map List
+    const brokenMap = must(
+      addNode(cg, 'map_list', { parentLoopId: tMap.nodeId, values }),
+    )
+    const brokenInner = must(
+      addNode(brokenMap.graph, 'math', {
+        parentLoopId: brokenMap.nodeId,
+        values,
+      }),
+    )
+    const brokenEnd = must(findLoopEndNode(brokenInner.graph, brokenMap.nodeId))
+    let bg = connectPorts(
+      brokenInner.graph,
+      brokenInner.nodeId,
+      'out',
+      brokenEnd.id,
+      'result',
+      values,
+    )
+    bg = connectPorts(bg, brokenMap.nodeId, 'out', tEnd.id, 'result', values)
+    const nestedProblems = mapProblemsToNodes(bg, graphProblems(bg, values))
+    expect(
+      aggregatedProblemsForScope(bg, tMap.nodeId, nestedProblems.byNode).length,
+    ).toBeGreaterThan(0)
+
+    // Deleting `map_list` recursively removes nested `map_list`, `loop_start`, `loop_end`, `map_input`, and all inner nodes
+    const afterRemove = removeNode(bg, tMap.nodeId, values)
+    expect(afterRemove.nodes[tMap.nodeId]).toBeUndefined()
+    expect(afterRemove.nodes[tStart.id]).toBeUndefined()
+    expect(afterRemove.nodes[tEnd.id]).toBeUndefined()
+    expect(afterRemove.nodes[brokenMap.nodeId]).toBeUndefined()
+    expect(afterRemove.nodes[brokenInner.nodeId]).toBeUndefined()
   })
 
   // FR-AUTO-254
@@ -4219,11 +4215,8 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       canAddNodeKind(g, 'append', { parentLoopId: mapNode.id }).allowed,
     ).toBe(false)
     expect(
-      canAddNodeKind(g, 'for_each', { parentLoopId: mapNode.id }).allowed,
-    ).toBe(false)
-    expect(
       canAddNodeKind(g, 'map_list', { parentLoopId: mapNode.id }).allowed,
-    ).toBe(false)
+    ).toBe(true)
     expect(
       canAddNodeKind(g, 'call', { parentLoopId: mapNode.id }).allowed,
     ).toBe(false)
@@ -4276,6 +4269,8 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         values,
       ).ok,
     ).toBe(false)
+    // FR-AUTO-262: outer nodes cannot wire directly into inner Map List steps;
+    // they must enter via Map List's `+ Drop input` (`pass:__add__`) pass-through port.
     expect(
       canConnectPorts(
         outerStr.graph,
@@ -4283,6 +4278,16 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         'out',
         splicedUpper.nodeId,
         'input',
+        values,
+      ).ok,
+    ).toBe(false)
+    expect(
+      canConnectPorts(
+        outerStr.graph,
+        outerStr.nodeId,
+        'out',
+        mapNode.id,
+        'pass:__add__',
         values,
       ).ok,
     ).toBe(true)
@@ -4476,13 +4481,22 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
         values,
       }),
     )
-    const setTot = must(
-      addNode(sumTx.graph, 'set', { afterNodeId: 'n1', values }),
+    const vTot = must(
+      addNode(sumTx.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TOTAL } },
+        values,
+      }),
     )
-    tblG = updateNode(setTot.graph, setTot.nodeId, (n) =>
-      n.kind === 'set'
-        ? { ...n, target: { doc: DOC, property: PROP_TOTAL } }
-        : n,
+    const setTot = must(
+      addNode(vTot.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    tblG = connectPorts(
+      setTot.graph,
+      vTot.nodeId,
+      'out',
+      setTot.nodeId,
+      'target',
+      values,
     )
     tblG = connectPorts(
       tblG,
@@ -4519,15 +4533,16 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     expect(rehydrated.nodes).toEqual(tblG.nodes)
     expect(rehydrated.edges).toEqual(tblG.edges)
 
-    // Layout anchors `loop_start` left, `mulTx` middle, `loop_end` right with >= 72px gaps
-    const tblLayout = computeFlowLayout(tblG, values)
-    const mR = tblLayout.nodes[tblMap.nodeId]
+    // Inner scope layout anchors `loop_start` left, `mulTx` middle, `loop_end` right with >= 72px gaps after Tidy
+    const tblRootLayout = computeFlowLayout(tblG, values)
+    expect(tblRootLayout.nodes[tblMap.nodeId].width).toBe(NODE_WIDTH)
+    const tidiedInner = tidyFlowLayout(tblG, values, undefined, tblMap.nodeId)
+    const tblLayout = computeFlowLayout(tidiedInner, values, undefined, tblMap.nodeId)
     const msR = tblLayout.nodes[tblStart.id]
     const txR = tblLayout.nodes[mulTx.nodeId]
     const meR = tblLayout.nodes[tblEnd.id]
     expect(txR.x - (msR.x + msR.width)).toBeGreaterThanOrEqual(72)
     expect(meR.x - (txR.x + txR.width)).toBeGreaterThanOrEqual(72)
-    expect(meR.x + meR.width).toBeLessThanOrEqual(mR.x + mR.width)
 
     // 6. Live type-mismatch check inside `map_list` & `graphProblems` deduplication (`FR-AUTO-254`, `FR-AUTO-255`)
     // Force a live mismatch by switching `#Expenses` amount (`float`) into `string_op` inside an active `map_list`
@@ -5391,5 +5406,208 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         (e) => e.fromNodeId === vNum.nodeId && e.toNodeId === math.nodeId,
       ),
     ).toHaveLength(2)
+  })
+
+  // FR-AUTO-262 & live Set target validation
+  it('starts fresh Map List anchors side-by-side, expands left/right symmetrically on inner wire splice, and flags Set without target live', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('map-splice-and-set-target', 'rules')
+    const trigId = Object.keys(g.nodes)[0]
+    g = updateNode(g, trigId, (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+
+    // 1. Fresh Map List starts with Each item & Mapped item compactly side-by-side and directly connected
+    const vTags = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        values,
+      }),
+    )
+    const mapRes = must(addNode(vTags.graph, 'map_list', { values }))
+    g = connectPorts(
+      mapRes.graph,
+      vTags.nodeId,
+      'out',
+      mapRes.nodeId,
+      'list',
+      values,
+    )
+    const startBefore = must(findLoopStartNode(g, mapRes.nodeId))
+    const endBefore = must(findLoopEndNode(g, mapRes.nodeId))
+    expect(endBefore.pos.x - (startBefore.pos.x + LOOP_ANCHOR_WIDTH)).toBe(100)
+    const initialWire = must(
+      g.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === startBefore.id &&
+          e.toNodeId === endBefore.id,
+      ),
+    )
+
+    // 2. Splicing via `+` on the inner arrow grows Each item left and Mapped item right with zero overlap
+    const spliceStep = must(
+      insertableStepsBetween(g, initialWire.id, values).find(
+        (s) => s.kind === 'string_op' && s.preset?.stringOp === 'upper',
+      ),
+    )
+    const spliced1 = must(insertStepOnEdge(g, initialWire.id, spliceStep, values))
+    const startAfter1 = must(findLoopStartNode(spliced1.graph, mapRes.nodeId))
+    const endAfter1 = must(findLoopEndNode(spliced1.graph, mapRes.nodeId))
+    const midNode1 = spliced1.graph.nodes[spliced1.nodeId]
+    expect(startAfter1.pos.x).toBeLessThan(startBefore.pos.x)
+    expect(endAfter1.pos.x).toBeGreaterThan(endBefore.pos.x)
+    expect(midNode1.pos.x).toBeGreaterThanOrEqual(
+      startAfter1.pos.x + LOOP_ANCHOR_WIDTH + 60,
+    )
+    expect(endAfter1.pos.x).toBeGreaterThanOrEqual(
+      midNode1.pos.x + NODE_WIDTH + 60,
+    )
+
+    // 3. Splicing a second step on the right arrow pushes both left-side nodes left and Mapped item right
+    const secondWire = must(
+      spliced1.graph.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === spliced1.nodeId &&
+          e.toNodeId === endAfter1.id,
+      ),
+    )
+    const trimStep = must(
+      insertableStepsBetween(spliced1.graph, secondWire.id, values).find(
+        (s) => s.kind === 'string_op' && s.preset?.stringOp === 'trim',
+      ),
+    )
+    const spliced2 = must(
+      insertStepOnEdge(spliced1.graph, secondWire.id, trimStep, values),
+    )
+    const startAfter2 = must(findLoopStartNode(spliced2.graph, mapRes.nodeId))
+    const mid1After2 = spliced2.graph.nodes[spliced1.nodeId]
+    const mid2After2 = spliced2.graph.nodes[spliced2.nodeId]
+    const endAfter2 = must(findLoopEndNode(spliced2.graph, mapRes.nodeId))
+    expect(startAfter2.pos.x).toBeLessThan(startAfter1.pos.x)
+    expect(mid1After2.pos.x).toBeLessThan(midNode1.pos.x)
+    expect(endAfter2.pos.x).toBeGreaterThan(endAfter1.pos.x)
+    expect(mid2After2.pos.x).toBeGreaterThanOrEqual(
+      mid1After2.pos.x + NODE_WIDTH + 60,
+    )
+    expect(endAfter2.pos.x).toBeGreaterThanOrEqual(
+      mid2After2.pos.x + NODE_WIDTH + 60,
+    )
+
+    // 4. Set without target is immediately invalid (live, visible even on brand-new flows) both when active and when wired to Value
+    const setValueOnly = must(addNode(spliced2.graph, 'set', { values }))
+    const gValueOnly = connectPorts(
+      setValueOnly.graph,
+      mapRes.nodeId,
+      'out',
+      setValueOnly.nodeId,
+      'value',
+      values,
+    )
+    const valueOnlyProbs = visibleFlowProblems(
+      graphProblems(gValueOnly, values),
+      { isNew: true, saveAttempted: false },
+    )
+    expect(
+      valueOnlyProbs.some(
+        (p) =>
+          p.nodeId === setValueOnly.nodeId &&
+          p.live === true &&
+          /writable target/i.test(p.message),
+      ),
+    ).toBe(true)
+
+    const gActiveNoTarget = connectPorts(
+      gValueOnly,
+      trigId,
+      'out',
+      setValueOnly.nodeId,
+      'gate',
+      values,
+    )
+    const activeProbs = visibleFlowProblems(
+      graphProblems(gActiveNoTarget, values),
+      { isNew: true, saveAttempted: false },
+    )
+    expect(
+      activeProbs.some(
+        (p) =>
+          p.nodeId === setValueOnly.nodeId &&
+          p.live === true &&
+          /writable target/i.test(p.message),
+      ),
+    ).toBe(true)
+
+    // 5. Legacy stored Set with inline target (no target edge) automatically materializes
+    // a visible ValueSourceNode wired to Target on deserialize so no phantom target can exist
+    const legacyStored = deserializeFlowGraph(
+      {
+        v: 1,
+        mode: 'rules',
+        nodes: [
+          {
+            id: 'n1',
+            kind: 'trigger',
+            pos: { x: 40, y: 80 },
+            data: {
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            },
+          },
+          {
+            id: 'n2',
+            kind: 'set',
+            pos: { x: 420, y: 80 },
+            data: {
+              target: { doc: DOC, property: PROP_TITLE },
+              value: { kind: 'literal', valueType: 'string', value: 'Done' },
+            },
+          },
+        ],
+        edges: [
+          {
+            id: 'e1',
+            kind: 'bool',
+            fromNodeId: 'n1',
+            fromPortId: 'out',
+            toNodeId: 'n2',
+            toPortId: 'gate',
+          },
+        ],
+      },
+      'legacy-inline-target',
+      'Legacy inline target',
+      true,
+      [],
+      values,
+    )
+    const migratedSet = legacyStored.nodes.n2
+    expect(migratedSet?.kind).toBe('set')
+    if (migratedSet?.kind === 'set') {
+      expect(migratedSet.target).toBeNull()
+    }
+    const targetEdge = legacyStored.edges.find(
+      (e) => e.kind === 'data' && e.toNodeId === 'n2' && e.toPortId === 'target',
+    )
+    expect(targetEdge).toBeDefined()
+    const targetSrc = targetEdge ? legacyStored.nodes[targetEdge.fromNodeId] : undefined
+    expect(targetSrc?.kind).toBe('value_source')
   })
 })

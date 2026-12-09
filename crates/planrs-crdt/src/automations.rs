@@ -357,6 +357,18 @@ pub(crate) fn written_label(
         }
         return "Checklist".to_owned();
     }
+    if write.replace_table {
+        for (name, handle) in &automation.context {
+            if handle.table_block() == Some(block) {
+                return handle
+                    .label()
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or(name)
+                    .to_owned();
+            }
+        }
+        return "Table".to_owned();
+    }
     let source = |handle: &Handle| {
         let (Handle::Property { source, .. }
         | Handle::Object { source, .. }
@@ -1559,6 +1571,11 @@ impl CrdtDocument {
             checked: bool,
             label: Option<String>,
         }
+        type ParsedTableRow = BTreeMap<String, (Option<Value>, Option<Any>)>;
+        struct TableRowUpdate {
+            id: String,
+            cells: Vec<(String, Option<Any>)>,
+        }
         enum Planned<'a> {
             Property(&'a str, Option<Any>),
             ById(property_ids::WriteById, Option<Any>),
@@ -1578,6 +1595,14 @@ impl CrdtDocument {
             ReplaceChecklist {
                 parent: String,
                 updates: Vec<EntryUpdate>,
+                appends: Vec<BlockWrite>,
+                removals: Vec<String>,
+            },
+            /// Full row list replacement inside a shown table block
+            /// (`FR-AUTO-264`, DR-0087).
+            ReplaceTable {
+                parent: String,
+                updates: Vec<TableRowUpdate>,
                 appends: Vec<BlockWrite>,
                 removals: Vec<String>,
             },
@@ -1623,6 +1648,8 @@ impl CrdtDocument {
         let mut allocated_entries = std::collections::HashSet::new();
         let mut checklist_entries: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
+        let mut table_rows: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
         let mut mutated_entry_labels = std::collections::HashSet::new();
         let by_id = self.reads_properties_by_id();
         // What the run's earlier writes create and remove, so a later write
@@ -1657,9 +1684,12 @@ impl CrdtDocument {
                                 "'{name}' is a field of a block the page no longer shows"
                             )));
                         };
-                        if write.append_entry && write.replace_checklist {
+                        let special_flags = u8::from(write.append_entry)
+                            + u8::from(write.replace_checklist)
+                            + u8::from(write.replace_table);
+                        if special_flags > 1 {
                             return Err(refused(
-                                "a checklist write cannot both append and replace".into(),
+                                "a collection write can use at most one of append, checklist replace, or table replace".into(),
                             ));
                         }
                         if write.append_entry {
@@ -1787,6 +1817,135 @@ impl CrdtDocument {
                             });
                             continue;
                         }
+                        if write.replace_table {
+                            if block_type != "table" {
+                                return Err(refused(format!(
+                                    "'{block}' is not a table of this page"
+                                )));
+                            }
+                            let raw_items: &[Value] = match &write.value {
+                                Some(Value::Array(items)) => items.as_slice(),
+                                None | Some(Value::Null) => &[],
+                                _ => {
+                                    return Err(refused(
+                                        "a table replacement needs a list of row objects".into(),
+                                    ));
+                                }
+                            };
+                            if raw_items.len() > planrs_automation::MAX_MEMBERS {
+                                return Err(refused(format!(
+                                    "a table cannot hold more than {} rows",
+                                    planrs_automation::MAX_MEMBERS
+                                )));
+                            }
+                            let (_, table_columns) = row_tables.get_or_insert_with(|| {
+                                let ids: std::collections::HashSet<&str> =
+                                    shown_types.keys().map(String::as_str).collect();
+                                let parents = self.shown_block_parents(&txn, &ids);
+                                let mut columns: std::collections::HashMap<
+                                    String,
+                                    std::collections::HashSet<String>,
+                                > = std::collections::HashMap::new();
+                                for (child, parent) in &parents {
+                                    if shown_types.get(child.as_str()).map(String::as_str)
+                                        == Some("column")
+                                        && shown_types.get(parent.as_str()).map(String::as_str)
+                                            == Some("table")
+                                    {
+                                        columns
+                                            .entry(parent.clone())
+                                            .or_default()
+                                            .insert(child.clone());
+                                    }
+                                }
+                                (parents, columns)
+                            });
+                            let known_cols: std::collections::HashSet<String> = table_columns
+                                .get(block.as_str())
+                                .cloned()
+                                .unwrap_or_default();
+                            let mut parsed_rows: Vec<ParsedTableRow> =
+                                Vec::with_capacity(raw_items.len());
+                            for item in raw_items {
+                                let Value::Object(map) = item else {
+                                    return Err(refused(
+                                        "a table replacement row must be an object".into(),
+                                    ));
+                                };
+                                let mut row_cells: ParsedTableRow = known_cols
+                                    .iter()
+                                    .map(|col| (col.clone(), (None, None)))
+                                    .collect();
+                                for (col_key, cell_val) in map {
+                                    if !known_cols.contains(col_key.as_str()) {
+                                        return Err(refused(format!(
+                                            "'{col_key}' is no column of this table"
+                                        )));
+                                    }
+                                    let (field, encoded) = field_write(col_key, cell_val)?;
+                                    let raw_json = encoded.is_some().then(|| cell_val.clone());
+                                    row_cells.insert(field, (raw_json, encoded));
+                                }
+                                parsed_rows.push(row_cells);
+                            }
+                            let existing = table_rows.entry(block.clone()).or_insert_with(|| {
+                                let shown =
+                                    cached_shown.get_or_insert_with(|| self.shown_blocks(&txn));
+                                shown
+                                    .blocks
+                                    .iter()
+                                    .filter_map(|(_, blk)| {
+                                        let id = page_block_id(blk)?;
+                                        let kind = blk.get("type").and_then(Value::as_str)?;
+                                        (kind == "row"
+                                            && shown.parents.get(id).map(String::as_str)
+                                                == Some(block.as_str()))
+                                        .then(|| id.to_owned())
+                                    })
+                                    .collect()
+                            });
+                            let keep = existing.len().min(parsed_rows.len());
+                            let mut updates = Vec::with_capacity(keep);
+                            let mut next_ids = Vec::with_capacity(parsed_rows.len());
+                            for (existing_id, row_cells) in existing.iter().zip(parsed_rows.iter())
+                            {
+                                updates.push(TableRowUpdate {
+                                    id: existing_id.clone(),
+                                    cells: row_cells
+                                        .iter()
+                                        .map(|(k, (_, any_val))| (k.clone(), any_val.clone()))
+                                        .collect(),
+                                });
+                                next_ids.push(existing_id.clone());
+                            }
+                            let mut appends =
+                                Vec::with_capacity(parsed_rows.len().saturating_sub(keep));
+                            for row_cells in parsed_rows.iter().skip(keep) {
+                                let row_id =
+                                    self.next_entry_id(&txn, now, &mut allocated_entries)?;
+                                let mut obj = serde_json::Map::new();
+                                obj.insert("id".to_owned(), Value::String(row_id.clone()));
+                                obj.insert("type".to_owned(), Value::String("row".to_owned()));
+                                for (col_key, (raw_json, _)) in row_cells {
+                                    if let Some(json_val) = raw_json {
+                                        obj.insert(col_key.clone(), json_val.clone());
+                                    }
+                                }
+                                let block_write = Self::stored_page_block(&Value::Object(obj))?;
+                                next_ids.push(row_id);
+                                appends.push(block_write);
+                            }
+                            let removals: Vec<String> =
+                                existing.iter().skip(keep).cloned().collect();
+                            *existing = next_ids;
+                            planned.push(Planned::ReplaceTable {
+                                parent: block.clone(),
+                                updates,
+                                appends,
+                                removals,
+                            });
+                            continue;
+                        }
                         if block_type == "row" {
                             // FR-AUTO-224: verify the row lies inside a shown
                             // table and `name` is a shown column inside that
@@ -1885,9 +2044,9 @@ impl CrdtDocument {
                         planned.push(Planned::Field(field_key(block, &field), value));
                     }
                     (None, None) => {
-                        if write.append_entry || write.replace_checklist {
+                        if write.append_entry || write.replace_checklist || write.replace_table {
                             return Err(refused(
-                                "a checklist entry write needs a checklist block".into(),
+                                "a collection write needs a checklist or table block".into(),
                             ));
                         }
                         // On a page read by id a name is trimmed as a
@@ -1928,7 +2087,10 @@ impl CrdtDocument {
         let guarded = planned.iter().any(|planned| {
             matches!(
                 planned,
-                Planned::Label(..) | Planned::AppendEntry { .. } | Planned::ReplaceChecklist { .. }
+                Planned::Label(..)
+                    | Planned::AppendEntry { .. }
+                    | Planned::ReplaceChecklist { .. }
+                    | Planned::ReplaceTable { .. }
             )
         });
         let write = |txn: &mut yrs::TransactionMut<'_>| {
@@ -1971,6 +2133,36 @@ impl CrdtDocument {
                                 write_label_plain(txn, &update.id, &text)?;
                                 self.fields.remove(txn, &field_key(&update.id, LABEL_FIELD));
                                 any = true;
+                            }
+                        }
+                        for block in appends {
+                            let id = block.id.clone();
+                            self.write_parent(txn, &id, Some(&parent));
+                            self.write_block(txn, block, None)?;
+                            any = true;
+                        }
+                        if !removals.is_empty() && self.remove_in(txn, &removals) > 0 {
+                            any = true;
+                        }
+                        any
+                    }
+                    Planned::ReplaceTable {
+                        parent,
+                        updates,
+                        appends,
+                        removals,
+                    } => {
+                        let mut any = false;
+                        for update in updates {
+                            for (col_key, value) in update.cells {
+                                let key = field_key(&update.id, &col_key);
+                                let changed = match value {
+                                    Some(any_val) => self.fields.try_update(txn, key, any_val),
+                                    None => self.fields.remove(txn, &key).is_some(),
+                                };
+                                if changed {
+                                    any = true;
+                                }
                             }
                         }
                         for block in appends {

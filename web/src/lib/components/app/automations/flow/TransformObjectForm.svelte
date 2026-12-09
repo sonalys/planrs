@@ -223,8 +223,18 @@
             value={row.key}
             aria-label={`Field ${rowIdx + 1} key`}
             oninput={(e) => {
+              const nextKey = e.currentTarget.value
+              const matchedCol = srcFields.find(
+                (sf) => sf.kind === 'column' && sf.name === nextKey.trim(),
+              )
               const next = config.fields.map((f) =>
-                f.id === row.id ? { ...f, key: e.currentTarget.value } : f,
+                f.id === row.id
+                  ? {
+                      ...f,
+                      key: nextKey,
+                      keyColumn: matchedCol?.id,
+                    }
+                  : f,
               )
               onchange({ ...config, fields: next })
             }}

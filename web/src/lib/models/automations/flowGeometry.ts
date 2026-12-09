@@ -21,6 +21,7 @@ import {
   isLoopContainerNode,
   loopContainerItemName,
   loopItemFieldOutputs,
+  mapInputFieldOutputs,
   MAX_UI_COORD,
   MIN_UI_COORD,
   mathOpSpec,
@@ -28,6 +29,7 @@ import {
   type NodePosition,
   operatorSpec,
   resolveLoopItemType,
+  resolveMapInputType,
   resolveMapListOutputType,
   resolvePortOutputType,
   resolveSlotValueType,
@@ -51,9 +53,8 @@ export const PORT_ROW_HEIGHT = 28
 export const NODE_PAD_BOTTOM = 12
 export const NODE_PORT_Y = NODE_HEADER_HEIGHT + PORT_ROW_HEIGHT / 2
 
-export const LOOP_HEADER_HEIGHT = 56
-export const LOOP_PORT_Y = LOOP_HEADER_HEIGHT / 2
-export const LOOP_ANCHOR_WIDTH = 176
+export const LOOP_ANCHOR_WIDTH = 220
+export const MAP_SUMMARY_HEIGHT = 28
 
 export function r(n: number): number {
   const rounded = Math.round(n * 10) / 10
@@ -609,6 +610,53 @@ export function computeNodePorts(
           valueType: { type: 'string' },
           offsetY: portRowCenter(0),
         })
+      } else if (cfg.kind === 'conditional') {
+        const thenSlot = effectivePortSlot(graph, node.id, 'then', cfg.whenTrue)
+        const elseSlot = effectivePortSlot(
+          graph,
+          node.id,
+          'else',
+          cfg.whenFalse,
+        )
+        const thenType =
+          values && thenSlot.kind !== 'empty'
+            ? resolveSlotValueType(thenSlot, graph, values, catalog)
+            : null
+        const elseType =
+          values && elseSlot.kind !== 'empty'
+            ? resolveSlotValueType(elseSlot, graph, values, catalog)
+            : null
+        leftPorts.push(
+          {
+            id: 'when',
+            side: 'in',
+            kind: 'bool',
+            label: 'When',
+            valueType: { type: 'boolean' },
+            offsetY: portRowCenter(0),
+          },
+          {
+            id: 'then',
+            side: 'in',
+            kind: 'data',
+            label: 'Then',
+            valueType: thenType && thenType.type !== 'any' ? thenType : null,
+            offsetY: portRowCenter(1),
+          },
+          {
+            id: 'else',
+            side: 'in',
+            kind: 'data',
+            label: 'Else',
+            valueType:
+              elseType && elseType.type !== 'any'
+                ? elseType
+                : thenType && thenType.type !== 'any'
+                  ? thenType
+                  : null,
+            offsetY: portRowCenter(2),
+          },
+        )
       } else if (cfg.kind === 'plugin_query') {
         // FR-AUTO-257: top-level plugin queries expose a `When` (`gate`) bool port;
         // keep `map_list`-scoped queries pure (`FR-AUTO-254`).
@@ -791,56 +839,100 @@ export function computeNodePorts(
       return [...leftPorts, ...rightPorts]
     }
 
-    case 'for_each': {
-      const ports: NodePort[] = [
-        {
-          id: 'gate',
-          side: 'in',
-          kind: 'bool',
-          label: 'When',
-          valueType: { type: 'boolean' },
-          offsetY: LOOP_PORT_Y,
-        },
-        {
-          id: 'list',
-          side: 'in',
-          kind: 'data',
-          label: 'List',
-          valueType: { type: 'list', item: { type: 'record', fields: {} } },
-          offsetY: r(LOOP_HEADER_HEIGHT + PORT_ROW_HEIGHT / 2),
-        },
-        {
-          id: 'then',
-          side: 'out',
-          kind: 'bool',
-          label: 'Then',
-          valueType: { type: 'boolean' },
-          offsetY: LOOP_PORT_Y,
-        },
-      ]
-      return ports
-    }
-
     case 'map_list': {
       const outType = resolveMapListOutputType(node, graph, values, catalog)
-      return [
+      const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
+      const listType =
+        values && listSlot.kind !== 'empty'
+          ? resolveSlotValueType(listSlot, graph, values, catalog)
+          : { type: 'list' as const }
+      const leftPorts: NodePort[] = [
         {
           id: 'list',
           side: 'in',
           kind: 'data',
           label: 'List',
-          valueType: { type: 'list' },
-          offsetY: LOOP_PORT_Y,
+          valueType: listType.type === 'list' ? listType : { type: 'list' },
+          offsetY: portRowCenter(0),
         },
+      ]
+      for (const inp of node.passInputs ?? []) {
+        const passType = resolveMapInputType(
+          node.id,
+          inp.id,
+          graph,
+          values,
+          catalog,
+        )
+        leftPorts.push({
+          id: `pass:${inp.id}`,
+          side: 'in',
+          kind: 'data',
+          label: inp.key.trim() || inp.id,
+          valueType: passType.type !== 'any' ? passType : null,
+          offsetY: portRowCenter(leftPorts.length),
+          editable: true,
+        })
+      }
+      leftPorts.push({
+        id: 'pass:__add__',
+        side: 'in',
+        kind: 'data',
+        label: '+ Drop input',
+        valueType: null,
+        offsetY: portRowCenter(leftPorts.length),
+      })
+      const rightPorts: NodePort[] = [
         {
           id: 'out',
           side: 'out',
           kind: 'data',
           label: 'Result',
           valueType: outType,
-          offsetY: LOOP_PORT_Y,
+          offsetY: portRowCenter(0),
         },
       ]
+      return [...leftPorts, ...rightPorts]
+    }
+
+    case 'map_input': {
+      const parent = graph.nodes[node.parentLoopId]
+      const pass =
+        parent?.kind === 'map_list'
+          ? parent.passInputs?.find((p) => p.id === node.inputId)
+          : undefined
+      const label = pass?.key.trim() || node.inputId
+      const inputType = resolveMapInputType(
+        node.parentLoopId,
+        node.inputId,
+        graph,
+        values,
+        catalog,
+      )
+      const ports: NodePort[] = [
+        {
+          id: 'out',
+          side: 'out',
+          kind: 'data',
+          label,
+          valueType: inputType,
+          offsetY: portRowCenter(0),
+        },
+      ]
+      const seenPortIds = new Set<string>(['out'])
+      for (const fo of mapInputFieldOutputs(node, graph, values, catalog)) {
+        if (seenPortIds.has(fo.portId)) continue
+        seenPortIds.add(fo.portId)
+        ports.push({
+          id: fo.portId,
+          side: 'out',
+          kind: 'data',
+          label: fo.label,
+          valueType: fo.type,
+          offsetY: portRowCenter(ports.length),
+        })
+      }
+      return ports
     }
 
     case 'loop_start': {
@@ -850,25 +942,16 @@ export function computeNodePorts(
       const itemType = container
         ? resolveLoopItemType(container, graph, values, catalog)
         : undefined
-      const ports: NodePort[] = []
-      if (!container || container.kind === 'for_each') {
-        ports.push({
-          id: 'run',
+      const ports: NodePort[] = [
+        {
+          id: 'item',
           side: 'out',
-          kind: 'bool',
-          label: 'Run',
-          valueType: { type: 'boolean' },
-          offsetY: portRowCenter(ports.length),
-        })
-      }
-      ports.push({
-        id: 'item',
-        side: 'out',
-        kind: 'data',
-        label: itemName,
-        valueType: itemType ?? { type: 'any' },
-        offsetY: portRowCenter(ports.length),
-      })
+          kind: 'data',
+          label: itemName,
+          valueType: itemType ?? { type: 'any' },
+          offsetY: portRowCenter(0),
+        },
+      ]
       const seenPortIds = new Set(ports.map((p) => p.id))
       if (container) {
         for (const fo of loopItemFieldOutputs(
@@ -932,44 +1015,31 @@ export function computeNodePorts(
     }
 
     case 'loop_end': {
-      const parent = graph.nodes[node.parentLoopId]
-      if (parent?.kind === 'map_list') {
-        let resultType: DslType | null = null
-        if (values) {
-          const resSlot = effectivePortSlot(
+      let resultType: DslType | null = null
+      if (values) {
+        const resSlot = effectivePortSlot(
+          graph,
+          node.id,
+          'result',
+          node.result,
+        )
+        if (resSlot.kind !== 'empty') {
+          const resolved = resolveSlotValueType(
+            resSlot,
             graph,
-            node.id,
-            'result',
-            node.result,
+            values,
+            catalog,
           )
-          if (resSlot.kind !== 'empty') {
-            const resolved = resolveSlotValueType(
-              resSlot,
-              graph,
-              values,
-              catalog,
-            )
-            if (resolved.type !== 'any') resultType = resolved
-          }
+          if (resolved.type !== 'any') resultType = resolved
         }
-        return [
-          {
-            id: 'result',
-            side: 'in',
-            kind: 'data',
-            label: 'Output',
-            valueType: resultType,
-            offsetY: portRowCenter(0),
-          },
-        ]
       }
       return [
         {
-          id: 'done',
+          id: 'result',
           side: 'in',
-          kind: 'bool',
-          label: 'Done',
-          valueType: { type: 'boolean' },
+          kind: 'data',
+          label: 'Output',
+          valueType: resultType,
           offsetY: portRowCenter(0),
         },
       ]
@@ -981,8 +1051,11 @@ export function primaryPortY(
   node: FlowNode,
   ports: readonly NodePort[],
 ): number {
-  if (node.kind === 'for_each' || node.kind === 'map_list') return LOOP_PORT_Y
-  if (node.kind === 'value_source' && node.value?.kind !== 'record') {
+  if (
+    node.kind === 'value_source' &&
+    node.value?.kind !== 'record' &&
+    node.value?.kind !== 'template'
+  ) {
     return r(VALUE_NODE_HEIGHT / 2)
   }
   if (node.kind === 'logic_gate') {

@@ -156,10 +156,12 @@ export interface AwarenessCanvasView extends AwarenessPresence {
   zoom: number
 }
 
-/** FR-AUTO-235: a pointer inside an automation flow canvas, in flow coordinates. */
+/** FR-AUTO-235, FR-AUTO-265: a pointer inside an automation flow canvas, in flow coordinates. */
 export interface AwarenessFlowPointer extends AwarenessPresence {
   x: number
   y: number
+  /** Active `map_list` scope ID (`undefined` = root canvas). */
+  scope?: string
 }
 
 /** FR-AUTO-235: the nodes another person has selected inside an automation flow canvas. */
@@ -168,13 +170,15 @@ export interface AwarenessFlowSelection extends AwarenessPresence {
 }
 
 /**
- * FR-AUTO-235: where another person is looking inside an automation flow canvas:
- * the flow point at the centre of their view, and their zoom.
+ * FR-AUTO-235, FR-AUTO-265: where another person is looking inside an automation flow canvas:
+ * the flow point at the centre of their view, their zoom, and optional active map scope.
  */
 export interface AwarenessFlowView extends AwarenessPresence {
   x: number
   y: number
   zoom: number
+  /** Active `map_list` scope ID (`undefined` = root canvas). */
+  scope?: string
 }
 
 function safeFlowKey(value: unknown): string | null {
@@ -187,9 +191,9 @@ function safeFlowKey(value: unknown): string | null {
 
 function normalizeFlowPointer(
   value: unknown,
-): { automation: string; x: number; y: number } | null {
+): { automation: string; x: number; y: number; scope?: string } | null {
   if (!value || typeof value !== 'object') return null
-  const { automation, x, y } = value as Record<string, unknown>
+  const { automation, x, y, scope } = value as Record<string, unknown>
   const key = safeFlowKey(automation)
   if (!key) return null
   if (
@@ -208,7 +212,13 @@ function normalizeFlowPointer(
   ) {
     return null
   }
-  return { automation: key, x, y }
+  const cleanScope = scope === undefined || scope === null ? null : safeFlowKey(scope)
+  return {
+    automation: key,
+    x,
+    y,
+    ...(cleanScope ? { scope: cleanScope } : {}),
+  }
 }
 
 function normalizeFlowSelection(
@@ -227,7 +237,7 @@ function normalizeFlowSelection(
 
 function normalizeFlowView(
   value: unknown,
-): { automation: string; x: number; y: number; zoom: number } | null {
+): { automation: string; x: number; y: number; zoom: number; scope?: string } | null {
   const point = normalizeFlowPointer(value)
   if (!point) return null
   const { zoom } = value as Record<string, unknown>
@@ -750,7 +760,12 @@ export function collectAwarenessPresence(
       if (!current || moved > current.updatedAt) {
         flowPointerOf.set(dedupeKey, {
           automation: flowPointer.automation,
-          pointer: { ...presence, x: flowPointer.x, y: flowPointer.y },
+          pointer: {
+            ...presence,
+            x: flowPointer.x,
+            y: flowPointer.y,
+            ...(flowPointer.scope ? { scope: flowPointer.scope } : {}),
+          },
           updatedAt: moved,
         })
       }

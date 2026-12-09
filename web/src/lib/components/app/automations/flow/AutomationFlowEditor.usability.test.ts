@@ -1427,54 +1427,26 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const loopNode = firstNodeEl(container, '[data-category="loop"]')
-    const innerSet = firstNodeEl(container, '[data-category="action"]')
-    expect(loopNode).not.toHaveClass('has-error')
+    // FR-AUTO-265: Legacy for_each hydrates to compact Map List -> Set Value
+    const mapNode = firstNodeEl(container, '.flow-node-map-card')
+    expect(mapNode).not.toHaveClass('has-error')
+    expect(container.querySelector('.flow-loop-container')).toBeNull()
 
-    await clickPort(container, nodeIdOf(loopNode), 'in', 'list')
+    await clickPort(container, nodeIdOf(mapNode), 'in', 'list')
     const listPicker = screen.getByRole('dialog', { name: 'Connect a value' })
     const removedOpt = within(listPicker).getByRole('button', {
       name: /removed\(#Checklist: Tasks\)/,
     })
     await fireEvent.click(removedOpt)
 
-    expect(loopNode).toHaveTextContent('Read-only items')
-    expect(loopNode).toHaveClass('has-error')
-
-    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
-    await fireEvent.click(saveBtn)
-    expect(onsave).not.toHaveBeenCalled()
-    expect(saveBtn).toHaveClass('save-error')
-    expect(screen.queryByRole('alert')).toBeNull()
-
-    await fireEvent.click(innerSet)
-    const innerInspector = screen.getByRole('complementary', {
-      name: /Inspector: Set Value/,
-    })
-    expect(innerInspector.textContent ?? '').toMatch(/read-only/i)
-    expect(
-      within(innerInspector).queryByLabelText(/Loop item field/),
-    ).toBeNull()
-
-    await fireEvent.click(
-      within(loopNode).getByRole('button', { name: /Add step inside/ }),
-    )
-    await fireEvent.click(
-      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
-        { name: /Add to List/ },
-      ),
-    )
-    const appendInspector = screen.getByRole('complementary', {
-      name: /Inspector: Add to List/,
-    })
-    expect(appendInspector.textContent ?? '').toMatch(/read-only/i)
+    // Map List is pure data transform, so mapping removed(#Checklist: Tasks) remains valid!
+    expect(mapNode).not.toHaveClass('has-error')
   })
 
-  it('1e. Nested For-Each is refused cleanly by the inner + palette', async () => {
+  it('1e. Inside expanded Map List: nested Map List is allowed while side-effect Actions are disabled', async () => {
     const withLoop: RulesDraft = {
-      id: 'no-nested-loop',
-      name: 'No nesting',
+      id: 'map-inner-guards',
+      name: 'Map scope guards',
       enabled: true,
       rules: [
         {
@@ -1485,7 +1457,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
               kind: 'for_each',
               list: `<expression v="1"><value doc="${DOC}" block="${CHECKLIST_TASKS}"/></expression>`,
               item: 'entry',
-              actions: [],
+              actions: [
+                {
+                  kind: 'set',
+                  target: { item: { field: 'checked' } },
+                  value: '<expression v="1">true</expression>',
+                },
+              ],
             },
           ],
         },
@@ -1505,28 +1483,56 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const loopNode = firstNodeEl(container, '[data-category="loop"]')
+    const mapNode = firstNodeEl(container, '.flow-node-map-card')
+    await fireEvent.click(within(mapNode).getByRole('button', { name: /Open/ }))
+    expect(
+      screen.getByRole('navigation', { name: 'Map scope' }),
+    ).toBeInTheDocument()
+
+    // Action button in bottom toolbar is disabled inside pure Map List scope
+    expect(
+      screen.getByRole('button', { name: 'Add Action' }),
+    ).toHaveAttribute('aria-disabled', 'true')
+
+    // Transform palette inside Map List allows nested Map List and If / Else
     await fireEvent.click(
-      within(loopNode).getByRole('button', { name: /Add step inside/ }),
+      screen.getByRole('button', { name: 'Add Transform' }),
     )
     const palette = screen.getByRole('dialog', { name: 'Add step' })
-    const forEachBtn = within(palette).getByRole('button', {
-      name: /For Each Loop/,
+    const nestedMapBtn = within(palette).getByRole('button', {
+      name: /^Map List/,
     })
-    expect(forEachBtn).toHaveAttribute('aria-disabled', 'true')
-    expect(forEachBtn.textContent ?? '').toMatch(/cannot be nested/i)
-
-    await fireEvent.click(forEachBtn)
-    expect(container.querySelectorAll('[data-category="loop"]')).toHaveLength(1)
+    expect(nestedMapBtn).not.toHaveAttribute('aria-disabled', 'true')
+    await fireEvent.click(nestedMapBtn)
+    expect(container.querySelectorAll('.flow-node-map-card')).toHaveLength(1)
   })
 
-  it('1e-ii. Plugin Call inside For-Each on a scheduled rule is refused by construction (matching Rust rules.rs)', async () => {
-    pluginCatalogState.catalog = TEST_PLUGIN_CATALOG
-    setPluginCatalog(JSON.stringify(TEST_PLUGIN_CATALOG))
+  it('1e-ii. Plugin Call inside Map List on a scheduled rule is refused by construction while Plugin Query is available', async () => {
+    const queryAndCmdCatalog: PluginCatalog = {
+      plugins: [
+        ...TEST_PLUGIN_CATALOG.plugins,
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Current weather',
+              params: [{ name: 'city', type: { type: 'string' } }],
+              returns: { type: 'string' },
+            },
+          ],
+        },
+      ],
+    }
+    pluginCatalogState.catalog = queryAndCmdCatalog
+    setPluginCatalog(JSON.stringify(queryAndCmdCatalog))
 
     const schedWithLoop: RulesDraft = {
-      id: 'no-call-in-loop',
-      name: 'Scheduled loop',
+      id: 'no-call-in-map',
+      name: 'Scheduled map',
       enabled: true,
       rules: [
         {
@@ -1537,7 +1543,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
               kind: 'for_each',
               list: `<expression v="1"><value doc="${DOC}" block="${CHECKLIST_TASKS}"/></expression>`,
               item: 'entry',
-              actions: [],
+              actions: [
+                {
+                  kind: 'set',
+                  target: { item: { field: 'checked' } },
+                  value: '<expression v="1">true</expression>',
+                },
+              ],
             },
           ],
         },
@@ -1557,21 +1569,18 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const loopNode = firstNodeEl(container, '[data-category="loop"]')
-    // Loop hint must not falsely invite adding a Plugin Call inside a For-Each loop
-    expect(loopNode.textContent ?? '').not.toMatch(/Plugin Call/i)
+    const mapNode = firstNodeEl(container, '.flow-node-map-card')
+    await fireEvent.click(within(mapNode).getByRole('button', { name: /Open/ }))
 
-    await fireEvent.click(
-      within(loopNode).getByRole('button', { name: /Add step inside/ }),
-    )
+    // Plugin button inside Map scope opens plugin_query only (no imperative Plugin Call command)
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
     const palette = screen.getByRole('dialog', { name: 'Add step' })
-    const callBtn = within(palette).getByRole('button', {
-      name: /Plugin Call/,
-    })
     expect(
-      callBtn,
-      'Plugin Call inside For-Each must be disabled by construction to match Rust rules.rs!',
-    ).toHaveAttribute('aria-disabled', 'true')
+      within(palette).queryByRole('button', { name: /Plugin Call/ }),
+    ).toBeNull()
+    expect(
+      within(palette).getByRole('button', { name: /Plugin Query/ }),
+    ).not.toHaveAttribute('aria-disabled', 'true')
   })
 
   it('1f. FR-AUTO-198 two lanes writing the same target blocks Save with badges; If/Else Value in one lane passes WASM', async () => {
@@ -2840,19 +2849,16 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
-    const loopRes = addNode(g, 'for_each', {
-      afterNodeId: trigId,
-      values: vals,
-    })
-    if (!loopRes) throw new Error('loopRes')
+    const mapRes = addNode(g, 'map_list', { values: vals })
+    if (!mapRes) throw new Error('mapRes')
     g = updateNode(
-      loopRes.graph,
-      loopRes.nodeId,
+      mapRes.graph,
+      mapRes.nodeId,
       (n) =>
-        n.kind === 'for_each'
+        n.kind === 'map_list'
           ? {
               ...n,
-              item: 'entry',
+              itemName: 'entry',
               list: {
                 kind: 'ref',
                 ref: {
@@ -2865,13 +2871,13 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
-    const appendRes = addNode(g, 'append', {
-      parentLoopId: loopRes.nodeId,
+    const condTx = addNode(g, 'conditional', {
+      parentLoopId: mapRes.nodeId,
       values: vals,
     })
-    if (!appendRes) throw new Error('appendRes')
+    if (!condTx) throw new Error('condTx')
 
-    const pills = availableDataPills(appendRes.graph, appendRes.nodeId, vals)
+    const pills = availableDataPills(condTx.graph, condTx.nodeId, vals)
     expect(
       pills.some(
         (p) =>
@@ -2881,15 +2887,18 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       ),
     ).toBe(true)
 
+    const mapEnd = Object.values(condTx.graph.nodes).find(
+      (n) => n.kind === 'loop_end' && n.parentLoopId === mapRes.nodeId,
+    )
+    if (!mapEnd) throw new Error('mapEnd')
     g = updateNode(
-      appendRes.graph,
-      appendRes.nodeId,
+      condTx.graph,
+      condTx.nodeId,
       (n) =>
-        n.kind === 'append'
+        n.kind === 'transform' && n.config.kind === 'conditional'
           ? {
               ...n,
-              target: { doc: DOC, property: PROP_TAGS },
-              value: {
+              config: {
                 kind: 'conditional',
                 condition: {
                   combinator: 'and',
@@ -2925,14 +2934,27 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
+    g = connectPorts(g, condTx.nodeId, 'out', mapEnd.id, 'result', vals)
+    const setTags = addNode(g, 'set', { afterNodeId: trigId, values: vals })
+    if (!setTags) throw new Error('setTags')
+    g = updateNode(
+      setTags.graph,
+      setTags.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TAGS } }
+          : n,
+      vals,
+    )
+    g = connectPorts(g, mapRes.nodeId, 'out', setTags.nodeId, 'value', vals)
 
-    const compiled = compileFlowToRules(g)
+    const compiled = compileFlowToRules(g, vals)
     const report = analyzeDraft(compiled)
     expect(report.problems).toEqual([])
 
     const fromCrdt = roundTripThroughCrdt(compiled)
     const restored = hydrateFlowGraph(fromCrdt, vals)
-    expect(compileFlowToRules(restored).rules).toEqual(compiled.rules)
+    expect(compileFlowToRules(restored, vals).rules).toEqual(compiled.rules)
 
     const { container } = render(AutomationFlowEditor, {
       props: {
@@ -2946,16 +2968,19 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         oncancel: vi.fn(),
       },
     })
-    const innerAppend = firstNodeEl(container, '[data-category="action"]')
-    await fireEvent.click(innerAppend)
+    const mapCard = firstNodeEl(container, '.flow-node-map-card')
+    await fireEvent.click(within(mapCard).getByRole('button', { name: /Open/ }))
+    const condCard = firstNodeEl(container, `[data-node-id="${condTx.nodeId}"]`)
+    await fireEvent.click(condCard)
     const inspector = screen.getByRole('complementary', {
-      name: /Inspector: Add to List/,
+      name: /Inspector: If \/ Else/,
     })
     expect(
-      within(inspector).queryByText('If condition') ??
-        within(inspector).queryByRole('button', { name: 'Simple value' }),
-      'AppendNode with a conditional value must render the If/Else Value builder instead of hiding it behind a blank text input!',
-    ).not.toBeNull()
+      within(inspector).getByText('Then'),
+    ).toBeInTheDocument()
+    expect(
+      within(inspector).getByText('Else'),
+    ).toBeInTheDocument()
   })
 
   it('2c. Formula mode (on: None) updates auto-watched source card live and converts to Triggered Flow without losing actions (FR-AUTO-196)', async () => {
@@ -3686,7 +3711,7 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     }
     const decompiled = hydrateFlowGraph(draft, buildPageExpressionValues(null))
     const setId = nodesOfKind(decompiled, 'set')[0]?.id ?? ''
-    const loopId = nodesOfKind(decompiled, 'for_each')[0]?.id ?? ''
+    const loopId = nodesOfKind(decompiled, 'map_list')[0]?.id ?? ''
     const adaSel: AwarenessFlowSelection = {
       clientId: 10,
       name: 'Ada',
@@ -4586,12 +4611,12 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       },
     })
 
-    const loopId = nodeIdOf(firstNodeEl(container, '[data-category="loop"]'))
+    const mapId = nodeIdOf(firstNodeEl(container, '.flow-node-map-card'))
     const dataPlusBtn = container.querySelector<HTMLButtonElement>(
-      `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${loopId}"][data-to-port="list"]`,
+      `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${mapId}"][data-to-port="list"]`,
     )
     if (!dataPlusBtn) {
-      throw new Error('expected + button on [#Expenses -> For-Each] wire')
+      throw new Error('expected + button on [#Expenses -> Map List] wire')
     }
     await fireEvent.click(dataPlusBtn)
 
@@ -4610,15 +4635,6 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     expect(
       within(spliceDialog).queryByRole('button', { name: /Join/i }),
     ).toBeNull()
-    // Scalar column projections (#Expenses.#Amount.unique() / #Expenses.#Category.sort()) are REJECTED by Rust For-Each!
-    expect(
-      within(spliceDialog).queryAllByRole('button', { name: /of #Amount/i }),
-      'For-Each only iterates over table/checklist rows ([]record), never scalar column projections!',
-    ).toHaveLength(0)
-    expect(
-      within(spliceDialog).queryAllByRole('button', { name: /of #Category/i }),
-      'For-Each only iterates over table/checklist rows ([]record), never scalar column projections!',
-    ).toHaveLength(0)
   })
 
   it('4f. [Compare : boolean] -> [Set Value : gate]: offers AND / OR / NOT Logic Gates only, excludes non-boolean transforms, and splices cleanly', async () => {
@@ -5231,19 +5247,16 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
           : n,
       vals,
     )
-    const loop1 = addNode(g, 'for_each', {
-      afterNodeId: trig1.nodeId,
-      values: vals,
-    })
-    if (!loop1) throw new Error('loop1')
+    const map1 = addNode(g, 'map_list', { values: vals })
+    if (!map1) throw new Error('map1')
     g = updateNode(
-      loop1.graph,
-      loop1.nodeId,
+      map1.graph,
+      map1.nodeId,
       (n) =>
-        n.kind === 'for_each'
+        n.kind === 'map_list'
           ? {
               ...n,
-              item: 'entry',
+              itemName: 'entry',
               list: {
                 kind: 'ref',
                 ref: {
@@ -5256,29 +5269,29 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
           : n,
       vals,
     )
-    const body1 = addNode(g, 'set', {
-      parentLoopId: loop1.nodeId,
+    const set1 = addNode(g, 'set', {
+      afterNodeId: trig1.nodeId,
       values: vals,
     })
-    if (!body1) throw new Error('body1')
+    if (!set1) throw new Error('set1')
     g = updateNode(
-      body1.graph,
-      body1.nodeId,
+      set1.graph,
+      set1.nodeId,
       (n) =>
         n.kind === 'set'
           ? {
               ...n,
-              target: { item: { field: 'checked' } },
-              value: { kind: 'literal', valueType: 'boolean', value: true },
+              target: { doc: DOC, block: CHECKLIST_TASKS },
             }
           : n,
       vals,
     )
+    g = connectPorts(g, map1.nodeId, 'out', set1.nodeId, 'value', vals)
 
     const onsave = vi.fn((_d: RulesDraft) => true)
     const { container } = render(AutomationFlowEditor, {
       props: {
-        draft: compileFlowToRules(g),
+        draft: compileFlowToRules(g, vals),
         page: DOC,
         pageTitle: 'QA',
         canEdit: true,
@@ -5301,8 +5314,8 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     ).toBeInTheDocument()
     await fireEvent.keyDown(document, { key: 'Escape' })
 
-    // Branch 1 For-Each sees added(#Checklist: Tasks) in Connect a value
-    await clickPort(container, loop1.nodeId, 'in', 'list')
+    // Branch 1 Map List sees added(#Checklist: Tasks) in Connect a value
+    await clickPort(container, map1.nodeId, 'in', 'list')
     expect(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
         'button',

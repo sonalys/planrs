@@ -16,6 +16,7 @@ import {
   effectiveTransformSource,
   fieldTypeOnListOrRecord,
   findLoopStartNode,
+  findMapInputNodes,
   type FlowGraph,
   type FlowNode,
   flowTypeLabel,
@@ -26,11 +27,13 @@ import {
   type LiteralValueType,
   loopContainerItemName,
   loopItemFieldOutputs,
+  mapInputFieldOutputs,
   mapListDefaultLabel,
   type MapListNode,
   precedingCallNodes,
   recordShapeOf,
   resolveLoopItemType,
+  resolveMapInputType,
   resolveMapListOutputType,
   resolvePortExpectedType,
   resolveTransformOutputType,
@@ -218,14 +221,12 @@ export function availableDataPills(
       }
       const startNode = findLoopStartNode(graph, loop.id)
       const sourceNodeId = startNode?.id ?? loop.id
-      const allowOld =
-        loop.kind === 'for_each' && canReadOldLoopItem(loop, scope, graph)
-      const suffix = loop.kind === 'map_list' ? 'map item' : 'loop item'
+      const allowOld = canReadOldLoopItem(loop, scope, graph)
       pills.push({
         id: 'loop:__whole__',
         label: itemName,
         group: 'loop',
-        detail: `Current item (${suffix})`,
+        detail: 'Current item (map item)',
         type: itemType,
         typeLabel: flowTypeLabel(itemType),
         ref: { kind: 'item_field', item: itemName, loopId: loop.id },
@@ -249,7 +250,7 @@ export function availableDataPills(
           id: `loop:${fo.column ?? fo.field ?? fo.portId}`,
           label: `${itemName}.${fo.label}`,
           group: 'loop',
-          detail: `${loop.kind === 'map_list' ? 'Map' : 'Loop'} item field`,
+          detail: 'Map item field',
           type: fo.type,
           typeLabel: flowTypeLabel(fo.type),
           ref,
@@ -260,11 +261,60 @@ export function availableDataPills(
             id: `loop:old:${fo.column ?? fo.field ?? fo.portId}`,
             label: `old(${itemName}.${fo.label})`,
             group: 'loop',
-            detail: 'Before change (loop item)',
+            detail: 'Before change (map item)',
             type: fo.type,
             typeLabel: flowTypeLabel(fo.type),
             ref: { ...ref, old: true },
             sourceNodeId,
+          })
+        }
+      }
+
+      // Pass-through `map_input` blocks inside this Map List scope (`FR-AUTO-262`)
+      for (const mi of findMapInputNodes(graph, loop.id)) {
+        if (mi.id === nodeId) continue
+        const pass = loop.passInputs?.find((p) => p.id === mi.inputId)
+        const baseLabel = pass?.key.trim() || mi.inputId
+        const inputType = resolveMapInputType(
+          loop.id,
+          mi.inputId,
+          graph,
+          values,
+          catalog,
+        )
+        pills.push({
+          id: `map_input:${mi.inputId}`,
+          label: baseLabel,
+          group: 'loop',
+          detail: 'Passed-through map input',
+          type: inputType,
+          typeLabel: flowTypeLabel(inputType),
+          ref: { kind: 'map_input', mapNodeId: loop.id, inputId: mi.inputId },
+          sourceNodeId: mi.id,
+        })
+        for (const fo of mapInputFieldOutputs(mi, graph, values, catalog)) {
+          const ref: ValueRef = fo.column
+            ? {
+                kind: 'map_input',
+                mapNodeId: loop.id,
+                inputId: mi.inputId,
+                column: fo.column,
+              }
+            : {
+                kind: 'map_input',
+                mapNodeId: loop.id,
+                inputId: mi.inputId,
+                field: fo.field,
+              }
+          pills.push({
+            id: `map_input:${mi.inputId}:${fo.portId}`,
+            label: `${baseLabel}.${fo.label}`,
+            group: 'loop',
+            detail: 'Passed-through map input field',
+            type: fo.type,
+            typeLabel: flowTypeLabel(fo.type),
+            ref,
+            sourceNodeId: mi.id,
           })
         }
       }
@@ -290,7 +340,7 @@ export function availableDataPills(
     .sort((a, b) => compareNodeIds(a.id, b.id))
   for (const tx of transforms) {
     if (tx.id === nodeId || descendants.has(tx.id)) continue
-    if (tx.parentLoopId && tx.parentLoopId !== node.parentLoopId) continue
+    if ((tx.parentLoopId ?? null) !== (node.parentLoopId ?? null)) continue
     if (parentDescendants.has(tx.id)) continue
     const baseLabel =
       tx.label?.trim() || transformDefaultLabel(tx, values, graph)
@@ -336,6 +386,7 @@ export function availableDataPills(
     if (
       ml.id === nodeId ||
       ml.id === node.parentLoopId ||
+      (ml.parentLoopId ?? null) !== (node.parentLoopId ?? null) ||
       descendants.has(ml.id) ||
       parentDescendants.has(ml.id)
     ) {
@@ -653,7 +704,9 @@ export function compatibleDataPillsForPort(
 
     // Confirm existing canvas nodes satisfy all live port-wiring checks (cycles, scope, etc.)
     const isDynamicAddPort =
-      portId === 'field:__add__' || portId === 'input:__add__'
+      portId === 'field:__add__' ||
+      portId === 'input:__add__' ||
+      portId === 'pass:__add__'
     if (pill.ref.kind === 'transform_output') {
       const fromPortId = pill.ref.column
         ? `col_out:${pill.ref.column}`
@@ -663,6 +716,23 @@ export function compatibleDataPillsForPort(
       const check = canConnectPorts(
         graph,
         pill.ref.nodeId,
+        fromPortId,
+        nodeId,
+        portId,
+        values,
+        catalog,
+      )
+      return isDynamicAddPort ? check.ok && !check.noop : check.ok
+    }
+    if (pill.ref.kind === 'map_input' && pill.sourceNodeId) {
+      const fromPortId = pill.ref.column
+        ? `col_out:${pill.ref.column}`
+        : pill.ref.field
+          ? `field_out:${pill.ref.field}`
+          : 'out'
+      const check = canConnectPorts(
+        graph,
+        pill.sourceNodeId,
         fromPortId,
         nodeId,
         portId,
@@ -845,13 +915,14 @@ export function valueCreateOptionsForPort(
     const listCompact = compactTypeLabel(expected)
     const canComposeList =
       opts?.allowBlockDrop !== false &&
-      !targetNode.parentLoopId &&
-      targetNode.kind !== 'for_each' &&
       !(
         targetNode.kind === 'transform' &&
         targetNode.config.kind === 'filter_rows'
       ) &&
-      canAddNodeKind(graph, 'compose', { catalog }).allowed
+      canAddNodeKind(graph, 'compose', {
+        parentLoopId: targetNode.parentLoopId,
+        catalog,
+      }).allowed
     if (canComposeList) {
       options.push({
         id: 'create:list',
@@ -879,8 +950,10 @@ export function valueCreateOptionsForPort(
     }
     const canMapList =
       opts?.allowBlockDrop !== false &&
-      !targetNode.parentLoopId &&
-      canAddNodeKind(graph, 'map_list', { catalog }).allowed
+      canAddNodeKind(graph, 'map_list', {
+        parentLoopId: targetNode.parentLoopId,
+        catalog,
+      }).allowed
     if (canMapList) {
       options.push({
         id: 'create:map_list',

@@ -17,8 +17,6 @@ export type FlowCardCategory =
   | 'condition'
   | 'logic_gate'
   | 'transform'
-  | 'loop'
-  | 'loop_anchor'
   | 'map_anchor'
   | 'action'
   | 'plugin'

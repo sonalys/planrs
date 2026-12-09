@@ -147,7 +147,12 @@
 
   const position = $derived.by(() => {
     if (!picker || typeof window === 'undefined') {
-      return { left: 24, top: 80 }
+      return {
+        left: 24,
+        top: 80 as number | null,
+        bottom: null as number | null,
+        maxHeight: 420,
+      }
     }
     const anchor = picker.anchorRect
     const surfBox = surface?.getBoundingClientRect()
@@ -162,18 +167,19 @@
         ? Math.min(window.innerHeight - 12, Math.round(surfBox.bottom) - 8)
         : window.innerHeight - 12
     const availW = Math.max(220, maxRight - minLeft)
-    const width = Math.min(340, availW)
-    const maxHeight = Math.min(420, Math.max(200, maxBottom - minTop))
-    const left = Math.max(minLeft, Math.min(anchor.left, maxRight - width))
-    const fitsBelow = anchor.bottom + maxHeight + 6 <= maxBottom
-    const fitsAbove = anchor.top - maxHeight - 6 >= minTop
-    const rawTop = fitsBelow
-      ? anchor.bottom + 6
-      : fitsAbove
-        ? anchor.top - maxHeight - 6
-        : maxBottom - maxHeight
-    const top = Math.max(minTop, Math.min(rawTop, maxBottom - maxHeight))
-    return { left, top }
+    const width = Math.min(320, availW)
+    const left = Math.max(minLeft, Math.min(Math.round(anchor.left), maxRight - width))
+    const spaceBelow = maxBottom - (anchor.bottom + 6)
+    const spaceAbove = anchor.top - 6 - minTop
+    if (spaceBelow >= 240 || spaceBelow >= spaceAbove) {
+      const top = Math.max(minTop, Math.round(anchor.bottom + 6))
+      const maxHeight = Math.min(420, Math.max(160, Math.round(maxBottom - top)))
+      return { left, top, bottom: null as number | null, maxHeight }
+    }
+    const minBottom = Math.max(12, Math.round(window.innerHeight - maxBottom))
+    const bottom = Math.max(minBottom, Math.round(window.innerHeight - anchor.top + 6))
+    const maxHeight = Math.min(420, Math.max(160, Math.round(anchor.top - 6 - minTop)))
+    return { left, top: null as number | null, bottom, maxHeight }
   })
 
   $effect(() => {
@@ -250,7 +256,9 @@
         : 'Connect target'
       : 'Connect a value'}
     style:left={`${position.left}px`}
-    style:top={`${position.top}px`}
+    style:top={position.top !== null ? `${position.top}px` : undefined}
+    style:bottom={position.bottom !== null ? `${position.bottom}px` : undefined}
+    style:max-height={`${position.maxHeight}px`}
     bind:this={panel}
     onpointerdown={(event) => event.stopPropagation()}
   >

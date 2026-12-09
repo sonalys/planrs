@@ -8,8 +8,11 @@ import type { ExpressionValues } from './expressionValues'
 import {
   findLoopEndNode,
   findLoopStartNode,
+  findMapInputNode,
+  isItemTarget,
   resolveMapListOutputType,
   resolveTransformOutputType,
+  sameValueAttrs,
 } from './flowTypeResolver'
 import {
   type ConditionRow,
@@ -20,6 +23,8 @@ import {
   type FlowNode,
   isLoopContainerNode,
   type LogicGateOp,
+  MAX_FLOW_NESTING_DEPTH,
+  type MapPassInput,
   makeEdgeId,
   nodeNumericId,
   type SlotValue,
@@ -83,22 +88,21 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
         ...(node.label ? { label: node.label } : {}),
         ...(node.outputType ? { outputType: node.outputType } : {}),
       }
-    case 'for_each':
-      return {
-        list: node.list,
-        item: node.item,
-        bodyNodeIds: node.bodyNodeIds,
-      }
     case 'map_list':
       return {
         list: node.list,
         itemName: node.itemName,
         bodyNodeIds: node.bodyNodeIds,
+        ...(node.passInputs && node.passInputs.length > 0
+          ? { passInputs: node.passInputs }
+          : {}),
         ...(node.label ? { label: node.label } : {}),
         ...(node.outputType ? { outputType: node.outputType } : {}),
       }
     case 'loop_start':
       return {}
+    case 'map_input':
+      return { inputId: node.inputId }
     case 'loop_end':
       return {
         ...(node.result !== undefined ? { result: node.result } : {}),
@@ -237,18 +241,18 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
           : {}),
       }
     }
-    case 'for_each':
-      return {
-        ...base,
-        category: 'for_each',
-        kind: 'for_each',
-        list: isPlainRecord(d.list) ? (d.list as SlotValue) : { kind: 'empty' },
-        item: typeof d.item === 'string' && d.item !== '' ? d.item : 'item',
-        bodyNodeIds: Array.isArray(d.bodyNodeIds)
-          ? d.bodyNodeIds.filter((b): b is string => typeof b === 'string')
-          : [],
-      }
-    case 'map_list':
+    case 'map_list': {
+      const passInputs: MapPassInput[] = Array.isArray(d.passInputs)
+        ? d.passInputs
+            .filter(
+              (item): item is { id: string; key: string } =>
+                isPlainRecord(item) &&
+                typeof item.id === 'string' &&
+                item.id.trim() !== '' &&
+                typeof item.key === 'string',
+            )
+            .map((item) => ({ id: item.id, key: item.key }))
+        : []
       return {
         ...base,
         category: 'transform',
@@ -264,24 +268,37 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
         bodyNodeIds: Array.isArray(d.bodyNodeIds)
           ? d.bodyNodeIds.filter((b): b is string => typeof b === 'string')
           : [],
+        ...(passInputs.length > 0 ? { passInputs } : {}),
         ...(isPlainRecord(d.outputType)
           ? { outputType: d.outputType as DslType }
           : {}),
       }
+    }
     case 'loop_start':
       if (!entry.parentLoopId) return null
       return {
         ...base,
         parentLoopId: entry.parentLoopId,
-        category: 'for_each',
+        category: 'trigger',
         kind: 'loop_start',
+      }
+    case 'map_input':
+      if (!entry.parentLoopId || typeof d.inputId !== 'string' || !d.inputId) {
+        return null
+      }
+      return {
+        ...base,
+        parentLoopId: entry.parentLoopId,
+        category: 'value_source',
+        kind: 'map_input',
+        inputId: d.inputId,
       }
     case 'loop_end':
       if (!entry.parentLoopId) return null
       return {
         ...base,
         parentLoopId: entry.parentLoopId,
-        category: 'for_each',
+        category: 'transform',
         kind: 'loop_end',
         ...(isPlainRecord(d.result) ? { result: d.result as SlotValue } : {}),
       }
@@ -339,23 +356,47 @@ export function deserializeFlowGraph(
     if (Number.isFinite(num) && num > maxId) maxId = num
   }
 
-  // Ensure every `parentLoopId` references a top-level loop/map container (`for_each`
-  // or `map_list`) and `bodyNodeIds` contains only deduplicated non-container,
-  // non-anchor direct children owned by that container (prevents cycles and nesting).
-  for (const node of Object.values(nodes)) {
-    if (node.parentLoopId) {
-      const parent = nodes[node.parentLoopId]
-      if (
-        isLoopContainerNode(node) ||
-        !isLoopContainerNode(parent) ||
-        parent.parentLoopId
-      ) {
-        if (node.kind === 'loop_start' || node.kind === 'loop_end') {
-          delete nodes[node.id]
-        } else {
-          delete node.parentLoopId
-        }
+  // Validate recursive `map_list` parent chains (depth <= MAX_FLOW_NESTING_DEPTH,
+  // acyclic, and every parentLoopId names a `map_list` node; `FR-AUTO-261`).
+  const isValidParentChain = (node: FlowNode): boolean => {
+    if (!node.parentLoopId) return true
+    const seen = new Set<string>([node.id])
+    let cur: string | undefined = node.parentLoopId
+    let ancestors = 0
+    while (cur) {
+      if (seen.has(cur)) return false
+      seen.add(cur)
+      const parent: FlowNode | undefined = nodes[cur]
+      if (parent?.kind !== 'map_list') return false
+      ancestors += 1
+      if (node.kind === 'map_list' && ancestors >= MAX_FLOW_NESTING_DEPTH) {
+        return false
       }
+      cur = parent.parentLoopId
+    }
+    return true
+  }
+  for (const node of Object.values(nodes)) {
+    if (!isValidParentChain(node)) {
+      if (
+        node.kind === 'loop_start' ||
+        node.kind === 'loop_end' ||
+        node.kind === 'map_input'
+      ) {
+        delete nodes[node.id]
+      } else {
+        delete node.parentLoopId
+      }
+    }
+  }
+  // Remove any `map_input` whose `inputId` no longer exists on its parent `map_list`
+  for (const node of Object.values(nodes)) {
+    if (node.kind === 'map_input') {
+      const parent = nodes[node.parentLoopId]
+      const exists =
+        parent?.kind === 'map_list' &&
+        (parent.passInputs ?? []).some((p) => p.id === node.inputId)
+      if (!exists) delete nodes[node.id]
     }
   }
   for (const node of Object.values(nodes)) {
@@ -366,9 +407,9 @@ export function deserializeFlowGraph(
         const child = nodes[bid]
         if (
           !child ||
-          isLoopContainerNode(child) ||
           child.kind === 'loop_start' ||
           child.kind === 'loop_end' ||
+          child.kind === 'map_input' ||
           child.parentLoopId !== node.id
         ) {
           return false
@@ -376,21 +417,19 @@ export function deserializeFlowGraph(
         seen.add(bid)
         return true
       })
-      if (node.kind === 'map_list') {
-        const extraChildren = Object.values(nodes)
-          .filter(
-            (child) =>
-              child.parentLoopId === node.id &&
-              child.kind !== 'loop_start' &&
-              child.kind !== 'loop_end' &&
-              !isLoopContainerNode(child) &&
-              !seen.has(child.id),
-          )
-          .sort((a, b) => compareNodeIds(a.id, b.id))
-        for (const child of extraChildren) {
-          seen.add(child.id)
-          node.bodyNodeIds.push(child.id)
-        }
+      const extraChildren = Object.values(nodes)
+        .filter(
+          (child) =>
+            child.parentLoopId === node.id &&
+            child.kind !== 'loop_start' &&
+            child.kind !== 'loop_end' &&
+            child.kind !== 'map_input' &&
+            !seen.has(child.id),
+        )
+        .sort((a, b) => compareNodeIds(a.id, b.id))
+      for (const child of extraChildren) {
+        seen.add(child.id)
+        node.bodyNodeIds.push(child.id)
       }
     }
   }
@@ -530,9 +569,9 @@ export function deserializeFlowGraph(
       const startId = `n${maxId}`
       startNode = {
         id: startId,
-        category: 'for_each',
+        category: 'trigger',
         kind: 'loop_start',
-        pos: { x: 0, y: 0 },
+        pos: { x: 40, y: 80 },
         parentLoopId: container.id,
       }
       nodes[startId] = startNode
@@ -542,47 +581,96 @@ export function deserializeFlowGraph(
       const endId = `n${maxId}`
       endNode = {
         id: endId,
-        category: 'for_each',
+        category: 'transform',
         kind: 'loop_end',
-        pos: { x: 0, y: 0 },
+        pos: { x: 560, y: 80 },
         parentLoopId: container.id,
-        ...(container.kind === 'map_list' ? { result: { kind: 'empty' } } : {}),
+        result: { kind: 'empty' },
       }
       nodes[endId] = endNode
     }
 
-    if (container.kind === 'for_each' && (missingStart || missingEnd)) {
-      const actions = container.bodyNodeIds.filter((bid) => {
-        const bn = nodes[bid]
-        return (
-          bn &&
-          bn.parentLoopId === container.id &&
-          (bn.kind === 'set' || bn.kind === 'append' || bn.kind === 'call')
-        )
-      })
-      if (actions.length === 0) {
-        pushSynthEdge('bool', startNode.id, 'run', endNode.id, 'done')
-      } else {
-        pushSynthEdge('bool', startNode.id, 'run', actions[0], 'gate')
-        for (let i = 0; i < actions.length - 1; i += 1) {
-          pushSynthEdge('bool', actions[i], 'then', actions[i + 1], 'gate')
+    // Ensure each attached pass-through input has a separate `map_input` block (`FR-AUTO-262`).
+    ;(container.passInputs ?? []).forEach((inp, idx) => {
+      if (!findMapInputNode({ nodes }, container.id, inp.id)) {
+        maxId += 1
+        const inputNodeId = `n${maxId}`
+        nodes[inputNodeId] = {
+          id: inputNodeId,
+          category: 'value_source',
+          kind: 'map_input',
+          pos: { x: 40, y: 240 + idx * 120 },
+          parentLoopId: container.id,
+          inputId: inp.id,
         }
-        pushSynthEdge(
-          'bool',
-          actions[actions.length - 1],
-          'then',
-          endNode.id,
-          'done',
-        )
       }
-    } else if (
-      container.kind === 'map_list' &&
-      missingStart &&
-      missingEnd &&
-      container.bodyNodeIds.length === 0
-    ) {
+    })
+
+    if (missingStart && missingEnd && container.bodyNodeIds.length === 0) {
       pushSynthEdge('data', startNode.id, 'item', endNode.id, 'result')
     }
+  }
+
+  // Upgrade any legacy inline `SetNode.target` / `AppendNode.target` into a visible
+  // wired `ValueSourceNode -> target` block so no card on the canvas can hold a
+  // hidden target that isn't visibly plugged into its Target port.
+  const actionNodes = Object.values(nodes)
+    .filter((n) => n.kind === 'set' || n.kind === 'append')
+    .sort((a, b) => compareNodeIds(a.id, b.id))
+  for (const action of actionNodes) {
+    if (!action.target || isItemTarget(action.target)) continue
+    const hasTargetWire = edges.some(
+      (e) =>
+        e.kind === 'data' &&
+        e.toNodeId === action.id &&
+        e.toPortId === 'target',
+    )
+    if (hasTargetWire) {
+      action.target = null
+      continue
+    }
+    const targetAttrs = action.target
+    const scopeKey = action.parentLoopId ?? ''
+    const existingSource = Object.values(nodes).find(
+      (candidate) =>
+        candidate.kind === 'value_source' &&
+        (candidate.parentLoopId ?? '') === scopeKey &&
+        candidate.value === undefined &&
+        candidate.ref.kind === 'page_value' &&
+        candidate.ref.of === undefined &&
+        sameValueAttrs(candidate.ref.attrs, targetAttrs),
+    )
+    let sourceId: string
+    if (existingSource) {
+      sourceId = existingSource.id
+    } else {
+      maxId += 1
+      sourceId = `n${maxId}`
+      const prefX = Math.round((action.pos.x - 300) / 20) * 20
+      let prefY = Math.round(action.pos.y / 20) * 20
+      const scopePeers = Object.values(nodes).filter(
+        (peer) => (peer.parentLoopId ?? '') === scopeKey,
+      )
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const collides = scopePeers.some(
+          (peer) =>
+            Math.abs(peer.pos.x - prefX) < 240 &&
+            Math.abs(peer.pos.y - prefY) < 90,
+        )
+        if (!collides) break
+        prefY += 100
+      }
+      nodes[sourceId] = {
+        id: sourceId,
+        category: 'value_source',
+        kind: 'value_source',
+        pos: normalizePos({ x: prefX, y: prefY }),
+        ...(action.parentLoopId ? { parentLoopId: action.parentLoopId } : {}),
+        ref: { kind: 'page_value', attrs: { ...targetAttrs } },
+      }
+    }
+    pushSynthEdge('data', sourceId, 'out', action.id, 'target')
+    action.target = null
   }
 
   const graph: FlowGraph = {

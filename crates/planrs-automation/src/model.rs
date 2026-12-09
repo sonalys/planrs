@@ -8,8 +8,8 @@ mod rules_storage;
 
 pub use flow::{
     FLOW_FIELD, FLOW_SCHEMA_VERSION, FlowNodeData, FlowUi, MAX_FLOW_EDGES, MAX_FLOW_JSON_BYTES,
-    MAX_FLOW_NODES, MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, NodePosition,
-    StoredFlowEdge, StoredFlowGraph, StoredFlowNode, UI_FIELD,
+    MAX_FLOW_NESTING_DEPTH, MAX_FLOW_NODES, MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES,
+    MIN_UI_COORD, NodePosition, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, UI_FIELD,
 };
 pub(crate) use rules_storage::read_rules;
 pub use rules_storage::{
@@ -437,6 +437,8 @@ impl Automation {
                         }
                         return with_path(if handle.is_checklist_in_page() {
                             "Checklist"
+                        } else if handle.is_table_in_page() {
+                            "Table"
                         } else {
                             "List"
                         });
@@ -626,6 +628,36 @@ impl Handle {
     #[must_use]
     pub fn checklist_block(&self) -> Option<&str> {
         if !self.is_checklist_in_page() {
+            return None;
+        }
+        let Self::List { block, .. } = self else {
+            return None;
+        };
+        let id = block.trim();
+        (!id.is_empty()).then_some(id)
+    }
+
+    /// Whether it is a table block of the automation's own document
+    /// (`FR-AUTO-264`, DR-0087).
+    #[must_use]
+    pub fn is_table_in_page(&self) -> bool {
+        matches!(
+            self,
+            Self::List {
+                in_page: true,
+                fields,
+                ..
+            } if !self.is_checklist_in_page()
+                && (self.source_kind() == Some("table")
+                    || fields.values().any(|slot| slot.typed))
+        )
+    }
+
+    /// The block id of an own-page table handle, or none otherwise
+    /// (`FR-AUTO-264`, DR-0087).
+    #[must_use]
+    pub fn table_block(&self) -> Option<&str> {
+        if !self.is_table_in_page() {
             return None;
         }
         let Self::List { block, .. } = self else {

@@ -8,6 +8,8 @@ import {
   type ConditionOperator,
   effectiveActionTarget,
   effectivePortSlot,
+  findLoopEndNode,
+  findLoopStartNode,
   findVariableByAttrs,
   type FlowGraph,
   type FlowNode,
@@ -15,6 +17,7 @@ import {
   isLoopContainerNode,
   isXmlEmpty,
   loopContainerItemName,
+  type MapListNode,
   operatorSpec,
   resolveSlotValueType,
   slotShortSummary,
@@ -29,6 +32,96 @@ import {
 
 function compactConditionOp(op: ConditionOperator, leftType?: DslType): string {
   return operatorSpec(op, leftType).label
+}
+
+/**
+ * Concise 1-line summary of the inner transform pipeline inside a collapsed
+ * `Map List` card (`FR-AUTO-261`, DR-0087), e.g. `item → Uppercase → Lowercase`.
+ */
+export function summarizeMapListChain(
+  node: MapListNode,
+  graph?: FlowGraph,
+  values?: ExpressionValues,
+): string {
+  const itemName = loopContainerItemName(node)
+  if (!graph) return `Each ${itemName}`
+  const startNode = findLoopStartNode(graph, node.id)
+  const endNode = findLoopEndNode(graph, node.id)
+  const innerWorkNodes = Object.values(graph.nodes).filter(
+    (n) =>
+      n.parentLoopId === node.id &&
+      n.kind !== 'loop_start' &&
+      n.kind !== 'loop_end' &&
+      n.kind !== 'map_input',
+  )
+  if (innerWorkNodes.length === 0) {
+    const resEdge = endNode
+      ? incomingDataEdge(graph, endNode.id, 'result')
+      : undefined
+    if (resEdge && startNode && resEdge.fromNodeId === startNode.id) {
+      if (resEdge.fromPortId.startsWith('field_out:')) {
+        return `${itemName}.${resEdge.fromPortId.slice('field_out:'.length)}`
+      }
+      if (resEdge.fromPortId.startsWith('col_out:')) {
+        const colId = resEdge.fromPortId.slice('col_out:'.length)
+        const col = values?.columns.find((c) => c.attrs.id === colId)
+        return `${itemName}.#${col?.name ?? 'column'}`
+      }
+      return `${itemName} (identity)`
+    }
+    return `Each ${itemName}`
+  }
+
+  // Walk backwards from `loop_end:result` when linear, else summarize count + nested maps.
+  const chain: string[] = []
+  const visited = new Set<string>()
+  let curEdge = endNode
+    ? incomingDataEdge(graph, endNode.id, 'result')
+    : undefined
+  let linear = Boolean(curEdge)
+  while (curEdge && chain.length < 4) {
+    const src = graph.nodes[curEdge.fromNodeId]
+    if (!src || visited.has(src.id) || src.parentLoopId !== node.id) {
+      linear = false
+      break
+    }
+    visited.add(src.id)
+    if (src.kind === 'loop_start') {
+      break
+    }
+    if (src.kind === 'map_input') {
+      const pass = node.passInputs?.find((p) => p.id === src.inputId)
+      chain.unshift(pass?.key.trim() || src.inputId)
+      break
+    }
+    if (src.kind === 'transform') {
+      chain.unshift(src.label?.trim() || transformDefaultLabel(src, values, graph))
+    } else if (src.kind === 'map_list') {
+      chain.unshift(`Map ${loopContainerItemName(src)}`)
+    } else if (src.kind === 'value_source') {
+      chain.unshift(valueSourceDisplayLabel(src, values, graph))
+    } else {
+      chain.unshift(src.kind)
+    }
+    const incoming = graph.edges.filter(
+      (e) => e.toNodeId === src.id && graph.nodes[e.fromNodeId]?.parentLoopId === node.id,
+    )
+    if (incoming.length === 1) {
+      curEdge = incoming[0]
+    } else {
+      linear = incoming.length === 0
+      break
+    }
+  }
+
+  if (linear && chain.length > 0 && chain.length === innerWorkNodes.length) {
+    return `${itemName} → ${chain.join(' → ')}`
+  }
+  const nestedCount = innerWorkNodes.filter((n) => n.kind === 'map_list').length
+  const stepWord = innerWorkNodes.length === 1 ? 'step' : 'steps'
+  return nestedCount > 0
+    ? `${innerWorkNodes.length} ${stepWord} · ${nestedCount} nested map${nestedCount === 1 ? '' : 's'}`
+    : `${innerWorkNodes.length} ${stepWord}`
 }
 
 /** Concise 1-line preview shown directly on a canvas node card. */
@@ -101,66 +194,49 @@ export function nodeSummary(
       return 'NOT'
     case 'transform':
       return node.label?.trim() || transformDefaultLabel(node, values, graph)
-    case 'for_each': {
-      const listSlot = graph
-        ? effectivePortSlot(graph, node.id, 'list', node.list)
-        : node.list
-      return `For each ${node.item || 'item'} in ${slotShortSummary(listSlot, values, graph)}`
-    }
     case 'map_list': {
-      const listSlot = graph
-        ? effectivePortSlot(graph, node.id, 'list', node.list)
-        : node.list
-      return `Map each ${loopContainerItemName(node)} in ${slotShortSummary(listSlot, values, graph)}`
+      return summarizeMapListChain(node, graph, values)
     }
     case 'loop_start': {
       const parent = graph?.nodes[node.parentLoopId]
       const itemName = isLoopContainerNode(parent)
         ? loopContainerItemName(parent)
         : 'item'
-      return parent?.kind === 'map_list'
-        ? `Each ${itemName}`
-        : `Start (${itemName})`
+      return `Each ${itemName}`
+    }
+    case 'map_input': {
+      const parent = graph?.nodes[node.parentLoopId]
+      const pass =
+        parent?.kind === 'map_list'
+          ? parent.passInputs?.find((p) => p.id === node.inputId)
+          : undefined
+      return pass?.key.trim() || node.inputId
     }
     case 'loop_end': {
-      const parent = graph?.nodes[node.parentLoopId]
-      if (parent?.kind === 'map_list') {
-        const resSlot = graph
-          ? effectivePortSlot(graph, node.id, 'result', node.result)
-          : (node.result ?? { kind: 'empty' as const })
-        return resSlot.kind !== 'empty'
-          ? `Output ${slotShortSummary(resSlot, values, graph)}`
-          : 'Mapped output'
-      }
-      return 'End of iteration'
+      const resSlot = graph
+        ? effectivePortSlot(graph, node.id, 'result', node.result)
+        : (node.result ?? { kind: 'empty' as const })
+      return resSlot.kind !== 'empty'
+        ? `Output ${slotShortSummary(resSlot, values, graph)}`
+        : 'Mapped output'
     }
     case 'set': {
-      const parentLoop = node.parentLoopId
-        ? graph?.nodes[node.parentLoopId]
-        : undefined
-      const itemName =
-        parentLoop?.kind === 'for_each' ? parentLoop.item : 'item'
       const target = graph
         ? effectiveActionTarget(graph, node, values)
         : node.target
       const valSlot = graph
         ? effectivePortSlot(graph, node.id, 'value', node.value)
         : node.value
-      return `Set ${targetDisplayName(target, values, itemName)} = ${slotShortSummary(valSlot, values, graph)}`
+      return `Set ${targetDisplayName(target, values, 'item')} = ${slotShortSummary(valSlot, values, graph)}`
     }
     case 'append': {
-      const parentLoop = node.parentLoopId
-        ? graph?.nodes[node.parentLoopId]
-        : undefined
-      const itemName =
-        parentLoop?.kind === 'for_each' ? parentLoop.item : 'item'
       const target = graph
         ? effectiveActionTarget(graph, node, values)
         : node.target
       const valSlot = graph
         ? effectivePortSlot(graph, node.id, 'value', node.value)
         : node.value
-      return `Add ${slotShortSummary(valSlot, values, graph)} to ${targetDisplayName(target, values, itemName)}`
+      return `Add ${slotShortSummary(valSlot, values, graph)} to ${targetDisplayName(target, values, 'item')}`
     }
     case 'call':
       if (!node.pluginAlias || !node.functionName) {

@@ -292,21 +292,40 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
       data,
     })
   }
-  const isLoopContainerKind = (kind: string): boolean =>
-    kind === 'for_each' || kind === 'map_list'
-  const topLevelLoopIds = new Set(
-    nodes
-      .filter((n) => isLoopContainerKind(n.kind) && !n.parentLoopId)
-      .map((n) => n.id),
+  const MAX_NESTING_DEPTH = 6
+  const validNodes = nodes.filter((n) => n.kind !== 'for_each')
+  const mapIds = new Set(
+    validNodes.filter((n) => n.kind === 'map_list').map((n) => n.id),
   )
-  const cleanNodes = nodes.map((n) => {
-    if (!n.parentLoopId) return n
-    if (isLoopContainerKind(n.kind) || !topLevelLoopIds.has(n.parentLoopId)) {
-      const { parentLoopId: _drop, ...rest } = n
-      return rest
+  const parentById = new Map<string, string>()
+  for (const n of validNodes) {
+    if (n.parentLoopId && mapIds.has(n.parentLoopId)) {
+      parentById.set(n.id, n.parentLoopId)
     }
-    return n
-  })
+  }
+  const hasValidParentChain = (n: StoredFlowNode): boolean => {
+    if (!n.parentLoopId) {
+      return (
+        n.kind !== 'loop_start' &&
+        n.kind !== 'loop_end' &&
+        n.kind !== 'map_input'
+      )
+    }
+    if (!mapIds.has(n.parentLoopId)) return false
+    const seen = new Set<string>([n.id])
+    let cur: string | undefined = n.parentLoopId
+    let ancestors = 0
+    while (cur) {
+      if (seen.has(cur) || !mapIds.has(cur)) return false
+      seen.add(cur)
+      ancestors += 1
+      if (n.kind === 'map_list' && ancestors >= MAX_NESTING_DEPTH) return false
+      cur = parentById.get(cur)
+    }
+    return true
+  }
+  const cleanNodes = validNodes.filter(hasValidParentChain)
+  const cleanNodeIds = new Set(cleanNodes.map((n) => n.id))
 
   const edges: StoredFlowEdge[] = []
   const edgeIds = new Set<string>()
@@ -331,7 +350,7 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
     }
     if (edgeIds.has(entry.id)) continue
     if (entry.fromNodeId === entry.toNodeId) continue
-    if (!nodeIds.has(entry.fromNodeId) || !nodeIds.has(entry.toNodeId)) continue
+    if (!cleanNodeIds.has(entry.fromNodeId) || !cleanNodeIds.has(entry.toNodeId)) continue
     edgeIds.add(entry.id)
     edges.push({
       id: entry.id,

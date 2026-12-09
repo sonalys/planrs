@@ -241,6 +241,7 @@ fn an_automation_writes_plain_text_over_a_rich_label() {
         value: Some(json!(text)),
         append_entry: false,
         replace_checklist: false,
+        replace_table: false,
     };
     assert_eq!(
         device
@@ -333,6 +334,7 @@ fn a_label_write_that_fails_part_way_is_discarded() {
             value: Some(json!("x")),
             append_entry: false,
             replace_checklist: false,
+            replace_table: false,
         },
         planrs_automation::Write {
             document: None,
@@ -341,6 +343,7 @@ fn a_label_write_that_fails_part_way_is_discarded() {
             value: Some(json!("Two")),
             append_entry: false,
             replace_checklist: false,
+            replace_table: false,
         },
     ];
     PANIC_WHILE_WRITING_LABEL.with(|panic| panic.set(true));
@@ -496,6 +499,7 @@ fn a_label_without_an_id_or_a_doc() {
         value: Some(json!("Uno")),
         append_entry: false,
         replace_checklist: false,
+        replace_table: false,
     };
     assert_eq!(
         device.write_automation_properties(&[write], 0).unwrap(),

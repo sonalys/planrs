@@ -20,7 +20,6 @@ import {
   computeNodePorts,
   GATE_NODE_HEIGHT,
   GATE_NODE_WIDTH,
-  LOOP_PORT_Y,
   NODE_PORT_Y,
   NODE_WIDTH,
   snapToFlowGrid,
@@ -56,7 +55,6 @@ export interface DroppableStep {
     | 'condition'
     | 'logic_gate'
     | 'transform'
-    | 'loop'
     | 'action'
     | 'plugin'
   title: string
@@ -86,7 +84,6 @@ export function droppableStepsForPort(
 
   const parentLoopId = anchorNode.parentLoopId
   const parentContainer = parentLoopId ? graph.nodes[parentLoopId] : undefined
-  const inForEach = parentContainer?.kind === 'for_each'
   const inMapList = parentContainer?.kind === 'map_list'
   const outSteps: DroppableStep[] = []
   const addKindOption = (
@@ -107,25 +104,26 @@ export function droppableStepsForPort(
   if (direction === 'out') {
     if (port.kind === 'bool') {
       const anchorCarriesFlow =
-        anchorNode.kind === 'trigger' ||
-        anchorNode.kind === 'formula_source' ||
-        anchorNode.kind === 'loop_start' ||
-        anchorNode.kind === 'set' ||
-        anchorNode.kind === 'append' ||
-        anchorNode.kind === 'for_each' ||
-        anchorNode.kind === 'call' ||
-        nodeHasUpstreamTrigger(graph, anchorNodeId)
+        !inMapList &&
+        (anchorNode.kind === 'trigger' ||
+          anchorNode.kind === 'formula_source' ||
+          anchorNode.kind === 'set' ||
+          anchorNode.kind === 'append' ||
+          anchorNode.kind === 'call' ||
+          nodeHasUpstreamTrigger(graph, anchorNodeId))
 
-      if (!parentLoopId && graph.mode === 'rules') {
-        addKindOption({
-          id: 'drop:condition:gate',
-          kind: 'condition',
-          connectPortId: 'gate',
-          group: 'Inputs & Logic',
-          category: 'condition',
-          title: 'Condition',
-          description: 'Filter this branch with a value comparison.',
-        })
+      if (graph.mode === 'rules') {
+        if (!inMapList) {
+          addKindOption({
+            id: 'drop:condition:gate',
+            kind: 'condition',
+            connectPortId: 'gate',
+            group: 'Inputs & Logic',
+            category: 'condition',
+            title: 'Condition',
+            description: 'Filter this branch with a value comparison.',
+          })
+        }
         addKindOption({
           id: 'drop:gate:and',
           kind: 'logic_gate',
@@ -157,76 +155,77 @@ export function droppableStepsForPort(
             title: 'NOT',
             description: 'Invert the connected condition.',
           })
+          addKindOption({
+            id: 'drop:conditional:when',
+            kind: 'conditional',
+            connectPortId: 'when',
+            group: 'Transforms',
+            category: 'transform',
+            title: 'If / Else',
+            description:
+              'Return the Then value when true, or Else when false.',
+          })
         }
       }
-      addKindOption(
-        {
-          id: 'drop:set:gate',
-          kind: 'set',
-          connectPortId: 'gate',
-          group: 'Actions',
-          category: 'action',
-          title: 'Set Value',
-          description: 'Write a literal, wired value, text template, or clear.',
-        },
-        { afterNodeId: anchorNodeId },
-      )
-      if (graph.mode === 'rules') {
+      if (!inMapList) {
         addKindOption(
           {
-            id: 'drop:append:gate',
-            kind: 'append',
+            id: 'drop:set:gate',
+            kind: 'set',
             connectPortId: 'gate',
             group: 'Actions',
             category: 'action',
-            title: 'Add to List',
-            description: 'Append a typed item to a list property or cell.',
+            title: 'Set Value',
+            description:
+              'Write a literal, wired value, text template, or clear.',
           },
           { afterNodeId: anchorNodeId },
         )
-        addKindOption(
-          {
-            id: 'drop:for_each:gate',
-            kind: 'for_each',
-            connectPortId: 'gate',
-            group: 'Actions',
-            category: 'loop',
-            title: 'For Each Loop',
-            description: 'Run actions for every row or entry in a list.',
-          },
-          { afterNodeId: anchorNodeId },
-        )
-        addKindOption(
-          {
-            id: 'drop:call:gate',
-            kind: 'call',
-            connectPortId: 'gate',
-            group: 'Plugins',
-            category: 'plugin',
-            title: 'Plugin Call',
-            description: 'Run an installed plugin command (scheduled flows).',
-          },
-          { afterNodeId: anchorNodeId },
-        )
-        if (
-          !parentLoopId &&
-          (catalog?.plugins ?? []).some((p) =>
-            p.functions.some((f) => f.kind === 'query'),
-          )
-        ) {
+        if (graph.mode === 'rules') {
           addKindOption(
             {
-              id: 'drop:plugin_query:gate',
-              kind: 'plugin_query',
+              id: 'drop:append:gate',
+              kind: 'append',
               connectPortId: 'gate',
-              group: 'Plugins',
-              category: 'plugin',
-              title: 'Plugin Query',
-              description:
-                'Fetch data from an installed plugin when this trigger or condition holds.',
+              group: 'Actions',
+              category: 'action',
+              title: 'Add to List',
+              description: 'Append a typed item to a list property or cell.',
             },
             { afterNodeId: anchorNodeId },
           )
+          addKindOption(
+            {
+              id: 'drop:call:gate',
+              kind: 'call',
+              connectPortId: 'gate',
+              group: 'Plugins',
+              category: 'plugin',
+              title: 'Plugin Call',
+              description:
+                'Run an installed plugin command (scheduled flows).',
+            },
+            { afterNodeId: anchorNodeId },
+          )
+          if (
+            (catalog?.plugins ?? []).some((p) =>
+              p.functions.some((f) => f.kind === 'query'),
+            )
+          ) {
+            addKindOption(
+              {
+                id: 'drop:plugin_query:gate',
+                kind: 'plugin_query',
+                connectPortId: 'gate',
+                group: 'Plugins',
+                category: 'plugin',
+                title: 'Plugin Query',
+                description:
+                  'Fetch data from an installed plugin when this trigger or condition holds.',
+              },
+              { afterNodeId: anchorNodeId },
+            )
+          }
         }
       }
       return outSteps
@@ -242,7 +241,7 @@ export function droppableStepsForPort(
     )
     const isAny = !outType || outType.type === 'any'
 
-    if ((!parentLoopId || inMapList) && graph.mode === 'rules') {
+    if (graph.mode === 'rules') {
       addKindOption({
         id: 'drop:condition',
         kind: 'condition',
@@ -254,86 +253,36 @@ export function droppableStepsForPort(
       })
     }
 
-    if (!inForEach) {
-      if (isAny || outType.type === 'list') {
-        const listHasStructuredItems =
-          isAny ||
-          (outType.type === 'list' &&
-            (!outType.item ||
-              outType.item.type === 'any' ||
-              outType.item.type === 'record' ||
-              outType.item.type === 'dict' ||
-              outType.item.type === 'coordinates'))
-        if (!inMapList) {
-          addKindOption({
-            id: 'drop:map_list',
-            kind: 'map_list',
-            connectPortId: 'list',
-            group: 'Transforms',
-            category: 'transform',
-            title: 'Map List',
-            description:
-              'Transform every item in this list into a new value (list.map).',
-          })
-        }
-        addKindOption({
-          id: 'drop:list_item',
-          kind: 'list_item',
-          connectPortId: 'source',
-          group: 'Transforms',
-          category: 'transform',
-          title: 'Get List Item',
-          description:
-            'Read the first, last, or indexed item/object from this list.',
-        })
-        if (listHasStructuredItems) {
-          addKindOption({
-            id: 'drop:object_transform',
-            kind: 'object_transform',
-            objectTransformMode: 'extract',
-            connectPortId: 'source',
-            group: 'Transforms',
-            category: 'transform',
-            title: 'Unpack Fields',
-            description:
-              'Expose an output port for every field or column in this list.',
-          })
-          addKindOption({
-            id: 'drop:object_transform:merge',
-            kind: 'object_transform',
-            objectTransformMode: 'merge',
-            connectPortId: 'source',
-            group: 'Transforms',
-            category: 'transform',
-            title: 'Update Object',
-            description:
-              'Override fields on every object in this list (e.g. check all entries).',
-          })
-        }
-        addKindOption({
-          id: 'drop:filter_rows',
-          kind: 'filter_rows',
-          connectPortId: 'source',
-          group: 'Transforms',
-          category: 'transform',
-          title: 'Filter Rows / Entries',
-          description:
-            'Keep table rows or checklist items matching a predicate.',
-        })
-        addKindOption({
-          id: 'drop:column_aggregate',
-          kind: 'column_aggregate',
-          connectPortId: 'source',
-          group: 'Transforms',
-          category: 'transform',
-          title: 'Column Aggregate',
-          description: 'Sum, average, count, min, max, unique, or join a list.',
-        })
-      } else if (
-        outType.type === 'record' ||
-        outType.type === 'dict' ||
-        outType.type === 'coordinates'
-      ) {
+    if (isAny || outType.type === 'list') {
+      const listHasStructuredItems =
+        isAny ||
+        (outType.type === 'list' &&
+          (!outType.item ||
+            outType.item.type === 'any' ||
+            outType.item.type === 'record' ||
+            outType.item.type === 'dict' ||
+            outType.item.type === 'coordinates'))
+      addKindOption({
+        id: 'drop:map_list',
+        kind: 'map_list',
+        connectPortId: 'list',
+        group: 'Transforms',
+        category: 'transform',
+        title: 'Map List',
+        description:
+          'Transform every item in this list into a new value (list.map).',
+      })
+      addKindOption({
+        id: 'drop:list_item',
+        kind: 'list_item',
+        connectPortId: 'source',
+        group: 'Transforms',
+        category: 'transform',
+        title: 'Get List Item',
+        description:
+          'Read the first, last, or indexed item/object from this list.',
+      })
+      if (listHasStructuredItems) {
         addKindOption({
           id: 'drop:object_transform',
           kind: 'object_transform',
@@ -342,7 +291,8 @@ export function droppableStepsForPort(
           group: 'Transforms',
           category: 'transform',
           title: 'Unpack Fields',
-          description: 'Expose an output port for every field on this object.',
+          description:
+            'Expose an output port for every field or column in this list.',
         })
         addKindOption({
           id: 'drop:object_transform:merge',
@@ -352,85 +302,139 @@ export function droppableStepsForPort(
           group: 'Transforms',
           category: 'transform',
           title: 'Update Object',
-          description: 'Override or add fields on this object.',
+          description:
+            'Override fields on every object in this list (e.g. check all entries).',
         })
       }
       addKindOption({
-        id: 'drop:compose:object',
-        kind: 'compose',
-        objectTransformMode: 'object',
-        connectPortId: 'field:__add__',
+        id: 'drop:filter_rows',
+        kind: 'filter_rows',
+        connectPortId: 'source',
         group: 'Transforms',
         category: 'transform',
-        title: 'Compose Object',
+        title: 'Filter Rows / Entries',
         description:
-          'Drop values into named input dots to build a single object output.',
+          'Keep table rows or checklist items matching a predicate.',
       })
       addKindOption({
-        id: 'drop:compose:list',
-        kind: 'compose',
-        objectTransformMode: 'list',
-        connectPortId: 'field:__add__',
+        id: 'drop:column_aggregate',
+        kind: 'column_aggregate',
+        connectPortId: 'source',
         group: 'Transforms',
         category: 'transform',
-        title: 'Compose List',
-        description:
-          'Drop values into input dots to build a single list output.',
+        title: 'Column Aggregate',
+        description: 'Sum, average, count, min, max, unique, or join a list.',
+      })
+    } else if (
+      outType.type === 'record' ||
+      outType.type === 'dict' ||
+      outType.type === 'coordinates'
+    ) {
+      addKindOption({
+        id: 'drop:object_transform',
+        kind: 'object_transform',
+        objectTransformMode: 'extract',
+        connectPortId: 'source',
+        group: 'Transforms',
+        category: 'transform',
+        title: 'Unpack Fields',
+        description: 'Expose an output port for every field on this object.',
       })
       addKindOption({
-        id: 'drop:template',
-        kind: 'value_source',
-        valueMode: 'template',
-        connectPortId: 'input:__add__',
+        id: 'drop:object_transform:merge',
+        kind: 'object_transform',
+        objectTransformMode: 'merge',
+        connectPortId: 'source',
         group: 'Transforms',
-        category: 'value_source',
-        title: 'Text Template',
-        description:
-          'Attach inputs and compose text with inline #references.',
+        category: 'transform',
+        title: 'Update Object',
+        description: 'Override or add fields on this object.',
       })
-      if (
-        isAny ||
-        outType.type === 'integer' ||
-        outType.type === 'float' ||
-        outType.type === 'duration'
-      ) {
-        addKindOption({
-          id: 'drop:math',
-          kind: 'math',
-          connectPortId: 'left',
-          group: 'Transforms',
-          category: 'transform',
-          title: 'Math',
-          description: 'Add, subtract, multiply, divide, round, abs, or clamp.',
-        })
-      }
-      if (isAny || outType.type === 'time') {
-        addKindOption({
-          id: 'drop:date_calc',
-          kind: 'date_calc',
-          connectPortId: 'base',
-          group: 'Transforms',
-          category: 'transform',
-          title: 'Date / Time',
-          description: 'Offset a date by days or hours, or format it.',
-        })
-      }
-      if (
-        isAny ||
-        outType.type === 'string' ||
-        outType.type === 'url' ||
-        outType.type === 'color'
-      ) {
-        addKindOption({
-          id: 'drop:string_op',
-          kind: 'string_op',
-          connectPortId: 'input',
-          group: 'Transforms',
-          category: 'transform',
-          title: 'Text Transform',
-          description: 'Trim whitespace, lowercase, uppercase, or length.',
-        })
-      }
+    }
+    addKindOption({
+      id: 'drop:conditional:then',
+      kind: 'conditional',
+      connectPortId: 'then',
+      group: 'Transforms',
+      category: 'transform',
+      title: 'If / Else',
+      description: 'Return this value when a condition holds, or an Else value.',
+    })
+    addKindOption({
+      id: 'drop:compose:object',
+      kind: 'compose',
+      objectTransformMode: 'object',
+      connectPortId: 'field:__add__',
+      group: 'Transforms',
+      category: 'transform',
+      title: 'Compose Object',
+      description:
+        'Drop values into named input dots to build a single object output.',
+    })
+    addKindOption({
+      id: 'drop:compose:list',
+      kind: 'compose',
+      objectTransformMode: 'list',
+      connectPortId: 'field:__add__',
+      group: 'Transforms',
+      category: 'transform',
+      title: 'Compose List',
+      description:
+        'Drop values into input dots to build a single list output.',
+    })
+    addKindOption({
+      id: 'drop:template',
+      kind: 'value_source',
+      valueMode: 'template',
+      connectPortId: 'input:__add__',
+      group: 'Transforms',
+      category: 'value_source',
+      title: 'Text Template',
+      description:
+        'Attach inputs and compose text with inline #references.',
+    })
+    if (
+      isAny ||
+      outType.type === 'integer' ||
+      outType.type === 'float' ||
+      outType.type === 'duration'
+    ) {
+      addKindOption({
+        id: 'drop:math',
+        kind: 'math',
+        connectPortId: 'left',
+        group: 'Transforms',
+        category: 'transform',
+        title: 'Math',
+        description: 'Add, subtract, multiply, divide, round, abs, or clamp.',
+      })
+    }
+    if (isAny || outType.type === 'time') {
+      addKindOption({
+        id: 'drop:date_calc',
+        kind: 'date_calc',
+        connectPortId: 'base',
+        group: 'Transforms',
+        category: 'transform',
+        title: 'Date / Time',
+        description: 'Offset a date by days or hours, or format it.',
+      })
+    }
+    if (
+      isAny ||
+      outType.type === 'string' ||
+      outType.type === 'url' ||
+      outType.type === 'color'
+    ) {
+      addKindOption({
+        id: 'drop:string_op',
+        kind: 'string_op',
+        connectPortId: 'input',
+        group: 'Transforms',
+        category: 'transform',
+        title: 'Text Transform',
+        description: 'Trim whitespace, lowercase, uppercase, or length.',
+      })
     }
 
     if (!inMapList) {
@@ -441,7 +445,7 @@ export function droppableStepsForPort(
         group: 'Actions',
         category: 'action',
         title: 'Set Value',
-        description: 'Write this value into a page property or cell.',
+        description: 'Write this value into a page property, table, checklist, or cell.',
       })
       if (graph.mode === 'rules') {
         addKindOption({
@@ -454,25 +458,10 @@ export function droppableStepsForPort(
           description: 'Append this value onto a list property or cell.',
         })
       }
-      if (
-        !parentLoopId &&
-        graph.mode === 'rules' &&
-        (isAny || outType.type === 'list')
-      ) {
-        addKindOption({
-          id: 'drop:for_each:list',
-          kind: 'for_each',
-          connectPortId: 'list',
-          group: 'Actions',
-          category: 'loop',
-          title: 'For Each Loop',
-          description: 'Loop over every item in this list.',
-        })
-      }
     }
 
     // Compatible installed Plugin Queries & Commands accepting `outType` as param 0
-    if (catalog && graph.mode === 'rules' && !inForEach) {
+    if (catalog && graph.mode === 'rules') {
       const pqCheck = canAddNodeKind(graph, 'plugin_query', {
         parentLoopId,
         catalog,
@@ -523,8 +512,12 @@ export function droppableStepsForPort(
   if (port.kind === 'bool') {
     const isNotGate =
       anchorNode.kind === 'logic_gate' && anchorNode.op === 'not'
-    if (!parentLoopId && graph.mode === 'rules') {
-      if (!isNotGate) {
+    const isConditionalWhen =
+      anchorNode.kind === 'transform' &&
+      anchorNode.config.kind === 'conditional' &&
+      anchorPortId === 'when'
+    if (graph.mode === 'rules') {
+      if (!inMapList && !isNotGate && !isConditionalWhen) {
         addKindOption({
           id: 'drop:in:trigger',
           kind: 'trigger',
@@ -575,7 +568,12 @@ export function droppableStepsForPort(
         description: 'Invert a condition before wiring here.',
       })
     }
-    if (!isNotGate && anchorNode.kind !== 'logic_gate') {
+    if (
+      !inMapList &&
+      !isNotGate &&
+      !isConditionalWhen &&
+      anchorNode.kind !== 'logic_gate'
+    ) {
       addKindOption({
         id: 'drop:in:set',
         kind: 'set',
@@ -594,15 +592,6 @@ export function droppableStepsForPort(
           category: 'action',
           title: 'Add to List',
           description: 'Run an Add to List step right before this block.',
-        })
-        addKindOption({
-          id: 'drop:in:for_each',
-          kind: 'for_each',
-          connectPortId: 'then',
-          group: 'Actions',
-          category: 'loop',
-          title: 'For Each Loop',
-          description: 'Run a For Each Loop right before this block.',
         })
         addKindOption({
           id: 'drop:in:call',
@@ -643,17 +632,13 @@ export function createNodeFromWireDrop(
       ? GATE_NODE_WIDTH
       : step.kind === 'value_source' && step.valueMode !== 'template'
         ? VALUE_NODE_WIDTH
-        : step.kind === 'for_each' || step.kind === 'map_list'
-          ? 480
-          : NODE_WIDTH
+        : NODE_WIDTH
   const portY =
     step.kind === 'logic_gate'
       ? Math.round(GATE_NODE_HEIGHT / 2)
       : step.kind === 'value_source' && step.valueMode !== 'template'
         ? Math.round(VALUE_NODE_HEIGHT / 2)
-        : step.kind === 'for_each' || step.kind === 'map_list'
-          ? LOOP_PORT_Y
-          : NODE_PORT_Y
+        : NODE_PORT_Y
   const preferredPos = snapToFlowGrid({
     x: direction === 'out' ? dropPos.x : dropPos.x - cardWidth,
     y: dropPos.y - portY,

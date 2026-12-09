@@ -23,11 +23,12 @@ import {
   effectiveObjectSourceSlot,
   findLoopEndNode,
   findLoopStartNode,
+  findMapInputNode,
+  findMapInputNodes,
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
   flowTypeLabel,
-  type ForEachNode,
   incomingDataEdge,
   isLoopContainerNode,
   isLoopReadOnly,
@@ -35,11 +36,15 @@ import {
   isTypeCompatible,
   type LogicGateOp,
   loopContainerItemName,
-  makeEdgeId,
   MAX_EVENTS,
+  MAX_FLOW_NESTING_DEPTH,
   MAX_FLOW_NODES,
   MAX_UI_COORD,
   MIN_UI_COORD,
+  makeEdgeId,
+  type MapPassInput,
+  mapAncestorIds,
+  mapNestingDepth,
   nodeHasUpstreamTrigger,
   type NodePosition,
   operatorsForType,
@@ -128,7 +133,7 @@ export function canAddNodeKind(
   kind: AddableNodeKind,
   opts?: CanAddNodeOptions,
 ): { allowed: true } | { allowed: false; reason: string } {
-  const neededNodes = kind === 'for_each' || kind === 'map_list' ? 3 : 1
+  const neededNodes = kind === 'map_list' ? 3 : 1
   if (Object.keys(graph.nodes).length + neededNodes > MAX_FLOW_NODES) {
     return {
       allowed: false,
@@ -141,7 +146,6 @@ export function canAddNodeKind(
       kind === 'trigger' ||
       kind === 'condition' ||
       kind === 'logic_gate' ||
-      kind === 'for_each' ||
       kind === 'append' ||
       kind === 'call' ||
       kind === 'plugin_query'
@@ -149,88 +153,40 @@ export function canAddNodeKind(
       return {
         allowed: false,
         reason:
-          'Formulas hold value assignments and transforms only; convert to a triggered flow for triggers, conditions, logic gates, loops, or plugin calls',
+          'Formulas hold value assignments and transforms only; convert to a triggered flow for triggers, conditions, logic gates, or plugin calls',
       }
     }
   }
 
   if (opts?.parentLoopId) {
-    const loop = graph.nodes[opts.parentLoopId]
-    if (!isLoopContainerNode(loop)) {
-      return { allowed: false, reason: 'Enclosing loop container not found' }
+    const parentMap = graph.nodes[opts.parentLoopId]
+    if (!isLoopContainerNode(parentMap)) {
+      return { allowed: false, reason: 'Enclosing Map List not found' }
     }
-    if (loop.kind === 'for_each') {
-      if (kind === 'trigger') {
-        return {
-          allowed: false,
-          reason: 'Triggers cannot live inside a For-Each loop',
-        }
+    // Inside `map_list`: allow pure values, transforms, conditions, logic gates,
+    // conditional (`If / Else`), scheduled plugin queries, and nested `map_list`
+    // up to `MAX_FLOW_NESTING_DEPTH`; forbid triggers and mutating actions
+    // (`FR-AUTO-254`, `FR-AUTO-261`, `FR-AUTO-263`).
+    if (kind === 'trigger') {
+      return {
+        allowed: false,
+        reason: 'Triggers cannot live inside a Map List',
       }
-      if (kind === 'for_each') {
-        return {
-          allowed: false,
-          reason:
-            'A For-Each loop cannot be nested inside another For-Each loop',
-        }
+    }
+    if (kind === 'set' || kind === 'append' || kind === 'call') {
+      return {
+        allowed: false,
+        reason:
+          'Actions cannot run inside a Map List; return mapped items and wire the result to Set Value',
       }
-      if (kind === 'map_list') {
-        return {
-          allowed: false,
-          reason: 'A Map List cannot be nested inside a For-Each loop',
-        }
-      }
-      if (kind === 'call') {
-        return {
-          allowed: false,
-          reason: 'Plugin calls cannot run inside a For-Each loop yet',
-        }
-      }
-      if (
-        kind === 'condition' ||
-        kind === 'logic_gate' ||
-        kind === 'filter_rows' ||
-        kind === 'column_aggregate' ||
-        kind === 'list_item' ||
-        kind === 'object_transform' ||
-        kind === 'compose' ||
-        kind === 'math' ||
-        kind === 'date_calc' ||
-        kind === 'string_op' ||
-        kind === 'plugin_query'
-      ) {
-        return {
-          allowed: false,
-          reason:
-            'Add conditions, gates, and transforms on the flow before the loop',
-        }
-      }
-    } else {
-      // Inside `map_list`: allow pure values, transforms, conditions, and scheduled plugin queries;
-      // forbid actions, loops, triggers, and logic gates (`FR-AUTO-254`).
-      if (kind === 'trigger') {
-        return {
-          allowed: false,
-          reason: 'Triggers cannot live inside a Map List',
-        }
-      }
-      if (kind === 'for_each' || kind === 'map_list') {
-        return {
-          allowed: false,
-          reason: 'Loops and Map List containers cannot be nested',
-        }
-      }
-      if (kind === 'set' || kind === 'append' || kind === 'call') {
-        return {
-          allowed: false,
-          reason:
-            'Actions cannot run inside a Map List; use pure values and transforms',
-        }
-      }
-      if (kind === 'logic_gate') {
-        return {
-          allowed: false,
-          reason: 'Logic gates cannot live inside a Map List',
-        }
+    }
+    if (
+      kind === 'map_list' &&
+      mapNestingDepth(graph, opts.parentLoopId) >= MAX_FLOW_NESTING_DEPTH
+    ) {
+      return {
+        allowed: false,
+        reason: `Map List nesting is limited to ${MAX_FLOW_NESTING_DEPTH} levels`,
       }
     }
   }
@@ -317,8 +273,8 @@ function estimatedSizeForKind(
       height: gateOp === 'not' ? 76 : 132,
     }
   }
-  if (kind === 'for_each' || kind === 'map_list') {
-    return { width: 480, height: 200 }
+  if (kind === 'map_list') {
+    return { width: NODE_WIDTH, height: NODE_HEIGHT + 56 }
   }
   return { width: NODE_WIDTH, height: NODE_HEIGHT + 28 }
 }
@@ -327,10 +283,11 @@ function defaultPreferredPosForKind(
   kind: AddableNodeKind,
   graph: FlowGraph,
   afterNodeId?: string,
+  parentLoopId?: string,
 ): NodePosition {
   if (afterNodeId) {
     const after = graph.nodes[afterNodeId]
-    if (after && !after.parentLoopId) {
+    if (after && (after.parentLoopId ?? undefined) === parentLoopId) {
       const afterW =
         after.kind === 'value_source' &&
         after.value?.kind !== 'record' &&
@@ -341,6 +298,11 @@ function defaultPreferredPosForKind(
             : NODE_WIDTH
       return snapToFlowGrid({ x: after.pos.x + afterW + 80, y: after.pos.y })
     }
+  }
+  if (parentLoopId) {
+    if (kind === 'value_source') return { x: 40, y: 240 }
+    if (kind === 'condition' || kind === 'logic_gate') return { x: 300, y: 220 }
+    return { x: 300, y: 80 }
   }
   switch (kind) {
     case 'trigger':
@@ -356,6 +318,7 @@ function defaultPreferredPosForKind(
     case 'list_item':
     case 'object_transform':
     case 'compose':
+    case 'conditional':
     case 'map_list':
     case 'math':
     case 'date_calc':
@@ -364,7 +327,6 @@ function defaultPreferredPosForKind(
       return { x: 340, y: 340 }
     case 'set':
     case 'append':
-    case 'for_each':
     case 'call':
       return { x: 400, y: 40 }
   }
@@ -521,6 +483,16 @@ export function collectDirectConsumedRefs(
         if (!incomingDataEdge(graph, node.id, 'input')) {
           collectInlineSlotRefs(cfg.input, out)
         }
+      } else if (cfg.kind === 'conditional') {
+        if (cfg.condition) {
+          collectInlineGroupRefs(cfg.condition, out)
+        }
+        if (!incomingDataEdge(graph, node.id, 'then')) {
+          collectInlineSlotRefs(cfg.whenTrue, out)
+        }
+        if (!incomingDataEdge(graph, node.id, 'else')) {
+          collectInlineSlotRefs(cfg.whenFalse, out)
+        }
       } else if (cfg.kind === 'plugin_query') {
         cfg.args.forEach((arg, idx) => {
           if (!incomingDataEdge(graph, node.id, `arg:${idx}`)) {
@@ -530,7 +502,6 @@ export function collectDirectConsumedRefs(
       }
       break
     }
-    case 'for_each':
     case 'map_list':
       if (!incomingDataEdge(graph, node.id, 'list')) {
         collectInlineSlotRefs(node.list, out)
@@ -587,7 +558,7 @@ export function upstreamTriggerSpecificRefs(
       found.push(...upstreamTriggerSpecificRefs(graph, endNode.id, visited))
     }
   }
-  if (node.kind === 'loop_start') {
+  if (node.kind === 'loop_start' || node.kind === 'map_input') {
     found.push(
       ...upstreamTriggerSpecificRefs(graph, node.parentLoopId, visited),
     )
@@ -666,66 +637,24 @@ export function refreshTransformTypes(
   return anyChanged ? current : graph
 }
 
-/**
- * Syncs ONLY the inner `bool` execution chain of one `ForEachNode` (`FR-AUTO-253`):
- * `loop_start:run -> action_1:gate -> ... -> action_k:then -> loop_end:done`
- * (or `loop_start:run -> loop_end:done` when empty).
- */
-function syncForEachBodyExecEdges(
-  edges: readonly FlowEdge[],
-  loopId: string,
-  bodyNodeIds: readonly string[],
-  nodes: Readonly<Record<string, FlowNode>>,
-): FlowEdge[] {
-  // Remove only existing inner chain edges where both ends belong to `loopId`
-  const kept = edges.filter((e) => {
-    if (e.kind !== 'bool') return true
-    const fromN = nodes[e.fromNodeId]
-    const toN = nodes[e.toNodeId]
-    return !(fromN?.parentLoopId === loopId && toN?.parentLoopId === loopId)
-  })
-  const startNode = findLoopStartNode({ nodes }, loopId)
-  const endNode = findLoopEndNode({ nodes }, loopId)
-  const actions = bodyNodeIds.filter((bid) => {
-    const bn = nodes[bid]
-    return (
-      bn &&
-      bn.parentLoopId === loopId &&
-      bn.kind !== 'loop_start' &&
-      bn.kind !== 'loop_end'
-    )
-  })
-  const pushChain = (
-    fromNodeId: string,
-    fromPortId: string,
-    toNodeId: string,
-    toPortId: string,
-  ): void => {
-    kept.push({
-      id: makeEdgeId('bool', fromNodeId, fromPortId, toNodeId, toPortId, kept),
-      kind: 'bool',
-      fromNodeId,
-      fromPortId,
-      toNodeId,
-      toPortId,
-    })
+function pickNonCollidingItemName(
+  graph: FlowGraph,
+  parentLoopId: string | undefined,
+  requested?: string,
+): string {
+  const cleaned = requested?.trim()
+  if (cleaned) return cleaned
+  if (!parentLoopId) return 'item'
+  const used = new Set<string>()
+  const ancestors = [...mapAncestorIds(graph, parentLoopId), parentLoopId]
+  for (const aid of ancestors) {
+    const node = graph.nodes[aid]
+    if (node?.kind === 'map_list') used.add(loopContainerItemName(node))
   }
-  if (actions.length === 0) {
-    if (startNode && endNode) {
-      pushChain(startNode.id, 'run', endNode.id, 'done')
-    }
-    return kept
-  }
-  if (startNode) {
-    pushChain(startNode.id, 'run', actions[0], 'gate')
-  }
-  for (let i = 0; i < actions.length - 1; i += 1) {
-    pushChain(actions[i], 'then', actions[i + 1], 'gate')
-  }
-  if (endNode) {
-    pushChain(actions[actions.length - 1], 'then', endNode.id, 'done')
-  }
-  return kept
+  if (!used.has('item')) return 'item'
+  let idx = 2
+  while (used.has(`item${idx}`)) idx += 1
+  return `item${idx}`
 }
 
 function scrubDeletedNodeFromSlot(
@@ -734,8 +663,9 @@ function scrubDeletedNodeFromSlot(
 ): SlotValue {
   if (
     slot.kind === 'ref' &&
-    slot.ref.kind === 'transform_output' &&
-    deletedIds.has(slot.ref.nodeId)
+    ((slot.ref.kind === 'transform_output' &&
+      deletedIds.has(slot.ref.nodeId)) ||
+      (slot.ref.kind === 'map_input' && deletedIds.has(slot.ref.mapNodeId)))
   ) {
     return { kind: 'empty' }
   }
@@ -797,7 +727,7 @@ interface AddNodeOptions {
   pos?: NodePosition
   afterNodeId?: string
   parentLoopId?: string
-  /** Optional item variable name for `for_each` or `map_list` containers. */
+  /** Optional item variable name for `map_list` blocks. */
   itemName?: string
   ref?: ValueRef
   /** Initial structured constant/template/record/clear value for a `value_source` block. */
@@ -818,8 +748,7 @@ interface AddNodeOptions {
  *
  * - NEVER moves existing cards.
  * - NEVER alters unrelated edges.
- * - Adds 0 edges unless `afterNodeId` is explicitly supplied (or inserts into
- *   `ForEach.bodyNodeIds` + inner `exec` chain when `parentLoopId` is set).
+ * - Adds 0 edges unless `afterNodeId` is explicitly supplied.
  */
 export function addNode(
   graph: FlowGraph,
@@ -837,16 +766,16 @@ export function addNode(
   const gateOp = opts?.gateOp ?? 'and'
   const parentLoopId = opts?.parentLoopId
   const preferred =
-    opts?.pos ?? defaultPreferredPosForKind(kind, graph, opts?.afterNodeId)
-  const pos = parentLoopId
-    ? { x: 0, y: 0 }
-    : findFreeNodePosition(
-        graph,
-        preferred,
-        estimatedSizeForKind(kind, gateOp, opts?.value),
-        opts?.values,
-        opts?.catalog,
-      )
+    opts?.pos ??
+    defaultPreferredPosForKind(kind, graph, opts?.afterNodeId, parentLoopId)
+  const pos = findFreeNodePosition(
+    graph,
+    preferred,
+    estimatedSizeForKind(kind, gateOp, opts?.value),
+    opts?.values,
+    opts?.catalog,
+    parentLoopId ?? null,
+  )
 
   let created: FlowNode
   switch (kind) {
@@ -889,6 +818,7 @@ export function addNode(
         category: 'logic_gate',
         kind: 'logic_gate',
         pos,
+        ...(parentLoopId ? { parentLoopId } : {}),
         op: gateOp,
         inputCount: gateOp === 'not' ? 1 : 2,
       }
@@ -974,6 +904,21 @@ export function addNode(
         outputType: { type: 'record', fields: {} },
       }
       break
+    case 'conditional':
+      created = {
+        id: nodeId,
+        category: 'transform',
+        kind: 'transform',
+        pos,
+        ...(parentLoopId ? { parentLoopId } : {}),
+        config: opts?.transformConfig ?? {
+          kind: 'conditional',
+          whenTrue: { kind: 'empty' },
+          whenFalse: { kind: 'empty' },
+        },
+        outputType: { type: 'any' },
+      }
+      break
     case 'math':
       created = {
         id: nodeId,
@@ -1051,21 +996,11 @@ export function addNode(
         category: 'transform',
         kind: 'map_list',
         pos,
+        ...(parentLoopId ? { parentLoopId } : {}),
         list: { kind: 'empty' },
-        itemName: opts?.itemName?.trim() || 'item',
+        itemName: pickNonCollidingItemName(graph, parentLoopId, opts?.itemName),
         bodyNodeIds: [],
         outputType: { type: 'list', item: { type: 'any' } },
-      }
-      break
-    case 'for_each':
-      created = {
-        id: nodeId,
-        category: 'for_each',
-        kind: 'for_each',
-        pos,
-        list: { kind: 'empty' },
-        item: opts?.itemName?.trim() || 'item',
-        bodyNodeIds: [],
       }
       break
     case 'set':
@@ -1104,89 +1039,55 @@ export function addNode(
     ...graph.nodes,
     [nodeId]: created,
   }
-  let nextEdges: FlowEdge[] = [...graph.edges]
+  const nextEdges: FlowEdge[] = [...graph.edges]
   let nextId = graph.nextId + 1
 
-  // FR-AUTO-253 & FR-AUTO-254: For Each and Map List containers always spawn
-  // anchored, non-deletable `loop_start` and `loop_end` child nodes.
-  if (created.kind === 'for_each' || created.kind === 'map_list') {
+  // FR-AUTO-254 & FR-AUTO-262: Map List blocks always spawn anchored,
+  // non-deletable `loop_start` (`Each item`) and `loop_end` (`Mapped item`)
+  // nodes on their independent local-coordinate canvas.
+  if (created.kind === 'map_list') {
     const startId = `n${nextId}`
     const endId = `n${nextId + 1}`
     nextId += 2
     nextNodes[startId] = {
       id: startId,
-      category: 'for_each',
+      category: 'trigger',
       kind: 'loop_start',
-      pos: { x: 0, y: 0 },
+      pos: { x: 180, y: 120 },
       parentLoopId: nodeId,
     }
     nextNodes[endId] = {
       id: endId,
-      category: 'for_each',
+      category: 'transform',
       kind: 'loop_end',
-      pos: { x: 0, y: 0 },
+      pos: { x: 500, y: 120 },
       parentLoopId: nodeId,
-      ...(created.kind === 'map_list' ? { result: { kind: 'empty' } } : {}),
+      result: { kind: 'empty' },
     }
-    if (created.kind === 'for_each') {
-      nextEdges.push({
-        id: makeEdgeId('bool', startId, 'run', endId, 'done', nextEdges),
-        kind: 'bool',
-        fromNodeId: startId,
-        fromPortId: 'run',
-        toNodeId: endId,
-        toPortId: 'done',
-      })
-    } else {
-      // Instant identity map + 1-click `+` splice wire (`FR-AUTO-254`)
-      nextEdges.push({
-        id: makeEdgeId('data', startId, 'item', endId, 'result', nextEdges),
-        kind: 'data',
-        fromNodeId: startId,
-        fromPortId: 'item',
-        toNodeId: endId,
-        toPortId: 'result',
-      })
-    }
+    // Instant identity map + 1-click `+` splice wire (`FR-AUTO-254`, `FR-AUTO-262`)
+    nextEdges.push({
+      id: makeEdgeId('data', startId, 'item', endId, 'result', nextEdges),
+      kind: 'data',
+      fromNodeId: startId,
+      fromPortId: 'item',
+      toNodeId: endId,
+      toPortId: 'result',
+    })
   }
 
   const isAction =
-    created.kind === 'set' ||
-    created.kind === 'append' ||
-    created.kind === 'for_each' ||
-    created.kind === 'call'
+    created.kind === 'set' || created.kind === 'append' || created.kind === 'call'
 
   if (parentLoopId) {
-    const loop = nextNodes[parentLoopId]
-    if (loop?.kind === 'for_each' && isAction) {
-      const nextBody = [...loop.bodyNodeIds]
-      const afterNode = opts?.afterNodeId
-        ? nextNodes[opts.afterNodeId]
-        : undefined
-      if (afterNode?.kind === 'loop_start') {
-        nextBody.unshift(nodeId)
-      } else {
-        const afterIdx = opts?.afterNodeId
-          ? nextBody.indexOf(opts.afterNodeId)
-          : -1
-        if (afterIdx >= 0) nextBody.splice(afterIdx + 1, 0, nodeId)
-        else nextBody.push(nodeId)
-      }
-      nextNodes[parentLoopId] = { ...loop, bodyNodeIds: nextBody }
-      nextEdges = syncForEachBodyExecEdges(
-        nextEdges,
-        parentLoopId,
-        nextBody,
-        nextNodes,
-      )
-    } else if (loop?.kind === 'map_list') {
-      const nextBody = [...loop.bodyNodeIds]
+    const parentMap = nextNodes[parentLoopId]
+    if (parentMap?.kind === 'map_list') {
+      const nextBody = [...parentMap.bodyNodeIds]
       const afterIdx = opts?.afterNodeId
         ? nextBody.indexOf(opts.afterNodeId)
         : -1
       if (afterIdx >= 0) nextBody.splice(afterIdx + 1, 0, nodeId)
       else nextBody.push(nodeId)
-      nextNodes[parentLoopId] = { ...loop, bodyNodeIds: nextBody }
+      nextNodes[parentLoopId] = { ...parentMap, bodyNodeIds: nextBody }
     }
   } else if (
     !parentLoopId &&
@@ -1205,7 +1106,6 @@ export function addNode(
         afterNode.kind === 'logic_gate' ||
         afterNode.kind === 'set' ||
         afterNode.kind === 'append' ||
-        afterNode.kind === 'for_each' ||
         afterNode.kind === 'call')
     ) {
       const fromPortId =
@@ -1268,11 +1168,7 @@ export function spawnValueForPort(
   )
   if (!port) return null
 
-  const parentLoopId =
-    (ref.kind === 'item_field' || target.kind === 'loop_end') &&
-    target.parentLoopId
-      ? target.parentLoopId
-      : undefined
+  const parentLoopId = target.parentLoopId
   const preferred = dropPos
     ? snapToFlowGrid(clampAndNormalizePos(dropPos))
     : snapToFlowGrid({
@@ -1319,7 +1215,9 @@ export function spawnValueForPort(
         ? e.toPortId.startsWith('field:') && e.toPortId !== 'field:__add__'
         : targetPortId === 'input:__add__'
           ? e.toPortId.startsWith('input:') && e.toPortId !== 'input:__add__'
-          : e.toPortId === targetPortId),
+          : targetPortId === 'pass:__add__'
+            ? e.toPortId.startsWith('pass:') && e.toPortId !== 'pass:__add__'
+            : e.toPortId === targetPortId),
   )
   if (!edge) return null
   return { graph: connected, nodeId: added.nodeId, edgeId: edge.id }
@@ -1415,7 +1313,9 @@ export function spawnConstantForPort(
         ? e.toPortId.startsWith('field:') && e.toPortId !== 'field:__add__'
         : targetPortId === 'input:__add__'
           ? e.toPortId.startsWith('input:') && e.toPortId !== 'input:__add__'
-          : e.toPortId === targetPortId),
+          : targetPortId === 'pass:__add__'
+            ? e.toPortId.startsWith('pass:') && e.toPortId !== 'pass:__add__'
+            : e.toPortId === targetPortId),
   )
   if (!edge) return null
   return { graph: connected, nodeId: added.nodeId, edgeId: edge.id }
@@ -1493,6 +1393,21 @@ function isDuplicateWireNoOp(
     )
   }
   if (
+    edgeKind === 'data' &&
+    toNode.kind === 'map_list' &&
+    toPortId === 'pass:__add__'
+  ) {
+    return graph.edges.some(
+      (e) =>
+        e.kind === 'data' &&
+        e.fromNodeId === fromNodeId &&
+        e.fromPortId === fromPortId &&
+        e.toNodeId === toNodeId &&
+        e.toPortId.startsWith('pass:') &&
+        e.toPortId !== 'pass:__add__',
+    )
+  }
+  if (
     edgeKind === 'bool' &&
     toNode.kind === 'logic_gate' &&
     (toPortId === 'in:add' || /^in:\d+$/.test(toPortId))
@@ -1542,6 +1457,13 @@ function seedDynamicPortKey(
     rawSeed = isLoopContainerNode(parent)
       ? loopContainerItemName(parent)
       : 'item'
+  } else if (fromNode.kind === 'map_input') {
+    const parent = graph.nodes[fromNode.parentLoopId]
+    const pass =
+      parent?.kind === 'map_list'
+        ? parent.passInputs?.find((p) => p.id === fromNode.inputId)
+        : undefined
+    rawSeed = pass?.key.trim() || fromNode.inputId
   } else if (fromNode.kind === 'map_list') {
     rawSeed = fromNode.label?.trim() || 'mapped'
   } else if (fromNode.kind === 'value_source') {
@@ -1639,64 +1561,69 @@ export function canConnectPorts(
     return { ok: true, noop: true }
   }
 
+  // Strict same-scope wiring (`FR-AUTO-261`, `FR-AUTO-262`):
+  // nodes connect only to siblings sharing the exact same canvas scope (`parentLoopId`).
+  // Pass outer values into a `Map List` via its `+ Drop input` (`pass:__add__`) port.
+  if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) {
+    return {
+      ok: false,
+      reason:
+        'Blocks can only connect within the same canvas scope (use + Drop input on a Map List card to pass outer values inside)',
+    }
+  }
+
   // Cycle prevention across all directed edges
   if (canReachNode(graph.edges, toNodeId, fromNodeId)) {
     return { ok: false, reason: 'Connection would create a cycle' }
   }
 
-  // Container-level cycle prevention across loop/map boundaries (e.g. `map_list:out -> innerNode(map_list)`
-  // or `map_list:out -> outerTx -> innerNode(map_list)`).
-  if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) {
-    const lift = (id: string): string => graph.nodes[id]?.parentLoopId ?? id
-    const liftedFrom = lift(fromNodeId)
-    const liftedTo = lift(toNodeId)
-    if (liftedFrom === liftedTo) {
-      return { ok: false, reason: 'Connection would create a cycle' }
-    }
-    const liftedEdges: FlowEdge[] = []
-    for (const e of graph.edges) {
-      const lu = lift(e.fromNodeId)
-      const lv = lift(e.toNodeId)
-      if (lu !== lv) {
-        liftedEdges.push({ ...e, fromNodeId: lu, toNodeId: lv })
-      }
-    }
-    if (canReachNode(liftedEdges, liftedTo, liftedFrom)) {
-      return { ok: false, reason: 'Connection would create a cycle' }
+  // Spawning a new pass-through Input block inside `map_list` respects MAX_FLOW_NODES
+  if (
+    toNode.kind === 'map_list' &&
+    toPortId === 'pass:__add__' &&
+    Object.keys(graph.nodes).length + 1 > MAX_FLOW_NODES
+  ) {
+    return {
+      ok: false,
+      reason: `A flow accepts at most ${MAX_FLOW_NODES} blocks`,
     }
   }
 
-  // Unified `bool` (`When`) wire checks (Triggers, Conditions, Logic Gates, and Action chains)
+  // Unified `bool` (`When`) wire checks (Triggers, Conditions, Logic Gates, Conditional `If / Else`, and Action chains)
   if (fromPort.kind === 'bool') {
     const isActionNode = (n: FlowNode): boolean =>
-      n.kind === 'set' ||
-      n.kind === 'append' ||
-      n.kind === 'for_each' ||
-      n.kind === 'call'
+      n.kind === 'set' || n.kind === 'append' || n.kind === 'call'
+    const isConditionalWhen =
+      toNode.kind === 'transform' &&
+      toNode.config.kind === 'conditional' &&
+      toPortId === 'when'
 
-    if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) {
-      return {
-        ok: false,
-        reason: 'Cannot wire across a For-Each loop boundary',
-      }
-    }
     if (fromNode.parentLoopId || toNode.parentLoopId) {
-      const parent = fromNode.parentLoopId
-        ? graph.nodes[fromNode.parentLoopId]
-        : undefined
-      if (parent?.kind !== 'for_each') {
-        return {
-          ok: false,
-          reason: 'Control-flow wires cannot live inside a Map List',
-        }
-      }
-      const validFrom = isActionNode(fromNode) || fromNode.kind === 'loop_start'
-      const validTo = isActionNode(toNode) || toNode.kind === 'loop_end'
+      const validFrom =
+        fromNode.kind === 'condition' || fromNode.kind === 'logic_gate'
+      const validTo = toNode.kind === 'logic_gate' || isConditionalWhen
       if (!validFrom || !validTo) {
         return {
           ok: false,
           reason:
-            'Conditions and logic gates cannot live inside a For-Each loop',
+            'Inside Map List, boolean wires connect Conditions and Logic Gates to Logic Gates or If / Else When',
+        }
+      }
+      if (toNode.kind === 'logic_gate' && toNode.op === 'not' && toPortId !== 'in:0') {
+        return { ok: false, reason: 'NOT gate accepts only 1 condition input' }
+      }
+      return { ok: true }
+    }
+    if (isConditionalWhen) {
+      const pureBoolSource =
+        fromNode.kind === 'condition' ||
+        (fromNode.kind === 'logic_gate' &&
+          !nodeHasUpstreamTrigger(graph, fromNodeId))
+      if (!pureBoolSource) {
+        return {
+          ok: false,
+          reason:
+            'If / Else When accepts a Condition or Logic Gate, not a Trigger or Action',
         }
       }
       return { ok: true }
@@ -1811,11 +1738,7 @@ export function canConnectPorts(
           reason: `A branch accepts at most ${MAX_EVENTS} trigger events`,
         }
       }
-      const hasCall =
-        an.kind === 'call' ||
-        (an.kind === 'for_each' &&
-          an.bodyNodeIds.some((bid) => simulated.nodes[bid]?.kind === 'call'))
-      if (hasCall && hasValueTrigger) {
+      if (an.kind === 'call' && hasValueTrigger) {
         return {
           ok: false,
           reason: 'Plugin calls can only run on scheduled triggers',
@@ -1851,34 +1774,6 @@ export function canConnectPorts(
   }
 
   // Data wire checks
-  // Scope rules (`FR-AUTO-253`, `FR-AUTO-254`):
-  // - `loop_start` outputs and inner container nodes connect only within the same `parentLoopId`
-  //   (inner `map_list` nodes must exit via `loop_end:result -> map_list:out`).
-  // - `loop_end` inputs accept only from the same `parentLoopId`.
-  // - Outer values and transforms CAN wire into inner non-anchor nodes.
-  if (fromNode.parentLoopId && toNode.parentLoopId !== fromNode.parentLoopId) {
-    const parent = graph.nodes[fromNode.parentLoopId]
-    return {
-      ok: false,
-      reason:
-        parent?.kind === 'map_list'
-          ? 'Values inside Map List can only connect inside that Map List (wire to Map End to output)'
-          : 'Loop item values can only connect inside their For-Each loop',
-    }
-  }
-  if (
-    toNode.kind === 'loop_end' &&
-    fromNode.parentLoopId !== toNode.parentLoopId
-  ) {
-    const parent = graph.nodes[toNode.parentLoopId]
-    return {
-      ok: false,
-      reason:
-        parent?.kind === 'map_list'
-          ? 'Map End only accepts connections from inside its Map List'
-          : 'Loop End only accepts connections from inside its For-Each loop',
-    }
-  }
   if (
     fromNode.kind === 'value_source' &&
     !fromNode.value &&
@@ -1888,7 +1783,7 @@ export function canConnectPorts(
   ) {
     return {
       ok: false,
-      reason: 'Loop item fields can only be used inside their For-Each loop',
+      reason: 'Map item fields can only be used inside their Map List',
     }
   }
 
@@ -1995,7 +1890,6 @@ export function canConnectPorts(
     if (
       toNode.kind === 'set' ||
       toNode.kind === 'append' ||
-      toNode.kind === 'for_each' ||
       toNode.kind === 'call'
     ) {
       const preceding = precedingCallNodes(graph, toNodeId)
@@ -2120,6 +2014,7 @@ export function connectPorts(
   if (!fromPort) return graph
 
   let actualToPortId = toPortId
+  let nextId = graph.nextId
   const nextNodes: Record<string, FlowNode> = { ...graph.nodes }
 
   if (toNode.kind === 'logic_gate') {
@@ -2209,6 +2104,66 @@ export function connectPorts(
         ...toNode.value,
         inputs: nextInputs,
       },
+    }
+  }
+
+  // FR-AUTO-262: dropping any outer wire onto a Map List's persistent
+  // `+ Drop input` (`pass:__add__`) port attaches a newly linked `pass:<id>`
+  // input port AND spawns a separate, compact, non-deletable `map_input` block
+  // inside that Map List's canvas.
+  if (toNode.kind === 'map_list' && toPortId === 'pass:__add__') {
+    const existingInputs = toNode.passInputs ?? []
+    const takenIds = new Set(existingInputs.map((inp) => inp.id))
+    let idIdx = existingInputs.length + 1
+    while (takenIds.has(`p${idIdx}`)) idIdx += 1
+    const newInputId = `p${idIdx}`
+
+    const uniqueKey = seedDynamicPortKey(
+      graph,
+      fromNode,
+      fromPortId,
+      new Set(existingInputs.map((inp) => inp.key.trim())),
+      'in',
+      existingInputs.length + 1,
+      values,
+    )
+
+    const nextPassInputs: MapPassInput[] = [
+      ...existingInputs,
+      { id: newInputId, key: uniqueKey },
+    ]
+    actualToPortId = `pass:${newInputId}`
+    nextNodes[toNodeId] = {
+      ...toNode,
+      passInputs: nextPassInputs,
+    }
+
+    const existingMapInputs = findMapInputNodes(graph, toNodeId)
+    const startNode = findLoopStartNode(graph, toNodeId)
+    const preferredInputPos: NodePosition = {
+      x: startNode ? startNode.pos.x : 40,
+      y:
+        (startNode ? startNode.pos.y : 80) +
+        160 +
+        existingMapInputs.length * 120,
+    }
+    const inputPos = findFreeNodePosition(
+      { ...graph, nodes: nextNodes },
+      preferredInputPos,
+      { width: VALUE_NODE_WIDTH, height: VALUE_NODE_HEIGHT },
+      values,
+      catalog,
+      toNodeId,
+    )
+    const mapInputNodeId = `n${nextId}`
+    nextId += 1
+    nextNodes[mapInputNodeId] = {
+      id: mapInputNodeId,
+      category: 'value_source',
+      kind: 'map_input',
+      pos: inputPos,
+      parentLoopId: toNodeId,
+      inputId: newInputId,
     }
   }
 
@@ -2306,6 +2261,79 @@ export function connectPorts(
     }
   }
 
+  return refreshTransformTypes(
+    { ...graph, nextId, nodes: nextNodes, edges: nextEdges },
+    values,
+    catalog,
+  )
+}
+
+/**
+ * Renames an attached `Map List` pass-through input port in place without
+ * breaking its `map_input` block or inner wires (`FR-AUTO-262`).
+ */
+export function renameMapPassInput(
+  graph: FlowGraph,
+  mapNodeId: string,
+  inputId: string,
+  nextKey: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  const node = graph.nodes[mapNodeId]
+  if (node?.kind !== 'map_list') return graph
+  const existing = node.passInputs ?? []
+  if (!existing.some((p) => p.id === inputId)) return graph
+  const nextPassInputs = existing.map((p) =>
+    p.id === inputId ? { ...p, key: nextKey } : p,
+  )
+  return refreshTransformTypes(
+    {
+      ...graph,
+      nodes: {
+        ...graph.nodes,
+        [mapNodeId]: { ...node, passInputs: nextPassInputs },
+      },
+    },
+    values,
+    catalog,
+  )
+}
+
+/**
+ * Removes a pass-through input port from a `Map List` card along with its
+ * companion `map_input` block inside the map canvas and all incident wires
+ * (`FR-AUTO-262`).
+ */
+export function removeMapPassInput(
+  graph: FlowGraph,
+  mapNodeId: string,
+  inputId: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  const node = graph.nodes[mapNodeId]
+  if (node?.kind !== 'map_list') return graph
+  const existing = node.passInputs ?? []
+  if (!existing.some((p) => p.id === inputId)) return graph
+
+  const inputNode = findMapInputNode(graph, mapNodeId, inputId)
+  const nextNodes: Record<string, FlowNode> = { ...graph.nodes }
+  const remainingPass = existing.filter((p) => p.id !== inputId)
+  const { passInputs: _oldPass, ...mapBase } = node
+  nextNodes[mapNodeId] =
+    remainingPass.length > 0
+      ? { ...mapBase, passInputs: remainingPass }
+      : mapBase
+  if (inputNode) {
+    delete nextNodes[inputNode.id]
+  }
+  const nextEdges = graph.edges.filter(
+    (e) =>
+      !(e.toNodeId === mapNodeId && e.toPortId === `pass:${inputId}`) &&
+      (!inputNode ||
+        (e.fromNodeId !== inputNode.id && e.toNodeId !== inputNode.id)),
+  )
   return refreshTransformTypes(
     { ...graph, nodes: nextNodes, edges: nextEdges },
     values,
@@ -2443,10 +2471,11 @@ export function connectNodes(
 }
 
 /**
- * FR-AUTO-246 & FR-AUTO-258: when a wire is unplugged from (or its upstream
- * node is deleted for) a Compose block's `field:<id>` input port or a Text
- * template's `input:<id>` port, prune that row if it has no remaining wire and
- * no inline value / template reference.
+ * FR-AUTO-246, FR-AUTO-258 & FR-AUTO-262: when a wire is unplugged from (or its
+ * upstream node is deleted for) a Compose block's `field:<id>` port, a Text
+ * template's `input:<id>` port, or a Map List's `pass:<id>` port, prune that
+ * row (and companion `map_input` node) if it has no remaining wire and no
+ * inline value / template reference / inner map wires.
  */
 function pruneUnwiredEmptyComposeFields(
   nodes: Record<string, FlowNode>,
@@ -2455,6 +2484,7 @@ function pruneUnwiredEmptyComposeFields(
 ): Record<string, FlowNode> {
   const composeCandidates = new Map<string, Set<string>>()
   const templateCandidates = new Map<string, Set<string>>()
+  const mapPassCandidates = new Map<string, Set<string>>()
   for (const edge of removedEdges) {
     if (edge.kind !== 'data') continue
     if (
@@ -2479,9 +2509,24 @@ function pruneUnwiredEmptyComposeFields(
         templateCandidates.set(edge.toNodeId, set)
       }
       set.add(inputId)
+    } else if (
+      edge.toPortId.startsWith('pass:') &&
+      edge.toPortId !== 'pass:__add__'
+    ) {
+      const passId = edge.toPortId.slice('pass:'.length)
+      let set = mapPassCandidates.get(edge.toNodeId)
+      if (!set) {
+        set = new Set<string>()
+        mapPassCandidates.set(edge.toNodeId, set)
+      }
+      set.add(passId)
     }
   }
-  if (composeCandidates.size === 0 && templateCandidates.size === 0) {
+  if (
+    composeCandidates.size === 0 &&
+    templateCandidates.size === 0 &&
+    mapPassCandidates.size === 0
+  ) {
     return nodes
   }
 
@@ -2553,6 +2598,41 @@ function pruneUnwiredEmptyComposeFields(
           ...node.value,
           inputs: filtered,
         },
+      }
+    }
+  }
+
+  for (const [mapNodeId, passIds] of mapPassCandidates) {
+    const mapNode = nextNodes[mapNodeId]
+    if (mapNode?.kind !== 'map_list') continue
+    const existingPass = mapNode.passInputs ?? []
+    if (existingPass.length === 0) continue
+    const removedInputNodeIds: string[] = []
+    const filtered = existingPass.filter((inp) => {
+      if (!passIds.has(inp.id)) return true
+      const stillWired = remainingEdges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.toNodeId === mapNodeId &&
+          e.toPortId === `pass:${inp.id}`,
+      )
+      if (stillWired) return true
+      const inputNode = findMapInputNode({ nodes: nextNodes }, mapNodeId, inp.id)
+      const usedInside = inputNode
+        ? remainingEdges.some((e) => e.fromNodeId === inputNode.id)
+        : false
+      // Keep referenced unwired pass-through inputs so diagnostics flag them (`FR-AUTO-262`)
+      if (usedInside) return true
+      if (inputNode) removedInputNodeIds.push(inputNode.id)
+      return false
+    })
+    if (filtered.length !== existingPass.length) {
+      if (nextNodes === nodes) nextNodes = { ...nodes }
+      const { passInputs: _oldPass, ...mapBase } = mapNode
+      nextNodes[mapNodeId] =
+        filtered.length > 0 ? { ...mapBase, passInputs: filtered } : mapBase
+      for (const nid of removedInputNodeIds) {
+        delete nextNodes[nid]
       }
     }
   }
@@ -2686,8 +2766,9 @@ export function setLogicGateOp(
 }
 
 /**
- * Removes `nodeId` (plus inner body nodes if `ForEach`) and ONLY incident edges.
- * Refuses deleting the last `Trigger` / `FormulaSource`. Zero remaining cards move.
+ * Removes `nodeId` (recursively deleting all nested descendants if `MapList`)
+ * and ONLY incident edges. Refuses deleting anchored `loop_start`/`loop_end`/
+ * `map_input` nodes or the last `Trigger`/`FormulaSource`. Zero remaining cards move.
  */
 export function removeNode(
   graph: FlowGraph,
@@ -2698,8 +2779,12 @@ export function removeNode(
   const target = graph.nodes[nodeId]
   if (!target) return graph
 
-  // Anchored `loop_start` and `loop_end` nodes cannot be removed directly (`FR-AUTO-253`, `FR-AUTO-254`).
-  if (target.kind === 'loop_start' || target.kind === 'loop_end') {
+  // Anchored `loop_start`, `loop_end`, and `map_input` nodes cannot be removed directly (`FR-AUTO-254`, `FR-AUTO-262`).
+  if (
+    target.kind === 'loop_start' ||
+    target.kind === 'loop_end' ||
+    target.kind === 'map_input'
+  ) {
     return graph
   }
 
@@ -2712,10 +2797,26 @@ export function removeNode(
 
   const removedIds = new Set<string>([nodeId])
   if (isLoopContainerNode(target)) {
-    for (const node of Object.values(graph.nodes)) {
-      if (node.parentLoopId === nodeId) removedIds.add(node.id)
+    const queue = [nodeId]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (!cur) break
+      const curNode = graph.nodes[cur]
+      if (curNode?.kind === 'map_list') {
+        for (const bid of curNode.bodyNodeIds) {
+          if (!removedIds.has(bid)) {
+            removedIds.add(bid)
+            queue.push(bid)
+          }
+        }
+      }
+      for (const node of Object.values(graph.nodes)) {
+        if (node.parentLoopId === cur && !removedIds.has(node.id)) {
+          removedIds.add(node.id)
+          queue.push(node.id)
+        }
+      }
     }
-    for (const bid of target.bodyNodeIds) removedIds.add(bid)
   }
 
   const nextNodes: Record<string, FlowNode> = {}
@@ -2742,7 +2843,7 @@ export function removeNode(
         ...nextNode,
         value: scrubDeletedNodeFromSlot(nextNode.value, removedIds),
       }
-    } else if (nextNode.kind === 'for_each' || nextNode.kind === 'map_list') {
+    } else if (nextNode.kind === 'map_list') {
       nextNode = {
         ...nextNode,
         list: scrubDeletedNodeFromSlot(nextNode.list, removedIds),
@@ -2867,6 +2968,23 @@ export function removeNode(
             input: scrubDeletedNodeFromSlot(cfg.input, removedIds),
           },
         }
+      } else if (cfg.kind === 'conditional') {
+        nextNode = {
+          ...nextNode,
+          config: {
+            ...cfg,
+            ...(cfg.condition
+              ? {
+                  condition: scrubDeletedNodeFromGroup(
+                    cfg.condition,
+                    removedIds,
+                  ),
+                }
+              : {}),
+            whenTrue: scrubDeletedNodeFromSlot(cfg.whenTrue, removedIds),
+            whenFalse: scrubDeletedNodeFromSlot(cfg.whenFalse, removedIds),
+          },
+        }
       } else if (cfg.kind === 'plugin_query') {
         nextNode = {
           ...nextNode,
@@ -2883,7 +3001,7 @@ export function removeNode(
   const removedEdges = graph.edges.filter(
     (e) => removedIds.has(e.fromNodeId) || removedIds.has(e.toNodeId),
   )
-  let nextEdges = graph.edges.filter(
+  const nextEdges = graph.edges.filter(
     (e) => !removedIds.has(e.fromNodeId) && !removedIds.has(e.toNodeId),
   )
   const prunedNodes = pruneUnwiredEmptyComposeFields(
@@ -2892,69 +3010,11 @@ export function removeNode(
     nextEdges,
   )
 
-  // If a body action inside a ForEach was deleted, keep the remaining body actions chained
-  if (
-    target.parentLoopId &&
-    prunedNodes[target.parentLoopId]?.kind === 'for_each'
-  ) {
-    const loop = prunedNodes[target.parentLoopId] as ForEachNode
-    nextEdges = syncForEachBodyExecEdges(
-      nextEdges,
-      loop.id,
-      loop.bodyNodeIds,
-      prunedNodes,
-    )
-  }
-
   return refreshTransformTypes(
     { ...graph, nodes: prunedNodes, edges: nextEdges },
     values,
     catalog,
   )
-}
-
-/** Reorders an action inside a `ForEach` container (`direction`: `-1` left, `+1` right). */
-export function moveLoopBodyAction(
-  graph: FlowGraph,
-  nodeId: string,
-  direction: -1 | 1,
-): FlowGraph {
-  const node = graph.nodes[nodeId]
-  if (!node?.parentLoopId) return graph
-  const loop = graph.nodes[node.parentLoopId]
-  if (loop?.kind !== 'for_each') return graph
-  const idx = loop.bodyNodeIds.indexOf(nodeId)
-  const targetIdx = idx + direction
-  if (idx < 0 || targetIdx < 0 || targetIdx >= loop.bodyNodeIds.length) {
-    return graph
-  }
-  const firstId = direction === 1 ? nodeId : loop.bodyNodeIds[targetIdx]
-  const secondId = direction === 1 ? loop.bodyNodeIds[targetIdx] : nodeId
-  const nonLoopChainEdges = graph.edges.filter(
-    (e) =>
-      !(
-        e.kind === 'bool' &&
-        graph.nodes[e.fromNodeId]?.parentLoopId === loop.id &&
-        graph.nodes[e.toNodeId]?.parentLoopId === loop.id
-      ),
-  )
-  if (canReachNode(nonLoopChainEdges, firstId, secondId)) {
-    return graph
-  }
-  const nextBody = [...loop.bodyNodeIds]
-  const [moved] = nextBody.splice(idx, 1)
-  nextBody.splice(targetIdx, 0, moved)
-  const nextNodes: Record<string, FlowNode> = {
-    ...graph.nodes,
-    [loop.id]: { ...loop, bodyNodeIds: nextBody },
-  }
-  const nextEdges = syncForEachBodyExecEdges(
-    graph.edges,
-    loop.id,
-    nextBody,
-    nextNodes,
-  )
-  return { ...graph, nodes: nextNodes, edges: nextEdges }
 }
 
 function findSwappableActionPair(
@@ -2968,10 +3028,7 @@ function findSwappableActionPair(
     Boolean(
       n &&
         !n.parentLoopId &&
-        (n.kind === 'set' ||
-          n.kind === 'append' ||
-          n.kind === 'for_each' ||
-          n.kind === 'call'),
+        (n.kind === 'set' || n.kind === 'append' || n.kind === 'call'),
     )
   if (!isTopAction(node)) return null
 
@@ -3030,37 +3087,13 @@ export function canMoveActionNode(
   direction: -1 | 1,
 ): boolean {
   const node = graph.nodes[nodeId]
-  if (!node) return false
-  if (node.parentLoopId) {
-    const loop = graph.nodes[node.parentLoopId]
-    if (loop?.kind !== 'for_each') return false
-    const idx = loop.bodyNodeIds.indexOf(nodeId)
-    const targetIdx = idx + direction
-    if (idx < 0 || targetIdx < 0 || targetIdx >= loop.bodyNodeIds.length) {
-      return false
-    }
-    const firstId = direction === 1 ? nodeId : loop.bodyNodeIds[targetIdx]
-    const secondId = direction === 1 ? loop.bodyNodeIds[targetIdx] : nodeId
-    return !canReachNode(
-      graph.edges.filter(
-        (e) =>
-          !(
-            e.kind === 'bool' &&
-            graph.nodes[e.fromNodeId]?.parentLoopId === loop.id &&
-            graph.nodes[e.toNodeId]?.parentLoopId === loop.id
-          ),
-      ),
-      firstId,
-      secondId,
-    )
-  }
+  if (!node || node.parentLoopId) return false
   return findSwappableActionPair(graph, nodeId, direction) !== null
 }
 
 /**
- * Reorders an action inside a `ForEach` container OR swaps two adjacent
- * top-level actions along a linear `Then -> When` edge without touching
- * unrelated edges or introducing data/execution cycles.
+ * Swaps two adjacent top-level actions along a linear `Then -> When` edge
+ * without touching unrelated edges or introducing data/execution cycles.
  */
 export function moveActionNode(
   graph: FlowGraph,
@@ -3068,8 +3101,7 @@ export function moveActionNode(
   direction: -1 | 1,
 ): FlowGraph {
   const node = graph.nodes[nodeId]
-  if (!node) return graph
-  if (node.parentLoopId) return moveLoopBodyAction(graph, nodeId, direction)
+  if (!node || node.parentLoopId) return graph
 
   const pair = findSwappableActionPair(graph, nodeId, direction)
   if (!pair) return graph
@@ -3145,13 +3177,14 @@ export function setNodePosition(
   }
 }
 
-/** Recomputes crisp 20px-grid layered DAG positions for every top-level node on demand. */
+/** Recomputes crisp 20px-grid layered DAG positions for every node in `scopeId` (`null` = root) on demand. */
 export function tidyFlowLayout(
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  scopeId: string | null = null,
 ): FlowGraph {
-  const tidy = computeTidyPositions(graph, values, catalog)
+  const tidy = computeTidyPositions(graph, values, catalog, scopeId)
   const nextNodes: Record<string, FlowNode> = {}
   for (const [id, node] of Object.entries(graph.nodes)) {
     const pos = tidy[id]

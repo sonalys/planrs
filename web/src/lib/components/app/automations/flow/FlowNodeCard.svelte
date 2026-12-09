@@ -16,6 +16,7 @@
   import { compactTypeLabel, flowTypeLabel, type NodePort } from '@/lib/models/automations/flowGraph'
   import {
     GATE_HEADER_HEIGHT,
+    MAP_SUMMARY_HEIGHT,
     NODE_HEADER_HEIGHT,
     NODE_PAD_BOTTOM,
     NODE_PORT_Y,
@@ -34,7 +35,12 @@
     id: string
     category: FlowCardCategory
     variant?: 'standard' | 'value' | 'gate'
-    anchor?: 'start' | 'end' | null
+    anchor?: 'start' | 'end' | 'input' | null
+    isMapList?: boolean
+    mapSummary?: string | null
+    canOpenMap?: boolean
+    openMapDisabledHint?: string | null
+    heroTransitionName?: string | null
     icon: FlowIconName
     kindLabel: string
     title: string
@@ -62,7 +68,9 @@
     warningText?: string | null
     collisionText?: string | null
     remoteSelectors?: readonly FlowRemoteSelector[]
+    remoteEditingInside?: readonly FlowRemoteSelector[]
     onselect: (id: string) => void
+    onopenmap?: (id: string) => void
     onfocus?: (id: string) => void
     ondelete?: (id: string) => void
     ontouchdeleteopen?: (id: string) => void
@@ -79,6 +87,11 @@
     category,
     variant = 'standard',
     anchor = null,
+    isMapList = false,
+    mapSummary = null,
+    canOpenMap = true,
+    openMapDisabledHint = null,
+    heroTransitionName = null,
     icon,
     kindLabel,
     title,
@@ -106,7 +119,9 @@
     warningText = null,
     collisionText = null,
     remoteSelectors = [],
+    remoteEditingInside = [],
     onselect,
+    onopenmap,
     onfocus,
     ondelete,
     ontouchdeleteopen,
@@ -132,8 +147,21 @@
     if (remoteSelectors.length > 0) {
       parts.push(`Selected by ${remoteSelectors.map((s) => s.name).join(', ')}`)
     }
+    if (remoteEditingInside.length > 0) {
+      parts.push(
+        `Editing inside: ${remoteEditingInside.map((s) => s.name).join(', ')}`,
+      )
+    }
+    if (isMapList && !canOpenMap && openMapDisabledHint) {
+      parts.push(openMapDisabledHint)
+    }
     return parts.join('. ')
   })
+
+  function activateOpenMap(): void {
+    if (!isMapList || !canOpenMap) return
+    onopenmap?.(id)
+  }
 
   function portStateKey(port: NodePort): string {
     return `${port.side}:${port.id}`
@@ -195,7 +223,11 @@
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter') {
       event.preventDefault()
-      onselect(id)
+      if (isMapList) {
+        activateOpenMap()
+      } else {
+        onselect(id)
+      }
       return
     }
     if (event.key === ' ') {
@@ -219,6 +251,7 @@
   class:flow-node-value={variant === 'value'}
   class:flow-node-gate={variant === 'gate'}
   class:flow-node-anchor={Boolean(anchor)}
+  class:flow-node-map-card={isMapList}
   class:selected
   class:touch-delete-open={touchDeleteOpen}
   class:has-error={errorCount > 0 || errorRelated}
@@ -238,6 +271,7 @@
   style:width={`${width}px`}
   style:height={`${height}px`}
   style:--flow-port-y={`${portY}px`}
+  style:view-transition-name={heroTransitionName ?? undefined}
   onpointerdown={handleCardPointerDown}
   onpointermove={handleCardPointerMove}
   onpointerup={handleCardPointerEnd}
@@ -254,6 +288,12 @@
       return
     }
     onselect(id)
+  }}
+  ondblclick={(event) => {
+    if (!isMapList) return
+    if ((event.target as HTMLElement | null)?.closest('.flow-port, button, input')) return
+    event.stopPropagation()
+    activateOpenMap()
   }}
   onfocus={() => onfocus?.(id)}
   onmouseenter={() => onhover?.(id)}
@@ -288,19 +328,21 @@
 
   {#if canEdit && deletable && ondelete}
     <div class="flow-node-floating-actions">
-      <button
-        type="button"
-        class="flow-node-floating-delete"
-        aria-label={`Remove ${title}`}
-        title={`Remove ${title}`}
-        onpointerdown={(event) => event.stopPropagation()}
-        onclick={(event) => {
-          event.stopPropagation()
-          ondelete(id)
-        }}
-      >
-        <Icon name="trash" size={13} />
-      </button>
+      <div class="flow-node-floating-trail">
+        <button
+          type="button"
+          class="flow-node-floating-delete"
+          aria-label={`Remove ${title}`}
+          title={`Remove ${title}`}
+          onpointerdown={(event) => event.stopPropagation()}
+          onclick={(event) => {
+            event.stopPropagation()
+            ondelete(id)
+          }}
+        >
+          <Icon name="trash" size={13} />
+        </button>
+      </div>
     </div>
   {/if}
 
@@ -451,10 +493,43 @@
           <FlowRefText text={summary || title} />
         </span>
       </span>
+      {#if isMapList}
+        <span class="flow-map-open-wrap">
+          <button
+            type="button"
+            class="flow-map-open-btn"
+            aria-label={`Open ${title} canvas`}
+            aria-disabled={!canOpenMap ? 'true' : undefined}
+            aria-describedby={!canOpenMap && openMapDisabledHint
+              ? `${id}-map-hint`
+              : undefined}
+            title={!canOpenMap && openMapDisabledHint
+              ? undefined
+              : `Open ${title} canvas`}
+            onpointerdown={(event) => event.stopPropagation()}
+            onclick={(event) => {
+              event.stopPropagation()
+              activateOpenMap()
+            }}
+          >
+            <Icon name="expand" size={13} />
+          </button>
+          {#if !canOpenMap && openMapDisabledHint}
+            <span
+              role="tooltip"
+              id={`${id}-map-hint`}
+              class="flow-map-open-tooltip"
+            >
+              {openMapDisabledHint}
+            </span>
+          {/if}
+        </span>
+      {/if}
     </div>
 
     <div
       class="flow-node-ports"
+      class:flow-node-ports-fixed={isMapList}
       style:padding-bottom={`${NODE_PAD_BOTTOM}px`}
     >
       {#each Array.from({ length: rowCount }, (_, i) => i) as idx (idx)}
@@ -472,8 +547,10 @@
                   autocorrect="off"
                   autocapitalize="none"
                   spellcheck={false}
-                  placeholder={leftPort.id.startsWith('input:') ? 'input_name' : 'field_name'}
-                  aria-label={leftPort.id.startsWith('input:')
+                  placeholder={leftPort.id.startsWith('input:') || leftPort.id.startsWith('pass:')
+                    ? 'input_name'
+                    : 'field_name'}
+                  aria-label={leftPort.id.startsWith('input:') || leftPort.id.startsWith('pass:')
                     ? `Input name for ${leftPort.label || 'input'}`
                     : `Field name for ${leftPort.label || 'field'}`}
                   onpointerdown={(event) => event.stopPropagation()}
@@ -495,7 +572,9 @@
             {:else}
               <span
                 class="flow-port-label flow-port-label-in"
-                class:is-add={leftPort.id === 'field:__add__' || leftPort.id === 'input:__add__'}
+                class:is-add={leftPort.id === 'field:__add__' ||
+                  leftPort.id === 'input:__add__' ||
+                  leftPort.id === 'pass:__add__'}
                 data-port-kind={leftPort.kind}
               >
                 <span>{leftPort.label}</span>
@@ -522,5 +601,37 @@
         </div>
       {/each}
     </div>
+
+    {#if isMapList}
+      <div
+        class="flow-map-card-footer"
+        style:min-height={`${MAP_SUMMARY_HEIGHT - 1}px`}
+      >
+        <span
+          class="flow-map-card-summary"
+          title={mapSummary ?? undefined}
+        >
+          {mapSummary || 'Each item'}
+        </span>
+
+        {#if remoteEditingInside.length > 0}
+          <span
+            class="flow-map-inside-avatars"
+            title={`Editing inside: ${remoteEditingInside.map((s) => s.name).join(', ')}`}
+            aria-label={`Editing inside: ${remoteEditingInside.map((s) => s.name).join(', ')}`}
+          >
+            {#each remoteEditingInside.slice(0, 3) as editor (editor.clientId)}
+              <span
+                class="flow-map-inside-avatar"
+                data-map-inside-editor={editor.name}
+                style:border-color={editor.color}
+              >
+                <MemberAvatar name={editor.name} avatarUrl={editor.avatar} />
+              </span>
+            {/each}
+          </span>
+        {/if}
+      </div>
+    {/if}
   {/if}
 </div>

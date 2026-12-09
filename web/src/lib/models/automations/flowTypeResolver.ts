@@ -22,11 +22,11 @@ import {
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
-  type ForEachNode,
   isLoopContainerNode,
   type LoopEndNode,
   type LoopStartNode,
   loopContainerItemName,
+  type MapInputNode,
   type MapListNode,
   recordShapeOf,
   type SetNode,
@@ -249,6 +249,16 @@ function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
   return keys.includes('label') && keys.includes('checked')
 }
 
+/** True when `handle` is an own-page table (`FR-AUTO-264`, DR-0087). */
+function isTableHandle(handle: AutomationHandle | undefined): boolean {
+  if (handle?.kind !== 'list' || !handle.in_page) return false
+  if (isChecklistHandle(handle)) return false
+  return (
+    handle.source?.kind === 'table' ||
+    Object.values(handle.fields).some((slot) => slot.typed)
+  )
+}
+
 /**
  * Converts a `ValueRef` into a writable `RuleTarget` for `Set Value` or
  * `Add to List`, returning `null` if the reference is read-only or not a valid
@@ -300,16 +310,16 @@ export function valueRefToRuleTarget(
     const handle = hit.variable?.handle
     if (kind === 'set') {
       if (handle) {
-        if (handle.kind === 'property' || isChecklistHandle(handle)) {
+        if (
+          handle.kind === 'property' ||
+          isChecklistHandle(handle) ||
+          isTableHandle(handle)
+        ) {
           return { ...ref.attrs }
         }
         return null
       }
-      if (
-        hit.exprValue.type === 'table' ||
-        hit.exprValue.type === 'row' ||
-        hit.exprValue.type === 'entry'
-      ) {
+      if (hit.exprValue.type === 'row' || hit.exprValue.type === 'entry') {
         return null
       }
       return { ...ref.attrs }
@@ -613,14 +623,175 @@ const EMPTY_EXPRESSION_VALUES: ExpressionValues = {
   columns: [],
 }
 
+/** Finds all separate pass-through `map_input` nodes owned by `mapId`, ordered stably. */
+export function findMapInputNodes(
+  graph: Pick<FlowGraph, 'nodes'>,
+  mapId: string,
+): MapInputNode[] {
+  const mapNode = graph.nodes[mapId]
+  const order = new Map<string, number>()
+  if (mapNode?.kind === 'map_list') {
+    for (const [idx, inp] of (mapNode.passInputs ?? []).entries()) {
+      order.set(inp.id, idx)
+    }
+  }
+  return Object.values(graph.nodes)
+    .filter(
+      (n): n is MapInputNode =>
+        n.kind === 'map_input' && n.parentLoopId === mapId,
+    )
+    .sort(
+      (a, b) =>
+        (order.get(a.inputId) ?? Number.POSITIVE_INFINITY) -
+          (order.get(b.inputId) ?? Number.POSITIVE_INFINITY) ||
+        compareNodeIds(a.id, b.id),
+    )
+}
+
+/** Finds the `map_input` node matching `(mapId, inputId)`. */
+export function findMapInputNode(
+  graph: Pick<FlowGraph, 'nodes'>,
+  mapId: string,
+  inputId: string,
+): MapInputNode | undefined {
+  for (const node of Object.values(graph.nodes)) {
+    if (
+      node.kind === 'map_input' &&
+      node.parentLoopId === mapId &&
+      node.inputId === inputId
+    ) {
+      return node
+    }
+  }
+  return undefined
+}
+
+/** Resolves the live `DslType` passed into a `MapListNode`'s `pass:<inputId>` port (`FR-AUTO-262`). */
+export function resolveMapInputType(
+  mapNodeId: string,
+  inputId: string,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  const visitKey = `map_in:${mapNodeId}:${inputId}`
+  if (visited.has(visitKey)) return { type: 'any' }
+  const slot = effectivePortSlot(graph, mapNodeId, `pass:${inputId}`, {
+    kind: 'empty',
+  })
+  if (slot.kind === 'empty') return { type: 'any' }
+  const nextVisited = new Set(visited)
+  nextVisited.add(visitKey)
+  return resolveSlotValueType(
+    slot,
+    graph,
+    values ?? EMPTY_EXPRESSION_VALUES,
+    catalog,
+    nextVisited,
+  )
+}
+
 /**
- * Dynamically resolves the item `DslType` for a `ForEachNode` or `MapListNode`
- * from its wired (or inline) `List` input — supporting primitives, records,
- * checklists, tables, coordinates, and upstream transforms/maps without
- * hardcoding any shape (`FR-AUTO-253`, `FR-AUTO-254`).
+ * Dynamically derives per-field (`field_out:<key>`) and per-column
+ * (`col_out:<colId>`) outputs for a record-typed `MapInputNode` (`FR-AUTO-262`).
+ */
+export function mapInputFieldOutputs(
+  node: MapInputNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): LoopItemFieldOutput[] {
+  const safeValues = values ?? EMPTY_EXPRESSION_VALUES
+  const inputType = resolveMapInputType(
+    node.parentLoopId,
+    node.inputId,
+    graph,
+    safeValues,
+    catalog,
+    visited,
+  )
+  const shape = recordShapeOf(inputType)
+  if (!shape) return []
+  const out: LoopItemFieldOutput[] = []
+  const seen = new Set<string>()
+  const MAX_FIELD_PORTS = 12
+  for (const [key, fieldType] of Object.entries(shape.fields)) {
+    if (out.length >= MAX_FIELD_PORTS) break
+    if (key.startsWith('v_col_')) {
+      const colId = key.slice('v_col_'.length).replaceAll('_', '-')
+      const col = safeValues.columns.find((c) => c.attrs.id === colId)
+      if (!col) continue
+      const portId = `col_out:${colId}`
+      if (seen.has(portId)) continue
+      seen.add(portId)
+      out.push({
+        portId,
+        label: `#${col.name}`,
+        type: fieldType,
+        column: colId,
+      })
+      continue
+    }
+    const portId = `field_out:${key}`
+    if (seen.has(portId)) continue
+    seen.add(portId)
+    out.push({ portId, label: key, type: fieldType, field: key })
+  }
+  return out
+}
+
+/**
+ * Returns true when `node`'s wired `List` input resolves to a known concrete
+ * item shape (not empty and not unknown `any`; `FR-AUTO-261`, DR-0087).
+ */
+function isMapListItemShapeKnown(
+  node: MapListNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): boolean {
+  const listSlot = effectivePortSlot(graph, node.id, 'list', node.list)
+  if (listSlot.kind === 'empty') return false
+  const itemType = resolveLoopItemType(node, graph, values, catalog)
+  if (!itemType || itemType.type === 'any') return false
+  return true
+}
+
+/**
+ * Returns true when the user may open `node`'s Hero-expanded map canvas:
+ * either the incoming list item shape is known, or the map already contains
+ * user-authored steps so existing work is never trapped if `List` is unwired
+ * (`FR-AUTO-261`, DR-0087).
+ */
+export function canOpenMapList(
+  node: MapListNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): boolean {
+  if (isMapListItemShapeKnown(node, graph, values, catalog)) return true
+  return (
+    node.bodyNodeIds.length > 0 ||
+    Object.values(graph.nodes).some(
+      (n) =>
+        n.parentLoopId === node.id &&
+        n.kind !== 'loop_start' &&
+        n.kind !== 'loop_end' &&
+        n.kind !== 'map_input',
+    )
+  )
+}
+
+/**
+ * Dynamically resolves the item `DslType` for a `MapListNode` from its wired
+ * (or inline) `List` input — supporting primitives, records, checklists,
+ * tables, coordinates, and upstream transforms/nested maps without hardcoding
+ * any shape (`FR-AUTO-254`, `FR-AUTO-261`).
  */
 export function resolveLoopItemType(
-  container: ForEachNode | MapListNode,
+  container: MapListNode,
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
@@ -687,7 +858,7 @@ interface LoopItemFieldOutput {
  * `FR-AUTO-254`).
  */
 export function loopItemFieldOutputs(
-  container: ForEachNode | MapListNode,
+  container: MapListNode,
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
@@ -883,6 +1054,32 @@ export function edgeSourceValueRef(
     }
     return null
   }
+  if (fromNode.kind === 'map_input') {
+    if (edge.fromPortId === 'out') {
+      return {
+        kind: 'map_input',
+        mapNodeId: fromNode.parentLoopId,
+        inputId: fromNode.inputId,
+      }
+    }
+    if (edge.fromPortId.startsWith('field_out:')) {
+      return {
+        kind: 'map_input',
+        mapNodeId: fromNode.parentLoopId,
+        inputId: fromNode.inputId,
+        field: edge.fromPortId.slice('field_out:'.length),
+      }
+    }
+    if (edge.fromPortId.startsWith('col_out:')) {
+      return {
+        kind: 'map_input',
+        mapNodeId: fromNode.parentLoopId,
+        inputId: fromNode.inputId,
+        column: edge.fromPortId.slice('col_out:'.length),
+      }
+    }
+    return null
+  }
   if (
     fromNode.kind === 'call' &&
     edge.fromPortId === 'result' &&
@@ -991,12 +1188,10 @@ export function resolveValueRefType(
     case 'item_field': {
       const itemName = ref.item || 'item'
       const byId = ref.loopId ? graph.nodes[ref.loopId] : undefined
-      const loop: ForEachNode | MapListNode | undefined = isLoopContainerNode(
-        byId,
-      )
+      const loop: MapListNode | undefined = isLoopContainerNode(byId)
         ? byId
         : Object.values(graph.nodes).find(
-            (n): n is ForEachNode | MapListNode =>
+            (n): n is MapListNode =>
               isLoopContainerNode(n) && loopContainerItemName(n) === itemName,
           )
       const itemType = loop
@@ -1011,6 +1206,24 @@ export function resolveValueRefType(
         ref.column,
         ref.field,
       )
+    }
+    case 'map_input': {
+      const base = resolveMapInputType(
+        ref.mapNodeId,
+        ref.inputId,
+        graph,
+        values,
+        catalog,
+        visited,
+      )
+      if (!ref.column && !ref.field) return base
+      const inner = fieldTypeOnListOrRecord(
+        base,
+        values,
+        ref.column,
+        ref.field,
+      )
+      return base.type === 'list' ? { type: 'list', item: inner } : inner
     }
     case 'call_result': {
       if (!catalog) return { type: 'any' }
@@ -1336,7 +1549,10 @@ function computeTransformOutputType(
           ? { ...elementType.fields }
           : {}
       for (const row of config.fields) {
-        const key = row.key.trim()
+        let key = row.key.trim()
+        if (row.keyColumn) {
+          key = `v_col_${row.keyColumn.replaceAll('-', '_')}`
+        }
         if (!key) continue
         const wiredEdge = nodeId
           ? incomingDataEdge(graph, nodeId, `field:${row.id}`)
@@ -1446,6 +1662,18 @@ function computeTransformOutputType(
       }
       return fn.returns
     }
+    case 'conditional': {
+      const thenSlot = slotFor('then', config.whenTrue)
+      if (thenSlot.kind !== 'empty') {
+        const t = resolveSlotValueType(thenSlot, graph, values, catalog, visited)
+        if (t.type !== 'any') return t
+      }
+      const elseSlot = slotFor('else', config.whenFalse)
+      if (elseSlot.kind !== 'empty') {
+        return resolveSlotValueType(elseSlot, graph, values, catalog, visited)
+      }
+      return { type: 'any' }
+    }
     case 'expr':
       return { type: 'any' }
   }
@@ -1532,8 +1760,34 @@ export function resolvePortOutputType(
   if (node.kind === 'map_list' && portId === 'out') {
     return resolveMapListOutputType(node, graph, values, catalog)
   }
+  if (node.kind === 'map_input') {
+    const base = resolveMapInputType(
+      node.parentLoopId,
+      node.inputId,
+      graph,
+      values,
+      catalog,
+    )
+    if (portId === 'out') return base
+    if (portId.startsWith('field_out:')) {
+      return fieldTypeOnListOrRecord(
+        base,
+        values ?? EMPTY_EXPRESSION_VALUES,
+        undefined,
+        portId.slice('field_out:'.length),
+      )
+    }
+    if (portId.startsWith('col_out:')) {
+      return fieldTypeOnListOrRecord(
+        base,
+        values ?? EMPTY_EXPRESSION_VALUES,
+        portId.slice('col_out:'.length),
+        undefined,
+      )
+    }
+    return null
+  }
   if (node.kind === 'loop_start') {
-    if (portId === 'run') return { type: 'boolean' }
     const parent = graph.nodes[node.parentLoopId]
     if (!isLoopContainerNode(parent)) return { type: 'any' }
     const itemType = resolveLoopItemType(parent, graph, values, catalog)
@@ -1663,15 +1917,28 @@ export function resolvePortExpectedType(
         )
         return fn?.params[Number.parseInt(m[1], 10)]?.type ?? null
       }
+      if (cfg.kind === 'conditional') {
+        if (portId === 'when') return { type: 'boolean' }
+        if (portId === 'else' && values) {
+          const thenSlot = effectivePortSlot(
+            graph,
+            node.id,
+            'then',
+            cfg.whenTrue,
+          )
+          if (thenSlot.kind !== 'empty') {
+            const thenTy = resolveSlotValueType(thenSlot, graph, values, catalog)
+            if (thenTy.type !== 'any') return thenTy
+          }
+        }
+        return null
+      }
       return null
     }
-    case 'for_each':
-      return portId === 'list'
-        ? { type: 'list', item: { type: 'record', fields: {} } }
-        : null
     case 'map_list':
       return portId === 'list' ? { type: 'list' } : null
     case 'loop_start':
+    case 'map_input':
     case 'loop_end':
       return null
     case 'set':
@@ -1764,23 +2031,18 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     return found
   }
 
-  // Action or loop-body node -> reverse-BFS along `bool` (`When`) edges
-  if (
-    node.kind === 'set' ||
-    node.kind === 'append' ||
-    node.kind === 'for_each' ||
-    node.kind === 'call'
-  ) {
+  // Action node -> reverse-BFS along `bool` (`When`) edges
+  if (node.kind === 'set' || node.kind === 'append' || node.kind === 'call') {
     return [...reverseBoolTriggers(node.id)].sort(compareNodeIds)
   }
 
-  // Loop/map-local child inherits its enclosing container's triggers
+  // Map-local child inherits its enclosing map's triggers recursively
   if (node.parentLoopId) {
     const parent = graph.nodes[node.parentLoopId]
     if (parent?.kind === 'map_list') {
       return upstreamTriggerIds(graph, parent.id)
     }
-    return [...reverseBoolTriggers(node.parentLoopId)].sort(compareNodeIds)
+    return []
   }
 
   // Chained Condition / LogicGate with upstream Triggers on its own `When`/`In` ports
@@ -1803,20 +2065,13 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     if (cur === undefined) break
     const cn = graph.nodes[cur]
     if (!cn) continue
-    if (
-      cn.kind === 'set' ||
-      cn.kind === 'append' ||
-      cn.kind === 'for_each' ||
-      cn.kind === 'call'
-    ) {
+    if (cn.kind === 'set' || cn.kind === 'append' || cn.kind === 'call') {
       for (const tid of reverseBoolTriggers(cn.id)) found.add(tid)
       continue
     }
     if (cn.parentLoopId && !visited.has(cn.parentLoopId)) {
       const parent = graph.nodes[cn.parentLoopId]
-      if (parent?.kind === 'for_each') {
-        for (const tid of reverseBoolTriggers(parent.id)) found.add(tid)
-      } else if (parent?.kind === 'map_list') {
+      if (parent?.kind === 'map_list') {
         visited.add(parent.id)
         queue.push(parent.id)
       }
@@ -1948,30 +2203,22 @@ export function precedingCallNodes(
   }
 
   if (node.parentLoopId) {
-    const loop = graph.nodes[node.parentLoopId]
-    if (loop?.kind === 'for_each') {
-      for (const bid of loop.bodyNodeIds) {
-        if (bid === nodeId) break
-        const bn = graph.nodes[bid]
-        if (bn?.kind === 'call' && !seen.has(bn.id)) {
-          seen.add(bn.id)
-          out.push(bn)
-        }
-      }
-      addAncestorsOf(loop.id)
+    // Pure map_list inner transforms inherit preceding calls from their enclosing map
+    const parent = graph.nodes[node.parentLoopId]
+    if (parent?.kind === 'map_list') {
+      return precedingCallNodes(graph, parent.id)
     }
   } else if (
     node.kind === 'set' ||
     node.kind === 'append' ||
-    node.kind === 'for_each' ||
     node.kind === 'call'
   ) {
     addAncestorsOf(node.id)
-  } else if (node.kind === 'transform') {
-    if (node.config.kind === 'plugin_query') {
+  } else if (node.kind === 'transform' || node.kind === 'map_list') {
+    if (node.kind === 'transform' && node.config.kind === 'plugin_query') {
       addAncestorsOf(node.id)
     }
-    // If this transform feeds downstream actions, intersect their preceding calls
+    // If this transform/map feeds downstream actions, intersect their preceding calls
     const consumerActionIds: string[] = []
     const visited = new Set<string>([node.id])
     const queue = [node.id]
@@ -1983,14 +2230,9 @@ export function precedingCallNodes(
         if (visited.has(edge.toNodeId)) continue
         visited.add(edge.toNodeId)
         const tn = graph.nodes[edge.toNodeId]
-        if (
-          tn?.kind === 'set' ||
-          tn?.kind === 'append' ||
-          tn?.kind === 'for_each' ||
-          tn?.kind === 'call'
-        ) {
+        if (tn?.kind === 'set' || tn?.kind === 'append' || tn?.kind === 'call') {
           consumerActionIds.push(tn.id)
-        } else if (tn?.kind === 'transform') {
+        } else if (tn?.kind === 'transform' || tn?.kind === 'map_list') {
           queue.push(tn.id)
         }
       }
@@ -2157,7 +2399,7 @@ export function transformFieldOutputs(
 }
 
 function loopBlockId(
-  loop: ForEachNode | MapListNode,
+  loop: MapListNode,
   graph: FlowGraph,
 ): string | null {
   const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
@@ -2168,26 +2410,11 @@ function loopBlockId(
   return null
 }
 
-/** Whether a For-Each loop's items come from `removed(…)` and are therefore read-only (`FR-AUTO-169`). */
-export function isLoopReadOnly(graph: FlowGraph, loopNodeId: string): boolean {
-  const loop = graph.nodes[loopNodeId]
-  if (loop?.kind !== 'for_each') return false
-  const visited = new Set<string>()
-  const checkRef = (ref: ValueRef | null | undefined): boolean => {
-    if (!ref) return false
-    if (ref.kind === 'page_value') return ref.of === 'removed'
-    if (ref.kind === 'transform_output' && !visited.has(ref.nodeId)) {
-      visited.add(ref.nodeId)
-      const tx = graph.nodes[ref.nodeId]
-      if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
-        return checkRef(effectiveTransformSource(graph, tx))
-      }
-    }
-    return false
-  }
-  const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
-  if (listSlot.kind === 'ref') return checkRef(listSlot.ref)
-  if (listSlot.kind === 'expr') return /\bof="removed"/.test(listSlot.xml)
+/** Retained helper returning `false` now that imperative `For Each` is retired (`DR-0087`). */
+export function isLoopReadOnly(
+  _graph: FlowGraph,
+  _loopNodeId: string,
+): boolean {
   return false
 }
 
@@ -2218,7 +2445,7 @@ export function canReadOldFromRef(
 }
 
 export function canReadOldLoopItem(
-  loop: ForEachNode,
+  loop: MapListNode,
   scope: TriggerScope | null,
   graph: FlowGraph,
 ): boolean {
@@ -2270,6 +2497,22 @@ export function valueRefLabel(
     }
     case 'call_result':
       return ref.field ? `${ref.alias}.${ref.field}` : ref.alias
+    case 'map_input': {
+      const mapNode = graph?.nodes[ref.mapNodeId]
+      const pass =
+        mapNode?.kind === 'map_list'
+          ? mapNode.passInputs?.find((p) => p.id === ref.inputId)
+          : undefined
+      const base = pass?.key.trim() || ref.inputId
+      if (ref.column) {
+        const col =
+          values?.columns.find((c) => c.attrs.id === ref.column)?.name ??
+          'column'
+        return `${base}.#${col}`
+      }
+      if (ref.field) return `${base}.${ref.field}`
+      return base
+    }
     case 'transform_output': {
       if (visited.has(ref.nodeId)) return 'Transform'
       const tx = graph?.nodes[ref.nodeId]
@@ -2433,6 +2676,7 @@ export function transformDefaultLabel(
   if (cfg.kind === 'math') return `Math (${cfg.op})`
   if (cfg.kind === 'date_calc') return `Date (${cfg.op.replaceAll('_', ' ')})`
   if (cfg.kind === 'string_op') return stringOpSpec(cfg.op).label
+  if (cfg.kind === 'conditional') return 'If / Else'
   if (cfg.kind === 'plugin_query') {
     if (!cfg.pluginAlias || !cfg.functionName) return 'Plugin query'
     return `${cfg.pluginAlias}.${cfg.functionName}(…)${cfg.field ? `.${cfg.field}` : ''}`

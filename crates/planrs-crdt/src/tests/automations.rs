@@ -979,6 +979,7 @@ fn for_each_writes_the_pages_entries_in_the_changes_update() {
             value,
             append_entry: false,
             replace_checklist: false,
+            replace_table: false,
         };
     let note = write(
         None,
@@ -2173,6 +2174,7 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         ])),
         append_entry: false,
         replace_checklist: true,
+        replace_table: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[shrink], NOW + 3000)
@@ -2195,6 +2197,7 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         ])),
         append_entry: false,
         replace_checklist: true,
+        replace_table: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[grow], NOW + 4000)
@@ -2214,6 +2217,7 @@ fn automation_replaces_page_checklist_in_place_and_without_looping() {
         value: Some(json!([])),
         append_entry: false,
         replace_checklist: true,
+        replace_table: false,
     };
     assert_eq!(
         doc.write_automation_properties(&[clear], NOW + 5000)

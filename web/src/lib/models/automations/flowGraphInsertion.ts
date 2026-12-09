@@ -22,7 +22,11 @@ import {
   isTypeCompatible,
   listBlockFromRef,
   type LogicGateOp,
+  MAX_FLOW_NESTING_DEPTH,
+  MAX_UI_COORD,
+  MIN_UI_COORD,
   makeEdgeId,
+  mapNestingDepth,
   mathOpsForType,
   mathOpSpec,
   nodeHasUpstreamTrigger,
@@ -40,7 +44,15 @@ import {
   upstreamTriggerIds,
   type ValueRef,
 } from './flowCatalog'
-import { computeNodePorts, snapToFlowGrid } from './flowLayout'
+import {
+  computeNodePorts,
+  FLOW_GRID_SIZE,
+  GATE_NODE_WIDTH,
+  LOOP_ANCHOR_WIDTH,
+  NODE_WIDTH,
+  snapToFlowGrid,
+  VALUE_NODE_WIDTH,
+} from './flowLayout'
 import {
   addNode,
   canAddNodeKind,
@@ -65,8 +77,9 @@ export function insertableStepsForTypes(
   targetExpected: DslType | null,
   options?: {
     laneIsFormula?: boolean
-    inLoop?: boolean
     inMapList?: boolean
+    /** 1-based depth of the enclosing `map_list` (0 when on root canvas). */
+    enclosingMapDepth?: number
     targetPortKind?: 'data' | 'bool'
     sourcePortKind?: 'data' | 'bool'
     values?: ExpressionValues
@@ -100,7 +113,7 @@ export function insertableStepsForTypes(
 
   // 1. Boolean -> Boolean: Logic Gates (AND / OR / NOT) ONLY
   if (options?.sourcePortKind === 'bool' && targetPortKind === 'bool') {
-    if (options.laneIsFormula || options.inLoop) return []
+    if (options.laneIsFormula) return []
     const gateDefs: Array<{ op: LogicGateOp; label: string; detail: string }> =
       [
         {
@@ -138,7 +151,6 @@ export function insertableStepsForTypes(
   if (
     targetPortKind === 'bool' &&
     !options?.laneIsFormula &&
-    !options?.inLoop &&
     fitsRight({ type: 'boolean' })
   ) {
     for (const opSpec of operatorsForType(sourceType)) {
@@ -156,8 +168,20 @@ export function insertableStepsForTypes(
     return steps
   }
 
-  // 3. Data -> Data transforms (disallowed inside For-Each loop bodies; allowed inside Map List)
-  if (options?.inLoop && !options?.inMapList) return []
+  // 3. Data -> Data transforms (allowed both on root canvas and inside Map List)
+
+  // 3-0. Pure `If / Else` conditional value selector (`FR-AUTO-263`)
+  if (fitsRight(sourceType)) {
+    steps.push({
+      id: 'tx:conditional',
+      category: 'transform',
+      kind: 'conditional',
+      label: 'If / Else',
+      detail: 'Pick between Then and Else values based on a condition',
+      inputType: sourceType,
+      outputType: sourceType,
+    })
+  }
 
   // 3a. String operations (`trim`, `lower`, `upper`, `length`)
   if (
@@ -225,11 +249,9 @@ export function insertableStepsForTypes(
   // 3d. List / Table / Checklist operations (`map_list`, `filter_rows`, `list_item`, `object_transform`, `column_aggregate`)
   if (sourceType.type === 'list') {
     const itemType = sourceType.item ?? ({ type: 'any' } as DslType)
-    if (
-      !options?.inLoop &&
-      !options?.inMapList &&
-      fitsRight({ type: 'list', item: { type: 'any' } })
-    ) {
+    const canNestMap =
+      (options?.enclosingMapDepth ?? 0) < MAX_FLOW_NESTING_DEPTH
+    if (canNestMap && fitsRight({ type: 'list', item: { type: 'any' } })) {
       steps.push({
         id: 'tx:map_list',
         category: 'transform',
@@ -419,12 +441,7 @@ export function insertableStepsForTypes(
   }
 
   // 3e. Compatible 1-parameter Plugin Queries on scheduled branches (`FR-AUTO-130`–`133`, `FR-AUTO-236`)
-  if (
-    options?.isScheduled &&
-    options.catalog &&
-    !options.laneIsFormula &&
-    (!options.inLoop || options.inMapList)
-  ) {
+  if (options?.isScheduled && options.catalog && !options.laneIsFormula) {
     for (const plugin of options.catalog.plugins) {
       for (const fn of plugin.functions) {
         if (fn.kind !== 'query' || fn.params.length !== 1) continue
@@ -496,21 +513,17 @@ export function insertableStepsBetween(
         ? fromNode.parentLoopId
         : undefined
     const isActionNode = (n: FlowNode): boolean =>
-      n.kind === 'set' ||
-      n.kind === 'append' ||
-      n.kind === 'for_each' ||
-      n.kind === 'call'
+      n.kind === 'set' || n.kind === 'append' || n.kind === 'call'
     const fromCarriesFlow =
       fromNode.kind === 'trigger' ||
       fromNode.kind === 'formula_source' ||
-      fromNode.kind === 'loop_start' ||
       isActionNode(fromNode) ||
       nodeHasUpstreamTrigger(graph, fromNode.id)
 
     const steps: InsertableStep[] = []
 
-    if (!parentLoopId && graph.mode === 'rules') {
-      if (fromCarriesFlow && toNode.kind !== 'logic_gate') {
+    if (graph.mode === 'rules') {
+      if (!parentLoopId && fromCarriesFlow && toNode.kind !== 'logic_gate') {
         if (canAddNodeKind(graph, 'condition', { catalog }).allowed) {
           steps.push({
             id: 'bool:condition',
@@ -528,7 +541,7 @@ export function insertableStepsBetween(
         { type: 'boolean' },
         {
           laneIsFormula: false,
-          inLoop: false,
+          inMapList: Boolean(parentLoopId),
           sourcePortKind: 'bool',
           targetPortKind: 'bool',
         },
@@ -543,9 +556,9 @@ export function insertableStepsBetween(
       }
     }
 
-    if (parentLoopId || fromCarriesFlow) {
+    if (!parentLoopId && fromCarriesFlow) {
       const candidates: Array<{
-        kind: 'set' | 'append' | 'for_each' | 'call'
+        kind: 'set' | 'append' | 'call'
         category: FlowNodeCategory
         label: string
         detail: string
@@ -554,19 +567,13 @@ export function insertableStepsBetween(
           kind: 'set',
           category: 'action',
           label: 'Set Value',
-          detail: 'Assign a property, cell, or item field',
+          detail: 'Assign a property, cell, table, or checklist',
         },
         {
           kind: 'append',
           category: 'action',
           label: 'Add to List',
           detail: 'Append an item to a list property or cell',
-        },
-        {
-          kind: 'for_each',
-          category: 'for_each',
-          label: 'For-Each Loop',
-          detail: 'Repeat actions for every row or entry',
         },
         {
           kind: 'call',
@@ -578,7 +585,6 @@ export function insertableStepsBetween(
       for (const c of candidates) {
         if (
           canAddNodeKind(graph, c.kind, {
-            parentLoopId,
             afterNodeId: fromNode.id,
             catalog,
           }).allowed
@@ -631,11 +637,15 @@ export function insertableStepsBetween(
   const parentContainer = toNode.parentLoopId
     ? graph.nodes[toNode.parentLoopId]
     : undefined
+  const enclosingMapDepth =
+    parentContainer?.kind === 'map_list'
+      ? mapNestingDepth(graph, parentContainer.id)
+      : 0
 
   return insertableStepsForTypes(sourceType, targetExpected, {
     laneIsFormula: graph.mode === 'formula',
-    inLoop: parentContainer?.kind === 'for_each',
     inMapList: parentContainer?.kind === 'map_list',
+    enclosingMapDepth,
     sourcePortKind: 'data',
     targetPortKind: 'data',
     values,
@@ -767,6 +777,15 @@ function buildSplicedTransformConfig(
           input: { kind: 'empty' },
         },
       }
+    case 'conditional':
+      return {
+        primaryInPortId: 'then',
+        config: {
+          kind: 'conditional',
+          whenTrue: { kind: 'empty' },
+          whenFalse: { kind: 'empty' },
+        },
+      }
     case 'plugin_query':
       return {
         primaryInPortId: 'arg:0',
@@ -780,6 +799,93 @@ function buildSplicedTransformConfig(
       }
     default:
       return null
+  }
+}
+
+const INNER_SPLICE_GAP = 80
+
+function cardWidthForNode(node: FlowNode): number {
+  if (node.kind === 'loop_start' || node.kind === 'loop_end') {
+    return LOOP_ANCHOR_WIDTH
+  }
+  if (node.kind === 'value_source' || node.kind === 'map_input') {
+    return VALUE_NODE_WIDTH
+  }
+  if (node.kind === 'logic_gate') {
+    return GATE_NODE_WIDTH
+  }
+  return NODE_WIDTH
+}
+
+/**
+ * Inside an expanded `Map List` inner canvas (`FR-AUTO-262`), grows neighboring
+ * left and right nodes symmetrically outward along X when splicing a new block
+ * via `+` on a wire so `Each item`, inner transforms, and `Mapped item` make
+ * clean non-overlapping space around the newly inserted card.
+ */
+function expandInnerMapSpaceForSplice(
+  graph: FlowGraph,
+  parentLoopId: string,
+  fromNode: FlowNode,
+  toNode: FlowNode,
+  newWidth: number,
+): { graph: FlowGraph; pos: NodePosition } {
+  const fromWidth = cardWidthForNode(fromNode)
+  const midY = snapToFlowGrid({
+    x: 0,
+    y: Math.round((fromNode.pos.y + toNode.pos.y) / 2),
+  }).y
+
+  const fromRight = fromNode.pos.x + fromWidth
+  const toLeft = toNode.pos.x
+  const currentGap = toLeft - fromRight
+  const requiredGap = INNER_SPLICE_GAP + newWidth + INNER_SPLICE_GAP
+  const deficit = Math.max(0, requiredGap - currentGap)
+
+  if (deficit === 0) {
+    const centeredX = snapToFlowGrid({
+      x: Math.round((fromRight + toLeft - newWidth) / 2),
+      y: midY,
+    }).x
+    return { graph, pos: { x: centeredX, y: midY } }
+  }
+
+  let shiftLeft = 0
+  let shiftRight = 0
+  if (toNode.pos.x > fromNode.pos.x) {
+    shiftLeft = Math.floor(deficit / 2 / FLOW_GRID_SIZE) * FLOW_GRID_SIZE
+    shiftRight =
+      Math.ceil((deficit - shiftLeft) / FLOW_GRID_SIZE) * FLOW_GRID_SIZE
+  } else {
+    shiftRight =
+      Math.ceil((fromRight + requiredGap - toLeft) / FLOW_GRID_SIZE) *
+      FLOW_GRID_SIZE
+  }
+
+  const nextNodes: Record<string, FlowNode> = { ...graph.nodes }
+  for (const [id, n] of Object.entries(graph.nodes)) {
+    if (n.parentLoopId !== parentLoopId) continue
+    if (shiftLeft > 0 && n.pos.x <= fromNode.pos.x) {
+      const nextX = Math.max(MIN_UI_COORD, n.pos.x - shiftLeft)
+      nextNodes[id] = { ...n, pos: { ...n.pos, x: nextX } }
+    } else if (shiftRight > 0 && n.pos.x >= toNode.pos.x) {
+      const nextX = Math.min(MAX_UI_COORD, n.pos.x + shiftRight)
+      nextNodes[id] = { ...n, pos: { ...n.pos, x: nextX } }
+    }
+  }
+
+  const updatedFrom = nextNodes[fromNode.id] ?? fromNode
+  const updatedTo = nextNodes[toNode.id] ?? toNode
+  const newX = snapToFlowGrid({
+    x: Math.round(
+      (updatedFrom.pos.x + fromWidth + updatedTo.pos.x - newWidth) / 2,
+    ),
+    y: midY,
+  }).x
+
+  return {
+    graph: { ...graph, nodes: nextNodes },
+    pos: { x: newX, y: midY },
   }
 }
 
@@ -813,26 +919,13 @@ export function insertStepOnEdge(
 
   // 1. Unified `bool` (`When`) edge splice: Condition, LogicGate, or Action between `from` and `to`
   if (edge.kind === 'bool') {
-    if (
-      step.kind === 'set' ||
-      step.kind === 'append' ||
-      step.kind === 'for_each' ||
-      step.kind === 'call'
-    ) {
-      const parentLoopId =
-        fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
-          ? fromNode.parentLoopId
-          : undefined
-      if (parentLoopId) {
-        return addNode(graph, step.kind, {
-          parentLoopId,
-          afterNodeId: fromNode.id,
-          values,
-          catalog,
-        })
-      }
+    const spliceBoolParentLoopId =
+      fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
+        ? fromNode.parentLoopId
+        : undefined
+    if (step.kind === 'set' || step.kind === 'append' || step.kind === 'call') {
+      if (spliceBoolParentLoopId) return null
       const actGuard = canAddNodeKind(graph, step.kind, {
-        parentLoopId,
         afterNodeId: fromNode.id,
         catalog,
       })
@@ -927,8 +1020,18 @@ export function insertStepOnEdge(
 
     if (step.kind !== 'logic_gate') return null
     const gateOp = step.preset?.gateOp ?? 'and'
-    const added = addNode(graph, 'logic_gate', {
-      pos: mid,
+    const gateSpace = spliceBoolParentLoopId
+      ? expandInnerMapSpaceForSplice(
+          graph,
+          spliceBoolParentLoopId,
+          fromNode,
+          toNode,
+          GATE_NODE_WIDTH,
+        )
+      : { graph, pos: mid }
+    const added = addNode(gateSpace.graph, 'logic_gate', {
+      pos: gateSpace.pos,
+      parentLoopId: spliceBoolParentLoopId,
       gateOp,
       values,
       catalog,
@@ -976,11 +1079,20 @@ export function insertStepOnEdge(
     toNode.parentLoopId && graph.nodes[toNode.parentLoopId]?.kind === 'map_list'
       ? toNode.parentLoopId
       : undefined
+  const dataSpace = spliceParentLoopId
+    ? expandInnerMapSpaceForSplice(
+        graph,
+        spliceParentLoopId,
+        fromNode,
+        toNode,
+        NODE_WIDTH,
+      )
+    : { graph, pos: mid }
 
   if (step.kind === 'map_list') {
-    if (spliceParentLoopId) return null
-    const added = addNode(graph, 'map_list', {
-      pos: mid,
+    const added = addNode(dataSpace.graph, 'map_list', {
+      pos: dataSpace.pos,
+      parentLoopId: spliceParentLoopId,
       values,
       catalog,
     })
@@ -1025,8 +1137,8 @@ export function insertStepOnEdge(
   }
 
   if (step.kind === 'compose') {
-    const added = addNode(graph, 'compose', {
-      pos: mid,
+    const added = addNode(dataSpace.graph, 'compose', {
+      pos: dataSpace.pos,
       parentLoopId: spliceParentLoopId,
       transformConfig: {
         kind: 'object_transform',
@@ -1067,18 +1179,19 @@ export function insertStepOnEdge(
   const built = buildSplicedTransformConfig(step)
   if (!built) return null
   const added = addNode(
-    graph,
+    dataSpace.graph,
     step.kind as
       | 'filter_rows'
       | 'column_aggregate'
       | 'list_item'
       | 'object_transform'
+      | 'conditional'
       | 'math'
       | 'date_calc'
       | 'string_op'
       | 'plugin_query',
     {
-      pos: mid,
+      pos: dataSpace.pos,
       parentLoopId: spliceParentLoopId,
       transformConfig: built.config,
       values,
@@ -1149,7 +1262,7 @@ export function insertBridgeConditionBetween(
   const fromNode = graph.nodes[fromNodeId]
   const toNode = graph.nodes[toNodeId]
   if (!fromNode || !toNode) return null
-  if (fromNode.parentLoopId || toNode.parentLoopId) return null
+  if ((fromNode.parentLoopId ?? '') !== (toNode.parentLoopId ?? '')) return null
   if (canReachNode(graph.edges, toNodeId, fromNodeId)) return null
 
   const fromPort = computeNodePorts(
@@ -1201,6 +1314,7 @@ export function insertBridgeConditionBetween(
 
   const added = addNode(graph, 'condition', {
     pos: midpointBetween(fromNode, toNode),
+    parentLoopId: fromNode.parentLoopId,
     row,
     values: opts?.values,
     catalog: opts?.catalog,

@@ -20,6 +20,8 @@ import {
   effectiveValueSourceSlot,
   findLoopEndNode,
   findLoopStartNode,
+  findMapInputNode,
+  findMapInputNodes,
   findVariableByAttrs,
   type FlowEdge,
   type FlowGraph,
@@ -33,12 +35,14 @@ import {
   isTypeCompatible,
   isXmlEmpty,
   logicGateInputIds,
+  mapAncestorIds,
   mathOpSpec,
   MAX_EVENTS,
   MAX_RULES,
   operatorSpec,
   resolvePortExpectedType,
   resolvePortOutputType,
+  resolveSlotValueType,
   type RuleTarget,
   sameValueAttrs,
   type SlotValue,
@@ -258,14 +262,6 @@ function activeNodeSet(
     for (const tid of entry.triggerIds) enqueue(tid)
     for (const aid of entry.actionIds) {
       enqueue(aid)
-      const an = graph.nodes[aid]
-      if (an?.kind === 'for_each') {
-        for (const bid of an.bodyNodeIds) enqueue(bid)
-        const s = findLoopStartNode(graph, an.id)
-        const e = findLoopEndNode(graph, an.id)
-        if (s) enqueue(s.id)
-        if (e) enqueue(e.id)
-      }
     }
     for (const eid of entry.extraActiveIds ?? []) {
       enqueue(eid)
@@ -273,7 +269,7 @@ function activeNodeSet(
   }
 
   // Backward traverse `bool` and `data` edges + inline `transform_output` refs
-  // (plus anchored `loop_start`/`loop_end` inside active `for_each` and `map_list` containers)
+  // (plus anchored `loop_start`/`loop_end`/`map_input` inside active `map_list` blocks)
   while (queue.length > 0) {
     const cur = queue.shift()
     if (cur === undefined) break
@@ -284,6 +280,9 @@ function activeNodeSet(
       const e = findLoopEndNode(graph, node.id)
       if (s) enqueue(s.id)
       if (e) enqueue(e.id)
+      for (const mi of findMapInputNodes(graph, node.id)) {
+        enqueue(mi.id)
+      }
     }
     for (const edge of graph.edges) {
       if (edge.toNodeId === cur) {
@@ -407,11 +406,6 @@ export function graphProblems(
       entry.actionIds.flatMap((aid, actIdx) => {
         const an = graph.nodes[aid]
         if (an?.kind === 'call') return [{ nodeId: an.id, actionIndex: actIdx }]
-        if (an?.kind === 'for_each') {
-          return an.bodyNodeIds
-            .filter((bid) => graph.nodes[bid]?.kind === 'call')
-            .map((bid) => ({ nodeId: bid, actionIndex: actIdx }))
-        }
         return []
       })
     for (const site of callSites) {
@@ -495,7 +489,11 @@ export function graphProblems(
     const node = graph.nodes[id]
     if (!node) continue
 
-    if (node.kind === 'loop_start' || node.kind === 'loop_end') {
+    if (
+      node.kind === 'loop_start' ||
+      node.kind === 'loop_end' ||
+      node.kind === 'map_input'
+    ) {
       continue
     }
 
@@ -518,8 +516,48 @@ export function graphProblems(
           part: 'definition',
           nodeId: node.id,
           incomplete: true,
-          message: 'Map List: connect a value or transform to Map End',
+          message: 'Map List: connect a value or transform to Mapped item',
         })
+      }
+      // FR-AUTO-262: validate pass-through input names and flag unwired inputs still used inside
+      const passInputs = node.passInputs ?? []
+      const seenPassKeys = new Set<string>()
+      for (const inp of passInputs) {
+        const trimmed = inp.key.trim()
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
+          problems.push({
+            part: 'definition',
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message:
+              'Map List: pass-through input names must start with a letter or underscore',
+          })
+        } else if (seenPassKeys.has(trimmed)) {
+          problems.push({
+            part: 'definition',
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message: `Map List: duplicate pass-through input name "${trimmed}"`,
+          })
+        } else {
+          seenPassKeys.add(trimmed)
+        }
+        if (!incomingDataEdge(graph, node.id, `pass:${inp.id}`)) {
+          const inputNode = findMapInputNode(graph, node.id, inp.id)
+          const usedInside = inputNode
+            ? graph.edges.some((e) => e.fromNodeId === inputNode.id)
+            : false
+          if (usedInside) {
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              incomplete: true,
+              message: `Map List: connect a value to "${trimmed || inp.id}" or remove it`,
+            })
+          }
+        }
       }
     } else if (node.kind === 'trigger') {
       if (graph.mode === 'rules' && node.events.length === 0) {
@@ -751,8 +789,10 @@ export function graphProblems(
               })
             }
           } else {
-            const validFields = cfg.fields.filter((f) =>
-              /^[A-Za-z_][A-Za-z0-9_]*$/.test(f.key.trim()),
+            const validFields = cfg.fields.filter(
+              (f) =>
+                Boolean(f.keyColumn) ||
+                /^[A-Za-z_][A-Za-z0-9_]*$/.test(f.key.trim()),
             )
             if (validFields.length === 0) {
               problems.push({
@@ -855,6 +895,96 @@ export function graphProblems(
           }
           break
         }
+        case 'conditional': {
+          const hasWhenWire = incomingBoolEdges(graph, node.id).some(
+            (e) => e.toPortId === 'when',
+          )
+          if (!hasWhenWire) {
+            if (!cfg.condition || cfg.condition.rows.length === 0) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                incomplete: true,
+                message:
+                  'If / Else: connect a Condition to When or configure an inline condition',
+              })
+            } else {
+              for (const message of conditionGroupMessages(
+                cfg.condition,
+                graph,
+                'If / Else condition',
+              )) {
+                problems.push({
+                  part: 'definition',
+                  nodeId: node.id,
+                  incomplete: true,
+                  message,
+                })
+              }
+            }
+          }
+          const thenSlot = effectivePortSlot(
+            graph,
+            node.id,
+            'then',
+            cfg.whenTrue,
+          )
+          const elseSlot = effectivePortSlot(
+            graph,
+            node.id,
+            'else',
+            cfg.whenFalse,
+          )
+          if (!isSlotComplete(thenSlot, graph)) {
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              incomplete: true,
+              message: 'If / Else: connect or enter the Then value',
+            })
+          }
+          if (!isSlotComplete(elseSlot, graph)) {
+            problems.push({
+              part: 'definition',
+              nodeId: node.id,
+              incomplete: true,
+              message: 'If / Else: connect or enter the Else value',
+            })
+          }
+          if (
+            values &&
+            isSlotComplete(thenSlot, graph) &&
+            isSlotComplete(elseSlot, graph)
+          ) {
+            const thenType = resolveSlotValueType(
+              thenSlot,
+              graph,
+              values,
+              catalog,
+            )
+            const elseType = resolveSlotValueType(
+              elseSlot,
+              graph,
+              values,
+              catalog,
+            )
+            if (
+              thenType.type !== 'any' &&
+              elseType.type !== 'any' &&
+              !isTypeCompatible(thenType, elseType) &&
+              !isTypeCompatible(elseType, thenType)
+            ) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: `If / Else: Then (${flowTypeLabel(thenType)}) and Else (${flowTypeLabel(elseType)}) must produce compatible types`,
+              })
+            }
+          }
+          break
+        }
         case 'plugin_query': {
           if (!cfg.pluginAlias.trim() || !cfg.functionName.trim()) {
             problems.push({
@@ -938,7 +1068,8 @@ export function graphProblems(
           part: 'action',
           index: 0,
           nodeId: node.id,
-          incomplete: true,
+          live: true,
+          incomplete: false,
           message:
             node.kind === 'append'
               ? 'Connect a list or checklist to List'
@@ -959,17 +1090,6 @@ export function graphProblems(
         })
       } else {
         collectConditionalSlotProblems(val, graph, node.id, problems)
-      }
-    } else if (node.kind === 'for_each') {
-      const list = effectivePortSlot(graph, node.id, 'list', node.list)
-      if (!isSlotComplete(list, graph)) {
-        problems.push({
-          part: 'action',
-          index: 0,
-          nodeId: node.id,
-          incomplete: true,
-          message: 'Connect or pick a list to loop over',
-        })
       }
     } else if (node.kind === 'call') {
       if (
@@ -1100,6 +1220,34 @@ export function graphProblems(
         live: true,
         incomplete: false,
         message: 'Plugin queries require a scheduled trigger',
+      })
+    }
+  }
+
+  // 2c. Live missing-target check on any Set / Append action that already has a
+  // wired or filled value even before a Trigger `When` wire is connected.
+  for (const node of Object.values(graph.nodes)) {
+    if (
+      active.has(node.id) ||
+      (node.kind !== 'set' && node.kind !== 'append')
+    ) {
+      continue
+    }
+    const target = effectiveActionTarget(graph, node, values)
+    const hasValue =
+      Boolean(incomingDataEdge(graph, node.id, 'value')) ||
+      node.value.kind !== 'empty'
+    if (!target && hasValue) {
+      problems.push({
+        part: 'action',
+        index: 0,
+        nodeId: node.id,
+        live: true,
+        incomplete: false,
+        message:
+          node.kind === 'append'
+            ? 'Connect a list or checklist to List'
+            : 'Connect a writable target to Target',
       })
     }
   }
@@ -1640,10 +1788,10 @@ export function errorScopeForProblem(
     }
   }
 
-  // 6. Read-only removed(...) loop error (FR-AUTO-169)
+  // 6. Read-only removed(...) error (FR-AUTO-169)
   if (/read-only|removed\(/i.test(msg)) {
     const loopId =
-      primaryNode?.kind === 'for_each'
+      primaryNode?.kind === 'map_list'
         ? primaryNode.id
         : primaryNode?.parentLoopId
     if (loopId && graph.nodes[loopId]) {
@@ -1749,4 +1897,26 @@ export function errorHighlightsForGraph(
   }
 
   return { nodeIds, edgeIds, byProblem }
+}
+
+/**
+ * Aggregates every validation problem belonging to `mapNodeId` itself OR any
+ * transitive descendant node inside `mapNodeId` (including nested `map_list`s)
+ * so collapsed `Map List` cards surface an accurate error badge (`FR-AUTO-261`).
+ */
+export function aggregatedProblemsForScope(
+  graph: FlowGraph,
+  mapNodeId: string,
+  byNode: Readonly<Record<string, readonly AutomationProblem[]>>,
+): AutomationProblem[] {
+  const out: AutomationProblem[] = []
+  const own = byNode[mapNodeId]
+  if (own) out.push(...own)
+  for (const [nid, list] of Object.entries(byNode)) {
+    if (nid === mapNodeId || list.length === 0) continue
+    if (mapAncestorIds(graph, nid).includes(mapNodeId)) {
+      out.push(...list)
+    }
+  }
+  return out
 }

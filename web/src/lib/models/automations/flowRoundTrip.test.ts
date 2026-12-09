@@ -57,6 +57,7 @@ import {
   type FlowGraph,
   findLoopEndNode,
   findLoopStartNode,
+  findMapInputNodes,
   graphProblems,
   insertableStepsBetween,
   insertStepOnEdge,
@@ -497,8 +498,20 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
         },
       }),
     )
+    const vTotal = must(
+      addNode(c2.graph, 'value_source', {
+        pos: { x: 340, y: 200 },
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: totalId } },
+      }),
+    )
+    const vProgress = must(
+      addNode(vTotal.graph, 'value_source', {
+        pos: { x: 680, y: 200 },
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: progressId } },
+      }),
+    )
     const a1 = must(
-      addNode(c2.graph, 'set', {
+      addNode(vProgress.graph, 'set', {
         pos: { x: 660, y: 80 },
         afterNodeId: 'n1',
       }),
@@ -513,7 +526,6 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
       n.kind === 'set'
         ? {
             ...n,
-            target: { doc: DOC, property: totalId },
             value: { kind: 'literal', valueType: 'float', value: 100 },
           }
         : n,
@@ -522,11 +534,12 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
       n.kind === 'set'
         ? {
             ...n,
-            target: { doc: DOC, property: progressId },
             value: { kind: 'literal', valueType: 'integer', value: 100 },
           }
         : n,
     )
+    g = connectPorts(g, vTotal.nodeId, 'out', a1.nodeId, 'target')
+    g = connectPorts(g, vProgress.nodeId, 'out', a2.nodeId, 'target')
     g = connectPorts(g, valStatus.nodeId, 'out', c1.nodeId, 'left')
     g = connectPorts(g, valStatus.nodeId, 'out', c2.nodeId, 'left')
     g = connectPorts(g, c1.nodeId, 'out', a1.nodeId, 'gate')
@@ -923,16 +936,22 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
             }
           : n,
       )
-      const act = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+      const vTotal = must(
+        addNode(g, 'value_source', {
+          ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TOTAL } },
+          values,
+        }),
+      )
+      const act = must(addNode(vTotal.graph, 'set', { afterNodeId: 'n1', values }))
       g = updateNode(act.graph, act.nodeId, (n) =>
         n.kind === 'set'
           ? {
               ...n,
-              target: { doc: DOC, property: PROP_TOTAL },
               value: { kind: 'literal', valueType: 'float', value: 1 },
             }
           : n,
       )
+      g = connectPorts(g, vTotal.nodeId, 'out', act.nodeId, 'target', values)
       return { graph: g, actId: act.nodeId }
     }
 
@@ -1651,22 +1670,22 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       values,
       catalog,
     )
+    const vTotalTgt = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TOTAL } },
+        values,
+      }),
+    )
     const setTotal = must(
-      addNode(g, 'set', { afterNodeId: slackCall.nodeId, values }),
+      addNode(vTotalTgt.graph, 'set', { afterNodeId: slackCall.nodeId, values }),
     )
     const setStatus = must(
       addNode(setTotal.graph, 'set', { afterNodeId: setTotal.nodeId, values }),
     )
-    g = updateNode(setStatus.graph, setTotal.nodeId, (n) =>
-      n.kind === 'set'
-        ? { ...n, target: { doc: DOC, property: PROP_TOTAL } }
-        : n,
-    )
-    g = updateNode(g, setStatus.nodeId, (n) =>
+    g = updateNode(setStatus.graph, setStatus.nodeId, (n) =>
       n.kind === 'set'
         ? {
             ...n,
-            target: { doc: DOC, property: PROP_STATUS },
             value: {
               kind: 'ref',
               ref: { kind: 'call_result', alias: 'reply', field: 'ts' },
@@ -1674,6 +1693,8 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
+    g = connectPorts(g, vTotalTgt.nodeId, 'out', setTotal.nodeId, 'target', values)
+    g = connectPorts(g, cityVal.nodeId, 'out', setStatus.nodeId, 'target', values)
     g = connectPorts(
       g,
       cityVal.nodeId,
@@ -1870,11 +1891,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         },
       }),
     )
-    const set = must(addNode(agg.graph, 'set', { afterNodeId: 'n1' }))
-    g = updateNode(set.graph, set.nodeId, (n) =>
-      n.kind === 'set' ? { ...n, target: { doc: DOC, property: totalId } } : n,
+    const vTotalTarget = must(
+      addNode(agg.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: totalId } },
+      }),
     )
-    g = connectPorts(g, valTable.nodeId, 'out', agg.nodeId, 'source')
+    const set = must(addNode(vTotalTarget.graph, 'set', { afterNodeId: 'n1' }))
+    g = connectPorts(set.graph, valTable.nodeId, 'out', agg.nodeId, 'source')
+    g = connectPorts(g, vTotalTarget.nodeId, 'out', set.nodeId, 'target')
     g = connectPorts(g, agg.nodeId, 'out', set.nodeId, 'value')
     g = tidyFlowLayout(g)
 
@@ -3774,48 +3798,59 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           }
         : n,
     )
-    const loopRes = must(addNode(g, 'for_each', { afterNodeId: 'n1', values }))
-    const tasksVal = must(
-      addNode(loopRes.graph, 'value_source', {
-        ref: { kind: 'page_value', attrs: { doc: DOC, block: tasksBlock } },
-        values,
-      }),
-    )
-    g = connectPorts(
-      tasksVal.graph,
-      tasksVal.nodeId,
-      'out',
-      loopRes.nodeId,
-      'list',
-      values,
-    )
-    const startNode = must(findLoopStartNode(g, loopRes.nodeId))
-    const endNode = must(findLoopEndNode(g, loopRes.nodeId))
-    const innerSet = must(
-      addNode(g, 'set', { parentLoopId: loopRes.nodeId, values }),
-    )
-    g = connectPorts(
-      innerSet.graph,
-      startNode.id,
-      'field_out:checked',
-      innerSet.nodeId,
-      'target',
-      values,
-    )
-    const constTrue = must(
-      spawnConstantForPort(
-        g,
-        innerSet.nodeId,
-        'value',
-        { kind: 'literal', valueType: 'boolean', value: true },
-        { values },
-      ),
-    )
-    g = constTrue.graph
-    expect(graphProblems(g, values)).toEqual([])
+    // FR-AUTO-265 (DR-0087): Legacy rule-only `for_each` drafts hydrate into pure
+    // Replace-Only `Map List` (`Update Object` merge) -> `Set Value (#Tasks)`,
+    // compile, pass real WASM `analyzeAutomation`, round-trip losslessly, and execute.
+    const legacyForEachDraft: RulesDraft = {
+      id: 'loop-anchors-wasm',
+      name: 'Check all tasks',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${statusProp}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'for_each',
+              list: `<expression v="1"><value block="${tasksBlock}" doc="${DOC}"/></expression>`,
+              item: 'item',
+              actions: [
+                {
+                  kind: 'set',
+                  target: { item: { field: 'checked' } },
+                  value: '<expression v="1">true</expression>',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
 
-    const compiled = compileFlowToRules(g, values)
+    const fromLegacy = hydrateFlowGraph(legacyForEachDraft, values)
+    expect(graphProblems(fromLegacy, values)).toEqual([])
+    const mapNode = must(
+      Object.values(fromLegacy.nodes).find((n) => n.kind === 'map_list'),
+    )
+    const startNode = must(findLoopStartNode(fromLegacy, mapNode.id))
+    const endNode = must(findLoopEndNode(fromLegacy, mapNode.id))
+    const setNode = must(
+      Object.values(fromLegacy.nodes).find((n) => n.kind === 'set'),
+    )
+    expect(
+      fromLegacy.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === mapNode.id &&
+          e.fromPortId === 'out' &&
+          e.toNodeId === setNode.id &&
+          e.toPortId === 'value',
+      ),
+    ).toBe(true)
+
+    const compiled = compileFlowToRules(fromLegacy, values)
     assertAllDraftXmlCanonical(compiled)
+    expect(compiled.rules[0].actions[0].kind).toBe('set')
     const stored = automationFromRulesDraft(compiled)
     const handles = JSON.parse(
       page.automationHandles(JSON.stringify(stored), DOC, DOC),
@@ -3833,63 +3868,23 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(report.problems).toEqual([])
 
     // Persist in real WasmCrdtDocument and verify lossless StoredFlowGraph round-trip
-    page.setAutomation(g.id, JSON.stringify(stored))
+    page.setAutomation(fromLegacy.id, JSON.stringify(stored))
     const reloadedAuto = must(
-      parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
+      parseAutomations(page.automations()).find(
+        ([id]) => id === fromLegacy.id,
+      )?.[1],
     )
-    const reloadedDraft = rulesDraftFromAutomation(g.id, reloadedAuto)
+    const reloadedDraft = rulesDraftFromAutomation(fromLegacy.id, reloadedAuto)
     const fromFlow = hydrateFlowGraph(reloadedDraft, values)
-    expect(fromFlow.nodes).toEqual(g.nodes)
-    expect(fromFlow.edges).toEqual(g.edges)
-    expect(findLoopStartNode(fromFlow, loopRes.nodeId)?.id).toBe(startNode.id)
-    expect(findLoopEndNode(fromFlow, loopRes.nodeId)?.id).toBe(endNode.id)
+    expect(fromFlow.nodes).toEqual(fromLegacy.nodes)
+    expect(fromFlow.edges).toEqual(fromLegacy.edges)
+    expect(findLoopStartNode(fromFlow, mapNode.id)?.id).toBe(startNode.id)
+    expect(findLoopEndNode(fromFlow, mapNode.id)?.id).toBe(endNode.id)
 
-    // Legacy hydration (without `flow`) creates `loop_start` & `loop_end` and wires item fields directly from `loop_start`
-    const fromLegacy = hydrateFlowGraph(
-      { ...reloadedDraft, flow: undefined },
-      values,
-    )
-    const legLoop = must(
-      Object.values(fromLegacy.nodes).find((n) => n.kind === 'for_each'),
-    )
-    const legStart = must(findLoopStartNode(fromLegacy, legLoop.id))
-    const legEnd = must(findLoopEndNode(fromLegacy, legLoop.id))
-    const legSet = must(
-      Object.values(fromLegacy.nodes).find(
-        (n) => n.kind === 'set' && n.parentLoopId === legLoop.id,
-      ),
-    )
-    expect(
-      fromLegacy.edges.some(
-        (e) =>
-          e.kind === 'bool' &&
-          e.fromNodeId === legStart.id &&
-          e.fromPortId === 'run' &&
-          e.toNodeId === legSet.id &&
-          e.toPortId === 'gate',
-      ),
-    ).toBe(true)
-    expect(
-      fromLegacy.edges.some(
-        (e) =>
-          e.kind === 'bool' &&
-          e.fromNodeId === legSet.id &&
-          e.fromPortId === 'then' &&
-          e.toNodeId === legEnd.id &&
-          e.toPortId === 'done',
-      ),
-    ).toBe(true)
-    expect(
-      fromLegacy.edges.some(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === legStart.id &&
-          e.fromPortId === 'field_out:checked' &&
-          e.toNodeId === legSet.id &&
-          e.toPortId === 'target',
-      ),
-    ).toBe(true)
-    expect(compileFlowToRules(fromLegacy, values).rules).toEqual(compiled.rules)
+    // Trigger execution in real WasmCrdtDocument: replaces checklist rows with checked=true
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Done' })
+    const entriesAfter = readBlocksInside(page, tasksBlock)
+    expect(entriesAfter.map((e) => e.checked)).toEqual([true, true])
   })
 
   // FR-AUTO-254
@@ -4238,12 +4233,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ),
     )
     g1 = must(insertStepOnEdge(g1, idEdge1.id, upperStep, values)).graph
-    const setUpper = must(addNode(g1, 'set', { afterNodeId: 'n1', values }))
-    g1 = updateNode(setUpper.graph, setUpper.nodeId, (n) =>
-      n.kind === 'set'
-        ? { ...n, target: { doc: DOC, property: upperTagsProp } }
-        : n,
+    const vUpper1 = must(
+      addNode(g1, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: upperTagsProp } },
+        values,
+      }),
     )
+    const setUpper = must(addNode(vUpper1.graph, 'set', { afterNodeId: 'n1', values }))
+    g1 = connectPorts(setUpper.graph, vUpper1.nodeId, 'out', setUpper.nodeId, 'target', values)
     g1 = connectPorts(g1, map1.nodeId, 'out', setUpper.nodeId, 'value', values)
     verifyAndPersist(g1)
 
@@ -4337,10 +4334,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         item: CHECKLIST_ENTRY_TYPE,
       })
     }
-    const setTasks2 = must(addNode(g2, 'set', { afterNodeId: 'n1', values }))
-    g2 = updateNode(setTasks2.graph, setTasks2.nodeId, (n) =>
-      n.kind === 'set' ? { ...n, target: { doc: DOC, block: tasksBlock } } : n,
+    const vTasks2 = must(
+      addNode(g2, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: tasksBlock } },
+        values,
+      }),
     )
+    const setTasks2 = must(addNode(vTasks2.graph, 'set', { afterNodeId: 'n1', values }))
+    g2 = connectPorts(setTasks2.graph, vTasks2.nodeId, 'out', setTasks2.nodeId, 'target', values)
     g2 = connectPorts(g2, map2.nodeId, 'out', setTasks2.nodeId, 'value', values)
     verifyAndPersist(g2)
 
@@ -4408,14 +4409,16 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
+    const vTot3 = must(
+      addNode(sum3.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: totalProp } },
+        values,
+      }),
+    )
     const setTot3 = must(
-      addNode(sum3.graph, 'set', { afterNodeId: 'n1', values }),
+      addNode(vTot3.graph, 'set', { afterNodeId: 'n1', values }),
     )
-    g3 = updateNode(setTot3.graph, setTot3.nodeId, (n) =>
-      n.kind === 'set'
-        ? { ...n, target: { doc: DOC, property: totalProp } }
-        : n,
-    )
+    g3 = connectPorts(setTot3.graph, vTot3.nodeId, 'out', setTot3.nodeId, 'target', values)
     g3 = connectPorts(g3, map3.nodeId, 'out', sum3.nodeId, 'source', values)
     g3 = connectPorts(g3, sum3.nodeId, 'out', setTot3.nodeId, 'value', values)
     verifyAndPersist(g3)
@@ -4460,14 +4463,16 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
       }),
     )
+    const vSum4 = must(
+      addNode(join4.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: summaryProp } },
+        values,
+      }),
+    )
     const setSum4 = must(
-      addNode(join4.graph, 'set', { afterNodeId: 'n1', values }),
+      addNode(vSum4.graph, 'set', { afterNodeId: 'n1', values }),
     )
-    g4 = updateNode(setSum4.graph, setSum4.nodeId, (n) =>
-      n.kind === 'set'
-        ? { ...n, target: { doc: DOC, property: summaryProp } }
-        : n,
-    )
+    g4 = connectPorts(setSum4.graph, vSum4.nodeId, 'out', setSum4.nodeId, 'target', values)
     g4 = connectPorts(g4, map4.nodeId, 'out', join4.nodeId, 'source', values)
     g4 = connectPorts(g4, join4.nodeId, 'out', setSum4.nodeId, 'value', values)
     verifyAndPersist(g4)
@@ -4836,5 +4841,519 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     } finally {
       setPluginCatalog('{"plugins":[]}')
     }
+  })
+
+  // FR-AUTO-261, FR-AUTO-262, FR-AUTO-263, FR-AUTO-264 (DR-0087):
+  // Pass-through MapInputNode + pure If/Else inside Map List + whole-table Set Value
+  // atomic row replacement + nested Map inside Map in real WasmCrdtDocument.
+  it('executes whole-table Map List with pass-through MapInputNode & pure If/Else in WasmCrdtDocument and round-trips nested Map inside Map', () => {
+    const page = new WasmCrdtDocument()
+    const tableBlock = TABLE_EXPENSES
+    const row1 = newRowId()
+    const row2 = newRowId()
+    const colAmount = COL_AMOUNT
+    const colCategory = COL_CATEGORY
+
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Draft' })
+    writePageProperty(page, DOC, 'Tag', { type: 'string', value: 'Flagged' })
+    const props = propertiesById(page)
+    const statusProp = must(props.find((p) => p.name === 'Status')?.id)
+    const tagProp = must(props.find((p) => p.name === 'Tag')?.id)
+
+    page.setPageBlocks(JSON.stringify([{ id: tableBlock, type: 'table' }]))
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: colAmount,
+            type: 'column',
+            name: 'Amount',
+            columnType: 'float',
+          },
+          parent: tableBlock,
+        },
+        {
+          block: {
+            id: colCategory,
+            type: 'column',
+            name: 'Category',
+            columnType: 'string',
+          },
+          parent: tableBlock,
+        },
+        {
+          block: {
+            id: row1,
+            type: 'row',
+            [colAmount]: { type: 'float', value: 250 },
+            [colCategory]: { type: 'string', value: 'Travel' },
+          },
+          parent: tableBlock,
+        },
+        {
+          block: {
+            id: row2,
+            type: 'row',
+            [colAmount]: { type: 'float', value: 40 },
+            [colCategory]: { type: 'string', value: 'Food' },
+          },
+          parent: tableBlock,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const values: ExpressionValues = {
+      variables: [
+        {
+          key: 'prop:status',
+          label: 'Status',
+          description: 'Page property · string',
+          path: ['Properties'],
+          name: 'Status',
+          handle: {
+            kind: 'property',
+            name: 'Status',
+            type: 'string',
+            source: { kind: 'property', label: 'Status' },
+          },
+        },
+        {
+          key: 'prop:tag',
+          label: 'Tag',
+          description: 'Page property · string',
+          path: ['Properties'],
+          name: 'Tag',
+          handle: {
+            kind: 'property',
+            name: 'Tag',
+            type: 'string',
+            source: { kind: 'property', label: 'Tag' },
+          },
+        },
+        {
+          key: `block:${tableBlock}`,
+          label: 'Expenses',
+          description: 'Table',
+          path: [],
+          name: 'Table: Expenses',
+          place: { block: tableBlock },
+          handle: {
+            kind: 'list',
+            block: tableBlock,
+            in_page: true,
+            fields: {
+              [`v_col_${colAmount.replaceAll('-', '_')}`]: {
+                name: colAmount,
+                type: 'float',
+              },
+              [`v_col_${colCategory.replaceAll('-', '_')}`]: {
+                name: colCategory,
+                type: 'string',
+              },
+            },
+            source: {
+              kind: 'table',
+              label: 'Expenses',
+              fields: {
+                [`v_col_${colAmount.replaceAll('-', '_')}`]: 'Amount',
+                [`v_col_${colCategory.replaceAll('-', '_')}`]: 'Category',
+              },
+              columns: {
+                [`v_col_${colAmount.replaceAll('-', '_')}`]: colAmount,
+                [`v_col_${colCategory.replaceAll('-', '_')}`]: colCategory,
+              },
+            },
+          },
+        },
+      ],
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: statusProp },
+          name: 'Status',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:status',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: tagProp },
+          name: 'Tag',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:tag',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: tableBlock },
+          name: 'Table: Expenses',
+          path: [],
+          type: 'table',
+          key: `block:${tableBlock}`,
+        },
+      ],
+      columns: [
+        {
+          node: 'column',
+          attrs: { id: colAmount },
+          name: 'Amount',
+          path: ['Expenses'],
+          table: tableBlock,
+          type: 'float',
+          key: `col:${colAmount}`,
+        },
+        {
+          node: 'column',
+          attrs: { id: colCategory },
+          name: 'Category',
+          path: ['Expenses'],
+          table: tableBlock,
+          type: 'string',
+          key: `col:${colCategory}`,
+        },
+      ],
+    }
+
+    let g = createEmptyFlowGraph('table-map-replace', 'rules')
+    g.name = 'Flag high expenses'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusProp },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const expVal = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: tableBlock } },
+        values,
+      }),
+    )
+    const tagVal = must(
+      addNode(expVal.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: tagProp } },
+        values,
+      }),
+    )
+    const mapRes = must(addNode(tagVal.graph, 'map_list', { values }))
+    g = connectPorts(
+      mapRes.graph,
+      expVal.nodeId,
+      'out',
+      mapRes.nodeId,
+      'list',
+      values,
+    )
+    g = connectPorts(
+      g,
+      tagVal.nodeId,
+      'out',
+      mapRes.nodeId,
+      'pass:__add__',
+      values,
+    )
+    const mapStart = must(findLoopStartNode(g, mapRes.nodeId))
+    const mapEnd = must(findLoopEndNode(g, mapRes.nodeId))
+    const mapInput = must(findMapInputNodes(g, mapRes.nodeId)[0])
+
+    const cond = must(
+      addNode(g, 'condition', {
+        parentLoopId: mapRes.nodeId,
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'empty' },
+          operator: 'gt',
+          right: { kind: 'literal', valueType: 'integer', value: 100 },
+        },
+        values,
+      }),
+    )
+    const mergeRow = must(
+      addNode(cond.graph, 'compose', {
+        parentLoopId: mapRes.nodeId,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [
+            {
+              id: 'f1',
+              key: 'Category',
+              keyColumn: colCategory,
+              value: { kind: 'empty' },
+            },
+          ],
+        },
+        values,
+      }),
+    )
+    const ifElse = must(
+      addNode(mergeRow.graph, 'conditional', {
+        parentLoopId: mapRes.nodeId,
+        values,
+      }),
+    )
+
+    g = connectPorts(
+      ifElse.graph,
+      mapStart.id,
+      `col_out:${colAmount}`,
+      cond.nodeId,
+      'left',
+      values,
+    )
+    g = connectPorts(g, cond.nodeId, 'out', ifElse.nodeId, 'when', values)
+    g = connectPorts(g, mapStart.id, 'item', mergeRow.nodeId, 'source', values)
+    g = connectPorts(g, mapInput.id, 'out', mergeRow.nodeId, 'field:f1', values)
+    g = connectPorts(g, mergeRow.nodeId, 'out', ifElse.nodeId, 'then', values)
+    g = connectPorts(g, mapStart.id, 'item', ifElse.nodeId, 'else', values)
+    g = connectPorts(g, ifElse.nodeId, 'out', mapEnd.id, 'result', values)
+
+    const setTable = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+    g = connectPorts(
+      setTable.graph,
+      expVal.nodeId,
+      'out',
+      setTable.nodeId,
+      'target',
+      values,
+    )
+    g = connectPorts(g, mapRes.nodeId, 'out', setTable.nodeId, 'value', values)
+
+    expect(graphProblems(g, values)).toEqual([])
+    const compiled = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiled)
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+
+    // Persist & execute in real WasmCrdtDocument!
+    page.setAutomation(g.id, JSON.stringify(stored))
+    const reloaded = must(
+      parseAutomations(page.automations()).find(([id]) => id === g.id)?.[1],
+    )
+    const hydrated = hydrateFlowGraph(
+      rulesDraftFromAutomation(g.id, reloaded),
+      values,
+    )
+    expect(hydrated.nodes).toEqual(g.nodes)
+    expect(hydrated.edges).toEqual(g.edges)
+
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Review' })
+    const rowsAfter = readBlocksInside(page, tableBlock).filter(
+      (b) => b.type === 'row',
+    )
+    expect(rowsAfter).toHaveLength(2)
+    // Row IDs preserved in place; only row1 (Amount 250 > 100) got Category="Flagged"!
+    expect(rowsAfter.map((r) => r.id)).toEqual([row1, row2])
+    const r1 = rowsAfter[0] as Record<string, { value?: unknown }>
+    const r2 = rowsAfter[1] as Record<string, { value?: unknown }>
+    expect(r1[colCategory]?.value).toBe('Flagged')
+    expect(r2[colCategory]?.value).toBe('Food')
+
+    // Nested Map inside Map (FR-AUTO-261): outer Map List contains inner Map List over a nested list value,
+    // compiles with collision-free lambda aliases, passes WASM validation, and round-trips losslessly.
+    let ng = createEmptyFlowGraph('nested-map-roundtrip', 'rules')
+    ng.name = 'Nested map'
+    ng = updateNode(ng, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusProp },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const outerList = must(
+      addNode(ng, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: tableBlock } },
+        values,
+      }),
+    )
+    const outerMap = must(addNode(outerList.graph, 'map_list', { values }))
+    ng = connectPorts(
+      outerMap.graph,
+      outerList.nodeId,
+      'out',
+      outerMap.nodeId,
+      'list',
+      values,
+    )
+    const innerListConst = must(
+      addNode(ng, 'compose', {
+        parentLoopId: outerMap.nodeId,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'list',
+          fields: [
+            { id: 'f1', key: '', value: { kind: 'empty' } },
+          ],
+        },
+        values,
+      }),
+    )
+    const outerStart = must(findLoopStartNode(innerListConst.graph, outerMap.nodeId))
+    const outerEnd = must(findLoopEndNode(innerListConst.graph, outerMap.nodeId))
+    ng = connectPorts(
+      innerListConst.graph,
+      outerStart.id,
+      `col_out:${colCategory}`,
+      innerListConst.nodeId,
+      'field:f1',
+      values,
+    )
+    const innerMap = must(
+      addNode(ng, 'map_list', { parentLoopId: outerMap.nodeId, values }),
+    )
+    ng = connectPorts(
+      innerMap.graph,
+      innerListConst.nodeId,
+      'out',
+      innerMap.nodeId,
+      'list',
+      values,
+    )
+    const innerStart = must(findLoopStartNode(ng, innerMap.nodeId))
+    const innerEnd = must(findLoopEndNode(ng, innerMap.nodeId))
+    const innerUpper = must(
+      addNode(ng, 'string_op', {
+        parentLoopId: innerMap.nodeId,
+        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        values,
+      }),
+    )
+    ng = connectPorts(
+      innerUpper.graph,
+      innerStart.id,
+      'item',
+      innerUpper.nodeId,
+      'input',
+      values,
+    )
+    ng = connectPorts(ng, innerUpper.nodeId, 'out', innerEnd.id, 'result', values)
+    const firstNested = must(
+      addNode(ng, 'list_item', {
+        parentLoopId: outerMap.nodeId,
+        transformConfig: {
+          kind: 'list_item',
+          source: null,
+          mode: 'first',
+          index: { kind: 'literal', valueType: 'integer', value: 0 },
+        },
+        values,
+      }),
+    )
+    ng = connectPorts(
+      firstNested.graph,
+      innerMap.nodeId,
+      'out',
+      firstNested.nodeId,
+      'source',
+      values,
+    )
+    ng = connectPorts(ng, firstNested.nodeId, 'out', outerEnd.id, 'result', values)
+    const joinNested = must(
+      addNode(ng, 'column_aggregate', {
+        transformConfig: {
+          kind: 'column_aggregate',
+          source: null,
+          op: 'join',
+          param: ',',
+        },
+        values,
+      }),
+    )
+    ng = connectPorts(
+      joinNested.graph,
+      outerMap.nodeId,
+      'out',
+      joinNested.nodeId,
+      'source',
+      values,
+    )
+    const tagValNested = must(
+      addNode(ng, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: tagProp } },
+        values,
+      }),
+    )
+    const setTag = must(
+      addNode(tagValNested.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    ng = connectPorts(
+      setTag.graph,
+      tagValNested.nodeId,
+      'out',
+      setTag.nodeId,
+      'target',
+      values,
+    )
+    ng = connectPorts(ng, joinNested.nodeId, 'out', setTag.nodeId, 'value', values)
+
+    expect(graphProblems(ng, values)).toEqual([])
+    const nestedCompiled = compileFlowToRules(ng, values)
+    assertAllDraftXmlCanonical(nestedCompiled)
+    const nestedStored = automationFromRulesDraft(nestedCompiled)
+    const nestedHandles = JSON.parse(
+      page.automationHandles(JSON.stringify(nestedStored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const nestedReport = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(nestedStored),
+        DOC,
+        JSON.stringify(nestedHandles),
+        JSON.stringify(automationLabels(nestedHandles)),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(nestedReport.problems).toEqual([])
+    // Collision-free lambda aliases in compiled expression
+    const nestedAct = nestedCompiled.rules[0].actions[0]
+    expect(nestedAct.kind).toBe('set')
+    if (nestedAct.kind === 'set') {
+      expect(nestedAct.value).toContain('.map(|item|')
+      expect(nestedAct.value).toContain('.map(|item2|')
+    }
+    page.setAutomation(ng.id, JSON.stringify(nestedStored))
+    const reloadedNested = must(
+      parseAutomations(page.automations()).find(([id]) => id === ng.id)?.[1],
+    )
+    const hydratedNested = hydrateFlowGraph(
+      rulesDraftFromAutomation(ng.id, reloadedNested),
+      values,
+    )
+    expect(hydratedNested.nodes).toEqual(ng.nodes)
+    expect(hydratedNested.edges).toEqual(ng.edges)
   })
 })

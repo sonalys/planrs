@@ -963,14 +963,14 @@ describe('AutomationFlowEditor', () => {
     }
   })
 
-  // FR-AUTO-227: For-Each over a scalar column projection (`#Table.#Col`)
-  // does not expose table row `itemFields` in the inspector, whereas iterating
-  // the table itself (`#Table`) does.
-  it('does not expose row item fields for a For-Each over a scalar column projection', async () => {
+  // FR-AUTO-227, FR-AUTO-261: Map List over a scalar column projection (`#Table.#Col`)
+  // does not expose table row `itemFields` in the inspector, whereas mapping
+  // the table itself (`#Table`) does when expanded.
+  it('does not expose row item fields for a Map List over a scalar column projection', async () => {
     const mockedValues = vi.mocked(pageExpressionValues)
     const projectionDraft: RulesDraft = {
       id: 'flow-col-proj',
-      name: 'Column projection loop',
+      name: 'Column projection map',
       enabled: true,
       rules: [
         {
@@ -978,16 +978,9 @@ describe('AutomationFlowEditor', () => {
           if: [],
           actions: [
             {
-              kind: 'for_each',
-              list: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/>.<column id="${COL_AMOUNT}"/></expression>`,
-              item: 'amt',
-              actions: [
-                {
-                  kind: 'set',
-                  target: { doc: DOC, property: SUMMARY_PROP },
-                  value: '<expression v="1">&quot;done&quot;</expression>',
-                },
-              ],
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/>.<column id="${COL_AMOUNT}"/>.map(|amt| amt).count().to_string()</expression>`,
             },
           ],
         },
@@ -1006,12 +999,11 @@ describe('AutomationFlowEditor', () => {
       },
     })
     mockedValues.mockClear()
-    const projInner = first.container.querySelector<HTMLElement>(
+    const projSet = first.container.querySelector<HTMLElement>(
       '[data-category="action"]',
     )
-    if (!projInner)
-      throw new Error('expected inner action inside projection loop')
-    await fireEvent.click(projInner)
+    if (!projSet) throw new Error('expected root Set action')
+    await fireEvent.click(projSet)
     expect(mockedValues).not.toHaveBeenCalledWith(TABLE_EXPENSES)
     first.unmount()
 
@@ -1029,8 +1021,8 @@ describe('AutomationFlowEditor', () => {
               actions: [
                 {
                   kind: 'set',
-                  target: { doc: DOC, property: SUMMARY_PROP },
-                  value: '<expression v="1">&quot;done&quot;</expression>',
+                  target: { item: { column: COL_AMOUNT } },
+                  value: '<expression v="1">10</expression>',
                 },
               ],
             },
@@ -1050,12 +1042,13 @@ describe('AutomationFlowEditor', () => {
         oncancel: vi.fn(),
       },
     })
+    // Hydrated legacy for_each becomes Map List -> Set Value; opening Map List exposes table row scope!
     mockedValues.mockClear()
-    const tableInner = second.container.querySelector<HTMLElement>(
-      '[data-category="action"]',
+    const mapCard = second.container.querySelector<HTMLElement>(
+      '.flow-node-map-card',
     )
-    if (!tableInner) throw new Error('expected inner action inside table loop')
-    await fireEvent.click(tableInner)
+    if (!mapCard) throw new Error('expected hydrated Map List card')
+    await fireEvent.click(within(mapCard).getByRole('button', { name: /Open/ }))
     expect(mockedValues).toHaveBeenCalledWith(TABLE_EXPENSES)
     second.unmount()
   })
@@ -2576,11 +2569,22 @@ describe('AutomationFlowEditor', () => {
         },
       })
 
-      // 1. FR-AUTO-253: Hydrated For Each renders anchored non-deletable Loop Start & Loop End
-      const forEachEl = container.querySelector<HTMLElement>(
-        '.flow-loop-container[data-container-kind="for_each"]',
+      // 1. FR-AUTO-265: Hydrated legacy For Each becomes a compact Map List card + Set Value (zero inline .flow-loop-container)
+      expect(container.querySelector('.flow-loop-container')).toBeNull()
+      const hydratedMapEl = container.querySelector<HTMLElement>(
+        '.flow-node-map-card',
       )
-      expect(forEachEl).not.toBeNull()
+      if (!hydratedMapEl?.dataset.nodeId)
+        throw new Error('expected hydrated Map List card')
+      const hydratedMapId = hydratedMapEl.dataset.nodeId
+
+      // Open the hydrated Map List via its Open button -> Hero canvas with breadcrumbs + Each item / Mapped item
+      await fireEvent.click(
+        within(hydratedMapEl).getByRole('button', { name: /Open/ }),
+      )
+      const nav1 = screen.getByRole('navigation', { name: 'Map scope' })
+      expect(nav1.querySelector('[aria-current="page"]')).not.toBeNull()
+
       const loopStartCard = container.querySelector<HTMLElement>(
         '.flow-node-anchor[data-anchor="start"]',
       )
@@ -2588,24 +2592,24 @@ describe('AutomationFlowEditor', () => {
         '.flow-node-anchor[data-anchor="end"]',
       )
       if (!loopStartCard || !loopEndCard) {
-        throw new Error('expected Loop Start and Loop End cards')
+        throw new Error('expected Each item and Mapped item anchor cards')
       }
-      expect(loopStartCard.textContent).toContain('Loop Start')
-      expect(loopEndCard.textContent).toContain('Loop End')
-      // Dynamic #Amount column output port is exposed on Loop Start
+      expect(loopStartCard.textContent).toContain('Each row')
+      expect(loopEndCard.textContent).toContain('Mapped item')
+      // Dynamic #Amount column output port is exposed on Each item
       expect(
         loopStartCard.querySelector(
           `[data-port-side="out"][data-port-id="col_out:${COL_AMOUNT}"]`,
         ),
       ).not.toBeNull()
-      // Neither Loop Start nor Loop End has a delete button or responds to Delete key
+      // Neither Each item nor Mapped item has a delete button or responds to Delete key
       expect(
         loopStartCard.querySelector('.flow-node-floating-delete'),
       ).toBeNull()
       expect(loopEndCard.querySelector('.flow-node-floating-delete')).toBeNull()
       await fireEvent.click(loopStartCard)
       const startInspector = screen.getByRole('complementary', {
-        name: /Inspector: Loop Start/,
+        name: /Inspector: Each item/,
       })
       expect(
         within(startInspector).queryByRole('button', { name: /Delete/ }),
@@ -2615,15 +2619,17 @@ describe('AutomationFlowEditor', () => {
       expect(
         container.querySelector('.flow-node-anchor[data-anchor="start"]'),
       ).not.toBeNull()
-      // Clicking Select For Each Loop jumps selection to the enclosing container
+
+      // Clicking Back to Map List closes the expanded canvas and selects the enclosing Map List card
       await fireEvent.click(
         within(startInspector).getByRole('button', {
-          name: 'Select For Each Loop',
+          name: 'Back to Map List',
         }),
       )
-      expect(forEachEl).toHaveAttribute('aria-selected', 'true')
+      expect(screen.queryByRole('navigation', { name: 'Map scope' })).toBeNull()
 
-      // 2. FR-AUTO-254: Add Map List from + Transform palette -> renders purple container with Map Start & Map End
+      // 2. FR-AUTO-261, FR-AUTO-262, FR-AUTO-263: Add a fresh Map List from + Transform palette ->
+      // compact card starts with Open aria-disabled="true" until wired to #Tags!
       await fireEvent.click(
         screen.getByRole('button', { name: 'Add Transform' }),
       )
@@ -2632,20 +2638,22 @@ describe('AutomationFlowEditor', () => {
         within(palette).getByRole('button', { name: /Map List/ }),
       )
 
-      const mapEl = container.querySelector<HTMLElement>(
-        '.flow-loop-container.flow-map-container[data-container-kind="map_list"]',
-      )
-      if (!mapEl?.dataset.nodeId) throw new Error('expected Map List container')
+      const mapCards = [
+        ...container.querySelectorAll<HTMLElement>('.flow-node-map-card'),
+      ]
+      const mapEl = mapCards.find((el) => el.dataset.nodeId !== hydratedMapId)
+      if (!mapEl?.dataset.nodeId) throw new Error('expected new Map List card')
       const mapId = mapEl.dataset.nodeId
       expect(mapEl).toHaveAttribute('data-category', 'transform')
-      expect(mapEl.textContent).toContain('Map List')
-      expect(mapEl.textContent).toContain('Result:')
-      expect(mapEl.textContent).not.toContain('Read-only items')
+      expect(mapEl.textContent).toContain('Connect a list first')
+      expect(
+        within(mapEl).getByRole('button', { name: /Open/ }),
+      ).toHaveAttribute('aria-disabled', 'true')
 
       const mapInspector = screen.getByRole('complementary', {
         name: /Inspector: Map List/,
       })
-      // Connect #Tags list to Map List:list via inspector Connect a value
+      // Connect #Tags list to Map List:list via inspector Connect a value -> unlocks Open!
       await fireEvent.click(
         within(mapInspector).getByRole('button', { name: /Connect a value/ }),
       )
@@ -2658,32 +2666,29 @@ describe('AutomationFlowEditor', () => {
       if (!tagsOpt) throw new Error('expected Tags list option')
       await fireEvent.click(tagsOpt)
 
-      // Rename item variable to `tag` and verify Map Start reflects it
+      // Rename item variable to `tag`, then open Hero canvas
       const itemNameInput =
         within(mapInspector).getByLabelText('Item variable name')
       await fireEvent.input(itemNameInput, { target: { value: 'tag' } })
-      const mapStartCards = [
-        ...container.querySelectorAll<HTMLElement>(
-          '.flow-node-anchor[data-anchor="start"]',
-        ),
-      ]
-      const mapStart = mapStartCards.find((el) =>
-        el.textContent?.includes('Map Start'),
+      const openBtn = within(mapEl).getByRole('button', { name: /Open/ })
+      expect(openBtn).not.toHaveAttribute('aria-disabled', 'true')
+      await fireEvent.click(openBtn)
+
+      const mapStart = container.querySelector<HTMLElement>(
+        '.flow-node-anchor[data-anchor="start"]',
       )
-      const mapEnd = [
-        ...container.querySelectorAll<HTMLElement>(
-          '.flow-node-anchor[data-anchor="end"]',
-        ),
-      ].find((el) => el.textContent?.includes('Map End'))
+      const mapEnd = container.querySelector<HTMLElement>(
+        '.flow-node-anchor[data-anchor="end"]',
+      )
       if (!mapStart || !mapEnd) {
-        throw new Error('expected Map Start and Map End cards')
+        throw new Error('expected Each item and Mapped item cards')
       }
       expect(mapStart.textContent).toContain('tag')
       expect(mapStart.querySelector('[data-port-id="run"]')).toBeNull()
       expect(mapStart.querySelector('.flow-node-floating-delete')).toBeNull()
       expect(mapEnd.querySelector('.flow-node-floating-delete')).toBeNull()
 
-      // Click `+` wire splice on `Map Start:item -> Map End:result` and insert Text Transform (Uppercase)
+      // Click `+` wire splice on `Each item:item -> Mapped item:result` and insert Text Transform (Uppercase)
       const spliceBtn = [
         ...container.querySelectorAll<HTMLButtonElement>(
           'button.flow-edge-insert-btn',
@@ -2691,11 +2696,11 @@ describe('AutomationFlowEditor', () => {
       ].find((btn) =>
         btn
           .getAttribute('aria-label')
-          ?.includes('between Map Start and Map End'),
+          ?.includes('between Each item and Mapped item'),
       )
       if (!spliceBtn) {
         throw new Error(
-          'expected + splice button between Map Start and Map End',
+          'expected + splice button between Each item and Mapped item',
         )
       }
       await fireEvent.click(spliceBtn)
@@ -2706,15 +2711,22 @@ describe('AutomationFlowEditor', () => {
         within(splicePalette).getByRole('button', { name: /Uppercase/ }),
       )
 
-      // Map End inspector shows wired Output and Select Map List jump button
+      // Mapped item inspector shows wired Output; pressing Escape inside a nested canvas
+      // closes the open inspector first, then a second Escape closes the nested canvas.
       await fireEvent.click(mapEnd)
       const endInspector = screen.getByRole('complementary', {
-        name: /Inspector: Map End/,
+        name: /Inspector: Mapped item/,
       })
       expect(endInspector.textContent).toContain('Output')
-      await fireEvent.click(
-        within(endInspector).getByRole('button', { name: 'Select Map List' }),
-      )
+      await fireEvent.keyDown(document, { key: 'Escape' })
+      expect(
+        screen.queryByRole('complementary', { name: /Inspector: Mapped item/ }),
+      ).toBeNull()
+      expect(
+        screen.getByRole('navigation', { name: 'Map scope' }),
+      ).toBeInTheDocument()
+      await fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByRole('navigation', { name: 'Map scope' })).toBeNull()
       expect(
         container.querySelector(`[data-node-id="${mapId}"]`),
       ).toHaveAttribute('aria-selected', 'true')

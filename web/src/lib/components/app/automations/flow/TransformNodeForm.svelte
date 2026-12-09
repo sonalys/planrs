@@ -1,10 +1,12 @@
 <!--
   @component
-  Data Transform, Stage 3 Column Op, & First-Class Plugin Query Inspector form
-  (DR-0077, DR-0073, FR-AUTO-130–138, FR-AUTO-227, FR-AUTO-230, FR-AUTO-236):
+  Data Transform, Stage 3 Column Op, Pure If / Else, & First-Class Plugin Query
+  Inspector form (DR-0077, DR-0073, DR-0087, FR-AUTO-130–138, FR-AUTO-227,
+  FR-AUTO-230, FR-AUTO-236, FR-AUTO-263):
   Dispatches to focused per-category subforms (`TransformListForm`,
   `TransformObjectForm`, `TransformMathForm`, `TransformTextForm`,
-  `TransformDateForm`, `TransformPluginForm`) plus the Expression escape hatch.
+  `TransformDateForm`, `TransformConditionalForm`, `TransformPluginForm`) plus
+  the Expression escape hatch.
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
@@ -25,6 +27,7 @@
     transformDefaultLabel,
   } from '@/lib/models/automations/flowGraph'
   import type { FlowExpressionContext } from './SlotValueField.svelte'
+  import TransformConditionalForm from './TransformConditionalForm.svelte'
   import TransformDateForm from './TransformDateForm.svelte'
   import TransformListForm from './TransformListForm.svelte'
   import TransformMathForm from './TransformMathForm.svelte'
@@ -121,6 +124,12 @@
         op: 'trim',
         input: { kind: 'empty' },
       })
+    } else if (kind === 'conditional') {
+      setConfig({
+        kind: 'conditional',
+        whenTrue: { kind: 'empty' },
+        whenFalse: { kind: 'empty' },
+      })
     } else if (kind === 'plugin_query') {
       const firstPlugin = queryPlugins[0]
       const firstQuery = firstPlugin?.queries[0]
@@ -143,6 +152,7 @@
     { value: 'math', label: 'Math' },
     { value: 'date_calc', label: 'Date' },
     { value: 'string_op', label: 'Text' },
+    { value: 'conditional', label: 'If / Else' },
     ...(queryPlugins.length > 0 || node.config.kind === 'plugin_query'
       ? [{ value: 'plugin_query', label: 'Plugin query' }]
       : []),
@@ -231,6 +241,21 @@
     />
   {:else if node.config.kind === 'date_calc'}
     <TransformDateForm
+      nodeId={node.id}
+      config={node.config}
+      {graph}
+      {values}
+      {pills}
+      {catalog}
+      {exprContext}
+      {disabled}
+      onchange={setConfig}
+      {ondisconnect}
+      {onselectnode}
+      {onrequestvalue}
+    />
+  {:else if node.config.kind === 'conditional'}
+    <TransformConditionalForm
       nodeId={node.id}
       config={node.config}
       {graph}

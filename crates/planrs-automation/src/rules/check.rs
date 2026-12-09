@@ -385,6 +385,16 @@ impl Checking<'_> {
                                     locs
                                 };
                                 (target_name, locations, list.ty(), false, true)
+                            } else if !append
+                                && let Some(list) = self.automation.context.get(&target_name)
+                                && list.is_table_in_page()
+                                && let Some(members_loc) = list.members_location()
+                            {
+                                // FR-AUTO-264 (DR-0087): whole-table Set writes every column
+                                // cell location and table row membership.
+                                let mut locs = list.list_locations(None).unwrap_or_default();
+                                locs.push(members_loc);
+                                (target_name, locs, list.ty(), false, true)
                             } else {
                                 match self.target(target) {
                                     Ok((name, slot, resolved)) => {
