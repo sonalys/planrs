@@ -28,26 +28,27 @@
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
     type AddableNodeKind,
+    aggregatedProblemsForScope,
     type ConditionOperator,
     canConnectPorts,
+    canOpenMapList,
     compactTypeLabel,
     compareNodeIds,
     type DataPill,
     type DroppableStep,
     droppableStepsForPort,
     type FlowGraph,
-    findLoopEndNode,
     findLoopStartNode,
     flowTypeLabel,
     type InsertableStep,
     insertableStepsBetween,
-    isLoopContainerNode,
-    isLoopReadOnly,
-    loopContainerItemName,
+    isNodeInScope,
     MAX_FLOW_NODES,
+    mapAncestorIds,
+    mapListDefaultLabel,
     type NodePosition,
-    nodeSummary,
     type PortKind,
+    resolveLoopItemType,
     resolveMapListOutputType,
     type SlotValue,
     type ValuePortCreateOption,
@@ -68,7 +69,6 @@
     followViewport,
     type Point,
     type Rect,
-    recenter,
     revealViewport,
     type Viewport,
     viewOf,
@@ -78,7 +78,6 @@
     type FlowEdgeRenderItem,
   } from './FlowEdgeSvg.svelte'
   import FlowIcon from './FlowIcon.svelte'
-  import FlowLoopContainer from './FlowLoopContainer.svelte'
   import FlowNodeCard from './FlowNodeCard.svelte'
   import FlowNodePalette, { buildPaletteOptions } from './FlowNodePalette.svelte'
   import FlowToolbar from './FlowToolbar.svelte'
@@ -98,12 +97,12 @@
   import {
     cardCategory,
     cardIcon,
+    cardMapSummary,
     cardOutputTypeLabel,
     cardOutputTypeTitle,
     cardSummary,
     cardValueTypeName,
     cardVariant,
-    containerInnerChildren,
     edgeEndLabel,
     isDeletableNode,
     nodeKindLabel,
@@ -130,12 +129,18 @@
     focusedErrorEdgeIds?: ReadonlySet<string>
     collisionNodeIds: ReadonlySet<string>
     selectedNodeId: string | null
+    /** Active `map_list` scope stack (empty = root canvas; `FR-AUTO-261`). */
+    mapStack?: readonly string[]
     canEdit: boolean
-    /** FR-AUTO-235: remote collaborators' live pointers, selections, and followed view. */
+    /** FR-AUTO-235: remote collaborators' live pointers, selections, views, and followed view. */
     remotePointers?: readonly AwarenessFlowPointer[]
     remoteSelections?: readonly AwarenessFlowSelection[]
+    remoteViews?: readonly AwarenessFlowView[]
     followed?: AwarenessFlowView | null
     onselect: (nodeId: string | null) => void
+    onopenmap?: (mapNodeId: string) => void
+    onclosemap?: () => void
+    onjumptoscope?: (depth: number) => void
     onaddstep: (
       target: { parentLoopId?: string; afterNodeId?: string; pos?: NodePosition },
       kind: AddableNodeKind,
@@ -199,11 +204,16 @@
     focusedErrorEdgeIds = new Set(),
     collisionNodeIds,
     selectedNodeId,
+    mapStack = [],
     canEdit,
     remotePointers = [],
     remoteSelections = [],
+    remoteViews = [],
     followed = null,
     onselect,
+    onopenmap,
+    onclosemap,
+    onjumptoscope,
     onaddstep,
     onaddtrigger,
     oncreatedropnode,
@@ -226,9 +236,42 @@
 
   let surface = $state<HTMLDivElement | null>(null)
   let toolbarRef = $state<FlowToolbar | null>(null)
+  let scopeBackBtnEl = $state<HTMLButtonElement | null>(null)
   let surfaceSize = $state({ width: 960, height: 560 })
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 })
   let hasInitialFit = false
+  const scopeViewports = new Map<string, Viewport>()
+
+  // Transient Hero View Transition anchors (`same-document-transitions` guide; FR-AUTO-261):
+  // assigned ONLY during an active `document.startViewTransition`, then cleared in `.finished.finally`.
+  let heroCardNodeId = $state<string | null>(null)
+  let heroStageActive = $state(false)
+
+  const activeScopeId = $derived<string | null>(
+    mapStack.length > 0 ? (mapStack[mapStack.length - 1] ?? null) : null,
+  )
+  const inMapScope = $derived(activeScopeId !== null)
+  const activeMapNode = $derived(
+    activeScopeId ? (graph.nodes[activeScopeId] ?? null) : null,
+  )
+  const activeScopeTypePill = $derived.by(() => {
+    if (activeMapNode?.kind !== 'map_list') return null
+    const inItem = resolveLoopItemType(activeMapNode, graph, values, catalog) ?? {
+      type: 'any' as const,
+    }
+    const outList = resolveMapListOutputType(activeMapNode, graph, values, catalog)
+    const inLabel = compactTypeLabel({ type: 'list', item: inItem })
+    const outLabel = compactTypeLabel(outList)
+    return `${inLabel} → ${outLabel}`
+  })
+  const activeScopeTypeTitle = $derived.by(() => {
+    if (activeMapNode?.kind !== 'map_list') return null
+    const inItem = resolveLoopItemType(activeMapNode, graph, values, catalog) ?? {
+      type: 'any' as const,
+    }
+    const outList = resolveMapListOutputType(activeMapNode, graph, values, catalog)
+    return `Maps ${flowTypeLabel({ type: 'list', item: inItem })} to ${flowTypeLabel(outList)}`
+  })
 
   let spaceHeld = $state(false)
   let panning = $state(false)
@@ -258,6 +301,7 @@
   let touchDeleteNodeId = $state<string | null>(null)
   let lastSelectedId = untrack(() => selectedNodeId)
   let lastNodeCount = untrack(() => Object.keys(graph.nodes).length)
+  let preInspectorViewport: Viewport | null = null
 
   // Searchable Connect-a-Value popover state (pull-out from data input port or click on input port)
   let valuePicker = $state<FlowValuePickerState | null>(null)
@@ -307,6 +351,7 @@
     getSurfaceSize: () => surfaceSize,
     getViewport: () => viewport,
     setViewport: (next) => {
+      preInspectorViewport = null
       viewport = next
     },
     getGraph: () => graph,
@@ -315,6 +360,7 @@
     getCatalog: () => catalog,
     canEdit: () => canEdit,
     isFormula: () => isFormula,
+    isInMapScope: () => inMapScope,
     atNodeLimit: () => atNodeLimit,
     isFollowing: () => followed !== null,
     hasInsertBridge: () => Boolean(oninsertbridge),
@@ -359,14 +405,19 @@
     onMoveNodeEnd: (nodeId) => onmovenodeend?.(nodeId),
     onRemoveNode: handleRemoveNode,
     onAddTrigger: () => onaddtrigger(),
-    onAddStep: (kind) => onaddstep({}, kind),
+    onAddStep: (kind) =>
+      onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind),
     onFit: handleFitClick,
     onTidy: handleTidy,
     onPointer: (pt) => onpointer?.(pt),
     onStopFollow: () => onstopfollow?.(),
+    onCloseMap: () => onclosemap?.(),
     openFilteredPalette: (filterKinds, toolbarBtn) =>
       openPalette(
-        { filterKinds },
+        {
+          parentLoopId: activeScopeId ?? undefined,
+          filterKinds,
+        },
         anchorForButtonOrSurface(toolbarRef?.getButtonAnchor(toolbarBtn) ?? null),
       ),
     openBridgePalette,
@@ -381,10 +432,14 @@
     closeValuePicker,
   })
 
-  const topLevelNodes = $derived.by(() =>
+  const scopeNodes = $derived.by(() =>
     Object.values(graph.nodes)
-      .filter((n) => !n.parentLoopId || !graph.nodes[n.parentLoopId])
+      .filter((n) => isNodeInScope(n, activeScopeId))
       .sort((a, b) => compareNodeIds(a.id, b.id)),
+  )
+
+  const scopedRemotePointers = $derived(
+    remotePointers.filter((p) => (p.scope ?? null) === activeScopeId),
   )
 
   const remoteSelectorsByNode = $derived.by(() => {
@@ -405,10 +460,74 @@
     return map
   })
 
+  // FR-AUTO-235, FR-AUTO-261, FR-AUTO-265: aggregate remote collaborators editing inside
+  // any descendant node or scope onto each collapsed `Map List` card in the current scope.
+  const remoteEditingInsideByMap = $derived.by(() => {
+    const byMap = new Map<string, FlowRemoteSelector[]>()
+    const add = (mapId: string, person: FlowRemoteSelector) => {
+      let list = byMap.get(mapId)
+      if (!list) {
+        list = []
+        byMap.set(mapId, list)
+      }
+      if (!list.some((existing) => existing.clientId === person.clientId)) {
+        list.push(person)
+      }
+    }
+    const markAncestors = (targetNodeId: string, person: FlowRemoteSelector, includeSelf: boolean) => {
+      if (includeSelf && graph.nodes[targetNodeId]?.kind === 'map_list') {
+        add(targetNodeId, person)
+      }
+      for (const ancId of mapAncestorIds(graph, targetNodeId)) {
+        add(ancId, person)
+      }
+    }
+    for (const sel of remoteSelections) {
+      const person: FlowRemoteSelector = {
+        clientId: sel.clientId,
+        name: sel.name,
+        color: sel.color,
+        avatar: sel.avatar,
+      }
+      for (const nodeId of sel.nodeIds) {
+        markAncestors(nodeId, person, false)
+      }
+    }
+    for (const ptr of remotePointers) {
+      if (!ptr.scope) continue
+      markAncestors(
+        ptr.scope,
+        { clientId: ptr.clientId, name: ptr.name, color: ptr.color, avatar: ptr.avatar },
+        true,
+      )
+    }
+    for (const view of remoteViews) {
+      if (!view.scope) continue
+      markAncestors(
+        view.scope,
+        { clientId: view.clientId, name: view.name, color: view.color, avatar: view.avatar },
+        true,
+      )
+    }
+    return byMap
+  })
+
   const activeFocusId = $derived.by(() => {
-    if (focusedNodeId && graph.nodes[focusedNodeId]) return focusedNodeId
-    if (selectedNodeId && graph.nodes[selectedNodeId]) return selectedNodeId
-    return topLevelNodes[0]?.id ?? null
+    if (
+      focusedNodeId &&
+      graph.nodes[focusedNodeId] &&
+      isNodeInScope(graph.nodes[focusedNodeId], activeScopeId)
+    ) {
+      return focusedNodeId
+    }
+    if (
+      selectedNodeId &&
+      graph.nodes[selectedNodeId] &&
+      isNodeInScope(graph.nodes[selectedNodeId], activeScopeId)
+    ) {
+      return selectedNodeId
+    }
+    return scopeNodes[0]?.id ?? null
   })
 
   const highlightedNodeId = $derived(hoveredNodeId ?? selectedNodeId ?? activeFocusId)
@@ -526,10 +645,10 @@
     return byNode
   })
 
-  // FR-AUTO-255: highlight offending input ports directly on cards when an error edge terminates there.
+  // FR-AUTO-255: highlight offending input ports directly on cards when an error edge terminates there
+  // or when a required Set / Append Target port is missing.
   const errorPortsByNode = $derived.by(() => {
     const byNode: Record<string, Record<string, string>> = {}
-    if (errorEdgeIds.size === 0) return byNode
     for (const laid of layout.edges) {
       if (!errorEdgeIds.has(laid.edge.id)) continue
       const targetId = laid.edge.toNodeId
@@ -543,6 +662,20 @@
         byNode[targetId] = map
       }
       map[`in:${laid.toPortId}`] = msg
+    }
+    for (const [nodeId, probs] of Object.entries(problemsByNode)) {
+      const node = graph.nodes[nodeId]
+      if (!node || (node.kind !== 'set' && node.kind !== 'append')) continue
+      const targetProb = probs.find((p) => /target|list or checklist/i.test(p.message))
+      if (!targetProb) continue
+      let map = byNode[nodeId]
+      if (!map) {
+        map = {}
+        byNode[nodeId] = map
+      }
+      if (!map['in:target']) {
+        map['in:target'] = targetProb.message
+      }
     }
     return byNode
   })
@@ -610,9 +743,6 @@
         : []
       const fromName = edgeEndLabel(graph, values, fromNode)
       const toName = edgeEndLabel(graph, values, toNode)
-      const isInnerLoopChain =
-        laid.edge.kind === 'bool' &&
-        Boolean(fromNode?.parentLoopId && fromNode.parentLoopId === toNode?.parentLoopId)
       return {
         id: laid.edge.id,
         kind: laid.edge.kind,
@@ -633,7 +763,7 @@
         errorFocused: focusedErrorEdgeIds.has(laid.edge.id),
         insertable: steps.length > 0,
         insertAriaLabel: `Insert step between ${fromName} and ${toName}`,
-        disconnectable: !isInnerLoopChain,
+        disconnectable: true,
         disconnectAriaLabel: `Disconnect ${fromName} from ${toName}`,
       }
     }),
@@ -645,19 +775,10 @@
       if (!surface) return
       const rect = surface.getBoundingClientRect()
       if (rect.width > 0 && rect.height > 0) {
-        const next = { width: rect.width, height: rect.height }
-        const prev = surfaceSize
-        surfaceSize = next
+        surfaceSize = { width: rect.width, height: rect.height }
         if (!hasInitialFit) {
           hasInitialFit = true
           if (!followed) fitToView()
-        } else if (
-          !followed &&
-          prev.width > 0 &&
-          prev.height > 0 &&
-          (prev.width !== next.width || prev.height !== next.height)
-        ) {
-          viewport = recenter(viewport, prev, next)
         }
       }
     }
@@ -678,9 +799,10 @@
     }
   })
 
-  // FR-AUTO-235: publish the local flow canvas viewport for teammates / Follow.
+  // FR-AUTO-235, FR-AUTO-265: publish the local flow canvas viewport + active scope for teammates / Follow.
   $effect(() => {
     const report = onview
+    void activeScopeId
     if (!report) return
     const size = surfaceSize
     if (size.width <= 0 || size.height <= 0) return
@@ -694,6 +816,7 @@
     if (!target) return
     const size = surfaceSize
     untrack(() => {
+      preInspectorViewport = null
       viewport = followViewport(target, size)
     })
   })
@@ -716,32 +839,48 @@
     onremovenode(nodeId)
   }
 
-  // Keep newly selected or added nodes unobstructed when the docked inspector opens or widens the flow.
+  // Keep newly selected or added nodes unobstructed when the docked inspector opens,
+  // and roll back that auto-pan when the inspector closes unless the user moved the view.
   $effect(() => {
     const sel = selectedNodeId
     const nodeCount = Object.keys(graph.nodes).length
-    const changedSelection = sel !== lastSelectedId
+    const prevSel = lastSelectedId
+    const changedSelection = sel !== prevSel
     const addedNode = nodeCount > lastNodeCount
     lastSelectedId = sel
     lastNodeCount = nodeCount
-    if (!sel || (!changedSelection && !addedNode) || followed || draggingNode) return
+    if (!sel) {
+      if (changedSelection && preInspectorViewport && !followed) {
+        viewport = { ...preInspectorViewport }
+        preInspectorViewport = null
+      }
+      return
+    }
+    if ((!changedSelection && !addedNode) || followed || draggingNode) return
     void tick().then(() => {
-      if (!surface || followed || draggingNode) return
+      if (!surface || followed || draggingNode || selectedNodeId !== sel) return
       const box = surface.getBoundingClientRect()
       if (box.width > 0 && box.height > 0) {
         surfaceSize = { width: box.width, height: box.height }
       }
       const rect = layout.nodes[sel]
       if (!rect) return
-      ensureNodeVisible(
+      const next = computeEnsureNodeVisibleViewport(
+        viewport,
+        surfaceSize,
+        bottomBarClearance(),
         {
           x: rect.x,
           y: rect.y - 20,
           width: rect.width,
           height: rect.height + 20,
         },
-        false,
       )
+      if (!next) return
+      if (!preInspectorViewport) {
+        preInspectorViewport = { ...viewport }
+      }
+      viewport = next
     })
   })
 
@@ -817,6 +956,7 @@
       width: size.width,
       height: Math.max(160, size.height - clearance),
     }
+    preInspectorViewport = null
     viewport = revealViewport({ x: 0, y: 0, zoom: 1 }, canvasContentBounds(), usable, 32, 24)
   }
 
@@ -913,6 +1053,30 @@
       }
       if (check.noop) return
       onconnectports(pill.sourceNodeId, 'result', nodeId, portId)
+      announceStatus(`Connected ${pill.label}`)
+      return
+    }
+    if (pill.ref.kind === 'map_input' && pill.sourceNodeId) {
+      const fromPortId = pill.ref.column
+        ? `col_out:${pill.ref.column}`
+        : pill.ref.field
+          ? `field_out:${pill.ref.field}`
+          : 'out'
+      const check = canConnectPorts(
+        graph,
+        pill.sourceNodeId,
+        fromPortId,
+        nodeId,
+        portId,
+        values,
+        catalog,
+      )
+      if (!check.ok) {
+        showWireNotice(check.reason)
+        return
+      }
+      if (check.noop) return
+      onconnectports(pill.sourceNodeId, fromPortId, nodeId, portId)
       announceStatus(`Connected ${pill.label}`)
       return
     }
@@ -1145,16 +1309,114 @@
     else viewport = next
   }
 
-  export function focusNode(nodeId: string): void {
-    focusNodeById(nodeId)
+  function restoreOrFitScopeViewport(scopeKey: string): void {
+    const saved = scopeViewports.get(scopeKey)
+    if (saved) {
+      viewport = { ...saved }
+    } else {
+      fitToView()
+    }
   }
 
-  export function openAddStepPalette(
-    parentLoopId: string,
-    anchorEl?: HTMLElement | null,
-  ): void {
-    if (!canEdit) return
-    openPalette({ parentLoopId }, anchorForButtonOrSurface(anchorEl ?? null))
+  /**
+   * Runs a Hero shared-element View Transition (`same-document-transitions` guide;
+   * `FR-AUTO-261`) between canvas scopes while saving/restoring per-scope camera
+   * `{ x, y, zoom }` and explicitly routing keyboard focus after completion.
+   */
+  export async function transitionScope(opts: {
+    nextScopeId: string | null
+    heroNodeId?: string | null
+    direction: 'open' | 'close' | 'jump'
+    apply: () => void
+  }): Promise<void> {
+    const prevKey = activeScopeId ?? '__root__'
+    const nextKey = opts.nextScopeId ?? '__root__'
+    preInspectorViewport = null
+    scopeViewports.set(prevKey, { ...viewport })
+    closePalette(false)
+    closeValuePicker(false)
+    pendingConnect = null
+    wireDrag = null
+
+    const routePostTransitionFocus = async (): Promise<void> => {
+      await tick()
+      if (opts.direction === 'open') {
+        if (scopeBackBtnEl) {
+          scopeBackBtnEl.focus()
+        } else {
+          const startId = opts.nextScopeId
+            ? findLoopStartNode(graph, opts.nextScopeId)?.id
+            : null
+          if (startId) focusNodeById(startId)
+        }
+      } else if (opts.heroNodeId && graph.nodes[opts.heroNodeId]) {
+        focusNodeById(opts.heroNodeId)
+      } else if (scopeBackBtnEl) {
+        scopeBackBtnEl.focus()
+      } else {
+        surface?.focus()
+      }
+    }
+
+    const canAnimate =
+      typeof document !== 'undefined' &&
+      typeof document.startViewTransition === 'function' &&
+      !prefersReducedMotion &&
+      Boolean(opts.heroNodeId)
+
+    if (!canAnimate) {
+      heroCardNodeId = null
+      heroStageActive = false
+      opts.apply()
+      await tick()
+      restoreOrFitScopeViewport(nextKey)
+      await routePostTransitionFocus()
+      return
+    }
+
+    if (opts.direction === 'open') {
+      heroCardNodeId = opts.heroNodeId ?? null
+      heroStageActive = false
+    } else {
+      heroCardNodeId = null
+      heroStageActive = true
+    }
+    await tick()
+
+    let vt: ViewTransition
+    try {
+      vt = document.startViewTransition(async () => {
+        if (opts.direction === 'open') {
+          heroCardNodeId = null
+          heroStageActive = true
+        } else {
+          heroStageActive = false
+          heroCardNodeId = opts.heroNodeId ?? null
+        }
+        opts.apply()
+        await tick()
+        restoreOrFitScopeViewport(nextKey)
+        await tick()
+      })
+    } catch {
+      heroCardNodeId = null
+      heroStageActive = false
+      opts.apply()
+      await tick()
+      restoreOrFitScopeViewport(nextKey)
+      await routePostTransitionFocus()
+      return
+    }
+
+    await vt.finished.catch(() => undefined).finally(() => {
+      heroCardNodeId = null
+      heroStageActive = false
+    })
+    await routePostTransitionFocus()
+  }
+
+  export function focusNode(nodeId: string): void {
+    focusNodeById(nodeId)
   }
 
   function focusNodeById(nodeId: string): void {
@@ -1189,8 +1451,8 @@
         event.stopPropagation()
         openPalette(
           {
-            parentLoopId: isLoopContainerNode(node) ? node.id : node.parentLoopId,
-            afterNodeId: isLoopContainerNode(node) ? undefined : node.id,
+            parentLoopId: activeScopeId ?? undefined,
+            afterNodeId: node.id,
           },
           el,
         )
@@ -1202,7 +1464,7 @@
       const node = graph.nodes[nodeId]
       if (node && isDeletableNode(graph, node)) {
         event.preventDefault()
-        const fallbackFocus = topLevelNodes.find((n) => n.id !== nodeId)?.id ?? null
+        const fallbackFocus = scopeNodes.find((n) => n.id !== nodeId)?.id ?? null
         handleRemoveNode(nodeId)
         if (fallbackFocus) focusNodeById(fallbackFocus)
       }
@@ -1212,10 +1474,81 @@
 
 <div
   class="flow-canvas-shell"
+  class:in-map-scope={inMapScope}
   class:following={followed !== null}
   class:connecting={Boolean(wireDrag || pendingConnect)}
   style:--flow-follow={followed?.color}
+  style:view-transition-name={heroStageActive ? 'map-scope-hero' : undefined}
 >
+  {#if inMapScope}
+    <div class="flow-map-scope-bar">
+      <button
+        type="button"
+        class="flow-map-scope-back"
+        bind:this={scopeBackBtnEl}
+        aria-label="Back to parent canvas"
+        title="Back to parent canvas (Esc)"
+        onclick={() => onclosemap?.()}
+      >
+        <Icon name="arrow-left" size={13} />
+        <span>Back</span>
+      </button>
+
+      <nav class="flow-map-breadcrumbs" aria-label="Map scope">
+        <ol>
+          <li>
+            <button
+              type="button"
+              class="flow-map-crumb"
+              onclick={() => onjumptoscope?.(0)}
+            >
+              {graph.name.trim() || 'Flow'}
+            </button>
+          </li>
+          {#each mapStack as mid, idx (mid)}
+            {@const mNode = graph.nodes[mid]}
+            {@const isCurrent = idx === mapStack.length - 1}
+            {@const label =
+              mNode?.kind === 'map_list'
+                ? mapListDefaultLabel(mNode, values, graph)
+                : 'Map List'}
+            <li>
+              {#if isCurrent}
+                <span class="flow-map-crumb current" aria-current="page">
+                  {label}
+                </span>
+              {:else}
+                <button
+                  type="button"
+                  class="flow-map-crumb"
+                  onclick={() => onjumptoscope?.(idx + 1)}
+                >
+                  {label}
+                </button>
+              {/if}
+            </li>
+          {/each}
+        </ol>
+      </nav>
+
+      {#if activeScopeTypePill}
+        <span class="flow-map-scope-type" title={activeScopeTypeTitle ?? undefined}>
+          {activeScopeTypePill}
+        </span>
+      {/if}
+
+      <button
+        type="button"
+        class="flow-map-scope-close"
+        aria-label="Close map canvas"
+        title="Close map canvas (Esc)"
+        onclick={() => onclosemap?.()}
+      >
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  {/if}
+
   <div
     class="flow-canvas-surface"
     class:space-pan={spaceHeld}
@@ -1224,7 +1557,7 @@
     class:dragging-wire={Boolean(wireDrag?.moved)}
     role="grid"
     tabindex="-1"
-    aria-label="Automation flow canvas"
+    aria-label={inMapScope ? 'Map List flow canvas' : 'Automation flow canvas'}
     bind:this={surface}
     style:--flow-grid-size={`${Math.max(10, FLOW_GRID_SIZE * viewport.zoom)}px`}
     style:--flow-grid-x={`${viewport.x}px`}
@@ -1240,8 +1573,17 @@
     onclick={gestures.handleSurfaceClick}
     onkeydown={(event) => {
       if (event.key === 'Escape' && event.target === event.currentTarget) {
-        pendingConnect = null
-        onselect(null)
+        if (selectedNodeId) {
+          event.preventDefault()
+          pendingConnect = null
+          onselect(null)
+        } else if (inMapScope) {
+          event.preventDefault()
+          onclosemap?.()
+        } else {
+          pendingConnect = null
+          onselect(null)
+        }
       }
     }}
   >
@@ -1260,8 +1602,15 @@
         ondisconnect={handleEdgeDisconnect}
       />
 
-      <div role="row" aria-label={isFormula ? 'Formula flow' : 'Automation flow blocks'}>
-        {#each topLevelNodes as node (node.id)}
+      <div
+        role="row"
+        aria-label={inMapScope
+          ? 'Map List inner blocks'
+          : isFormula
+            ? 'Formula flow'
+            : 'Automation flow blocks'}
+      >
+        {#each scopeNodes as node (node.id)}
           {@const rect = layout.nodes[node.id] ?? {
             id: node.id,
             x: node.pos.x,
@@ -1271,168 +1620,79 @@
             portY: NODE_PORT_Y,
             ports: [],
           }}
-          {@const problems = problemsByNode[node.id] ?? []}
-          {#if node.kind === 'for_each' || node.kind === 'map_list'}
-            {@const mapOutType =
-              node.kind === 'map_list'
-                ? resolveMapListOutputType(node, graph, values, catalog)
-                : null}
-            {@const hasAnchors = Boolean(
-              findLoopStartNode(graph, node.id) || findLoopEndNode(graph, node.id),
-            )}
-            <FlowLoopContainer
-              id={node.id}
-              kind={node.kind}
-              title={nodeTitle(graph, values, node)}
-              summary={nodeSummary(node, values, graph)}
-              itemName={loopContainerItemName(node)}
-              readOnlyItems={node.kind === 'for_each' ? isLoopReadOnly(graph, node.id) : false}
-              outputTypeLabel={mapOutType ? compactTypeLabel(mapOutType) : null}
-              outputTypeTitle={mapOutType ? flowTypeLabel(mapOutType) : null}
-              {hasAnchors}
-              x={rect.x}
-              y={rect.y}
-              width={rect.width}
-              height={rect.height}
-              portY={rect.portY}
-              ports={rect.ports}
-              portStates={portStatesByNode[node.id] ?? {}}
-              errorPorts={errorPortsByNode[node.id] ?? {}}
-              selected={selectedNodeId === node.id}
-              focused={activeFocusId === node.id}
-              {canEdit}
-              touchDeleteOpen={touchDeleteNodeId === node.id}
-              errorCount={problems.length}
-              errorSummary={problemSummary(problems)}
-              errorRelated={errorNodeIds.has(node.id)}
-              errorFocused={focusedErrorNodeIds.has(node.id)}
-              innerCount={node.bodyNodeIds.length}
-              remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
-              {onselect}
-              onfocus={(id) => (focusedNodeId = id)}
-              ondelete={(id) => {
-                if (touchDeleteNodeId === id) touchDeleteNodeId = null
-                handleRemoveNode(id)
-              }}
-              ontouchdeleteopen={handleTouchDeleteOpen}
-              onaddinner={(loopId, anchor) =>
-                openPalette({ parentLoopId: loopId }, anchor)}
-              onpointerdragstart={gestures.handleNodeDragStart}
-              onportpointerdown={gestures.handlePortPointerDown}
-              onportclick={gestures.handlePortClick}
-              onhover={(id) => (hoveredNodeId = id)}
-              onkeydown={handleNodeKeyDown}
-            />
-            {#each containerInnerChildren(graph, node) as child (child.id)}
-              {@const childRect = layout.nodes[child.id]}
-              {#if childRect}
-                {@const childProblems = problemsByNode[child.id] ?? []}
-                {@const childAnchor =
-                  child.kind === 'loop_start'
-                    ? 'start'
-                    : child.kind === 'loop_end'
-                      ? 'end'
-                      : null}
-                <FlowNodeCard
-                  id={child.id}
-                  category={cardCategory(graph, child)}
-                  variant={cardVariant(child)}
-                  anchor={childAnchor}
-                  icon={cardIcon(graph, child)}
-                  kindLabel={nodeKindLabel(graph, child)}
-                  title={nodeTitle(graph, values, child)}
-                  summary={cardSummary(graph, values, child)}
-                  outputTypeLabel={cardOutputTypeLabel(graph, values, catalog, child)}
-                  outputTypeTitle={cardOutputTypeTitle(graph, values, catalog, child)}
-                  valueTypeName={cardValueTypeName(graph, values, catalog, child)}
-                  x={childRect.x}
-                  y={childRect.y}
-                  width={childRect.width}
-                  height={childRect.height}
-                  portY={childRect.portY}
-                  ports={childRect.ports}
-                  portStates={portStatesByNode[child.id] ?? {}}
-                  errorPorts={errorPortsByNode[child.id] ?? {}}
-                  selected={selectedNodeId === child.id}
-                  focused={activeFocusId === child.id}
-                  {canEdit}
-                  deletable={isDeletableNode(graph, child)}
-                  touchDeleteOpen={touchDeleteNodeId === child.id}
-                  errorCount={childProblems.length}
-                  errorSummary={problemSummary(childProblems)}
-                  errorRelated={errorNodeIds.has(child.id)}
-                  errorFocused={focusedErrorNodeIds.has(child.id)}
-                  collisionText={collisionNodeIds.has(child.id)
-                    ? 'Multiple branches write this same target'
-                    : null}
-                  remoteSelectors={remoteSelectorsByNode.get(child.id) ?? []}
-                  {onselect}
-                  onfocus={(id) => (focusedNodeId = id)}
-                  ondelete={(id) => {
-                    if (touchDeleteNodeId === id) touchDeleteNodeId = null
-                    handleRemoveNode(id)
-                  }}
-                  ontouchdeleteopen={handleTouchDeleteOpen}
-                  {onrenameport}
-                  onportpointerdown={gestures.handlePortPointerDown}
-                  onportclick={gestures.handlePortClick}
-                  onhover={(id) => (hoveredNodeId = id)}
-                  onkeydown={handleNodeKeyDown}
-                />
-              {/if}
-            {/each}
-          {:else}
-            <FlowNodeCard
-              id={node.id}
-              category={cardCategory(graph, node)}
-              variant={cardVariant(node)}
-              icon={cardIcon(graph, node)}
-              kindLabel={nodeKindLabel(graph, node)}
-              title={nodeTitle(graph, values, node)}
-              summary={cardSummary(graph, values, node)}
-              outputTypeLabel={cardOutputTypeLabel(graph, values, catalog, node)}
-              outputTypeTitle={cardOutputTypeTitle(graph, values, catalog, node)}
-              valueTypeName={cardValueTypeName(graph, values, catalog, node)}
-              x={rect.x}
-              y={rect.y}
-              width={rect.width}
-              height={rect.height}
-              portY={rect.portY}
-              ports={rect.ports}
-              portStates={portStatesByNode[node.id] ?? {}}
-              errorPorts={errorPortsByNode[node.id] ?? {}}
-              selected={selectedNodeId === node.id}
-              focused={activeFocusId === node.id}
-              {canEdit}
-              deletable={isDeletableNode(graph, node)}
-              touchDeleteOpen={touchDeleteNodeId === node.id}
-              errorCount={problems.length}
-              errorSummary={problemSummary(problems)}
-              errorRelated={errorNodeIds.has(node.id)}
-              errorFocused={focusedErrorNodeIds.has(node.id)}
-              collisionText={collisionNodeIds.has(node.id)
-                ? 'Multiple branches write this same target'
-                : null}
-              remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
-              {onselect}
-              onfocus={(id) => (focusedNodeId = id)}
-              ondelete={(id) => {
-                if (touchDeleteNodeId === id) touchDeleteNodeId = null
-                handleRemoveNode(id)
-              }}
-              ontouchdeleteopen={handleTouchDeleteOpen}
-              {onrenameport}
-              onpointerdragstart={gestures.handleNodeDragStart}
-              onportpointerdown={gestures.handlePortPointerDown}
-              onportclick={gestures.handlePortClick}
-              onhover={(id) => (hoveredNodeId = id)}
-              onkeydown={handleNodeKeyDown}
-            />
-          {/if}
+          {@const isMapNode = node.kind === 'map_list'}
+          {@const problems = isMapNode
+            ? aggregatedProblemsForScope(graph, node.id, problemsByNode)
+            : (problemsByNode[node.id] ?? [])}
+          {@const nodeAnchor =
+            node.kind === 'loop_start'
+              ? 'start'
+              : node.kind === 'loop_end'
+                ? 'end'
+                : node.kind === 'map_input'
+                  ? 'input'
+                  : null}
+          {@const openable = isMapNode
+            ? canOpenMapList(node, graph, values, catalog)
+            : false}
+          <FlowNodeCard
+            id={node.id}
+            category={cardCategory(graph, node)}
+            variant={cardVariant(node)}
+            anchor={nodeAnchor}
+            isMapList={isMapNode}
+            mapSummary={cardMapSummary(graph, values, node)}
+            canOpenMap={openable}
+            openMapDisabledHint={isMapNode && !openable ? 'Connect a list first' : null}
+            heroTransitionName={heroCardNodeId === node.id ? 'map-scope-hero' : null}
+            icon={cardIcon(graph, node)}
+            kindLabel={nodeKindLabel(graph, node)}
+            title={nodeTitle(graph, values, node)}
+            summary={cardSummary(graph, values, node)}
+            outputTypeLabel={cardOutputTypeLabel(graph, values, catalog, node)}
+            outputTypeTitle={cardOutputTypeTitle(graph, values, catalog, node)}
+            valueTypeName={cardValueTypeName(graph, values, catalog, node)}
+            x={rect.x}
+            y={rect.y}
+            width={rect.width}
+            height={rect.height}
+            portY={rect.portY}
+            ports={rect.ports}
+            portStates={portStatesByNode[node.id] ?? {}}
+            errorPorts={errorPortsByNode[node.id] ?? {}}
+            selected={selectedNodeId === node.id}
+            focused={activeFocusId === node.id}
+            {canEdit}
+            deletable={isDeletableNode(graph, node)}
+            touchDeleteOpen={touchDeleteNodeId === node.id}
+            errorCount={problems.length}
+            errorSummary={problemSummary(problems)}
+            errorRelated={errorNodeIds.has(node.id) || (isMapNode && problems.length > 0)}
+            errorFocused={focusedErrorNodeIds.has(node.id)}
+            collisionText={collisionNodeIds.has(node.id)
+              ? 'Multiple branches write this same target'
+              : null}
+            remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
+            remoteEditingInside={isMapNode ? (remoteEditingInsideByMap.get(node.id) ?? []) : []}
+            {onselect}
+            onopenmap={(id) => onopenmap?.(id)}
+            onfocus={(id) => (focusedNodeId = id)}
+            ondelete={(id) => {
+              if (touchDeleteNodeId === id) touchDeleteNodeId = null
+              handleRemoveNode(id)
+            }}
+            ontouchdeleteopen={handleTouchDeleteOpen}
+            {onrenameport}
+            onpointerdragstart={gestures.handleNodeDragStart}
+            onportpointerdown={gestures.handlePortPointerDown}
+            onportclick={gestures.handlePortClick}
+            onhover={(id) => (hoveredNodeId = id)}
+            onkeydown={handleNodeKeyDown}
+          />
         {/each}
       </div>
 
-      {#each remotePointers as pointer (pointer.clientId)}
+      {#each scopedRemotePointers as pointer (pointer.clientId)}
         <div
           class="flow-remote-pointer"
           data-flow-pointer={pointer.name}
@@ -1506,6 +1766,7 @@
     zoom={viewport.zoom}
     {canEdit}
     {isFormula}
+    {inMapScope}
     {atNodeLimit}
     {prefersReducedMotion}
     {wireMotionPaused}
@@ -1515,8 +1776,16 @@
     ontidy={handleTidy}
     ontogglewiremotion={() => (wireMotionPaused = !wireMotionPaused)}
     {onaddtrigger}
-    onaddstep={(kind) => onaddstep({}, kind)}
-    onopenfilteredpalette={(filterKinds, anchor) => openPalette({ filterKinds }, anchor)}
+    onaddstep={(kind) =>
+      onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind)}
+    onopenfilteredpalette={(filterKinds, anchor) =>
+      openPalette(
+        {
+          parentLoopId: activeScopeId ?? undefined,
+          filterKinds,
+        },
+        anchor,
+      )}
   />
 
   <FlowNodePalette

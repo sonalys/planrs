@@ -45,14 +45,17 @@
   import { compileFlowWithMap, compileHeaderToXml } from '@/lib/models/automations/flowCompile'
   import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
   import {
+    canOpenMapList,
     type ErrorScope,
     errorHighlightsForGraph,
     errorScopeForProblem,
     type FlowGraph,
     type FlowNode,
     type FlowProblem,
+    findLoopStartNode,
     graphProblems,
     isLoopContainerNode,
+    mapAncestorIds,
     mapProblemsToNodes,
     type TriggerNode,
     upstreamTriggerIds,
@@ -158,6 +161,13 @@
     /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent)
 
   let selectedNodeId = $state<string | null>(untrack(() => firstRootNodeId(graph)))
+  /** Active `Map List` expansion breadcrumb stack (`FR-AUTO-261`, DR-0087). */
+  let activeMapStack = $state<string[]>([])
+  const activeScopeId = $derived<string | null>(
+    activeMapStack.length > 0
+      ? (activeMapStack[activeMapStack.length - 1] ?? null)
+      : null,
+  )
   let hoveredProblem = $state.raw<AutomationProblem | null>(null)
   let pinnedProblem = $state.raw<AutomationProblem | null>(null)
   let triedSave = $state(false)
@@ -169,15 +179,78 @@
   // FR-AUTO-235: collaborator member key (`awarenessMemberKey`) currently being followed.
   let following = $state<string | null>(null)
 
+  /** Detects which canvas scope changed between two graph snapshots for scope-aware Undo/Redo (`FR-AUTO-256`, `FR-AUTO-265`). */
+  function detectMutatedScope(
+    before: FlowGraph,
+    after: FlowGraph,
+  ): string | null | undefined {
+    const touchedScopes = new Set<string | null>()
+    const addedOrRemovedMaps = new Set<string>()
+    for (const id of new Set([
+      ...Object.keys(before.nodes),
+      ...Object.keys(after.nodes),
+    ])) {
+      const b = before.nodes[id]
+      const a = after.nodes[id]
+      if ((b?.kind === 'map_list' && !a) || (a?.kind === 'map_list' && !b)) {
+        addedOrRemovedMaps.add(id)
+      }
+    }
+    const recordNode = (n: FlowNode | undefined) => {
+      if (!n) return
+      if (n.parentLoopId && addedOrRemovedMaps.has(n.parentLoopId)) return
+      touchedScopes.add(n.parentLoopId ?? null)
+    }
+    for (const id of new Set([
+      ...Object.keys(before.nodes),
+      ...Object.keys(after.nodes),
+    ])) {
+      const b = before.nodes[id]
+      const a = after.nodes[id]
+      if (!b && a) recordNode(a)
+      else if (b && !a) recordNode(b)
+      else if (b && a && JSON.stringify(b) !== JSON.stringify(a)) recordNode(a)
+    }
+    const beforeEdgeKeys = new Set(before.edges.map((e) => JSON.stringify(e)))
+    const afterEdgeKeys = new Set(after.edges.map((e) => JSON.stringify(e)))
+    for (const e of before.edges) {
+      if (!afterEdgeKeys.has(JSON.stringify(e))) {
+        recordNode(before.nodes[e.toNodeId] ?? before.nodes[e.fromNodeId])
+      }
+    }
+    for (const e of after.edges) {
+      if (!beforeEdgeKeys.has(JSON.stringify(e))) {
+        recordNode(after.nodes[e.toNodeId] ?? after.nodes[e.fromNodeId])
+      }
+    }
+    if (touchedScopes.size === 0) return undefined
+    if (touchedScopes.has(activeScopeId)) return undefined
+    const validScopes = [...touchedScopes].filter(
+      (s) => s === null || after.nodes[s]?.kind === 'map_list',
+    )
+    if (validScopes.length === 0) return null
+    return validScopes[0]
+  }
+
+  let preRestoreSnapshot: FlowGraph | null = null
   const history = createFlowUndoHistory({
     getGraph: () => graph,
     setGraph: (next) => {
+      preRestoreSnapshot = $state.snapshot(graph)
       graph = next
     },
     canEdit: () => canEdit,
     onRestore: (restored) => {
       if (selectedNodeId && !restored.nodes[selectedNodeId]) {
         selectedNodeId = null
+      }
+      if (preRestoreSnapshot) {
+        const mutated = detectMutatedScope(preRestoreSnapshot, restored)
+        preRestoreSnapshot = null
+        if (mutated !== undefined) {
+          activeMapStack =
+            mutated === null ? [] : [...mapAncestorIds(restored, mutated), mutated]
+        }
       }
     },
     onAnnounce: announceStatus,
@@ -259,7 +332,108 @@
     }
   })
 
-  const layout = $derived(computeFlowLayout(displayGraph, baseValues, catalog))
+  const layout = $derived(
+    computeFlowLayout(displayGraph, baseValues, catalog, activeScopeId),
+  )
+
+  // Keep `activeMapStack` valid if an ancestor map node is deleted.
+  $effect(() => {
+    if (activeMapStack.length === 0) return
+    const firstMissing = activeMapStack.findIndex(
+      (id) => graph.nodes[id]?.kind !== 'map_list',
+    )
+    if (firstMissing >= 0) {
+      activeMapStack = activeMapStack.slice(0, firstMissing)
+    }
+  })
+
+  // FR-AUTO-235, FR-AUTO-265: when following a collaborator, follow them into/out of map scopes.
+  $effect(() => {
+    const target = followed
+    if (!target) return
+    const targetScope = target.scope ?? null
+    if (targetScope === activeScopeId) return
+    untrack(() => {
+      if (targetScope === null) {
+        activeMapStack = []
+      } else if (graph.nodes[targetScope]?.kind === 'map_list') {
+        activeMapStack = [...mapAncestorIds(graph, targetScope), targetScope]
+      }
+    })
+  })
+
+  function openMapScope(mapNodeId: string): void {
+    const mapNode = graph.nodes[mapNodeId]
+    if (mapNode?.kind !== 'map_list') return
+    if (!canOpenMapList(mapNode, graph, baseValues, catalog)) {
+      announceStatus('Connect a list first')
+      return
+    }
+    const nextStack = [...mapAncestorIds(graph, mapNodeId), mapNodeId]
+    const apply = () => {
+      activeMapStack = nextStack
+      const startNode = findLoopStartNode(graph, mapNodeId)
+      selectedNodeId = startNode?.id ?? null
+    }
+    if (canvasRef) {
+      void canvasRef.transitionScope({
+        nextScopeId: mapNodeId,
+        heroNodeId: mapNodeId,
+        direction: 'open',
+        apply,
+      })
+    } else {
+      apply()
+    }
+  }
+
+  function closeMapScope(): void {
+    if (activeMapStack.length === 0) return
+    const closingId = activeMapStack[activeMapStack.length - 1] ?? null
+    const nextStack = activeMapStack.slice(0, -1)
+    const nextScopeId =
+      nextStack.length > 0 ? (nextStack[nextStack.length - 1] ?? null) : null
+    const apply = () => {
+      activeMapStack = nextStack
+      if (closingId && graph.nodes[closingId]) {
+        selectedNodeId = closingId
+      }
+    }
+    if (canvasRef) {
+      void canvasRef.transitionScope({
+        nextScopeId,
+        heroNodeId: closingId,
+        direction: 'close',
+        apply,
+      })
+    } else {
+      apply()
+    }
+  }
+
+  function jumpToMapScope(depth: number): void {
+    if (depth < 0 || depth >= activeMapStack.length) return
+    const closingId = activeMapStack[depth] ?? null
+    const nextStack = activeMapStack.slice(0, depth)
+    const nextScopeId =
+      nextStack.length > 0 ? (nextStack[nextStack.length - 1] ?? null) : null
+    const apply = () => {
+      activeMapStack = nextStack
+      if (closingId && graph.nodes[closingId]) {
+        selectedNodeId = closingId
+      }
+    }
+    if (canvasRef) {
+      void canvasRef.transitionScope({
+        nextScopeId,
+        heroNodeId: closingId,
+        direction: 'jump',
+        apply,
+      })
+    } else {
+      apply()
+    }
+  }
 
   const liveProblems = $derived(
     mergeUniqueProblems(
@@ -392,6 +566,7 @@
     setSelectedNodeId: (id) => {
       selectedNodeId = id
     },
+    getScopeId: () => activeScopeId,
     history,
     announce: announceStatus,
     stopFollowing: handleStopFollowing,
@@ -505,11 +680,12 @@
     else headingEl?.focus()
   })
 
-  // Escape exits fullscreen when no dialog/popover/canvas handler consumed it.
+  // Escape exits fullscreen when no map scope, dialog, popover, or canvas handler consumed it.
   $effect(() => {
     if (!expanded) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (activeMapStack.length > 0) return
       if (
         (event.target instanceof HTMLElement && event.target.closest('dialog')) ||
         document.querySelector('dialog[open]')
@@ -544,7 +720,7 @@
 
   function handleCanvasPointer(point: { x: number; y: number } | null): void {
     if (point === null) clearFlowPointer(automationId)
-    else publishFlowPointer(automationId, point)
+    else publishFlowPointer(automationId, point, activeScopeId)
   }
 
   function handleBack(): void {
@@ -559,6 +735,18 @@
     oncancel()
   }
 
+  function focusNodeAcrossScopes(tid: string): void {
+    const ancestors = mapAncestorIds(graph, tid)
+    const sameScope =
+      ancestors.length === activeMapStack.length &&
+      ancestors.every((id, idx) => activeMapStack[idx] === id)
+    if (!sameScope) {
+      activeMapStack = ancestors
+    }
+    selectedNodeId = tid
+    void tick().then(() => canvasRef?.focusNode(tid))
+  }
+
   function focusProblem(problem: FlowProblem): void {
     pinnedProblem = problem
     const tid = resolveProblemNodeId(
@@ -568,13 +756,13 @@
       compiled.functionNodeMap,
     )
     if (tid && graph.nodes[tid]) {
-      selectedNodeId = tid
-      void tick().then(() => canvasRef?.focusNode(tid))
+      focusNodeAcrossScopes(tid)
     }
   }
 
-  // FR-AUTO-255: jump directly to the first affected node (opening its inspector &
-  // panning it into view), or focus Name / open Rhai & Diagnostics when unanchored.
+  // FR-AUTO-255, FR-AUTO-265: jump directly to the first affected node (expanding
+  // ancestor Map List scopes if needed, opening its inspector, and panning it into view),
+  // or focus Name / open Rhai & Diagnostics when unanchored.
   async function focusFirstIssue(
     problems: readonly FlowProblem[],
     ruleMap: typeof compiled.ruleNodeMap,
@@ -588,9 +776,8 @@
     if (anchored) {
       const tid = resolveProblemNodeId(graph, anchored, ruleMap, fnMap)
       pinnedProblem = anchored
-      selectedNodeId = tid
+      focusNodeAcrossScopes(tid)
       await tick()
-      canvasRef?.focusNode(tid)
       return
     }
     if (missingName) {
@@ -925,14 +1112,19 @@
       focusedErrorEdgeIds={activeErrorScope.edgeIds}
       {collisionNodeIds}
       {selectedNodeId}
+      mapStack={activeMapStack}
       {canEdit}
       {remotePointers}
       {remoteSelections}
+      {remoteViews}
       {followed}
       onselect={(id) => {
         pinnedProblem = null
         selectedNodeId = id
       }}
+      onopenmap={openMapScope}
+      onclosemap={closeMapScope}
+      onjumptoscope={jumpToMapScope}
       onaddstep={actions.handleAddStep}
       onaddtrigger={actions.handleAddTrigger}
       oncreatedropnode={actions.handleCreateDropNode}
@@ -949,7 +1141,7 @@
       onrenameport={actions.handleRenamePort}
       ontidy={actions.handleTidy}
       onpointer={handleCanvasPointer}
-      onview={(view) => publishFlowView(automationId, view)}
+      onview={(view) => publishFlowView(automationId, view, activeScopeId)}
       onstopfollow={handleStopFollowing}
     />
 
@@ -971,14 +1163,16 @@
       onmoveaction={actions.handleMoveAction}
       onrebindvalue={actions.handleRebindValueSource}
       onsetgateop={actions.handleSetGateOp}
+      onopenmap={openMapScope}
+      onclosemap={closeMapScope}
+      onrenamepassinput={actions.handleRenameMapPassInput}
+      onremovepassinput={actions.handleRemoveMapPassInput}
       onrequestvalue={handleRequestValueForPort}
-      onrequestaddstep={(parentLoopId, anchor) =>
-        canvasRef?.openAddStepPalette(parentLoopId, anchor ?? null)}
       ondisconnectedge={actions.handleDisconnectEdge}
       onaddconditiontogate={actions.handleAddConditionToGate}
       onaddsharedtrigger={actions.handleAddSharedTrigger}
       onsplittrigger={actions.handleSplitTrigger}
-      onselectnode={(id) => (selectedNodeId = id)}
+      onselectnode={(id) => focusNodeAcrossScopes(id)}
       onconvertformula={graph.mode === 'formula' ? actions.handleConvertFormula : undefined}
       onclose={() => (selectedNodeId = null)}
     />

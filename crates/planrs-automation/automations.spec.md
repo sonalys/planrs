@@ -1,6 +1,6 @@
 # Document automations Specification
 
-Status: accepted (2026-12-08)
+Status: accepted (2026-12-09)
 
 Scope: automations a document holds: WHEN a trigger fires, IF every
 condition holds, THEN write. What an automation is and how it is stored,
@@ -31,7 +31,7 @@ and status endpoint (`src/controller/automations.rs`, `src/services/planning.rs`
 `flowCanvasPresentation.ts`, `FlowToolbar.svelte`,
 `FlowValuePickerPopover.svelte`, `FlowNodeCard.svelte`, `FlowPort.svelte`,
 `flowCardTypes.ts`, `TransformNodeForm.svelte` + per-category subforms
-`Transform{List,Object,Math,Text,Date,Plugin}Form.svelte`,
+`Transform{List,Object,Math,Text,Date,Plugin,Conditional}Form.svelte`,
 `TransformWiredPortPill.svelte`, `transformFormHelpers.ts`,
 `ValueSourceNodeForm.svelte`, `TemplatePillInput.svelte`,
 `templateRichEditor.ts`),
@@ -1953,10 +1953,10 @@ then they stand as written.
 - **FR-AUTO-244** When rendering the visual flow editor header and cards, the
   system shall omit the `Flow` mode chip next to the `Enabled` toggle in rules
   mode (keeping the `Formula` chip only in formula mode), reveal each deletable
-  card's remove control as a floating button above the card on mouse hover,
-  keyboard focus, or touch press-and-hold (dismissible by Escape or tapping
-  outside) rather than permanently occupying card headers, and display explicit
-  comparison operator wording (`equals`, `does not equal`, `contains`,
+  card's remove control in a borderless neutral trail expanding from under the
+  card on mouse hover, keyboard focus, or touch press-and-hold (dismissible by
+  tapping outside) rather than permanently occupying card headers, and display
+  explicit comparison operator wording (`equals`, `does not equal`, `contains`,
   `greater than`, `greater or equal`, `less than`, `less or equal`, `after`,
   `on or after`, `before`, `on or before`, `is empty`, `is not empty`,
   `equals true`, `equals false`) on condition cards and pickers.
@@ -2072,28 +2072,22 @@ then they stand as written.
   preserving full type schemas (using the same concise type names) in tooltips
   and accessible names, and avoid mid-character clipping or script-side string
   slicing so overflowing single-line labels truncate cleanly with an ellipsis.
-- **FR-AUTO-253** When rendering or editing a `For Each` loop container on the
-  visual flow canvas, the system shall display anchored, non-deletable
-  `Loop Start` (on the left: a `Run` boolean flow output, an `item` output,
-  and dynamically typed per-field or per-column outputs derived from the wired
-  list's item schema without hardcoded shapes) and `Loop End` (on the right: a
-  `Done` boolean flow input) nodes inside the container so authors connect
-  execution flow (`Loop Start` → inner actions → `Loop End`) and item fields
-  directly on the canvas; when opening or hydrating a legacy `For Each`
-  container that lacks start or end nodes, the system shall synthesize both
-  anchored nodes and wire the inner action chain between them.
-- **FR-AUTO-254** When authoring list transformations on the visual flow
-  canvas, the system shall provide a first-class `Map List` transform
-  container (`map_list`) with an outer `List` (`[]any`) input and a
-  dynamically typed outer `Result` (`[]T`) output containing anchored,
-  non-deletable `Map Start` (providing the current item and dynamically typed
-  per-field or per-column outputs derived from the wired list's item schema)
-  and `Map End` (providing an `Output` data input) nodes, supporting pure
-  values and transforms wired between `Map Start` and `Map End` (including an
-  initial direct `Map Start` → `Map End` identity wire and `+` wire splicing),
-  compiling to canonical `<list>.map(|<item>| <body>)` (`FR-AUTO-072`), and
-  persisting in `StoredFlowGraph` as a top-level loop container while
-  rejecting nested loop or map containers.
+- **FR-AUTO-253** (superseded on the visual flow canvas by `FR-AUTO-265`,
+  DR-0087) Previously governed inline `For Each` loop containers on the visual
+  flow canvas; visual list iteration now uses pure `Map List` (`FR-AUTO-261`,
+  `FR-AUTO-262`) paired with `Set Value` (`FR-AUTO-248`, `FR-AUTO-264`).
+- **FR-AUTO-254** (amended by `FR-AUTO-261`, `FR-AUTO-262`, DR-0087) When
+  authoring list transformations on the visual flow canvas, the system shall
+  provide a first-class `Map List` transform block (`map_list`) with an outer
+  `List` (`[]any`) input and a dynamically typed outer `Result` (`[]T`) output
+  containing anchored, non-deletable `Each item` (`loop_start`, providing the
+  current item and dynamically typed per-field or per-column outputs derived
+  from the wired list's item schema) and `Mapped item` (`loop_end`, providing
+  an `Output` data input) nodes, supporting pure values, transforms, and nested
+  `Map List` blocks wired between `Each item` and `Mapped item` (including an
+  initial direct `Each item` → `Mapped item` identity wire and `+` wire
+  splicing), compiling to canonical `<list>.map(|<item>| <body>)`
+  (`FR-AUTO-072`), and persisting in `StoredFlowGraph`.
 - **FR-AUTO-255** When validation problems exist on the visual flow canvas,
   the system shall show each problem in context on the offending node or port
   and inside that node's inspector, keep a single deduplicated list inside
@@ -2140,15 +2134,85 @@ then they stand as written.
   value pills when edited inline), live-updating chip labels on input rename,
   supporting Backspace/Delete and chip removal buttons, preserving legacy
   `ref` and `expr` segments, and operating cleanly in read-only mode.
-- **FR-AUTO-260** When connecting ports on the visual flow canvas, if an output
-  `(fromNodeId, fromPortId)` is already wired to any dynamic input port on a
-  `Compose` block (`field:*`), a `Text template` block (`input:*`), a `Logic Gate`
-  (`in:*`), or a multi-arity `When` (`gate`) port, dropping or connecting that
-  same output onto the dynamic add port (`field:__add__`, `input:__add__`,
-  `in:add`), onto `gate`, or onto the exact same `(toNodeId, toPortId)` shall
-  perform a silent no-op without creating a duplicate port or edge, displaying
-  an error notice, or pushing an undo history entry, while preserving explicit
-  connections of the same output to distinct already-existing named ports.
+- **FR-AUTO-260** (amended by `FR-AUTO-262`, DR-0087) When connecting ports on
+  the visual flow canvas, if an output `(fromNodeId, fromPortId)` is already
+  wired to any dynamic input port on a `Compose` block (`field:*`), a
+  `Text template` block (`input:*`), a `Map List` block (`pass:*`), a
+  `Logic Gate` (`in:*`), or a multi-arity `When` (`gate`) port, dropping or
+  connecting that same output onto the dynamic add port (`field:__add__`,
+  `input:__add__`, `pass:__add__`, `in:add`), onto `gate`, or onto the exact
+  same `(toNodeId, toPortId)` shall perform a silent no-op without creating a
+  duplicate port or edge, displaying an error notice, or pushing an undo
+  history entry, while preserving explicit connections of the same output to
+  distinct already-existing named ports.
+- **FR-AUTO-261** (DR-0087) When rendering and navigating a `Map List` block on
+  the visual flow canvas, the system shall display it on its parent canvas as a
+  compact single-width card (with no inline expanded container box and no
+  picture-in-picture window) showing its input `List`, optional pass-through
+  inputs, inferred `Result` type, a concise summary of its inner steps,
+  aggregated validation badges, and remote teammate avatars when editing
+  inside; expansion shall remain user-initiated and disabled
+  (`aria-disabled="true"` with a tooltip on the disabled top-right expand button
+  and no top error banner) while an empty map's `List` item shape is unknown,
+  and once the item shape is known (or when steps already exist), activating the
+  top-right expand button, double-clicking the card, or pressing `Enter`
+  shall run a shared-element Hero view transition (respecting
+  `prefers-reduced-motion: reduce` with immediate fallback and explicit focus
+  routing) expanding the map into the full canvas stage beside `FlowInspector`;
+  pressing `Escape` (dismissing an open inspector panel first before closing the
+  map scope on the next press), activating `Back` or `Close`, or activating an
+  ancestor item in an accessible breadcrumb trail (`<nav aria-label="Map scope">`)
+  shall step back to the target parent canvas while restoring its saved pan and
+  zoom;
+  `Map List` blocks may nest recursively inside `Map List` up to depth 6 with
+  cycle rejection in `StoredFlowGraph` and automatic non-colliding item aliases
+  during compilation.
+- **FR-AUTO-262** (DR-0087) Inside an expanded `Map List` canvas, the system
+  shall render `Each item` (`loop_start`, acting as a non-deletable Trigger-like
+  entry card exposing `item` and its dynamically typed fields or columns) and
+  `Mapped item` (`loop_end`, non-deletable terminal sink card) on an
+  independent local-coordinate canvas decoupled from the parent card's
+  position, starting compactly side-by-side with `Each item` wired directly to
+  `Mapped item` and automatically expanding left and right neighboring nodes
+  outward to make non-overlapping space whenever an author splices a step via
+  the `+` control on an inner wire; the parent `Map List` card shall provide a
+  persistent
+  `+ Drop input` (`pass:__add__`) port that attaches inline-nameable
+  `pass:<id>` pass-through input ports (deduplicated per `FR-AUTO-260`,
+  auto-pruned when unwired and unreferenced inside, and flagged when unwired
+  while still wired inside), spawning a separate, compact, non-deletable
+  `Input` block (`map_input`) inside the map canvas for each attached input
+  that authors may freely position and wire into inner transforms (compiling in
+  the parent map's enclosing expression scope, including outer nested map
+  items).
+- **FR-AUTO-263** (DR-0087) The visual flow canvas shall provide a first-class
+  pure `If / Else` (`conditional`) transform card with `When` (`bool`),
+  `Then` (`T`), and `Else` (`T`) input ports and a dynamically typed `Result`
+  (`T`) output port, usable both on the root canvas and inside `Map List`,
+  compiling to canonical `if <cond> { <then> } else { <else> }` Rhai so authors
+  can conditionally update matching items in place without filtering away
+  unmatched items.
+- **FR-AUTO-264** (DR-0087) When a `Set` (`Set Value`) action targets an
+  own-page table block (`Handle::is_table_in_page()`), the system shall
+  typecheck the value expression against that table's row record list type
+  (also accepting `[]` and `()` to clear all rows, while refusing views of
+  another page's table or incompatible columns/types), record writes on all
+  column field locations and table membership for conflict analysis, validate
+  each row object up to `MAX_MEMBERS` (1,000), emit `Write::replace_table`, and
+  apply the replacement atomically in `CrdtDocument::write_automation_properties`
+  by updating existing rows `0..min(existing, new)` in place (preserving row
+  IDs and display order), appending new `row` blocks for `existing..new`, and
+  removing surplus rows `new..existing`; `Set Value` on the visual flow canvas
+  shall accept own-page table blocks as targets.
+- **FR-AUTO-265** (DR-0087) The visual flow editor shall omit `For Each` from
+  its node palette, toolbar, wire-drop menus, and canvas rendering (retiring
+  inline loop containers in favor of pure `Map List` → `Set Value` replacement),
+  hydrate legacy rule-only `ForEach` automations into `Map List` → `Set Value`
+  flows when opened, preserve scope-aware `Undo`/`Redo` (`FR-AUTO-256`,
+  navigating to the mutated scope on undo/redo), scope-aware `Fix N issues`
+  navigation (`FR-AUTO-255`), and scope-aware multiplayer presence
+  (`FR-AUTO-235`, filtering pointers by active map scope and marking collapsed
+  `Map List` cards when teammates edit inside).
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -3056,14 +3120,43 @@ by their installation's alias.
   `web/src/lib/models/automations/flowGraph.test.ts` (`canConnectPorts`
   returning `{ ok: true, noop: true }` and `connectPorts` returning the exact
   unchanged graph on duplicate connections to `Compose` `field:__add__`,
-  `Text template` `input:__add__`, `Logic Gate` `in:*`/`in:add`, `When` `gate`,
-  and exact existing port pairs while preserving explicit wiring to distinct
-  named ports like `Math.left` + `Math.right` or `Compose.field:f2`);
+  `Text template` `input:__add__`, `Map List` `pass:__add__`, `Logic Gate`
+  `in:*`/`in:add`, `When` `gate`, and exact existing port pairs while
+  preserving explicit wiring to distinct named ports like `Math.left` +
+  `Math.right` or `Compose.field:f2`);
   `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
   `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
   and `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
   (verifying zero duplicate ports/arrows, zero rejection notice banner, and zero
   redundant undo history entries on duplicate wire drops).
+- `FR-AUTO-261`–`FR-AUTO-265` (DR-0087) —
+  - Rust unit and CRDT tests in
+    `crates/planrs-automation/src/tests/worked_examples.rs` (recursive
+    `map_list` nesting with `map_input` nodes up to `MAX_FLOW_NESTING_DEPTH`,
+    cycle and depth-overflow rejection, `for_each` flow-node rejection, and
+    whole-table `Set` checking, conflict analysis, and `Write::replace_table`
+    execution) and `crates/planrs-crdt/src/tests/tables.rs` (atomic in-place
+    whole-table replacement preserving row IDs, appending new rows, removing
+    surplus rows, clearing with `[]`/`null`, and refusing unknown columns or
+    over-limit rows).
+  - Frontend pure model & round-trip tests in
+    `web/src/lib/models/automations/flowGraph.test.ts` and
+    `web/src/lib/models/automations/flowRoundTrip.test.ts` (compact `Map List`
+    card geometry, shape-gated expand predicate, recursive `Map inside Map`
+    compilation with unique lambda aliases, `+ Drop input` / `map_input`
+    pass-through compilation/deduplication/pruning/diagnostics, pure
+    `If / Else` (`conditional`) transform typing & compilation, whole-table
+    `Set Value` targeting, retiring `for_each` from addable kinds, and legacy
+    `ForEach` hydration to `Map List` → `Set Value`).
+  - Component & Chromium browser tests in
+    `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
+    `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+    `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`,
+    and `web/src/lib/app/workspace/demoWorkspace.test.ts` (Hero expand/collapse,
+    accessible `<nav aria-label="Map scope">` breadcrumbs, `Escape`/`Back` stack
+    pop with camera restore, shape-gated `aria-disabled` Open control, separate
+    pass-through Input blocks, pure `If / Else` wiring, scope-aware
+    Undo/Diagnostics/Presence, and reseeded gallery automations).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/` (every time and duration

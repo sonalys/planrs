@@ -26,6 +26,8 @@ pub const FLOW_SCHEMA_VERSION: u32 = 1;
 pub const MAX_FLOW_NODES: usize = 256;
 pub const MAX_FLOW_EDGES: usize = 512;
 pub const MAX_FLOW_JSON_BYTES: usize = 256 * 1024;
+/// Maximum allowed recursive nesting depth of `map_list` blocks (`FR-AUTO-261`, DR-0087).
+pub const MAX_FLOW_NESTING_DEPTH: usize = 6;
 
 /// One node's manual coordinates on the visual flow canvas (`FR-AUTO-231`,
 /// DR-0076).
@@ -197,7 +199,8 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
     }
 
     let mut node_ids = BTreeSet::new();
-    let mut top_level_loops = BTreeSet::new();
+    let mut map_containers = BTreeSet::new();
+    let mut parent_by_id = BTreeMap::new();
     for node in &mut flow.nodes {
         if !valid_flow_key(&node.id) || !valid_flow_key(&node.kind) {
             return Err(Unread {
@@ -211,6 +214,12 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
                 message: format!("flow holds duplicate node id '{}'", node.id),
             });
         }
+        if node.kind == "for_each" {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow node '{}' uses retired kind 'for_each'", node.id),
+            });
+        }
         if !node.pos.x.is_finite()
             || !node.pos.y.is_finite()
             || !(MIN_UI_COORD..=MAX_UI_COORD).contains(&node.pos.x)
@@ -222,25 +231,22 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
             });
         }
         node.pos = node.pos.normalized();
-        if let Some(pid) = &node.parent_loop_id
-            && (!valid_flow_key(pid) || pid == &node.id)
-        {
-            return Err(Unread {
-                why: NotUnderstood::Damaged,
-                message: format!("flow node '{}' has an invalid parentLoopId", node.id),
-            });
-        }
-        if matches!(node.kind.as_str(), "for_each" | "map_list") {
-            if node.parent_loop_id.is_some() {
+        if let Some(pid) = &node.parent_loop_id {
+            if !valid_flow_key(pid) || pid == &node.id {
                 return Err(Unread {
                     why: NotUnderstood::Damaged,
-                    message: format!(
-                        "flow loop container '{}' cannot be nested inside another loop",
-                        node.id
-                    ),
+                    message: format!("flow node '{}' has an invalid parentLoopId", node.id),
                 });
             }
-            top_level_loops.insert(node.id.clone());
+            parent_by_id.insert(node.id.clone(), pid.clone());
+        } else if matches!(node.kind.as_str(), "loop_start" | "loop_end" | "map_input") {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow node '{}' requires a parentLoopId", node.id),
+            });
+        }
+        if node.kind == "map_list" {
+            map_containers.insert(node.id.clone());
         }
         if !node.data.0.is_object() && !node.data.0.is_null() {
             return Err(Unread {
@@ -250,16 +256,54 @@ pub(super) fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph
         }
     }
     for node in &flow.nodes {
-        if let Some(pid) = &node.parent_loop_id
-            && !top_level_loops.contains(pid)
-        {
+        let Some(first_parent) = &node.parent_loop_id else {
+            continue;
+        };
+        if !map_containers.contains(first_parent) {
             return Err(Unread {
                 why: NotUnderstood::Damaged,
                 message: format!(
-                    "flow node '{}' references invalid parent loop '{pid}'",
+                    "flow node '{}' references invalid parent map '{first_parent}'",
                     node.id
                 ),
             });
+        }
+        // Walk ancestors to refuse cycles and enforce bounded `map_list` nesting
+        // (`FR-AUTO-261`, DR-0087).
+        let mut seen = BTreeSet::new();
+        seen.insert(node.id.as_str());
+        let mut current = first_parent.as_str();
+        let mut ancestors: usize = 0;
+        loop {
+            if !seen.insert(current) {
+                return Err(Unread {
+                    why: NotUnderstood::Damaged,
+                    message: format!("flow node '{}' has a cyclic parentLoopId chain", node.id),
+                });
+            }
+            if !map_containers.contains(current) {
+                return Err(Unread {
+                    why: NotUnderstood::Damaged,
+                    message: format!(
+                        "flow node '{}' references invalid parent map '{current}'",
+                        node.id
+                    ),
+                });
+            }
+            ancestors += 1;
+            if node.kind == "map_list" && ancestors >= MAX_FLOW_NESTING_DEPTH {
+                return Err(Unread {
+                    why: NotUnderstood::Damaged,
+                    message: format!(
+                        "flow map_list '{}' exceeds maximum nesting depth {MAX_FLOW_NESTING_DEPTH}",
+                        node.id
+                    ),
+                });
+            }
+            match parent_by_id.get(current) {
+                Some(next) => current = next.as_str(),
+                None => break,
+            }
         }
     }
 

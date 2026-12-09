@@ -1519,12 +1519,14 @@ fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
     );
 }
 
-// FR-AUTO-254: StoredFlowGraph accepts top-level `map_list` containers with
-// `loop_start`, transform, and `loop_end` children referencing `parentLoopId`,
-// round-trips cleanly through JSON, and rejects nested `map_list`/`for_each`
-// containers as well as children pointing `parentLoopId` at a non-loop node.
+// FR-AUTO-254, FR-AUTO-261, FR-AUTO-262, FR-AUTO-265: StoredFlowGraph accepts
+// recursive `map_list` blocks up to MAX_FLOW_NESTING_DEPTH with `loop_start`,
+// `map_input`, transform, and `loop_end` children referencing `parentLoopId`,
+// round-trips cleanly through JSON, and rejects retired `for_each` nodes,
+// cyclic `parentLoopId` chains, nesting depth > 6, orphan start/end/input
+// nodes, and children pointing `parentLoopId` at a non-map node.
 #[test]
-fn rules_flow_graph_accepts_map_list_and_rejects_nested_loop_containers() {
+fn rules_flow_graph_accepts_nested_map_list_and_rejects_retired_or_invalid_nesting() {
     const DOC: &str = "0190a000-0000-7000-8000-000000000001";
     const TAGS: &str = "0190a000-0000-7000-8000-000000000010";
     const UPPER_TAGS: &str = "0190a000-0000-7000-8000-000000000011";
@@ -1582,33 +1584,44 @@ fn rules_flow_graph_accepts_map_list_and_rejects_nested_loop_containers() {
                     "id": "m1",
                     "kind": "map_list",
                     "pos": { "x": 300, "y": 140 },
-                    "data": { "itemName": "item", "bodyNodeIds": ["m1_start", "m1_tx", "m1_end"] }
+                    "data": {
+                        "itemName": "item",
+                        "bodyNodeIds": ["m1_tx"],
+                        "passInputs": [{ "id": "p1", "key": "prefix" }]
+                    }
                 },
                 {
                     "id": "m1_start",
                     "kind": "loop_start",
-                    "pos": { "x": 320, "y": 180 },
+                    "pos": { "x": 40, "y": 80 },
                     "parentLoopId": "m1",
                     "data": {}
                 },
                 {
+                    "id": "m1_in1",
+                    "kind": "map_input",
+                    "pos": { "x": 40, "y": 240 },
+                    "parentLoopId": "m1",
+                    "data": { "inputId": "p1" }
+                },
+                {
                     "id": "m1_tx",
                     "kind": "transform",
-                    "pos": { "x": 540, "y": 180 },
+                    "pos": { "x": 320, "y": 80 },
                     "parentLoopId": "m1",
                     "data": { "config": { "kind": "string_op", "op": "upper" } }
                 },
                 {
                     "id": "m1_end",
                     "kind": "loop_end",
-                    "pos": { "x": 760, "y": 180 },
+                    "pos": { "x": 600, "y": 80 },
                     "parentLoopId": "m1",
                     "data": {}
                 },
                 {
                     "id": "n_set",
                     "kind": "set",
-                    "pos": { "x": 1020, "y": 140 },
+                    "pos": { "x": 620, "y": 140 },
                     "data": { "target": { "doc": DOC, "property": UPPER_TAGS } }
                 }
             ],
@@ -1624,60 +1637,69 @@ fn rules_flow_graph_accepts_map_list_and_rejects_nested_loop_containers() {
 
     let parsed = parse_with(&valid, DOC, &lookup).unwrap();
     let parsed_flow = parsed.flow.as_ref().expect("map_list flow parsed");
-    assert_eq!(parsed_flow.nodes.len(), 7);
+    assert_eq!(parsed_flow.nodes.len(), 8);
     assert_eq!(parsed_flow.nodes[2].kind, "map_list");
-    assert_eq!(parsed_flow.nodes[2].parent_loop_id, None);
-    assert_eq!(parsed_flow.nodes[3].kind, "loop_start");
-    assert_eq!(parsed_flow.nodes[3].parent_loop_id.as_deref(), Some("m1"));
-    assert_eq!(parsed_flow.nodes[4].kind, "transform");
+    assert_eq!(parsed_flow.nodes[4].kind, "map_input");
     assert_eq!(parsed_flow.nodes[4].parent_loop_id.as_deref(), Some("m1"));
-    assert_eq!(parsed_flow.nodes[5].kind, "loop_end");
-    assert_eq!(parsed_flow.nodes[5].parent_loop_id.as_deref(), Some("m1"));
     analyze(&parsed).unwrap();
 
-    // JSON round-trip preserves map_list and child parentLoopId links identically.
+    // JSON round-trip preserves map_list, map_input, and parentLoopId links identically.
     let mut roundtrip = valid.clone();
     roundtrip["flow"] = serde_json::to_value(parsed_flow).unwrap();
     let reparsed = parse_with(&roundtrip, DOC, &lookup).unwrap();
     assert_eq!(reparsed.flow.as_ref(), Some(parsed_flow));
 
-    // Nested map_list inside map_list fails validation.
-    let mut nested_map_in_map = valid.clone();
-    nested_map_in_map["flow"]["nodes"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "id": "m_nested",
+    // FR-AUTO-261: Recursive map_list inside map_list up to depth 6 succeeds.
+    let mut deep = valid.clone();
+    let nodes = deep["flow"]["nodes"].as_array_mut().unwrap();
+    for depth in 2..=6 {
+        let id = format!("m{depth}");
+        let parent = format!("m{}", depth - 1);
+        nodes.push(json!({
+            "id": id,
             "kind": "map_list",
-            "pos": { "x": 540, "y": 260 },
-            "parentLoopId": "m1",
-            "data": {}
+            "pos": { "x": 320, "y": 240 },
+            "parentLoopId": parent,
+            "data": { "itemName": format!("item{depth}"), "bodyNodeIds": [] }
         }));
-    assert_eq!(
-        unread(&nested_map_in_map).unwrap().why,
-        planrs_richtext::expression::NotUnderstood::Damaged
-    );
+    }
+    assert!(parse_with(&deep, DOC, &lookup).is_ok());
 
-    // Nested for_each inside map_list fails validation.
-    let mut nested_loop_in_map = valid.clone();
-    nested_loop_in_map["flow"]["nodes"]
+    // Depth 7 exceeds MAX_FLOW_NESTING_DEPTH and fails validation.
+    let mut too_deep = deep;
+    too_deep["flow"]["nodes"]
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id": "l_nested",
-            "kind": "for_each",
-            "pos": { "x": 540, "y": 260 },
-            "parentLoopId": "m1",
+            "id": "m7",
+            "kind": "map_list",
+            "pos": { "x": 320, "y": 240 },
+            "parentLoopId": "m6",
             "data": {}
         }));
     assert_eq!(
-        unread(&nested_loop_in_map).unwrap().why,
+        unread(&too_deep).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Damaged
     );
 
-    // Nested for_each and nested map_list inside a top-level for_each both fail validation.
-    let mut with_top_loop = valid.clone();
-    with_top_loop["flow"]["nodes"]
+    // Cyclic parentLoopId chain (m1 -> m2 -> m1) fails validation.
+    let mut cyclic = valid.clone();
+    cyclic["flow"]["nodes"][2]["parentLoopId"] = json!("m2");
+    cyclic["flow"]["nodes"].as_array_mut().unwrap().push(json!({
+        "id": "m2",
+        "kind": "map_list",
+        "pos": { "x": 320, "y": 240 },
+        "parentLoopId": "m1",
+        "data": {}
+    }));
+    assert_eq!(
+        unread(&cyclic).unwrap().why,
+        planrs_richtext::expression::NotUnderstood::Damaged
+    );
+
+    // FR-AUTO-265: Retired `for_each` flow node fails validation.
+    let mut with_for_each = valid.clone();
+    with_for_each["flow"]["nodes"]
         .as_array_mut()
         .unwrap()
         .push(json!({
@@ -1686,45 +1708,227 @@ fn rules_flow_graph_accepts_map_list_and_rejects_nested_loop_containers() {
             "pos": { "x": 300, "y": 420 },
             "data": {}
         }));
-    let mut nested_loop_in_loop = with_top_loop.clone();
-    nested_loop_in_loop["flow"]["nodes"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "id": "l2",
-            "kind": "for_each",
-            "pos": { "x": 340, "y": 460 },
-            "parentLoopId": "l1",
-            "data": {}
-        }));
     assert_eq!(
-        unread(&nested_loop_in_loop).unwrap().why,
+        unread(&with_for_each).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Damaged
     );
 
-    let mut nested_map_in_loop = with_top_loop;
-    nested_map_in_loop["flow"]["nodes"]
+    // Orphan map_input without parentLoopId fails validation.
+    let mut orphan_input = valid.clone();
+    orphan_input["flow"]["nodes"]
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id": "m2",
-            "kind": "map_list",
-            "pos": { "x": 340, "y": 460 },
-            "parentLoopId": "l1",
-            "data": {}
+            "id": "orphan_in",
+            "kind": "map_input",
+            "pos": { "x": 40, "y": 40 },
+            "data": { "inputId": "p1" }
         }));
     assert_eq!(
-        unread(&nested_map_in_loop).unwrap().why,
+        unread(&orphan_input).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Damaged
     );
 
-    // Child node pointing parentLoopId at a non-loop node fails validation.
-    let mut non_loop_parent = valid;
-    non_loop_parent["flow"]["nodes"][4]["parentLoopId"] = json!("n2");
+    // Child node pointing parentLoopId at a non-map node fails validation.
+    let mut non_map_parent = valid;
+    non_map_parent["flow"]["nodes"][5]["parentLoopId"] = json!("n2");
     assert_eq!(
-        unread(&non_loop_parent).unwrap().why,
+        unread(&non_map_parent).unwrap().why,
         planrs_richtext::expression::NotUnderstood::Damaged
     );
+}
+
+// FR-AUTO-264 (DR-0087): `Set` targeting an own-page table typechecks against the
+// table's row record list type, allows same-rule in-place replacement (including
+// conditional `if` inside `.map(...)`), records all column + membership writes,
+// emits `Write::replace_table`, accepts `[]`/`()`, and refuses incompatible shapes.
+#[test]
+fn whole_table_set_checks_and_emits_replace_table_writes() {
+    const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
+    const TABLE: &str = "0190a000-0000-7000-8000-000000000020";
+    const COL_TITLE: &str = "0190a000-0000-7000-8000-000000000021";
+    const COL_SCORE: &str = "0190a000-0000-7000-8000-000000000022";
+    const PROP_TRIGGER: &str = "0190a000-0000-7000-8000-000000000023";
+
+    let col_title_key = format!("v_col_{}", COL_TITLE.replace('-', "_"));
+    let col_score_key = format!("v_col_{}", COL_SCORE.replace('-', "_"));
+    let table_handle = Handle::List {
+        block: TABLE.to_owned(),
+        in_page: true,
+        fields: BTreeMap::from([
+            (
+                col_title_key.clone(),
+                Slot {
+                    name: COL_TITLE.to_owned(),
+                    document: None,
+                    block: None,
+                    path: Vec::new(),
+                    value_type: Some(ValueType::String),
+                    item_type: None,
+                    typed: true,
+                },
+            ),
+            (
+                col_score_key.clone(),
+                Slot {
+                    name: COL_SCORE.to_owned(),
+                    document: None,
+                    block: None,
+                    path: Vec::new(),
+                    value_type: Some(ValueType::Integer),
+                    item_type: None,
+                    typed: true,
+                },
+            ),
+        ]),
+        source: Some(json!({
+            "kind": "table",
+            "label": "Scores",
+            "fields": {
+                col_title_key.clone(): "Title",
+                col_score_key.clone(): "Score"
+            }
+        })),
+    };
+    let lookup = |value: &planrs_richtext::expression::ValueNode| {
+        use planrs_richtext::expression::ValueAt;
+        if value.doc != PAGE {
+            return Lookup::Gone;
+        }
+        match &value.at {
+            ValueAt::Block { block } if block == TABLE => Lookup::Found(table_handle.clone()),
+            ValueAt::Property { property } if property == PROP_TRIGGER => Lookup::Found(
+                property_handle("Boost", None, &json!({ "type": "boolean", "value": true })),
+            ),
+            _ => Lookup::Gone,
+        }
+    };
+
+    let mut auto = model::read_rules(&json!({
+        "name": "Double low scores",
+        "rules": [{
+            "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{TABLE}\"/>.changed</expression>"),
+            "if": [],
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE, "block": TABLE } },
+                "value": format!(
+                    "<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{TABLE}\"/>.map(|row| if row.<column id=\"{COL_SCORE}\"/> &lt; 50 {{ row + #{{ <column id=\"{COL_SCORE}\"/>: row.<column id=\"{COL_SCORE}\"/> * 2 }} }} else {{ row }})</expression>"
+                )
+            }]
+        }]
+    }))
+    .unwrap();
+    resolve(&mut auto, PAGE, &lookup);
+    let analysis = analyze(&auto).unwrap();
+    let members_loc = Location {
+        list: Some(TABLE.to_owned()),
+        ..Location::property(None, String::new())
+    };
+    assert!(analysis.writes.contains(&members_loc));
+    assert!(conflicts("boost-scores", &auto, &[]).is_empty());
+
+    let table_name = auto
+        .context
+        .iter()
+        .find_map(|(k, h)| (h.table_block() == Some(TABLE)).then(|| k.clone()))
+        .unwrap();
+    let row_slot = |row_id: &str, col: &str, vt: ValueType| Slot {
+        name: col.to_owned(),
+        document: None,
+        block: Some(row_id.to_owned()),
+        path: Vec::new(),
+        value_type: Some(vt),
+        item_type: None,
+        typed: true,
+    };
+    let members = Members::from([(
+        table_name,
+        vec![
+            BTreeMap::from([
+                (
+                    col_title_key.clone(),
+                    row_slot("r1", COL_TITLE, ValueType::String),
+                ),
+                (
+                    col_score_key.clone(),
+                    row_slot("r1", COL_SCORE, ValueType::Integer),
+                ),
+            ]),
+            BTreeMap::from([
+                (col_title_key, row_slot("r2", COL_TITLE, ValueType::String)),
+                (col_score_key, row_slot("r2", COL_SCORE, ValueType::Integer)),
+            ]),
+        ],
+    )]);
+    let stored = BTreeMap::from([
+        (
+            row_slot("r1", COL_TITLE, ValueType::String).location(),
+            json!({ "type": "string", "value": "Alpha" }),
+        ),
+        (
+            row_slot("r1", COL_SCORE, ValueType::Integer).location(),
+            json!({ "type": "integer", "value": 20 }),
+        ),
+        (
+            row_slot("r2", COL_TITLE, ValueType::String).location(),
+            json!({ "type": "string", "value": "Beta" }),
+        ),
+        (
+            row_slot("r2", COL_SCORE, ValueType::Integer).location(),
+            json!({ "type": "integer", "value": 80 }),
+        ),
+    ]);
+    let Outcome::Rules { writes, .. } = run_in(
+        &auto,
+        &stored,
+        &BTreeMap::new(),
+        &members,
+        &members,
+        &Fired::Rules { rules: vec![0] },
+        0,
+    )
+    .unwrap() else {
+        panic!("expected Outcome::Rules");
+    };
+    assert_eq!(
+        writes,
+        vec![Write {
+            document: None,
+            block: Some(TABLE.into()),
+            property: String::new(),
+            value: Some(json!([
+                {
+                    COL_TITLE: { "type": "string", "value": "Alpha" },
+                    COL_SCORE: { "type": "integer", "value": 40 }
+                },
+                {
+                    COL_TITLE: { "type": "string", "value": "Beta" },
+                    COL_SCORE: { "type": "integer", "value": 80 }
+                }
+            ])),
+            append_entry: false,
+            replace_checklist: false,
+            replace_table: true,
+        }]
+    );
+
+    // Wrong list element type is refused when setting a table.
+    let mut bad_set = model::read_rules(&json!({
+        "name": "Bad table set",
+        "rules": [{
+            "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" property=\"{PROP_TRIGGER}\"/>.changed</expression>"),
+            "if": [],
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": PAGE, "block": TABLE } },
+                "value": "<expression v=\"1\">[&quot;plain&quot;]</expression>"
+            }]
+        }]
+    }))
+    .unwrap();
+    resolve(&mut bad_set, PAGE, &lookup);
+    assert!(analyze(&bad_set).is_err());
 }
 
 // FR-AUTO-131, FR-AUTO-132, FR-AUTO-133, FR-AUTO-021: shape-2 RuleAction::Call checks
@@ -2372,6 +2576,7 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
             value: Some(json!({ "label": "Follow up", "checked": false })),
             append_entry: true,
             replace_checklist: false,
+            replace_table: false,
         }]
     );
 
@@ -2520,6 +2725,7 @@ fn rules_append_to_checklist_checks_entry_shape_and_runs() {
             ])),
             append_entry: false,
             replace_checklist: true,
+            replace_table: false,
         }]
     );
 

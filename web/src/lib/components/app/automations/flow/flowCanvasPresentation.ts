@@ -7,21 +7,18 @@ import {
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 import {
   compactTypeLabel,
-  compareNodeIds,
   effectiveActionTarget,
   type FlowGraph,
   type FlowNode,
-  type ForEachNode,
-  findLoopEndNode,
-  findLoopStartNode,
   flowTypeLabel,
   incomingDataEdge,
   isLoopContainerNode,
   loopContainerItemName,
-  type MapListNode,
   mapListDefaultLabel,
   nodeSummary,
+  resolveMapInputType,
   resolveValueSourceType,
+  summarizeMapListChain,
   targetDisplayName,
   valueSourceDisplayLabel,
 } from '@/lib/models/automations/flowGraph'
@@ -44,58 +41,12 @@ export function problemSummary(
   return messages.length > 0 ? messages.join(' • ') : null
 }
 
-export function containerInnerChildren(
-  graph: FlowGraph,
-  container: ForEachNode | MapListNode,
-): FlowNode[] {
-  const ordered: FlowNode[] = []
-  const seen = new Set<string>()
-  const pushNode = (node: FlowNode | undefined) => {
-    if (
-      !node ||
-      node.parentLoopId !== container.id ||
-      isLoopContainerNode(node)
-    )
-      return
-    if (seen.has(node.id)) return
-    seen.add(node.id)
-    ordered.push(node)
-  }
-
-  pushNode(findLoopStartNode(graph, container.id))
-  for (const node of Object.values(graph.nodes)
-    .filter(
-      (n) =>
-        n.parentLoopId === container.id &&
-        n.kind === 'value_source' &&
-        !container.bodyNodeIds.includes(n.id),
-    )
-    .sort((a, b) => compareNodeIds(a.id, b.id))) {
-    pushNode(node)
-  }
-  for (const bid of container.bodyNodeIds) {
-    pushNode(graph.nodes[bid])
-  }
-  for (const node of Object.values(graph.nodes)
-    .filter(
-      (n) =>
-        n.parentLoopId === container.id &&
-        n.kind !== 'loop_start' &&
-        n.kind !== 'loop_end' &&
-        !isLoopContainerNode(n),
-    )
-    .sort((a, b) => compareNodeIds(a.id, b.id))) {
-    pushNode(node)
-  }
-  pushNode(findLoopEndNode(graph, container.id))
-  return ordered
-}
-
 export function isDeletableNode(graph: FlowGraph, node: FlowNode): boolean {
   if (
     node.kind === 'formula_source' ||
     node.kind === 'loop_start' ||
-    node.kind === 'loop_end'
+    node.kind === 'loop_end' ||
+    node.kind === 'map_input'
   ) {
     return false
   }
@@ -109,15 +60,17 @@ export function isDeletableNode(graph: FlowGraph, node: FlowNode): boolean {
 }
 
 export function cardCategory(
-  graph: FlowGraph,
+  _graph: FlowGraph,
   node: FlowNode,
 ): FlowCardCategory {
   switch (node.kind) {
     case 'trigger':
+    case 'loop_start':
       return 'trigger'
     case 'formula_source':
       return 'formula'
     case 'value_source':
+    case 'map_input':
       return 'value_source'
     case 'condition':
       return 'condition'
@@ -127,13 +80,8 @@ export function cardCategory(
       return node.config.kind === 'plugin_query' ? 'plugin' : 'transform'
     case 'map_list':
       return 'transform'
-    case 'for_each':
-      return 'loop'
-    case 'loop_start':
     case 'loop_end':
-      return graph.nodes[node.parentLoopId]?.kind === 'map_list'
-        ? 'map_anchor'
-        : 'loop_anchor'
+      return 'map_anchor'
     case 'set':
     case 'append':
       return 'action'
@@ -152,7 +100,7 @@ export function cardVariant(node: FlowNode): 'standard' | 'value' | 'gate' {
   return 'standard'
 }
 
-export function cardIcon(graph: FlowGraph, node: FlowNode): FlowIconName {
+export function cardIcon(_graph: FlowGraph, node: FlowNode): FlowIconName {
   switch (node.kind) {
     case 'trigger':
       return node.events.some((e) => e.kind === 'schedule')
@@ -162,6 +110,8 @@ export function cardIcon(graph: FlowGraph, node: FlowNode): FlowIconName {
       return 'formula'
     case 'value_source':
       return node.value?.kind === 'template' ? 'text' : 'value'
+    case 'map_input':
+      return 'value'
     case 'condition':
       return 'condition'
     case 'logic_gate':
@@ -169,21 +119,19 @@ export function cardIcon(graph: FlowGraph, node: FlowNode): FlowIconName {
     case 'transform':
       return node.config.kind === 'plugin_query'
         ? 'plugin'
-        : node.config.kind === 'date_calc'
-          ? 'schedule'
-          : node.config.kind === 'string_op'
-            ? 'text'
-            : 'transform'
+        : node.config.kind === 'conditional'
+          ? 'condition'
+          : node.config.kind === 'date_calc'
+            ? 'schedule'
+            : node.config.kind === 'string_op'
+              ? 'text'
+              : 'transform'
     case 'map_list':
       return 'transform'
-    case 'for_each':
-      return 'loop'
     case 'loop_start':
       return 'play'
     case 'loop_end':
-      return graph.nodes[node.parentLoopId]?.kind === 'map_list'
-        ? 'transform'
-        : 'loop'
+      return 'transform'
     case 'set':
       return 'set'
     case 'append':
@@ -193,7 +141,7 @@ export function cardIcon(graph: FlowGraph, node: FlowNode): FlowIconName {
   }
 }
 
-export function nodeKindLabel(graph: FlowGraph, node: FlowNode): string {
+export function nodeKindLabel(_graph: FlowGraph, node: FlowNode): string {
   switch (node.kind) {
     case 'trigger':
       return 'Trigger'
@@ -201,6 +149,8 @@ export function nodeKindLabel(graph: FlowGraph, node: FlowNode): string {
       return 'Formula'
     case 'value_source':
       return node.value?.kind === 'template' ? 'Template' : 'Value'
+    case 'map_input':
+      return 'Input'
     case 'condition':
       return 'Condition'
     case 'logic_gate':
@@ -208,39 +158,35 @@ export function nodeKindLabel(graph: FlowGraph, node: FlowNode): string {
     case 'transform':
       return node.config.kind === 'plugin_query'
         ? 'Plugin Query'
-        : node.config.kind === 'filter_rows'
-          ? 'Filter'
-          : node.config.kind === 'column_aggregate'
-            ? 'Aggregate'
-            : node.config.kind === 'list_item'
-              ? 'List Item'
-              : node.config.kind === 'object_transform'
-                ? node.config.mode === 'extract'
-                  ? 'Unpack'
-                  : node.config.mode === 'list'
-                    ? 'Compose List'
-                    : node.config.mode === 'merge'
-                      ? 'Update Object'
-                      : 'Compose Object'
-                : node.config.kind === 'math'
-                  ? 'Math'
-                  : node.config.kind === 'date_calc'
-                    ? 'Date'
-                    : node.config.kind === 'string_op'
-                      ? 'Text'
-                      : 'Expression'
+        : node.config.kind === 'conditional'
+          ? 'If / Else'
+          : node.config.kind === 'filter_rows'
+            ? 'Filter'
+            : node.config.kind === 'column_aggregate'
+              ? 'Aggregate'
+              : node.config.kind === 'list_item'
+                ? 'List Item'
+                : node.config.kind === 'object_transform'
+                  ? node.config.mode === 'extract'
+                    ? 'Unpack'
+                    : node.config.mode === 'list'
+                      ? 'Compose List'
+                      : node.config.mode === 'merge'
+                        ? 'Update Object'
+                        : 'Compose Object'
+                  : node.config.kind === 'math'
+                    ? 'Math'
+                    : node.config.kind === 'date_calc'
+                      ? 'Date'
+                      : node.config.kind === 'string_op'
+                        ? 'Text'
+                        : 'Expression'
     case 'map_list':
       return 'Map List'
-    case 'for_each':
-      return 'For Each'
     case 'loop_start':
-      return graph.nodes[node.parentLoopId]?.kind === 'map_list'
-        ? 'Map Start'
-        : 'Loop Start'
+      return 'Map Input'
     case 'loop_end':
-      return graph.nodes[node.parentLoopId]?.kind === 'map_list'
-        ? 'Map End'
-        : 'Loop End'
+      return 'Map Output'
     case 'set':
       return 'Set Value'
     case 'append':
@@ -275,6 +221,14 @@ export function nodeTitle(
       return 'Auto-watched Inputs'
     case 'value_source':
       return valueSourceDisplayLabel(node, values, graph)
+    case 'map_input': {
+      const parent = graph.nodes[node.parentLoopId]
+      const pass =
+        parent?.kind === 'map_list'
+          ? parent.passInputs?.find((p) => p.id === node.inputId)
+          : undefined
+      return pass?.key.trim() || node.inputId
+    }
     case 'condition':
       return 'Condition'
     case 'logic_gate':
@@ -295,16 +249,10 @@ export function nodeTitle(
       return node.label?.trim() || nodeKindLabel(graph, node)
     case 'map_list':
       return mapListDefaultLabel(node, values, graph)
-    case 'for_each':
-      return `Each ${node.item || 'item'}`
     case 'loop_start':
-      return graph.nodes[node.parentLoopId]?.kind === 'map_list'
-        ? 'Map Start'
-        : 'Loop Start'
+      return 'Each item'
     case 'loop_end':
-      return graph.nodes[node.parentLoopId]?.kind === 'map_list'
-        ? 'Map End'
-        : 'Loop End'
+      return 'Mapped item'
     case 'set':
       return 'Set Value'
     case 'append':
@@ -345,6 +293,9 @@ export function cardSummary(
     const raw = title === 'Trigger' ? nodeSummary(node, values, graph) : title
     return raw.replace(/^When\s+/, '')
   }
+  if (node.kind === 'map_list') {
+    return mapListDefaultLabel(node, values, graph)
+  }
   if (node.kind === 'loop_start') {
     const parent = graph.nodes[node.parentLoopId]
     const itemName = isLoopContainerNode(parent)
@@ -352,9 +303,11 @@ export function cardSummary(
       : 'item'
     return `Each ${itemName}`
   }
+  if (node.kind === 'map_input') {
+    return nodeTitle(graph, values, node)
+  }
   if (node.kind === 'loop_end') {
-    const parent = graph.nodes[node.parentLoopId]
-    return parent?.kind === 'map_list' ? 'Mapped item' : 'Done'
+    return 'Mapped item'
   }
   if (node.kind === 'set' || node.kind === 'append') {
     const parentLoop = node.parentLoopId
@@ -461,6 +414,15 @@ export function dataTypeAccentVars(typeName?: string): {
   }
 }
 
+export function cardMapSummary(
+  graph: FlowGraph,
+  values: ExpressionValues,
+  node: FlowNode,
+): string | null {
+  if (node.kind !== 'map_list') return null
+  return summarizeMapListChain(node, graph, values)
+}
+
 export function cardValueTypeName(
   graph: FlowGraph,
   values: ExpressionValues,
@@ -469,6 +431,9 @@ export function cardValueTypeName(
 ): string | null {
   if (node.kind === 'value_source') {
     return resolveValueSourceType(node, graph, values, catalog).type
+  }
+  if (node.kind === 'map_input') {
+    return resolveMapInputType(node.parentLoopId, node.inputId, graph, values, catalog).type
   }
   return null
 }

@@ -757,11 +757,167 @@
 .flow-canvas-shell {
   position: relative;
   display: flex;
+  flex-direction: column;
   min-inline-size: 0;
   min-block-size: 0;
   overflow: clip;
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* FR-AUTO-261: Hero-expanded Map List scope bar & accessible breadcrumbs (`breadcrumbs` guide) */
+.flow-map-scope-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 40px;
+  padding: 6px 12px;
+  border-bottom: 1px solid
+    color-mix(in oklab, var(--flow-cat-transform) 35%, var(--border));
+  background: color-mix(in oklab, var(--flow-cat-transform-bg) 50%, var(--page));
+  z-index: var(--z-sticky);
+}
+
+.flow-map-scope-back,
+.flow-map-scope-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.flow-map-scope-close {
+  padding: 2px;
+}
+
+.flow-map-scope-back:focus-visible,
+.flow-map-scope-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .flow-map-scope-back:hover,
+  .flow-map-scope-close:hover {
+    background: var(--hover);
+  }
+}
+
+.flow-map-breadcrumbs {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.flow-map-breadcrumbs ol {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 2px 0;
+  list-style: none;
+}
+
+.flow-map-breadcrumbs li {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.flow-map-breadcrumbs li + li::before {
+  content: "›" / "";
+  margin-inline: 4px;
+  color: var(--muted);
+  font-weight: 600;
+  user-select: none;
+}
+
+.flow-map-crumb {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 24px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.flow-map-crumb:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  button.flow-map-crumb:hover {
+    background: color-mix(in oklab, var(--flow-cat-transform) 12%, var(--page));
+    color: var(--text);
+  }
+}
+
+.flow-map-crumb.current,
+.flow-map-crumb[aria-current="page"] {
+  color: var(--text);
+  font-weight: 700;
+  cursor: default;
+}
+
+.flow-map-scope-type {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid
+    color-mix(in oklab, var(--flow-cat-transform) 40%, var(--border));
+  border-radius: var(--radius-pill);
+  background: var(--page);
+  color: var(--flow-cat-transform);
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* FR-AUTO-261: Same-document Hero View Transition (`same-document-transitions` guide) */
+::view-transition-group(map-scope-hero) {
+  animation-duration: 240ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+::view-transition-old(map-scope-hero),
+::view-transition-new(map-scope-hero) {
+  height: 100%;
+  overflow: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(map-scope-hero),
+  ::view-transition-old(map-scope-hero),
+  ::view-transition-new(map-scope-hero) {
+    animation: none;
+  }
 }
 
 .flow-canvas-surface {
@@ -1129,6 +1285,10 @@
   transform: translateX(-50%);
 }
 
+.flow-canvas-shell.in-map-scope .flow-following-banner {
+  top: 52px;
+}
+
 .flow-following-stop {
   padding: 2px 8px;
   border: 1px solid rgb(255 255 255 / 0.55);
@@ -1209,10 +1369,6 @@
   pointer-events: none;
 }
 
-.flow-loop-container > .flow-remote-ring {
-  border-radius: calc(var(--radius-xl) + 3px + var(--ring, 0) * 3px);
-}
-
 .flow-remote-selectors {
   position: absolute;
   left: 0;
@@ -1263,7 +1419,10 @@
 
 /* Coarse pointers (touch): enlarge interactive target sizes & hide keyboard keycaps (FR-CANVAS-216) */
 @media (pointer: coarse) {
-  .flow-tool-btn {
+  .flow-tool-btn,
+  .flow-map-scope-back,
+  .flow-map-scope-close,
+  .flow-map-crumb {
     min-inline-size: 36px;
     min-block-size: 36px;
     width: auto;
@@ -1292,11 +1451,20 @@
 
   .flow-controls-island,
   .flow-palette-popover,
-  .flow-pill {
+  .flow-pill,
+  .flow-map-scope-bar,
+  .flow-map-scope-back,
+  .flow-map-scope-close,
+  .flow-map-scope-type {
     border-color: ButtonText;
     background-color: Canvas;
     color: CanvasText;
     box-shadow: none;
+  }
+
+  .flow-map-crumb[aria-current="page"] {
+    text-decoration: underline;
+    color: CanvasText;
   }
 
   .flow-tool-btn[aria-pressed="true"] {

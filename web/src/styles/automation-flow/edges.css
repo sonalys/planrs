@@ -1,4 +1,4 @@
-/* SVG edge layer: above For-Each backdrop (z: auto), strictly below ports (z: 6) and node cards (z: 4+) */
+/* SVG edge layer: strictly below ports (z: 6) and node cards (z: 4+) */
 .flow-edges-svg {
   display: block;
   position: absolute;
@@ -251,6 +251,10 @@
   border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
   background: var(--page);
   color: var(--text);
+}
+
+.flow-canvas-shell.in-map-scope .flow-wire-notice {
+  top: 52px;
 }
 
 /* Motion: transitions only when motion is not reduced */

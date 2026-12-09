@@ -3,11 +3,13 @@ import type { DslType } from '@/lib/models/automations/automations'
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 import {
   edgeSourceSlot,
+  effectivePortSlot,
   effectiveTransformSource,
   type FlowGraph,
   type FlowNode,
   fieldTypeOnListOrRecord,
   incomingDataEdge,
+  loopContainerItemName,
   mapListDefaultLabel,
   type ObjectTransformField,
   resolvePortOutputType,
@@ -65,20 +67,37 @@ export function resolveWiredTransformPort(
     (slot
       ? resolveSlotValueType(slot, graph, values, catalog)
       : { type: 'any' as const })
-  const label =
-    fromNode.kind === 'value_source'
-      ? valueSourceDisplayLabel(fromNode, values, graph)
-      : fromNode.kind === 'transform'
-        ? fromNode.label?.trim() ||
-          transformDefaultLabel(fromNode, values, graph)
-        : fromNode.kind === 'map_list'
-          ? mapListDefaultLabel(fromNode, values, graph)
-          : fromNode.kind === 'call'
-            ? fromNode.as.trim() ||
-              `${fromNode.pluginAlias}.${fromNode.functionName}`
-            : slot
-              ? slotShortSummary(slot, values, graph)
-              : edge.fromNodeId
+  let label: string
+  if (fromNode.kind === 'value_source') {
+    label = valueSourceDisplayLabel(fromNode, values, graph)
+  } else if (fromNode.kind === 'transform') {
+    label =
+      fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+  } else if (fromNode.kind === 'map_list') {
+    label = mapListDefaultLabel(fromNode, values, graph)
+  } else if (fromNode.kind === 'map_input') {
+    const parent = graph.nodes[fromNode.parentLoopId]
+    const pass =
+      parent?.kind === 'map_list'
+        ? (parent.passInputs ?? []).find((p) => p.id === fromNode.inputId)
+        : undefined
+    label = pass?.key.trim() || fromNode.inputId
+  } else if (fromNode.kind === 'loop_start') {
+    const parent = graph.nodes[fromNode.parentLoopId]
+    const itemName =
+      parent?.kind === 'map_list' ? loopContainerItemName(parent) : 'item'
+    label =
+      slot && slot.kind === 'ref'
+        ? slotShortSummary(slot, values, graph)
+        : itemName
+  } else if (fromNode.kind === 'call') {
+    label =
+      fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`
+  } else if (slot) {
+    label = slotShortSummary(slot, values, graph)
+  } else {
+    label = edge.fromNodeId
+  }
   return {
     edgeId: edge.id,
     fromNodeId: edge.fromNodeId,
@@ -95,16 +114,40 @@ export function fieldsOfTransformSource(
   catalog: PluginCatalog | null,
 ): SourceFieldOption[] {
   if (!source) return []
-  // Unwrap filter_rows transform (including wired sources) to find underlying table/checklist block.
+  // Unwrap filter_rows and loop_item (Map List item) to find underlying table/checklist block.
   let rootRef: ValueRef | null = source
   const seen = new Set<string>()
-  while (rootRef?.kind === 'transform_output' && !seen.has(rootRef.nodeId)) {
-    seen.add(rootRef.nodeId)
-    const upstream: FlowNode | undefined = graph.nodes[rootRef.nodeId]
-    rootRef =
-      upstream?.kind === 'transform' && upstream.config.kind === 'filter_rows'
-        ? effectiveTransformSource(graph, upstream)
-        : null
+  while (rootRef) {
+    if (rootRef.kind === 'transform_output' && !seen.has(rootRef.nodeId)) {
+      seen.add(rootRef.nodeId)
+      const upstream: FlowNode | undefined = graph.nodes[rootRef.nodeId]
+      rootRef =
+        upstream?.kind === 'transform' && upstream.config.kind === 'filter_rows'
+          ? effectiveTransformSource(graph, upstream)
+          : null
+      continue
+    }
+    if (
+      rootRef.kind === 'item_field' &&
+      rootRef.loopId &&
+      !rootRef.field &&
+      !rootRef.column &&
+      !seen.has(`loop:${rootRef.loopId}`)
+    ) {
+      seen.add(`loop:${rootRef.loopId}`)
+      const mapNode = graph.nodes[rootRef.loopId]
+      if (mapNode?.kind === 'map_list') {
+        const listSlot = effectivePortSlot(
+          graph,
+          mapNode.id,
+          'list',
+          mapNode.list,
+        )
+        rootRef = listSlot.kind === 'ref' ? listSlot.ref : null
+        continue
+      }
+    }
+    break
   }
   if (rootRef?.kind === 'page_value' && rootRef.attrs.block) {
     const block = rootRef.attrs.block

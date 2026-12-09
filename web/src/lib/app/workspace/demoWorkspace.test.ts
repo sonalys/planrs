@@ -1113,7 +1113,7 @@ describe('FR-SEED-025 gallery automations', () => {
           ]),
         )
         expect([...byAutoName.keys()].toSorted()).toEqual([
-          'All features · Checklist For Each Loop',
+          'All features · Complete Checklist via Map List',
           'All features · Conditions, Gates & Transforms',
           'All features · Map List & List Transforms',
         ])
@@ -1259,29 +1259,47 @@ describe('FR-SEED-025 gallery automations', () => {
           expect(nextRun.next).toBe(Date.UTC(2026, 11, 8, 8, 0, 0))
         }
 
-        // Automation 3: #Status changed -> #Status == "Complete" -> For Each over local checklist + Loop Start/End -> item.checked = true.
-        const auto3 = byAutoName.get('All features · Checklist For Each Loop')
+        // Automation 3 (FR-SEED-025, DR-0087): #Status changed -> #Status == "Complete" ->
+        // Pure Replace-Only Map List over local checklist (Each item -> Update Object checked: true -> Mapped item) -> Set Value (#Checklist).
+        const auto3 = byAutoName.get(
+          'All features · Complete Checklist via Map List',
+        )
         expect(auto3).toBeDefined()
         if (auto3) {
           const g3 = hydrateFlowGraph(
             rulesDraftFromAutomation(auto3.id, auto3.automation),
             values,
           )
-          const forEach = Object.values(g3.nodes).find(
-            (n) => n.kind === 'for_each',
+          const mapNode3 = Object.values(g3.nodes).find(
+            (n) => n.kind === 'map_list',
           )
-          expect(forEach).toBeDefined()
-          if (forEach?.kind === 'for_each') {
-            const loopStart = findLoopStartNode(g3, forEach.id)
-            const loopEnd = findLoopEndNode(g3, forEach.id)
-            expect(loopStart).toBeDefined()
-            expect(loopEnd).toBeDefined()
-            expect(forEach.bodyNodeIds).not.toContain(loopStart?.id)
-            expect(forEach.bodyNodeIds).not.toContain(loopEnd?.id)
+          expect(mapNode3).toBeDefined()
+          expect(
+            Object.values(g3.nodes).some((n) => n.kind === 'set'),
+          ).toBe(true)
+          if (mapNode3?.kind === 'map_list') {
+            const mapStart = findLoopStartNode(g3, mapNode3.id)
+            const mapEnd = findLoopEndNode(g3, mapNode3.id)
+            expect(mapStart).toBeDefined()
+            expect(mapEnd).toBeDefined()
+            expect(mapNode3.bodyNodeIds).not.toContain(mapStart?.id)
+            expect(mapNode3.bodyNodeIds).not.toContain(mapEnd?.id)
             expect(
-              forEach.bodyNodeIds.some((bid) => g3.nodes[bid]?.kind === 'set'),
+              mapNode3.bodyNodeIds.some((bid) => {
+                const bn = g3.nodes[bid]
+                return (
+                  bn?.kind === 'transform' &&
+                  bn.config.kind === 'object_transform' &&
+                  bn.config.mode === 'merge'
+                )
+              }),
             ).toBe(true)
           }
+          // Compiled rule uses pure `set` with `.map(...)` and zero `for_each`.
+          const d3 = rulesDraftFromAutomation(auto3.id, auto3.automation)
+          expect(
+            d3.rules.flatMap((r) => r.actions).every((a) => a.kind === 'set'),
+          ).toBe(true)
         }
       } finally {
         document.free()
@@ -1454,7 +1472,7 @@ describe('FR-SEED-025 gallery automations', () => {
         })
       }
 
-      // 3. Automation 3 (`#Status` changed -> `#Status == "Complete"` -> For Each local checklist -> checked = true)
+      // 3. Automation 3 (`#Status` changed -> `#Status == "Complete"` -> Map List -> Set Value replacing local checklist)
       const beforeEntries = readBlocksInside(document, checklistId)
       expect(beforeEntries).toHaveLength(3)
       expect(beforeEntries.every((entry) => entry.checked === false)).toBe(true)
@@ -1478,7 +1496,7 @@ describe('FR-SEED-025 gallery automations', () => {
       expect(
         statusRuns.some(
           (run) =>
-            run.name === 'All features · Checklist For Each Loop' &&
+            run.name === 'All features · Complete Checklist via Map List' &&
             run.result === 'rules',
         ),
       ).toBe(true)

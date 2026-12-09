@@ -14,6 +14,7 @@
 
   export const TRANSFORM_PALETTE_KINDS: readonly AddableNodeKind[] = [
     'map_list',
+    'conditional',
     'filter_rows',
     'column_aggregate',
     'list_item',
@@ -26,6 +27,7 @@
 
   export const ACTION_PALETTE_KINDS: readonly AddableNodeKind[] = ['set', 'append', 'call']
   export const PLUGIN_PALETTE_KINDS: readonly AddableNodeKind[] = ['plugin_query', 'call']
+  export const MAP_PLUGIN_PALETTE_KINDS: readonly AddableNodeKind[] = ['plugin_query']
 </script>
 
 <script lang="ts">
@@ -44,6 +46,7 @@
     zoom: number
     canEdit: boolean
     isFormula: boolean
+    inMapScope?: boolean
     atNodeLimit: boolean
     prefersReducedMotion: boolean
     wireMotionPaused: boolean
@@ -63,6 +66,7 @@
     zoom,
     canEdit,
     isFormula,
+    inMapScope = false,
     atNodeLimit,
     prefersReducedMotion,
     wireMotionPaused,
@@ -84,15 +88,19 @@
   let pluginBtnEl = $state<HTMLButtonElement | null>(null)
 
   const pluginBtnHardDisabled = $derived(isFormula || atNodeLimit)
+  const triggerDisabled = $derived(isFormula || inMapScope || atNodeLimit)
+  const actionDisabled = $derived(inMapScope || atNodeLimit)
   const pluginBtnReason = $derived.by((): string | null => {
     if (isFormula) return 'Plugins require a scheduled flow (convert Formula to Flow first)'
     if (atNodeLimit) return `Maximum of ${MAX_FLOW_NODES} blocks reached`
     const queryCheck = canAddNodeKind(graph, 'plugin_query', { catalog })
-    const callCheck = canAddNodeKind(graph, 'call', { catalog })
+    const callCheck = inMapScope
+      ? { allowed: false as const, reason: 'Only pure plugin queries can run inside a Map List' }
+      : canAddNodeKind(graph, 'call', { catalog })
     if (!queryCheck.allowed && !callCheck.allowed) {
       const hasAnyPlugin = (catalog?.plugins ?? []).some((p) => p.functions.length > 0)
       if (!hasAnyPlugin) return 'No plugins are installed yet — click to view details'
-      return callCheck.reason
+      return queryCheck.reason
     }
     return null
   })
@@ -266,14 +274,16 @@
           type="button"
           class="flow-tool-btn has-key"
           aria-label="Add Trigger"
-          title={isFormula
-            ? 'Convert Formula to Flow to add triggers'
-            : atNodeLimit
-              ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-              : 'Add a Trigger block (1)'}
-          aria-disabled={isFormula || atNodeLimit ? 'true' : undefined}
+          title={inMapScope
+            ? 'Triggers run on the outer flow (Each item anchors this Map List)'
+            : isFormula
+              ? 'Convert Formula to Flow to add triggers'
+              : atNodeLimit
+                ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+                : 'Add a Trigger block (1)'}
+          aria-disabled={triggerDisabled ? 'true' : undefined}
           onclick={() => {
-            if (!isFormula && !atNodeLimit) onaddtrigger()
+            if (!triggerDisabled) onaddtrigger()
           }}
         >
           <Icon name="plus" size={12} />
@@ -361,12 +371,14 @@
           class="flow-tool-btn has-key"
           bind:this={actionBtnEl}
           aria-label="Add Action"
-          title={atNodeLimit
-            ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-            : 'Add an Action block (6)'}
-          aria-disabled={atNodeLimit ? 'true' : undefined}
+          title={inMapScope
+            ? 'Actions run outside Map List — return mapped items and wire Result to Set Value'
+            : atNodeLimit
+              ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+              : 'Add an Action block (6)'}
+          aria-disabled={actionDisabled ? 'true' : undefined}
           onclick={(event) => {
-            if (atNodeLimit) return
+            if (actionDisabled) return
             onopenfilteredpalette(ACTION_PALETTE_KINDS, event.currentTarget)
           }}
         >
@@ -377,36 +389,24 @@
         <button
           type="button"
           class="flow-tool-btn has-key"
-          aria-label="Add Loop"
-          title={isFormula
-            ? 'For-Each loops are not available in Formula mode'
-            : atNodeLimit
-              ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-              : 'Add a For-Each Loop container (7)'}
-          aria-disabled={isFormula || atNodeLimit ? 'true' : undefined}
-          onclick={() => {
-            if (!isFormula && !atNodeLimit) onaddstep('for_each')
-          }}
-        >
-          <Icon name="plus" size={12} />
-          <span>Loop</span>
-          <span class="flow-tool-key" aria-hidden="true">7</span>
-        </button>
-        <button
-          type="button"
-          class="flow-tool-btn has-key"
           bind:this={pluginBtnEl}
           aria-label="Add Plugin"
-          title={pluginBtnReason ?? 'Add a Plugin Query or Plugin Call (8)'}
+          title={pluginBtnReason ??
+            (inMapScope
+              ? 'Add a pure Plugin Query (7)'
+              : 'Add a Plugin Query or Plugin Call (7)')}
           aria-disabled={pluginBtnHardDisabled ? 'true' : undefined}
           onclick={(event) => {
             if (pluginBtnHardDisabled) return
-            onopenfilteredpalette(PLUGIN_PALETTE_KINDS, event.currentTarget)
+            onopenfilteredpalette(
+              inMapScope ? MAP_PLUGIN_PALETTE_KINDS : PLUGIN_PALETTE_KINDS,
+              event.currentTarget,
+            )
           }}
         >
           <Icon name="plus" size={12} />
           <span>Plugin</span>
-          <span class="flow-tool-key" aria-hidden="true">8</span>
+          <span class="flow-tool-key" aria-hidden="true">7</span>
         </button>
       </div>
     </div>

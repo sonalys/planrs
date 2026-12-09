@@ -27,10 +27,10 @@ pub use listing::{listing, listing_with};
 pub use model::{
     Action, Automation, BLOCK_KEYS, ENTRY_FIELDS, FLOW_FIELD, FLOW_SCHEMA_VERSION, FUNCTIONS_FIELD,
     FlowNodeData, FlowUi, Handle, Location, MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS, MAX_FLOW_EDGES,
-    MAX_FLOW_JSON_BYTES, MAX_FLOW_NODES, MAX_FUNCTIONS, MAX_MEMBERS, MAX_UI_COORD,
-    MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part, RULES_FIELD,
-    Rule, RuleAction, RuleFunction, Slot, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, Target,
-    Trigger, UI_FIELD, Unread, ValueType, has_rules, split_path,
+    MAX_FLOW_JSON_BYTES, MAX_FLOW_NESTING_DEPTH, MAX_FLOW_NODES, MAX_FUNCTIONS, MAX_MEMBERS,
+    MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part,
+    RULES_FIELD, Rule, RuleAction, RuleFunction, Slot, StoredFlowEdge, StoredFlowGraph,
+    StoredFlowNode, Target, Trigger, UI_FIELD, Unread, ValueType, has_rules, split_path,
 };
 pub use rules::{
     Lookup, MAX_RULES, TableColumn, checklist_handle, entry_field_handle, entry_handle, labels_of,

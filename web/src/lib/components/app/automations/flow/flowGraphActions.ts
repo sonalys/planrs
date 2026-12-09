@@ -24,7 +24,6 @@ import {
   type FlowGraph,
   type FlowNode,
   type FlowProblem,
-  type ForEachNode,
   type InsertableStep,
   incomingBoolEdges,
   insertBridgeConditionBetween,
@@ -33,7 +32,9 @@ import {
   type MapListNode,
   moveActionNode,
   type NodePosition,
+  removeMapPassInput,
   removeNode,
+  renameMapPassInput,
   type SlotValue,
   setLogicGateOp,
   setNodePosition,
@@ -200,7 +201,7 @@ export function detectCollisionNodeIds(
  */
 export function forEachListBlock(
   graph: FlowGraph,
-  loopNode: ForEachNode | MapListNode,
+  loopNode: MapListNode,
 ): string | null {
   const traceRef = (
     ref: ValueRef | null | undefined,
@@ -274,6 +275,7 @@ export interface FlowGraphActionsDeps {
   canEdit: () => boolean
   getSelectedNodeId: () => string | null
   setSelectedNodeId: (id: string | null) => void
+  getScopeId?: () => string | null
   history: FlowUndoHistory
   announce: (message: string) => void
   stopFollowing: () => void
@@ -579,6 +581,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     })
     const created = addNode(graph, 'condition', {
       pos: preferred,
+      parentLoopId: gate.parentLoopId,
       values,
       catalog,
     })
@@ -708,14 +711,68 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
           deps.getCatalog(),
         ),
       )
+      return
     }
+    if (portId.startsWith('pass:')) {
+      const passId = portId.slice('pass:'.length)
+      deps.history.commit(
+        renameMapPassInput(
+          deps.getGraph(),
+          nodeId,
+          passId,
+          nextName,
+          deps.getValues(),
+          deps.getCatalog(),
+        ),
+      )
+    }
+  }
+
+  function handleRenameMapPassInput(
+    mapNodeId: string,
+    inputId: string,
+    nextKey: string,
+  ): void {
+    if (!deps.canEdit()) return
+    deps.history.commit(
+      renameMapPassInput(
+        deps.getGraph(),
+        mapNodeId,
+        inputId,
+        nextKey,
+        deps.getValues(),
+        deps.getCatalog(),
+      ),
+    )
+  }
+
+  function handleRemoveMapPassInput(mapNodeId: string, inputId: string): void {
+    if (!deps.canEdit()) return
+    const next = removeMapPassInput(
+      deps.getGraph(),
+      mapNodeId,
+      inputId,
+      deps.getValues(),
+      deps.getCatalog(),
+    )
+    if (!deps.history.commit(next)) return
+    const selected = deps.getSelectedNodeId()
+    if (selected && !deps.getGraph().nodes[selected]) {
+      deps.setSelectedNodeId(null)
+    }
+    deps.announce('Map input removed')
   }
 
   function handleTidy(): void {
     if (!deps.canEdit()) return
     deps.stopFollowing()
     deps.history.commit(
-      tidyFlowLayout(deps.getGraph(), deps.getValues(), deps.getCatalog()),
+      tidyFlowLayout(
+        deps.getGraph(),
+        deps.getValues(),
+        deps.getCatalog(),
+        deps.getScopeId?.() ?? null,
+      ),
     )
   }
 
@@ -750,6 +807,8 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     handleMoveNodePosition,
     handleMoveNodeEnd,
     handleRenamePort,
+    handleRenameMapPassInput,
+    handleRemoveMapPassInput,
     handleTidy,
     handleConvertFormula,
   }

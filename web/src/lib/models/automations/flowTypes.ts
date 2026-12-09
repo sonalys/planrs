@@ -67,9 +67,27 @@ export type ValueRef =
       column?: string
     }
   | {
+      kind: 'map_input'
+      /** Enclosing MapListNode ID owning this pass-through input (`FR-AUTO-262`). */
+      mapNodeId: string
+      /** Stable `MapPassInput.id` on `mapNode.passInputs`. */
+      inputId: string
+      /** Optional record field projected from a record-typed pass-through input. */
+      field?: string
+      /** Optional table column UUID projected from a row-typed pass-through input. */
+      column?: string
+    }
+  | {
       kind: 'clock'
       which: 'today' | 'now'
     }
+
+/** One dynamically attached pass-through input port on a `Map List` block (`FR-AUTO-262`). */
+export interface MapPassInput {
+  id: string
+  /** User-editable identifier shown on both the parent port and inner `Input` block. */
+  key: string
+}
 
 /** One dynamically attached input port on a Text template block (`FR-AUTO-258`). */
 export interface TemplateInput {
@@ -399,6 +417,8 @@ export interface ObjectTransformField {
   id: string
   /** Output key name (`label`, `checked`, …). */
   key: string
+  /** Optional table column UUID when setting/merging a table column key (`#{ <column id="…"/>: value }`). */
+  keyColumn?: string
   /**
    * Copy a field from the input object / current list item (`'$self'` copies
    * the whole scalar or object item directly).
@@ -476,6 +496,13 @@ export type TransformConfig =
       field?: string
     }
   | {
+      kind: 'conditional'
+      /** Optional inline fallback condition when the `when` boolean port is unwired (`FR-AUTO-263`). */
+      condition?: ConditionGroup
+      whenTrue: SlotValue
+      whenFalse: SlotValue
+    }
+  | {
       kind: 'expr'
       xml: string
     }
@@ -507,7 +534,6 @@ export type FlowNodeCategory =
   | 'condition'
   | 'logic_gate'
   | 'transform'
-  | 'for_each'
   | 'action'
   | 'plugin'
 
@@ -521,12 +547,12 @@ export type AddableNodeKind =
   | 'list_item'
   | 'object_transform'
   | 'compose'
+  | 'conditional'
   | 'math'
   | 'date_calc'
   | 'string_op'
   | 'plugin_query'
   | 'map_list'
-  | 'for_each'
   | 'set'
   | 'append'
   | 'call'
@@ -597,32 +623,31 @@ export type TransformNode = FlowNodeBase & {
   outputType?: DslType
 }
 
-export type ForEachNode = FlowNodeBase & {
-  kind: 'for_each'
-  list: SlotValue
-  item: string
-  /** Ordered user-authored inner action node IDs (excludes anchored `loop_start` and `loop_end`). */
-  bodyNodeIds: string[]
-}
+/** Maximum recursive `map_list` nesting depth matching Rust `MAX_FLOW_NESTING_DEPTH` (`FR-AUTO-261`). */
+export const MAX_FLOW_NESTING_DEPTH = 6
 
 /**
- * First-class `Map List` transform container (`FR-AUTO-254`): takes an outer
- * `List` (`[]any`), maps each item between anchored `loop_start` (`Map Start`)
- * and `loop_end` (`Map End`) via pure values/transforms, and outputs a
- * dynamically typed `Result` (`[]T`), compiling to `<list>.map(|<item>| <body>)`.
+ * First-class `Map List` transform block (`FR-AUTO-254`, `FR-AUTO-261`, `FR-AUTO-262`):
+ * renders as a compact single-width card on its parent canvas with a `List` (`[]any`)
+ * input, optional `+ Drop input` pass-through inputs (`passInputs`), and a dynamically
+ * typed `Result` (`[]T`) output, expanding via Hero transition into its own full canvas
+ * containing anchored `loop_start` (`Each item`), separate `map_input` blocks, pure
+ * transforms (including nested `Map List` up to depth 6), and `loop_end` (`Mapped item`).
  */
 export type MapListNode = FlowNodeBase & {
   kind: 'map_list'
   list: SlotValue
   itemName: string
-  /** Ordered user-authored inner node IDs (excludes anchored `loop_start` and `loop_end`). */
+  /** Ordered user-authored inner node IDs (excludes anchored `loop_start`, `loop_end`, and `map_input`). */
   bodyNodeIds: string[]
+  /** Dynamically attached pass-through outer inputs (`FR-AUTO-262`). */
+  passInputs?: MapPassInput[]
   outputType?: DslType
 }
 
 /**
- * Anchored, non-deletable left entry node inside a `for_each` (`Loop Start`)
- * or `map_list` (`Map Start`) container (`FR-AUTO-253`, `FR-AUTO-254`).
+ * Anchored, non-deletable Trigger-like entry node (`Each item`) inside a
+ * `map_list` canvas (`FR-AUTO-254`, `FR-AUTO-262`).
  */
 export type LoopStartNode = FlowNodeBase & {
   kind: 'loop_start'
@@ -630,13 +655,23 @@ export type LoopStartNode = FlowNodeBase & {
 }
 
 /**
- * Anchored, non-deletable right exit node inside a `for_each` (`Loop End`)
- * or `map_list` (`Map End`) container (`FR-AUTO-253`, `FR-AUTO-254`).
+ * Separate, non-deletable pass-through Input block inside a `map_list` canvas
+ * owned 1:1 by a `MapPassInput` entry on the parent `MapListNode` (`FR-AUTO-262`).
+ */
+export type MapInputNode = FlowNodeBase & {
+  kind: 'map_input'
+  parentLoopId: string
+  inputId: string
+}
+
+/**
+ * Anchored, non-deletable exit node (`Mapped item`) inside a `map_list`
+ * canvas (`FR-AUTO-254`, `FR-AUTO-262`).
  */
 export type LoopEndNode = FlowNodeBase & {
   kind: 'loop_end'
   parentLoopId: string
-  /** Optional inline fallback mapped result when `map_list`'s `result` port is unwired. */
+  /** Optional inline fallback mapped result when `loop_end`'s `result` port is unwired. */
   result?: SlotValue
 }
 
@@ -669,9 +704,9 @@ export type FlowNode =
   | ConditionNode
   | LogicGateNode
   | TransformNode
-  | ForEachNode
   | MapListNode
   | LoopStartNode
+  | MapInputNode
   | LoopEndNode
   | SetNode
   | AppendNode
@@ -733,6 +768,7 @@ type InsertableStepKind =
   | 'list_item'
   | 'object_transform'
   | 'compose'
+  | 'conditional'
   | 'map_list'
   | 'math'
   | 'date_calc'
@@ -740,7 +776,6 @@ type InsertableStepKind =
   | 'plugin_query'
   | 'set'
   | 'append'
-  | 'for_each'
   | 'call'
 
 /** One type-checked step that can be spliced cleanly onto a wire (`FR-AUTO-236`). */
@@ -906,22 +941,68 @@ export function valueRefCanonicalKey(ref: ValueRef): string {
       ]
         .filter(Boolean)
         .join('|')
+    case 'map_input':
+      return [
+        `min:${ref.mapNodeId}:${ref.inputId}`,
+        ref.column ? `col=${ref.column}` : '',
+        ref.field ? `fld=${ref.field}` : '',
+      ]
+        .filter(Boolean)
+        .join('|')
   }
 }
 
 export function isLoopContainerNode(
   node: FlowNode | undefined,
-): node is ForEachNode | MapListNode {
-  return Boolean(node && (node.kind === 'for_each' || node.kind === 'map_list'))
+): node is MapListNode {
+  return Boolean(node && node.kind === 'map_list')
 }
 
-/** Returns the active item variable name of a `ForEachNode` or `MapListNode`. */
-export function loopContainerItemName(
-  container: ForEachNode | MapListNode,
-): string {
-  const raw =
-    container.kind === 'map_list' ? container.itemName : container.item
-  return raw.trim() || 'item'
+/** Returns the active item variable name of a `MapListNode`. */
+export function loopContainerItemName(container: MapListNode): string {
+  return container.itemName.trim() || 'item'
+}
+
+/**
+ * Returns the ancestor `map_list` IDs enclosing `nodeId`, ordered from
+ * outermost to innermost (`[]` for root-level nodes), with a cycle guard
+ * (`FR-AUTO-261`).
+ */
+export function mapAncestorIds(
+  graph: Pick<FlowGraph, 'nodes'>,
+  nodeId: string,
+): string[] {
+  const out: string[] = []
+  const seen = new Set<string>([nodeId])
+  let cur = graph.nodes[nodeId]?.parentLoopId
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const parent = graph.nodes[cur]
+    if (parent?.kind !== 'map_list') break
+    out.push(cur)
+    cur = parent.parentLoopId
+  }
+  out.reverse()
+  return out
+}
+
+/**
+ * Returns the 1-based nesting depth of a `map_list` node (1 = top-level,
+ * 2 = nested inside one `map_list`, etc.; `FR-AUTO-261`).
+ */
+export function mapNestingDepth(
+  graph: Pick<FlowGraph, 'nodes'>,
+  mapNodeId: string,
+): number {
+  return mapAncestorIds(graph, mapNodeId).length + 1
+}
+
+/** True when `node` belongs directly to `scopeId` (`null` = root canvas). */
+export function isNodeInScope(
+  node: Pick<FlowNode, 'parentLoopId'>,
+  scopeId: string | null,
+): boolean {
+  return (node.parentLoopId ?? null) === scopeId
 }
 
 export function isXmlEmpty(xml: string): boolean {

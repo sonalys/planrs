@@ -967,6 +967,7 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
         value: Some(json!({ "type": "string", "value": "x" })),
         append_entry: false,
         replace_checklist: false,
+        replace_table: false,
     };
     assert!(
         doc.write_automation_properties(&[bad_col], NOW).is_err(),
@@ -995,6 +996,7 @@ fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership()
         value: None,
         append_entry: false,
         replace_checklist: false,
+        replace_table: false,
     };
     assert!(
         doc.write_automation_properties(&[clear_entry], NOW)
@@ -1099,6 +1101,7 @@ fn table_added_removed_and_row_labels_never_leak_column_uuids() {
         value: Some(json!({ "type": "string", "value": "x" })),
         append_entry: false,
         replace_checklist: false,
+        replace_table: false,
     };
     let label = written_label(&parsed, &members, &unnamed_write);
     assert_eq!(label, "Table › Row 1 › Column");
@@ -1511,4 +1514,162 @@ fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_
         props_after["AvgAmt"],
         json!({ "type": "float", "value": 50.5 })
     );
+}
+
+// FR-AUTO-264 (DR-0087): Whole-table `Set` replacement updates existing rows in
+// place (preserving row IDs and clearing omitted columns), appends extra rows,
+// removes surplus rows, clears on `[]`/`null`, and refuses unknown columns.
+#[test]
+fn whole_table_set_replaces_rows_atomically_in_place() {
+    const PAGE: &str = "0190a000-0000-7000-8000-00000000d901";
+    const TABLE: &str = "0190a000-0000-7000-8000-00000000b901";
+    const COL_TITLE: &str = "0190a000-0000-7000-8000-00000000c901";
+    const COL_SCORE: &str = "0190a000-0000-7000-8000-00000000c902";
+    const ROW1: &str = "0190a000-0000-7000-8000-00000000f901";
+    const ROW2: &str = "0190a000-0000-7000-8000-00000000f902";
+
+    let mut r1 = serde_json::Map::new();
+    r1.insert(
+        COL_TITLE.to_owned(),
+        json!({ "type": "string", "value": "Alpha" }),
+    );
+    r1.insert(
+        COL_SCORE.to_owned(),
+        json!({ "type": "integer", "value": 10 }),
+    );
+    let mut r2 = serde_json::Map::new();
+    r2.insert(
+        COL_TITLE.to_owned(),
+        json!({ "type": "string", "value": "Beta" }),
+    );
+    r2.insert(
+        COL_SCORE.to_owned(),
+        json!({ "type": "integer", "value": 90 }),
+    );
+
+    let mut doc = table_device(
+        PAGE,
+        TABLE,
+        &[
+            (COL_TITLE, "Title", "string"),
+            (COL_SCORE, "Score", "integer"),
+        ],
+        &[(ROW1, r1), (ROW2, r2)],
+    );
+
+    // 1. Update row 1 + row 2 in place (clearing score on row 2) and append row 3.
+    let changed = doc
+        .write_automation_properties(
+            &[planrs_automation::Write {
+                document: None,
+                block: Some(TABLE.to_owned()),
+                property: String::new(),
+                value: Some(json!([
+                    {
+                        COL_TITLE: { "type": "string", "value": "ALPHA" },
+                        COL_SCORE: { "type": "integer", "value": 20 }
+                    },
+                    {
+                        COL_TITLE: { "type": "string", "value": "BETA" }
+                    },
+                    {
+                        COL_TITLE: { "type": "string", "value": "GAMMA" },
+                        COL_SCORE: { "type": "integer", "value": 30 }
+                    }
+                ])),
+                append_entry: false,
+                replace_checklist: false,
+                replace_table: true,
+            }],
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(changed, vec![0]);
+
+    let rows_after = |doc: &CrdtDocument| -> Vec<Value> {
+        doc.blocks_inside(TABLE)
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.get("type").and_then(|v| v.as_str()) == Some("row"))
+            .collect()
+    };
+    let rows = rows_after(&doc);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], ROW1);
+    assert_eq!(
+        rows[0][COL_TITLE],
+        json!({ "type": "string", "value": "ALPHA" })
+    );
+    assert_eq!(
+        rows[0][COL_SCORE],
+        json!({ "type": "integer", "value": 20 })
+    );
+    assert_eq!(rows[1]["id"], ROW2);
+    assert_eq!(
+        rows[1][COL_TITLE],
+        json!({ "type": "string", "value": "BETA" })
+    );
+    assert!(rows[1].get(COL_SCORE).is_none());
+    assert_eq!(
+        rows[2][COL_TITLE],
+        json!({ "type": "string", "value": "GAMMA" })
+    );
+    assert_eq!(
+        rows[2][COL_SCORE],
+        json!({ "type": "integer", "value": 30 })
+    );
+
+    // 2. Shrink to 1 row: keeps ROW1 in place and removes rows 2 & 3.
+    doc.write_automation_properties(
+        &[planrs_automation::Write {
+            document: None,
+            block: Some(TABLE.to_owned()),
+            property: String::new(),
+            value: Some(json!([{ COL_TITLE: { "type": "string", "value": "ONLY" } }])),
+            append_entry: false,
+            replace_checklist: false,
+            replace_table: true,
+        }],
+        NOW + 1,
+    )
+    .unwrap();
+    let rows = rows_after(&doc);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], ROW1);
+    assert_eq!(
+        rows[0][COL_TITLE],
+        json!({ "type": "string", "value": "ONLY" })
+    );
+
+    // 3. Unknown column ID is refused before mutating anything.
+    let err = doc.write_automation_properties(
+        &[planrs_automation::Write {
+            document: None,
+            block: Some(TABLE.to_owned()),
+            property: String::new(),
+            value: Some(json!([{ "0190a000-0000-7000-8000-ffffffffffff": { "type": "string", "value": "x" } }])),
+            append_entry: false,
+            replace_checklist: false,
+            replace_table: true,
+        }],
+        NOW + 2,
+    );
+    assert!(err.is_err());
+    assert_eq!(rows_after(&doc).len(), 1);
+
+    // 4. Empty array clears all rows.
+    doc.write_automation_properties(
+        &[planrs_automation::Write {
+            document: None,
+            block: Some(TABLE.to_owned()),
+            property: String::new(),
+            value: Some(json!([])),
+            append_entry: false,
+            replace_checklist: false,
+            replace_table: true,
+        }],
+        NOW + 3,
+    )
+    .unwrap();
+    assert!(rows_after(&doc).is_empty());
 }

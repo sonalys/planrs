@@ -16,9 +16,10 @@ import {
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
-  type ForEachNode,
   isItemTarget,
   makeEdgeId,
+  type MapListNode,
+  type ObjectTransformField,
   resolveMapListOutputType,
   resolveTransformOutputType,
   type RuleTarget,
@@ -248,102 +249,157 @@ export function hydrateFlowGraph(
         legacyIdMap.set(`r${ruleIndexForLegacy}:act:${actIndex}`, aId)
       }
       if (action.kind === 'for_each') {
+        // FR-AUTO-265 (DR-0087): hydrate legacy rule-only `for_each` actions into
+        // pure Replace-Only `Map List` -> `Set Value` flows rather than retired
+        // inline loop containers.
         const listSlot = decompileSlotXml(action.list, ctx)
+        const itemName = action.item || 'item'
         const loopCtx: ImportRuleCtx = {
           ...ctx,
-          itemName: action.item || 'item',
+          itemName,
           inLoop: true,
         }
+        const mapId = allocId()
+        const startId = allocId()
+        const endId = allocId()
         const bodyNodeIds: string[] = []
-        const flattenLoopBody = (
-          items: readonly RuleActionDraft[],
-          isDirect: boolean,
-        ): void => {
-          items.forEach((inner, bodyIndex) => {
+
+        const mergeFields: ObjectTransformField[] = []
+        let guardConditionXml: string | null = null
+        const collectItemSets = (items: readonly RuleActionDraft[]): void => {
+          for (const inner of items) {
             if (inner.kind === 'if') {
-              flattenLoopBody(inner.actions, false)
-              if (inner.elseActions) flattenLoopBody(inner.elseActions, false)
-              return
+              if (!guardConditionXml && inner.condition) {
+                guardConditionXml = inner.condition
+              }
+              collectItemSets(inner.actions)
+              continue
             }
             if (
-              inner.kind !== 'call' &&
-              inner.kind !== 'set' &&
-              inner.kind !== 'append'
+              inner.kind === 'set' &&
+              inner.target &&
+              isItemTarget(inner.target)
             ) {
-              return
-            }
-            const bId = allocId()
-            if (isDirect && isTopLevelOfBlock && ruleIndexForLegacy !== null) {
-              legacyIdMap.set(
-                `r${ruleIndexForLegacy}:act:${actIndex}:body:${bodyIndex}`,
-                bId,
-              )
-            }
-            if (inner.kind === 'call') {
-              const cn = importCallAction(inner, bId, aId, loopCtx)
-              if (cn.as.trim()) {
-                loopCtx.callAliases.add(cn.as.trim())
-                callIdByAlias.set(cn.as.trim(), bId)
+              const fid = `f${mergeFields.length + 1}`
+              const valSlot = decompileSlotXml(inner.value, loopCtx)
+              if ('column' in inner.target.item) {
+                const colId = inner.target.item.column
+                const colName =
+                  values?.columns.find((c) => c.attrs.id === colId)?.name ??
+                  `col_${mergeFields.length + 1}`
+                mergeFields.push({
+                  id: fid,
+                  key: colName,
+                  keyColumn: colId,
+                  value: valSlot,
+                })
+              } else {
+                mergeFields.push({
+                  id: fid,
+                  key: inner.target.item.field,
+                  value: valSlot,
+                })
               }
-              nodes[bId] = cn
-              bodyNodeIds.push(bId)
-              loopBodyIds.push(bId)
-            } else {
-              nodes[bId] = {
-                id: bId,
-                category: 'action',
-                pos: { x: 0, y: 0 },
-                parentLoopId: aId,
-                kind: inner.kind,
-                target: inner.target,
-                value: decompileSlotXml(inner.value, loopCtx),
-              }
-              bodyNodeIds.push(bId)
-              loopBodyIds.push(bId)
             }
-          })
+          }
         }
-        const startId = allocId()
+        collectItemSets(action.actions)
+
         nodes[startId] = {
           id: startId,
-          category: 'for_each',
-          pos: { x: 0, y: 0 },
-          parentLoopId: aId,
+          category: 'trigger',
+          pos: { x: 40, y: 80 },
+          parentLoopId: mapId,
           kind: 'loop_start',
         }
-        flattenLoopBody(action.actions, true)
-        const endId = allocId()
         nodes[endId] = {
           id: endId,
-          category: 'for_each',
-          pos: { x: 0, y: 0 },
-          parentLoopId: aId,
+          category: 'transform',
+          pos: { x: 560, y: 80 },
+          parentLoopId: mapId,
           kind: 'loop_end',
+          result: { kind: 'empty' },
         }
-        const loopNode: ForEachNode = {
-          id: aId,
-          category: 'for_each',
+
+        if (mergeFields.length > 0) {
+          const mergeId = allocId()
+          nodes[mergeId] = {
+            id: mergeId,
+            category: 'transform',
+            pos: { x: 300, y: 80 },
+            parentLoopId: mapId,
+            kind: 'transform',
+            config: {
+              kind: 'object_transform',
+              source: null,
+              itemName,
+              mode: 'merge',
+              fields: mergeFields,
+            },
+          }
+          bodyNodeIds.push(mergeId)
+          loopBodyIds.push(mergeId)
+          pushEdge('data', startId, 'item', mergeId, 'source')
+
+          if (guardConditionXml) {
+            const condId = allocId()
+            nodes[condId] = {
+              id: condId,
+              category: 'condition',
+              pos: { x: 300, y: 240 },
+              parentLoopId: mapId,
+              kind: 'condition',
+              row: { kind: 'expr', id: 'row-0', xml: guardConditionXml },
+            }
+            const ifId = allocId()
+            nodes[ifId] = {
+              id: ifId,
+              category: 'transform',
+              pos: { x: 560, y: 80 },
+              parentLoopId: mapId,
+              kind: 'transform',
+              config: {
+                kind: 'conditional',
+                whenTrue: { kind: 'empty' },
+                whenFalse: { kind: 'empty' },
+              },
+            }
+            nodes[endId].pos = { x: 860, y: 80 }
+            bodyNodeIds.push(condId, ifId)
+            pushEdge('bool', condId, 'out', ifId, 'when')
+            pushEdge('data', mergeId, 'out', ifId, 'then')
+            pushEdge('data', startId, 'item', ifId, 'else')
+            pushEdge('data', ifId, 'out', endId, 'result')
+          } else {
+            pushEdge('data', mergeId, 'out', endId, 'result')
+          }
+        } else {
+          pushEdge('data', startId, 'item', endId, 'result')
+        }
+
+        const mapNode: MapListNode = {
+          id: mapId,
+          category: 'transform',
           pos: { x: 0, y: 0 },
-          kind: 'for_each',
+          kind: 'map_list',
           list: listSlot,
-          item: action.item || 'item',
+          itemName,
           bodyNodeIds,
         }
-        nodes[aId] = loopNode
-        if (bodyNodeIds.length === 0) {
-          pushEdge('bool', startId, 'run', endId, 'done')
-        } else {
-          pushEdge('bool', startId, 'run', bodyNodeIds[0], 'gate')
-          for (let i = 0; i < bodyNodeIds.length - 1; i += 1) {
-            pushEdge('bool', bodyNodeIds[i], 'then', bodyNodeIds[i + 1], 'gate')
-          }
-          pushEdge(
-            'bool',
-            bodyNodeIds[bodyNodeIds.length - 1],
-            'then',
-            endId,
-            'done',
-          )
+        nodes[mapId] = mapNode
+        actionIds.push(mapId)
+
+        const setTarget: RuleTarget | null =
+          listSlot.kind === 'ref' && listSlot.ref.kind === 'page_value'
+            ? { ...listSlot.ref.attrs }
+            : null
+        nodes[aId] = {
+          id: aId,
+          category: 'action',
+          pos: { x: 0, y: 0 },
+          kind: 'set',
+          target: setTarget,
+          value: { kind: 'ref', ref: { kind: 'transform_output', nodeId: mapId } },
         }
         wireFromCurrent(aId)
         actionIds.push(aId)
@@ -476,7 +532,9 @@ export function hydrateFlowGraph(
       if (isItemTarget(target)) {
         const parentLoop = consumerLoopId ? nodes[consumerLoopId] : undefined
         const item =
-          parentLoop?.kind === 'for_each' ? parentLoop.item || 'item' : 'item'
+          parentLoop?.kind === 'map_list'
+            ? parentLoop.itemName || 'item'
+            : 'item'
         ref =
           'column' in target.item
             ? { kind: 'item_field', item, column: target.item.column }
@@ -571,14 +629,20 @@ export function hydrateFlowGraph(
             }
           } else if (cfg.kind === 'object_transform') {
             const nextSource =
-              cfg.source && wireRefToPort(cfg.source, node.id, 'source')
+              cfg.source &&
+              wireRefToPort(cfg.source, node.id, 'source', node.parentLoopId)
                 ? null
                 : cfg.source
             const nextFields = cfg.fields.map((f) => ({
               ...f,
               value:
                 !f.fromField && !f.fromColumn
-                  ? wireSlotPort(f.value, node.id, `field:${f.id}`)
+                  ? wireSlotPort(
+                      f.value,
+                      node.id,
+                      `field:${f.id}`,
+                      node.parentLoopId,
+                    )
                   : f.value,
             }))
             node.config = {
@@ -623,7 +687,7 @@ export function hydrateFlowGraph(
           }
           break
         }
-        case 'for_each':
+        case 'map_list':
           node.list = wireSlotPort(node.list, node.id, 'list')
           break
         case 'set':
@@ -867,10 +931,18 @@ export function hydrateFlowGraph(
     }
   }
 
-  // Assign crisp 20px-grid Tidy positions, then apply any legacy `draft.ui.nodes` overrides
-  const tidy = computeTidyPositions(imported, values, catalog)
+  // Assign crisp 20px-grid Tidy positions for root + every hydrated Map List scope,
+  // then apply any legacy `draft.ui.nodes` overrides.
+  const tidy = computeTidyPositions(imported, values, catalog, null)
   for (const [id, pos] of Object.entries(tidy)) {
     if (imported.nodes[id]) imported.nodes[id].pos = pos
+  }
+  for (const node of Object.values(imported.nodes)) {
+    if (node.kind !== 'map_list') continue
+    const innerTidy = computeTidyPositions(imported, values, catalog, node.id)
+    for (const [id, pos] of Object.entries(innerTidy)) {
+      if (imported.nodes[id]) imported.nodes[id].pos = pos
+    }
   }
 
   const legacyUi = sanitizeFlowUi(draft.ui)

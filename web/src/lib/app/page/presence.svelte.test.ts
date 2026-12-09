@@ -145,8 +145,17 @@ describe('flow canvas awareness publishing (FR-AUTO-235)', () => {
       nodeIds: ['r0:act:0'],
     })
 
-    // View publishes with rounded coordinates and zoom
+    // View publishes with rounded coordinates, zoom, and optional Map List scope (`FR-AUTO-265`)
+    publishFlowView('auto-1', { x: 320.126, y: 140.444, zoom: 1.25 }, 'n5')
+    expect(awareness.getLocalState()?.[FLOW_VIEW_FIELD]).toEqual({
+      automation: 'auto-1',
+      x: 320.13,
+      y: 140.44,
+      zoom: 1.25,
+      scope: 'n5',
+    })
     publishFlowView('auto-1', { x: 320.126, y: 140.444, zoom: 1.25 })
+    vi.advanceTimersByTime(50)
     expect(awareness.getLocalState()?.[FLOW_VIEW_FIELD]).toEqual({
       automation: 'auto-1',
       x: 320.13,

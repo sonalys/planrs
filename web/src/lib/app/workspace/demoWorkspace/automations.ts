@@ -19,7 +19,6 @@ import {
   type FlowGraph,
   findLoopEndNode,
   findLoopStartNode,
-  spawnConstantForPort,
   tidyFlowLayout,
   updateNode,
 } from '@/lib/models/automations/flowGraph'
@@ -270,8 +269,29 @@ function buildConditionsGatesTransformsFlow(
     'composeNode',
   )
 
+  const vSummary = mustStep(
+    addNode(composeNode.graph, 'value_source', {
+      ref: {
+        kind: 'page_value',
+        attrs: { doc: galleryId, property: summaryId },
+      },
+      values,
+    }),
+    'vSummary',
+  )
+  const vMeta = mustStep(
+    addNode(vSummary.graph, 'value_source', {
+      ref: {
+        kind: 'page_value',
+        attrs: { doc: galleryId, property: metaId },
+      },
+      values,
+    }),
+    'vMeta',
+  )
+
   const setSummary = mustStep(
-    addNode(composeNode.graph, 'set', { afterNodeId: 'n1', values }),
+    addNode(vMeta.graph, 'set', { afterNodeId: 'n1', values }),
     'setSummary',
   )
   const setMeta = mustStep(
@@ -282,15 +302,21 @@ function buildConditionsGatesTransformsFlow(
     'setMeta',
   )
 
-  graph = updateNode(setMeta.graph, setSummary.nodeId, (node) =>
-    node.kind === 'set'
-      ? { ...node, target: { doc: galleryId, property: summaryId } }
-      : node,
+  graph = connectPorts(
+    setMeta.graph,
+    vSummary.nodeId,
+    'out',
+    setSummary.nodeId,
+    'target',
+    values,
   )
-  graph = updateNode(graph, setMeta.nodeId, (node) =>
-    node.kind === 'set'
-      ? { ...node, target: { doc: galleryId, property: metaId } }
-      : node,
+  graph = connectPorts(
+    graph,
+    vMeta.nodeId,
+    'out',
+    setMeta.nodeId,
+    'target',
+    values,
   )
 
   graph = connectPorts(
@@ -474,14 +500,27 @@ function buildMapListFlow(
     values,
   )
 
+  const vNormalizedTags = mustStep(
+    addNode(graph, 'value_source', {
+      ref: {
+        kind: 'page_value',
+        attrs: { doc: galleryId, property: normalizedTagsId },
+      },
+      values,
+    }),
+    'vNormalizedTags',
+  )
   const setNormalized = mustStep(
-    addNode(graph, 'set', { afterNodeId: 'n1', values }),
+    addNode(vNormalizedTags.graph, 'set', { afterNodeId: 'n1', values }),
     'setNormalized',
   )
-  graph = updateNode(setNormalized.graph, setNormalized.nodeId, (node) =>
-    node.kind === 'set'
-      ? { ...node, target: { doc: galleryId, property: normalizedTagsId } }
-      : node,
+  graph = connectPorts(
+    setNormalized.graph,
+    vNormalizedTags.nodeId,
+    'out',
+    setNormalized.nodeId,
+    'target',
+    values,
   )
   graph = connectPorts(
     graph,
@@ -492,15 +531,17 @@ function buildMapListFlow(
     values,
   )
 
+  graph = tidyFlowLayout(graph, values, undefined, mapNode.nodeId)
   return tidyFlowLayout(graph, values)
 }
 
 /**
  * FR-SEED-025 (Automation 3): `#Status` changed -> `#Status == "Complete"` ->
- * `For Each` over the gallery's local checklist (`Loop Start` ->
- * `Set Value (item.checked = true)` -> `Loop End`).
+ * Pure Replace-Only `Map List` over the gallery's local checklist (`Each item`
+ * -> `Update Object (checked: true)` -> `Mapped item`) -> `Set Value` replacing
+ * the local checklist (`DR-0087`).
  */
-function buildChecklistForEachFlow(
+function buildChecklistMapReplaceFlow(
   galleryId: DocumentId,
   checklistId: string,
   values: ExpressionValues,
@@ -509,7 +550,7 @@ function buildChecklistForEachFlow(
   const statusId = propId('Status')
 
   let graph = createEmptyFlowGraph(uuidv7(), 'rules')
-  graph.name = 'All features · Checklist For Each Loop'
+  graph.name = 'All features · Complete Checklist via Map List'
   graph = updateNode(graph, 'n1', (node) =>
     node.kind === 'trigger'
       ? {
@@ -558,13 +599,70 @@ function buildChecklistForEachFlow(
     }),
     'vChecklist',
   )
-  const forEach = mustStep(
-    addNode(vChecklist.graph, 'for_each', { afterNodeId: 'n1', values }),
-    'forEach',
+  const mapNode = mustStep(
+    addNode(vChecklist.graph, 'map_list', { values }),
+    'checklistMap',
+  )
+  graph = connectPorts(
+    mapNode.graph,
+    vChecklist.nodeId,
+    'out',
+    mapNode.nodeId,
+    'list',
+    values,
   )
 
+  const mapStart = mustStep(
+    findLoopStartNode(graph, mapNode.nodeId),
+    'checklistMapStart',
+  )
+  const mapEnd = mustStep(
+    findLoopEndNode(graph, mapNode.nodeId),
+    'checklistMapEnd',
+  )
+  const updateEntry = mustStep(
+    addNode(graph, 'compose', {
+      parentLoopId: mapNode.nodeId,
+      transformConfig: {
+        kind: 'object_transform',
+        source: null,
+        itemName: 'entry',
+        mode: 'merge',
+        fields: [
+          {
+            id: 'f1',
+            key: 'checked',
+            value: { kind: 'literal', valueType: 'boolean', value: true },
+          },
+        ],
+      },
+      values,
+    }),
+    'updateChecklistEntry',
+  )
   graph = connectPorts(
-    forEach.graph,
+    updateEntry.graph,
+    mapStart.id,
+    'item',
+    updateEntry.nodeId,
+    'source',
+    values,
+  )
+  graph = connectPorts(
+    graph,
+    updateEntry.nodeId,
+    'out',
+    mapEnd.id,
+    'result',
+    values,
+  )
+
+  const setChecklist = mustStep(
+    addNode(graph, 'set', { afterNodeId: 'n1', values }),
+    'setChecklist',
+  )
+  graph = connectPorts(
+    setChecklist.graph,
     vStatus.nodeId,
     'out',
     cStatus.nodeId,
@@ -575,7 +673,7 @@ function buildChecklistForEachFlow(
     graph,
     cStatus.nodeId,
     'out',
-    forEach.nodeId,
+    setChecklist.nodeId,
     'gate',
     values,
   )
@@ -583,38 +681,20 @@ function buildChecklistForEachFlow(
     graph,
     vChecklist.nodeId,
     'out',
-    forEach.nodeId,
-    'list',
-    values,
-  )
-
-  const loopStart = mustStep(
-    findLoopStartNode(graph, forEach.nodeId),
-    'loopStart',
-  )
-  const innerSet = mustStep(
-    addNode(graph, 'set', { parentLoopId: forEach.nodeId, values }),
-    'innerSet',
-  )
-  graph = connectPorts(
-    innerSet.graph,
-    loopStart.id,
-    'field_out:checked',
-    innerSet.nodeId,
+    setChecklist.nodeId,
     'target',
     values,
   )
-  graph = mustStep(
-    spawnConstantForPort(
-      graph,
-      innerSet.nodeId,
-      'value',
-      { kind: 'literal', valueType: 'boolean', value: true },
-      { values },
-    ),
-    'constTrue',
-  ).graph
+  graph = connectPorts(
+    graph,
+    mapNode.nodeId,
+    'out',
+    setChecklist.nodeId,
+    'value',
+    values,
+  )
 
+  graph = tidyFlowLayout(graph, values, undefined, mapNode.nodeId)
   return tidyFlowLayout(graph, values)
 }
 
@@ -638,7 +718,7 @@ export function seedGalleryAutomations(
   const flows = [
     buildConditionsGatesTransformsFlow(galleryId, values, propId),
     buildMapListFlow(galleryId, values, propId),
-    buildChecklistForEachFlow(galleryId, checklistId, values, propId),
+    buildChecklistMapReplaceFlow(galleryId, checklistId, values, propId),
   ]
   for (const flow of flows) {
     const { draft } = compileFlowWithMap(flow, values)

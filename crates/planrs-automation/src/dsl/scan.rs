@@ -533,6 +533,13 @@ fn walk(
                             }
                         } else if let Some(address) = value_chip(&name) {
                             found(What::Value(address), start, index);
+                        } else if let Some(column) = column_chip(&name) {
+                            // FR-AUTO-264: allow `<column/>` as an object literal key
+                            // (`#{ <column id="…"/>: value }`) when building/merging table rows.
+                            let (next, _) = trivia(chars, index);
+                            if chars.get(next) == Some(':') && chars.get(next + 1) != Some(':') {
+                                found(What::Column { column }, start, index);
+                            }
                         }
                         true
                     }

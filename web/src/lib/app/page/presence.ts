@@ -167,6 +167,7 @@ export function clearFlowPointer(automationId?: string): void {
 export function publishFlowPointer(
   automationId: string,
   point: { x: number; y: number } | null,
+  scopeId?: string | null,
 ): void {
   const automation = cleanFlowId(automationId)
   if (!automation) return
@@ -188,12 +189,13 @@ export function publishFlowPointer(
   if (!awareness) return
   const x = Math.round(point.x)
   const y = Math.round(point.y)
+  const scope = scopeId ? cleanFlowId(scopeId) : null
   const send = () => {
     flowPointerTimer = null
     flowPointerPendingAutomation = ''
     const currentAwareness = pageDocumentState.collabAwareness
     if (!currentAwareness) return
-    const key = `${automation}:${x},${y}`
+    const key = `${automation}:${scope ?? ''}:${x},${y}`
     if (
       key === flowPointerSent &&
       currentAwareness.getLocalState()?.[FLOW_POINTER_FIELD]
@@ -206,6 +208,7 @@ export function publishFlowPointer(
       automation,
       x,
       y,
+      ...(scope ? { scope } : {}),
     })
   }
   if (flowPointerTimer) clearTimeout(flowPointerTimer)
@@ -268,6 +271,7 @@ export function publishFlowSelection(
 export function publishFlowView(
   automationId: string,
   viewport: { x: number; y: number; zoom: number } | null,
+  scopeId?: string | null,
 ): void {
   const automation = cleanFlowId(automationId)
   if (!automation) return
@@ -309,12 +313,13 @@ export function publishFlowView(
   const x = Math.round(viewport.x * 100) / 100
   const y = Math.round(viewport.y * 100) / 100
   const zoom = Math.round(viewport.zoom * 1000) / 1000
+  const scope = scopeId ? cleanFlowId(scopeId) : null
   const send = () => {
     flowViewTimer = null
     flowViewPendingAutomation = ''
     const currentAwareness = pageDocumentState.collabAwareness
     if (!currentAwareness) return
-    const key = `${automation}:${x},${y},${zoom}`
+    const key = `${automation}:${scope ?? ''}:${x},${y},${zoom}`
     if (
       key === flowViewSent &&
       currentAwareness.getLocalState()?.[FLOW_VIEW_FIELD]
@@ -328,6 +333,7 @@ export function publishFlowView(
       x,
       y,
       zoom,
+      ...(scope ? { scope } : {}),
     })
   }
   if (flowViewTimer) clearTimeout(flowViewTimer)

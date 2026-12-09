@@ -13,6 +13,7 @@ export {
   valueCreateOptionsForPort,
 } from './flowDataPills'
 export {
+  aggregatedProblemsForScope,
   type ErrorScope,
   errorHighlightsForGraph,
   errorScopeForProblem,
@@ -37,8 +38,9 @@ export {
   createEmptyFlowGraph,
   disconnectEdge,
   moveActionNode,
-  moveLoopBodyAction,
+  removeMapPassInput,
   removeNode,
+  renameMapPassInput,
   setLogicGateOp,
   setNodePosition,
   spawnConstantForPort,
@@ -51,4 +53,4 @@ export {
   type DroppableStep,
   droppableStepsForPort,
 } from './flowGraphWireDrop'
-export { nodeSummary } from './flowSummaries'
+export { nodeSummary, summarizeMapListChain } from './flowSummaries'

@@ -13,14 +13,11 @@ import {
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
-  type ForEachNode,
-  findLoopEndNode,
-  findLoopStartNode,
   flowTypeLabel,
   isLoopContainerNode,
+  isNodeInScope,
   loopContainerItemName,
   MAX_UI_COORD,
-  type MapListNode,
   MIN_UI_COORD,
   mapListDefaultLabel,
   type NodePort,
@@ -37,7 +34,7 @@ import {
   GATE_NODE_HEIGHT,
   GATE_NODE_WIDTH,
   LOOP_ANCHOR_WIDTH,
-  LOOP_HEADER_HEIGHT,
+  MAP_SUMMARY_HEIGHT,
   NODE_HEADER_HEIGHT,
   NODE_HEIGHT,
   NODE_PAD_BOTTOM,
@@ -52,13 +49,6 @@ import {
 } from './flowGeometry'
 
 const LOOP_ANCHOR_HEIGHT = 96
-const LOOP_PAD_X = 24
-const LOOP_PAD_TOP = 16
-const LOOP_PAD_TOP_FOR_EACH = 32
-const LOOP_PAD_BOTTOM = 24
-const LOOP_INNER_COL_GAP = 80
-const LOOP_INNER_ROW_GAP = 20
-
 const TIDY_ORIGIN_X = 40
 const TIDY_ORIGIN_Y = 40
 const TIDY_COL_GAP = 80
@@ -68,7 +58,7 @@ const FREE_POS_MARGIN = 20
 
 interface NodeRect extends Rect {
   id: string
-  /** Primary port center offset from `y` (`NODE_PORT_Y`, `LOOP_PORT_Y`, or centered port). */
+  /** Primary port center offset from `y` (`NODE_PORT_Y` or centered port). */
   portY: number
   /** Explicit Postman Flows-style named input & output ports with exact pixel `offsetY`. */
   ports: NodePort[]
@@ -97,217 +87,11 @@ export interface FlowLayout {
   bounds: Rect
 }
 
-/**
- * Computes anchored left-to-right inner layout for a `for_each` or `map_list`
- * container (`FR-AUTO-253`, `FR-AUTO-254`):
- * - Anchors `loop_start` on col 0 (leftmost).
- * - Layers middle children left-to-right by topological depth from `loop_start`
- *   with `LOOP_INNER_COL_GAP` (`80px >= 72px`) horizontal spacing for `+` buttons.
- * - Anchors `loop_end` on the rightmost column.
- * - Sizes the container cleanly around every inner child.
- */
-function computeContainerInnerLayout(
-  container: ForEachNode | MapListNode,
-  containerPorts: readonly NodePort[],
-  graph: FlowGraph,
-  values?: ExpressionValues,
-  catalog?: PluginCatalog | null,
-  visited: ReadonlySet<string> = new Set(),
-  precomputedSizes?: Readonly<
-    Record<string, { width: number; height: number }>
-  >,
-): {
-  width: number
-  height: number
-  relPositions: Record<string, NodePosition>
-} {
-  const nextVisited = new Set(visited)
-  nextVisited.add(container.id)
-
-  const startNode = findLoopStartNode(graph, container.id)
-  const endNode = findLoopEndNode(graph, container.id)
-
-  const middleOrder = new Map<string, number>()
-  const middleNodes: FlowNode[] = []
-  const seenMiddle = new Set<string>()
-  for (const bid of container.bodyNodeIds) {
-    if (bid === container.id || seenMiddle.has(bid) || nextVisited.has(bid)) {
-      continue
-    }
-    const bn = graph.nodes[bid]
-    if (
-      !bn ||
-      bn.parentLoopId !== container.id ||
-      isLoopContainerNode(bn) ||
-      bn.kind === 'loop_start' ||
-      bn.kind === 'loop_end'
-    ) {
-      continue
-    }
-    seenMiddle.add(bid)
-    middleOrder.set(bid, middleNodes.length)
-    middleNodes.push(bn)
-  }
-  const extraChildren = Object.values(graph.nodes)
-    .filter(
-      (n) =>
-        n.parentLoopId === container.id &&
-        n.id !== container.id &&
-        !isLoopContainerNode(n) &&
-        n.kind !== 'loop_start' &&
-        n.kind !== 'loop_end' &&
-        !seenMiddle.has(n.id) &&
-        !nextVisited.has(n.id),
-    )
-    .sort((a, b) => compareNodeIds(a.id, b.id))
-  for (const child of extraChildren) {
-    seenMiddle.add(child.id)
-    middleOrder.set(child.id, middleNodes.length)
-    middleNodes.push(child)
-  }
-
-  const allInner: FlowNode[] = []
-  if (startNode) allInner.push(startNode)
-  allInner.push(...middleNodes)
-  if (endNode) allInner.push(endNode)
-
-  const innerSize = new Map<string, { width: number; height: number }>()
-  for (const child of allInner) {
-    const cached = precomputedSizes?.[child.id]
-    if (cached) {
-      innerSize.set(child.id, cached)
-    } else {
-      const cPorts = computeNodePorts(child, graph, values, catalog)
-      innerSize.set(
-        child.id,
-        computeNodeSize(child, cPorts, graph, values, catalog, nextVisited),
-      )
-    }
-  }
-
-  // Build inner predecessor adjacency (ignoring edges into `loop_start` or out of `loop_end`)
-  const innerIds = new Set(allInner.map((n) => n.id))
-  const predsOf = new Map<string, string[]>()
-  for (const child of allInner) predsOf.set(child.id, [])
-  const addPred = (toId: string, fromId: string): void => {
-    if (toId === fromId) return
-    const list = predsOf.get(toId)
-    if (list && !list.includes(fromId)) list.push(fromId)
-  }
-  for (const edge of graph.edges) {
-    if (!innerIds.has(edge.fromNodeId) || !innerIds.has(edge.toNodeId)) continue
-    if (edge.toNodeId === startNode?.id || edge.fromNodeId === endNode?.id) {
-      continue
-    }
-    addPred(edge.toNodeId, edge.fromNodeId)
-  }
-  // Keep For-Each body actions ordered left-to-right even if an inner bool wire was detached
-  if (container.kind === 'for_each') {
-    const orderedActions = container.bodyNodeIds.filter((bid) =>
-      innerIds.has(bid),
-    )
-    for (let i = 1; i < orderedActions.length; i += 1) {
-      addPred(orderedActions[i], orderedActions[i - 1])
-    }
-  }
-
-  const colOf = new Map<string, number>()
-  const visitingCol = new Set<string>()
-  const computeCol = (id: string): number => {
-    if (id === startNode?.id) return 0
-    const cached = colOf.get(id)
-    if (cached !== undefined) return cached
-    if (visitingCol.has(id)) return 1
-    visitingCol.add(id)
-    let col = 1
-    for (const pred of predsOf.get(id) ?? []) {
-      col = Math.max(col, computeCol(pred) + 1)
-    }
-    visitingCol.delete(id)
-    colOf.set(id, col)
-    return col
-  }
-
-  if (startNode) colOf.set(startNode.id, 0)
-  let maxMiddleCol = 0
-  for (const child of middleNodes) {
-    const c = computeCol(child.id)
-    if (c > maxMiddleCol) maxMiddleCol = c
-  }
-  const endCol = middleNodes.length > 0 ? maxMiddleCol + 1 : 1
-  if (endNode) colOf.set(endNode.id, endCol)
-
-  const nodesByCol = new Map<number, FlowNode[]>()
-  for (const child of allInner) {
-    const c = colOf.get(child.id) ?? 1
-    const bucket = nodesByCol.get(c)
-    if (bucket) bucket.push(child)
-    else nodesByCol.set(c, [child])
-  }
-
-  const innerTop =
-    LOOP_HEADER_HEIGHT +
-    (container.kind === 'for_each' ? LOOP_PAD_TOP_FOR_EACH : LOOP_PAD_TOP)
-  const relPositions: Record<string, NodePosition> = {}
-  let curX = LOOP_PAD_X
-  let placedCols = 0
-  let maxColHeight = NODE_HEIGHT
-
-  const sortedCols = [...nodesByCol.keys()].sort((a, b) => a - b)
-  for (const c of sortedCols) {
-    const bucket = nodesByCol.get(c) ?? []
-    bucket.sort(
-      (a, b) =>
-        (middleOrder.get(a.id) ?? Number.POSITIVE_INFINITY) -
-          (middleOrder.get(b.id) ?? Number.POSITIVE_INFINITY) ||
-        compareNodeIds(a.id, b.id),
-    )
-    let colW = 0
-    let curY = innerTop
-    for (let i = 0; i < bucket.length; i += 1) {
-      const child = bucket[i]
-      const sz = innerSize.get(child.id) ?? {
-        width: NODE_WIDTH,
-        height: NODE_HEIGHT,
-      }
-      if (sz.width > colW) colW = sz.width
-      relPositions[child.id] = { x: r(curX), y: r(curY) }
-      curY += sz.height + LOOP_INNER_ROW_GAP
-    }
-    const colH =
-      bucket.length > 0 ? curY - LOOP_INNER_ROW_GAP - innerTop : NODE_HEIGHT
-    if (colH > maxColHeight) maxColHeight = colH
-    curX += colW + LOOP_INNER_COL_GAP
-    placedCols += 1
-  }
-
-  const contentRight =
-    placedCols > 0 ? curX - LOOP_INNER_COL_GAP : LOOP_PAD_X + NODE_WIDTH
-  const width = Math.max(NODE_WIDTH + LOOP_PAD_X * 2, contentRight + LOOP_PAD_X)
-  const minPortHeight =
-    LOOP_HEADER_HEIGHT +
-    containerPorts.filter((p) => p.side === 'in' && p.id !== 'gate').length *
-      PORT_ROW_HEIGHT +
-    LOOP_PAD_BOTTOM
-  const height = Math.max(
-    minPortHeight,
-    innerTop + maxColHeight + LOOP_PAD_BOTTOM,
-  )
-  return { width: r(width), height: r(height), relPositions }
-}
-
-/** Computes exact pixel dimensions of any `FlowNode` from its ports and (for loops/maps) inner children. */
+/** Computes exact pixel dimensions of any `FlowNode` from its ports (`DR-0087`). */
 function computeNodeSize(
   node: FlowNode,
   ports: readonly NodePort[],
-  graph: FlowGraph,
-  values?: ExpressionValues,
-  catalog?: PluginCatalog | null,
-  visited: ReadonlySet<string> = new Set(),
 ): { width: number; height: number } {
-  if (visited.has(node.id)) {
-    return { width: NODE_WIDTH, height: NODE_HEIGHT }
-  }
   if (
     node.kind === 'value_source' &&
     node.value?.kind !== 'record' &&
@@ -335,16 +119,27 @@ function computeNodeSize(
     )
     return { width: LOOP_ANCHOR_WIDTH, height }
   }
-  if (isLoopContainerNode(node)) {
-    const inner = computeContainerInnerLayout(
-      node,
-      ports,
-      graph,
-      values,
-      catalog,
-      visited,
+  if (node.kind === 'map_input') {
+    const rightCount = ports.filter((p) => p.side === 'out').length
+    const rows = Math.max(1, rightCount)
+    const height = Math.max(
+      LOOP_ANCHOR_HEIGHT,
+      NODE_HEADER_HEIGHT + rows * PORT_ROW_HEIGHT + NODE_PAD_BOTTOM,
     )
-    return { width: inner.width, height: inner.height }
+    return { width: VALUE_NODE_WIDTH, height }
+  }
+  if (node.kind === 'map_list') {
+    const leftCount = ports.filter((p) => p.side === 'in').length
+    const rightCount = ports.filter((p) => p.side === 'out').length
+    const rows = Math.max(1, leftCount, rightCount)
+    const height = Math.max(
+      NODE_HEIGHT + MAP_SUMMARY_HEIGHT,
+      NODE_HEADER_HEIGHT +
+        rows * PORT_ROW_HEIGHT +
+        MAP_SUMMARY_HEIGHT +
+        NODE_PAD_BOTTOM,
+    )
+    return { width: NODE_WIDTH, height }
   }
 
   const leftCount = ports.filter((p) => p.side === 'in').length
@@ -368,11 +163,9 @@ function edgeDisplayMeta(
     const label =
       fromNode?.kind === 'condition' && edge.fromPortId === 'else'
         ? 'Not match'
-        : fromNode?.kind === 'loop_start' && edge.fromPortId === 'run'
-          ? 'Run'
-          : edge.toPortId === 'gate'
-            ? 'When'
-            : undefined
+        : edge.toPortId === 'gate' || edge.toPortId === 'when'
+          ? 'When'
+          : undefined
     return {
       label,
       dataType: 'bool',
@@ -421,6 +214,23 @@ function edgeDisplayMeta(
         values?.columns.find((c) => c.attrs.id === colId)?.name ?? 'column'
       label = `${itemName}.#${colName}`
     }
+  } else if (fromNode.kind === 'map_input') {
+    const parent = graph.nodes[fromNode.parentLoopId]
+    const pass =
+      parent?.kind === 'map_list'
+        ? parent.passInputs?.find((p) => p.id === fromNode.inputId)
+        : undefined
+    const base = pass?.key.trim() || fromNode.inputId
+    if (edge.fromPortId.startsWith('field_out:')) {
+      label = `${base}.${edge.fromPortId.slice('field_out:'.length)}`
+    } else if (edge.fromPortId.startsWith('col_out:')) {
+      const colId = edge.fromPortId.slice('col_out:'.length)
+      const colName =
+        values?.columns.find((c) => c.attrs.id === colId)?.name ?? 'column'
+      label = `${base}.#${colName}`
+    } else {
+      label = base
+    }
   } else if (fromNode.kind === 'call') {
     label = fromNode.as.trim() || undefined
   }
@@ -432,34 +242,24 @@ function edgeDisplayMeta(
 }
 
 /**
- * Graph-First layout (`DR-0077`, `FR-AUTO-237`):
- * - Uses every top-level node's explicit `node.pos` directly (**never moves cards**).
- * - Places `ForEach` inner loop children relative to `loop.pos`.
- * - Routes every explicit `FlowEdge` in `graph.edges` between exact port centers (0px drift).
+ * Scope-aware Graph-First layout (`DR-0077`, `DR-0087`, `FR-AUTO-237`,
+ * `FR-AUTO-261`):
+ * - Uses every node in `scopeId` (`null` = root canvas, or a `map_list` ID)
+ *   at its exact persisted `node.pos` (**never moves cards**).
+ * - Routes every explicit `FlowEdge` within `scopeId` between exact port centers (0px drift).
  */
 export function computeFlowLayout(
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  scopeId: string | null = null,
 ): FlowLayout {
   const rects: Record<string, NodeRect> = {}
-  const portsByNode: Record<string, NodePort[]> = {}
-  const sizeByNode: Record<string, { width: number; height: number }> = {}
 
   for (const node of Object.values(graph.nodes)) {
+    if (!isNodeInScope(node, scopeId)) continue
     const ports = computeNodePorts(node, graph, values, catalog)
-    portsByNode[node.id] = ports
-    sizeByNode[node.id] = computeNodeSize(node, ports, graph, values, catalog)
-  }
-
-  // 1. Place all top-level nodes at their exact persisted `node.pos`
-  for (const node of Object.values(graph.nodes)) {
-    if (node.parentLoopId && graph.nodes[node.parentLoopId]) continue
-    const size = sizeByNode[node.id] ?? {
-      width: NODE_WIDTH,
-      height: NODE_HEIGHT,
-    }
-    const ports = portsByNode[node.id] ?? []
+    const size = computeNodeSize(node, ports)
     rects[node.id] = {
       id: node.id,
       x: r(node.pos.x),
@@ -471,42 +271,7 @@ export function computeFlowLayout(
     }
   }
 
-  // 2. Place `for_each` and `map_list` inner children (anchored `loop_start`,
-  // layered middle nodes, anchored `loop_end`) relative to `container.pos`
-  for (const node of Object.values(graph.nodes)) {
-    if (!isLoopContainerNode(node)) continue
-    const loopRect = rects[node.id]
-    if (!loopRect) continue
-    const inner = computeContainerInnerLayout(
-      node,
-      portsByNode[node.id] ?? [],
-      graph,
-      values,
-      catalog,
-      new Set(),
-      sizeByNode,
-    )
-    for (const [childId, rel] of Object.entries(inner.relPositions)) {
-      const child = graph.nodes[childId]
-      if (!child) continue
-      const size = sizeByNode[childId] ?? {
-        width: NODE_WIDTH,
-        height: NODE_HEIGHT,
-      }
-      const ports = portsByNode[childId] ?? []
-      rects[childId] = {
-        id: childId,
-        x: r(loopRect.x + rel.x),
-        y: r(loopRect.y + rel.y),
-        width: size.width,
-        height: size.height,
-        portY: primaryPortY(child, ports),
-        ports,
-      }
-    }
-  }
-
-  // 3. Route every explicit `FlowEdge` between exact port coordinates (0px drift!)
+  // Route every explicit `FlowEdge` within `scopeId` between exact port coordinates (0px drift!)
   const laidEdges: LaidOutEdge[] = []
   for (const edge of graph.edges) {
     const fromRect = rects[edge.fromNodeId]
@@ -543,7 +308,7 @@ export function computeFlowLayout(
     })
   }
 
-  // 4. Total bounding box for Fit-to-View (`revealViewport`).
+  // Total bounding box for Fit-to-View (`revealViewport`).
   const all = Object.values(rects)
   let bounds: Rect = {
     x: 0,
@@ -584,7 +349,7 @@ function rectsOverlap(a: Rect, b: Rect, pad: number): boolean {
 
 /**
  * Finds the closest non-overlapping 20px-grid-snapped position to `preferred`
- * for a newly created node without moving any existing node (`DR-0077`).
+ * inside `scopeId` without moving any existing node (`DR-0077`, `DR-0087`).
  */
 export function findFreeNodePosition(
   graph: FlowGraph,
@@ -592,13 +357,14 @@ export function findFreeNodePosition(
   size: { width: number; height: number },
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  scopeId: string | null = null,
 ): NodePosition {
   const base = snapToFlowGrid(preferred)
   const existing: Rect[] = []
   for (const node of Object.values(graph.nodes)) {
-    if (node.parentLoopId && graph.nodes[node.parentLoopId]) continue
+    if (!isNodeInScope(node, scopeId)) continue
     const ports = computeNodePorts(node, graph, values, catalog)
-    const sz = computeNodeSize(node, ports, graph, values, catalog)
+    const sz = computeNodeSize(node, ports)
     existing.push({
       x: node.pos.x,
       y: node.pos.y,
@@ -662,38 +428,113 @@ export function findFreeNodePosition(
 
 /**
  * Computes fresh 20px-grid-snapped left-to-right layered DAG positions for
- * every top-level node in `graph` (used by explicit **Tidy** and one-time
- * legacy import; `DR-0077`).
+ * every node directly inside `scopeId` (`null` = root canvas, or a `map_list`
+ * ID; used by explicit **Tidy** and one-time legacy import; `DR-0077`, `DR-0087`).
  */
 export function computeTidyPositions(
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  scopeId: string | null = null,
 ): Record<string, NodePosition> {
   const positions: Record<string, NodePosition> = {}
-  const topNodes = Object.values(graph.nodes)
-    .filter((n) => !(n.parentLoopId && graph.nodes[n.parentLoopId]))
+  const scopeNodes = Object.values(graph.nodes)
+    .filter((n) => isNodeInScope(n, scopeId))
     .sort((a, b) => compareNodeIds(a.id, b.id))
 
-  if (topNodes.length === 0) return positions
+  if (scopeNodes.length === 0) return positions
 
-  const topSet = new Set(topNodes.map((n) => n.id))
+  const scopeSet = new Set(scopeNodes.map((n) => n.id))
   const portsByNode: Record<string, NodePort[]> = {}
   const sizeByNode: Record<string, { width: number; height: number }> = {}
-  for (const node of topNodes) {
+  for (const node of scopeNodes) {
     const ports = computeNodePorts(node, graph, values, catalog)
     portsByNode[node.id] = ports
-    sizeByNode[node.id] = computeNodeSize(node, ports, graph, values, catalog)
+    sizeByNode[node.id] = computeNodeSize(node, ports)
   }
 
-  // Lift edges incident to loop-body nodes up to their enclosing top-level `ForEach`
-  const liftToTop = (id: string): string | null => {
-    const n = graph.nodes[id]
-    if (!n) return null
-    if (topSet.has(n.id)) return n.id
-    if (n.parentLoopId && topSet.has(n.parentLoopId)) return n.parentLoopId
-    return null
+  // Dedicated tidy pass for an expanded `Map List` canvas (`FR-AUTO-261`, `FR-AUTO-262`):
+  // anchors `loop_start` + `map_input` on col 0, layers inner transforms/nested maps in middle
+  // columns, and anchors `loop_end` on the rightmost column in clean local coordinates.
+  if (scopeId !== null) {
+    const predsOf = new Map<string, string[]>()
+    for (const n of scopeNodes) predsOf.set(n.id, [])
+    for (const edge of graph.edges) {
+      if (!scopeSet.has(edge.fromNodeId) || !scopeSet.has(edge.toNodeId)) {
+        continue
+      }
+      const fromNode = graph.nodes[edge.fromNodeId]
+      const toNode = graph.nodes[edge.toNodeId]
+      if (toNode?.kind === 'loop_start' || fromNode?.kind === 'loop_end') {
+        continue
+      }
+      const list = predsOf.get(edge.toNodeId)
+      if (list && !list.includes(edge.fromNodeId)) list.push(edge.fromNodeId)
+    }
+
+    const colOf = new Map<string, number>()
+    const visitingCol = new Set<string>()
+    const computeCol = (id: string): number => {
+      const node = graph.nodes[id]
+      if (node?.kind === 'loop_start' || node?.kind === 'map_input') return 0
+      const cached = colOf.get(id)
+      if (cached !== undefined) return cached
+      if (visitingCol.has(id)) return 1
+      visitingCol.add(id)
+      let col = 1
+      for (const pred of predsOf.get(id) ?? []) {
+        col = Math.max(col, computeCol(pred) + 1)
+      }
+      visitingCol.delete(id)
+      colOf.set(id, col)
+      return col
+    }
+
+    let maxMiddleCol = 0
+    for (const n of scopeNodes) {
+      if (n.kind === 'loop_start' || n.kind === 'map_input') {
+        colOf.set(n.id, 0)
+      } else if (n.kind !== 'loop_end') {
+        const c = computeCol(n.id)
+        if (c > maxMiddleCol) maxMiddleCol = c
+      }
+    }
+    const endCol = maxMiddleCol > 0 ? maxMiddleCol + 1 : 1
+    for (const n of scopeNodes) {
+      if (n.kind === 'loop_end') colOf.set(n.id, endCol)
+    }
+
+    const byCol = new Map<number, FlowNode[]>()
+    for (const n of scopeNodes) {
+      const c = colOf.get(n.id) ?? 1
+      const bucket = byCol.get(c)
+      if (bucket) bucket.push(n)
+      else byCol.set(c, [n])
+    }
+
+    let curX = TIDY_ORIGIN_X
+    for (const c of [...byCol.keys()].sort((a, b) => a - b)) {
+      const bucket = byCol.get(c) ?? []
+      bucket.sort((a, b) => {
+        const rank = (k: FlowNode['kind']) =>
+          k === 'loop_start' ? 0 : k === 'map_input' ? 1 : 2
+        return rank(a.kind) - rank(b.kind) || compareNodeIds(a.id, b.id)
+      })
+      let colW = 0
+      let curY = TIDY_ORIGIN_Y
+      for (const n of bucket) {
+        const sz = sizeByNode[n.id] ?? { width: NODE_WIDTH, height: NODE_HEIGHT }
+        if (sz.width > colW) colW = sz.width
+        positions[n.id] = snapToFlowGrid({ x: curX, y: curY })
+        curY = snapUpGrid(curY + sz.height + TIDY_ROW_GAP)
+      }
+      curX = snapUpGrid(curX + colW + TIDY_COL_GAP)
+    }
+    return positions
   }
+
+  const topNodes = scopeNodes
+  const topSet = scopeSet
 
   // Build undirected adjacency for connected-component grouping + directed edges for layering
   const undirected = new Map<string, Set<string>>()
@@ -722,8 +563,8 @@ export function computeTidyPositions(
   }
 
   for (const edge of graph.edges) {
-    const u = liftToTop(edge.fromNodeId)
-    const v = liftToTop(edge.toNodeId)
+    const u = topSet.has(edge.fromNodeId) ? edge.fromNodeId : null
+    const v = topSet.has(edge.toNodeId) ? edge.toNodeId : null
     if (!u || !v || u === v) continue
     undirected.get(u)?.add(v)
     undirected.get(v)?.add(u)

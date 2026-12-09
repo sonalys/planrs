@@ -1,12 +1,12 @@
 <!--
   @component
-  Uniform magnetic port dot shared across every flow card (`FlowNodeCard`) and
-  loop container (`FlowLoopContainer`) (`FR-AUTO-245`, `FR-AUTO-252`).
+  Uniform magnetic port dot shared across every flow card (`FlowNodeCard`)
+  (`FR-AUTO-245`, `FR-AUTO-252`, `FR-AUTO-261`).
 
   Single source of truth for:
   - Filled flow-control / data-output vs opaque-interior hollow data-input rings
     (prevents wire strokes from bleeding inside hollow circles in resting or
-    hovered states across all card and container types)
+    hovered states across all card types)
   - Exact `data-port-*` wiring hooks, `offsetY` positioning, and z-index layer
   - Consistent accessible names and interaction hints
 -->

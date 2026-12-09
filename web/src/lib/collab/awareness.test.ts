@@ -872,3 +872,58 @@ describe('resolveTextSelection', () => {
     ).toEqual({ start: 5, end: 5 })
   })
 })
+
+describe('flow awareness scope field (FR-AUTO-265)', () => {
+  // FR-AUTO-265: flow pointers and flow views preserve optional Map List scope IDs while staying backward-compatible when omitted.
+  it('preserves optional scope on flow pointers and flow views', () => {
+    const result = collectAwarenessPresence(
+      [
+        [
+          1,
+          state('Alice', alice, {
+            [FLOW_POINTER_FIELD]: {
+              automation: 'auto-1',
+              x: 120,
+              y: 80,
+              scope: 'n5',
+            },
+            [FLOW_VIEW_FIELD]: {
+              automation: 'auto-1',
+              x: 300,
+              y: 200,
+              zoom: 1,
+              scope: 'n5',
+            },
+          }),
+        ],
+        [
+          2,
+          state('Bob', bob, {
+            [FLOW_POINTER_FIELD]: {
+              automation: 'auto-1',
+              x: 40,
+              y: 60,
+            },
+            [FLOW_VIEW_FIELD]: {
+              automation: 'auto-1',
+              x: 100,
+              y: 100,
+              zoom: 1,
+            },
+          }),
+        ],
+      ],
+      99,
+    )
+    expect(result.flowPointers['auto-1']).toEqual([
+      expect.objectContaining({ name: 'Alice', x: 120, y: 80, scope: 'n5' }),
+      expect.objectContaining({ name: 'Bob', x: 40, y: 60 }),
+    ])
+    expect(result.flowPointers['auto-1']?.[1]?.scope).toBeUndefined()
+    expect(result.flowViews['auto-1']).toEqual([
+      expect.objectContaining({ name: 'Alice', scope: 'n5' }),
+      expect.objectContaining({ name: 'Bob' }),
+    ])
+    expect(result.flowViews['auto-1']?.[1]?.scope).toBeUndefined()
+  })
+})

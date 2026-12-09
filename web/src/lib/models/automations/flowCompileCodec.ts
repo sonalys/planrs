@@ -19,6 +19,7 @@ import {
   effectiveTransformSource,
   findLoopEndNode,
   type FlowGraph,
+  incomingBoolEdges,
   incomingDataEdge,
   logicGateInputEntries,
   loopContainerItemName,
@@ -368,8 +369,29 @@ export interface CompileCtx {
   lambdaItem?: string
   /** Enclosing `map_list` node ID owning `lambdaItem` so inner transforms preserve lambda scope. */
   lambdaLoopId?: string
+  /** Maps every enclosing `map_list` ID to its resolved non-colliding Rhai lambda parameter name (`FR-AUTO-261`). */
+  mapItemNameById?: ReadonlyMap<string, string>
+  /** Maps every enclosing `map_list` ID to the enclosing `CompileCtx` outside that map (for `map_input` pass-throughs, `FR-AUTO-262`). */
+  parentCtxByMapId?: ReadonlyMap<string, CompileCtx>
+  /** All lambda parameter names already bound in enclosing scopes to guarantee collision-free nesting (`FR-AUTO-261`). */
+  usedLambdaNames?: ReadonlySet<string>
   values?: ExpressionValues
   catalog?: PluginCatalog | null
+}
+
+function pickUniqueLambdaName(
+  desired: string,
+  used?: ReadonlySet<string>,
+): string {
+  const base = desired.trim() || 'item'
+  if (!used?.has(base)) return base
+  let suffix = 2
+  while (used.has(`${base}_${suffix}`)) suffix += 1
+  return `${base}_${suffix}`
+}
+
+function wrapReceiverIfNeeded(expr: string): string {
+  return expr.startsWith('#{') || expr.startsWith('if ') ? `(${expr})` : expr
 }
 
 function inferRefIsList(
@@ -425,15 +447,18 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       return out
     }
     case 'item_field': {
+      const resolvedLambda =
+        (ref.loopId ? ctx.mapItemNameById?.get(ref.loopId) : undefined) ??
+        ctx.lambdaItem
       if (!ref.column && !ref.field) {
-        const name = escapeXmlText(ctx.lambdaItem ?? (ref.item || 'item'))
+        const name = escapeXmlText(resolvedLambda ?? (ref.item || 'item'))
         return ref.old ? `old(${name})` : name
       }
-      if (ctx.lambdaItem) {
+      if (resolvedLambda) {
         const member = ref.column
           ? columnTag(ref.column)
           : escapeXmlText(ref.field ?? '')
-        const access = `${escapeXmlText(ctx.lambdaItem)}.${member}`
+        const access = `${escapeXmlText(resolvedLambda)}.${member}`
         return ref.old ? `old(${access})` : access
       }
       return itemTag({
@@ -441,6 +466,34 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
         field: ref.field,
         old: ref.old,
       })
+    }
+    case 'map_input': {
+      const passVisitKey = `pass:${ref.mapNodeId}:${ref.inputId}`
+      if (ctx.visited.has(passVisitKey)) return ''
+      const passSlot = effectivePortSlot(
+        ctx.graph,
+        ref.mapNodeId,
+        `pass:${ref.inputId}`,
+        { kind: 'empty' },
+      )
+      if (passSlot.kind === 'empty') return ''
+      const parentCtx = ctx.parentCtxByMapId?.get(ref.mapNodeId) ?? {
+        graph: ctx.graph,
+        visited: ctx.visited,
+        values: ctx.values,
+        catalog: ctx.catalog,
+      }
+      const nextVisited = new Set(ctx.visited)
+      nextVisited.add(passVisitKey)
+      const base = compileSlotInner(passSlot, {
+        ...parentCtx,
+        visited: nextVisited,
+      })
+      if (!base) return ''
+      if (!ref.column && !ref.field) return base
+      const wrappedBase = wrapReceiverIfNeeded(base)
+      if (ref.column) return `${wrappedBase}.${columnTag(ref.column)}`
+      return `${wrappedBase}.${escapeXmlText(ref.field ?? '')}`
     }
     case 'call_result': {
       const alias = escapeXmlText(ref.alias.trim())
@@ -452,11 +505,16 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       if (tx?.kind === 'map_list') {
         const nextVisited = new Set(ctx.visited)
         nextVisited.add(ref.nodeId)
+        const enclosingLoopId = tx.parentLoopId
+        const enclosingLambda = enclosingLoopId
+          ? (ctx.mapItemNameById?.get(enclosingLoopId) ??
+            (enclosingLoopId === ctx.lambdaLoopId ? ctx.lambdaItem : undefined))
+          : undefined
         const base = compileMapListNodeInner(tx, {
           ...ctx,
           visited: nextVisited,
-          lambdaItem: undefined,
-          lambdaLoopId: undefined,
+          lambdaItem: enclosingLambda,
+          lambdaLoopId: enclosingLoopId,
         })
         if (!base) return ''
         if (!ref.column && !ref.field) return base
@@ -467,14 +525,16 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       if (tx?.kind !== 'transform') return ''
       const nextVisited = new Set(ctx.visited)
       nextVisited.add(ref.nodeId)
-      const keepLambda = Boolean(
-        tx.parentLoopId && tx.parentLoopId === ctx.lambdaLoopId,
-      )
+      const enclosingLoopId = tx.parentLoopId
+      const resolvedLambda = enclosingLoopId
+        ? (ctx.mapItemNameById?.get(enclosingLoopId) ??
+          (enclosingLoopId === ctx.lambdaLoopId ? ctx.lambdaItem : undefined))
+        : undefined
       const innerCtx: CompileCtx = {
         ...ctx,
         visited: nextVisited,
-        lambdaItem: keepLambda ? ctx.lambdaItem : undefined,
-        lambdaLoopId: keepLambda ? ctx.lambdaLoopId : undefined,
+        lambdaItem: resolvedLambda,
+        lambdaLoopId: enclosingLoopId,
       }
       if (
         (ref.column || ref.field) &&
@@ -490,14 +550,17 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
               .type === 'list'
           : Boolean(tx.config.sourceIsList) ||
             (srcSlot.kind === 'ref' && inferRefIsList(srcSlot.ref, ctx.graph))
-        if (ref.column) return `${src}.${columnTag(ref.column)}`
+        const wrappedSrc = wrapReceiverIfNeeded(src)
+        if (ref.column) return `${wrappedSrc}.${columnTag(ref.column)}`
         const field = escapeXmlText(ref.field ?? '')
-        return isList ? `${src}.map(|entry| entry.${field})` : `${src}.${field}`
+        return isList
+          ? `${wrappedSrc}.map(|entry| entry.${field})`
+          : `${wrappedSrc}.${field}`
       }
       const base = compileTransformNodeInner(tx, innerCtx)
       if (!base) return ''
       if (!ref.column && !ref.field) return base
-      const wrappedBase = base.startsWith('#{') ? `(${base})` : base
+      const wrappedBase = wrapReceiverIfNeeded(base)
       if (ref.column) return `${wrappedBase}.${columnTag(ref.column)}`
       const field = escapeXmlText(ref.field ?? '')
       const baseIsList = inferRefIsList(
@@ -512,9 +575,10 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
 }
 
 /**
- * Compiles a first-class `MapListNode` container (`FR-AUTO-254`) into canonical
- * `<list>.map(|<item>| <body>)` Rhai/XML (`FR-AUTO-072`), compiling the inner
- * `loop_end.result` graph under the map's lambda item binding.
+ * Compiles a first-class `MapListNode` block (`FR-AUTO-254`, `FR-AUTO-261`,
+ * `FR-AUTO-262`) into canonical `<list>.map(|<item>| <body>)` Rhai/XML
+ * (`FR-AUTO-072`), supporting recursive `Map inside Map` nesting with
+ * collision-free lambda aliases and pass-through `map_input` scope bindings.
  */
 function compileMapListNodeInner(
   mapNode: MapListNode,
@@ -527,11 +591,8 @@ function compileMapListNodeInner(
     mapNode.list,
   )
   if (listSlot.kind === 'empty') return ''
-  const listXml = compileSlotInner(listSlot, {
-    ...ctx,
-    lambdaItem: undefined,
-    lambdaLoopId: undefined,
-  })
+  // Compile `list` in the enclosing `ctx` (preserving outer lambda bindings when nested)
+  const listXml = compileSlotInner(listSlot, ctx)
   if (!listXml) return ''
   const endNode = findLoopEndNode(ctx.graph, mapNode.id)
   if (!endNode) return ''
@@ -542,15 +603,28 @@ function compileMapListNodeInner(
     endNode.result,
   )
   if (resultSlot.kind === 'empty') return ''
-  const rawItem = loopContainerItemName(mapNode)
+  const rawItem = pickUniqueLambdaName(
+    loopContainerItemName(mapNode),
+    ctx.usedLambdaNames,
+  )
+  const nextMapNames = new Map(ctx.mapItemNameById)
+  nextMapNames.set(mapNode.id, rawItem)
+  const nextParentCtxs = new Map(ctx.parentCtxByMapId)
+  nextParentCtxs.set(mapNode.id, ctx)
+  const nextUsedNames = new Set(ctx.usedLambdaNames)
+  nextUsedNames.add(rawItem)
+
   const bodyCtx: CompileCtx = {
     ...ctx,
     lambdaItem: rawItem,
     lambdaLoopId: mapNode.id,
+    mapItemNameById: nextMapNames,
+    parentCtxByMapId: nextParentCtxs,
+    usedLambdaNames: nextUsedNames,
   }
   const bodyXml = compileSlotInner(resultSlot, bodyCtx)
   if (!bodyXml) return ''
-  const wrappedList = listXml.startsWith('if ') ? `(${listXml})` : listXml
+  const wrappedList = wrapReceiverIfNeeded(listXml)
   return `${wrappedList}.map(|${escapeXmlText(rawItem)}| ${bodyXml})`
 }
 
@@ -576,23 +650,24 @@ function compileTransformNodeInner(
         lambdaItem: itemName,
       })
       if (!pred) return ''
-      return `${src}.filter(|${escapeXmlText(itemName)}| ${pred})`
+      return `${wrapReceiverIfNeeded(src)}.filter(|${escapeXmlText(itemName)}| ${pred})`
     }
     case 'column_aggregate': {
       const srcRef = effectiveTransformSource(ctx.graph, node)
       if (!srcRef) return ''
       const src = compileValueRefInner(srcRef, ctx)
       if (!src) return ''
+      const safeSrc = wrapReceiverIfNeeded(src)
       if (config.op === 'all' || config.op === 'any') {
         if (config.column) {
-          return `${src}.${config.op}(|row| row.${columnTag(config.column)})`
+          return `${safeSrc}.${config.op}(|row| row.${columnTag(config.column)})`
         }
         if (config.field) {
-          return `${src}.${config.op}(|entry| entry.${escapeXmlText(config.field)})`
+          return `${safeSrc}.${config.op}(|entry| entry.${escapeXmlText(config.field)})`
         }
-        return `${src}.${config.op}(|item| item)`
+        return `${safeSrc}.${config.op}(|item| item)`
       }
-      let base = src
+      let base = safeSrc
       if (config.column) base += `.${columnTag(config.column)}`
       else if (config.field) {
         base += `.map(|entry| entry.${escapeXmlText(config.field)})`
@@ -622,11 +697,12 @@ function compileTransformNodeInner(
       if (!srcRef) return ''
       const src = compileValueRefInner(srcRef, ctx)
       if (!src) return ''
-      if (config.mode === 'first') return `${src}.first()`
-      if (config.mode === 'last') return `${src}.last()`
+      const safeSrc = wrapReceiverIfNeeded(src)
+      if (config.mode === 'first') return `${safeSrc}.first()`
+      if (config.mode === 'last') return `${safeSrc}.last()`
       const idx = compileSlotInner(portSlot('index', config.index), ctx)
       if (!idx) return ''
-      return `${src}.nth(${idx})`
+      return `${safeSrc}.nth(${idx})`
     }
     case 'object_transform': {
       const srcSlot = effectiveObjectSourceSlot(ctx.graph, node)
@@ -688,7 +764,12 @@ function compileTransformNodeInner(
       const entries: string[] = []
       for (const row of config.fields) {
         const key = row.key.trim()
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+        const keyXml = row.keyColumn
+          ? columnTag(row.keyColumn)
+          : /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)
+            ? escapeXmlText(key)
+            : ''
+        if (!keyXml) continue
         const wiredEdge = incomingDataEdge(
           ctx.graph,
           node.id,
@@ -708,7 +789,7 @@ function compileTransformNodeInner(
           rendered = compileSlotInner(row.value, bodyCtx)
         }
         if (!rendered) return ''
-        entries.push(`${escapeXmlText(key)}: ${rendered}`)
+        entries.push(`${keyXml}: ${rendered}`)
       }
       if (entries.length === 0) return ''
       const mapLiteral = `#{ ${entries.join(', ')} }`
@@ -728,7 +809,7 @@ function compileTransformNodeInner(
         config.op === 'ceil' ||
         config.op === 'abs'
       ) {
-        return `${left}.${config.op}()`
+        return `${wrapReceiverIfNeeded(left)}.${config.op}()`
       }
       if (config.op === 'clamp') {
         const min = compileSlotInner(portSlot('min', config.min), ctx)
@@ -753,7 +834,7 @@ function compileTransformNodeInner(
       if (!base) return ''
       if (config.op === 'since_now') return `time.since(${base})`
       if (config.op === 'format') {
-        return `${base}.format(${rhaiStringText(config.format ?? '2006-01-02')})`
+        return `${wrapReceiverIfNeeded(base)}.format(${rhaiStringText(config.format ?? '2006-01-02')})`
       }
       const amt = compileSlotInner(portSlot('amount', config.amount), ctx)
       if (!amt) return ''
@@ -764,7 +845,28 @@ function compileTransformNodeInner(
     case 'string_op': {
       const input = compileSlotInner(portSlot('input', config.input), ctx)
       if (!input) return ''
-      return `${input}.${config.op}()`
+      return `${wrapReceiverIfNeeded(input)}.${config.op}()`
+    }
+    case 'conditional': {
+      const whenEdge = incomingBoolEdges(ctx.graph, node.id).find(
+        (e) => e.toPortId === 'when',
+      )
+      const condXml = whenEdge
+        ? compileBoolNodeInner(
+            whenEdge.fromNodeId,
+            ctx,
+            null,
+            new Set(),
+            whenEdge.fromPortId === 'else',
+          )
+        : config.condition && config.condition.rows.length > 0
+          ? compileConditionGroupStrict(config.condition, ctx)
+          : ''
+      if (!condXml) return ''
+      const thenXml = compileSlotInner(portSlot('then', config.whenTrue), ctx)
+      const elseXml = compileSlotInner(portSlot('else', config.whenFalse), ctx)
+      if (!thenXml || !elseXml) return ''
+      return `if ${condXml} { ${thenXml} } else { ${elseXml} }`
     }
     case 'plugin_query': {
       if (!config.pluginAlias || !config.functionName) return ''

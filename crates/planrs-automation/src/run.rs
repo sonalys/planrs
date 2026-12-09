@@ -403,6 +403,11 @@ pub struct Write {
     /// the array of `{ label, checked }` objects in `value` (`FR-AUTO-248`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace_checklist: bool,
+    /// When true, replaces the rows of the table named by `block` with the
+    /// array of `{ "<column_id>": <typed cell> }` objects in `value`
+    /// (`FR-AUTO-264`, DR-0087).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace_table: bool,
 }
 
 /// What running an automation came to.
@@ -465,8 +470,19 @@ pub struct Answers<'a> {
 /// list replacing an own-page checklist block (`FR-AUTO-248`).
 pub(crate) enum PlannedTarget {
     Slot(Slot),
-    ChecklistEntry { block: String, location: Location },
-    ChecklistReplace { block: String, location: Location },
+    ChecklistEntry {
+        block: String,
+        location: Location,
+    },
+    ChecklistReplace {
+        block: String,
+        location: Location,
+    },
+    TableReplace {
+        block: String,
+        location: Location,
+        fields: BTreeMap<String, Slot>,
+    },
 }
 
 /// One write a run asks for: where, whether it adds to a list, and the
@@ -893,6 +909,30 @@ fn run_checked(
 
 /// Validates and normalizes an entry object (`{ label, checked }`) appended
 /// to a checklist block (`FR-AUTO-238`).
+fn validate_table_row(value: Value, fields: &BTreeMap<String, Slot>) -> Result<Value, String> {
+    let Value::Object(mut map) = value else {
+        return Err("needs an object matching a table row".to_owned());
+    };
+    let mut normalized = serde_json::Map::new();
+    for (dsl_key, slot) in fields {
+        let col_id = slot.name.trim();
+        if col_id.is_empty() {
+            continue;
+        }
+        let raw = map.remove(dsl_key).or_else(|| map.remove(col_id));
+        if let Some(raw_val) = raw
+            && let Some(typed_cell) =
+                values::cell_value(slot.value_type, slot.item_type, None, raw_val)?
+        {
+            normalized.insert(col_id.to_owned(), typed_cell);
+        }
+    }
+    if let Some(unknown) = map.keys().next() {
+        return Err(format!("has no column '{unknown}'"));
+    }
+    Ok(Value::Object(normalized))
+}
+
 fn validate_checklist_entry(value: Value) -> Result<Value, String> {
     let Value::Object(map) = value else {
         return Err("needs an object matching a checklist entry ({ label, checked })".to_owned());
@@ -953,6 +993,7 @@ impl Combined {
                     value: self.working.get(location)?.clone(),
                     append_entry: false,
                     replace_checklist: false,
+                    replace_table: false,
                 })
             })
             .collect();
@@ -1007,6 +1048,7 @@ pub(crate) fn combine(
                     value: Some(entry),
                     append_entry: true,
                     replace_checklist: false,
+                    replace_table: false,
                 });
                 continue;
             }
@@ -1049,6 +1091,54 @@ pub(crate) fn combine(
                     value: Some(Value::Array(entries)),
                     append_entry: false,
                     replace_checklist: true,
+                    replace_table: false,
+                });
+                continue;
+            }
+            PlannedTarget::TableReplace {
+                block,
+                location,
+                fields,
+            } => {
+                let raw_items = match value {
+                    Value::Array(items) => items,
+                    Value::Null => Vec::new(),
+                    _ => {
+                        return Err(Failure::one(
+                            part,
+                            format!(
+                                "'{}' needs a list of table rows",
+                                automation.location_label(&location)
+                            ),
+                        ));
+                    }
+                };
+                if raw_items.len() > MAX_MEMBERS {
+                    return Err(Failure::one(
+                        part,
+                        format!(
+                            "'{}' cannot hold more than {MAX_MEMBERS} rows",
+                            automation.location_label(&location)
+                        ),
+                    ));
+                }
+                let mut rows = Vec::with_capacity(raw_items.len());
+                for item in raw_items {
+                    rows.push(validate_table_row(item, &fields).map_err(|error| {
+                        Failure::one(
+                            part,
+                            format!("'{}' {error}", automation.location_label(&location)),
+                        )
+                    })?);
+                }
+                combined.appended_entries.push(Write {
+                    document: None,
+                    block: Some(block),
+                    property: String::new(),
+                    value: Some(Value::Array(rows)),
+                    append_entry: false,
+                    replace_checklist: false,
+                    replace_table: true,
                 });
                 continue;
             }

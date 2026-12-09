@@ -431,7 +431,7 @@ impl<'a> Checker<'a> {
                 let mut fields = BTreeMap::new();
                 for (key, value) in entries {
                     let ty = self.expr(value).ty;
-                    if is_chip(&key.text) {
+                    if value_chip(&key.text).is_some() {
                         self.report(
                             key.from,
                             key.to,
