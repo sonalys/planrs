@@ -26,13 +26,11 @@ pub const KEPT_LOG_LINES: i64 = 50_000;
 pub struct PluginIndexRecord {
     pub id: Uuid,
     pub url: String,
-    /// The base64 ed25519 public key its signature must verify with.
-    pub public_key: String,
     /// The name the index gave itself when it was last read.
     pub name: String,
     pub added_by: Option<Uuid>,
     pub added_at: DateTime<Utc>,
-    /// Why the index could not be read or verified the last time.
+    /// Why the index could not be read the last time.
     pub last_error: Option<String>,
 }
 
@@ -84,6 +82,8 @@ pub struct Installation {
     pub version: String,
     /// The SHA-256 of its plugin file.
     pub sha256: String,
+    /// The developer's base64 ed25519 public key pinned at install time (`FR-PLUGIN-080`).
+    pub public_key: String,
     pub manifest: Manifest,
     pub functions: Vec<PluginFunction>,
     /// The settings, without the secrets.
@@ -293,6 +293,15 @@ pub trait PluginRepository: Send + Sync {
     /// secret changes, raising its revision; the installation as saved, or
     /// `None` when there is none.
     async fn update_installation(
+        &self,
+        installation: &Installation,
+        secrets: &[SecretChange],
+    ) -> RepositoryResult<Option<Installation>>;
+    /// Upgrades an installation in place to a new verified artifact, manifest,
+    /// functions, settings, grants, limits, and state, raising its revision
+    /// while preserving id, alias, storage, logs, and pinned developer key
+    /// (`FR-PLUGIN-084`).
+    async fn upgrade_installation(
         &self,
         installation: &Installation,
         secrets: &[SecretChange],

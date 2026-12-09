@@ -24,7 +24,6 @@ use axum::{
         header::{CONTENT_TYPE, COOKIE},
     },
 };
-use planrs_plugins::index::{generate_keypair, sign_index};
 use planrs_plugins::{SecretKey, sha256_hex};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -33,7 +32,6 @@ use uuid::Uuid;
 struct Workspace {
     app: Router,
     state: Arc<AppState>,
-    public_key: String,
     admin: String,
     member: String,
     /// Every response body, to check that none holds a secret.
@@ -57,12 +55,7 @@ impl Workspace {
     /// `root` administers, `mia` is a member; plugins on or off.
     async fn new(plugins_on: bool) -> Self {
         let transport = Arc::new(FakeTransport::default());
-        let (signing_key, public_key) = generate_keypair();
         let index = index_bytes(&sha256_hex(FIXTURE));
-        transport.put(
-            &format!("{INDEX_URL}.sig"),
-            sign_index(&index, &signing_key).unwrap(),
-        );
         transport.put(INDEX_URL, index);
         transport.put("https://plugins.test/fixture.wasm", FIXTURE);
         let plugins = plugins_on.then(|| {
@@ -116,7 +109,6 @@ impl Workspace {
         Self {
             app: app_with_state(state.clone()),
             state,
-            public_key,
             admin,
             member,
             bodies: Mutex::new(Vec::new()),
@@ -163,7 +155,7 @@ impl Workspace {
             .admin(
                 Method::POST,
                 "/api/admin/plugins/indexes",
-                Some(json!({ "url": INDEX_URL, "public_key": self.public_key })),
+                Some(json!({ "url": INDEX_URL })),
             )
             .await;
         assert_eq!(index.status, StatusCode::CREATED, "{}", index.text);
@@ -236,6 +228,11 @@ async fn only_administrators_manage_plugins_and_read_their_logs() {
         (Method::GET, "/api/admin/plugins/store".to_owned()),
         (Method::POST, "/api/admin/plugins/inspect".to_owned()),
         (Method::PATCH, format!("/api/admin/plugins/{id}")),
+        (
+            Method::POST,
+            format!("/api/admin/plugins/{id}/inspect-update"),
+        ),
+        (Method::POST, format!("/api/admin/plugins/{id}/upgrade")),
         (Method::DELETE, format!("/api/admin/plugins/{id}")),
         (Method::DELETE, format!("/api/admin/plugins/{id}/storage")),
         (Method::GET, format!("/api/admin/plugins/{id}/logs")),
@@ -274,7 +271,7 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
         .admin(
             Method::POST,
             "/api/admin/plugins/indexes",
-            Some(json!({ "url": INDEX_URL, "public_key": workspace.public_key })),
+            Some(json!({ "url": INDEX_URL })),
         )
         .await;
     assert_eq!(index.status, StatusCode::CREATED);
@@ -403,11 +400,11 @@ async fn what_cannot_be_saved_is_422_with_its_problems_by_field() {
         .admin(
             Method::POST,
             "/api/admin/plugins/indexes",
-            Some(json!({ "url": INDEX_URL, "public_key": generate_keypair().1 })),
+            Some(json!({ "url": "not-a-url" })),
         )
         .await;
     assert_eq!(index.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(index.json()["problems"][0]["field"], "public_key");
+    assert_eq!(index.json()["problems"][0]["field"], "url");
 
     let malformed = workspace
         .admin(
@@ -535,4 +532,145 @@ async fn the_log_is_paged_oldest_first_and_the_store_can_be_emptied() {
         .await
         .json();
     assert_eq!(listed["installations"][0]["storage"]["used"], 0);
+}
+
+// FR-PLUGIN-082, FR-PLUGIN-083, FR-PLUGIN-084: inspect-update and upgrade
+// HTTP endpoints check breaking changes and enforce acknowledgement.
+#[tokio::test]
+async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledgement() {
+    use crate::services::plugins::tests::{DEV_SIGNING_KEY, EXAMPLE_KEY};
+    use planrs_plugins::index::{IndexVersion, sign_artifact};
+
+    let transport = Arc::new(FakeTransport::default());
+    let base_index = index_bytes(&sha256_hex(FIXTURE));
+    transport.put(INDEX_URL, base_index);
+    transport.put("https://plugins.test/fixture.wasm", FIXTURE);
+
+    // Build a v2.0.0 component with a major bump.
+    let marker = b"\x0dplanrs-plugin";
+    let pos = FIXTURE
+        .windows(marker.len())
+        .rposition(|window| window == marker)
+        .unwrap();
+    let mut start = pos - 1;
+    while start > 0 && FIXTURE[start] != 0x00 {
+        start -= 1;
+    }
+    let v2_toml = include_str!("../../plugins/fixture/planrs-plugin.toml")
+        .replace(r#"version = "0.1.0""#, r#"version = "2.0.0""#);
+    let v2_bytes = planrs_plugins::pack(
+        &FIXTURE[..start],
+        &v2_toml,
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/fixture/wit")),
+    )
+    .unwrap();
+    let v2_sig = sign_artifact(&v2_bytes, DEV_SIGNING_KEY).unwrap();
+    transport.put("https://plugins.test/fixture-2.0.0.wasm", v2_bytes.clone());
+
+    let plugins = Arc::new(
+        Plugins::new(
+            Arc::new(InMemoryPluginRepository::new()),
+            transport.clone(),
+            Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
+            false,
+        )
+        .unwrap()
+        .publishing_catalog(false),
+    );
+    let users = Arc::new(InMemoryUserRepository::new());
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+    let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+    let state = Arc::new(AppState::new(Dependencies {
+        user_repository: users.clone(),
+        document_repository: documents.clone(),
+        session_repository: sessions.clone(),
+        access_repository: access.clone(),
+        onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users.clone())),
+        invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+        document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
+        oidc: None,
+        blob_store: super::tests::test_blob_store(),
+        link_previews: None,
+        plugins: Some(plugins),
+    }));
+    crate::services::seed::seed_roles(users.as_ref())
+        .await
+        .unwrap();
+    let user = User::new("root".to_owned(), "x".to_owned()).with_role("admin");
+    users.create_user(&user).await.unwrap();
+    let admin = format!("root-{}", Uuid::now_v7());
+    sessions
+        .create_session(&hash_session_token(&admin), user.id, &user.password_hash)
+        .await
+        .unwrap();
+    let workspace = Workspace {
+        app: app_with_state(state.clone()),
+        state,
+        admin,
+        member: String::new(),
+        bodies: Mutex::new(Vec::new()),
+    };
+
+    let installed = workspace.install(json!({})).await.json();
+    let id = installed["id"].as_str().unwrap().to_owned();
+    let index_id = installed["index_id"].as_str().unwrap().to_owned();
+    assert_eq!(installed["public_key"], EXAMPLE_KEY);
+
+    // Publish v2.0.0 into the index.
+    let mut updated_index: planrs_plugins::Index =
+        serde_json::from_slice(&index_bytes(&sha256_hex(FIXTURE))).unwrap();
+    updated_index.plugins[0].versions.push(IndexVersion {
+        version: "2.0.0".to_owned(),
+        url: "fixture-2.0.0.wasm".to_owned(),
+        sha256: sha256_hex(&v2_bytes),
+        size: v2_bytes.len() as u64,
+        host: "planrs:plugin@0.1.0".to_owned(),
+        signature: v2_sig,
+    });
+    transport.put(INDEX_URL, updated_index.to_json());
+
+    let store = workspace
+        .admin(Method::GET, "/api/admin/plugins/store", None)
+        .await
+        .json();
+    assert_eq!(store["updates"].as_array().unwrap().len(), 1);
+    assert_eq!(store["updates"][0]["latest_version"], "2.0.0");
+
+    let inspected = workspace
+        .admin(
+            Method::POST,
+            &format!("/api/admin/plugins/{id}/inspect-update"),
+            Some(json!({ "index_id": index_id, "version": "2.0.0" })),
+        )
+        .await;
+    assert_eq!(inspected.status, StatusCode::OK, "{}", inspected.text);
+    assert_eq!(inspected.json()["compatibility"]["has_breaking"], true);
+
+    let unacked = workspace
+        .admin(
+            Method::POST,
+            &format!("/api/admin/plugins/{id}/upgrade"),
+            Some(json!({ "index_id": index_id, "version": "2.0.0" })),
+        )
+        .await;
+    assert_eq!(unacked.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        unacked.json()["problems"][0]["field"],
+        "acknowledge_breaking"
+    );
+
+    let upgraded = workspace
+        .admin(
+            Method::POST,
+            &format!("/api/admin/plugins/{id}/upgrade"),
+            Some(json!({
+                "index_id": index_id,
+                "version": "2.0.0",
+                "acknowledge_breaking": true
+            })),
+        )
+        .await;
+    assert_eq!(upgraded.status, StatusCode::OK, "{}", upgraded.text);
+    assert_eq!(upgraded.json()["version"], "2.0.0");
 }

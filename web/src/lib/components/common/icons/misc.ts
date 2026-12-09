@@ -125,4 +125,33 @@ export const miscIcons = {
       { type: 'path', d: 'm2.5 2.5 11 11' },
     ],
   },
+  // Default generic plugin icon when a plugin bundles no icon (DR-0084, FR-PLUGIN-081).
+  plugin: {
+    viewBox: '0 0 24 24',
+    width: 24,
+    height: 24,
+    strokeWidth: 1.75,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M14 3.5a2.5 2.5 0 0 1 5 0v2h1.5A1.5 1.5 0 0 1 22 7v4.5h-2a2.5 2.5 0 0 0 0 5h2V21a1.5 1.5 0 0 1-1.5 1.5H16v-2a2.5 2.5 0 0 0-5 0v2H4.5A1.5 1.5 0 0 1 3 21v-5.5h2a2.5 2.5 0 0 0 0-5H3V7a1.5 1.5 0 0 1 1.5-1.5H14Z',
+      },
+    ],
+  },
+  // Update-available indicator in the plugin store (DR-0084, FR-PLUGIN-082).
+  'arrow-up-circle': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'circle', cx: 8, cy: 8, r: 6.25 },
+      { type: 'path', d: 'M8 11V5.25' },
+      { type: 'path', d: 'M5.5 7.5 8 5l2.5 2.5' },
+    ],
+  },
 } satisfies Record<string, IconDefinition>

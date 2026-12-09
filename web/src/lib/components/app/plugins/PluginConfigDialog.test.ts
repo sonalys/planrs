@@ -10,7 +10,9 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
       ...actual.pluginsApi,
       update: vi.fn(),
       inspect: vi.fn(),
+      inspectUpdate: vi.fn(),
       install: vi.fn(),
+      upgrade: vi.fn(),
     },
   }
 })
@@ -153,6 +155,9 @@ describe('the settings form', () => {
   beforeEach(() => {
     update.mockReset()
     vi.mocked(pluginsApi.inspect).mockReset()
+    vi.mocked(pluginsApi.inspectUpdate).mockReset()
+    vi.mocked(pluginsApi.install).mockReset()
+    vi.mocked(pluginsApi.upgrade).mockReset()
   })
 
   // FR-PLUGIN-030
@@ -424,6 +429,10 @@ describe('installing a version', () => {
   it('shows the functions with the automation language type names', async () => {
     vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
       sha256: 'abc',
+      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
+      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      signature_verified: true,
+      capabilities: ['automations'],
       manifest: installation().manifest,
       functions: [
         {
@@ -481,6 +490,10 @@ describe('installing a version', () => {
   it('says why a version cannot be installed', async () => {
     vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
       sha256: 'abc',
+      public_key: '',
+      public_key_fingerprint: '',
+      signature_verified: false,
+      capabilities: [],
       manifest: null,
       functions: [],
       problems: ['it imports wasi:sockets, which the server does not provide'],
@@ -531,9 +544,160 @@ describe('installing a version', () => {
     expect(dialog).toHaveAccessibleDescription(/Downloading and checking the plugin/)
     expect(screen.getByRole('status')).toHaveTextContent('Downloading and checking the plugin')
 
-    answer({ sha256: 'abc', manifest: installation().manifest, functions: [], problems: [] })
+    answer({
+      sha256: 'abc',
+      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
+      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      signature_verified: true,
+      capabilities: ['automations'],
+      manifest: installation().manifest,
+      functions: [],
+      problems: [],
+    })
     const alias = await screen.findByLabelText(/^Alias/)
     await waitFor(() => expect(alias).toHaveFocus())
     expect(dialog).not.toHaveAttribute('aria-describedby')
+  })
+
+  // FR-PLUGIN-080: shows developer key fingerprint and checks optional expected public key.
+  it('shows the verified developer key and blocks install when optional expected key mismatches', async () => {
+    const user = userEvent.setup()
+    const devKey = 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk='
+    vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
+      sha256: 'abc',
+      public_key: devKey,
+      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      signature_verified: true,
+      capabilities: ['automations'],
+      manifest: installation().manifest,
+      functions: [],
+      problems: [],
+    })
+    render(PluginConfigDialog, {
+      props: {
+        target: {
+          kind: 'install',
+          indexId: 'idx',
+          plugin: {
+            id: 'planrs-examples.weather',
+            name: 'Weather',
+            public_key: devKey,
+            public_key_fingerprint: '93e4:015a:ae89:02ad',
+            versions: [],
+            installed: [],
+          },
+          version: '0.1.0',
+        },
+        secretKey: true,
+        takenAliases: [],
+        onclose: vi.fn(),
+        ondone: vi.fn(),
+      },
+    })
+    expect(await screen.findByText('93e4:015a:ae89:02ad')).toBeInTheDocument()
+    await user.type(screen.getByLabelText(/^Name/), 'Bot')
+    const expectedInput = screen.getByLabelText('Verify developer public key (optional)')
+    await user.type(expectedInput, 'wrong-key')
+    expect(screen.getByText(/Does not match this plugin's signing key/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Install' }))
+    expect(pluginsApi.install).not.toHaveBeenCalled()
+
+    await user.clear(expectedInput)
+    await user.type(expectedInput, devKey)
+    expect(screen.getByText(/Matches the developer's signing key/)).toBeInTheDocument()
+    vi.mocked(pluginsApi.install).mockResolvedValueOnce(installation())
+    await user.click(screen.getByRole('button', { name: 'Install' }))
+    expect(pluginsApi.install).toHaveBeenCalledWith(
+      expect.objectContaining({ expected_public_key: devKey }),
+    )
+  })
+})
+
+describe('updating an installation', () => {
+  // FR-PLUGIN-083, FR-PLUGIN-084: alerts on breaking changes and requires confirmation before upgrading.
+  it('alerts on breaking API/manifest changes and requires explicit confirmation before updating', async () => {
+    const user = userEvent.setup()
+    const current = installation({
+      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
+      public_key_fingerprint: '93e4:015a:ae89:02ad',
+    })
+    const nextManifest = {
+      ...current.manifest,
+      plugin: { ...current.manifest.plugin, version: '2.0.0' },
+    }
+    vi.mocked(pluginsApi.inspectUpdate).mockResolvedValueOnce({
+      sha256: 'def',
+      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
+      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      signature_verified: true,
+      capabilities: ['automations'],
+      manifest: nextManifest,
+      functions: [],
+      compatibility: {
+        from_version: '0.1.0',
+        to_version: '2.0.0',
+        has_breaking: true,
+        changes: [
+          {
+            severity: 'breaking',
+            category: 'api',
+            code: 'function_removed',
+            subject: 'forecast',
+            message: 'Removed function `forecast`. Automations calling it will fail.',
+          },
+        ],
+      },
+      problems: [],
+    })
+    const ondone = vi.fn()
+    render(PluginConfigDialog, {
+      props: {
+        target: {
+          kind: 'update',
+          installation: current,
+          update: {
+            installation_id: current.id,
+            alias: current.alias,
+            plugin_id: current.plugin_id,
+            current_version: '0.1.0',
+            latest_version: '2.0.0',
+            index_id: 'idx',
+            index_name: 'Examples',
+            major_bump: true,
+            host_changed: false,
+            host_unsupported: false,
+            key_mismatch: false,
+          },
+        },
+        secretKey: true,
+        takenAliases: [],
+        onclose: vi.fn(),
+        ondone,
+      },
+    })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Breaking changes detected')
+    expect(alert).toHaveTextContent('Removed function `forecast`')
+
+    // Submitting without acknowledging breaking changes is blocked.
+    await user.click(screen.getByRole('button', { name: 'Update with breaking changes' }))
+    expect(pluginsApi.upgrade).not.toHaveBeenCalled()
+
+    // Check acknowledgement box and submit.
+    await user.click(screen.getByLabelText(/I have reviewed these breaking changes/))
+    vi.mocked(pluginsApi.upgrade).mockResolvedValueOnce(
+      installation({ version: '2.0.0', revision: 2 }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Update with breaking changes' }))
+    expect(pluginsApi.upgrade).toHaveBeenCalledWith(
+      current.id,
+      expect.objectContaining({
+        index_id: 'idx',
+        version: '2.0.0',
+        acknowledge_breaking: true,
+      }),
+    )
+    expect(ondone).toHaveBeenCalledTimes(1)
   })
 })

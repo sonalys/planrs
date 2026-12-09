@@ -6,7 +6,16 @@
    * line by line.
    */
   import { onMount, tick } from 'svelte'
+  import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
   import { PluginLogFeed } from '@/lib/app/plugins/plugins.svelte'
+
+  const LEVEL_OPTIONS: SelectOption[] = [
+    { value: '', label: 'All' },
+    { value: 'error', label: 'Errors' },
+    { value: 'warn', label: 'Warnings and up' },
+    { value: 'info', label: 'Info and up' },
+    { value: 'debug', label: 'Debug and up' },
+  ]
 
   interface Props {
     installationId: string
@@ -73,18 +82,16 @@
 <section class="plugin-log" aria-labelledby={`${uid}-title`}>
   <div class="plugin-log-head">
     <h4 id={`${uid}-title`}>Log of {alias}</h4>
-    <label for={`${uid}-level`}>Level</label>
-    <select
-      id={`${uid}-level`}
-      value={feed.level}
-      onchange={(event) => void feed.setLevel(event.currentTarget.value)}
-    >
-      <option value="">All</option>
-      <option value="error">Errors</option>
-      <option value="warn">Warnings and up</option>
-      <option value="info">Info and up</option>
-      <option value="debug">Debug and up</option>
-    </select>
+    <div class="plugin-log-level-filter">
+      <label for={`${uid}-level`}>Level</label>
+      <Select
+        id={`${uid}-level`}
+        value={feed.level}
+        ariaLabel="Level"
+        options={LEVEL_OPTIONS}
+        onchange={(next) => void feed.setLevel(next)}
+      />
+    </div>
     <div class="plugin-log-follow">
       <input id={`${uid}-follow`} type="checkbox" bind:checked={follow} />
       <label for={`${uid}-follow`}>Follow new lines</label>
@@ -110,11 +117,11 @@
         disabled={feed.loadingEarlier}
         onclick={() => void loadEarlier()}
       >
-        {feed.loadingEarlier ? 'Loading…' : 'Load earlier lines'}
+        {feed.loadingEarlier ? 'Loading' : 'Load earlier lines'}
       </button>
     {/if}
     {#if feed.loading && feed.lines.length === 0}
-      <p class="muted small">Loading the log…</p>
+      <p class="muted small">Loading the log</p>
     {:else if feed.lines.length === 0}
       <p class="muted small">No lines{feed.level ? ' at this level' : ''}.</p>
     {:else}
@@ -150,6 +157,12 @@
   .plugin-log-head h4 {
     margin: 0;
     margin-inline-end: auto;
+  }
+
+  .plugin-log-level-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
   }
 
   .plugin-log-follow {

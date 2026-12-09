@@ -269,6 +269,48 @@ impl PluginRepository for InMemoryPluginRepository {
         Ok(Some(tables.read(kept)))
     }
 
+    async fn upgrade_installation(
+        &self,
+        installation: &Installation,
+        secrets: &[SecretChange],
+    ) -> RepositoryResult<Option<Installation>> {
+        let mut tables = self.tables.lock().unwrap();
+        let Some(kept) = tables.installation_mut(installation.id) else {
+            return Ok(None);
+        };
+        kept.index_id = installation.index_id;
+        kept.version.clone_from(&installation.version);
+        kept.sha256.clone_from(&installation.sha256);
+        kept.manifest.clone_from(&installation.manifest);
+        kept.functions.clone_from(&installation.functions);
+        kept.settings.clone_from(&installation.settings);
+        kept.grants.clone_from(&installation.grants);
+        kept.limits = installation.limits;
+        kept.enabled = installation.enabled;
+        kept.disabled_reason = installation.disabled_reason;
+        kept.load_error.clone_from(&installation.load_error);
+        kept.revision += 1;
+        kept.updated_at = Utc::now();
+        for (key, sealed) in secrets {
+            match sealed {
+                Some(sealed) => {
+                    tables
+                        .secrets
+                        .insert((installation.id, key.clone()), sealed.clone());
+                }
+                None => {
+                    tables.secrets.remove(&(installation.id, key.clone()));
+                }
+            }
+        }
+        let kept = tables
+            .installations
+            .iter()
+            .find(|kept| kept.id == installation.id)
+            .unwrap();
+        Ok(Some(tables.read(kept)))
+    }
+
     async fn delete_installation(&self, id: Uuid) -> RepositoryResult<bool> {
         let mut tables = self.tables.lock().unwrap();
         let before = tables.installations.len();

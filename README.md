@@ -98,10 +98,13 @@ most 86400, a positive integer).
 
 Scheduled automations can call WebAssembly plugins (a proof of concept:
 [DR-0072](docs/design/0072-webassembly-plugins.md),
+[DR-0084](docs/design/0084-plugin-store-developer-signing-and-upgrades.md),
 [`plugins.spec.md`](src/controller/plugins.spec.md)). They are off unless
-`PLANRS_PLUGINS=on`. An administrator then adds an index (an `https://` URL
-and the ed25519 key that signs it) in Settings → Plugins, installs a plugin
-from it, fills in its settings, and grants the web addresses it may reach.
+`PLANRS_PLUGINS=on`. An administrator adds a plugin store index by pasting its
+`https://` URL in Settings → Plugins (each plugin is signed individually by
+its developer's ed25519 key, verified on install, and pinned for updates),
+installs a plugin from the store, fills in its settings, and grants the web
+addresses it may reach.
 The server downloads each plugin, keeps it in PostgreSQL, loads every enabled
 one at startup (one that fails to load is turned off and says why), and runs
 each call in a fresh sandbox; browsers only ever see the types of a plugin's
@@ -122,26 +125,23 @@ this repository's published index:
    then run `docker compose up -d`. With the repository's `compose.yaml`, put
    `PLANRS_PLUGINS=on` and `PLANRS_SECRET_KEY=<openssl rand -hex 32>` in a
    `.env` next to it.
-2. Signed in as the administrator, open Settings → Plugins and add the index:
+2. Signed in as the administrator, open Settings → Plugins → Sources and paste
+   the store index URL:
 
    ```text
    https://raw.githubusercontent.com/sonalys/planrs/main/plugins/published/index.json
    ```
 
-   with its public key:
-
-   ```text
-   WP1LmZgzrSb081L6fT3Akc/Q4V7q1D8u17up+wwBGl4=
-   ```
-
-3. Install **Weather** under the alias `weather`, keep or change its settings
+3. Open the Store tab, install **Weather** under the alias `weather` (you can
+   optionally compare its developer public key
+   `Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=`), keep or change its settings
    (units, how long an answer is reused), and grant the addresses it asks
    for (`https://api.open-meteo.com`).
 4. In a page with a coordinates property (say `Region`), add a scheduled
    automation that writes, for example, `weather.current(#Region).temperature`
    into a number property, or `weather.forecast(#Region, 3)` into a list.
 
-The index and its signing are described in
+The index and per-plugin developer signing are described in
 [`plugins/published/`](plugins/published/README.md). For development,
 `PLANRS_PLUGIN_FILE_INDEXES=on` also reads `file:` indexes: the development
 index in [`plugins/index/`](plugins/index/README.md) holds the same plugin,

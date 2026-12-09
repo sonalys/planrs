@@ -195,29 +195,31 @@ preview-session: ## Sign in to the running preview, add the demo when empty, pri
 	@bash scripts/agent-session.sh --demo
 
 # Each plugin builds for wasm32-wasip2 into a target directory of its own
-# (DR-0072); the tool packs it and keeps the example index signed.
+# (DR-0072, DR-0084); the tool packs it, signs the artifact with its developer
+# key, and updates the format-v2 indexes.
 PLUGIN_TOOL := cargo run -q -p planrs-plugins --bin planrs-plugin --
 
-plugins: ## Build the weather and fixture plugins, pack them, and sign the example index again
+plugins: ## Build the weather and fixture plugins, pack and sign them, and update the example indexes
 	cd plugins/weather && cargo build --release --target wasm32-wasip2 --target-dir target
 	cd plugins/fixture && cargo build --release --target wasm32-wasip2 --target-dir target
 	$(PLUGIN_TOOL) pack --component plugins/weather/target/wasm32-wasip2/release/planrs_weather_plugin.wasm \
 		--manifest plugins/weather/planrs-plugin.toml --wit plugins/weather/wit --out plugins/index/weather-0.1.0.wasm
+	$(PLUGIN_TOOL) sign --plugin-file plugins/index/weather-0.1.0.wasm --key plugins/index/dev-signing-key.txt
 	$(PLUGIN_TOOL) pack --component plugins/fixture/target/wasm32-wasip2/release/planrs_fixture_plugin.wasm \
 		--manifest plugins/fixture/planrs-plugin.toml --wit plugins/fixture/wit --out plugins/fixture/dist/fixture.wasm
 	$(PLUGIN_TOOL) index-add --index plugins/index/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
-		--url weather-0.1.0.wasm --name "planrs examples"
-	$(PLUGIN_TOOL) index-sign --index plugins/index/index.json --key plugins/index/dev-signing-key.txt
+		--url weather-0.1.0.wasm --name "planrs examples" --description "Example plugins for planrs development and testing."
 	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
-		--url ../index/weather-0.1.0.wasm --name "planrs examples"
-	@echo "plugins/published/index.json changed: sign it with 'make plugins-publish'."
+		--url ../index/weather-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
 
-# The published index's secret key is kept outside the repository (plugins/published/README.md).
-PLUGIN_SIGNING_KEY ?= $(HOME)/.config/planrs/plugin-index-signing-key.txt
+# Optional maintainer developer key kept outside the repository (plugins/published/README.md).
+PLUGIN_SIGNING_KEY ?= $(HOME)/.config/planrs/plugin-developer-signing-key.txt
 
-plugins-publish: ## Sign the published example index with the maintainer's key (kept outside the repository)
+plugins-publish: ## Sign the weather plugin with the maintainer's developer key and update plugins/published/index.json
 	@test -r "$(PLUGIN_SIGNING_KEY)" || { echo "No signing key at $(PLUGIN_SIGNING_KEY) (set PLUGIN_SIGNING_KEY)."; exit 1; }
-	$(PLUGIN_TOOL) index-sign --index plugins/published/index.json --key "$(PLUGIN_SIGNING_KEY)"
+	$(PLUGIN_TOOL) sign --plugin-file plugins/index/weather-0.1.0.wasm --key "$(PLUGIN_SIGNING_KEY)"
+	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
+		--url ../index/weather-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
 
 lsp-check: ## Install and smoke-test the agent LSP bridge (local only)
 	bash scripts/setup-agent-lsp.sh

@@ -12,8 +12,8 @@ use super::roles::administrator;
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::services::plugins::{
-    AddIndexRequest, InspectRequest, InstallRequest, LogsRequest, PluginError, Plugins,
-    UpdateRequest,
+    AddIndexRequest, InspectRequest, InspectUpdateRequest, InstallRequest, LogsRequest,
+    PluginError, Plugins, UpdateRequest, UpgradeRequest,
 };
 use axum::{
     Json,
@@ -301,7 +301,7 @@ pub(super) async fn plugin_store(
     answer(StatusCode::OK, plugins.store().await)
 }
 
-/// `POST /api/admin/plugins/inspect` (`FR-PLUGIN-010`–`013`).
+/// `POST /api/admin/plugins/inspect` (`FR-PLUGIN-010`–`013`, `FR-PLUGIN-080`).
 #[tracing::instrument(name = "http.inspect_plugin", skip_all)]
 pub(super) async fn inspect_plugin(
     State(state): State<Arc<AppState>>,
@@ -317,6 +317,47 @@ pub(super) async fn inspect_plugin(
         Err(response) => return *response,
     };
     answer(StatusCode::OK, plugins.inspect(request).await)
+}
+
+/// `POST /api/admin/plugins/{id}/inspect-update` (`FR-PLUGIN-083`).
+#[tracing::instrument(name = "http.inspect_plugin_update", skip_all)]
+pub(super) async fn inspect_plugin_update(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Path(installation): Path<String>,
+    request: Result<Json<InspectUpdateRequest>, JsonRejection>,
+) -> Response {
+    let (plugins, _) = match administered(&state, user).await {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    let (installation, request) = match id(&installation).and_then(|id| Ok((id, body(request)?))) {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    answer(
+        StatusCode::OK,
+        plugins.inspect_update(installation, request).await,
+    )
+}
+
+/// `POST /api/admin/plugins/{id}/upgrade` (`FR-PLUGIN-083`, `FR-PLUGIN-084`).
+#[tracing::instrument(name = "http.upgrade_plugin", skip_all)]
+pub(super) async fn upgrade_plugin(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Path(installation): Path<String>,
+    request: Result<Json<UpgradeRequest>, JsonRejection>,
+) -> Response {
+    let (plugins, _) = match administered(&state, user).await {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    let (installation, request) = match id(&installation).and_then(|id| Ok((id, body(request)?))) {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    answer(StatusCode::OK, plugins.upgrade(installation, request).await)
 }
 
 /// `GET /api/plugins/catalog`: the typed functions of every enabled

@@ -8,12 +8,17 @@
 //! back from a plugin file.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use url::Url;
 use wasmparser::{Parser, Payload};
+
+use crate::index::verifying_key;
 
 /// The name of the custom section that holds the manifest.
 pub const SECTION: &str = "planrs-plugin";
@@ -21,13 +26,18 @@ pub const SECTION: &str = "planrs-plugin";
 /// The host versions this server provides (`host` in the manifest).
 pub const SUPPORTED_HOSTS: &[&str] = &["planrs:plugin@0.1.0"];
 
-/// The largest manifest section read, docs included.
+/// The largest decoded bundled icon read (`FR-PLUGIN-081`): 32 KiB.
+pub const MAX_ICON_BYTES: usize = 32 * 1024;
+
+/// The largest manifest section read, docs and bundled icon included.
 const MAX_SECTION_BYTES: usize = 256 * 1024;
 /// The largest compiled `pattern`, so a setting cannot make the server build
 /// a huge automaton.
 const MAX_PATTERN_BYTES: usize = 1 << 20;
 /// The longest setting key.
 const MAX_KEY_CHARS: usize = 64;
+/// The longest capability identifier.
+const MAX_CAPABILITY_CHARS: usize = 64;
 
 /// A plugin's manifest.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +71,17 @@ pub struct PluginInfo {
     pub homepage: String,
     #[serde(default)]
     pub license: String,
+    /// The plugin developer's base64 ed25519 public key (`FR-PLUGIN-080`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub public_key: String,
+    /// Optional bundled icon as a base64 image data URI (`FR-PLUGIN-081`).
+    /// In `planrs-plugin.toml`, this may be a relative local file path which
+    /// `planrs-plugin pack` embeds as a data URI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Declared integration capabilities, e.g. `["automations"]` (`FR-PLUGIN-085`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
     /// The host interface it needs: `planrs:plugin@0.1.0`.
     pub host: String,
 }
@@ -209,8 +230,29 @@ pub struct SettingProblem {
 impl Manifest {
     /// Reads and checks a `planrs-plugin.toml`.
     pub fn from_toml(text: &str) -> Result<Self, ManifestError> {
-        let manifest: Self =
+        Self::from_toml_in_dir(text, None)
+    }
+
+    /// Reads and checks a `planrs-plugin.toml`, resolving a relative `icon`
+    /// file path under `base_dir` into a bundled data URI when `base_dir` is
+    /// given (`FR-PLUGIN-081`).
+    pub fn from_toml_in_dir(text: &str, base_dir: Option<&Path>) -> Result<Self, ManifestError> {
+        let mut manifest: Self =
             toml::from_str(text).map_err(|error| ManifestError::Unreadable(error.to_string()))?;
+        if let Some(base_dir) = base_dir
+            && let Some(icon) = manifest.plugin.icon.as_deref()
+        {
+            let trimmed = icon.trim();
+            if trimmed.is_empty() {
+                manifest.plugin.icon = None;
+            } else if !trimmed.starts_with("data:") && !trimmed.contains("://") {
+                let path = base_dir.join(trimmed);
+                let encoded = encode_icon_file(&path).map_err(|why| {
+                    ManifestError::Invalid(vec![format!("The icon `{trimmed}` {why}")])
+                })?;
+                manifest.plugin.icon = Some(encoded);
+            }
+        }
         manifest.checked()
     }
 
@@ -246,6 +288,21 @@ impl Manifest {
         SUPPORTED_HOSTS.contains(&self.plugin.host.as_str())
     }
 
+    /// The plugin's effective integration capabilities (`FR-PLUGIN-085`):
+    /// those explicitly declared in the manifest, or `["automations"]` when
+    /// none are declared and the plugin exports automation functions.
+    #[must_use]
+    pub fn effective_capabilities(&self, has_automation_functions: bool) -> Vec<String> {
+        if !self.plugin.capabilities.is_empty() {
+            return self.plugin.capabilities.clone();
+        }
+        if has_automation_functions {
+            vec!["automations".to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Everything wrong with the manifest itself, each in a sentence.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -270,6 +327,24 @@ impl Manifest {
                 problems.push(format!(
                     "The plugin's {field} must be set, in at most {limit} characters."
                 ));
+            }
+        }
+        if !info.public_key.is_empty() && verifying_key(&info.public_key).is_err() {
+            problems.push(
+                "The plugin's `public_key` must be the base64 of an ed25519 public key.".to_owned(),
+            );
+        }
+        if let Some(icon) = info.icon.as_deref()
+            && let Err(why) = validate_icon_data_uri(icon)
+        {
+            problems.push(format!("The plugin's icon is not valid: {why}"));
+        }
+        let mut caps = BTreeSet::new();
+        for cap in &info.capabilities {
+            if let Err(why) = validate_capability(cap) {
+                problems.push(why);
+            } else if !caps.insert(cap.as_str()) {
+                problems.push(format!("The capability `{cap}` is declared twice."));
             }
         }
 
@@ -481,6 +556,122 @@ fn is_identifier(key: &str) -> bool {
     chars.next().is_some_and(|first| first.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && key.len() <= MAX_KEY_CHARS
+}
+
+/// Checks a capability identifier (`FR-PLUGIN-085`): lower-case ASCII letters,
+/// digits, and `-`, starting with a letter, at most 64 characters.
+pub fn validate_capability(cap: &str) -> Result<(), String> {
+    let mut chars = cap.chars();
+    let ok = chars.next().is_some_and(|first| first.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !cap.ends_with('-')
+        && cap.len() <= MAX_CAPABILITY_CHARS;
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "The capability `{cap}` must be lower-case letters, digits, and `-` (at most {MAX_CAPABILITY_CHARS} characters)."
+        ))
+    }
+}
+
+/// Validates a bundled plugin icon data URI (`FR-PLUGIN-081`): only base64
+/// `image/svg+xml`, `image/png`, `image/webp`, or `image/jpeg`, at most
+/// [`MAX_ICON_BYTES`] decoded bytes, and no external URLs or active script
+/// content in SVG payloads.
+pub fn validate_icon_data_uri(icon: &str) -> Result<(), String> {
+    const ALLOWED_PREFIXES: &[(&str, &str)] = &[
+        ("data:image/svg+xml;base64,", "svg"),
+        ("data:image/png;base64,", "png"),
+        ("data:image/webp;base64,", "webp"),
+        ("data:image/jpeg;base64,", "jpeg"),
+    ];
+    let trimmed = icon.trim();
+    let Some((kind, payload)) = ALLOWED_PREFIXES
+        .iter()
+        .find_map(|(prefix, kind)| trimmed.strip_prefix(prefix).map(|rest| (*kind, rest)))
+    else {
+        return Err(
+            "icons must be bundled as a base64 `data:image/(svg+xml|png|webp|jpeg);base64,...` URI (external URLs are not allowed)."
+                .to_owned(),
+        );
+    };
+    let bytes = BASE64
+        .decode(payload)
+        .map_err(|_| "its base64 data cannot be decoded.".to_owned())?;
+    if bytes.is_empty() {
+        return Err("it is empty.".to_owned());
+    }
+    if bytes.len() > MAX_ICON_BYTES {
+        return Err(format!(
+            "it is {} bytes, larger than the {MAX_ICON_BYTES}-byte limit.",
+            bytes.len()
+        ));
+    }
+    match kind {
+        "png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok(()),
+        "png" => Err("it is not a PNG image.".to_owned()),
+        "jpeg" if bytes.starts_with(&[0xff, 0xd8, 0xff]) => Ok(()),
+        "jpeg" => Err("it is not a JPEG image.".to_owned()),
+        "webp" if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" => {
+            Ok(())
+        }
+        "webp" => Err("it is not a WebP image.".to_owned()),
+        "svg" => validate_svg_bytes(&bytes),
+        _ => Err("unsupported icon format.".to_owned()),
+    }
+}
+
+fn validate_svg_bytes(bytes: &[u8]) -> Result<(), String> {
+    const FORBIDDEN: &[&str] = &[
+        "<script",
+        "javascript:",
+        "<foreignobject",
+        "onload=",
+        "onerror=",
+        "onclick=",
+        "onmouseover=",
+        "onfocus=",
+        "href=\"http",
+        "href='http",
+        "url(http",
+        "url(\"http",
+        "url('http",
+    ];
+    let text = std::str::from_utf8(bytes).map_err(|_| "the SVG icon is not UTF-8.".to_owned())?;
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("<svg") || !lower.contains("</svg>") {
+        return Err("it is not an SVG document.".to_owned());
+    }
+    for needle in FORBIDDEN {
+        if lower.contains(needle) {
+            return Err(format!(
+                "the SVG icon contains forbidden content (`{needle}`)."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reads a local icon file (`.svg`, `.png`, `.webp`, `.jpg`/`.jpeg`) and
+/// encodes it as a validated bundled data URI (`FR-PLUGIN-081`).
+pub fn encode_icon_file(path: &Path) -> Result<String, String> {
+    let mime = match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        _ => return Err("must be an .svg, .png, .webp, or .jpg/.jpeg file.".to_owned()),
+    };
+    let bytes = std::fs::read(path).map_err(|error| format!("cannot be read: {error}"))?;
+    let uri = format!("data:{mime};base64,{}", BASE64.encode(&bytes));
+    validate_icon_data_uri(&uri)?;
+    Ok(uri)
 }
 
 /// A `pattern` compiled to match a whole text, within a size limit.

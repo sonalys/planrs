@@ -43,11 +43,11 @@ describe('plugins API client', () => {
   })
 
   it('keeps the server message of other failures', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => answer(400, { error: 'the signature does not verify' })))
-    const error = await pluginsApi.addIndex('https://x.test/index.json', 'key').catch((e: unknown) => e)
+    vi.stubGlobal('fetch', vi.fn(async () => answer(400, { error: 'the index cannot be read' })))
+    const error = await pluginsApi.addIndex('https://x.test/index.json').catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ApiError)
     expect(error).not.toBeInstanceOf(PluginProblemsError)
-    expect((error as ApiError).message).toBe('the signature does not verify')
+    expect((error as ApiError).message).toBe('the index cannot be read')
     expect((error as ApiError).status).toBe(400)
   })
 
@@ -83,5 +83,72 @@ describe('plugins API client', () => {
     expect(await pluginsApi.indexes()).toEqual([index])
     vi.stubGlobal('fetch', vi.fn(async () => answer(200, { indexes: [index] })))
     expect(await pluginsApi.indexes()).toEqual([index])
+  })
+
+  // FR-PLUGIN-002, FR-PLUGIN-082, FR-PLUGIN-083, FR-PLUGIN-084
+  it('posts URL-only indexes, reads store updates, and calls inspect-update and upgrade', async () => {
+    const fetch = vi.fn(async (path: string, _init?: RequestInit) => {
+      if (path.endsWith('/indexes')) return answer(201, { id: 'idx-1', url: 'https://s.test/index.json' })
+      if (path.endsWith('/store')) {
+        return answer(200, {
+          indexes: [{ id: 'idx-1', url: 'https://s.test/index.json', name: 'Store', error: null, plugins: [] }],
+          updates: [
+            {
+              installation_id: 'inst-1',
+              alias: 'weather',
+              plugin_id: 'acme.weather',
+              current_version: '0.1.0',
+              latest_version: '0.2.0',
+              index_id: 'idx-1',
+              index_name: 'Store',
+              major_bump: false,
+              host_changed: false,
+              host_unsupported: false,
+              key_mismatch: false,
+            },
+          ],
+        })
+      }
+      if (path.endsWith('/inspect-update')) {
+        return answer(200, {
+          sha256: 'abc',
+          public_key: 'pub',
+          public_key_fingerprint: '1122:3344:5566:7788',
+          signature_verified: true,
+          manifest: null,
+          functions: [],
+          capabilities: ['automations'],
+          compatibility: { from_version: '0.1.0', to_version: '0.2.0', has_breaking: true, changes: [] },
+          problems: [],
+        })
+      }
+      return answer(200, { id: 'inst-1', version: '0.2.0' })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    await pluginsApi.addIndex('https://s.test/index.json')
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      url: 'https://s.test/index.json',
+    })
+
+    const store = await pluginsApi.store()
+    expect(store.indexes).toHaveLength(1)
+    expect(store.updates).toHaveLength(1)
+
+    const preview = await pluginsApi.inspectUpdate('inst-1', 'idx-1', '0.2.0')
+    expect(preview.signature_verified).toBe(true)
+    expect(preview.compatibility?.has_breaking).toBe(true)
+
+    await pluginsApi.upgrade('inst-1', {
+      index_id: 'idx-1',
+      version: '0.2.0',
+      acknowledge_breaking: true,
+    })
+    expect(fetch.mock.calls[3][0]).toBe('/api/admin/plugins/inst-1/upgrade')
+    expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
+      index_id: 'idx-1',
+      version: '0.2.0',
+      acknowledge_breaking: true,
+    })
   })
 })

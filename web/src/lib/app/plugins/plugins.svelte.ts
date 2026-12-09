@@ -1,9 +1,12 @@
 /**
- * The administrator's plugins tab (`src/controller/plugins.spec.md`,
- * DR-0072): installations, indexes, the store, and an installation's log.
+ * The administrator's plugins store and manager (`src/controller/plugins.spec.md`,
+ * DR-0072, DR-0084): installations, store sources (URL-only), auto-loaded store
+ * & update checks, pre-update breaking-change inspection, in-place upgrades,
+ * and installation logs.
  */
 import { ApiError, NetworkError } from '@/lib/api/client'
 import {
+  type AvailableUpdate,
   type FieldProblem,
   type Grant,
   type Installation,
@@ -22,6 +25,8 @@ import {
   type SandboxRequest,
   type SettingValue,
   type StoreIndex,
+  type UpdateInspection,
+  type UpgradeRequest,
   pluginsApi,
 } from '@/lib/api/plugins'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
@@ -45,8 +50,11 @@ class PluginsState {
   installations = $state<Installation[]>([])
   indexes = $state<PluginIndex[]>([])
   store = $state<StoreIndex[] | null>(null)
+  updates = $state<AvailableUpdate[]>([])
   storeLoading = $state(false)
   storeError = $state('')
+  /** Timestamp (epoch ms) of the last completed store/update check. */
+  lastCheckedAt = $state<number | null>(null)
   /** What is being done now: an installation's or index's id. */
   busy = $state<string | null>(null)
 }
@@ -82,12 +90,26 @@ export async function loadPlugins(): Promise<void> {
   }
 }
 
-/** FR-PLUGIN-004: every index's plugins, read again. */
+/** FR-PLUGIN-004, FR-PLUGIN-082: every index's plugins and available updates. */
 export async function loadStore(): Promise<void> {
   pluginsState.storeLoading = true
   pluginsState.storeError = ''
   try {
-    pluginsState.store = await pluginsApi.store()
+    const response = await pluginsApi.store()
+    pluginsState.store = response.indexes
+    pluginsState.updates = response.updates
+    pluginsState.lastCheckedAt = Date.now()
+    // Keep index status cards in sync with the latest fetch results.
+    const byId = new Map(response.indexes.map((entry) => [entry.id, entry]))
+    pluginsState.indexes = pluginsState.indexes.map((index) => {
+      const fresh = byId.get(index.id)
+      if (!fresh) return index
+      return {
+        ...index,
+        name: fresh.name || index.name,
+        last_error: fresh.error,
+      }
+    })
   } catch (error) {
     if (error instanceof PluginsOffError) pluginsState.off = true
     else pluginsState.storeError = messageOf(error)
@@ -96,13 +118,21 @@ export async function loadStore(): Promise<void> {
   }
 }
 
-/** FR-PLUGIN-002: why it was not added, or `null` once it is. */
-export async function addIndex(url: string, publicKey: string): Promise<string | null> {
+/**
+ * FR-PLUGIN-004, FR-PLUGIN-082: opening the Plugins page loads installations,
+ * refreshes every store index, and checks every installation for updates.
+ */
+export async function loadPluginsPage(): Promise<void> {
+  await Promise.all([loadPlugins(), loadStore()])
+}
+
+/** FR-PLUGIN-002: adds a store index by URL only; returns error text or `null`. */
+export async function addIndex(url: string): Promise<string | null> {
   pluginsState.busy = 'index'
   try {
-    const index = await pluginsApi.addIndex(url.trim(), publicKey.trim())
+    const index = await pluginsApi.addIndex(url.trim())
     pluginsState.indexes = [...pluginsState.indexes, index]
-    pluginsState.notice = `Added the index ${index.name || index.url}.`
+    pluginsState.notice = `Added store source ${index.name || index.url}.`
     void loadStore()
     return null
   } catch (error) {
@@ -116,15 +146,15 @@ export async function addIndex(url: string, publicKey: string): Promise<string |
 /** FR-PLUGIN-005: its installations stay. */
 export function removeIndex(index: PluginIndex): void {
   requestConfirm({
-    title: 'Remove this index?',
+    title: 'Remove this store source?',
     message: `The store stops listing the plugins of ${index.name || index.url}. Plugins installed from it stay installed.`,
-    confirmLabel: 'Remove index',
+    confirmLabel: 'Remove source',
     action: async () => {
       try {
         await pluginsApi.removeIndex(index.id)
         pluginsState.indexes = pluginsState.indexes.filter((entry) => entry.id !== index.id)
-        pluginsState.notice = `Removed the index ${index.name || index.url}.`
-        if (pluginsState.store) void loadStore()
+        pluginsState.notice = `Removed store source ${index.name || index.url}.`
+        void loadStore()
       } catch (error) {
         failed(error)
       }
@@ -187,8 +217,12 @@ export function removeInstallation(installation: Installation): void {
         pluginsState.installations = pluginsState.installations.filter(
           (entry) => entry.id !== installation.id,
         )
+        pluginsState.updates = pluginsState.updates.filter(
+          (entry) => entry.installation_id !== installation.id,
+        )
         pluginsState.notice = `Removed ${installation.alias}.`
         void refreshPluginCatalog()
+        if (pluginsState.store) void loadStore()
       } catch (error) {
         failed(error)
       }
@@ -196,7 +230,7 @@ export function removeInstallation(installation: Installation): void {
   })
 }
 
-/** What saving or installing answered: the installation, or why not. */
+/** What saving, installing, or upgrading answered: the installation, or why not. */
 export type SaveOutcome =
   | { ok: true; installation: Installation }
   | { ok: false; problems: FieldProblem[]; message: string }
@@ -216,11 +250,20 @@ async function saving(action: () => Promise<Installation>): Promise<SaveOutcome>
   }
 }
 
-/** FR-PLUGIN-016: installs it with the settings, grants, and limits chosen. */
+/** FR-PLUGIN-016, FR-PLUGIN-080: installs a verified plugin version. */
 export function installPlugin(request: InstallRequest): Promise<SaveOutcome> {
   return saving(async () => {
     const installation = await pluginsApi.install(request)
-    // The store names which aliases install each plugin.
+    if (pluginsState.store) void loadStore()
+    return installation
+  })
+}
+
+/** FR-PLUGIN-083, FR-PLUGIN-084: upgrades an installation in place. */
+export function upgradePlugin(id: string, request: UpgradeRequest): Promise<SaveOutcome> {
+  return saving(async () => {
+    const installation = await pluginsApi.upgrade(id, request)
+    pluginsState.updates = pluginsState.updates.filter((entry) => entry.installation_id !== id)
     if (pluginsState.store) void loadStore()
     return installation
   })
@@ -235,13 +278,49 @@ export function inspectVersion(
   indexId: string,
   pluginId: string,
   version: string,
+  expectedPublicKey?: string,
 ): Promise<Inspection> {
-  return pluginsApi.inspect(indexId, pluginId, version)
+  return pluginsApi.inspect(indexId, pluginId, version, expectedPublicKey)
+}
+
+export function inspectUpdateVersion(
+  id: string,
+  indexId: string,
+  version: string,
+): Promise<UpdateInspection> {
+  return pluginsApi.inspectUpdate(id, indexId, version)
 }
 
 // ---------------------------------------------------------------------------
-// State, settings, grants, limits
+// Icons, capabilities, state, settings, grants, limits
 // ---------------------------------------------------------------------------
+
+const SAFE_BUNDLED_ICON =
+  /^data:image\/(?:svg\+xml|png|webp|jpeg);base64,[A-Za-z0-9+/=\s]+$/
+
+/** FR-PLUGIN-081: only bundled base64 image data URIs are rendered; never external URLs. */
+export function isSafeBundledIcon(icon: string | null | undefined): icon is string {
+  return typeof icon === 'string' && SAFE_BUNDLED_ICON.test(icon.trim())
+}
+
+const KNOWN_CAPABILITY_LABELS: Record<string, string> = {
+  automations: 'Automations',
+  grammar: 'Grammar',
+  'image-generation': 'Image generation',
+  assistant: 'Assistant',
+  editor: 'Editor',
+}
+
+/** Human-readable label for a plugin capability identifier (FR-PLUGIN-085). */
+export function capabilityLabel(capability: string): string {
+  const known = KNOWN_CAPABILITY_LABELS[capability]
+  if (known) return known
+  return capability
+    .split('-')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
 
 /** FR-PLUGIN-023: on, turned off by an administrator, or failed to load. */
 export type InstallationStatus =

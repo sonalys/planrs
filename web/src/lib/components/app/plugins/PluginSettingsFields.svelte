@@ -151,7 +151,7 @@
               onchange={(event) => (values[setting.key] = event.currentTarget.value)}
             >
               {#if !setting.required || values[setting.key] === ''}
-                <option value="">{setting.required ? 'Choose…' : 'None'}</option>
+                <option value="">{setting.required ? 'Choose an option' : 'None'}</option>
               {/if}
               {#each setting.options ?? [] as option (option.value)}
                 <option value={option.value}>{option.label}</option>

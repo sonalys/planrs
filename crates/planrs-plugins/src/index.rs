@@ -1,20 +1,43 @@
-//! Signed indexes of plugins (DR-0072, FR-PLUGIN-002, FR-PLUGIN-011).
+//! Format-v2 plugin store indexes and per-plugin developer ed25519 signatures
+//! (DR-0072, DR-0084, `FR-PLUGIN-002`, `FR-PLUGIN-011`, `FR-PLUGIN-080`,
+//! `FR-PLUGIN-081`, `FR-PLUGIN-085`).
 //!
-//! An index is a JSON file:
+//! An index is a JSON file fetched by URL alone:
 //!
 //! ```json
-//! { "version": 1, "name": "planrs examples", "plugins": [
-//!   { "id": "planrs-examples.weather", "name": "Weather", "summary": "…",
-//!     "publisher": "…", "homepage": "…", "license": "MIT",
-//!     "versions": [{ "version": "0.1.0", "url": "weather-0.1.0.wasm",
-//!                    "sha256": "…", "size": 123456,
-//!                    "host": "planrs:plugin@0.1.0" }] } ] }
+//! {
+//!   "version": 2,
+//!   "name": "planrs examples",
+//!   "plugins": [
+//!     {
+//!       "id": "planrs-examples.weather",
+//!       "name": "Weather",
+//!       "summary": "…",
+//!       "publisher": "…",
+//!       "homepage": "…",
+//!       "license": "MIT",
+//!       "public_key": "<developer base64 ed25519 public key>",
+//!       "icon": "data:image/svg+xml;base64,…",
+//!       "capabilities": ["automations"],
+//!       "versions": [
+//!         {
+//!           "version": "0.1.0",
+//!           "url": "weather-0.1.0.wasm",
+//!           "sha256": "…",
+//!           "size": 123456,
+//!           "host": "planrs:plugin@0.1.0",
+//!           "signature": "<base64 ed25519 signature of exact .wasm bytes>"
+//!         }
+//!       ]
+//!     }
+//!   ]
+//! }
 //! ```
 //!
-//! Its signature, at `<url>.sig`, is the base64 of the 64-byte ed25519
-//! signature of the index's exact bytes. An administrator pins the base64 of
-//! the 32-byte public key. A version's `url` is absolute or relative to the
-//! index.
+//! Each plugin has its own developer ed25519 key (`public_key`), and each
+//! release artifact (`.wasm`) is signed with that developer's secret key
+//! (`signature`). A version's `url` is absolute (`https://`) or relative to
+//! the index.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -22,18 +45,23 @@ use chacha20poly1305::aead::OsRng;
 use chacha20poly1305::aead::rand_core::RngCore as _;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use url::Url;
 
-/// The only index format this server reads.
-pub const INDEX_VERSION: u32 = 1;
-/// The largest index read.
-pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
+use crate::manifest::{validate_capability, validate_icon_data_uri};
+
+/// The index format this server reads (DR-0084: per-plugin developer signing).
+pub const INDEX_VERSION: u32 = 2;
+/// The largest index read (2 MiB, accommodating bundled plugin icons).
+pub const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 
 /// A list of plugins and their versions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Index {
     pub version: u32,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default)]
     pub plugins: Vec<IndexPlugin>,
 }
@@ -51,25 +79,37 @@ pub struct IndexPlugin {
     pub homepage: String,
     #[serde(default)]
     pub license: String,
+    /// The developer's base64 ed25519 public key (`FR-PLUGIN-080`).
+    pub public_key: String,
+    /// Optional bundled icon data URI (`FR-PLUGIN-081`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Declared integration capabilities, e.g. `["automations"]` (`FR-PLUGIN-085`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
     #[serde(default)]
     pub versions: Vec<IndexVersion>,
 }
 
-/// One version of a plugin: where its file is and what it must be.
+/// One version of a plugin: where its file is, what it must be, and its
+/// developer signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexVersion {
     pub version: String,
     /// Absolute, or relative to the index.
     pub url: String,
-    /// The file's SHA-256, lower-case hex (FR-PLUGIN-011).
+    /// The file's SHA-256, lower-case hex (`FR-PLUGIN-011`).
     pub sha256: String,
     /// The file's size in bytes.
     pub size: u64,
     /// The host interface it needs.
     pub host: String,
+    /// Base64 ed25519 signature of the exact `.wasm` file bytes made with
+    /// the plugin developer's signing key (`FR-PLUGIN-080`).
+    pub signature: String,
 }
 
-/// Why an index cannot be trusted or read.
+/// Why an index or plugin signature cannot be trusted or read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IndexError {
     #[error("The public key is not the base64 of an ed25519 public key.")]
@@ -78,7 +118,7 @@ pub enum IndexError {
     SecretKey,
     #[error("The signature is not the base64 of 64 bytes.")]
     Signature,
-    #[error("The signature does not verify with this public key.")]
+    #[error("The signature does not verify with this developer's public key.")]
     NotVerified,
     #[error("The index is larger than {MAX_INDEX_BYTES} bytes.")]
     TooLarge,
@@ -86,12 +126,15 @@ pub enum IndexError {
     Json(String),
     #[error("The index is in format {0}; this server reads format {INDEX_VERSION}.")]
     Version(u32),
+    #[error("The index entry for `{0}` is not valid: {1}")]
+    InvalidPlugin(String, String),
     #[error("The URL `{0}` cannot be used: {1}")]
     Url(String, &'static str),
 }
 
 impl Index {
-    /// Reads an index's JSON, without checking its signature.
+    /// Reads and validates a format-v2 index JSON (`FR-PLUGIN-002`,
+    /// `FR-PLUGIN-080`, `FR-PLUGIN-081`, `FR-PLUGIN-085`).
     pub fn from_json(bytes: &[u8]) -> Result<Self, IndexError> {
         if bytes.len() > MAX_INDEX_BYTES {
             return Err(IndexError::TooLarge);
@@ -100,6 +143,32 @@ impl Index {
             serde_json::from_slice(bytes).map_err(|error| IndexError::Json(error.to_string()))?;
         if index.version != INDEX_VERSION {
             return Err(IndexError::Version(index.version));
+        }
+        for plugin in &index.plugins {
+            if verifying_key(&plugin.public_key).is_err() {
+                return Err(IndexError::InvalidPlugin(
+                    plugin.id.clone(),
+                    IndexError::PublicKey.to_string(),
+                ));
+            }
+            if let Some(icon) = plugin.icon.as_deref()
+                && let Err(why) = validate_icon_data_uri(icon)
+            {
+                return Err(IndexError::InvalidPlugin(plugin.id.clone(), why));
+            }
+            for cap in &plugin.capabilities {
+                if let Err(why) = validate_capability(cap) {
+                    return Err(IndexError::InvalidPlugin(plugin.id.clone(), why));
+                }
+            }
+            for version in &plugin.versions {
+                if decode_signature(&version.signature).is_err() {
+                    return Err(IndexError::InvalidPlugin(
+                        plugin.id.clone(),
+                        format!("version {}: {}", version.version, IndexError::Signature),
+                    ));
+                }
+            }
         }
         Ok(index)
     }
@@ -123,24 +192,34 @@ impl Index {
     }
 }
 
-/// The index in `index_bytes`, when `signature_text` (the base64 of its
-/// signature, surrounding whitespace ignored) verifies with the base64
-/// ed25519 `public_key` (FR-PLUGIN-002).
-pub fn verify_index(
-    index_bytes: &[u8],
-    signature_text: &str,
-    public_key: &str,
-) -> Result<Index, IndexError> {
-    let key = verifying_key(public_key)?;
-    let signature = BASE64
+fn decode_signature(signature_text: &str) -> Result<Signature, IndexError> {
+    BASE64
         .decode(signature_text.trim())
         .ok()
         .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
         .map(|bytes| Signature::from_bytes(&bytes))
-        .ok_or(IndexError::Signature)?;
-    key.verify_strict(index_bytes, &signature)
-        .map_err(|_| IndexError::NotVerified)?;
-    Index::from_json(index_bytes)
+        .ok_or(IndexError::Signature)
+}
+
+/// Verifies that `signature_text` (base64 of a 64-byte ed25519 signature)
+/// matches `artifact_bytes` under the developer's base64 `public_key`
+/// (`FR-PLUGIN-011`, `FR-PLUGIN-080`).
+pub fn verify_artifact(
+    artifact_bytes: &[u8],
+    signature_text: &str,
+    public_key: &str,
+) -> Result<(), IndexError> {
+    let key = verifying_key(public_key)?;
+    let signature = decode_signature(signature_text)?;
+    key.verify_strict(artifact_bytes, &signature)
+        .map_err(|_| IndexError::NotVerified)
+}
+
+/// The base64 ed25519 signature of `artifact_bytes` with the developer's
+/// base64 secret key (`FR-PLUGIN-080`).
+pub fn sign_artifact(artifact_bytes: &[u8], secret_key: &str) -> Result<String, IndexError> {
+    let signature = signing_key(secret_key)?.sign(artifact_bytes);
+    Ok(BASE64.encode(signature.to_bytes()))
 }
 
 /// The base64 ed25519 public key in `text`.
@@ -153,6 +232,18 @@ pub fn verifying_key(text: &str) -> Result<VerifyingKey, IndexError> {
         .ok_or(IndexError::PublicKey)
 }
 
+/// A short deterministic colon-separated SHA-256 fingerprint of a base64
+/// ed25519 public key (first 8 bytes, e.g. `a1b2:c3d4:e5f6:0718`) for human
+/// comparison (`FR-PLUGIN-080`).
+pub fn key_fingerprint(public_key: &str) -> Result<String, IndexError> {
+    let key = verifying_key(public_key)?;
+    let digest = Sha256::digest(key.to_bytes());
+    Ok(format!(
+        "{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
+    ))
+}
+
 fn signing_key(secret_key: &str) -> Result<SigningKey, IndexError> {
     BASE64
         .decode(secret_key.trim())
@@ -160,12 +251,6 @@ fn signing_key(secret_key: &str) -> Result<SigningKey, IndexError> {
         .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
         .map(|bytes| SigningKey::from_bytes(&bytes))
         .ok_or(IndexError::SecretKey)
-}
-
-/// The base64 signature of `index_bytes` with the base64 secret key.
-pub fn sign_index(index_bytes: &[u8], secret_key: &str) -> Result<String, IndexError> {
-    let signature = signing_key(secret_key)?.sign(index_bytes);
-    Ok(BASE64.encode(signature.to_bytes()))
 }
 
 /// The base64 public key of a base64 secret key.

@@ -21,10 +21,10 @@ use crate::ports::plugins::StoredLogLine;
 use planrs_plugins::Limits;
 
 pub use self::dto::{
-    AddIndexRequest, CallContext, IndexView, InspectRequest, InspectView, InstallRequest,
-    InstallationView, InstallationsView, LimitsRequest, LoadSummary, LogsRequest, PluginError,
-    Problem, StorageView, StoreIndexView, StorePluginView, StoreVersionView, StoreView,
-    UpdateRequest,
+    AddIndexRequest, AvailableUpdateView, CallContext, IndexView, InspectRequest,
+    InspectUpdateRequest, InspectUpdateView, InspectView, InstallRequest, InstallationView,
+    InstallationsView, LimitsRequest, LoadSummary, LogsRequest, PluginError, Problem, StorageView,
+    StoreIndexView, StorePluginView, StoreVersionView, StoreView, UpdateRequest, UpgradeRequest,
 };
 
 use std::collections::{BTreeMap, HashMap};

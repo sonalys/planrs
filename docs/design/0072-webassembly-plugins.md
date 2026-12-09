@@ -1,7 +1,7 @@
 # DR-0072: Plugins are WebAssembly components with WIT interfaces, installed by an administrator from a signed index, stored in the database, loaded when the server starts, and run only on the server in a sandbox whose network an administrator grants
 
 Status: accepted (2026-12-04); proof of concept. DR-0073 says how
-automations call them. Amended by [DR-0081](0081-workspace-crate-boundaries-and-wasm-facade.md) (2026-12-08) and [DR-0082](0082-server-service-layer-and-module-conventions.md) (2026-12-08): `crates/planrs-plugins` drops its `wasm32` stub and `planrs-link-preview` dependency (using `crates/planrs-net` directly), and server orchestration moves from `src/plugins.rs` to `src/services/plugins.rs`.
+automations call them. Amended by [DR-0081](0081-workspace-crate-boundaries-and-wasm-facade.md) (2026-12-08), [DR-0082](0082-server-service-layer-and-module-conventions.md) (2026-12-08), and [DR-0084](0084-plugin-store-developer-signing-and-upgrades.md) (2026-12-09): `crates/planrs-plugins` drops its `wasm32` stub and `planrs-link-preview` dependency (using `crates/planrs-net` directly), server orchestration moves from `src/plugins.rs` to `src/services/plugins.rs`, and index signing is replaced by URL-only format-v2 indexes with per-plugin developer ed25519 signing/pinning, bundled-only plugin icons, automatic store/update checks, pre-update breaking-change alerts, and extensible capability declarations.
 
 ## Context
 

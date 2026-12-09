@@ -38,6 +38,7 @@ async fn plugin_installation(
         plugin_id: inspected.manifest.plugin.id.clone(),
         version: inspected.manifest.plugin.version.clone(),
         sha256: inspected.sha256,
+        public_key: inspected.manifest.plugin.public_key.clone(),
         manifest: inspected.manifest,
         functions: inspected.functions,
         settings: serde_json::Map::new(),
@@ -236,7 +237,6 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
         let index = PluginIndexRecord {
             id: uuid::Uuid::now_v7(),
             url: "https://plugins.test/index.json".to_owned(),
-            public_key: "key".to_owned(),
             name: "Test plugins".to_owned(),
             added_by: None,
             added_at: Utc::now(),
@@ -276,6 +276,20 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
         assert_eq!(saved.revision, installation.revision + 1);
         assert_eq!(saved.settings["level"], 4);
         assert!(saved.secret_keys.is_empty());
+
+        // FR-PLUGIN-084: in-place upgrade updates version/manifest/artifact
+        // while keeping alias and pinned developer public key.
+        let mut upgraded_in = saved.clone();
+        upgraded_in.version = "0.2.0".to_owned();
+        upgraded_in.manifest.plugin.version = "0.2.0".to_owned();
+        let upgraded = repository
+            .upgrade_installation(&upgraded_in, &[])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(upgraded.version, "0.2.0");
+        assert_eq!(upgraded.public_key, installation.public_key);
+        assert_eq!(upgraded.revision, installation.revision + 2);
         // Not at a revision it no longer has (FR-PLUGIN-021).
         assert!(
             !repository
@@ -301,7 +315,7 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             .unwrap();
         assert_eq!(
             (state.revision, state.enabled),
-            (installation.revision + 2, false)
+            (installation.revision + 3, false)
         );
 
         assert!(repository.delete_index(index.id).await.unwrap());

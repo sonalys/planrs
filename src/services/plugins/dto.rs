@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use planrs_automation::plugins::PluginFunction;
 use planrs_plugins::manifest::SettingKind;
-use planrs_plugins::{Grant, Limits, LogLevel, Manifest};
+use planrs_plugins::{CompatibilityReport, Grant, Limits, LogLevel, Manifest, key_fingerprint};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -20,7 +20,7 @@ use crate::ports::{
 // ---------------------------------------------------------------------------
 
 /// A problem with what an administrator sent, by field (`settings.level`,
-/// `secrets.token`, `alias`, `grants[0]`).
+/// `secrets.token`, `alias`, `grants[0]`, `acknowledge_breaking`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
     pub field: String,
@@ -50,18 +50,27 @@ pub enum PluginError {
     Storage(#[from] RepositoryError),
 }
 
-/// `POST /api/admin/plugins/indexes`.
+/// `POST /api/admin/plugins/indexes` (`FR-PLUGIN-002`: URL only).
 #[derive(Debug, Clone, Deserialize)]
 pub struct AddIndexRequest {
     pub url: String,
-    pub public_key: String,
 }
 
-/// `POST /api/admin/plugins/inspect`.
+/// `POST /api/admin/plugins/inspect` (`FR-PLUGIN-010`, `FR-PLUGIN-080`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct InspectRequest {
     pub index_id: Uuid,
     pub plugin_id: String,
+    pub version: String,
+    /// Optional expected developer public key to compare against (`FR-PLUGIN-080`).
+    #[serde(default)]
+    pub expected_public_key: Option<String>,
+}
+
+/// `POST /api/admin/plugins/{id}/inspect-update` (`FR-PLUGIN-083`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct InspectUpdateRequest {
+    pub index_id: Uuid,
     pub version: String,
 }
 
@@ -100,6 +109,10 @@ pub struct InstallRequest {
     pub plugin_id: String,
     pub version: String,
     pub alias: String,
+    /// Optional developer public key the administrator wants verified
+    /// (`FR-PLUGIN-080`).
+    #[serde(default)]
+    pub expected_public_key: Option<String>,
     #[serde(default)]
     pub settings: Map<String, Value>,
     /// Secret settings by key; an empty one is not set.
@@ -128,6 +141,24 @@ pub struct UpdateRequest {
     pub limits: Option<LimitsRequest>,
     #[serde(default)]
     pub enabled: Option<bool>,
+}
+
+/// `POST /api/admin/plugins/{id}/upgrade` (`FR-PLUGIN-083`, `FR-PLUGIN-084`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpgradeRequest {
+    pub index_id: Uuid,
+    pub version: String,
+    #[serde(default)]
+    pub settings: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub secrets: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default)]
+    pub grants: Option<Vec<Grant>>,
+    #[serde(default)]
+    pub limits: Option<LimitsRequest>,
+    /// Must be `true` when the upgrade has breaking API/manifest changes.
+    #[serde(default)]
+    pub acknowledge_breaking: bool,
 }
 
 /// `GET /api/admin/plugins/{id}/logs?after=&before=&level=&limit=`.
@@ -163,11 +194,16 @@ pub struct StorageView {
 pub struct InstallationView {
     pub id: Uuid,
     pub alias: String,
+    pub index_id: Option<Uuid>,
     pub plugin_id: String,
     pub name: String,
     pub summary: String,
     pub version: String,
     pub sha256: String,
+    pub public_key: String,
+    pub public_key_fingerprint: String,
+    pub icon: Option<String>,
+    pub capabilities: Vec<String>,
     pub enabled: bool,
     pub disabled_reason: Option<DisabledReason>,
     pub load_error: Option<StoredLoadError>,
@@ -197,14 +233,23 @@ impl From<Installation> for InstallationView {
                 )
             })
             .collect();
+        let capabilities = installation
+            .manifest
+            .effective_capabilities(!installation.functions.is_empty());
+        let public_key_fingerprint = key_fingerprint(&installation.public_key).unwrap_or_default();
         Self {
             id: installation.id,
             alias: installation.alias,
+            index_id: installation.index_id,
             plugin_id: installation.plugin_id,
             name: installation.manifest.plugin.name.clone(),
             summary: installation.manifest.plugin.summary.clone(),
             version: installation.version,
             sha256: installation.sha256,
+            public_key: installation.public_key,
+            public_key_fingerprint,
+            icon: installation.manifest.plugin.icon.clone(),
+            capabilities,
             enabled: installation.enabled,
             disabled_reason: installation.disabled_reason,
             load_error: installation.load_error,
@@ -233,12 +278,11 @@ pub struct InstallationsView {
     pub installations: Vec<InstallationView>,
 }
 
-/// An index an administrator added.
+/// An index an administrator added (`FR-PLUGIN-002`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IndexView {
     pub id: Uuid,
     pub url: String,
-    pub public_key: String,
     pub name: String,
     pub added_at: DateTime<Utc>,
     pub last_error: Option<String>,
@@ -249,7 +293,6 @@ impl From<PluginIndexRecord> for IndexView {
         Self {
             id: record.id,
             url: record.url,
-            public_key: record.public_key,
             name: record.name,
             added_at: record.added_at,
             last_error: record.last_error,
@@ -264,9 +307,11 @@ pub struct StoreVersionView {
     pub sha256: String,
     pub size: u64,
     pub host: String,
+    pub signature: String,
 }
 
-/// One plugin in the store, with the aliases that install it.
+/// One plugin in the store, with its developer key, bundled icon,
+/// capabilities, and installed aliases.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StorePluginView {
     pub id: String,
@@ -275,6 +320,10 @@ pub struct StorePluginView {
     pub publisher: String,
     pub homepage: String,
     pub license: String,
+    pub public_key: String,
+    pub public_key_fingerprint: String,
+    pub icon: Option<String>,
+    pub capabilities: Vec<String>,
     pub versions: Vec<StoreVersionView>,
     pub installed: Vec<String>,
 }
@@ -285,23 +334,61 @@ pub struct StoreIndexView {
     pub id: Uuid,
     pub url: String,
     pub name: String,
+    pub description: String,
     pub error: Option<String>,
     pub plugins: Vec<StorePluginView>,
 }
 
-/// `GET /api/admin/plugins/store` (`FR-PLUGIN-004`).
+/// A newer version detected for an installed plugin (`FR-PLUGIN-082`).
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AvailableUpdateView {
+    pub installation_id: Uuid,
+    pub alias: String,
+    pub plugin_id: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub index_id: Uuid,
+    pub index_name: String,
+    pub major_bump: bool,
+    pub host_changed: bool,
+    pub host_unsupported: bool,
+    pub key_mismatch: bool,
+}
+
+/// `GET /api/admin/plugins/store` (`FR-PLUGIN-004`, `FR-PLUGIN-082`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoreView {
     pub indexes: Vec<StoreIndexView>,
+    pub updates: Vec<AvailableUpdateView>,
 }
 
-/// `POST /api/admin/plugins/inspect` (`FR-PLUGIN-010`).
+/// `POST /api/admin/plugins/inspect` (`FR-PLUGIN-010`, `FR-PLUGIN-080`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InspectView {
     pub sha256: String,
+    pub public_key: String,
+    pub public_key_fingerprint: String,
+    pub signature_verified: bool,
     pub manifest: Option<Manifest>,
     pub functions: Vec<PluginFunction>,
+    pub capabilities: Vec<String>,
     /// Every problem that stops it from being installed.
+    pub problems: Vec<String>,
+}
+
+/// `POST /api/admin/plugins/{id}/inspect-update` (`FR-PLUGIN-083`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InspectUpdateView {
+    pub sha256: String,
+    pub public_key: String,
+    pub public_key_fingerprint: String,
+    pub signature_verified: bool,
+    pub manifest: Option<Manifest>,
+    pub functions: Vec<PluginFunction>,
+    pub capabilities: Vec<String>,
+    pub compatibility: Option<CompatibilityReport>,
+    /// Every problem that stops this update from being applied.
     pub problems: Vec<String>,
 }
 

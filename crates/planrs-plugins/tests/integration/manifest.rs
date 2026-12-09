@@ -353,3 +353,38 @@ fn packing_stores_the_manifest_and_the_wit_docs_and_refuses_what_would_not_insta
         Err(PackError::Manifest(ManifestError::Unreadable(_)))
     ));
 }
+
+// FR-PLUGIN-081, FR-PLUGIN-085
+#[test]
+fn manifest_validates_bundled_icons_and_capabilities() {
+    use base64::Engine as _;
+    use planrs_plugins::{validate_capability, validate_icon_data_uri};
+
+    let svg = base64::engine::general_purpose::STANDARD
+        .encode(b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6'/></svg>");
+    validate_icon_data_uri(&format!("data:image/svg+xml;base64,{svg}")).unwrap();
+
+    // External URLs and active SVG scripts are refused (FR-PLUGIN-081).
+    assert!(validate_icon_data_uri("https://cdn.example.com/icon.png").is_err());
+    let evil_svg =
+        base64::engine::general_purpose::STANDARD.encode(b"<svg><script>alert(1)</script></svg>");
+    assert!(validate_icon_data_uri(&format!("data:image/svg+xml;base64,{evil_svg}")).is_err());
+
+    // Future capabilities like grammar/image-generation/assistant are accepted (FR-PLUGIN-085).
+    validate_capability("automations").unwrap();
+    validate_capability("grammar").unwrap();
+    validate_capability("image-generation").unwrap();
+    validate_capability("assistant").unwrap();
+    assert!(validate_capability("Bad_Cap").is_err());
+    assert!(validate_capability("").is_err());
+
+    let with_caps = format!(
+        "{MANIFEST}\ncapabilities = [\"automations\", \"assistant\"]\nicon = \"data:image/svg+xml;base64,{svg}\"\n"
+    );
+    let parsed = Manifest::from_toml(&with_caps).unwrap();
+    assert_eq!(
+        parsed.effective_capabilities(true),
+        vec!["automations", "assistant"]
+    );
+    assert!(parsed.plugin.icon.is_some());
+}

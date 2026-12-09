@@ -3,7 +3,7 @@ import { authState } from '@/lib/app/core/auth.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
 import { loadMembers, membersState } from './members.svelte'
 import { loadOfflineStorage, offlineState } from '@/lib/app/core/offline.svelte'
-import { loadPlugins } from '@/lib/app/plugins/plugins.svelte'
+import { loadPluginsPage } from '@/lib/app/plugins/plugins.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import { trashState } from './trash.svelte'
 
@@ -25,7 +25,7 @@ export function setSettingsTab(tab: SettingsTab): void {
   } else if (settingsState.settingsTab === 'users') {
     loadMembers()
   } else if (settingsState.settingsTab === 'plugins') {
-    void loadPlugins()
+    void loadPluginsPage()
   }
   // Tabs are deep links: keep the address bar in sync without adding a
   // history entry per tab when settings is embedded in a larger navigation.
