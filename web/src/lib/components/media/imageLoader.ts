@@ -144,6 +144,10 @@ interface ImageLoaderCallbacks {
   queuedImageStatus: () =>
     | ((id: DocumentId) => QueuedImageStatus | null)
     | undefined
+  onBlobDownloaded?: () => ((id: DocumentId, data: Blob) => void) | undefined
+  restoreMissingBlob?: () =>
+    | ((id: DocumentId) => Promise<boolean>)
+    | undefined
   rememberShownImage: (blob: string, data: Blob) => () => void
   getView: () => ImageView
   setView: (view: ImageView) => void
@@ -301,6 +305,17 @@ export function createImageLoader(
       return
     }
     if (response.status === 404) {
+      // FR-IMAGE-065: if the server cleaned up this blob while the device
+      // still holds its bytes, attempt a one-shot restore for a writable page.
+      const restore = callbacks.restoreMissingBlob?.()
+      if (restore) {
+        const restored = await restore(id).catch(() => false)
+        if (token !== loadToken) return
+        if (restored) {
+          retryNow()
+          return
+        }
+      }
       // FR-IMAGE-040: removed, or not readable; it looks the same. Access
       // can arrive later (FR-IMAGE-022): ask again at growing intervals.
       callbacks.setView({ state: 'redacted' })
@@ -325,6 +340,8 @@ export function createImageLoader(
       return
     }
     if (token !== loadToken) return
+    // FR-IMAGE-061: keep a local hash-deduplicated copy of downloaded bytes.
+    callbacks.onBlobDownloaded?.()?.(id, data)
     await show(data)
   }
 
@@ -377,6 +394,11 @@ export function createImageLoader(
   function handleQueueEvent(event: BlobQueueEvent): void {
     if (event === 'sent') {
       callbacks.setQueued(null)
+      // FR-IMAGE-065: a blob restored or uploaded while this block showed
+      // redacted/uploading/failed loads immediately without waiting for retry.
+      if (callbacks.isStarted() && callbacks.getView().state !== 'shown') {
+        retryNow()
+      }
     } else if (event === 'dropped') {
       // The device's copy is gone without reaching the server (refused,
       // FR-IMAGE-032): show what the server has, not the bytes it lacks.

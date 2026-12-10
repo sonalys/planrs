@@ -91,14 +91,26 @@ export {
 } from './offlineDocumentStore'
 
 export {
+  hasQueuedBlobReference,
   putQueuedBlob,
   queuedBlobCount,
   readQueuedBlob,
   readQueuedBlobKeys,
+  readQueuedBlobReferences,
   readQueuedBlobUpload,
   readQueuedBlobUploadKey,
   removeQueuedBlob,
   type QueuedBlobRecord,
 } from './offlineBlobStore'
+
+export {
+  cachedBlobContentCount,
+  cachedBlobCount,
+  cacheLocalBlob,
+  hasAnyCachedBlobs,
+  readCachedBlob,
+  readCachedBlobEntry,
+  sha256Hex,
+} from './offlineBlobCache'
 
 export { readTaggingDocuments } from './offlineMentionsStore'

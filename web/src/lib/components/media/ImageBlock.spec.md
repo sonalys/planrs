@@ -1,6 +1,6 @@
 # Image Block Specification
 
-Status: implemented (2026-12-08)
+Status: implemented (2026-12-10)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -14,10 +14,13 @@ selected state), `imageLoader.ts` (downloading, the image states, queued-blob
 reading, and retries), `imageResize.ts` (drag handle pointer tracking, width
 clamping, and slider layout helpers), `imageUpload.svelte.ts`
 (upload state, validation, references, the offline path, and the notice
-for refused queued images), `blobQueue.ts` (keeping, showing, and sending
-queued uploads and references), `offline.ts` (the `blobs` store),
-`workspaceSocket.ts` (`queueBlobUpload` makes the pending blob document
-through the document queue; `flushBlobQueue` sends the queue after it),
+for refused queued images), `blobQueue.ts` (keeping, showing, sending, and re-syncing queued uploads,
+references, and cleaned-up blobs), `offline.ts` (`offlineBlobStore.ts` for the
+`blobs` queue store and `offlineBlobCache.ts` for the SHA-256 deduplicated local
+blob cache), `documentBlobs.ts` (extracting blob ids from synced document
+snapshots), `workspaceSocket.ts` (`queueBlobUpload` makes the pending blob
+document through the document queue; `flushBlobQueue` sends the queue after it
+and reconciles blobs of synced offline documents),
 `connection.svelte.ts` (queued records among the unsent changes, the device
 owner), `imageFiles.ts` (picking and
 filtering image files), `models/page/image.ts` (the block value), `client.ts`
@@ -53,7 +56,7 @@ unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
 [`PageSections.spec.md`](../page/PageSections.spec.md) (`FR-SECTION`, block
 placement, removal, undo, clipboard),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`),
-DR-0042, DR-0045, DR-0046, and DR-0049.
+DR-0042, DR-0045, DR-0046, DR-0049, and DR-0092.
 
 ## Context
 
@@ -215,6 +218,41 @@ it shows the box an image block takes until its size is known
 - **FR-IMAGE-035** When the device cannot store a queued image (its storage
   is full or unavailable), the page shall show an error naming the image and
   insert no block for it.
+- **FR-IMAGE-061** When the device uploads a blob (online or from the offline
+  upload queue) or downloads a blob to display it, the device shall keep a
+  local copy of its bytes in offline storage, deduplicated by SHA-256 digest
+  and bounded in total size (evicting the least recently used entries and
+  removing stored bytes once no entry names their digest), scoped to the
+  device owner and cleared with the rest of the device data (`FR-SESSION-004`,
+  `FR-SESSION-020`).
+- **FR-IMAGE-062** When a queued blob reference (`FR-IMAGE-033`) is answered
+  `404` after neither the blob nor the referring document is still queued for
+  creation, and the device holds the blob's bytes for the device owner, the
+  app shall re-upload the blob under its original blob id for that referring
+  document (`FR-BLOB-018`, `FR-BLOB-033`) instead of dropping the reference;
+  when the server answers `200` (already recreated by the same account) or
+  `403` (concurrently recreated by another account), the app shall retry
+  adding the reference once.
+- **FR-IMAGE-063** When a document created, cloned, or edited offline finishes
+  syncing to the server after reconnecting, and the device holds local bytes
+  for any blob referenced by that document (image blocks, link preview
+  thumbnails in blocks, properties, or table cells, or canvas image/link
+  block objects), the app shall verify the document's reference on the server
+  and, if the server answers `404` because the blob was cleaned up, re-upload
+  the blob's bytes under its original id for that document (`FR-BLOB-033`).
+- **FR-IMAGE-064** When a queued blob upload is refused (`404` or `400`)
+  because its original referring page was deleted on the server while another
+  queued reference for the same blob targets an existing document, the device
+  shall preserve the blob's bytes and upload the blob for that surviving
+  referring document (adding the reference first if the pending blob document
+  still exists) rather than dropping the bytes.
+- **FR-IMAGE-065** When a blob is restored on the server by re-sync
+  (`FR-IMAGE-062`, `FR-IMAGE-063`), any open image block showing that blob in
+  a non-shown state (such as redacted or uploading) shall reload and display
+  it immediately without requiring a page reload, and when an online writable
+  image block receives `404` while the device holds the blob's bytes for the
+  device owner, it shall attempt once per online session to restore the blob
+  for its document before remaining redacted.
 
 ### Showing
 
@@ -415,6 +453,22 @@ the left of the page column.
 
 ## Acceptance criteria
 
+- `FR-IMAGE-061`–`FR-IMAGE-065` — `web/src/lib/api/offline.test.ts` upgrades
+  version 6 to version 7, deduplicates cached blob bytes by SHA-256, evicts
+  least-recently-used entries and unreferenced byte records under budget,
+  scopes reads by device owner, and excludes cached blobs from unsent counts;
+  `web/src/lib/api/documentBlobs.test.ts` extracts blob ids from image blocks,
+  link blocks, URL properties, table URL cells, and canvas image/link objects;
+  `web/src/lib/api/blobQueue.test.ts` re-uploads a cleaned-up blob on `404`
+  reference, retries reference on `200`/`403`, preserves and falls back a
+  queued upload when its original page was purged, reconciles blobs of synced
+  offline documents silently, and attempts one-shot restore per session;
+  `web/src/lib/api/socket.test.ts` notifies `onDocumentUpdatesSynced` only when
+  replayed offline updates finish acknowledging and not on live online edits;
+  `web/src/lib/components/media/ImageBlock.test.ts` caches downloaded blobs,
+  reloads a redacted block on `sent`, and restores a missing blob once on
+  writable `404`; `web/src/lib/components/media/ImageBlock.offline.browser.test.ts`
+  exercises offline sync recovery of a server-cleaned blob end-to-end.
 - `FR-IMAGE-030`–`FR-IMAGE-035` — `web/src/lib/api/blobQueue.test.ts`
   stores, shows, orders, sends, retries, and drops queued uploads and
   references against a stubbed server, and counts them as unsent changes:

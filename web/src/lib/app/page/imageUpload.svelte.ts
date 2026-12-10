@@ -1,8 +1,10 @@
 import {
+  cacheBlobData,
   dropQueuedUpload,
   hasQueuedUpload,
   QueueStorageError,
   type RejectedBlob,
+  restoreMissingBlob,
 } from '@/lib/api/blobQueue'
 import {
   addBlobReference,
@@ -13,6 +15,7 @@ import {
 } from '@/lib/api/client'
 import { isUnsyncedDocument } from '@/lib/api/offline'
 import { imageFilesOf } from '@/lib/editor/imageFiles'
+import { shownImage } from '@/lib/editor/shownImages'
 import { imageAltFromName, imageDimension } from '@/lib/models/page/image'
 import { type DocumentId, newSectionId, tryDocumentId } from '@/lib/models/ids'
 import { linkImageBlob } from '@/lib/models/page/link'
@@ -151,7 +154,14 @@ async function storeImage(
 ): Promise<{ blob: DocumentId; queued: boolean } | string> {
   if (!offline()) {
     try {
-      return { blob: (await uploadBlob(file, { document: page })).id, queued: false }
+      const uploaded = await uploadBlob(file, { document: page })
+      // FR-IMAGE-061: keep a local hash-deduplicated copy for offline resync.
+      void cacheBlobData(uploaded.id, file, {
+        name: uploaded.name ?? file.name,
+        mediaType: uploaded.media_type,
+        owner: workspace.deviceOwner?.() ?? null,
+      })
+      return { blob: uploaded.id, queued: false }
     } catch (error) {
       // FR-IMAGE-007: only an upload that got no answer is queued.
       if (!(error instanceof NetworkError)) return uploadFailure(file, error)
@@ -432,9 +442,18 @@ async function shareImage(
     await addBlobReference(blob, document)
     return true
   } catch (error) {
-    return error instanceof NetworkError
-      ? queueReference(blob, document)
-      : false
+    if (error instanceof NetworkError) return queueReference(blob, document)
+    if (error instanceof ApiError && error.status === 404) {
+      // FR-IMAGE-062: if the blob was cleaned up on the server, re-upload it
+      // under its original id when this device still has its bytes.
+      return restoreMissingBlob(
+        blob,
+        document,
+        workspace.deviceOwner?.() ?? null,
+        shownImage,
+      )
+    }
+    return false
   }
 }
 

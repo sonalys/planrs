@@ -1918,3 +1918,183 @@ async fn trashed_public_referrers_and_ancestors_never_leak_blobs_to_public() {
         StatusCode::OK
     );
 }
+
+// FR-BLOB-009, FR-BLOB-030, FR-BLOB-031, FR-BLOB-033
+#[tokio::test]
+async fn a_cleaned_up_blob_can_be_resynced_under_its_original_id_and_deduplicated_by_hash() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let bob = workspace.member("bob", "member").await;
+    let documents = workspace.state.dependencies.document_repository.clone();
+    let alice_page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let bob_page = workspace.page(RESOURCES_FOLDER, &bob).await;
+    let other_page = workspace.page(PROJECTS_FOLDER, &alice).await;
+
+    // Upload identical bytes to two pages: stored once on disk under SHA-256.
+    let purged_blob = workspace.uploaded(&alice, alice_page, PNG).await;
+    let second_bytes: &[u8] = b"\x89PNG\r\n\x1a\nonly on first page";
+    let unique_blob = workspace.uploaded(&alice, alice_page, second_bytes).await;
+    let sibling_blob = workspace.uploaded(&alice, other_page, PNG).await;
+    assert_ne!(purged_blob, sibling_blob);
+    let mut expected_files = vec![sha256(PNG), sha256(second_bytes)];
+    expected_files.sort();
+    assert_eq!(workspace.files(), expected_files);
+
+    // Purge `alice_page` and run maintenance past the grace period: both blobs
+    // belonging only to `alice_page` are deleted, and `second_bytes` is swept
+    // from disk while `PNG` stays because `sibling_blob` still names it.
+    documents
+        .delete_document(alice_page, alice.id)
+        .await
+        .unwrap();
+    documents
+        .purge_trashed_before(chrono::Utc::now() + chrono::Duration::days(1))
+        .await
+        .unwrap();
+    let later = SystemTime::now() + BLOB_GRACE_PERIOD + Duration::from_secs(60);
+    assert_eq!(
+        workspace.maintain(later).await,
+        BlobMaintenance {
+            documents: 2,
+            files: 1,
+        }
+    );
+    assert_eq!(workspace.files(), vec![sha256(PNG)]);
+    assert_eq!(
+        workspace
+            .download(Some(&alice), &purged_blob)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        workspace
+            .download(Some(&alice), &unique_blob)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Bob comes online with `bob_page` referencing `unique_blob` (whose bytes
+    // were swept) and `purged_blob` (whose bytes remain via `sibling_blob`).
+    // Adding references returns 404 because both blob documents were deleted.
+    assert_eq!(
+        workspace
+            .reference(Some(&bob), &unique_blob, &bob_page.to_string())
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        workspace
+            .reference(Some(&bob), &purged_blob, &bob_page.to_string())
+            .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Re-uploading `unique_blob` under its original UUIDv7 id recreates both
+    // the blob document (owned by Bob, referred to by `bob_page`) and the
+    // swept file on disk under its SHA-256.
+    let restored_unique = workspace
+        .upload_with(
+            Some(&bob),
+            &format!("?document={bob_page}&id={unique_blob}&name=Restored.png"),
+            Some("image/png"),
+            Body::from(second_bytes),
+        )
+        .await;
+    assert_eq!(restored_unique.status(), StatusCode::CREATED);
+    let unique_json = json_body(restored_unique).await;
+    assert_eq!(unique_json["id"], json!(unique_blob));
+    assert_eq!(unique_json["sha256"], json!(sha256(second_bytes)));
+
+    // Re-uploading `purged_blob` under its original UUIDv7 id recreates the
+    // blob document and deduplicates onto the existing SHA-256 file on disk.
+    let restored_shared = workspace
+        .upload_with(
+            Some(&bob),
+            &format!("?document={bob_page}&id={purged_blob}&name=Shared.png"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(restored_shared.status(), StatusCode::CREATED);
+    assert_eq!(
+        json_body(restored_shared).await["sha256"],
+        json!(sha256(PNG))
+    );
+    assert_eq!(workspace.files(), expected_files);
+
+    // Bob can read both restored blobs, and Alice does NOT retain stale
+    // ownership of the blobs Bob recreated on his private page.
+    let downloaded = workspace.download(Some(&bob), &unique_blob).await;
+    assert_eq!(downloaded.status(), StatusCode::OK);
+    assert_eq!(body_bytes(downloaded).await, second_bytes);
+    let downloaded = workspace.download(Some(&bob), &purged_blob).await;
+    assert_eq!(downloaded.status(), StatusCode::OK);
+    assert_eq!(body_bytes(downloaded).await, PNG);
+    assert_eq!(
+        workspace
+            .download(Some(&alice), &unique_blob)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        workspace
+            .download(Some(&alice), &purged_blob)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+// FR-BLOB-032, FR-BLOB-033
+#[tokio::test]
+async fn a_purged_pending_blob_can_be_recreated_by_its_late_upload() {
+    use super::blobs::PENDING_BLOB_LIFETIME;
+    use crate::services::documents::create_document_with_id_service;
+
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let blob_id = DocumentId::new();
+    create_document_with_id_service(
+        &workspace.state,
+        &alice.principal(Role::Member),
+        json!({
+            "content_type": "blob",
+            "referrers": [page],
+            "name": "Late.png",
+            "media_type": "image/png",
+        }),
+        Some(blob_id),
+    )
+    .await
+    .unwrap();
+
+    // Maintenance purges the stale pending blob after 30 days.
+    let after_expiry = SystemTime::now() + PENDING_BLOB_LIFETIME + Duration::from_secs(60);
+    assert_eq!(
+        workspace.maintain(after_expiry).await,
+        BlobMaintenance {
+            documents: 1,
+            files: 0,
+        }
+    );
+    assert!(workspace.summary(blob_id).await.is_none());
+
+    // The offline client reconnects and uploads under the original id.
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &format!("?document={page}&id={blob_id}&name=Late.png"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(json_body(response).await["id"], json!(blob_id));
+    let downloaded = workspace.download(Some(&alice), &blob_id.to_string()).await;
+    assert_eq!(downloaded.status(), StatusCode::OK);
+    assert_eq!(body_bytes(downloaded).await, PNG);
+}

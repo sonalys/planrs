@@ -21,6 +21,7 @@ import {
   DOCUMENT_UNAVAILABLE,
   DocumentSocket,
   documentSynced,
+  onDocumentUpdatesSynced,
   onUpdatesRefused,
   markTransportOffline,
   markTransportOnline,
@@ -925,6 +926,45 @@ describe('document sockets', () => {
     const [frame] = transport.binaryFrames()
     expect([...frame.subarray(0, 16)]).toEqual([...documentIdBytes(indexId)])
     expect([...frame.subarray(16)]).toEqual([...rename.update])
+  })
+
+  // FR-IMAGE-063: notify once all replayed offline updates are acknowledged,
+  // and stay quiet on normal live online edits.
+  it('notifies onDocumentUpdatesSynced only after replayed offline updates ack', async () => {
+    const page = documentId('0190a000-0000-7000-8000-000000000219')
+    const synced: string[] = []
+    const unsubscribe = onDocumentUpdatesSynced((id) => synced.push(id))
+    try {
+      const { socket, transport, rename } = await subscribedWithPending(page)
+      await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(1))
+      expect(synced).toEqual([])
+
+      transport.receiveJSON({
+        type: 'update_ack',
+        document_id: page,
+        update_id: transport.nextUpdateId(page),
+      })
+      await vi.waitFor(() => expect(synced).toEqual([page]))
+
+      // A live online edit afterwards does not fire onDocumentUpdatesSynced.
+      const liveDoc = new Y.Doc()
+      Y.applyUpdate(liveDoc, rename.initial)
+      const before = Y.encodeStateVector(liveDoc)
+      liveDoc.getMap('map:properties').set('title', 'Live edit')
+      socket.sendUpdate(Y.encodeStateAsUpdate(liveDoc, before))
+      await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(2))
+      transport.receiveJSON({
+        type: 'update_ack',
+        document_id: page,
+        update_id: transport.nextUpdateId(page),
+      })
+      await vi.waitFor(async () =>
+        expect(await readPendingUpdates(page)).toHaveLength(0),
+      )
+      expect(synced).toEqual([page])
+    } finally {
+      unsubscribe()
+    }
   })
 
   // FR-SESSION-020

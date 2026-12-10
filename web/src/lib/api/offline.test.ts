@@ -925,7 +925,7 @@ describe('database upgrade', () => {
     const record = await offline.readQueuedBlobUpload(blob)
     expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
     expect(await offline.readQueuedBlobUploadKey(blob)).toBe(record?.key)
-    expect(await offlineDatabaseVersion()).toBe(6)
+    expect(await offlineDatabaseVersion()).toBe(7)
   })
 
   // DR-0045: version 5 indexes the queued records of a version 4 database by
@@ -970,7 +970,7 @@ describe('database upgrade', () => {
     const record = await offline.readQueuedBlobUpload(blob)
     expect(record?.kind).toBe('upload')
     expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
-    expect(await offlineDatabaseVersion()).toBe(6)
+    expect(await offlineDatabaseVersion()).toBe(7)
   })
 
   // FR-SYNC-044, DR-0061: version 6 adds whom each copy tags, indexed by
@@ -1005,9 +1005,9 @@ describe('database upgrade', () => {
     const offline = await import('./offline')
     expect((await offline.readPendingUpdates(id)).map((entry) => entry.key)).toEqual(['k-1'])
     expect(await offline.readTaggingDocuments(member)).toEqual([])
-    expect(await offlineDatabaseVersion()).toBe(6)
+    expect(await offlineDatabaseVersion()).toBe(7)
 
-    const db = await openOfflineDatabase(6)
+    const db = await openOfflineDatabase(7)
     try {
       const store = db.transaction('mentions', 'readonly').objectStore('mentions')
       expect(store.keyPath).toBe('id')
@@ -1017,6 +1017,159 @@ describe('database upgrade', () => {
     } finally {
       db.close()
     }
+  })
+
+  // FR-IMAGE-061, DR-0092: version 7 adds the content-addressed local blob
+  // cache (`blobEntries`, `blobContents`) while keeping version 6 data.
+  it('adds the content-addressed blob cache to a version 6 database and keeps its data', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const id = documentId('0190a000-0000-7000-8000-000000000f15')
+    const old = await openOfflineDatabase(6, (db) => {
+      db.createObjectStore('documents', { keyPath: 'id' })
+      const pending = db.createObjectStore('pending', { keyPath: 'key' })
+      pending.createIndex('document', 'id', { unique: false })
+      db.createObjectStore('workspaceCore', { keyPath: 'id' })
+      const blobs = db.createObjectStore('blobs', { keyPath: 'key' })
+      blobs.createIndex('blob', 'blob', { unique: false })
+      blobs.createIndex('kindBlob', ['kind', 'blob'], { unique: false })
+      const mentions = db.createObjectStore('mentions', { keyPath: 'id' })
+      mentions.createIndex('member', 'members', {
+        unique: false,
+        multiEntry: true,
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      const transaction = old.transaction('pending', 'readwrite')
+      transaction.objectStore('pending').put({
+        key: 'k-1',
+        id,
+        update: new Uint8Array([9, 8]),
+        createdAt: 1,
+      })
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+    })
+    old.close()
+
+    const offline = await import('./offline')
+    expect((await offline.readPendingUpdates(id)).map((entry) => entry.key)).toEqual(['k-1'])
+    expect(await offline.cachedBlobCount()).toBe(0)
+    expect(await offline.cachedBlobContentCount()).toBe(0)
+    expect(await offlineDatabaseVersion()).toBe(7)
+  })
+})
+
+describe('local content-addressed blob cache', () => {
+  // FR-IMAGE-061: identical bytes under different blob ids are deduplicated
+  // by SHA-256, excluded from unsent counts, and scoped by device owner.
+  it('deduplicates cached bytes by SHA-256 and scopes reads by owner', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const offline = await import('./offline')
+    const first = documentId('0190a000-0000-7000-8000-00000000c101')
+    const second = documentId('0190a000-0000-7000-8000-00000000c102')
+    const hello = new TextEncoder().encode('hello world')
+    const expectedDigest =
+      'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9'
+
+    expect(await offline.sha256Hex(hello)).toBe(expectedDigest)
+    // Pure-JS fallback matches SubtleCrypto when crypto.subtle is unavailable.
+    const originalCrypto = globalThis.crypto
+    vi.stubGlobal('crypto', {})
+    try {
+      expect(await offline.sha256Hex(hello)).toBe(expectedDigest)
+    } finally {
+      vi.stubGlobal('crypto', originalCrypto)
+    }
+
+    const sha1 = await offline.cacheLocalBlob({
+      blob: first,
+      bytes: hello.slice().buffer,
+      name: 'first.png',
+      media_type: 'image/png',
+      owner: 'u-ada',
+      accessedAt: 100,
+    })
+    const sha2 = await offline.cacheLocalBlob({
+      blob: second,
+      bytes: hello.slice().buffer,
+      name: 'second.png',
+      media_type: 'image/png',
+      owner: 'u-ada',
+      accessedAt: 200,
+    })
+    expect(sha1).toBe(expectedDigest)
+    expect(sha2).toBe(expectedDigest)
+    // Two metadata entries, one shared SHA-256 content record.
+    expect(await offline.cachedBlobCount()).toBe(2)
+    expect(await offline.cachedBlobContentCount()).toBe(1)
+    // Cached blobs never count as unsent changes.
+    expect(await offline.queuedBlobCount()).toBe(0)
+
+    const loaded = await offline.readCachedBlob(second, 'u-ada')
+    expect(loaded?.name).toBe('second.png')
+    expect(loaded?.sha256).toBe(expectedDigest)
+    expect(new TextDecoder().decode(loaded?.bytes)).toBe('hello world')
+    // Another account cannot read Ada's cached blobs.
+    expect(await offline.readCachedBlobEntry(first, 'u-bob')).toBeNull()
+    expect(await offline.readCachedBlob(first, 'u-bob')).toBeNull()
+  })
+
+  // FR-IMAGE-061: LRU eviction drops oldest entries first and deletes a
+  // content payload only once no remaining entry references its SHA-256.
+  it('evicts least-recently-used entries and deletes unreferenced payloads', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const offline = await import('./offline')
+    const sharedOld = documentId('0190a000-0000-7000-8000-00000000c201')
+    const uniqueMid = documentId('0190a000-0000-7000-8000-00000000c202')
+    const sharedNew = documentId('0190a000-0000-7000-8000-00000000c203')
+    const newest = documentId('0190a000-0000-7000-8000-00000000c204')
+    const sharedBytes = new Uint8Array([1, 2, 3, 4])
+    const midBytes = new Uint8Array([5, 6, 7, 8])
+    const newestBytes = new Uint8Array([9, 10, 11, 12])
+
+    await offline.cacheLocalBlob(
+      { blob: sharedOld, bytes: sharedBytes.slice().buffer, media_type: 'image/png', owner: null, accessedAt: 10 },
+      { maxBytes: 12, maxEntries: 3 },
+    )
+    await offline.cacheLocalBlob(
+      { blob: uniqueMid, bytes: midBytes.slice().buffer, media_type: 'image/png', owner: null, accessedAt: 20 },
+      { maxBytes: 12, maxEntries: 3 },
+    )
+    await offline.cacheLocalBlob(
+      { blob: sharedNew, bytes: sharedBytes.slice().buffer, media_type: 'image/png', owner: null, accessedAt: 30 },
+      { maxBytes: 12, maxEntries: 3 },
+    )
+    expect(await offline.cachedBlobCount()).toBe(3)
+    expect(await offline.cachedBlobContentCount()).toBe(2)
+
+    // Adding `newest` exceeds maxEntries (3): evicts `sharedOld` (accessedAt 10),
+    // keeping sharedBytes because `sharedNew` still uses it.
+    await offline.cacheLocalBlob(
+      { blob: newest, bytes: newestBytes.slice().buffer, media_type: 'image/png', owner: null, accessedAt: 40 },
+      { maxBytes: 12, maxEntries: 3 },
+    )
+    expect(await offline.readCachedBlobEntry(sharedOld, null)).toBeNull()
+    // Reading `sharedNew` keeps its content accessible without resetting LRU
+    // when checking via `readCachedBlobEntry`.
+    expect(await offline.readCachedBlobEntry(sharedNew, null)).not.toBeNull()
+    expect(await offline.cachedBlobCount()).toBe(3)
+    expect(await offline.cachedBlobContentCount()).toBe(3)
+
+    // Tightening maxBytes to 8 on a new write evicts `uniqueMid` (accessedAt 20)
+    // and `sharedNew` (accessedAt 30) and deletes their unreferenced payloads.
+    const extra = documentId('0190a000-0000-7000-8000-00000000c205')
+    await offline.cacheLocalBlob(
+      { blob: extra, bytes: new Uint8Array([13, 14, 15, 16]).buffer, media_type: 'image/png', owner: null, accessedAt: 50 },
+      { maxBytes: 8, maxEntries: 10 },
+    )
+    expect(await offline.readCachedBlobEntry(uniqueMid, null)).toBeNull()
+    expect(await offline.readCachedBlobEntry(sharedNew, null)).toBeNull()
+    expect(await offline.cachedBlobContentCount()).toBe(2)
+    expect(await offline.readCachedBlob(newest, null)).not.toBeNull()
+    expect(await offline.readCachedBlob(extra, null)).not.toBeNull()
   })
 })
 
@@ -1031,7 +1184,7 @@ describe('another version of the app in another tab', () => {
     offline.onOfflineStorageProblem((problem) => problems.push(problem))
     expect(await offline.queuedBlobCount()).toBe(0)
 
-    ;(await openOfflineDatabase(7)).close()
+    ;(await openOfflineDatabase(8)).close()
 
     expect(problems).toEqual(['stale'])
     await expect(offline.queuedBlobCount()).rejects.toThrow(/reload/)
@@ -1043,7 +1196,7 @@ describe('another version of the app in another tab', () => {
   it('reports a database newer than this page', async () => {
     vi.resetModules()
     await deleteOfflineDatabase()
-    ;(await openOfflineDatabase(7)).close()
+    ;(await openOfflineDatabase(8)).close()
     const offline = await import('./offline')
     const problems: string[] = []
     offline.onOfflineStorageProblem((problem) => problems.push(problem))
@@ -1068,7 +1221,7 @@ describe('another version of the app in another tab', () => {
     old.close()
 
     expect(await count).toBe(0)
-    expect(await offlineDatabaseVersion()).toBe(6)
+    expect(await offlineDatabaseVersion()).toBe(7)
     await deleteOfflineDatabase()
   })
 })

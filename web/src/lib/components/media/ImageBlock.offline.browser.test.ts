@@ -1,6 +1,7 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  cacheDocumentInitial,
   queuedBlobCount,
   readDocumentMutations,
   readQueuedBlobKeys,
@@ -9,6 +10,7 @@ import {
   removeQueuedBlob,
   resetUnsyncedDocuments,
 } from '@/lib/api/offline'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { WorkspaceClient } from '@/lib/api/workspaceSocket'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import { imageUploadState, pasteImageFiles } from '@/lib/app/page/imageUpload.svelte'
@@ -239,5 +241,135 @@ describe('an image added offline', () => {
     await shownImage(online)
     expect(label(online)).toBeNull()
     expect(requests.at(-1)).toBe(`GET /api/blobs/${blob}`)
+  })
+
+  // FR-IMAGE-061, FR-IMAGE-062, FR-IMAGE-063, FR-IMAGE-065: after a blob is
+  // uploaded, then cleaned up on the server while the client was offline,
+  // syncing a second document that uses that blob re-uploads the bytes from
+  // the device's hash-deduplicated local cache and shows the image immediately.
+  it('re-syncs a server-cleaned blob from local cache when an offline document using it syncs', async () => {
+    const page2 = documentId('0190a000-0000-7000-8000-0000000000ea')
+    const file = await png('resync.png', 32, 24)
+    const fileBytes = new Uint8Array(await file.arrayBuffer())
+    const serverBlobs = new Map<string, { bytes: Uint8Array; referrers: Set<string> }>()
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href)
+        const method = init?.method ?? 'GET'
+        if (url.pathname === '/api/graphql') {
+          const { variables } = JSON.parse(String(init?.body)) as {
+            variables: { id: string }
+          }
+          return Response.json({
+            data: {
+              createDocument: {
+                id: variables.id,
+                createdAt: '2026-12-02T00:00:00Z',
+                updatedAt: '2026-12-02T00:00:00Z',
+                deletedAt: null,
+                properties: '{}',
+              },
+            },
+          })
+        }
+        if (!url.pathname.startsWith('/api/blobs')) return fetchFromNetwork(input, init)
+        if (method === 'POST') {
+          const id = url.searchParams.get('id') ?? ''
+          const doc = url.searchParams.get('document') ?? ''
+          const raw = init?.body
+          const body =
+            raw instanceof Blob
+              ? new Uint8Array(await raw.arrayBuffer())
+              : new Uint8Array()
+          serverBlobs.set(id, { bytes: body, referrers: new Set([doc]) })
+          return Response.json(
+            {
+              id,
+              name: url.searchParams.get('name'),
+              media_type: 'image/png',
+              size: body.byteLength,
+              sha256: 'ab',
+            },
+            { status: 201 },
+          )
+        }
+        const refMatch = /^\/api\/blobs\/([^/]+)\/references\/([^/]+)$/.exec(
+          url.pathname,
+        )
+        if (method === 'PUT' && refMatch) {
+          const [, blobId, docId] = refMatch
+          const existing = serverBlobs.get(blobId ?? '')
+          if (!existing) return new Response('not found', { status: 404 })
+          existing.referrers.add(docId ?? '')
+          return new Response(null, { status: 204 })
+        }
+        const getMatch = /^\/api\/blobs\/([^/]+)$/.exec(url.pathname)
+        if (method === 'GET' && getMatch) {
+          const existing = serverBlobs.get(getMatch[1] ?? '')
+          if (!existing) return new Response('not found', { status: 404 })
+          return new Response(new Uint8Array(existing.bytes), {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      }),
+    )
+
+    // 1. Add image offline on PAGE and sync it so server stores it and device
+    // retains its bytes in the SHA-256 local blob cache.
+    connectionState.networkOnline = false
+    const client = new WorkspaceClient({
+      isOnline: () => connectionState.networkOnline,
+      deviceOwner: () => readDeviceOwner()?.user_id ?? null,
+    })
+    const blob = await client.queueBlobUpload(file, PAGE)
+    connectionState.networkOnline = true
+    await client.flushDocumentMutations()
+    await waitFor(() => expect(serverBlobs.has(blob)).toBe(true))
+    await waitFor(async () => expect(await queuedBlobCount()).toBe(0))
+
+    // 2. Client goes offline; server purges PAGE and cleans up unreferenced `blob`.
+    connectionState.networkOnline = false
+    serverBlobs.delete(blob)
+
+    // 3. Offline, client creates/edits `page2` using `blob` (no queued reference
+    // needed — syncing the document itself discovers and reconciles `blob`).
+    await client.createDocument({ content_type: 'page' }, page2)
+    await initWasm()
+    const doc = new WasmCrdtDocument()
+    const page2Blocks: PageSectionEntry[] = [
+      {
+        id: newSectionId(),
+        type: 'image',
+        image: { blob, width: 32, height: 24, alt: 'resync' },
+      },
+    ]
+    doc.setPageBlocks(JSON.stringify(page2Blocks))
+    await cacheDocumentInitial(page2, doc.encodeState())
+    doc.free()
+
+    // Render `page2` while online before sync completes so it hits 404 -> redacted.
+    routingState.selectedId = page2
+    connectionState.networkOnline = true
+    const container = setup(page2Blocks)
+    await waitFor(() =>
+      expect(
+        container.querySelector('.image-block')?.getAttribute('data-state'),
+      ).toBe('redacted'),
+    )
+
+    // 4. Syncing offline `page2` detects 404 on `blob`, re-uploads the cached
+    // bytes under the original id for `page2`, and the open image block reloads
+    // and displays the restored image automatically.
+    await client.flushDocumentMutations()
+    await waitFor(() => expect(serverBlobs.has(blob)).toBe(true))
+    expect(serverBlobs.get(blob)?.referrers.has(page2)).toBe(true)
+    expect(serverBlobs.get(blob)?.bytes).toEqual(fileBytes)
+    const restored = await shownImage(container)
+    expect(restored.naturalWidth).toBe(32)
+    expect(restored.naturalHeight).toBe(24)
   })
 })

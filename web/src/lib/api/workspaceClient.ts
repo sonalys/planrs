@@ -20,6 +20,7 @@ import {
   pendingBlobProperties,
   queueBlobReference,
   queueBlobUpload,
+  reconcileDocumentBlobs,
   type RejectedBlob,
 } from './blobQueue'
 import {
@@ -125,6 +126,8 @@ export interface WorkspaceClientOptions {
    * one queued by another account is never sent (FR-IMAGE-034).
    */
   deviceOwner?: () => string | null
+  /** Optional in-memory blob fallback for resyncing cleaned-up blobs (DR-0092). */
+  fallbackBlob?: (blob: DocumentId) => Blob | undefined
   /** Queued images and references the server refused and that were dropped. */
   onBlobsRejected?: (rejected: RejectedBlob[]) => void
 }
@@ -151,11 +154,22 @@ export class WorkspaceClient implements WorkspaceSocket {
    * was written to them is sent once none is (FR-SYNC-011).
    */
   private readonly syncedAwaitingContent: DocumentId[] = []
+  /**
+   * FR-IMAGE-063: non-blob documents created/cloned/batched offline that were
+   * accepted by the server and should have their referenced blobs verified
+   * once held content has been released.
+   */
+  private readonly syncedDocumentsForBlobs: DocumentId[] = []
 
   constructor(private readonly options: WorkspaceClientOptions) {}
 
   get kind(): 'remote' | 'local' {
     return this.options.isOnline() ? 'remote' : 'local'
+  }
+
+  /** The device owner's user id, or null when unowned. */
+  deviceOwner(): string | null {
+    return this.options.deviceOwner?.() ?? null
   }
 
   /** Online, and the queued changes' owner is confirmed (FR-SESSION-020). */
@@ -349,10 +363,12 @@ export class WorkspaceClient implements WorkspaceSocket {
       const content = hasQueuedCreations()
         ? Promise.resolve()
         : this.releaseHeldContent()
-      // FR-IMAGE-032: queued images follow the documents made before them,
-      // and the content held for them. Not awaited: an upload may be large,
-      // and nothing else waits on it.
-      void content.then(() => this.flushBlobQueue())
+      // FR-IMAGE-032, FR-IMAGE-063: reconcile blobs referenced by newly synced
+      // offline documents, then send queued uploads, references, and any
+      // resyncs of server-cleaned blobs. Not awaited: uploads may be large.
+      void content
+        .then(() => this.reconcileSyncedCreations())
+        .then(() => this.flushBlobQueue())
     })
     return this.documentFlush
   }
@@ -363,6 +379,31 @@ export class WorkspaceClient implements WorkspaceSocket {
       this.options.onDocumentSynced?.(id)
     }
     return replayPendingContent()
+  }
+
+  /** FR-IMAGE-063: enqueue blob checks for offline-created documents just synced. */
+  private async reconcileSyncedCreations(): Promise<void> {
+    if (!this.canReplay() || hasQueuedCreations()) return
+    const ids = this.syncedDocumentsForBlobs.splice(0)
+    if (ids.length === 0) return
+    const owner = this.deviceOwner()
+    for (const id of ids) {
+      await reconcileDocumentBlobs(id, owner, this.options.fallbackBlob)
+    }
+  }
+
+  /**
+   * FR-IMAGE-063: verify blobs referenced by a synced offline document and
+   * drain the blob queue if any locally cached blob needs checking or resync.
+   */
+  async reconcileDocumentBlobs(documentId: DocumentId): Promise<void> {
+    if (!this.canReplay() || hasQueuedCreations()) return
+    const queued = await reconcileDocumentBlobs(
+      documentId,
+      this.deviceOwner(),
+      this.options.fallbackBlob,
+    )
+    if (queued) await this.flushBlobQueue()
   }
 
   /**
@@ -407,6 +448,7 @@ export class WorkspaceClient implements WorkspaceSocket {
     }
     return drainBlobQueue({
       owner: this.options.deviceOwner?.() ?? null,
+      fallbackBlob: this.options.fallbackBlob,
       onOffline: () => this.options.onOffline?.(),
       onRejected: (rejected) => this.options.onBlobsRejected?.(rejected),
       // After a server error, or another tab's drain: through these checks
@@ -519,6 +561,9 @@ export class WorkspaceClient implements WorkspaceSocket {
           documentSynced(entry.id)
           // Its content waits for the rest of the queue (FR-SYNC-011).
           this.syncedAwaitingContent.push(entry.id)
+          if (entry.properties.content_type !== 'blob') {
+            this.syncedDocumentsForBlobs.push(entry.id)
+          }
         }
         this.creationRetryDelay = CREATION_RETRY_BASE_MS
         this.creationFailures = 0

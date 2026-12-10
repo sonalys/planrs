@@ -7,17 +7,26 @@ import {
   NetworkError,
   uploadBlob,
 } from './client'
+import { snapshotBlobIds } from './documentBlobs'
 import {
+  cacheLocalBlob,
+  hasAnyCachedBlobs,
+  hasQueuedBlobReference,
   newUpdateKey,
   onDeviceDataClear,
   putQueuedBlob,
   type QueuedBlobRecord,
+  readCachedBlob,
+  readCachedBlobEntry,
+  readCachedState,
   readDocumentMutations,
   readQueuedBlob,
   readQueuedBlobKeys,
+  readQueuedBlobReferences,
   readQueuedBlobUpload,
   readQueuedBlobUploadKey,
   removeQueuedBlob,
+  snapshotFromState,
 } from './offline'
 import { isSessionEndedError, reportSessionEnded } from './sessionEnd'
 
@@ -139,6 +148,14 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null
 let retryDelay = FIRST_RETRY_MS
 /** Unexpected failures per queued record, by key; a reload starts over. */
 const unexpectedFailures = new Map<string, number>()
+/**
+ * FR-IMAGE-065: `(blob, document)` pairs already attempted by an open block's
+ * one-shot 404 restore during this online session, so a server refusal (`403`)
+ * is never repeated on every retry tick.
+ */
+const attemptedBlockRestores = new Set<string>()
+/** In-flight `cacheBlobData` writes, awaited before concluding a blob is absent. */
+const pendingCacheWrites = new Map<DocumentId, Promise<unknown>>()
 
 function cancelRetry(): void {
   if (retryTimer !== null) clearTimeout(retryTimer)
@@ -167,9 +184,55 @@ function scheduleRetry(retry: () => void): void {
 onDeviceDataClear(() => {
   resetRetry()
   unexpectedFailures.clear()
+  attemptedBlockRestores.clear()
+  pendingCacheWrites.clear()
 })
-if (typeof window !== 'undefined') window.addEventListener('offline', resetRetry)
+if (typeof window !== 'undefined') {
+  window.addEventListener('offline', () => {
+    resetRetry()
+    attemptedBlockRestores.clear()
+  })
+}
 
+/**
+ * FR-IMAGE-061: keep a local hash-deduplicated copy of an uploaded or
+ * downloaded blob on this device so it can be re-synced if the server later
+ * cleans up the unreferenced blob before an offline document using it syncs.
+ */
+export function cacheBlobData(
+  blob: DocumentId,
+  data: Blob & { name?: string },
+  meta: { name?: string; mediaType?: string; owner: string | null },
+): Promise<string | null> {
+  const previous = pendingCacheWrites.get(blob) ?? Promise.resolve()
+  const write = previous
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        const bytes = await data.arrayBuffer()
+        return await cacheLocalBlob({
+          blob,
+          bytes,
+          name: blobName(meta.name ?? data.name ?? ''),
+          media_type: mediaType(meta.mediaType ?? data.type),
+          owner: meta.owner,
+        })
+      } catch {
+        return null
+      }
+    })
+  pendingCacheWrites.set(blob, write)
+  void write.finally(() => {
+    if (pendingCacheWrites.get(blob) === write) pendingCacheWrites.delete(blob)
+  })
+  return write
+}
+
+/** Await any in-flight `cacheBlobData` write for `blob` before reading it. */
+async function awaitPendingCache(blob: DocumentId): Promise<void> {
+  const pending = pendingCacheWrites.get(blob)
+  if (pending) await pending.catch(() => undefined)
+}
 /** The bytes of an image queued on this device, or null (FR-IMAGE-031). */
 export async function readQueuedImage(blob: DocumentId): Promise<Blob | null> {
   const record = await readQueuedBlobUpload(blob)
@@ -321,6 +384,7 @@ export async function queueBlobReference(target: {
   blob: DocumentId
   document: DocumentId
   owner: string | null
+  silent?: boolean
 }): Promise<void> {
   await putQueuedBlob({
     key: newUpdateKey(),
@@ -332,7 +396,138 @@ export async function queueBlobReference(target: {
     size: 0,
     owner: target.owner,
     queuedAt: Date.now(),
+    ...(target.silent ? { silent: true } : {}),
   })
+}
+
+/**
+ * FR-IMAGE-063: scan a synced offline document's snapshot and enqueue a silent
+ * reference check for every referenced blob whose content this device holds
+ * locally for `owner`, so any blob cleaned up on the server while offline is
+ * re-uploaded when the blob queue drains. Resolves to whether at least one
+ * check was queued.
+ */
+export async function reconcileDocumentBlobs(
+  documentId: DocumentId,
+  owner: string | null,
+  fallbackBlob?: (blob: DocumentId) => Blob | undefined,
+): Promise<boolean> {
+  try {
+    const hasCached = await hasAnyCachedBlobs()
+    if (!hasCached && !fallbackBlob && pendingCacheWrites.size === 0) {
+      return false
+    }
+    const state = await readCachedState(documentId)
+    if (!state || state.length === 0) return false
+    const snapshot = await snapshotFromState(state, documentId)
+    const blobs = snapshotBlobIds(snapshot)
+    if (blobs.length === 0) return false
+    let queued = false
+    for (const blob of blobs) {
+      await awaitPendingCache(blob)
+      const upload = await readQueuedBlobUpload(blob).catch(() => null)
+      if (upload && upload.document === documentId) continue
+      const cached = await readCachedBlobEntry(blob, owner)
+      const inMemory = !cached ? fallbackBlob?.(blob) : undefined
+      if (!cached && !inMemory && !upload) continue
+      if (await hasQueuedBlobReference(blob, documentId).catch(() => false)) {
+        continue
+      }
+      await queueBlobReference({
+        blob,
+        document: documentId,
+        owner,
+        silent: true,
+      })
+      queued = true
+    }
+    return queued
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Local bytes and metadata for `blob` available on this device for `owner`:
+ * checks the SHA-256 local blob cache first, then an optional in-memory
+ * fallback (such as `shownImages`).
+ */
+async function readLocalBlobContent(
+  blob: DocumentId,
+  owner: string | null,
+  fallbackBlob?: (blob: DocumentId) => Blob | undefined,
+): Promise<{ bytes: ArrayBuffer; name: string; media_type: string } | null> {
+  await awaitPendingCache(blob)
+  const cached = await readCachedBlob(blob, owner)
+  if (cached) {
+    return {
+      bytes: cached.bytes,
+      name: cached.name,
+      media_type: cached.media_type,
+    }
+  }
+  const memory = fallbackBlob?.(blob)
+  if (!memory) return null
+  try {
+    const bytes = await memory.arrayBuffer()
+    return {
+      bytes,
+      name: '',
+      media_type: mediaType(memory.type),
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * FR-IMAGE-065: one-shot restore attempt for a writable online image block
+ * that received `404` while this device holds the blob's bytes for `owner`.
+ * Returns true when the blob was recreated or referenced on the server.
+ */
+export async function restoreMissingBlob(
+  blob: DocumentId,
+  document: DocumentId,
+  owner: string | null,
+  fallbackBlob?: (blob: DocumentId) => Blob | undefined,
+): Promise<boolean> {
+  const attemptKey = `${blob}\0${document}`
+  if (attemptedBlockRestores.has(attemptKey)) return false
+  const local = await readLocalBlobContent(blob, owner, fallbackBlob)
+  if (!local) return false
+  attemptedBlockRestores.add(attemptKey)
+  try {
+    const uploaded = await uploadBlob(
+      new Blob([local.bytes], { type: local.media_type }),
+      {
+        document,
+        id: blob,
+        name: local.name,
+      },
+    )
+    if (!uploaded.created) {
+      // 200 OK replay: ensure `document` is listed as a referrer.
+      await addBlobReference(blob, document)
+    }
+    emit(blob, 'sent')
+    return true
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) {
+      // Another collaborator may have concurrently restored `blob`.
+      try {
+        await addBlobReference(blob, document)
+        emit(blob, 'sent')
+        return true
+      } catch {
+        return false
+      }
+    }
+    if (error instanceof NetworkError) {
+      // Allow trying again once connectivity returns.
+      attemptedBlockRestores.delete(attemptKey)
+    }
+    return false
+  }
 }
 
 /** A queued record the server refused, without its bytes. */
@@ -351,6 +546,11 @@ export interface BlobQueueDrain {
    * (FR-IMAGE-032, FR-IMAGE-022).
    */
   onRejected?: (rejected: RejectedBlob[]) => void
+  /**
+   * Optional in-memory fallback (such as `shownImages`) when a blob's bytes
+   * are currently displayed but were not persisted to IndexedDB.
+   */
+  fallbackBlob?: (blob: DocumentId) => Blob | undefined
   /**
    * Send the queue again later, through the caller's own checks (online,
    * owner confirmed, no creation queued): after a growing wait when the
@@ -412,15 +612,155 @@ function outcomeOf(
   return failures >= UNEXPECTED_LIMIT ? 'refused' : 'retry'
 }
 
+/**
+ * FR-IMAGE-062: when `PUT /api/blobs/{blob}/references/{document}` gets `404`
+ * after neither document is still queued for creation, re-upload the blob
+ * under its original id if the device holds its content for `options.owner`.
+ */
+async function resyncMissingReference(
+  record: QueuedBlobRecord,
+  options: BlobQueueDrain,
+): Promise<Outcome> {
+  const local = await readLocalBlobContent(
+    record.blob,
+    options.owner,
+    options.fallbackBlob,
+  )
+  if (!local) return 'refused'
+  sending.add(record.blob)
+  emit(record.blob, 'uploading')
+  try {
+    const uploaded = await uploadBlob(
+      new Blob([local.bytes], { type: local.media_type }),
+      {
+        document: record.document,
+        id: record.blob,
+        name: local.name,
+        priority: 'low',
+      },
+    )
+    if (!uploaded.created) {
+      // 200 OK replay (same account recreated it concurrently): ensure this
+      // document is also added as a referrer.
+      await addBlobReference(record.blob, record.document, { priority: 'low' })
+    }
+    emit(record.blob, 'sent')
+    return 'sent'
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) {
+      // Another collaborator may have concurrently restored `blob` on a
+      // shared document: retry adding the reference once.
+      try {
+        await addBlobReference(record.blob, record.document, {
+          priority: 'low',
+        })
+        emit(record.blob, 'sent')
+        return 'sent'
+      } catch (retryError) {
+        if (retryError instanceof ApiError && retryError.status === 404) {
+          return 'refused'
+        }
+        return outcomeOf(retryError, record, options)
+      }
+    }
+    return outcomeOf(error, record, options)
+  } finally {
+    sending.delete(record.blob)
+  }
+}
+
+/**
+ * FR-IMAGE-064: when a queued upload fails (`404` or `400`) because its
+ * original page was deleted on the server, preserve its bytes in the local
+ * blob cache and try uploading it for any surviving queued reference of the
+ * same blob.
+ */
+async function fallbackUploadToSurvivingReferrer(
+  record: QueuedBlobRecord,
+  originalStatus: number,
+  options: BlobQueueDrain,
+): Promise<Outcome> {
+  if (!record.bytes) return 'refused'
+  await cacheLocalBlob({
+    blob: record.blob,
+    bytes: record.bytes,
+    name: record.name,
+    media_type: record.media_type,
+    owner: record.owner,
+  }).catch(() => undefined)
+  const references = await readQueuedBlobReferences(record.blob).catch(() => [])
+  const candidates = references.filter(
+    (candidate) =>
+      candidate.document !== record.document &&
+      (candidate.owner === null || candidate.owner === options.owner) &&
+      !waitsForCreation(candidate),
+  )
+  for (const candidate of candidates) {
+    if (originalStatus === 400) {
+      // Pending blob still exists with its deleted original referrer stripped:
+      // attach the surviving referrer first so `POST /api/blobs?id=...` accepts it.
+      try {
+        await addBlobReference(record.blob, candidate.document, {
+          priority: 'low',
+        })
+      } catch (error) {
+        if (error instanceof NetworkError) {
+          options.onOffline?.()
+          return 'stop'
+        }
+        if (isSessionEndedError(error)) {
+          reportSessionEnded()
+          return 'stop'
+        }
+        if (error instanceof ApiError && error.status >= 500) return 'retry'
+        // `404` means the pending blob itself was purged too; proceed to POST.
+        if (!(error instanceof ApiError && error.status === 404)) continue
+      }
+    }
+    try {
+      const uploaded = await uploadBlob(
+        new Blob([record.bytes], { type: record.media_type }),
+        {
+          document: candidate.document,
+          id: record.blob,
+          name: record.name,
+          priority: 'low',
+        },
+      )
+      if (!uploaded.created) {
+        await addBlobReference(record.blob, candidate.document, {
+          priority: 'low',
+        })
+      }
+      return 'sent'
+    } catch (error) {
+      if (error instanceof NetworkError) {
+        options.onOffline?.()
+        return 'stop'
+      }
+      if (isSessionEndedError(error)) {
+        reportSessionEnded()
+        return 'stop'
+      }
+      if (error instanceof ApiError && error.status >= 500) return 'retry'
+    }
+  }
+  return 'refused'
+}
+
 async function send(
   record: QueuedBlobRecord,
   options: BlobQueueDrain,
 ): Promise<Outcome> {
   if (record.kind === 'reference') {
     try {
-      await addBlobReference(record.blob, record.document)
+      await addBlobReference(record.blob, record.document, { priority: 'low' })
       return 'sent'
     } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        if (waitsForCreation(record)) return 'later'
+        return resyncMissingReference(record, options)
+      }
       return outcomeOf(error, record, options)
     }
   }
@@ -429,13 +769,32 @@ async function send(
   emit(record.blob, 'uploading')
   try {
     // FR-BLOB-018: the pending document is filled; a replay changes nothing.
-    await uploadBlob(new Blob([record.bytes], { type: record.media_type }), {
-      document: record.document,
-      id: record.blob,
-      name: record.name,
-    })
+    const uploaded = await uploadBlob(
+      new Blob([record.bytes], { type: record.media_type }),
+      {
+        document: record.document,
+        id: record.blob,
+        name: record.name,
+        priority: 'low',
+      },
+    )
+    // FR-IMAGE-061: retain a SHA-256 deduplicated local copy after upload.
+    await cacheLocalBlob({
+      blob: record.blob,
+      bytes: record.bytes,
+      name: uploaded.name ?? record.name,
+      media_type: uploaded.media_type || record.media_type,
+      owner: record.owner,
+    }).catch(() => undefined)
     return 'sent'
   } catch (error) {
+    if (
+      error instanceof ApiError &&
+      (error.status === 404 || error.status === 400) &&
+      !waitsForCreation(record)
+    ) {
+      return fallbackUploadToSurvivingReferrer(record, error.status, options)
+    }
     return outcomeOf(error, record, options)
   } finally {
     sending.delete(record.blob)
@@ -480,7 +839,9 @@ async function drainOnce(options: BlobQueueDrain): Promise<DrainResult> {
       unexpectedFailures.delete(record.key)
       // The server answered: a later failure waits the shortest time again.
       if (outcome === 'sent') retryDelay = FIRST_RETRY_MS
-      if (outcome === 'refused') rejected.push(withoutBytes(record))
+      if (outcome === 'refused' && !record.silent) {
+        rejected.push(withoutBytes(record))
+      }
       if (record.kind === 'upload') {
         emit(record.blob, outcome === 'sent' ? 'sent' : 'dropped')
       }

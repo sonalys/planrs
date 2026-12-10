@@ -285,6 +285,35 @@ const refusalListeners = new Set<(event: UpdatesRefused) => void>()
 
 const rollbackListeners = new Set<(documentId: string) => void>()
 
+const syncedUpdatesListeners = new Set<(documentId: DocumentId) => void>()
+
+/**
+ * FR-IMAGE-063: hear when a document whose offline/queued CRDT updates were
+ * replayed finishes receiving `update_ack` for every pending update, so its
+ * referenced blobs can be verified and re-synced if the server cleaned them
+ * up while offline.
+ */
+export function onDocumentUpdatesSynced(
+  listener: (documentId: DocumentId) => void,
+): () => void {
+  syncedUpdatesListeners.add(listener)
+  return () => {
+    syncedUpdatesListeners.delete(listener)
+  }
+}
+
+function tellDocumentUpdatesSynced(documentId: string): void {
+  const id = tryDocumentId(documentId)
+  if (!id) return
+  for (const listener of syncedUpdatesListeners) {
+    try {
+      listener(id)
+    } catch {
+      // Blob reconciliation is advisory; never disrupt socket ack handling.
+    }
+  }
+}
+
 /**
  * FR-SYNC-037: hear of every rollback of a document on this device, also one
  * another tab made and one nobody is told about. Whoever keeps a copy of
@@ -488,6 +517,11 @@ export class SocketReplayController {
   private readonly awaitingReset = new Set<string>()
   /** FR-SYNC-035: the replay of documents nobody holds, while it runs. */
   private deviceReplay: Promise<void> | null = null
+  /**
+   * FR-IMAGE-063: documents that replayed queued/offline updates and should
+   * notify `onDocumentUpdatesSynced` once their last pending update acks.
+   */
+  private readonly replayedDocuments = new Set<string>()
   private readonly localUpdates: BroadcastChannel | null =
     typeof BroadcastChannel === 'undefined'
       ? null
@@ -557,10 +591,12 @@ export class SocketReplayController {
   dropDocumentState(documentId: string): void {
     this.confirmed.delete(documentId)
     this.forgetRecords(documentId)
+    this.replayedDocuments.delete(documentId)
   }
 
   dropDocumentFatal(documentId: string): void {
     this.rollbacks.delete(documentId)
+    this.replayedDocuments.delete(documentId)
     const internal = this.internal.get(documentId)
     if (internal) {
       clearTimeout(internal.timer)
@@ -626,6 +662,7 @@ export class SocketReplayController {
         // A refused one is rolled back with every later update, this one too.
         const sent = this.transmit(socket, documentId, olderUpdate, olderKey)
         if (sent !== 'sent') return sent
+        this.replayedDocuments.add(documentId)
       }
     }
     return this.transmit(socket, documentId, update, key)
@@ -652,6 +689,7 @@ export class SocketReplayController {
   sendUnanswered(socket: HubSocket, documentId: string): void {
     for (const [key, update] of this.unsent(documentId)) {
       if (this.transmit(socket, documentId, update, key) !== 'sent') return
+      this.replayedDocuments.add(documentId)
     }
   }
 
@@ -1045,6 +1083,14 @@ export class SocketReplayController {
       // The document syncs again: a later retry starts from the first wait.
       const retry = this.retries.get(documentId)
       if (retry && !retry.timer) this.retries.delete(documentId)
+      if (
+        this.replayedDocuments.has(documentId) &&
+        !this.acks.has(documentId) &&
+        !this.unacked.has(documentId)
+      ) {
+        this.replayedDocuments.delete(documentId)
+        tellDocumentUpdatesSynced(documentId)
+      }
       return
     }
     if (message.update_id === null) {
@@ -1200,6 +1246,7 @@ export class SocketReplayController {
     if (existing && key.localeCompare(existing.floor) >= 0) {
       return Promise.resolve(this.refuseDiscarded(documentId, [key]))
     }
+    this.replayedDocuments.delete(documentId)
     tellRolledBack(documentId)
     const confirmed = this.confirmed.get(documentId)
     if (!existing && confirmed && this.host.hasLiveReplica(documentId)) {

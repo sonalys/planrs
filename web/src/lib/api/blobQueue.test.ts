@@ -25,6 +25,7 @@ vi.mock('./offline', async (importOriginal) => {
 
 import {
   type BlobQueueDrain,
+  cacheBlobData,
   drainBlobQueue,
   dropQueuedUpload,
   hasQueuedUpload,
@@ -33,16 +34,21 @@ import {
   queueBlobUpload,
   queuedImageStatus,
   readQueuedImage,
+  reconcileDocumentBlobs,
   type RejectedBlob,
+  restoreMissingBlob,
   watchBlobQueue,
 } from './blobQueue'
 import { ApiError } from './client'
 import { graphqlRequest } from './graphql'
 import {
+  cacheDocumentInitial,
+  cacheLocalBlob,
   newUpdateKey,
   putQueuedBlob,
   queueDocumentMutation,
   queuedBlobCount,
+  readCachedBlob,
   readDocumentMutations,
   readQueuedBlob,
   readQueuedBlobKeys,
@@ -50,7 +56,7 @@ import {
   resetUnsyncedDocuments,
 } from './offline'
 import { setSessionEndedHandler } from './sessionEnd'
-import { initWasm } from './wasm'
+import { initWasm, WasmCrdtDocument } from './wasm'
 import { WorkspaceClient } from './workspaceSocket'
 
 /*
@@ -79,9 +85,9 @@ function png(name: string, bytes = [1, 2, 3]): File {
   return new File([new Uint8Array(bytes)], name, { type: 'image/png' })
 }
 
-function stored(id: string): Response {
+function stored(id: string, name = 'x'): Response {
   return new Response(
-    JSON.stringify({ id, name: 'x', media_type: 'image/png', size: 3, sha256: 'ab' }),
+    JSON.stringify({ id, name, media_type: 'image/png', size: 3, sha256: 'ab' }),
     { status: 201, headers: { 'Content-Type': 'application/json' } },
   )
 }
@@ -850,5 +856,296 @@ describe('in other tabs', () => {
     } finally {
       tab.close()
     }
+  })
+})
+
+describe('re-syncing cleaned-up blobs', () => {
+  // FR-IMAGE-061, FR-IMAGE-062: a completed upload stays cached locally by
+  // SHA-256; if the server later cleans up the blob and a queued reference
+  // for another document gets 404, draining re-uploads the bytes under the
+  // original blob id with low priority.
+  it('re-uploads a cleaned-up blob from local cache when a queued reference gets 404', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-00000000f001')
+    const payload = [137, 80, 78, 71, 42, 99]
+    await queueBlobUpload(png('diagram.png', payload), {
+      blob,
+      page: PAGE,
+      owner: 'u-ada',
+      create: async () => {},
+    })
+    answer({ [blob]: () => stored(blob, 'diagram.png') })
+    await drainBlobQueue({ owner: 'u-ada' })
+    expect(await queuedBlobCount()).toBe(0)
+    // Local cache kept the uploaded bytes for Ada.
+    const cached = await readCachedBlob(blob, 'u-ada')
+    expect(Array.from(new Uint8Array(cached?.bytes ?? new ArrayBuffer(0)))).toEqual(
+      payload,
+    )
+
+    // Later offline, Ada pastes the image into OTHER_PAGE; meanwhile the
+    // server purged PAGE and cleaned up `blob`.
+    await queueBlobReference({ blob, document: OTHER_PAGE, owner: 'u-ada' })
+    fetchMock.mockReset()
+    const events: string[] = []
+    const stop = watchBlobQueue((changed, event) => events.push(`${changed} ${event}`))
+    const onRejected = vi.fn()
+    answer({
+      [blob]: () =>
+        fetchMock.mock.calls.length === 1
+          ? new Response('not found', { status: 404 })
+          : stored(blob),
+    })
+
+    await drainBlobQueue({ owner: 'u-ada', onRejected })
+    stop()
+
+    expect(onRejected).not.toHaveBeenCalled()
+    expect(await queuedBlobCount()).toBe(0)
+    expect(requests()).toEqual([
+      `PUT ${blob} → ${OTHER_PAGE}`,
+      `POST ${blob}`,
+    ])
+    const [postUrl, postInit] = fetchMock.mock.calls[1] as [
+      string,
+      RequestInit & { priority?: string },
+    ]
+    const query = new URL(postUrl, 'http://localhost').searchParams
+    expect(query.get('document')).toBe(OTHER_PAGE)
+    expect(query.get('id')).toBe(blob)
+    expect(query.get('name')).toBe('diagram.png')
+    expect(postInit.priority).toBe('low')
+    expect(Array.from(new Uint8Array(await (postInit.body as Blob).arrayBuffer()))).toEqual(
+      payload,
+    )
+    expect(events).toEqual([`${blob} uploading`, `${blob} sent`])
+  })
+
+  // FR-IMAGE-062: on 200 OK replay (same user restored concurrently) or 403
+  // (another collaborator restored concurrently), retries PUT /references once.
+  it('retries adding the reference once when re-upload returns 200 or 403', async () => {
+    const sameUser = documentId('0190a000-0000-7000-8000-00000000f002')
+    const otherUser = documentId('0190a000-0000-7000-8000-00000000f003')
+    await cacheLocalBlob({
+      blob: sameUser,
+      bytes: new Uint8Array([1, 2, 3]).buffer,
+      name: 'same.png',
+      media_type: 'image/png',
+      owner: 'u-ada',
+    })
+    await cacheLocalBlob({
+      blob: otherUser,
+      bytes: new Uint8Array([4, 5, 6]).buffer,
+      name: 'other.png',
+      media_type: 'image/png',
+      owner: 'u-ada',
+    })
+    await queueBlobReference({ blob: sameUser, document: OTHER_PAGE, owner: 'u-ada' })
+    await queueBlobReference({ blob: otherUser, document: OTHER_PAGE, owner: 'u-ada' })
+
+    let sameCalls = 0
+    let otherCalls = 0
+    answer({
+      [sameUser]: () => {
+        sameCalls += 1
+        if (sameCalls === 1) return new Response('', { status: 404 })
+        if (sameCalls === 2) {
+          return new Response(
+            JSON.stringify({ id: sameUser, name: 'same.png', media_type: 'image/png', size: 3, sha256: 'ab' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(null, { status: 204 })
+      },
+      [otherUser]: () => {
+        otherCalls += 1
+        if (otherCalls === 1) return new Response('', { status: 404 })
+        if (otherCalls === 2) return new Response('forbidden', { status: 403 })
+        return new Response(null, { status: 204 })
+      },
+    })
+    const onRejected = vi.fn()
+    await drainBlobQueue({ owner: 'u-ada', onRejected })
+    expect(onRejected).not.toHaveBeenCalled()
+    expect(await queuedBlobCount()).toBe(0)
+    expect(requests()).toEqual([
+      `PUT ${sameUser} → ${OTHER_PAGE}`,
+      `POST ${sameUser}`,
+      `PUT ${sameUser} → ${OTHER_PAGE}`,
+      `PUT ${otherUser} → ${OTHER_PAGE}`,
+      `POST ${otherUser}`,
+      `PUT ${otherUser} → ${OTHER_PAGE}`,
+    ])
+  })
+
+  // FR-IMAGE-062, FR-SESSION-020: never uses another account's cached bytes.
+  it('never re-uploads another account’s cached blob on 404', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-00000000f004')
+    await cacheLocalBlob({
+      blob,
+      bytes: new Uint8Array([7, 8, 9]).buffer,
+      name: 'private.png',
+      media_type: 'image/png',
+      owner: 'u-ada',
+    })
+    await queueBlobReference({ blob, document: OTHER_PAGE, owner: 'u-bob' })
+    answer({ [blob]: () => new Response('', { status: 404 }) })
+    const onRejected = vi.fn()
+    await drainBlobQueue({ owner: 'u-bob', onRejected })
+    expect(requests()).toEqual([`PUT ${blob} → ${OTHER_PAGE}`])
+    expect(onRejected).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-IMAGE-064: if a queued upload's original page was purged (404 or 400
+  // on a pending blob whose referrer was stripped), its bytes are preserved
+  // and uploaded for a surviving queued reference instead of dropped.
+  it('falls back a queued upload to a surviving queued reference when its original page was purged', async () => {
+    const purgedBoth = documentId('0190a000-0000-7000-8000-00000000f005')
+    const strippedPending = documentId('0190a000-0000-7000-8000-00000000f006')
+    await queueUpload(purgedBoth, 'u-ada', PAGE)
+    await queueBlobReference({ blob: purgedBoth, document: OTHER_PAGE, owner: 'u-ada' })
+    await queueUpload(strippedPending, 'u-ada', PAGE)
+    await queueBlobReference({ blob: strippedPending, document: OTHER_PAGE, owner: 'u-ada' })
+
+    const calls: string[] = []
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      const parsed = new URL(url, 'http://localhost')
+      const method = init.method ?? 'GET'
+      const doc = parsed.searchParams.get('document')
+      const id = parsed.searchParams.get('id')
+      if (method === 'POST' && id === purgedBoth) {
+        calls.push(`POST ${id} doc=${doc}`)
+        return doc === PAGE ? new Response('', { status: 404 }) : stored(id)
+      }
+      if (method === 'POST' && id === strippedPending) {
+        calls.push(`POST ${id} doc=${doc}`)
+        return doc === PAGE ? new Response('not a referrer', { status: 400 }) : stored(id)
+      }
+      calls.push(`${method} ${parsed.pathname}`)
+      return new Response(null, { status: 204 })
+    })
+
+    const onRejected = vi.fn()
+    await drainBlobQueue({ owner: 'u-ada', onRejected })
+    expect(onRejected).not.toHaveBeenCalled()
+    expect(await queuedBlobCount()).toBe(0)
+    expect(calls).toEqual([
+      `POST ${purgedBoth} doc=${PAGE}`,
+      `POST ${purgedBoth} doc=${OTHER_PAGE}`,
+      `PUT /api/blobs/${purgedBoth}/references/${OTHER_PAGE}`,
+      `POST ${strippedPending} doc=${PAGE}`,
+      `PUT /api/blobs/${strippedPending}/references/${OTHER_PAGE}`,
+      `POST ${strippedPending} doc=${OTHER_PAGE}`,
+      `PUT /api/blobs/${strippedPending}/references/${OTHER_PAGE}`,
+    ])
+  })
+
+  // FR-IMAGE-063: when an offline document using a locally cached blob syncs
+  // (without any pre-existing queued reference), reconciling its blobs checks
+  // the server and re-uploads the cleaned-up blob under its original id.
+  it('reconciles and re-syncs cleaned-up blobs referenced by a synced offline document', async () => {
+    const cleaned = documentId('0190a000-0000-7000-8000-00000000f007')
+    const alive = documentId('0190a000-0000-7000-8000-00000000f008')
+    const uncached = documentId('0190a000-0000-7000-8000-00000000f009')
+    const syncedPage = documentId('0190a000-0000-7000-8000-00000000f010')
+    await cacheBlobData(cleaned, png('cleaned.png', [11, 22, 33]), { owner: 'u-ada' })
+    await cacheBlobData(alive, png('alive.png', [44, 55, 66]), { owner: 'u-ada' })
+
+    const doc = new WasmCrdtDocument()
+    doc.setPageBlocks(
+      JSON.stringify([
+        { id: '0190a000-0000-7000-8000-00000000a101', type: 'image', image: { blob: cleaned } },
+        { id: '0190a000-0000-7000-8000-00000000a102', type: 'image', image: { blob: alive } },
+        { id: '0190a000-0000-7000-8000-00000000a103', type: 'image', image: { blob: uncached } },
+      ]),
+    )
+    const state = doc.encodeState()
+    doc.free()
+    await cacheDocumentInitial(syncedPage, state)
+
+    expect(await reconcileDocumentBlobs(syncedPage, 'u-ada')).toBe(true)
+    // Calling reconcile again does not enqueue duplicate references.
+    expect(await reconcileDocumentBlobs(syncedPage, 'u-ada')).toBe(false)
+    // Only locally cached blobs (`cleaned`, `alive`) were queued — never `uncached`.
+    expect(await queuedBlobCount()).toBe(2)
+
+    let cleanedCalls = 0
+    answer({
+      [cleaned]: () => {
+        cleanedCalls += 1
+        return cleanedCalls === 1
+          ? new Response('', { status: 404 })
+          : stored(cleaned)
+      },
+      [alive]: () => new Response(null, { status: 204 }),
+    })
+    const onRejected = vi.fn()
+    await drainBlobQueue({ owner: 'u-ada', onRejected })
+    expect(onRejected).not.toHaveBeenCalled()
+    expect(requests()).toEqual([
+      `PUT ${cleaned} → ${syncedPage}`,
+      `POST ${cleaned}`,
+      `PUT ${alive} → ${syncedPage}`,
+    ])
+  })
+
+  // FR-IMAGE-063: silent background reconciliation refusals do not show share warnings.
+  it('drops a refused silent reconciliation check without notifying onRejected', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-00000000f011')
+    await cacheLocalBlob({
+      blob,
+      bytes: new Uint8Array([1, 2]).buffer,
+      name: 'x.png',
+      media_type: 'image/png',
+      owner: 'u-ada',
+    })
+    await queueBlobReference({
+      blob,
+      document: OTHER_PAGE,
+      owner: 'u-ada',
+      silent: true,
+    })
+    answer({
+      [blob]: () =>
+        fetchMock.mock.calls.length === 2
+          ? new Response('forbidden', { status: 403 })
+          : new Response('', { status: 404 }),
+    })
+    const onRejected = vi.fn()
+    await drainBlobQueue({ owner: 'u-ada', onRejected })
+    expect(onRejected).not.toHaveBeenCalled()
+    expect(await queuedBlobCount()).toBe(0)
+  })
+
+  // FR-IMAGE-065: one-shot restore tries at most once per online session when refused.
+  it('attempts one-shot restore at most once per session on refusal, and restores on 201', async () => {
+    const refusedBlob = documentId('0190a000-0000-7000-8000-00000000f012')
+    const restoredBlob = documentId('0190a000-0000-7000-8000-00000000f013')
+    await cacheLocalBlob({
+      blob: refusedBlob,
+      bytes: new Uint8Array([1]).buffer,
+      media_type: 'image/png',
+      owner: 'u-ada',
+    })
+    await cacheLocalBlob({
+      blob: restoredBlob,
+      bytes: new Uint8Array([2]).buffer,
+      media_type: 'image/png',
+      owner: 'u-ada',
+    })
+    answer({
+      [refusedBlob]: () =>
+        fetchMock.mock.calls.length === 1
+          ? new Response('', { status: 403 })
+          : new Response('', { status: 404 }),
+      [restoredBlob]: () => stored(restoredBlob),
+    })
+
+    expect(await restoreMissingBlob(refusedBlob, PAGE, 'u-ada')).toBe(false)
+    // Second attempt in the same session makes no network requests.
+    const callsAfterFirst = fetchMock.mock.calls.length
+    expect(await restoreMissingBlob(refusedBlob, PAGE, 'u-ada')).toBe(false)
+    expect(fetchMock.mock.calls.length).toBe(callsAfterFirst)
+
+    expect(await restoreMissingBlob(restoredBlob, PAGE, 'u-ada')).toBe(true)
   })
 })

@@ -103,13 +103,18 @@ function rolePath(name: string): string {
 }
 
 /** A stored blob as the upload answers it (FR-BLOB-001). */
-interface UploadedBlob {
+export interface UploadedBlob {
   id: DocumentId
   name: string | null
   media_type: string
   size: number
   sha256: string | null
+  /** True on `201 Created`, false on `200 OK` idempotent replay (FR-BLOB-018). */
+  created: boolean
 }
+
+type FetchPriority = 'high' | 'low' | 'auto'
+type PriorityRequestInit = RequestInit & { priority?: FetchPriority }
 
 /** The request got no answer: no connection, or the server is unreachable. */
 export class NetworkError extends Error {
@@ -133,7 +138,7 @@ async function failure(response: Response): Promise<ApiError> {
 }
 
 /** `fetch`, with a request that got no answer as a `NetworkError`. */
-async function send(input: string, init: RequestInit): Promise<Response> {
+async function send(input: string, init: PriorityRequestInit): Promise<Response> {
   try {
     return await fetch(input, init)
   } catch (error) {
@@ -168,7 +173,12 @@ export function blobUrl(id: string): string {
  */
 export async function uploadBlob(
   file: Blob & { name?: string },
-  options: { document: DocumentId; id?: DocumentId; name?: string },
+  options: {
+    document: DocumentId
+    id?: DocumentId
+    name?: string
+    priority?: FetchPriority
+  },
 ): Promise<UploadedBlob> {
   const query = new URLSearchParams({ document: options.document })
   const name = blobName(options.name ?? file.name ?? '')
@@ -179,6 +189,7 @@ export async function uploadBlob(
     credentials: 'include',
     headers: { 'Content-Type': file.type || 'application/octet-stream' },
     body: file,
+    ...(options.priority ? { priority: options.priority } : {}),
   })
   if (!response.ok) throw await failure(response)
   let value: Record<string, unknown> | null
@@ -198,6 +209,7 @@ export async function uploadBlob(
         : file.type || 'application/octet-stream',
     size: typeof value?.size === 'number' ? value.size : file.size,
     sha256: typeof value?.sha256 === 'string' ? value.sha256 : null,
+    created: response.status === 201,
   }
 }
 
@@ -208,10 +220,15 @@ export async function uploadBlob(
 export async function addBlobReference(
   blob: DocumentId,
   document: DocumentId,
+  options: { priority?: FetchPriority } = {},
 ): Promise<void> {
   const response = await send(
     `${blobUrl(blob)}/references/${encodeURIComponent(document)}`,
-    { method: 'PUT', credentials: 'include' },
+    {
+      method: 'PUT',
+      credentials: 'include',
+      ...(options.priority ? { priority: options.priority } : {}),
+    },
   )
   if (!response.ok) throw await failure(response)
 }

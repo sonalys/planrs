@@ -191,6 +191,8 @@
     watchBlobQueue?: (
       listener: (blob: DocumentId, event: BlobQueueEvent) => void,
     ) => () => void
+    onBlobDownloaded?: (id: DocumentId, data: Blob) => void
+    restoreMissingBlob?: (id: DocumentId) => Promise<boolean>
     setImageLayout?: (
       id: SectionId,
       layout: ImageLayout,
@@ -316,6 +318,8 @@
     readQueuedImage,
     queuedImageStatus,
     watchBlobQueue,
+    onBlobDownloaded,
+    restoreMissingBlob,
     setImageLayout,
     linkBlockEditor,
     linkPreviewPending,
@@ -805,6 +809,8 @@
           {readQueuedImage}
           {queuedImageStatus}
           {watchBlobQueue}
+          {onBlobDownloaded}
+          {restoreMissingBlob}
           onlayout={setImageLayout
             ? (layout) => setImageLayout(section.id, layout, linkBlockEditor)
             : undefined}

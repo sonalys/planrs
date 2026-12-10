@@ -33,6 +33,11 @@ export interface QueuedBlobRecord {
   /** The device owner's user id when it was queued (FR-IMAGE-034). */
   owner: string | null
   queuedAt: number
+  /**
+   * DR-0092: background document-sync reconciliation reference check; a
+   * refusal is dropped quietly instead of warning the member.
+   */
+  silent?: boolean
 }
 
 /** Queue an upload or reference; rejects when the device cannot keep it. */
@@ -101,6 +106,41 @@ export function readQueuedBlobUploadKey(blob: string): Promise<string | null> {
           reject(request.error ?? new Error('Offline blob queue read failed'))
       }),
   )
+}
+
+/**
+ * All queued reference records naming `blob` (no bytes stored on reference
+ * records). Used for deduplication and surviving-referrer fallback (DR-0092).
+ */
+export function readQueuedBlobReferences(
+  blob: string,
+): Promise<QueuedBlobRecord[]> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<QueuedBlobRecord[]>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const request = transaction
+          .objectStore(BLOBS)
+          .index(BLOBS_BY_KIND)
+          .getAll(['reference', blob])
+        request.onsuccess = () => {
+          const records = (request.result as QueuedBlobRecord[]).slice()
+          records.sort((left, right) => left.key.localeCompare(right.key))
+          resolve(records)
+        }
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue read failed'))
+      }),
+  )
+}
+
+/** Whether a queued reference already exists for `(blob, document)`. */
+export async function hasQueuedBlobReference(
+  blob: DocumentId,
+  document: DocumentId,
+): Promise<boolean> {
+  const references = await readQueuedBlobReferences(blob)
+  return references.some((record) => record.document === document)
 }
 
 export function removeQueuedBlob(key: string): Promise<void> {
