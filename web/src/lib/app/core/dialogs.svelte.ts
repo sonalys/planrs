@@ -11,6 +11,7 @@ class DialogsState {
   contextMenu = $state<{
     x: number
     y: number
+    right?: number
     target: ContextTarget
   } | null>(null)
   confirmDialog = $state<ConfirmOptions | null>(null)
@@ -44,17 +45,46 @@ export function openContextMenu(
         : target.kind === 'folder'
           ? 190
           : 130
-  // Keyboard activation reports client coordinates as 0; anchor the menu to
-  // the triggering control instead.
-  const rect =
+  // Button clicks (e.g., topbar offline cache or sidebar row actions) anchor
+  // the menu below the triggering button instead of popping over the trigger
+  // and its neighbouring icons. Right-click context menus open at the pointer
+  // (falling back to the target element on keyboard ContextMenu activation).
+  const anchor =
     event.currentTarget instanceof HTMLElement
-      ? event.currentTarget.getBoundingClientRect()
-      : null
-  const x = event.clientX > 0 ? event.clientX : (rect?.left ?? 8)
-  const y = event.clientY > 0 ? event.clientY : (rect?.bottom ?? 8)
+      ? event.currentTarget
+      : event.target instanceof Element
+        ? event.target.closest('button')
+        : null
+  const rect = anchor?.getBoundingClientRect() ?? null
+  const anchorToButton = event.type === 'click' && rect !== null
+  const gap = 6
+  let x: number
+  let y: number
+  let right: number | undefined
+  if (anchorToButton) {
+    if (rect.left + width + 8 <= window.innerWidth) {
+      x = rect.left
+    } else if (rect.right - width >= 8) {
+      right = Math.max(8, Math.round(window.innerWidth - rect.right))
+      x = rect.right - width
+    } else {
+      right = 8
+      x = Math.max(8, window.innerWidth - width - 8)
+    }
+    const belowY = rect.bottom + gap
+    const aboveY = rect.top - height - gap
+    y =
+      belowY + height + 8 <= window.innerHeight || aboveY < 8
+        ? belowY
+        : aboveY
+  } else {
+    x = event.clientX > 0 ? event.clientX : (rect?.left ?? 8)
+    y = event.clientY > 0 ? event.clientY : (rect?.bottom ?? 8)
+  }
   dialogsState.contextMenu = {
     x: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
     y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+    ...(right !== undefined ? { right } : {}),
     target,
   }
 }

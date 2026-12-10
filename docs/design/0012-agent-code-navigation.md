@@ -1,6 +1,6 @@
 # DR-0012: Agent code navigation through an LSP bridge
 
-Status: accepted (2026-11-29)
+Status: retired (2026-12-10; originally accepted 2026-11-29). The OpenCode-only `.opencode/` `mcpls` bridge and `scripts/agent-lsp*` scripts were removed: Antigravity does not load `.opencode/`, and exposing `mcpls`'s 31 tools directly as MCP adds ~36K tokens per turn without OpenCode's `codemode` sandbox; agents use `rg` and cached static gates instead.
 
 ## Context
 

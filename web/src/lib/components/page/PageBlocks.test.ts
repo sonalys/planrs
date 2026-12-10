@@ -77,6 +77,97 @@ describe('PageMeta', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
     expect(restoreTrashedPage).toHaveBeenCalledOnce()
   })
+
+  // FR-SECTION-148
+  it('renders page actions after the updated line and invokes each handler', async () => {
+    const onsharepage = vi.fn()
+    const onopenautomations = vi.fn()
+    const oncopypagelink = vi.fn()
+    const onopenofflinemenu = vi.fn()
+    const ontrashpage = vi.fn()
+    render(
+      PageMeta,
+      metaProps({
+        canSharePage: true,
+        selectedOffline: true,
+        selectedOfflineLabel: 'Saved offline',
+        selectedOfflineStatus: 'cached',
+        offlineMenuOpen: false,
+        onsharepage,
+        onopenautomations,
+        oncopypagelink,
+        onopenofflinemenu,
+        ontrashpage,
+      }),
+    )
+
+    const updated = screen.getByText(/Updated by/)
+    const actions = screen.getByRole('group', { name: 'Page actions' })
+    expect(
+      updated.compareDocumentPosition(actions) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Share page' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Automations' }))
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Copy link to page' }),
+    )
+    const offlineButton = screen.getByRole('button', { name: 'Saved offline' })
+    expect(offlineButton).toHaveAttribute('aria-haspopup', 'menu')
+    expect(offlineButton).toHaveAttribute('aria-expanded', 'false')
+    await fireEvent.click(offlineButton)
+    await fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }))
+
+    expect(onsharepage).toHaveBeenCalledOnce()
+    expect(onopenautomations).toHaveBeenCalledOnce()
+    expect(oncopypagelink).toHaveBeenCalledOnce()
+    expect(onopenofflinemenu).toHaveBeenCalledOnce()
+    expect(ontrashpage).toHaveBeenCalledOnce()
+  })
+
+  // FR-SECTION-148
+  it('omits destructive page actions without write access and hides automations/offline on trashed pages', () => {
+    const { unmount } = render(
+      PageMeta,
+      metaProps({
+        pageCanWrite: false,
+        onsharepage: vi.fn(),
+        onopenautomations: vi.fn(),
+        oncopypagelink: vi.fn(),
+        onopenofflinemenu: vi.fn(),
+        ontrashpage: vi.fn(),
+      }),
+    )
+    expect(screen.queryByRole('button', { name: 'Move to trash' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Share page' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Automations' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Copy link to page' }),
+    ).toBeVisible()
+    unmount()
+
+    render(
+      PageMeta,
+      metaProps({
+        selectedDeletedAt: '2026-11-27T11:00:00Z',
+        pageCanWrite: false,
+        onopenautomations: vi.fn(),
+        oncopypagelink: vi.fn(),
+        onopenofflinemenu: vi.fn(),
+        ontrashpage: vi.fn(),
+      }),
+    )
+    expect(screen.queryByRole('button', { name: 'Automations' })).toBeNull()
+    expect(
+      screen.queryByRole('button', {
+        name: 'Will be available offline after it loads',
+      }),
+    ).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Copy link to page' }),
+    ).toBeVisible()
+  })
 })
 
 type PropertyProps = ComponentProps<typeof PageProperties>

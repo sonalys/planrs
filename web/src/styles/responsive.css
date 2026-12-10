@@ -81,15 +81,11 @@
     padding: 36px 28px 100px 28px;
   }
 
-  .page-shell.toc-visible > .page {
-    padding-right: 36px;
-  }
-
-  .page-shell.toc-visible,
   .page-shell.toc-open {
     padding-right: 0;
   }
 
+  .page-title-mirror,
   .page-title-input {
     font-size: 2rem;
   }
@@ -122,16 +118,12 @@
     grid-template-columns: 1fr;
   }
 
-  /* FR-ASSISTIVE-020: keep balanced margins on narrow screens and reserve extra
-     right clearance for the floating TOC tab only when a TOC is visible. */
+  /* FR-ASSISTIVE-020: keep balanced margins on narrow screens. */
   .page {
     padding: 24px 16px 90px 16px;
   }
 
-  .page-shell.toc-visible > .page {
-    padding-right: 32px;
-  }
-
+  .page-title-mirror,
   .page-title-input {
     font-size: var(--text-3xl);
   }
@@ -154,6 +146,11 @@
   .topbar .icon-button {
     width: 40px;
     height: 44px;
+  }
+
+  .page-actions .icon-button {
+    width: 40px;
+    height: 40px;
   }
 
   .topbar .icon-button.mobile-sidebar-toggle {

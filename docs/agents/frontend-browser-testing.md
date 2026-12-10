@@ -72,16 +72,15 @@ read-only look needs no worktree of its own.
    ```
    Prints `ready <url>`, `env: <file>`, `username: <name>`,
    `password: <password>`, `containers: <names>`, `pids: ...`, and
-   `browser: <snippet>`.
+   `page: <target-url>`.
 3. Open or inspect the preview:
-   - **Antigravity (`browser` subagent):** delegate the `ready <url>` and
-     printed credentials/page to the `browser` subagent.
-   - **OpenCode (`tools.browser`):** paste the printed `browser:` snippet into
-     `execute`; it returns `{ tabID, login, shown, signedIn, title, blocks }`.
-   - **Headless screenshot (no interactive browser tool):** run
+   - **Interactive inspection (`browser` subagent):** delegate `page: <target-url>`
+     (or `ready <url>`) and the printed `username`/`password` to the `browser`
+     subagent.
+   - **Headless screenshot (fast non-interactive check):** run
      `bash scripts/agent-env.sh shot --page "Feature tour"` (optional `--full`,
-     `--width`, `--height`, `--out FILE`) and read the printed PNG path. Do not
-     write ad-hoc Playwright scripts for screenshots.
+     `--width`, `--height`, `--out FILE`) and inspect the printed PNG path with
+     `read_file`. Do not write ad-hoc Playwright scripts for screenshots.
 
 `bash scripts/agent-env.sh blocks --page "Feature tour"` prints stored blocks
 (e.g. `blocks: text×10, checklist, view(canvas)`) without a browser. Both `shot`
@@ -101,27 +100,16 @@ no longer answers), do **not** restart `up` on your own — tell the user the
 preview is down and continue work that needs no preview. Run
 `bash scripts/agent-env.sh down` only when asked or before removing a worktree
 after merge (a preview cannot outlive its checkout). `up --fresh` discards a
-stale container; `up --rebuild` forces WASM rebuild. Never start the backend,
-Vite, or Postgres by hand when `agent-env.sh` works.
+stale container; `up --rebuild` forces WASM rebuild. Never start the backend, Vite, or Postgres
+by hand when `agent-env.sh` works.
 
-Take a screenshot of the tab:
-
-```js
-await tools.browser.screenshot({ tabID })
-```
-
-Read a page's blocks in the tab: each one is a `section.page-block` with
-its id in `data-page-section`, and a class names its type: `text-block`
-(headings are rich text too), `checklist-block`, `table-block`,
-`canvas-block`, `image-section`, `link-section-block`, or `flow-run`. A
-view of another page's block is a `checklist-block` or `table-block`
-section with `view-block` whatever it shows, so the example names it by
-what renders inside: `view(canvas)`, `view(checklist)`, `view(table)`,
+Page blocks in the DOM are `section.page-block` elements carrying their id in
+`data-page-section` and a type class (`text-block`, `checklist-block`,
+`table-block`, `canvas-block`, `image-section`, `link-section-block`, or
+`flow-run`). A view of another page's block is a `checklist-block` or
+`table-block` section with `view-block` whatever it shows, so `blocks` names it
+by what renders inside: `view(canvas)`, `view(checklist)`, `view(table)`,
 `view(image)`, or `view(text)`. See `PageSections.svelte`.
-
-```js
-const blocks = (await tools.browser.evaluate({ tabID, script: "const kind = (el) => el.querySelector('.canvas-root') ? 'canvas' : el.querySelector('.checklist') ? 'checklist' : el.querySelector('.table-cell, table') ? 'table' : el.querySelector('img') ? 'image' : 'text'; const own = { 'text-block': 'text', 'checklist-block': 'checklist', 'table-block': 'table', 'canvas-block': 'canvas', 'image-section': 'image', 'link-section-block': 'link', 'flow-run': 'flow' }; return [...document.querySelectorAll('section.page-block[data-page-section]')].map((block) => ({ id: block.dataset.pageSection, type: block.classList.contains('view-block') ? `view(${kind(block)})` : Object.keys(own).filter((name) => block.classList.contains(name)).map((name) => own[name])[0], text: block.innerText.slice(0, 40) }))" })).value
-```
 
 ### Manual reference (only when the script cannot be used)
 
@@ -213,30 +201,24 @@ These are the steps `scripts/agent-env.sh` automates.
    env file claims may belong to a session that is still running: report it to
    the user instead of stopping it.
 
-## Drive the app with the in-app browser tool
+## Drive the app with the `browser` subagent
 
-Use the in-app `browser` tools for interactive inspection: `tabs.open`, `wait`,
-`snapshot`, `click`, `fill`, `evaluate`, and `screenshot`. The user can see the
-tab beside the conversation, and it reuses the session already open.
+Use the `browser` subagent for interactive inspection (and `agent-env.sh shot`
++ `read_file` for quick visual checks). The user can see the tab beside the
+conversation, and follow-up messages reuse the same open tab.
 
 Do **not** launch a separate Chromium through Playwright for one-off probes,
 measurements, or screenshots. A fresh `chromium.launch(...)` per check is slow,
-loses the signed-in tab, and hides the work from the user. Keep Playwright for
-checked-in browser tests and for repeatable scripted automation where the
-in-app tool cannot express the gesture.
+loses the signed-in session, and hides the work from the user. Keep Playwright
+for checked-in browser tests and for repeatable scripted automation (such as
+`scripts/agent-debugger.mjs`) where the `browser` subagent cannot express the
+gesture.
 
-Load the `browser` skill before the first call. Useful calls: `tabs.open`,
-`wait` (selector/text/delay), `evaluate`, `screenshot`, `snapshot`, `find`.
-
-- Tabs are **session-scoped**. A tab ID from another session or a closed tab
-  fails with `tab_unavailable`; open a new tab instead.
 - Close extra tabs on the same page before taking screenshots. Each tab
   publishes awareness, and a second tab's caret/selection decorations will
   appear in your screenshot and look like a bug.
-- `browser.evaluate` returns DOM facts; `browser.screenshot` is for the user's
-  judgment. Use both.
-- Sign in through the visible form with `snapshot`/`fill`, or use `evaluate`
-  only when the form has no accessible label.
+- Combine DOM assertions with visual screenshots when checking layout or
+  alignment.
 
 If a check truly needs Playwright (for example a real multi-step mouse drag in a
 checked-in test), import the app's Playwright build and use real input APIs:
@@ -344,8 +326,9 @@ console.log(await debug.logs())
 await close()
 ```
 
-- This is one of the cases that needs Playwright: the in-app `browser` tools
-  have no debugger. Write the probe in the scratchpad, not in the repository.
+- This is one of the cases that needs Playwright: the `browser` subagent has no
+  source-line debugger. Write the probe in the scratch directory, not in the
+  repository.
 - `read` runs in the scope of that line, so parameters and `let`/`const` locals
   are read by name. A line holds its values only **after** it ran: to read what
   a statement assigned, break on the next line.
@@ -392,7 +375,7 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
 
 ## Efficiency lessons
 
-- Reuse the running app tab through the in-app browser tool. A new
+- Reuse the running app tab through the `browser` subagent. A new
   `chromium.launch(...)` per probe is slow, loses the signed-in session, and
   hides the check from the user. Keep Playwright for checked-in tests.
 - Instrument the failing transition before patching. For a selection or drag
@@ -423,7 +406,7 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
 ## Before you say "verified"
 
 - No new console errors or Svelte warnings in the running app
-  (`page.on('console')` or `browser.console`).
+  (`bash scripts/agent-env.sh inspect frontend` or the `browser` subagent).
 - Browser tests pass in Chromium, plus the Firefox subset for selection/focus,
   drag, or toolbar changes.
 - Land from the linked worktree via `make merge-land` (runs affected cached

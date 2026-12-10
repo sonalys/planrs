@@ -18,10 +18,17 @@
     handleArrangePointerUp,
     noteArrangeTarget,
   } from '@/lib/app/page/arrange.svelte'
+  import { openAutomations } from '@/lib/app/automations/automations.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import { connectionState } from '@/lib/app/core/connection.svelte'
+  import { dialogsState, openContextMenu } from '@/lib/app/core/dialogs.svelte'
   import { documentsState, pageTitle } from '@/lib/app/core/documents.svelte'
-  import { layoutState, noteContentsState } from '@/lib/app/core/layout.svelte'
+  import {
+    layoutState,
+    noteContentsState,
+    setContentsOpen,
+  } from '@/lib/app/core/layout.svelte'
+  import { offlineState } from '@/lib/app/core/offline.svelte'
   import {
     linkPreviewKey,
     linkPreviewPending,
@@ -57,11 +64,17 @@
     referencesState,
   } from '@/lib/app/page/references.svelte'
   import {
+    copyPageLink,
     openDocumentReference,
     openPageFocus,
     openUserProfile,
   } from '@/lib/app/core/routing.svelte'
-  import { restoreTrashedPage } from '@/lib/app/workspace/trash.svelte'
+  import { canSharePage, shareCurrentPage } from '@/lib/app/workspace/share.svelte'
+  import { sidebarActionsState } from '@/lib/app/workspace/sidebarActions.svelte'
+  import {
+    restoreTrashedPage,
+    trashCurrentPage,
+  } from '@/lib/app/workspace/trash.svelte'
 
   // The page on screen. The shell renders this view only while one is open.
   let { pageId }: { pageId: DocumentId } = $props()
@@ -70,7 +83,6 @@
 {#key pageId}
 <div
   class="page-shell"
-  class:toc-visible={layoutState.tocAvailable}
   class:toc-open={layoutState.tocAvailable && layoutState.tocOpen}
 >
 <article
@@ -110,6 +122,19 @@
       activityName={(person) =>
         activityName(person, membersState.userDirectory)}
       {openUserProfile}
+      canSharePage={canSharePage(pageId)}
+      selectedOffline={offlineState.selectedOffline}
+      selectedOfflineLabel={offlineState.selectedOfflineLabel}
+      selectedOfflineStatus={offlineState.selectedOfflineStatus}
+      offlineMenuOpen={dialogsState.contextMenu?.target.kind === 'offline-page'}
+      bulkBusy={sidebarActionsState.bulkBusy}
+      onsharepage={shareCurrentPage}
+      onopenautomations={openAutomations}
+      oncopypagelink={copyPageLink}
+      onopenofflinemenu={(event) => {
+        openContextMenu(event, { kind: 'offline-page', pageId })
+      }}
+      ontrashpage={trashCurrentPage}
     />
 
     {#if pagePropertiesState.userPageProperties.length > 0 || accessState.pageCanWrite}
@@ -180,6 +205,8 @@
   {pageId}
   pageName={pageTitleState.titleDraft.value || pageTitle(pageId)}
   sidebarOpen={layoutState.mobileSidebarOpen}
+  open={layoutState.tocOpen}
+  onopenchange={setContentsOpen}
   onstatechange={noteContentsState}
   onopen={(focusKey) => openPageFocus(focusKey, false)}
 />

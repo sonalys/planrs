@@ -3,7 +3,7 @@
 # Uploaded blobs of a local server (PLANRS_BLOB_DIR defaults to data/blobs)
 /data/
 
-# Project-local agent tooling installed by scripts/setup-agent-lsp.sh
+# Legacy local OpenCode LSP toolchain installs (kept ignored so existing checkouts stay clean)
 /.opencode/tools/
 
 # Linked agent worktrees created via scripts/worktree-new.sh

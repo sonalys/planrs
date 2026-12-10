@@ -12,7 +12,9 @@ import { pageHeadingForFocusKey } from '@/lib/navigation/pageHeadings'
  * renders, not a fixture of them (FR-SECTION-013). A heading block and the
  * headings inside a text block are listed in page order, an entry names its
  * heading by its block and place in it (FR-SECTION-099), and the entry before
- * the caret is marked (FR-SECTION-101).
+ * the caret is marked (FR-SECTION-101). While collapsed, no floating edge tab
+ * is rendered (FR-SECTION-147, FR-SECTION-148), and on desktop the open panel
+ * clears overlay scrollbars and layers below menus.
  */
 
 function sectionId(value: string): PageSectionEntry['id'] {
@@ -62,11 +64,23 @@ async function renderPage(): Promise<HTMLElement> {
   return page
 }
 
+function mountTopbarToggle(): HTMLButtonElement {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.setAttribute('aria-controls', 'page-toc-panel')
+  button.setAttribute('aria-label', 'Open contents')
+  document.body.append(button)
+  return button
+}
+
 async function openContents(): Promise<HTMLElement> {
-  await userEvent.click(
-    await screen.findByRole('button', { name: 'Open contents' }),
-  )
-  return screen.findByRole('navigation', { name: 'Page headings' })
+  await waitFor(async () => {
+    await userEvent.keyboard('{Control>}]{/Control}')
+    expect(
+      screen.getByRole('navigation', { name: 'Page headings' }),
+    ).toBeInTheDocument()
+  })
+  return screen.getByRole('navigation', { name: 'Page headings' })
 }
 
 function entries(nav: HTMLElement): HTMLButtonElement[] {
@@ -80,6 +94,11 @@ beforeEach(async () => {
 
 afterEach(() => {
   document.querySelector('.main')?.remove()
+  for (const node of document.querySelectorAll(
+    'button[aria-controls="page-toc-panel"], .context-menu',
+  )) {
+    node.remove()
+  }
   localStorage.clear()
 })
 
@@ -120,8 +139,18 @@ describe('PageToc on the page editor', () => {
   it('opens on the caret section with Ctrl+] and returns focus and caret when closed without jumping', async () => {
     const page = await renderPage()
     const onopen = vi.fn()
-    render(PageToc, { pageId: '0190a000-0000-7000-8000-000000000430', onopen })
-    await screen.findByRole('button', { name: 'Open contents' })
+    const onstatechange = vi.fn()
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000430',
+      onopen,
+      onstatechange,
+    })
+    await waitFor(() =>
+      expect(onstatechange).toHaveBeenCalledWith({
+        open: false,
+        available: true,
+      }),
+    )
     const risksBody = [
       ...page.querySelectorAll<HTMLElement>('[data-flow-editor] p'),
     ].find((paragraph) => paragraph.textContent === 'Risks body')
@@ -153,12 +182,23 @@ describe('PageToc on the page editor', () => {
     )
   })
 
-  // FR-SECTION-106, FR-SECTION-107
-  it('does not teleport focus back to the previous heading when closing after jumping via Enter', async () => {
+  // FR-SECTION-106, FR-SECTION-107, FR-SECTION-148
+  it('returns focus to the topbar toggle instead of teleporting after jumping via Enter', async () => {
     const page = await renderPage()
+    const toggle = mountTopbarToggle()
     const onopen = vi.fn()
-    render(PageToc, { pageId: '0190a000-0000-7000-8000-000000000431', onopen })
-    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    const onstatechange = vi.fn()
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000431',
+      onopen,
+      onstatechange,
+    })
+    await waitFor(() =>
+      expect(onstatechange).toHaveBeenCalledWith({
+        open: false,
+        available: true,
+      }),
+    )
     const risksBody = [
       ...page.querySelectorAll<HTMLElement>('[data-flow-editor] p'),
     ].find((paragraph) => paragraph.textContent === 'Risks body')
@@ -182,7 +222,7 @@ describe('PageToc on the page editor', () => {
         screen.queryByRole('navigation', { name: 'Page headings' }),
       ).not.toBeInTheDocument(),
     )
-    expect(document.activeElement).toBe(tab)
+    expect(document.activeElement).toBe(toggle)
     expect(document.activeElement).not.toBe(
       page.querySelector('[data-flow-editor]'),
     )
@@ -217,9 +257,7 @@ describe('PageToc on the page editor', () => {
     )
     expect(getComputedStyle(main).overflowY).toBe('hidden')
 
-    // A DOM click: this test is about layout, and a test that ran at desktop
-    // width can leave the runner's page scrolled past this narrow frame.
-    screen.getByRole('button', { name: 'Collapse contents' }).click()
+    screen.getByRole('button', { name: 'Close contents' }).click()
     await waitFor(() => expect(getComputedStyle(main).overflowY).toBe('auto'))
   })
 
@@ -258,8 +296,8 @@ describe('PageToc on the page editor', () => {
     expect(entries(nav)[1]).not.toHaveAttribute('aria-current')
   })
 
-  // FR-SECTION-147
-  it('passes pointer events through the empty rail and leaves desktop overlay scrollbars unobstructed', async () => {
+  // FR-SECTION-147, FR-SECTION-148
+  it('renders no collapsed floating rail, leaves desktop overlay scrollbars unobstructed, and layers below menus', async () => {
     const page = await renderPage()
     const main = page.parentElement
     if (!main) throw new Error('main missing')
@@ -271,45 +309,51 @@ describe('PageToc on the page editor', () => {
       get: () => main.clientWidth,
     })
 
+    const onstatechange = vi.fn()
     render(
       PageToc,
-      { pageId: '0190a000-0000-7000-8000-000000000440', onopen: vi.fn() },
+      {
+        pageId: '0190a000-0000-7000-8000-000000000440',
+        onopen: vi.fn(),
+        onstatechange,
+      },
       { baseElement: main },
     )
-    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    await waitFor(() =>
+      expect(onstatechange).toHaveBeenCalledWith({
+        open: false,
+        available: true,
+      }),
+    )
+
+    // While collapsed, no floating tab or edge container exists.
+    expect(document.querySelector('.page-toc')).toBeNull()
+    expect(document.querySelector('.page-toc-tab')).toBeNull()
+
+    await openContents()
     const toc = document.querySelector<HTMLElement>('.page-toc')
-    if (!toc) throw new Error('page-toc missing')
+    const panel = document.querySelector<HTMLElement>('.page-toc-panel')
+    if (!toc || !panel) throw new Error('page-toc panel missing')
 
     await waitFor(() => {
       expect(toc.style.getPropertyValue('--toc-scrollbar')).toBe('14px')
       expect(toc).toHaveClass('overlay-scrollbar')
+      expect(panel.getBoundingClientRect().right).toBeLessThanOrEqual(
+        window.innerWidth - 14 + 1,
+      )
     })
 
-    // Empty rail space below the tab does not intercept pointer hits.
-    expect(getComputedStyle(toc).pointerEvents).toBe('none')
-    expect(getComputedStyle(tab).pointerEvents).toBe('auto')
-    const tabBox = tab.getBoundingClientRect()
-    const belowTabHit = document.elementFromPoint(
-      tabBox.left + tabBox.width / 2,
-      tabBox.bottom + 80,
-    )
-    expect(belowTabHit).not.toBe(toc)
-    expect(toc.contains(belowTabHit)).toBe(false)
-
-    // The right-edge overlay scrollbar strip is uncovered both collapsed and open.
+    // Right-edge overlay scrollbar strip remains uncovered while open.
     const scrollbarX = window.innerWidth - 5
     expect(toc.contains(document.elementFromPoint(scrollbarX, 80))).toBe(false)
     expect(toc.contains(document.elementFromPoint(scrollbarX, 300))).toBe(false)
 
-    await openContents()
-    const panel = document.querySelector<HTMLElement>('.page-toc-panel')
-    if (!panel) throw new Error('page-toc-panel missing')
-    expect(getComputedStyle(panel).pointerEvents).toBe('auto')
-    await waitFor(() =>
-      expect(panel.getBoundingClientRect().right).toBeLessThanOrEqual(
-        window.innerWidth - 14 + 1,
-      ),
-    )
-    expect(toc.contains(document.elementFromPoint(scrollbarX, 300))).toBe(false)
+    // Desktop TOC panel stacks below context menus (--z-toc < --z-menu).
+    const menu = document.createElement('div')
+    menu.className = 'context-menu'
+    document.body.append(menu)
+    const tocZ = Number.parseInt(getComputedStyle(toc).zIndex, 10)
+    const menuZ = Number.parseInt(getComputedStyle(menu).zIndex, 10)
+    expect(tocZ).toBeLessThan(menuZ)
   })
 })

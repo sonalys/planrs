@@ -2,13 +2,13 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import Topbar from './Topbar.svelte'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
-import { documentId } from '@/lib/models/ids'
+import { documentId, userId } from '@/lib/models/ids'
 
 /*
- * Requirements: the topbar exposes page actions while a page is open, folder
- * actions on a folder landing, and the mobile sidebar toggle. Actions stay
- * hidden for settings and profile views. Destructive page actions require
- * write access; folder actions require admin.
+ * Requirements: the topbar shows only the Contents toggle on page views
+ * (FR-SECTION-100, FR-SECTION-106, FR-SECTION-148), folder actions on a folder
+ * landing, and the mobile sidebar toggle. Actions stay hidden for settings and
+ * profile views. Folder destructive/share actions require admin.
  */
 
 function folder(): ResolvedFolder {
@@ -27,14 +27,10 @@ function folder(): ResolvedFolder {
 function setup(overrides: Record<string, unknown> = {}) {
   const handlers = {
     onmobiletoggle: vi.fn(),
+    ontoggletoc: vi.fn(),
     onnavigatebreadcrumb: vi.fn(),
     onopenbreadcrumbpage: vi.fn(),
     onopenuserprofile: vi.fn(),
-    onsharepage: vi.fn(),
-    onopenautomations: vi.fn(),
-    oncopypagelink: vi.fn(),
-    onopenofflinemenu: vi.fn(),
-    ontrashpage: vi.fn(),
     onsharefolder: vi.fn(),
     oncopyfolderlink: vi.fn(),
     ondeletefolder: vi.fn(),
@@ -46,15 +42,8 @@ function setup(overrides: Record<string, unknown> = {}) {
     selectedId: null,
     profileUserId: null,
     settingsOpen: false,
-    canSharePage: false,
-    selectedDeletedAt: null,
-    selectedOffline: false,
-    selectedOfflineLabel: 'Will be available offline after it loads',
-    selectedOfflineStatus: 'idle',
-    offlineMenuOpen: false,
-    session: null,
-    pageCanWrite: false,
-    bulkBusy: false,
+    tocAvailable: false,
+    tocOpen: false,
     folder: null,
     isAdmin: false,
     ...handlers,
@@ -64,45 +53,71 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Topbar', () => {
-  it('shows page actions for a writable page', async () => {
+  // FR-SECTION-106, FR-SECTION-148
+  it('shows only the Contents toggle on a page with headings', async () => {
     const handlers = setup({
       selectedId: documentId('0190a000-0000-7000-8000-000000000001'),
-      canSharePage: true,
-      session: {
-        user_id: '0190a000-0000-7000-8000-0000000000aa',
-        username: 'admin',
-        groups: ['admin'],
-      },
-      pageCanWrite: true,
+      tocAvailable: true,
+      tocOpen: false,
     })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Share page' }))
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Copy link to page' }),
-    )
-    await fireEvent.click(
-      screen.getByRole('button', {
-        name: 'Will be available offline after it loads',
-      }),
-    )
-    await fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }))
+    const toggle = screen.getByRole('button', { name: 'Open contents' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveAttribute('aria-controls', 'page-toc-panel')
+    expect(toggle).toHaveAttribute('aria-keyshortcuts', 'Control+]')
+    expect(toggle).not.toHaveClass('active')
 
-    expect(handlers.onsharepage).toHaveBeenCalledOnce()
-    expect(handlers.oncopypagelink).toHaveBeenCalledOnce()
-    expect(handlers.onopenofflinemenu).toHaveBeenCalledOnce()
-    expect(handlers.ontrashpage).toHaveBeenCalledOnce()
+    // Page actions now live on the page header (PageMeta), not the top bar.
+    expect(screen.queryByRole('button', { name: 'Share page' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Automations' })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Copy link to page' }),
+    ).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Move to trash' })).toBeNull()
+
+    await fireEvent.click(toggle)
+    expect(handlers.ontoggletoc).toHaveBeenCalledOnce()
   })
 
-  it('omits destructive page actions without write access', () => {
+  // FR-SECTION-148
+  it('marks the Contents toggle active and expanded while open', () => {
     setup({
       selectedId: documentId('0190a000-0000-7000-8000-000000000001'),
-      session: {
-        user_id: '0190a000-0000-7000-8000-0000000000aa',
-        username: 'guest',
-        groups: ['member'],
-      },
+      tocAvailable: true,
+      tocOpen: true,
     })
-    expect(screen.queryByRole('button', { name: 'Move to trash' })).toBeNull()
+
+    const toggle = screen.getByRole('button', { name: 'Collapse contents' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveClass('active')
+  })
+
+  // FR-SECTION-100, FR-SECTION-148
+  it('hides the Contents toggle when the page has no headings', () => {
+    setup({
+      selectedId: documentId('0190a000-0000-7000-8000-000000000001'),
+      tocAvailable: false,
+    })
+    expect(screen.queryByRole('button', { name: /contents/i })).toBeNull()
+  })
+
+  it('hides the Contents toggle when settings are open', () => {
+    const handlers = setup({
+      selectedId: documentId('0190a000-0000-7000-8000-000000000001'),
+      tocAvailable: true,
+      settingsOpen: true,
+    })
+    expect(handlers.ontoggletoc).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /contents/i })).toBeNull()
+  })
+
+  it('hides the Contents toggle when a user profile is open', () => {
+    setup({
+      selectedId: documentId('0190a000-0000-7000-8000-000000000001'),
+      profileUserId: userId('0190a000-0000-7000-8000-0000000000aa'),
+      tocAvailable: true,
+    })
+    expect(screen.queryByRole('button', { name: /contents/i })).toBeNull()
   })
 
   it('shows folder actions for admins', async () => {

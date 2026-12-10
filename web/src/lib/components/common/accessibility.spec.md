@@ -148,7 +148,11 @@ are verified in the running app, not in jsdom.
   computes WCAG contrast ratios from `app.css` and `avatar.ts` in both color
   schemes, verifies that plugin components and redacted references use defined
   scheme tokens without undefined variables or light-only hex overrides, and
-  checks `<meta name="color-scheme">`, global `accent-color`, and `FieldDropdown`.
+  checks `<meta name="color-scheme">`, global `accent-color`, and `FieldDropdown`;
+  `PluginApiExplorer.browser.test.ts` renders `PluginApiExplorer` inside
+  `.settings-content` with `app.css` loaded and verifies single-border search
+  styling, height parity with the adjacent sort select, and `:has(input:focus-visible)`
+  focus ring styling.
 - `FR-ASSISTIVE-015` — verified in `web/src/styles/responsive.css`
   coarse-pointer rules and in the running app at mobile viewport widths
   alongside `appShell.browser.test.ts`.
@@ -169,8 +173,8 @@ are verified in the running app, not in jsdom.
   underline affordance and `:focus-visible` accent outline.
 - `FR-ASSISTIVE-020` — `responsive.css` removes the coarse-pointer topbar
   bottom border so 44px icon buttons sit flush (`y = 0`) inside the 44px top
-  bar, and scopes narrow-screen right TOC gutter padding to
-  `.page-shell.toc-visible > .page`.
+  bar, and keeps balanced narrow-screen page margins (the Contents toggle lives
+  in the top bar per `FR-SECTION-148` instead of a floating right-edge tab).
 
 ## Out of scope
 

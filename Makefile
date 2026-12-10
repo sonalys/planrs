@@ -42,7 +42,7 @@ endif
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check install-test script-test test fmt-check clippy clippy-native clippy-wasm machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check \
-	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify lsp-check \
+	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify \
 	merge-land merge-status cache-prune cache-gc \
 	preview preview-down preview-session plugins plugins-publish
 
@@ -200,7 +200,7 @@ preview: ## Serve a signed-in demo preview of this checkout until stopped (a bac
 preview-down: ## Stop this checkout's preview and remove everything it started
 	@bash scripts/agent-env.sh down
 
-preview-session: ## Sign in to the running preview, add the demo when empty, print a browser snippet
+preview-session: ## Sign in to the running preview, add the demo when empty, print target URL
 	@bash scripts/agent-session.sh --demo
 
 # Each plugin builds for wasm32-wasip2 into a target directory of its own
@@ -243,9 +243,5 @@ plugins-publish: ## Sign the example plugins with the maintainer's developer key
 		--url ../index/weather-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
 	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/healthcheck-0.1.0.wasm \
 		--url ../index/healthcheck-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
-
-lsp-check: ## Install and smoke-test the agent LSP bridge (local only)
-	bash scripts/setup-agent-lsp.sh
-	node scripts/check-agent-lsp.mjs
 
 verify: check web-build web-browser-test web-storybook ## Run CI checks, builds, and browser tests

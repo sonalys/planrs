@@ -1,6 +1,6 @@
 # DR-0088: Ephemeral per-worktree OpenTelemetry collection and token-efficient agent querying
 
-Status: accepted (2026-12-09)
+Status: accepted (2026-12-09); amended (2026-12-10): the OpenCode-only stdio MCP wrapper (`scripts/agent-otel-mcp.sh` / `web/scripts/agent-otel-mcp.ts`) was retired in favor of the zero-token `scripts/agent-env.sh mark|inspect` CLI.
 
 ## Context
 

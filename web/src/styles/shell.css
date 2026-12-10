@@ -1167,6 +1167,22 @@ button.folder-icon {
   color: var(--bad);
 }
 
+.icon-button.toc-toggle.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.icon-button.toc-toggle.active:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+@media (forced-colors: active) {
+  .icon-button.toc-toggle.active {
+    border: 1px solid Highlight;
+  }
+}
+
 .icon-button.offline-toggle.active {
   background: transparent;
   color: var(--good);

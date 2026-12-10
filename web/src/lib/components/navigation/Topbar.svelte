@@ -5,9 +5,6 @@
   import type { AwarenessPresence } from '@/lib/collab/awareness'
   import type { ResolvedFolder } from '@/lib/models/workspace/folders'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-  import type { WhoAmI } from '@/lib/models/types'
-
-  type OfflineStatus = 'idle' | 'caching' | 'cached' | 'error'
 
   interface Props {
     mobileSidebarOpen: boolean
@@ -16,27 +13,15 @@
     selectedId: DocumentId | null
     profileUserId: UserId | null
     settingsOpen: boolean
-    canSharePage: boolean
-    selectedDeletedAt: string | null
-    selectedOffline: boolean
-    selectedOfflineLabel: string
-    selectedOfflineStatus: OfflineStatus
-    offlineMenuOpen: boolean
-    session: WhoAmI | null
-    pageCanWrite: boolean
-    bulkBusy: boolean
+    tocAvailable?: boolean
+    tocOpen?: boolean
     folder: ResolvedFolder | null
     isAdmin: boolean
     onmobiletoggle: () => void
+    ontoggletoc?: () => void
     onnavigatebreadcrumb: (item: BreadcrumbItem) => void
     onopenbreadcrumbpage: (pageId: DocumentId) => void
     onopenuserprofile: (id: UserId) => void
-    onsharepage: () => void
-    /** Opens the page's automations (FR-AUTO-030). */
-    onopenautomations: () => void
-    oncopypagelink: () => void
-    onopenofflinemenu: (event: MouseEvent) => void
-    ontrashpage: () => void
     onsharefolder: (folder: ResolvedFolder) => void
     oncopyfolderlink: (folder: ResolvedFolder) => void
     ondeletefolder: (folder: ResolvedFolder) => void
@@ -49,26 +34,15 @@
     selectedId,
     profileUserId,
     settingsOpen,
-    canSharePage,
-    selectedDeletedAt,
-    selectedOffline,
-    selectedOfflineLabel,
-    selectedOfflineStatus,
-    offlineMenuOpen,
-    session,
-    pageCanWrite,
-    bulkBusy,
+    tocAvailable = false,
+    tocOpen = false,
     folder,
     isAdmin,
     onmobiletoggle,
+    ontoggletoc,
     onnavigatebreadcrumb,
     onopenbreadcrumbpage,
     onopenuserprofile,
-    onsharepage,
-    onopenautomations,
-    oncopypagelink,
-    onopenofflinemenu,
-    ontrashpage,
     onsharefolder,
     oncopyfolderlink,
     ondeletefolder,
@@ -100,60 +74,19 @@
   </div>
   <div class="topbar-actions">
     {#if selectedId && !profileUserId && !settingsOpen}
-      {#if canSharePage}
+      {#if tocAvailable}
         <button
-          class="icon-button borderless"
-          title="Share page"
-          aria-label="Share page"
-          onclick={onsharepage}
+          type="button"
+          class="icon-button borderless toc-toggle"
+          class:active={tocOpen}
+          aria-expanded={tocOpen}
+          aria-controls="page-toc-panel"
+          aria-label={tocOpen ? 'Collapse contents' : 'Open contents'}
+          aria-keyshortcuts="Control+]"
+          title={`${tocOpen ? 'Collapse contents' : 'Open contents'} (Ctrl+])`}
+          onclick={ontoggletoc}
         >
-          <Icon name="share" />
-        </button>
-      {/if}
-      {#if session && !selectedDeletedAt}
-        <button
-          class="icon-button borderless"
-          title="Automations"
-          aria-label="Automations"
-          onclick={onopenautomations}
-        >
-          <Icon name="bolt" />
-        </button>
-      {/if}
-      <button
-        class="icon-button borderless"
-        title="Copy link to page"
-        aria-label="Copy link to page"
-        onmousedown={(event) => event.preventDefault()}
-        onclick={oncopypagelink}
-      >
-        <Icon name="copy" />
-      </button>
-      {#if !selectedDeletedAt}
-        <button
-          class="icon-button borderless offline-toggle"
-          class:active={selectedOffline}
-          class:error={selectedOffline && selectedOfflineStatus === 'error'}
-          class:caching={selectedOfflineStatus === 'caching'}
-          title={selectedOfflineLabel}
-          aria-label={selectedOfflineLabel}
-          aria-haspopup="menu"
-          aria-expanded={offlineMenuOpen}
-          disabled={!session}
-          onclick={onopenofflinemenu}
-        >
-          <Icon name="offline" saved={selectedOffline} />
-        </button>
-      {/if}
-      {#if session && pageCanWrite}
-        <button
-          class="icon-button danger"
-          title="Move to trash"
-          aria-label="Move to trash"
-          disabled={bulkBusy}
-          onclick={ontrashpage}
-        >
-          <Icon name="trash" />
+          <Icon name="list" />
         </button>
       {/if}
     {:else if folder && !profileUserId && !settingsOpen}

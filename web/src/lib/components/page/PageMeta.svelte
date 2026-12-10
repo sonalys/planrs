@@ -1,7 +1,10 @@
 <script lang="ts">
+  import Icon from '@/lib/components/common/Icon.svelte'
   import { formatTime } from '@/lib/utils/format'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { ActivityPerson, DocumentActivity, WhoAmI } from '@/lib/models/types'
+
+  type OfflineStatus = 'idle' | 'caching' | 'cached' | 'error'
 
   interface Props {
     pageActivity: DocumentActivity | null
@@ -19,6 +22,18 @@
     pageCanWrite: boolean
     activityName: (person: ActivityPerson | null | undefined) => string
     openUserProfile: (userId: UserId | null | undefined) => void
+    canSharePage?: boolean
+    selectedOffline?: boolean
+    selectedOfflineLabel?: string
+    selectedOfflineStatus?: OfflineStatus
+    offlineMenuOpen?: boolean
+    bulkBusy?: boolean
+    onsharepage?: () => void
+    /** Opens the page's automations (FR-AUTO-030). */
+    onopenautomations?: () => void
+    oncopypagelink?: () => void
+    onopenofflinemenu?: (event: MouseEvent) => void
+    ontrashpage?: () => void
   }
 
   let {
@@ -34,7 +49,28 @@
     pageCanWrite,
     activityName,
     openUserProfile,
+    canSharePage = false,
+    selectedOffline = false,
+    selectedOfflineLabel = 'Will be available offline after it loads',
+    selectedOfflineStatus = 'idle',
+    offlineMenuOpen = false,
+    bulkBusy = false,
+    onsharepage,
+    onopenautomations,
+    oncopypagelink,
+    onopenofflinemenu,
+    ontrashpage,
   }: Props = $props()
+
+  const showActions = $derived(
+    Boolean(
+      (canSharePage && onsharepage) ||
+        (session && !selectedDeletedAt && onopenautomations) ||
+        oncopypagelink ||
+        (!selectedDeletedAt && onopenofflinemenu) ||
+        (session && pageCanWrite && ontrashpage),
+    ),
+  )
 </script>
 
 {#snippet personLink(person: ActivityPerson | null | undefined)}
@@ -85,6 +121,7 @@
       This page is read-only.
       {#if session && (isAdmin || canWriteReference(selectedId))}
         <button
+          type="button"
           class="meta-action"
           disabled={!networkOnline}
           onclick={() => {
@@ -97,5 +134,72 @@
     </span>
   {:else if !pageCanWrite}
     <span class="muted">Read-only</span>
+  {/if}
+  {#if showActions}
+    <div class="page-actions" role="group" aria-label="Page actions">
+      {#if canSharePage && onsharepage}
+        <button
+          type="button"
+          class="icon-button borderless"
+          title="Share page"
+          aria-label="Share page"
+          onclick={onsharepage}
+        >
+          <Icon name="share" />
+        </button>
+      {/if}
+      {#if session && !selectedDeletedAt && onopenautomations}
+        <button
+          type="button"
+          class="icon-button borderless"
+          title="Automations"
+          aria-label="Automations"
+          onclick={onopenautomations}
+        >
+          <Icon name="bolt" />
+        </button>
+      {/if}
+      {#if oncopypagelink}
+        <button
+          type="button"
+          class="icon-button borderless"
+          title="Copy link to page"
+          aria-label="Copy link to page"
+          onmousedown={(event) => event.preventDefault()}
+          onclick={oncopypagelink}
+        >
+          <Icon name="copy" />
+        </button>
+      {/if}
+      {#if !selectedDeletedAt && onopenofflinemenu}
+        <button
+          type="button"
+          class="icon-button borderless offline-toggle"
+          class:active={selectedOffline}
+          class:error={selectedOffline && selectedOfflineStatus === 'error'}
+          class:caching={selectedOfflineStatus === 'caching'}
+          title={selectedOfflineLabel}
+          aria-label={selectedOfflineLabel}
+          aria-haspopup="menu"
+          aria-expanded={offlineMenuOpen}
+          disabled={!session}
+          onclick={onopenofflinemenu}
+        >
+          <Icon name="offline" saved={selectedOffline} />
+        </button>
+      {/if}
+      {#if session && pageCanWrite && ontrashpage}
+        <button
+          type="button"
+          class="icon-button danger"
+          title="Move to trash"
+          aria-label="Move to trash"
+          disabled={bulkBusy}
+          onclick={ontrashpage}
+        >
+          <Icon name="trash" />
+        </button>
+      {/if}
+    </div>
   {/if}
 </div>

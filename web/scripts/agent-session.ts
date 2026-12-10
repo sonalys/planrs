@@ -8,12 +8,12 @@
  * `scripts/agent-session.sh`, which pass:
  *
  *   --url <web-url> --credentials <file> --cookies <jar> --log <file>
- *   [--demo] [--page TITLE] [--user NAME] [--browser-only]
+ *   [--demo] [--page TITLE] [--user NAME] [--page-only]
  *
- * It prints `signed in as …` (unless --browser-only) and a `browser:` Code
- * Mode snippet that opens a signed-in tab on the welcome page, or on the
- * page --page names. On failure it prints `failed: <step>` and the end of
- * the log, and adds the `failed:` line to the log.
+ * It prints `signed in as …` (unless --page-only) and `page: <url>`, the
+ * target URL for the welcome page or the page --page names. On failure it
+ * prints `failed: <step>` and the end of the log, and adds the `failed:` line
+ * to the log.
  */
 
 import {
@@ -60,8 +60,8 @@ interface Options {
   cookies: string
   log: string
   demo: boolean
-  browserOnly: boolean
-  /** Print the page's blocks instead of a browser line. */
+  pageOnly: boolean
+  /** Print the page's blocks instead of the target URL line. */
   blocks: boolean
   /** Print the target as JSON for scripts/agent-shot.mjs instead. */
   targetJson: boolean
@@ -76,7 +76,7 @@ function parseOptions(argv: readonly string[]): Options {
     const flag = argv[index]
     if (
       flag === '--demo' ||
-      flag === '--browser-only' ||
+      flag === '--page-only' ||
       flag === '--blocks' ||
       flag === '--target-json'
     ) {
@@ -108,7 +108,7 @@ function parseOptions(argv: readonly string[]): Options {
     cookies: required('cookies'),
     log: required('log'),
     demo: switches.has('--demo'),
-    browserOnly: switches.has('--browser-only'),
+    pageOnly: switches.has('--page-only'),
     blocks: switches.has('--blocks'),
     targetJson: switches.has('--target-json'),
     page: values.get('page')?.trim() || null,
@@ -707,47 +707,6 @@ function targetJson(target: Target): string {
 
 // --- Output ----------------------------------------------------------------------
 
-/**
- * A Code Mode snippet that signs a new tab in, opens the target, and waits
- * until the app shows it. It signs in on a small JSON endpoint of the same
- * origin first: signed out, the app would boot in public mode, where a
- * private page is out of reach and the route moves to a public one.
- *
- * The app may reload once while it opens: a browser that still holds an
- * earlier preview's account clears it and reloads (FR-SESSION-022). So the
- * snippet waits with the browser tool, which follows the tab across loads,
- * not inside the page. An opened page puts its folder into the address
- * (`#/w/<folder>/p/<id>`), which only a signed-in app showing it does. Its
- * content arrives after that, so the snippet then waits for the page's last
- * block. `shown` is true once both held.
- */
-function browserSnippet(credentials: Credentials, target: Target): string {
-  const login = `const r = await fetch('/api/login', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '${credentials.username}', password: '${credentials.password}' }) }); return r.status`
-  const state =
-    "return { signedIn: document.querySelector('button.sidebar-user[title]') !== null, title: document.title, blocks: document.querySelectorAll('section.page-block').length }"
-  const waits =
-    target.pageId === null
-      ? [
-          'await tools.browser.wait({ tabID: t.id, selector: "button.sidebar-user[title]", timeout: 30000 })',
-        ]
-      : [
-          `await tools.browser.wait({ tabID: t.id, url: ${JSON.stringify(`*#/w/*/p/${target.pageId}*`)}, timeout: 30000 })`,
-          ...(target.blockId === null
-            ? []
-            : [
-                `await tools.browser.wait({ tabID: t.id, selector: ${JSON.stringify(`[data-page-section="${target.blockId}"]`)}, timeout: 30000 })`,
-              ]),
-        ]
-  return [
-    `const t = await tools.browser.tabs.open({ url: ${JSON.stringify(new URL('api/auth/methods', options.url).href)} });`,
-    `const login = (await tools.browser.evaluate({ tabID: t.id, script: ${JSON.stringify(login)} })).value;`,
-    `await tools.browser.navigate({ tabID: t.id, url: ${JSON.stringify(target.url)} });`,
-    `const shown = ${waits.map((wait) => `(${wait}).met`).join(' && ')};`,
-    `const page = (await tools.browser.evaluate({ tabID: t.id, script: ${JSON.stringify(state)} })).value;`,
-    'return { tabID: t.id, login, shown, ...page };',
-  ].join(' ')
-}
-
 async function main(): Promise<void> {
   const credentials = await ensureSession()
   const welcomeId = options.demo ? await seedDemo() : null
@@ -766,12 +725,12 @@ async function main(): Promise<void> {
     console.log(targetJson(target))
     return
   }
-  if (!options.browserOnly) {
+  if (!options.pageOnly) {
     console.log(
       `signed in as ${credentials.username} at ${options.url} (cookies: ${options.cookies}, credentials: ${options.credentials})`,
     )
   }
-  console.log(`browser: ${browserSnippet(credentials, target)}`)
+  console.log(`page: ${target.url}`)
 }
 
 try {
