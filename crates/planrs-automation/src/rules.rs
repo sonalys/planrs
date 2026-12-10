@@ -246,7 +246,8 @@ pub(super) fn action_documents<'a>(then: &'a [RuleAction], out: &mut Vec<&'a Exp
         match action {
             RuleAction::Set { value, .. }
             | RuleAction::Append { value, .. }
-            | RuleAction::Call { value, .. } => out.push(value),
+            | RuleAction::Call { value, .. }
+            | RuleAction::Let { value, .. } => out.push(value),
             RuleAction::ForEach { list, then, .. } => {
                 out.push(list);
                 action_documents(then, out);
@@ -255,8 +256,9 @@ pub(super) fn action_documents<'a>(then: &'a [RuleAction], out: &mut Vec<&'a Exp
                 condition,
                 then,
                 else_then,
+                ..
             } => {
-                out.push(condition);
+                condition.expressions(out);
                 action_documents(then, out);
                 action_documents(else_then, out);
             }
@@ -267,7 +269,10 @@ pub(super) fn action_documents<'a>(then: &'a [RuleAction], out: &mut Vec<&'a Exp
 
 /// Every document of a rule: its header, its conditions, and its actions'.
 pub(super) fn documents(rule: &Rule) -> Vec<&Expression> {
-    let mut out: Vec<&Expression> = rule.on.iter().chain(&rule.conditions).collect();
+    let mut out: Vec<&Expression> = rule.on.iter().collect();
+    for condition in &rule.conditions {
+        condition.expressions(&mut out);
+    }
     action_documents(&rule.then, &mut out);
     out
 }

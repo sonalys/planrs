@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// The layout both sides speak (FR-WS-001).
-pub(super) const WIRE_VERSION: u32 = 7;
+pub(super) const WIRE_VERSION: u32 = 8;
 
 /// The server closes a connection that speaks another wire version with this
 /// code (FR-WS-002); the browser reloads (FR-WS-003).

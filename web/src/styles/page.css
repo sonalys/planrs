@@ -134,6 +134,41 @@
   border-bottom: 1px solid var(--border);
 }
 
+.page-actions .icon-button.automations-toggle {
+  position: relative;
+}
+
+.page-actions .icon-button.automations-toggle.has-error {
+  color: var(--bad);
+}
+
+.page-action-error-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bad);
+  border: 1.5px solid var(--page);
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  .page-action-error-dot {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Canvas;
+  }
+}
+
+@media (pointer: coarse) {
+  .page-action-error-dot {
+    top: 8px;
+    right: 8px;
+  }
+}
+
 .page-arrange-row {
   display: flex;
   align-items: center;

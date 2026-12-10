@@ -11,11 +11,12 @@ pub use flow::{
     MAX_FLOW_NESTING_DEPTH, MAX_FLOW_NODES, MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES,
     MIN_UI_COORD, NodePosition, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, UI_FIELD,
 };
-pub(crate) use rules_storage::read_rules;
 pub use rules_storage::{
-    FUNCTIONS_FIELD, MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, RULES_FIELD, Rule,
-    RuleAction, RuleFunction, Target, Unread, has_rules,
+    ConditionExpr, FUNCTIONS_FIELD, MAX_ACTION_DEPTH, MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS,
+    MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, RULES_FIELD, Rule, RuleAction, RuleFunction, Target,
+    TraceMeta, Unread, has_rules,
 };
+pub(crate) use rules_storage::{read_rules, trace_meta_holds_nul};
 
 use std::collections::BTreeMap;
 

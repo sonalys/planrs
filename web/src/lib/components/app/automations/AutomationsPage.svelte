@@ -3,21 +3,27 @@
   import type { ExpressionLabels } from '@/lib/api/wasm'
   import type { PageAutomation } from '@/lib/app/automations/automations.svelte'
   import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     type Automation,
     type AutomationDraft,
     type AutomationReport,
     type AutomationServerStatus,
+    type AutomationTraceSummary,
     type Checked,
     type Completion,
     type DslType,
+    emptyTraceSummary,
     formatRunTime,
+    formatTraceDuration,
     locationLabels,
     type PageVariable,
+    safeIsoTimestamp,
     type SchedulePreview,
     type ScheduleTrigger,
     scheduleDescription,
+    type TraceStatus,
   } from '@/lib/models/automations/automations'
   import type { RulesDraft } from '@/lib/models/automations/rulesDraft'
   import AutomationEditor from './AutomationEditor.svelte'
@@ -146,13 +152,90 @@
     void refreshPluginCatalog()
   })
 
-  function lastRun(status: AutomationServerStatus | undefined): string | null {
+  function traceSummaryForEntry(id: string): AutomationTraceSummary | undefined {
+    const entry = automations.find((item) => item.id === id)
+    if (!entry) return undefined
+    if (
+      entry.traces === undefined &&
+      entry.lastRunAt === undefined &&
+      entry.lastRunErrored === undefined &&
+      entry.lastStatus === undefined &&
+      entry.lastError === undefined
+    ) {
+      return undefined
+    }
+    const base = emptyTraceSummary(id)
+    return {
+      automation_id: id,
+      last_run_at: entry.lastRunAt ?? base.last_run_at,
+      last_run_errored: entry.lastRunErrored ?? base.last_run_errored,
+      last_status: entry.lastStatus ?? base.last_status,
+      last_error: entry.lastError ?? base.last_error,
+      traces: entry.traces ?? base.traces,
+    }
+  }
+
+  interface ProjectedRunDisplay {
+    when: string
+    iso: string
+    status: TraceStatus
+    errored: boolean
+    error: string | null
+    originLabel: string | null
+    durationLabel: string | null
+  }
+
+  function projectedLastRun(entry: PageAutomation): ProjectedRunDisplay | null {
+    const latest = entry.traces?.[0]
+    const lastRunAt = entry.lastRunAt ?? latest?.started_at ?? null
+    if (lastRunAt === null) return null
+    const iso = safeIsoTimestamp(lastRunAt)
+    if (!iso) return null
+    const status: TraceStatus = entry.lastStatus ?? latest?.status ?? 'ran'
+    const errored = entry.lastRunErrored ?? status === 'failed'
+    const origin = latest?.origin
+    return {
+      when: formatRunTime(iso, null, now),
+      iso,
+      status,
+      errored,
+      error: entry.lastError ?? latest?.error ?? null,
+      originLabel: origin === 'server' ? 'Server' : origin === 'client' ? 'Client' : null,
+      durationLabel: latest ? formatTraceDuration(latest.duration_us) : null,
+    }
+  }
+
+  const openLegacyRun = $derived.by((): ProjectedRunDisplay | null => {
+    if (flowOpen || creating || !draft) return null
+    const entry = automations.find((item) => item.id === draft.id)
+    return entry ? projectedLastRun(entry) : null
+  })
+
+  function serverLastRun(
+    status: AutomationServerStatus | undefined,
+  ): { text: string; failed: boolean } | null {
     if (!status?.last_run_at) return null
     const when = formatRunTime(status.last_run_at, null, now)
     const result = status.last_result as { result?: string; message?: string } | null
-    if (result?.result === 'failed') return `Last run ${when} failed: ${result.message ?? ''}`
-    if (result?.result === 'skipped') return `Last run ${when}: a condition did not hold`
-    return `Last run ${when}`
+    if (result?.result === 'failed') {
+      return { text: `Last run ${when} failed: ${result.message ?? ''}`, failed: true }
+    }
+    if (result?.result === 'skipped') {
+      return { text: `Last run ${when}: a condition did not hold`, failed: false }
+    }
+    return { text: `Last run ${when}`, failed: false }
+  }
+
+  function showServerFallback(
+    entry: PageAutomation,
+    status: AutomationServerStatus | undefined,
+  ): boolean {
+    if (!status?.last_run_at) return false
+    const lastRunAt = entry.lastRunAt ?? entry.traces?.[0]?.started_at ?? null
+    if (lastRunAt === null) return true
+    const serverMs = Date.parse(status.last_run_at)
+    const result = status.last_result as { result?: string } | null
+    return Number.isFinite(serverMs) && serverMs > lastRunAt && result?.result === 'failed'
   }
 
   /** When an automation's schedules run, in words (FR-AUTO-030, FR-AUTO-070). */
@@ -262,6 +345,30 @@
             too; schedules run on the server.
           {/if}
         </p>
+        {#if openLegacyRun}
+          <div class="automation-header-status">
+            {#if openLegacyRun.errored}
+              <Chip tone="bad" size="sm" icon="alert-circle">Failed</Chip>
+            {:else if openLegacyRun.status === 'skipped'}
+              <Chip tone="neutral" size="sm" icon="clock">Skipped</Chip>
+            {:else}
+              <Chip tone="good" size="sm" icon="check">Ran</Chip>
+            {/if}
+            <time
+              class="muted small tabular"
+              datetime={openLegacyRun.iso}
+              title={openLegacyRun.iso}
+            >
+              Last run {openLegacyRun.when}
+            </time>
+            {#if openLegacyRun.originLabel}
+              <span class="muted small">· {openLegacyRun.originLabel}</span>
+            {/if}
+            {#if openLegacyRun.durationLabel}
+              <span class="muted small tabular">· {openLegacyRun.durationLabel}</span>
+            {/if}
+          </div>
+        {/if}
       </div>
       <button
         type="button"
@@ -280,6 +387,7 @@
       {#key rules.id}
         <AutomationFlowEditor
           draft={rules}
+          traceSummary={traceSummaryForEntry(rules.id)}
           {mapPath}
           {onmappathchange}
           {onbreadcrumbtrail}
@@ -303,6 +411,7 @@
       {#key draft.id}
         <AutomationEditor
           {draft}
+          traceSummary={traceSummaryForEntry(draft.id)}
           {restored}
           labelledby={`${uid}-title`}
           {variables}
@@ -326,12 +435,20 @@
             {@const analysis = entry.report.analysis}
             {@const status = serverStatus[entry.id]}
             {@const next = nextRun(entry, status)}
+            {@const projected = projectedLastRun(entry)}
+            {@const fallback = showServerFallback(entry, status) ? serverLastRun(status) : null}
+            {@const showFailedChip = Boolean(projected?.errored || fallback?.failed)}
             <!-- FR-AUTO-208, FR-AUTO-215: one this version does not read is
                  kept as stored, never runs, and is only removed. -->
             {@const unread = entry.report.unread}
             <li class="access-row automation-entry">
               <div class="automation-entry-text">
-                <strong>{entry.automation.name || 'Unnamed automation'}</strong>
+                <div class="automation-entry-head">
+                  <strong>{entry.automation.name || 'Unnamed automation'}</strong>
+                  {#if showFailedChip}
+                    <Chip tone="bad" size="sm" icon="alert-circle">Failed</Chip>
+                  {/if}
+                </div>
                 {#if unsaved?.(entry.id)}
                   <span class="small automation-entry-unsaved">Has changes you did not save</span>
                 {/if}
@@ -371,8 +488,23 @@
                 {:else if analysis?.needs_server && entry.automation.enabled !== false && next}
                   <span class="muted small">{next}</span>
                 {/if}
-                {#if lastRun(status)}
-                  <span class="muted small">{lastRun(status)}</span>
+                {#if projected}
+                  <span class="muted small automation-last-run">
+                    Last run <time datetime={projected.iso} title={projected.iso}>{projected.when}</time>{#if projected.status === 'skipped'}
+                      {' · skipped'}{/if}{#if projected.originLabel}
+                      {` · ${projected.originLabel}`}{/if}{#if projected.durationLabel}
+                      {` · ${projected.durationLabel}`}{/if}
+                  </span>
+                  {#if projected.errored}
+                    <span class="automation-problem">
+                      {projected.error || 'Last run failed'}
+                    </span>
+                  {/if}
+                {/if}
+                {#if fallback}
+                  <span class={fallback.failed ? 'automation-problem' : 'muted small automation-last-run'}>
+                    {fallback.text}
+                  </span>
                 {/if}
               </div>
               <div class="automation-entry-actions">

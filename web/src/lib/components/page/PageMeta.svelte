@@ -28,6 +28,8 @@
     selectedOfflineStatus?: OfflineStatus
     offlineMenuOpen?: boolean
     bulkBusy?: boolean
+    /** Whether any automation on the open page errored on its last CRDT-projected run (FR-AUTO-288). */
+    automationsErrored?: boolean
     onsharepage?: () => void
     /** Opens the page's automations (FR-AUTO-030). */
     onopenautomations?: () => void
@@ -55,6 +57,7 @@
     selectedOfflineStatus = 'idle',
     offlineMenuOpen = false,
     bulkBusy = false,
+    automationsErrored = false,
     onsharepage,
     onopenautomations,
     oncopypagelink,
@@ -151,12 +154,16 @@
       {#if session && !selectedDeletedAt && onopenautomations}
         <button
           type="button"
-          class="icon-button borderless"
-          title="Automations"
-          aria-label="Automations"
+          class="icon-button borderless automations-toggle"
+          class:has-error={automationsErrored}
+          title={automationsErrored ? 'Automations — last run failed' : 'Automations'}
+          aria-label={automationsErrored ? 'Automations — last run failed' : 'Automations'}
           onclick={onopenautomations}
         >
           <Icon name="bolt" />
+          {#if automationsErrored}
+            <span class="page-action-error-dot" aria-hidden="true"></span>
+          {/if}
         </button>
       {/if}
       {#if oncopypagelink}

@@ -18,3 +18,41 @@ pub mod workspace_core;
 pub(crate) fn js_error(error: impl std::fmt::Display) -> wasm_bindgen::JsValue {
     wasm_bindgen::JsValue::from_str(&error.to_string())
 }
+
+#[cfg(target_arch = "wasm32")]
+mod clock {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = performance, js_name = now, catch)]
+        fn performance_now() -> Result<f64, JsValue>;
+    }
+
+    /// Monotonic microsecond clock backed by `performance.now()` (zero extra
+    /// Cargo dependencies, no wasm-bindgen `snippets/` directory, falling back
+    /// safely to `chrono::Utc::now()` if unavailable; `DR-0096`).
+    pub(crate) fn monotonic_now_us() -> u64 {
+        let us = match performance_now() {
+            Ok(ms) if ms.is_finite() && ms >= 0.0 => ms * 1_000.0,
+            _ => {
+                let ms = chrono::Utc::now().timestamp_millis().max(0);
+                return u64::try_from(ms)
+                    .unwrap_or(0)
+                    .saturating_mul(1_000)
+                    .min(planrs_automation::MAX_JS_SAFE_UINT);
+            }
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "clamped to non-negative finite microseconds within JS safe int range"
+        )]
+        let value = us.min(planrs_automation::MAX_JS_SAFE_UINT as f64) as u64;
+        value
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use clock::monotonic_now_us;

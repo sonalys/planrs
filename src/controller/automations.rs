@@ -20,7 +20,9 @@ use super::session::AuthenticatedUser;
 use super::ws_session::{Persisted, publish_outcome};
 use crate::{
     crdt::{AutomationResult, AutomationRun},
-    ports::repository::{DocumentId, DueAutomation, RepositoryResult, ScheduledRun, SubjectId},
+    ports::repository::{
+        DocumentId, DueAutomation, RepositoryError, RepositoryResult, ScheduledRun, SubjectId,
+    },
     services::plugins::{
         CallContext, PluginBackgroundHandle, PluginBackgroundSupervisor, SupervisorConfig,
         TriggerDispatcher,
@@ -35,7 +37,8 @@ use axum::{
 use chrono::{DateTime, Utc};
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use planrs_automation::{
-    Answers, ConcurrencyPolicy, Part,
+    Answers, AutomationTrace, ConcurrencyPolicy, Part, TRACE_SCHEMA_VERSION, TraceOrigin,
+    TraceStatus, TraceStep, TraceStepKind, TraceStepStatus, TraceTriggerKind,
     plugins::{
         MAX_PLUGIN_CALLS, PluginAnswers, PluginCall, PluginCatalog, PluginFunctionKind,
         catalog as global_catalog,
@@ -48,9 +51,9 @@ use std::{
     panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch};
 use tracing::Instrument;
@@ -239,6 +242,99 @@ enum RunTrigger<'a> {
     },
 }
 
+impl RunTrigger<'_> {
+    const fn trace_kind(self) -> TraceTriggerKind {
+        match self {
+            Self::Schedule => TraceTriggerKind::Schedule,
+            Self::Plugin { .. } => TraceTriggerKind::Plugin,
+        }
+    }
+}
+
+fn elapsed_us(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+fn call_step_input(catalog: &PluginCatalog, call: &PluginCall) -> Option<Value> {
+    if call.args.is_empty() {
+        return None;
+    }
+    let params = catalog
+        .function(&call.installation_id, &call.function)
+        .map_or(&[][..], |function| function.params.as_slice());
+    let mut map = serde_json::Map::with_capacity(call.args.len());
+    for (index, arg) in call.args.iter().enumerate() {
+        let key = params
+            .get(index)
+            .map_or_else(|| format!("arg_{index}"), |param| param.name.clone());
+        map.insert(key, arg.clone());
+    }
+    Some(Value::Object(map))
+}
+
+/// Persists a failed execution trace into `map:automation-traces` for an
+/// authorized server run that failed outside `run_*_automation_with`
+/// (`DR-0096`, `FR-AUTO-287`) and relays the delta to live subscribers.
+#[allow(clippy::too_many_arguments)]
+async fn record_server_failure_trace(
+    state: &AppState,
+    due: &DueAutomation,
+    trigger: RunTrigger<'_>,
+    now: DateTime<Utc>,
+    duration_us: u64,
+    step_kind: TraceStepKind,
+    step_label: String,
+    message: &str,
+    input: Option<Value>,
+) -> bool {
+    let trace = AutomationTrace {
+        v: TRACE_SCHEMA_VERSION,
+        run_id: String::new(),
+        automation_id: due.automation_id.clone(),
+        origin: TraceOrigin::Server,
+        trigger_kind: trigger.trace_kind(),
+        status: TraceStatus::Failed,
+        started_at: now.timestamp_millis(),
+        duration_us,
+        error: Some(message.to_owned()),
+        truncated: false,
+        steps: vec![TraceStep {
+            index: 0,
+            node_id: None,
+            kind: step_kind,
+            label: step_label,
+            status: TraceStepStatus::Error,
+            branch: None,
+            started_offset_us: 0,
+            duration_us,
+            input,
+            output: None,
+            error: Some(message.to_owned()),
+        }],
+    };
+    match state
+        .dependencies
+        .document_repository
+        .record_automation_trace(due.document_id, due.author_id, &due.automation_id, &trace)
+        .await
+    {
+        Ok(Some(outcome)) => matches!(
+            publish_outcome(state, due.document_id, outcome),
+            Persisted::Stored(_)
+        ),
+        Ok(None) | Err(RepositoryError::DocumentTrashed) => false,
+        Err(error) => {
+            tracing::warn!(
+                error = &error as &dyn std::error::Error,
+                document_id = %due.document_id,
+                automation = %due.automation_id,
+                "Failed to record a server automation failure trace"
+            );
+            false
+        }
+    }
+}
+
 /// Runs one claimed automation with its author's access, making the
 /// plugin calls it reaches by `catalog`, and relays what it stored. `None`
 /// when its document no longer exists: there is nothing to record.
@@ -250,7 +346,17 @@ pub(super) async fn run_one(
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
 ) -> Option<(AutomationRun, bool)> {
-    run_one_cancellable(state, due, RunTrigger::Schedule, now, catalog, None).await
+    let authorized = AtomicBool::new(false);
+    run_one_cancellable(
+        state,
+        due,
+        RunTrigger::Schedule,
+        now,
+        catalog,
+        None,
+        &authorized,
+    )
+    .await
 }
 
 async fn run_one_cancellable(
@@ -260,7 +366,9 @@ async fn run_one_cancellable(
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
     mut cancel: Option<watch::Receiver<bool>>,
+    authorized: &AtomicBool,
 ) -> Option<(AutomationRun, bool)> {
+    let run_started = Instant::now();
     let failed = |message: String| AutomationRun {
         automation: due.automation_id.clone(),
         name: due.name.clone(),
@@ -277,9 +385,11 @@ async fn run_one_cancellable(
         res = author_access(state, due) => res,
     };
     match access {
-        Ok(AuthorAccess::Writes) => {}
+        Ok(AuthorAccess::Writes) => {
+            authorized.store(true, Ordering::Relaxed);
+        }
         Ok(AuthorAccess::DocumentGone) => return None,
-        // FR-AUTO-022: nothing is written; the next due time tries again.
+        // FR-AUTO-022, FR-AUTO-287: nothing is written; the next due time tries again.
         Ok(AuthorAccess::Refused(reason)) => return Some((failed(reason.to_string()), false)),
         Err(error) => {
             tracing::error!(
@@ -359,7 +469,7 @@ async fn run_one_cancellable(
             Err(error) => return Some((failed(client_message(error)), false)),
         };
         let AutomationResult::NeedsCall { call, part } = run.result else {
-            // Relayed as a command's change is (`FR-AUTO-020`).
+            // Relayed as a command's change is (`FR-AUTO-020`, `FR-AUTO-287`).
             let stored = matches!(
                 publish_outcome(state, due.document_id, outcome),
                 Persisted::Stored(_)
@@ -369,7 +479,24 @@ async fn run_one_cancellable(
         // The run wrote nothing; the call is made with the document free.
         let named = call.display_name(catalog);
         let Some(plugins) = &state.dependencies.plugins else {
-            return Some((failed(format!("{named}: {PLUGINS_OFF}")), false));
+            let message = format!("{named}: {PLUGINS_OFF}");
+            let stored = if is_cancelled(cancel.as_ref()) {
+                return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+            } else {
+                record_server_failure_trace(
+                    state,
+                    due,
+                    trigger,
+                    now,
+                    elapsed_us(run_started),
+                    TraceStepKind::Call,
+                    named,
+                    &message,
+                    call_step_input(catalog, &call),
+                )
+                .await
+            };
+            return Some((failed(message), stored));
         };
         let command = catalog
             .function(&call.installation_id, &call.function)
@@ -379,7 +506,24 @@ async fn run_one_cancellable(
                 .iter()
                 .any(|(made, made_call)| *made == part && *made_call != call)
             {
-                return Some((failed(format!("{named}: {PAGE_CHANGED}")), false));
+                let message = format!("{named}: {PAGE_CHANGED}");
+                let stored = if is_cancelled(cancel.as_ref()) {
+                    return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+                } else {
+                    record_server_failure_trace(
+                        state,
+                        due,
+                        trigger,
+                        now,
+                        elapsed_us(run_started),
+                        TraceStepKind::Call,
+                        named,
+                        &message,
+                        call_step_input(catalog, &call),
+                    )
+                    .await
+                };
+                return Some((failed(message), stored));
             }
             commands.push((part, call.clone()));
         }
@@ -388,14 +532,14 @@ async fn run_one_cancellable(
             automation_id: Some(due.automation_id.clone()),
             document_id: Some(due.document_id.as_uuid()),
         };
-        let answer = match uuid::Uuid::parse_str(&call.installation_id) {
+        let (answer, duration) = match uuid::Uuid::parse_str(&call.installation_id) {
             Ok(installation_uuid) => {
                 tokio::select! {
                     biased;
                     () = wait_cancelled(&mut cancel) => {
                         return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
                     }
-                    res = plugins.call(
+                    res = plugins.call_timed(
                         installation_uuid,
                         &call.function,
                         call.args.clone(),
@@ -403,16 +547,31 @@ async fn run_one_cancellable(
                     ) => res,
                 }
             }
-            Err(_) => Err("this plugin is not installed".to_owned()),
+            Err(_) => (
+                Err("this plugin is not installed".to_owned()),
+                Duration::ZERO,
+            ),
         };
-        answers.insert(call, answer);
+        let duration_us = u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
+        answers.insert_timed(call, answer, duration_us);
     }
-    Some((
-        failed(format!(
-            "a run makes at most {MAX_PLUGIN_CALLS} plugin calls"
-        )),
-        false,
-    ))
+    if is_cancelled(cancel.as_ref()) {
+        return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+    }
+    let message = format!("a run makes at most {MAX_PLUGIN_CALLS} plugin calls");
+    let stored = record_server_failure_trace(
+        state,
+        due,
+        trigger,
+        now,
+        elapsed_us(run_started),
+        TraceStepKind::Call,
+        "Plugin call limit".to_owned(),
+        &message,
+        None,
+    )
+    .await;
+    Some((failed(message), stored))
 }
 
 /// The catalog a tick's runs call plugins by: the one the store holds now,
@@ -459,17 +618,46 @@ async fn run_and_record(
     // A run that panics is recorded as failed, and the tick goes on with
     // the others it claimed (`NFR-AUTO-001`): they were moved on already,
     // so dropping them would skip them a whole interval.
-    let ran = AssertUnwindSafe(run_one_cancellable(
-        state, &due, trigger, now, catalog, cancel,
+    let run_started = Instant::now();
+    let authorized = AtomicBool::new(false);
+    let panic_cancel = cancel.clone();
+    let ran = if let Ok(ran) = AssertUnwindSafe(run_one_cancellable(
+        state,
+        &due,
+        trigger,
+        now,
+        catalog,
+        cancel,
+        &authorized,
     ))
     .catch_unwind()
     .await
-    .unwrap_or_else(|_| {
+    {
+        ran
+    } else {
         tracing::error!(
             document_id = %due.document_id,
             automation = %due.automation_id,
             "An automation run panicked"
         );
+        // FR-AUTO-287: authorized runs that panic record a failed trace in
+        // the CRDT; unauthorized or superseded runs write nothing.
+        let stored = if authorized.load(Ordering::Relaxed) && !is_cancelled(panic_cancel.as_ref()) {
+            record_server_failure_trace(
+                state,
+                &due,
+                trigger,
+                now,
+                elapsed_us(run_started),
+                TraceStepKind::Write,
+                "Execution".to_owned(),
+                STOPPED_UNEXPECTEDLY,
+                None,
+            )
+            .await
+        } else {
+            false
+        };
         Some((
             AutomationRun {
                 automation: due.automation_id.clone(),
@@ -478,9 +666,9 @@ async fn run_and_record(
                     message: STOPPED_UNEXPECTEDLY.to_string(),
                 },
             },
-            false,
+            stored,
         ))
-    });
+    };
     let (run, stored) = ran?;
     let failed = matches!(run.result, AutomationResult::Failed { .. });
     let result = match serde_json::to_value(&run) {

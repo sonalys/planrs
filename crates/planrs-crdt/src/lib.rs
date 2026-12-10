@@ -21,6 +21,7 @@ mod registers;
 mod rich_text_bridge;
 mod shape;
 mod sync;
+mod traces;
 pub mod update_skim;
 
 #[cfg(test)]
@@ -46,6 +47,7 @@ pub use shape::{
 #[cfg(feature = "server")]
 pub use sync::{ClientUpdate, decode_state_vector, decode_update};
 pub use sync::{MAX_ROOTS, update_hash_id, update_id};
+pub use traces::{AUTOMATION_TRACES_ROOT, PreparedAutomationTrace, generate_trace_run_id};
 
 use automations::{EntriesView, Tracked, value_before};
 use blocks::split_field_key;
@@ -155,6 +157,12 @@ pub struct CrdtDocument {
     /// the scheduled ones (DR-0062).
     #[cfg(feature = "server")]
     automations_changed: Arc<AtomicBool>,
+    /// Dedicated CRDT root holding per-run automation execution traces
+    /// (`DR-0096`, `FR-AUTO-284`). Isolated from `structure_changed`,
+    /// `properties_changed`, `automations_changed`, `tracked`, and mentions.
+    automation_traces: MapRef,
+    /// Set whenever `map:automation-traces` changes (`DR-0096`, `NFR-AUTO-004`).
+    traces_changed: Arc<AtomicBool>,
     /// What the transactions since it was last read changed, as the
     /// observers of the properties, the blocks' fields, and the blocks saw
     /// it (DR-0066). A local write leaves it there to be taken in as this
@@ -202,6 +210,11 @@ pub struct CrdtDocument {
     /// unless [`CrdtDocument::enable_update_recording`] turns it on, so the
     /// server never pays for it.
     update_recorder: Option<UpdateRecorder>,
+    /// Temporary per-call recorder active during [`Self::edit_and_encode_delta`],
+    /// preserved across [`Self::rebuild_keeping`] so a failed guarded write
+    /// followed by a failed trace write still captures the trace delta (`DR-0096`).
+    #[cfg(feature = "server")]
+    edit_recorder: Option<UpdateRecorder>,
     /// The page this document is, lower-cased, once
     /// [`CrdtDocument::declare_page`] said so (DR-0068 (l)): its properties
     /// are read by id while it holds no `source`
@@ -276,6 +289,14 @@ impl CrdtDocument {
             let observed_automations = automations_changed.clone();
             automations.observe_deep("automations_changed", move |_txn, _events| {
                 observed_automations.store(true, Ordering::Relaxed);
+            });
+        }
+        let automation_traces = doc.get_or_insert_map(AUTOMATION_TRACES_ROOT);
+        let traces_changed = Arc::new(AtomicBool::new(false));
+        {
+            let observed_traces = traces_changed.clone();
+            automation_traces.observe_deep("traces_changed", move |_txn, _events| {
+                observed_traces.store(true, Ordering::Relaxed);
             });
         }
         let structure_changed = Arc::new(AtomicBool::new(false));
@@ -440,6 +461,8 @@ impl CrdtDocument {
             automations,
             #[cfg(feature = "server")]
             automations_changed,
+            automation_traces,
+            traces_changed,
             tracked,
             local_changes: LocalChanges::default(),
             entries_view: None,
@@ -450,6 +473,8 @@ impl CrdtDocument {
             #[cfg(feature = "server")]
             section_changes,
             update_recorder: None,
+            #[cfg(feature = "server")]
+            edit_recorder: None,
             page: None,
             property_view: None,
             label_view: None,
@@ -460,7 +485,18 @@ impl CrdtDocument {
     /// document's own encoded state, so it integrates as it did there,
     /// pending data included.
     pub fn rebuild(state: &[u8]) -> Self {
-        let mut document = Self::new();
+        Self::rebuild_with_doc(Self::new(), state)
+    }
+
+    /// Rebuilds a document from `state` while preserving `client_id` so an
+    /// in-place rollback (`rebuild_keeping` / `discard_failed_write`) never
+    /// changes the document's Yrs client identity mid-edit (`NFR-RELIABILITY-018`,
+    /// `FR-COLLAB-024`).
+    pub(crate) fn rebuild_with_client_id(state: &[u8], client_id: u64) -> Self {
+        Self::rebuild_with_doc(Self::with_doc(Doc::with_client_id(client_id)), state)
+    }
+
+    fn rebuild_with_doc(mut document: Self, state: &[u8]) -> Self {
         let applied = document.apply_update_unchecked(state);
         #[cfg(feature = "server")]
         if let Err(error) = applied {
@@ -469,6 +505,7 @@ impl CrdtDocument {
         #[cfg(not(feature = "server"))]
         let _ = applied;
         document.structure_changed.store(false, Ordering::Relaxed);
+        document.traces_changed.store(false, Ordering::Relaxed);
         #[cfg(feature = "server")]
         document.take_section_changes();
         // Its state is no write of this copy's.

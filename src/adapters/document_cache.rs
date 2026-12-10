@@ -20,7 +20,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use planrs_automation::Answers;
+use planrs_automation::{Answers, AutomationTrace};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
@@ -339,6 +339,13 @@ enum Change<'a> {
         now: i64,
         plugins: Answers<'a>,
     },
+    /// Recording an execution trace into `map:automation-traces` for an
+    /// authorized server run that failed outside `run_*_automation_with`
+    /// (`DR-0096`, `FR-AUTO-287`).
+    RecordAutomationTrace {
+        automation_id: &'a str,
+        trace: &'a AutomationTrace,
+    },
 }
 
 /// A [`Change`] ready to make: an update decoded and checked.
@@ -350,6 +357,10 @@ enum Checked<'a> {
         trigger: AutomationTrigger<'a>,
         now: i64,
         plugins: Answers<'a>,
+    },
+    RecordAutomationTrace {
+        automation_id: &'a str,
+        trace: &'a AutomationTrace,
     },
 }
 
@@ -396,10 +407,10 @@ fn edit(document: &mut CrdtDocument, command: &DocumentCommand) -> RepositoryRes
 
 /// Runs the scheduled automation `id` on `document`, as [`edit`] makes a
 /// command: under the document's own CRDT client, with `delta` holding only
-/// what the run wrote (`FR-AUTO-020`). A run that wrote nothing, because a
-/// condition did not hold, it failed, or every value was already there,
-/// leaves `document` as it was, as does one that stopped at a plugin call
-/// it has no answer for (DR-0073).
+/// what the run wrote (`FR-AUTO-020`, `FR-AUTO-287`). A terminal run records
+/// its execution trace in `map:automation-traces` in the same delta; a run
+/// that stopped at a plugin call it has no answer for leaves `document` as it
+/// was (DR-0073).
 fn run_automation(
     document: &mut CrdtDocument,
     id: &str,
@@ -431,6 +442,36 @@ fn run_automation(
             Made::Refused(RepositoryError::InvalidCommand(error.to_string())),
             None,
         )),
+        (Err(error), Some(_)) => Err(RepositoryError::InvalidCommand(error.to_string())),
+    }
+}
+
+/// Records `trace` into `map:automation-traces` for `automation_id` on
+/// `document` under the server's CRDT client (`DR-0096`, `FR-AUTO-287`).
+/// Writes nothing if `automation_id` was removed from the document
+/// (`FR-AUTO-285`).
+fn record_automation_trace(
+    document: &mut CrdtDocument,
+    automation_id: &str,
+    trace: &AutomationTrace,
+) -> RepositoryResult<Made> {
+    if !document
+        .automations()
+        .iter()
+        .any(|(id, _)| id == automation_id)
+    {
+        return Ok(Made::Unchanged);
+    }
+    match document.edit_and_encode_delta(|document| {
+        document
+            .record_automation_trace(automation_id, trace)
+            .map(drop)
+    }) {
+        (Ok(()), Some(delta)) => applied(document, delta).map(Made::Changed),
+        (Ok(()), None) => Ok(Made::Unchanged),
+        (Err(error), None) => Ok(Made::Refused(RepositoryError::InvalidCommand(
+            error.to_string(),
+        ))),
         (Err(error), Some(_)) => Err(RepositoryError::InvalidCommand(error.to_string())),
     }
 }
@@ -780,7 +821,29 @@ impl<S: DocumentStore> DocumentCache<S> {
         .await
     }
 
-    /// The body of `append_update`, `apply_command`, and `run_automation`.
+    /// Records `trace` into `map:automation-traces` on the cached document
+    /// under the server's CRDT client as `actor_id` (`DR-0096`, `FR-AUTO-287`).
+    pub(crate) async fn record_automation_trace(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        automation_id: &str,
+        trace: &AutomationTrace,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        self.append(
+            id,
+            actor_id,
+            Change::RecordAutomationTrace {
+                automation_id,
+                trace,
+            },
+        )
+        .await
+        .map(|outcome| outcome.map(|(outcome, _)| outcome))
+    }
+
+    /// The body of `append_update`, `apply_command`, `run_automation`, and
+    /// `record_automation_trace`.
     async fn append(
         &self,
         id: DocumentId,
@@ -866,6 +929,13 @@ impl<S: DocumentStore> DocumentCache<S> {
                     now,
                     plugins,
                 },
+                Change::RecordAutomationTrace {
+                    automation_id,
+                    trace,
+                } => Checked::RecordAutomationTrace {
+                    automation_id,
+                    trace,
+                },
             };
             if !matches!(change, Checked::Update(_)) {
                 // The server's own edit is made under the cached copy's
@@ -906,6 +976,10 @@ impl<S: DocumentStore> DocumentCache<S> {
                     run = ran;
                     made
                 }
+                Checked::RecordAutomationTrace {
+                    automation_id,
+                    trace,
+                } => record_automation_trace(&mut entry.document, automation_id, trace)?,
             };
             match made {
                 Made::Changed(applied) => {

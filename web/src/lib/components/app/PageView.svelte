@@ -18,7 +18,10 @@
     handleArrangePointerUp,
     noteArrangeTarget,
   } from '@/lib/app/page/arrange.svelte'
-  import { openAutomations } from '@/lib/app/automations/automations.svelte'
+  import {
+    anyPageAutomationErrored,
+    openAutomations,
+  } from '@/lib/app/automations/automations.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import { connectionState } from '@/lib/app/core/connection.svelte'
   import { dialogsState, openContextMenu } from '@/lib/app/core/dialogs.svelte'
@@ -128,6 +131,9 @@
       selectedOfflineStatus={offlineState.selectedOfflineStatus}
       offlineMenuOpen={dialogsState.contextMenu?.target.kind === 'offline-page'}
       bulkBusy={sidebarActionsState.bulkBusy}
+      automationsErrored={Boolean(
+        !documentsState.selectedDeletedAt && anyPageAutomationErrored(),
+      )}
       onsharepage={shareCurrentPage}
       onopenautomations={openAutomations}
       oncopypagelink={copyPageLink}

@@ -2,23 +2,28 @@ import { type LocalChanges, onLocalChanges } from '@/lib/api/automationReports'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
 import { addsNothing } from '@/lib/api/socket'
 import {
+  applyAutomationWritesWithTrace,
+  type AutomationWrite,
   errorText,
   parseSnapshot,
   readBlock,
   readBlocksInside,
+  recordAutomationTrace,
+  type RunAutomationReport,
   runAutomation,
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import {
   type Automation,
+  type AutomationTrace,
   handleSlots,
   hasRules,
   locationLabels,
   normalizeConcurrencyPolicy,
   parseAutomations,
-  type RuleRun,
   type Slot,
   slotsAt,
+  type TraceTriggerKind,
   usesOtherDocuments,
 } from '@/lib/models/automations/automations'
 import { isEntryBlock } from '@/lib/models/page/blockFields'
@@ -35,6 +40,7 @@ import { showError, showNotice } from '@/lib/app/core/notices.svelte'
 import {
   pageDocumentState,
   refreshSnapshot,
+  sendPageTraceUpdate,
   sendPageUpdate,
 } from '@/lib/app/page/pageDocument.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
@@ -52,23 +58,7 @@ import { tableDataState } from '@/lib/app/page/tableData.svelte'
  * writes runs nothing more (FR-AUTO-013).
  */
 
-interface Write {
-  document?: string
-  /** A block of the page whose field `property` is (DR-0066), or checklist when `append_entry` is true. */
-  block?: string
-  property: string
-  value: unknown
-  /** When true, appends a new entry object (`{ label, checked }`) to the checklist `block` (`FR-AUTO-238`). */
-  append_entry?: boolean
-}
-
-type Report =
-  | { outcome: 'ran'; writes: Write[] }
-  /** One stored with rules, by rule (DR-0071, FR-AUTO-202). */
-  | { outcome: 'rules'; rules: RuleRun[]; writes: Write[] }
-  | { outcome: 'skipped'; condition: number }
-  | { outcome: 'idle' }
-  | { outcome: 'failed'; problems: Array<{ message: string }> }
+type Write = AutomationWrite
 
 /** The most items a list holds in a run (the core's `MAX_MEMBERS`). */
 const MAX_MEMBERS = 1_000
@@ -309,46 +299,187 @@ function storedAt(copy: WasmCrdtDocument, writes: readonly Write[]): string[] {
   })
 }
 
+function triggerKindFor(definition: Automation): TraceTriggerKind {
+  if (hasRules(definition) && definition.rules?.length === 1) {
+    const first = definition.rules[0]
+    if (
+      isRecord(first) &&
+      (typeof first.on !== 'string' ||
+        first.on.trim() === '' ||
+        first.on.trim() === '<expression v="1"/>')
+    ) {
+      return 'formula'
+    }
+  }
+  return 'change'
+}
+
+function makeFailedClientTrace(
+  automationId: string,
+  definition: Automation,
+  startedAtMs: number,
+  durationUs: number,
+  errorMessage: string,
+  baseTrace?: AutomationTrace,
+): AutomationTrace {
+  if (baseTrace) {
+    const steps = [...baseTrace.steps]
+    const totalUs = Math.max(baseTrace.duration_us, Math.max(0, durationUs))
+    steps.push({
+      index: steps.length,
+      kind: 'write',
+      label: 'Apply writes',
+      status: 'error',
+      started_offset_us: baseTrace.duration_us,
+      duration_us: Math.max(0, totalUs - baseTrace.duration_us),
+      error: errorMessage,
+    })
+    return {
+      ...baseTrace,
+      automation_id: automationId,
+      origin: 'client',
+      status: 'failed',
+      duration_us: totalUs,
+      error: errorMessage,
+      steps,
+    }
+  }
+  return {
+    v: 1,
+    run_id: '',
+    automation_id: automationId,
+    origin: 'client',
+    trigger_kind: triggerKindFor(definition),
+    status: 'failed',
+    started_at: startedAtMs,
+    duration_us: Math.max(0, durationUs),
+    error: errorMessage,
+    steps: [],
+  }
+}
+
+/**
+ * Persists a client-origin execution trace into `map:automation-traces` on the
+ * owning page's CRDT (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-286`). Never records
+ * when the run was aborted (`FR-AUTO-274`) or the owning page is not writable.
+ */
+async function persistClientTrace(
+  pageId: string,
+  automationId: string,
+  trace: AutomationTrace,
+  isAborted: () => boolean,
+): Promise<void> {
+  if (isAborted()) return
+  const normalized: AutomationTrace = {
+    ...trace,
+    automation_id: automationId,
+    origin: 'client',
+  }
+  if (routingState.selectedId === pageId) {
+    const crdt = pageDocumentState.crdt
+    if (!crdt || !isPageWritable()) return
+    const update = recordAutomationTrace(crdt, automationId, normalized)
+    if (!addsNothing(update)) sendPageTraceUpdate(update)
+    return
+  }
+  if (!canWriteLocally(pageId as DocumentId)) return
+  try {
+    await withDocumentSocket(pageId as DocumentId, (copy, socket) => {
+      if (isAborted()) return
+      const update = recordAutomationTrace(copy, automationId, normalized)
+      if (!addsNothing(update)) socket.sendUpdate(update)
+    })
+  } catch {
+    // Best-effort when the owning page was closed and its socket is unavailable.
+  }
+}
+
 /**
  * Writes a document's part of a run in one update of its copy; answers
  * the writes that changed a value (FR-AUTO-034: a value already as
  * written, or an entry's label already showing the text, is not told).
+ * When `atomicTrace` is provided for the owning `pageId`, writes and trace
+ * recording are committed atomically in a single CRDT update (`FR-AUTO-286`).
  */
 async function writeDocument(
   pageId: string,
   document: string,
   writes: Write[],
   isAborted: () => boolean = () => false,
-): Promise<Write[]> {
-  if (isAborted()) return []
-  const json = JSON.stringify(
-    writes.map(({ block, property, value, append_entry }) => ({
-      ...(block ? { block } : {}),
-      property,
-      value,
-      ...(append_entry ? { append_entry } : {}),
-    })),
-  )
+  atomicTrace?: { automationId: string; trace: AutomationTrace },
+): Promise<{ changed: Write[]; recordedTrace: boolean; skipped?: boolean }> {
+  if (isAborted()) return { changed: [], recordedTrace: false, skipped: true }
+  const payload = writes.map(({ block, property, value, append_entry }) => ({
+    ...(block ? { block } : {}),
+    property,
+    value,
+    ...(append_entry ? { append_entry } : {}),
+  }))
+  const json = JSON.stringify(payload)
   const apply = (
     copy: WasmCrdtDocument,
-  ): { update: Uint8Array; changed: Write[] } => {
+    withTrace?: { automationId: string; trace: AutomationTrace },
+  ): { update: Uint8Array; changed: Write[]; recordedTrace: boolean } => {
     const before = storedAt(copy, writes)
-    const update = copy.applyAutomationWrites(json)
-    if (addsNothing(update)) return { update, changed: [] }
+    const update = withTrace
+      ? applyAutomationWritesWithTrace(
+          copy,
+          payload,
+          withTrace.automationId,
+          {
+            ...withTrace.trace,
+            automation_id: withTrace.automationId,
+            origin: 'client',
+          },
+        )
+      : copy.applyAutomationWrites(json)
+    if (addsNothing(update)) {
+      return { update, changed: [], recordedTrace: Boolean(withTrace) }
+    }
     const after = storedAt(copy, writes)
     return {
       update,
       changed: writes.filter((_, index) => after[index] !== before[index]),
+      recordedTrace: Boolean(withTrace),
     }
   }
   const crdt = pageDocumentState.crdt
-  if (document === pageId) {
-    if (isAborted() || !crdt || routingState.selectedId !== pageId) return []
-    const { update, changed } = apply(crdt)
-    if (addsNothing(update)) return []
+  if (document === pageId && routingState.selectedId === pageId) {
+    if (isAborted() || !crdt) {
+      return { changed: [], recordedTrace: false, skipped: true }
+    }
+    const traceToApply =
+      atomicTrace && isPageWritable() ? atomicTrace : undefined
+    const { update, changed, recordedTrace } = apply(crdt, traceToApply)
+    if (addsNothing(update)) return { changed: [], recordedTrace }
     sendPageUpdate(update)
-    refreshSnapshot()
-    return changed
+    if (changed.length > 0 || !traceToApply) refreshSnapshot()
+    return { changed, recordedTrace }
+  }
+  if (document === pageId) {
+    // User navigated away from the owning page mid-run (`FR-AUTO-286`): apply
+    // owning-page writes + atomic trace via a short-lived socket when writable,
+    // or skip both rather than recording a `status: 'ran'` trace without writes.
+    if (isAborted() || !canWriteLocally(pageId as DocumentId)) {
+      return { changed: [], recordedTrace: false, skipped: true }
+    }
+    let changed: Write[] = []
+    let recordedTrace = false
+    await withDocumentSocket(pageId as DocumentId, (copy, socket) => {
+      if (isAborted()) return
+      const applied = apply(copy, atomicTrace)
+      if (addsNothing(applied.update)) {
+        recordedTrace = applied.recordedTrace
+        return
+      }
+      socket.sendUpdate(applied.update)
+      changed = applied.changed
+      recordedTrace = applied.recordedTrace
+    })
+    if (isAborted()) {
+      return { changed: [], recordedTrace: false, skipped: true }
+    }
+    return { changed, recordedTrace }
   }
   let changed: Write[] = []
   await withDocumentSocket(document as DocumentId, (copy, socket) => {
@@ -358,7 +489,9 @@ async function writeDocument(
     socket.sendUpdate(applied.update)
     changed = applied.changed
   })
-  if (isAborted() || changed.length === 0) return []
+  if (isAborted() || changed.length === 0) {
+    return { changed: [], recordedTrace: false }
+  }
   // A table shows its cells from what it last read: show the new ones now.
   const shown = tableDataState.tableDocValues[document as DocumentId]
   if (shown) {
@@ -372,7 +505,7 @@ async function writeDocument(
       [document]: next,
     }
   }
-  return changed
+  return { changed, recordedTrace: false }
 }
 
 /** Every value an automation reads: its variables', and its lists' members' now and before. */
@@ -562,11 +695,20 @@ function resolvedOrNone(automation: Automation): Automation | null {
 
 async function run(
   pageId: string,
+  automationId: string,
   definition: Automation,
   changed: { document: string; changes: LocalChanges },
   isAborted: () => boolean = () => false,
 ): Promise<void> {
   if (isAborted()) return
+  const startedAtMs = Date.now()
+  const startedPerfMs =
+    typeof performance !== 'undefined' ? performance.now() : startedAtMs
+  const elapsedUs = (): number => {
+    const now =
+      typeof performance !== 'undefined' ? performance.now() : Date.now()
+    return Math.max(0, Math.round((now - startedPerfMs) * 1_000))
+  }
   const name = definition.name || 'An automation'
   // DR-0074 package E4a: one stored with rules runs by the values its page
   // resolves for it, named as the app names them; it gathers them as one
@@ -593,7 +735,20 @@ async function run(
   })
   if (isAborted()) return
   if (readError) {
-    showError(`Automation “${name}” failed: ${errorText(readError)}`)
+    const msg = errorText(readError)
+    showError(`Automation “${name}” failed: ${msg}`)
+    await persistClientTrace(
+      pageId,
+      automationId,
+      makeFailedClientTrace(
+        automationId,
+        definition,
+        startedAtMs,
+        elapsedUs(),
+        msg,
+      ),
+      isAborted,
+    )
     return
   }
   const { handles, labels } = automationValuesFor(definition, pageId, false)
@@ -602,7 +757,20 @@ async function run(
     automation = resolvedForRun(definition, pageId, handles)
   } catch (error) {
     if (!isAborted()) {
-      showError(`Automation “${name}” failed: ${errorText(error)}`)
+      const msg = errorText(error)
+      showError(`Automation “${name}” failed: ${msg}`)
+      await persistClientTrace(
+        pageId,
+        automationId,
+        makeFailedClientTrace(
+          automationId,
+          definition,
+          startedAtMs,
+          elapsedUs(),
+          msg,
+        ),
+        isAborted,
+      )
     }
     return
   }
@@ -617,6 +785,18 @@ async function run(
   if (problem) {
     if (!isAborted()) {
       showError(`Automation “${name}” failed: ${problem}`)
+      await persistClientTrace(
+        pageId,
+        automationId,
+        makeFailedClientTrace(
+          automationId,
+          definition,
+          startedAtMs,
+          elapsedUs(),
+          problem,
+        ),
+        isAborted,
+      )
     }
     return
   }
@@ -718,14 +898,32 @@ async function run(
         JSON.stringify(handles),
         JSON.stringify(labels),
       ),
-    ) as Report
+    ) as RunAutomationReport
     if (isAborted()) return
     // Idle: the change touched a watched value and fired no trigger (a
     // list that only lost an item, watched for getting one).
-    if (report.outcome === 'skipped' || report.outcome === 'idle') return
+    if (report.outcome === 'idle') return
+    if (report.outcome === 'skipped') {
+      if (report.trace) {
+        await persistClientTrace(pageId, automationId, report.trace, isAborted)
+      }
+      return
+    }
     if (report.outcome === 'failed') {
-      showError(
-        `Automation “${name}” failed: ${report.problems.map((problem) => problem.message).join('; ')}`,
+      const msg = report.problems.map((problem) => problem.message).join('; ')
+      showError(`Automation “${name}” failed: ${msg}`)
+      await persistClientTrace(
+        pageId,
+        automationId,
+        report.trace ??
+          makeFailedClientTrace(
+            automationId,
+            definition,
+            startedAtMs,
+            elapsedUs(),
+            msg,
+          ),
+        isAborted,
       )
       return
     }
@@ -734,34 +932,86 @@ async function run(
       const document = write.document ?? pageId
       byDocument.set(document, [...(byDocument.get(document) ?? []), write])
     }
+    // Order other documents before `pageId` so `pageId`'s writes and trace can
+    // commit atomically in a single CRDT update via `applyAutomationWritesWithTrace`
+    // only after external writes succeed (`FR-AUTO-286`).
+    const orderedEntries: Array<[string, Write[]]> = [
+      ...[...byDocument.entries()].filter(([doc]) => doc !== pageId),
+      ...(byDocument.has(pageId)
+        ? [[pageId, byDocument.get(pageId) as Write[]] as [string, Write[]]]
+        : []),
+    ]
     // FR-AUTO-034: only what changed is told. Each document is written by
     // an update of its own: one that fails after others were written
     // leaves them, and says so (FR-AUTO-083).
     const written: Write[] = []
+    let traceRecorded = false
+    let owningWriteSkipped = false
     const changedLabels = (): string =>
       written.map((write) => writeLabel(automation, members, write)).join(', ')
-    for (const [document, writes] of byDocument) {
+    for (const [document, writes] of orderedEntries) {
       if (isAborted()) return
       try {
-        written.push(
-          ...(await writeDocument(pageId, document, writes, isAborted)),
+        const atomicTrace =
+          document === pageId && report.trace
+            ? { automationId, trace: report.trace }
+            : undefined
+        const result = await writeDocument(
+          pageId,
+          document,
+          writes,
+          isAborted,
+          atomicTrace,
         )
+        written.push(...result.changed)
+        if (result.recordedTrace) traceRecorded = true
+        if (document === pageId && result.skipped) owningWriteSkipped = true
       } catch (error) {
         if (isAborted()) return
+        const msg = errorText(error)
         showError(
           written.length > 0
-            ? `Automation “${name}” failed after it changed ${changedLabels()}: ${errorText(error)}`
-            : `Automation “${name}” failed: ${errorText(error)}`,
+            ? `Automation “${name}” failed after it changed ${changedLabels()}: ${msg}`
+            : `Automation “${name}” failed: ${msg}`,
+        )
+        await persistClientTrace(
+          pageId,
+          automationId,
+          makeFailedClientTrace(
+            automationId,
+            definition,
+            startedAtMs,
+            elapsedUs(),
+            msg,
+            report.trace,
+          ),
+          isAborted,
         )
         return
       }
     }
     if (isAborted()) return
+    if (!traceRecorded && !owningWriteSkipped && report.trace) {
+      await persistClientTrace(pageId, automationId, report.trace, isAborted)
+    }
     if (written.length > 0)
       showNotice(`Automation “${name}” changed ${changedLabels()}`)
   } catch (error) {
     if (!isAborted()) {
-      showError(`Automation “${name}” failed: ${errorText(error)}`)
+      const msg = errorText(error)
+      showError(`Automation “${name}” failed: ${msg}`)
+      await persistClientTrace(
+        pageId,
+        automationId,
+        makeFailedClientTrace(
+          automationId,
+          definition,
+          startedAtMs,
+          elapsedUs(),
+          msg,
+        ),
+        isAborted,
+      )
     }
   }
 }
@@ -811,7 +1061,7 @@ export function runAutomationsWatching(
       continue
     }
     if (policy === 'parallel') {
-      track(run(pageId, item.automation, { document, changes }))
+      track(run(pageId, item.id, item.automation, { document, changes }))
       continue
     }
     // `abort_previous`: bump generation so any earlier in-flight run stops
@@ -822,6 +1072,7 @@ export function runAutomationsWatching(
     track(
       run(
         pageId,
+        item.id,
         item.automation,
         { document, changes },
         () => abortGeneration.get(key) !== generation,
@@ -834,8 +1085,8 @@ export function runAutomationsWatching(
     // it wrote (FR-AUTO-010), and after every run a change before this one
     // started: two changes in a row never read the same values.
     const next = singleQueue.then(async () => {
-      for (const { automation } of singleFired) {
-        await run(pageId, automation, { document, changes })
+      for (const { id, automation } of singleFired) {
+        await run(pageId, id, automation, { document, changes })
       }
     })
     singleQueue = next

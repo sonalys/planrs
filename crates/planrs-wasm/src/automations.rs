@@ -262,7 +262,12 @@ pub fn run_automation(
         reason = "milliseconds since the epoch fit an i64 for millions of years"
     )]
     let now = now as i64;
-    let report = match planrs_automation::run_in(
+    let mut names = planrs_automation::labels_of(&automation);
+    names.extend(labels);
+    let clock = crate::monotonic_now_us;
+    let trigger_kind = planrs_automation::trigger_kind_for(&automation, &fired);
+    let run_id = planrs_crdt::generate_trace_run_id(now).unwrap_or_default();
+    let report = match planrs_automation::run_in_traced(
         &automation,
         &values,
         &previous,
@@ -270,14 +275,58 @@ pub fn run_automation(
         &before,
         &fired,
         now,
+        Some(&clock),
+        Some(&names),
     ) {
-        Ok(outcome) => serde_json::to_value(outcome).map_err(js_error)?,
-        Err(failure) => {
-            let mut names = planrs_automation::labels_of(&automation);
-            names.extend(labels);
+        Ok(traced) => {
+            let status = planrs_automation::status_for_outcome(&traced.outcome);
+            let mut trace = planrs_automation::AutomationTrace {
+                v: planrs_automation::TRACE_SCHEMA_VERSION,
+                run_id,
+                automation_id: String::new(),
+                origin: planrs_automation::TraceOrigin::Client,
+                trigger_kind,
+                status,
+                started_at: now,
+                duration_us: traced.duration_us,
+                error: None,
+                truncated: traced.truncated,
+                steps: traced.steps,
+            };
+            planrs_automation::normalize_trace(&mut trace);
+            let mut value = serde_json::to_value(traced.outcome).map_err(js_error)?;
+            if let serde_json::Value::Object(ref mut map) = value {
+                map.insert(
+                    "trace".to_owned(),
+                    serde_json::to_value(&trace).map_err(js_error)?,
+                );
+            }
+            value
+        }
+        Err(traced) => {
+            let problems = planrs_automation::labelled_problems(traced.failure.problems, &names);
+            let error_msg = planrs_automation::Failure {
+                problems: problems.clone(),
+            }
+            .to_string();
+            let mut trace = planrs_automation::AutomationTrace {
+                v: planrs_automation::TRACE_SCHEMA_VERSION,
+                run_id,
+                automation_id: String::new(),
+                origin: planrs_automation::TraceOrigin::Client,
+                trigger_kind,
+                status: planrs_automation::TraceStatus::Failed,
+                started_at: now,
+                duration_us: traced.duration_us,
+                error: Some(error_msg),
+                truncated: traced.truncated,
+                steps: traced.steps,
+            };
+            planrs_automation::normalize_trace(&mut trace);
             serde_json::json!({
                 "outcome": "failed",
-                "problems": planrs_automation::labelled_problems(failure.problems, &names),
+                "problems": problems,
+                "trace": trace,
             })
         }
     };

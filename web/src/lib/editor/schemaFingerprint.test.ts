@@ -82,6 +82,17 @@ describe('editor schema fingerprint', () => {
     expect(fingerprint(4)).toBe(fingerprint(3))
   })
 
+  // FR-WS-017, DR-0096 (FR-AUTO-284, FR-AUTO-289): wire 8 added the
+  // `map:automation-traces` CRDT root and optional shape-2 trace metadata
+  // (`RuleAction::Let`, `TraceMeta`, traced boolean condition trees), not an
+  // editor schema change, so its entry carries the fingerprint wire 7 recorded.
+  it('records the layout bump of wire 8 with an unchanged schema', () => {
+    const fingerprint = (wire: number) =>
+      entries.find((entry) => entry.wire === wire)?.fingerprint
+    expect(fingerprint(8)).toBeDefined()
+    expect(fingerprint(8)).toBe(fingerprint(7))
+  })
+
   // FR-WS-016
   it('describes the schema without depending on extension order', () => {
     const description = JSON.parse(editorSchemaDescription())

@@ -13,6 +13,10 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  import {
+    formatTraceDuration,
+    type TraceStepStatus,
+  } from '@/lib/models/automations/automations'
   import { compactTypeLabel, flowTypeLabel, type NodePort } from '@/lib/models/automations/flowGraph'
   import {
     GATE_HEADER_HEIGHT,
@@ -69,6 +73,11 @@
     collisionText?: string | null
     remoteSelectors?: readonly FlowRemoteSelector[]
     remoteEditingInside?: readonly FlowRemoteSelector[]
+    traceActive?: boolean
+    traceVisited?: boolean
+    traceStatus?: TraceStepStatus | null
+    traceDurationUs?: number | null
+    traceFocused?: boolean
     onselect: (id: string) => void
     /** Opens and focuses the node's Inspector controls via keyboard (`Enter` / `F2`; `FR-AUTO-270`). */
     onedit?: (id: string) => void
@@ -122,6 +131,11 @@
     collisionText = null,
     remoteSelectors = [],
     remoteEditingInside = [],
+    traceActive = false,
+    traceVisited = false,
+    traceStatus = null,
+    traceDurationUs = null,
+    traceFocused = false,
     onselect,
     onedit,
     onopenmap,
@@ -157,6 +171,14 @@
     }
     if (isMapList && !canOpenMap && openMapDisabledHint) {
       parts.push(openMapDisabledHint)
+    }
+    if (traceActive) {
+      if (traceStatus === 'error') parts.push('Trace failed')
+      else if (traceStatus === 'skipped') parts.push('Trace skipped')
+      else if (traceVisited) parts.push('Visited in trace')
+      if (traceDurationUs !== null) {
+        parts.push(`Duration ${formatTraceDuration(traceDurationUs)}`)
+      }
     }
     return parts.join('. ')
   })
@@ -269,10 +291,19 @@
   class:error-focused={errorFocused}
   class:collision={Boolean(collisionText)}
   class:remote-selected={remoteSelectors.length > 0}
+  class:trace-visited={traceActive && traceVisited}
+  class:trace-dimmed={traceActive && !traceVisited}
+  class:trace-ok={traceActive && traceStatus === 'ok'}
+  class:trace-error={traceActive && traceStatus === 'error'}
+  class:trace-skipped={traceActive && traceStatus === 'skipped'}
+  class:trace-focused={traceActive && traceFocused}
   data-node-id={id}
   data-category={category}
   data-anchor={anchor ?? undefined}
   data-value-type={valueTypeName ?? undefined}
+  data-trace-status={traceActive
+    ? (traceStatus ?? (traceVisited ? 'visited' : 'unvisited'))
+    : undefined}
   role="gridcell"
   tabindex={focused ? 0 : -1}
   aria-selected={selected ? 'true' : 'false'}
@@ -312,6 +343,31 @@
   onkeydown={handleKeyDown}
   onkeyup={handleKeyUp}
 >
+  {#if traceActive && (traceDurationUs !== null || traceStatus !== null)}
+    <span
+      class="flow-trace-badge"
+      data-status={traceStatus ?? 'ok'}
+      aria-hidden="true"
+    >
+      {#if traceStatus === 'error'}
+        <Icon name="alert-circle" size={10} />
+      {:else if traceStatus === 'skipped'}
+        <Icon name="clock" size={10} />
+      {:else}
+        <Icon name="check" size={10} />
+      {/if}
+      <span>
+        {traceDurationUs !== null
+          ? formatTraceDuration(traceDurationUs)
+          : traceStatus === 'error'
+            ? 'Error'
+            : traceStatus === 'skipped'
+              ? 'Skipped'
+              : 'Ran'}
+      </span>
+    </span>
+  {/if}
+
   {#if remoteSelectors.length > 0}
     {#each remoteSelectors as selector, ring (selector.clientId)}
       <span

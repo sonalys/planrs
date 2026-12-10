@@ -9,6 +9,9 @@
 
 import type { ExpressionValues } from './expressionValues'
 import {
+  type ConditionExpr,
+  flattenConditionExprToXml,
+  isConditionExprNode,
   normalizeConcurrencyPolicy,
   type PluginCatalog,
 } from './automations'
@@ -51,6 +54,135 @@ import {
   importRuleConditions,
   type ImportRuleCtx,
 } from './flowSlotDecoder'
+
+function unwrapExprInner(xml: string): string {
+  const trimmed = xml.trim()
+  if (trimmed === '' || trimmed === '<expression v="1"/>') return ''
+  const match = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(trimmed)
+  return match ? match[1] : trimmed
+}
+
+function needsParensForSubstitution(inner: string): boolean {
+  const s = inner.trim()
+  return (
+    s.startsWith('if ') ||
+    s.includes(' + ') ||
+    s.includes(' - ') ||
+    s.includes(' * ') ||
+    s.includes(' / ') ||
+    s.includes(' &amp;&amp; ') ||
+    s.includes(' || ')
+  )
+}
+
+function expandLetInText(
+  text: string,
+  letBindings: ReadonlyMap<string, string>,
+): string {
+  if (letBindings.size === 0 || text === '') return text
+  let out = ''
+  let i = 0
+  let inTag = false
+  let inQuote: string | null = null
+  while (i < text.length) {
+    const ch = text[i]
+    if (inTag) {
+      out += ch
+      if (ch === '>') inTag = false
+      i += 1
+      continue
+    }
+    if (ch === '<') {
+      inTag = true
+      out += ch
+      i += 1
+      continue
+    }
+    if (inQuote) {
+      out += ch
+      if (ch === '\\' && i + 1 < text.length) {
+        out += text[i + 1]
+        i += 2
+        continue
+      }
+      if (ch === inQuote) inQuote = null
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch
+      out += ch
+      i += 1
+      continue
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i
+      const prev = start > 0 ? text[start - 1] : ''
+      i += 1
+      while (i < text.length && /[A-Za-z0-9_]/.test(text[i])) i += 1
+      const ident = text.slice(start, i)
+      const replacement =
+        prev !== '.' && prev !== '#' ? letBindings.get(ident) : undefined
+      if (replacement !== undefined) {
+        const nextCh = text[i] ?? ''
+        out +=
+          nextCh === '.' && needsParensForSubstitution(replacement)
+            ? `(${replacement})`
+            : replacement
+      } else {
+        out += ident
+      }
+      continue
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+function expandLetInXml(
+  xml: string,
+  letBindings: ReadonlyMap<string, string>,
+): string {
+  if (letBindings.size === 0 || xml === '') return xml
+  const trimmed = xml.trim()
+  const tplMatch =
+    /^<expression\s+v="1"><template>([\s\S]*)<\/template><\/expression>$/.exec(
+      trimmed,
+    )
+  if (tplMatch) {
+    const expanded = tplMatch[1].replace(
+      /<code>([\s\S]*?)<\/code>/g,
+      (_m, body: string) => `<code>${expandLetInText(body, letBindings)}</code>`,
+    )
+    return `<expression v="1"><template>${expanded}</template></expression>`
+  }
+  const codeMatch = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(trimmed)
+  if (!codeMatch) return xml
+  return `<expression v="1">${expandLetInText(codeMatch[1], letBindings)}</expression>`
+}
+
+function expandLetInConditionExpr(
+  expr: ConditionExpr,
+  letBindings: ReadonlyMap<string, string>,
+): ConditionExpr {
+  if (letBindings.size === 0) return expr
+  if (typeof expr === 'string') return expandLetInXml(expr, letBindings)
+  if (!isConditionExprNode(expr)) return expr
+  if (expr.op === 'leaf') {
+    return { ...expr, expr: expandLetInXml(expr.expr, letBindings) }
+  }
+  if (expr.op === 'not') {
+    return {
+      ...expr,
+      item: expandLetInConditionExpr(expr.item, letBindings),
+    }
+  }
+  return {
+    ...expr,
+    items: expr.items.map((item) => expandLetInConditionExpr(item, letBindings)),
+  }
+}
 
 function legacyValueSourceId(
   ruleIndex: number,
@@ -99,8 +231,8 @@ export function hydrateFlowGraph(
     draft.rules.length === 1 &&
     draft.rules[0].on.trim() === '' &&
     draft.rules[0].if.length === 0 &&
-    draft.rules[0].actions.length > 0 &&
-    draft.rules[0].actions.every((a) => a.kind === 'set')
+    draft.rules[0].actions.some((a) => a.kind === 'set') &&
+    draft.rules[0].actions.every((a) => a.kind === 'set' || a.kind === 'let')
 
   let nextNum = 1
   const allocId = (): string => {
@@ -193,9 +325,11 @@ export function hydrateFlowGraph(
     loopBodyIds: string[],
     ruleIndexForLegacy: number | null,
     isTopLevelOfBlock: boolean,
+    outerLetBindings: ReadonlyMap<string, string> = new Map(),
   ): string[] => {
     const firstEntryIds: string[] = []
     let currentConnectors: FlowConnector[] = [...initialConnectors]
+    const letBindings = new Map<string, string>(outerLetBindings)
 
     const wireFromCurrent = (toNodeId: string): void => {
       if (currentConnectors.length === 0) {
@@ -208,6 +342,14 @@ export function hydrateFlowGraph(
     }
 
     actions.forEach((action, actIndex) => {
+      if (action.kind === 'let') {
+        const expanded = expandLetInXml(action.value, letBindings)
+        const inner = unwrapExprInner(expanded).trim()
+        if (action.as.trim() && inner !== '') {
+          letBindings.set(action.as.trim(), inner)
+        }
+        return
+      }
       if (action.kind === 'invoke') {
         const targetFn = importedFns.get(action.function)
         if (targetFn) {
@@ -219,7 +361,9 @@ export function hydrateFlowGraph(
       }
       if (action.kind === 'if') {
         const condRoots = importRuleConditions(
-          action.condition ? [action.condition] : [],
+          action.condition
+            ? [expandLetInConditionExpr(action.condition, letBindings)]
+            : [],
           ctx,
         )
         for (const c of ctx.conditions) nodes[c.id] = c
@@ -244,6 +388,7 @@ export function hydrateFlowGraph(
             loopBodyIds,
             null,
             false,
+            letBindings,
           )
           if (action.elseActions && action.elseActions.length > 0) {
             importActionTree(
@@ -255,6 +400,7 @@ export function hydrateFlowGraph(
               loopBodyIds,
               null,
               false,
+              letBindings,
             )
           }
           return
@@ -277,6 +423,7 @@ export function hydrateFlowGraph(
             loopBodyIds,
             null,
             false,
+            letBindings,
           )
           return
         }
@@ -293,6 +440,7 @@ export function hydrateFlowGraph(
           loopBodyIds,
           null,
           false,
+          letBindings,
         )
         return
       }
@@ -305,7 +453,10 @@ export function hydrateFlowGraph(
         // FR-AUTO-265 (DR-0087): hydrate legacy rule-only `for_each` actions into
         // pure Replace-Only `Map List` -> `Set Value` flows rather than retired
         // inline loop containers.
-        const listSlot = decompileSlotXml(action.list, ctx)
+        const listSlot = decompileSlotXml(
+          expandLetInXml(action.list, letBindings),
+          ctx,
+        )
         const itemName = action.item || 'item'
         const loopCtx: ImportRuleCtx = {
           ...ctx,
@@ -322,8 +473,9 @@ export function hydrateFlowGraph(
         const collectItemSets = (items: readonly RuleActionDraft[]): void => {
           for (const inner of items) {
             if (inner.kind === 'if') {
-              if (!guardConditionXml && inner.condition) {
-                guardConditionXml = inner.condition
+              const condXml = flattenConditionExprToXml(inner.condition)
+              if (!guardConditionXml && condXml) {
+                guardConditionXml = condXml
               }
               collectItemSets(inner.actions)
               continue
@@ -479,7 +631,11 @@ export function hydrateFlowGraph(
         return
       }
       if (action.kind === 'call') {
-        const cn = importCallAction(action, aId, undefined, ctx)
+        const expandedCall =
+          letBindings.size > 0
+            ? { ...action, value: expandLetInXml(action.value, letBindings) }
+            : action
+        const cn = importCallAction(expandedCall, aId, undefined, ctx)
         if (cn.as.trim()) {
           ctx.callAliases.add(cn.as.trim())
           callIdByAlias.set(cn.as.trim(), aId)
@@ -490,6 +646,7 @@ export function hydrateFlowGraph(
         currentConnectors = [{ fromNodeId: aId, fromPortId: 'then' }]
         return
       }
+      const expandedValue = expandLetInXml(action.value, letBindings)
       if (
         action.target &&
         !isItemTarget(action.target) &&
@@ -502,7 +659,7 @@ export function hydrateFlowGraph(
           kind: 'value_source',
           ref: { kind: 'page_value', attrs: { ...action.target } },
           writeOp: action.kind,
-          writeValue: decompileSlotXml(action.value, ctx),
+          writeValue: decompileSlotXml(expandedValue, ctx),
         }
       } else {
         nodes[aId] = {
@@ -511,7 +668,7 @@ export function hydrateFlowGraph(
           pos: { x: 0, y: 0 },
           kind: action.kind,
           target: action.target,
-          value: decompileSlotXml(action.value, ctx),
+          value: decompileSlotXml(expandedValue, ctx),
         }
       }
       wireFromCurrent(aId)

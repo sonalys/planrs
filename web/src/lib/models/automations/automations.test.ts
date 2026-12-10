@@ -553,12 +553,17 @@ describe('automations in the core', () => {
         Date.UTC(2026, 11, 4), '', '{}', '{}',
       ),
     ) as { outcome: string; writes: Array<{ document?: string; property: string; value: unknown }> }
-    expect(report).toEqual({
+    expect(report).toMatchObject({
       outcome: 'ran',
       writes: [
         { property: 'Ticked', value: { type: 'integer', value: 1 } },
         { document: 'e1', property: 'title', value: 'Write spec (done)' },
       ],
+      trace: {
+        v: 1,
+        origin: 'client',
+        status: 'ran',
+      },
     })
 
     page.applyAutomationWrites(JSON.stringify(report.writes.filter((write) => !write.document)))
@@ -752,9 +757,16 @@ describe('automations in the core', () => {
           0, '', '{}', '{}',
         ),
       ) as { outcome: string; writes?: unknown[] }
-    expect(run({ tasks: [own('e1'), own('e2'), own('e3')] })).toEqual({
+    expect(run({ tasks: [own('e1'), own('e2'), own('e3')] })).toMatchObject({
       outcome: 'ran',
-      writes: [{ property: 'Note', value: { type: 'string', value: 'Build & test of 3' } }],
+      writes: [
+        { property: 'Note', value: { type: 'string', value: 'Build & test of 3' } },
+      ],
+      trace: {
+        v: 1,
+        origin: 'client',
+        status: 'ran',
+      },
     })
     // Without the members before, the list lost nothing.
     expect(run({})).toEqual({ outcome: 'idle' })

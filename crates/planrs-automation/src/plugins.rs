@@ -204,12 +204,13 @@ pub struct PluginCall {
 /// or why it failed, as a writer reads it.
 pub type PluginAnswer = Result<Value, String>;
 
-/// The answers a run is given, by call (DR-0073). A run that reaches a call
-/// with no answer stops at it ([`crate::Round::Needs`] says which), writing
-/// nothing; the server makes the call and runs it again.
+/// The answers a run is given, by call (DR-0073, DR-0096). A run that reaches
+/// a call with no answer stops at it ([`crate::Round::Needs`] says which),
+/// writing nothing; the server makes the call, records its duration in
+/// microseconds, and runs it again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginAnswers {
-    answers: Vec<(PluginCall, PluginAnswer)>,
+    answers: Vec<(PluginCall, PluginAnswer, u64)>,
 }
 
 impl PluginAnswers {
@@ -223,15 +224,45 @@ impl PluginAnswers {
     pub fn get(&self, call: &PluginCall) -> Option<&PluginAnswer> {
         self.answers
             .iter()
-            .find(|(made, _)| made == call)
-            .map(|(_, answer)| answer)
+            .find(|(made, _, _)| made == call)
+            .map(|(_, answer, _)| answer)
     }
 
-    /// Keeps the answer to `call`, replacing one kept before.
+    /// The answer to `call` together with its measured server execution
+    /// duration in microseconds (`DR-0096`).
+    #[must_use]
+    pub fn get_timed(&self, call: &PluginCall) -> Option<(&PluginAnswer, u64)> {
+        self.answers
+            .iter()
+            .find(|(made, _, _)| made == call)
+            .map(|(_, answer, duration_us)| (answer, *duration_us))
+    }
+
+    /// The measured server execution duration in microseconds for `call`, if
+    /// it was made (`DR-0096`).
+    #[must_use]
+    pub fn duration_us(&self, call: &PluginCall) -> Option<u64> {
+        self.answers
+            .iter()
+            .find(|(made, _, _)| made == call)
+            .map(|(_, _, duration_us)| *duration_us)
+    }
+
+    /// Keeps the answer to `call`, replacing one kept before (zero recorded
+    /// duration; see [`Self::insert_timed`] to record measured server latency).
     pub fn insert(&mut self, call: PluginCall, answer: PluginAnswer) {
-        match self.answers.iter_mut().find(|(made, _)| *made == call) {
-            Some((_, kept)) => *kept = answer,
-            None => self.answers.push((call, answer)),
+        self.insert_timed(call, answer, 0);
+    }
+
+    /// Keeps the answer to `call` along with its measured server latency in
+    /// microseconds (`DR-0096`), replacing one kept before.
+    pub fn insert_timed(&mut self, call: PluginCall, answer: PluginAnswer, duration_us: u64) {
+        match self.answers.iter_mut().find(|(made, _, _)| *made == call) {
+            Some((_, kept, kept_duration)) => {
+                *kept = answer;
+                *kept_duration = duration_us;
+            }
+            None => self.answers.push((call, answer, duration_us)),
         }
     }
 
@@ -248,7 +279,7 @@ impl PluginAnswers {
 
     /// The calls made, in the order they were.
     pub fn calls(&self) -> impl Iterator<Item = &PluginCall> {
-        self.answers.iter().map(|(call, _)| call)
+        self.answers.iter().map(|(call, _, _)| call)
     }
 
     /// The calls made of functions `catalog` holds as commands, in the
@@ -302,20 +333,51 @@ impl Stop {
     }
 }
 
+/// One plugin call resolved (or failed) during the evaluation of a traced step
+/// (`DR-0096`).
+#[derive(Debug, Clone)]
+pub(crate) struct RecordedPluginCall {
+    pub(crate) display_name: String,
+    pub(crate) params: BTreeMap<String, Value>,
+    pub(crate) output: Option<Value>,
+    pub(crate) error: Option<String>,
+    pub(crate) duration_us: u64,
+}
+
 /// The plugin calls of the run on this thread: the catalog and the answers
 /// it was given, the distinct calls it reached, whether it is evaluating a
-/// Call action's value, and what stopped it.
+/// Call action's value, completed calls in the current traced step, and what
+/// stopped it.
 struct Session {
     catalog: PluginCatalog,
     answers: PluginAnswers,
     reached: Vec<PluginCall>,
     in_call: bool,
+    step_calls: Vec<RecordedPluginCall>,
     stop: Option<Stop>,
 }
 
 thread_local! {
     /// None outside a run: a call then fails.
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+/// Clears completed plugin calls tracked for the current traced step.
+pub(crate) fn clear_step_calls() {
+    SESSION.with_borrow_mut(|session| {
+        if let Some(session) = session.as_mut() {
+            session.step_calls.clear();
+        }
+    });
+}
+
+/// Takes completed plugin calls recorded during the current traced step.
+pub(crate) fn take_step_calls() -> Vec<RecordedPluginCall> {
+    SESSION.with_borrow_mut(|session| {
+        session
+            .as_mut()
+            .map_or_else(Vec::new, |session| std::mem::take(&mut session.step_calls))
+    })
 }
 
 /// Runs `body` as a run given `catalog` and `answers`: each plugin call it
@@ -340,6 +402,7 @@ pub(crate) fn with_answers<T>(
         answers: answers.clone(),
         reached: Vec::new(),
         in_call: false,
+        step_calls: Vec::new(),
         stop: None,
     })));
     let given = body();
@@ -455,13 +518,22 @@ impl Session {
             .map(|(arg, param)| crate::dsl::to_plugin(arg, &param.ty))
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
+        let named_params: BTreeMap<String, Value> = found
+            .params
+            .iter()
+            .zip(&args)
+            .map(|(param, val)| (param.name.clone(), val.clone()))
+            .collect();
         let call = PluginCall {
             installation_id: installation_id.to_owned(),
             function: function.to_owned(),
             args,
         };
-        // FR-AUTO-136: the same call is one call, made once.
-        if !self.reached.contains(&call) {
+        // FR-AUTO-136: the same call is one call, made once. Only the first
+        // evaluation of a distinct call charges server latency in the trace
+        // waterfall (`FR-AUTO-289`).
+        let first_reach = !self.reached.contains(&call);
+        if first_reach {
             self.reached.push(call.clone());
         }
         let over = || {
@@ -470,14 +542,77 @@ impl Session {
             ))
         };
         if self.reached.len() > MAX_PLUGIN_CALLS {
-            return Err(over());
+            let err = over();
+            self.step_calls.push(RecordedPluginCall {
+                display_name: named,
+                params: named_params,
+                output: None,
+                error: Some(err.message()),
+                duration_us: 0,
+            });
+            return Err(err);
         }
-        match self.answers.get(&call) {
-            Some(Ok(value)) => crate::dsl::from_plugin(value, &found.returns)
-                .map_err(|why| failed(format!("its answer {why}"))),
-            Some(Err(why)) => Err(failed(why.clone())),
-            None if self.answers.len() >= MAX_PLUGIN_CALLS => Err(over()),
-            None => Err(Stop::Needs(call)),
+        match self.answers.get_timed(&call) {
+            Some((Ok(value), duration_us)) => {
+                let charged_us = if first_reach { duration_us } else { 0 };
+                match crate::dsl::from_plugin(value, &found.returns) {
+                    Ok(dynamic) => {
+                        self.step_calls.push(RecordedPluginCall {
+                            display_name: named,
+                            params: named_params,
+                            output: Some(value.clone()),
+                            error: None,
+                            duration_us: charged_us,
+                        });
+                        Ok(dynamic)
+                    }
+                    Err(why) => {
+                        let stop = failed(format!("its answer {why}"));
+                        self.step_calls.push(RecordedPluginCall {
+                            display_name: named,
+                            params: named_params,
+                            output: None,
+                            error: Some(stop.message()),
+                            duration_us: charged_us,
+                        });
+                        Err(stop)
+                    }
+                }
+            }
+            Some((Err(why), duration_us)) => {
+                let charged_us = if first_reach { duration_us } else { 0 };
+                let stop = failed(why.clone());
+                self.step_calls.push(RecordedPluginCall {
+                    display_name: named,
+                    params: named_params,
+                    output: None,
+                    error: Some(stop.message()),
+                    duration_us: charged_us,
+                });
+                Err(stop)
+            }
+            None if self.answers.len() >= MAX_PLUGIN_CALLS => {
+                let err = over();
+                self.step_calls.push(RecordedPluginCall {
+                    display_name: named,
+                    params: named_params,
+                    output: None,
+                    error: Some(err.message()),
+                    duration_us: 0,
+                });
+                Err(err)
+            }
+            None => {
+                let stop = Stop::Needs(call);
+                self.step_calls.push(RecordedPluginCall {
+                    display_name: named,
+                    params: named_params,
+                    output: None,
+                    error: Some(stop.message()),
+                    duration_us: 0,
+                });
+                Err(stop)
+            }
         }
     }
 }

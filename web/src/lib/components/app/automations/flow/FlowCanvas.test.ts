@@ -5,6 +5,7 @@ import type { ExpressionValues } from '@/lib/models/automations/expressionValues
 import { scheduleFromTrigger } from '@/lib/models/automations/automations'
 import {
   addNode,
+  buildFlowTraceOverlay,
   connectPorts,
   createEmptyFlowGraph,
   spawnValueForPort,
@@ -1065,9 +1066,9 @@ describe('FlowCanvas', () => {
       `${NODE_PORT_Y}px`,
     )
 
-    // 2 bool (`When`) markers + 1 red error marker + 7 per-type data markers (text, number, boolean, time, list, object, default)
+    // 2 bool (`When`) markers + 1 red error marker + 1 green trace-ok marker + 7 per-type data markers (text, number, boolean, time, list, object, default)
     const markers = [...container.querySelectorAll<SVGMarkerElement>('marker')]
-    expect(markers.length).toBe(10)
+    expect(markers.length).toBe(11)
     for (const marker of markers) {
       expect(marker.getAttribute('markerUnits')).toBe('userSpaceOnUse')
       expect(marker.getAttribute('orient')).toBe('auto')
@@ -2380,5 +2381,117 @@ describe('FlowCanvas', () => {
       { pluginInstallationId: SLACK_ID, functionName: 'post' },
       'call',
     )
+  })
+
+  // FR-AUTO-290
+  it('renders trace path overlay on FlowCanvas cards and SVG edges and pauses shimmer on dimmed edges', () => {
+    let graph = createEmptyFlowGraph('trace-canvas-overlay')
+    const trigId = Object.keys(graph.nodes)[0]
+    const cond = addNode(graph, 'condition', { afterNodeId: trigId, values: VALUES })
+    if (!cond) throw new Error('expected condition')
+    graph = cond.graph
+    const thenSet = addNode(graph, 'set', { afterNodeId: cond.nodeId, values: VALUES })
+    if (!thenSet) throw new Error('expected then set')
+    graph = thenSet.graph
+    const elseSet = addNode(graph, 'set', { values: VALUES })
+    if (!elseSet) throw new Error('expected else set')
+    graph = connectPorts(elseSet.graph, cond.nodeId, 'else', elseSet.nodeId, 'gate', VALUES)
+    graph = tidyFlowLayout(graph, VALUES)
+
+    const overlay = buildFlowTraceOverlay(graph, {
+      v: 1,
+      run_id: 'run-overlay-1',
+      automation_id: 'trace-canvas-overlay',
+      origin: 'client',
+      trigger_kind: 'change',
+      status: 'failed',
+      started_at: 1_765_382_400_000,
+      duration_us: 3_200,
+      error: 'write failed',
+      steps: [
+        {
+          index: 0,
+          node_id: trigId,
+          kind: 'trigger',
+          label: 'Trigger',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 150,
+        },
+        {
+          index: 1,
+          node_id: cond.nodeId,
+          kind: 'condition',
+          label: 'Check',
+          status: 'ok',
+          branch: 'then',
+          started_offset_us: 150,
+          duration_us: 600,
+          output: true,
+        },
+        {
+          index: 2,
+          node_id: thenSet.nodeId,
+          kind: 'set',
+          label: 'Set A',
+          status: 'error',
+          started_offset_us: 750,
+          duration_us: 2_450,
+          error: 'write failed',
+        },
+      ],
+    })
+
+    const layout = computeFlowLayout(graph, VALUES)
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: null,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: null,
+      canEdit: true,
+      traceOverlay: overlay,
+      traceFocusedNodeId: cond.nodeId,
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      oninsertstep: vi.fn(),
+      onconnectports: vi.fn(),
+      ondisconnectedge: vi.fn(),
+      onremovenode: vi.fn(),
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+    })
+
+    const trigCard = container.querySelector(`[data-node-id="${trigId}"]`)
+    const condCard = container.querySelector(`[data-node-id="${cond.nodeId}"]`)
+    const thenCard = container.querySelector(`[data-node-id="${thenSet.nodeId}"]`)
+    const elseCard = container.querySelector(`[data-node-id="${elseSet.nodeId}"]`)
+
+    expect(trigCard).toHaveClass('trace-visited', 'trace-ok')
+    expect(condCard).toHaveClass('trace-visited', 'trace-ok', 'trace-focused')
+    expect(thenCard).toHaveClass('trace-visited', 'trace-error')
+    expect(elseCard).toHaveClass('trace-dimmed')
+    expect(thenCard?.querySelector('.flow-trace-badge')?.textContent).toContain('2.5 ms')
+    expect(elseCard?.querySelector('.flow-trace-badge')).toBeNull()
+
+    // Edges: trigger->cond taken, cond->thenSet errored, cond->elseSet dimmed
+    const takenEdge = container.querySelector(
+      `path.flow-edge-path[data-from-node="${trigId}"][data-to-node="${cond.nodeId}"]`,
+    )
+    const errorEdge = container.querySelector(
+      `path.flow-edge-path[data-from-node="${cond.nodeId}"][data-to-node="${thenSet.nodeId}"]`,
+    )
+    const dimmedEdge = container.querySelector(
+      `path.flow-edge-path[data-from-node="${cond.nodeId}"][data-to-node="${elseSet.nodeId}"]`,
+    )
+    expect(takenEdge).toHaveClass('trace-taken')
+    expect(errorEdge).toHaveClass('trace-error')
+    expect(dimmedEdge).toHaveClass('trace-dimmed')
+
+    // Dimmed edge gradient pauses directional <animateTransform> shimmer
+    const animCount = container.querySelectorAll('linearGradient animateTransform').length
+    expect(animCount).toBe(2)
   })
 })

@@ -187,7 +187,10 @@ impl CrdtDocument {
                         mentioned_in_value(&value, &mut members);
                     }
                 }
-            } else if name.starts_with(update_skim::MAP_ROOT_PREFIX) && name != MENTIONS_ROOT {
+            } else if name.starts_with(update_skim::MAP_ROOT_PREFIX)
+                && name != MENTIONS_ROOT
+                && name != crate::AUTOMATION_TRACES_ROOT
+            {
                 let map = self.doc.get_or_insert_map(name.as_str());
                 let txn = self.doc.transact();
                 for (_, value) in map.iter(&txn) {

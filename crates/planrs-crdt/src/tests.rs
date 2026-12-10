@@ -27,6 +27,7 @@ mod core;
 mod labels;
 mod sync;
 mod tables;
+mod traces;
 
 use std::collections::{BTreeMap, BTreeSet};
 

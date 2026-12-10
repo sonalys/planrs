@@ -580,12 +580,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .flow-topbar-left {
-  flex: 1 1 300px;
+  flex: 1 1 260px;
 }
 
 .flow-name-group {
@@ -593,8 +593,8 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 200px;
-  max-width: 340px;
+  flex: 1 1 130px;
+  max-width: 240px;
 }
 
 .flow-name-group:has(.flow-name-error) {
@@ -603,7 +603,7 @@
 
 .flow-name-input {
   width: 100%;
-  min-width: 140px;
+  min-width: 110px;
   padding: 5px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);

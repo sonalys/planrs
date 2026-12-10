@@ -4098,16 +4098,24 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     cg = connectPorts(cg, tMap.nodeId, 'out', setTable.nodeId, 'value', values)
     expect(graphProblems(cg, values)).toEqual([])
     const tableCompiled = compileFlowWithMap(cg, values)
+    expect(tableCompiled.draft.rules[0].actions).toHaveLength(2)
     expect(tableCompiled.draft.rules[0].actions[0]).toMatchObject({
-      kind: 'set',
-      target: { doc: DOC, block: TABLE_EXPENSES },
+      kind: 'let',
+      as: `_${tMap.nodeId}`,
+      trace: { node_id: tMap.nodeId, kind: 'map_list' },
     })
-    if (tableCompiled.draft.rules[0].actions[0].kind === 'set') {
+    if (tableCompiled.draft.rules[0].actions[0].kind === 'let') {
       expect(tableCompiled.draft.rules[0].actions[0].value).toContain('if ')
       expect(tableCompiled.draft.rules[0].actions[0].value).toContain(
         `<column id="${COL_CATEGORY}"/>`,
       )
     }
+    expect(tableCompiled.draft.rules[0].actions[1]).toMatchObject({
+      kind: 'set',
+      target: { doc: DOC, block: TABLE_EXPENSES },
+      value: `<expression v="1">_${tMap.nodeId}</expression>`,
+      trace: { node_id: setTable.nodeId, kind: 'set' },
+    })
 
     // Inner scope layout anchors `loop_start` left and `loop_end` rightmost cleanly
     const innerLayout = computeFlowLayout(cg, values, undefined, tMap.nodeId)
@@ -4243,11 +4251,20 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
           e.toPortId === 'result',
       ),
     )
-    expect(compileFlowWithMap(g, values).draft.rules[0].actions[0]).toEqual({
-      kind: 'set',
-      target: { doc: DOC, property: PROP_TAGS },
-      value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| item)</expression>`,
-    })
+    expect(compileFlowWithMap(g, values).draft.rules[0].actions).toMatchObject([
+      {
+        kind: 'let',
+        as: `_${mapNode.id}`,
+        value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| item)</expression>`,
+        trace: { node_id: mapNode.id, kind: 'map_list' },
+      },
+      {
+        kind: 'set',
+        target: { doc: DOC, property: PROP_TAGS },
+        value: `<expression v="1">_${mapNode.id}</expression>`,
+        trace: { node_id: setTags.nodeId, kind: 'set' },
+      },
+    ])
 
     // Non-deletable `loop_start`/`loop_end` inside `map_list`
     expect(removeNode(g, mapStart.id, values).nodes[mapStart.id]).toBeDefined()
@@ -4289,11 +4306,20 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
     )
     g = splicedUpper.graph
     expect(g.nodes[splicedUpper.nodeId]?.parentLoopId).toBe(mapNode.id)
-    expect(compileFlowWithMap(g, values).draft.rules[0].actions[0]).toEqual({
-      kind: 'set',
-      target: { doc: DOC, property: PROP_TAGS },
-      value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| item.upper())</expression>`,
-    })
+    expect(compileFlowWithMap(g, values).draft.rules[0].actions).toMatchObject([
+      {
+        kind: 'let',
+        as: `_${mapNode.id}`,
+        value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| item.upper())</expression>`,
+        trace: { node_id: mapNode.id, kind: 'map_list' },
+      },
+      {
+        kind: 'set',
+        target: { doc: DOC, property: PROP_TAGS },
+        value: `<expression v="1">_${mapNode.id}</expression>`,
+        trace: { node_id: setTags.nodeId, kind: 'set' },
+      },
+    ])
     expect(graphProblems(g, values)).toEqual([])
 
     // Scope rules: inner transform cannot wire outside; outer value cannot wire directly into `loop_end`;
@@ -4468,11 +4494,14 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       'value',
       values,
     )
-    expect(compileFlowWithMap(objG, values).draft.rules[0].actions[0]).toEqual({
-      kind: 'set',
-      target: { doc: DOC, block: CHECKLIST_TASKS },
-      value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| #{ label: item.upper(), checked: false })</expression>`,
-    })
+    expect(compileFlowWithMap(objG, values).draft.rules[0].actions).toMatchObject([
+      {
+        kind: 'set',
+        target: { doc: DOC, block: CHECKLIST_TASKS },
+        value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| #{ label: item.upper(), checked: false })</expression>`,
+        trace: { node_id: setTasks.nodeId, kind: 'set' },
+      },
+    ])
 
     // 5. Table row mapping (`#Expenses` -> `#Expenses.map(|row| (row.<column/> * 1.1))`) + dynamic layout & round-trip
     let tblG = createEmptyFlowGraph('map-table', 'rules')
@@ -4580,11 +4609,26 @@ describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Star
       'value',
       values,
     )
-    expect(compileFlowWithMap(tblG, values).draft.rules[0].actions[0]).toEqual({
-      kind: 'set',
-      target: { doc: DOC, property: PROP_TOTAL },
-      value: `<expression v="1"><value block="${TABLE_EXPENSES}" doc="${DOC}"/>.map(|row| (row.<column id="${COL_AMOUNT}"/> * 1.1)).sum()</expression>`,
-    })
+    expect(compileFlowWithMap(tblG, values).draft.rules[0].actions).toMatchObject([
+      {
+        kind: 'let',
+        as: `_${tblMap.nodeId}`,
+        value: `<expression v="1"><value block="${TABLE_EXPENSES}" doc="${DOC}"/>.map(|row| (row.<column id="${COL_AMOUNT}"/> * 1.1))</expression>`,
+        trace: { node_id: tblMap.nodeId, kind: 'map_list' },
+      },
+      {
+        kind: 'let',
+        as: `_${sumTx.nodeId}`,
+        value: `<expression v="1">_${tblMap.nodeId}.sum()</expression>`,
+        trace: { node_id: sumTx.nodeId, kind: 'transform' },
+      },
+      {
+        kind: 'set',
+        target: { doc: DOC, property: PROP_TOTAL },
+        value: `<expression v="1">_${sumTx.nodeId}</expression>`,
+        trace: { node_id: setTot.nodeId, kind: 'set' },
+      },
+    ])
 
     // StoredFlowGraph round-trip preserves `map_list`, `loop_start`, `loop_end`, and inner nodes,
     // and migrates legacy `set` + target ref onto a unified reference write gate (`FR-AUTO-268`).
@@ -5117,8 +5161,15 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const compiled = compileFlowWithMap(g, values, weatherCatalog)
     expect(compiled.draft.rules).toHaveLength(1)
     expect(compiled.draft.rules[0].if).toHaveLength(1)
-    expect(compiled.draft.rules[0].if[0]).toContain('&quot;Open&quot;')
-    expect(compiled.draft.rules[0].actions).toHaveLength(1)
+    expect(compiled.draft.rules[0].if[0]).toMatchObject({
+      op: 'leaf',
+      node_id: cond.nodeId,
+      expr: expect.stringContaining('&quot;Open&quot;'),
+    })
+    expect(compiled.draft.rules[0].actions.map((a) => a.kind)).toEqual([
+      'let',
+      'set',
+    ])
 
     // When `Condition` ALSO wires to `Set.gate`, guard is deduplicated cleanly
     const gBothCond = connectPorts(
@@ -6137,7 +6188,11 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const compiledPg = compileFlowWithMap(pg, values, weatherCatalog)
     expect(compiledPg.draft.functions).toBeUndefined()
     expect(compiledPg.draft.rules).toHaveLength(1)
-    expect(compiledPg.draft.rules[0].actions).toHaveLength(1)
+    expect(compiledPg.draft.rules[0].actions.map((a) => a.kind)).toEqual([
+      'let',
+      'let',
+      'set',
+    ])
 
     // Tidy aligns Trigger -> PQ -> Math -> Set left-to-right on the SAME causal spine row!
     const tidiedPg = tidyFlowLayout(pg, values, weatherCatalog)
@@ -6319,7 +6374,12 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const diamondCompiled = compileFlowWithMap(dg, values)
     expect(diamondCompiled.draft.functions).toBeUndefined()
     expect(diamondCompiled.draft.rules).toHaveLength(1)
-    expect(diamondCompiled.draft.rules[0].actions).toHaveLength(1)
+    expect(diamondCompiled.draft.rules[0].actions.map((a) => a.kind)).toEqual([
+      'let',
+      'let',
+      'let',
+      'set',
+    ])
 
     // 4. Root-canvas `If / Else` (`conditional`): `Cond -> IfElse.when` is a predicate edge
     //    (not control flow!), while `Trigger -> Cond.gate` and `Trigger -> IfElse.gate -> Set.gate`
@@ -6386,10 +6446,19 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(graphProblems(ig, values)).toEqual([])
     const ifCompiled = compileFlowWithMap(ig, values)
     expect(ifCompiled.draft.rules[0].if).toEqual([])
-    expect(ifCompiled.draft.rules[0].actions[0]).toMatchObject({
-      kind: 'set',
-      value: expect.stringContaining('if '),
-    })
+    expect(ifCompiled.draft.rules[0].actions).toMatchObject([
+      {
+        kind: 'let',
+        as: `_${ifNode.nodeId}`,
+        value: expect.stringContaining('if '),
+        trace: { node_id: ifNode.nodeId, kind: 'transform' },
+      },
+      {
+        kind: 'set',
+        value: `<expression v="1">_${ifNode.nodeId}</expression>`,
+        trace: { node_id: setIf.nodeId, kind: 'set' },
+      },
+    ])
 
     // 5. Wire-drop ergonomics: `droppableStepsForPort` on `bool` offers root-canvas transforms & Map List,
     //    and dragging a `data` wire from a causal producer (`m1.out`) onto a new causal consumer auto-wires `Then -> When`!
@@ -6473,7 +6542,9 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     fg = connectPorts(fg, fvTot.nodeId, 'out', fSet.nodeId, 'target', values)
     fg = connectPorts(fg, fMath.nodeId, 'out', fSet.nodeId, 'value', values)
     expect(graphProblems(fg, values)).toEqual([])
-    expect(compileFlowWithMap(fg, values).draft.rules[0].actions).toHaveLength(1)
+    expect(
+      compileFlowWithMap(fg, values).draft.rules[0].actions.map((a) => a.kind),
+    ).toEqual(['let', 'set'])
 
     // Disconnect Formula Inputs -> fMath.gate and wire directly to fSet.gate -> live error on fMath
     const fInEdge = must(
@@ -6585,6 +6656,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         kind: 'set',
         target: { doc: DOC, property: PROP_STATUS },
         value: '<expression v="1">&quot;Done&quot;</expression>',
+        trace: { node_id: vStatus.nodeId, kind: 'set' },
       },
     ])
 
@@ -6602,11 +6674,13 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         kind: 'set',
         target: { doc: DOC, property: PROP_STATUS },
         value: '<expression v="1">&quot;Done&quot;</expression>',
+        trace: { node_id: vStatus.nodeId, kind: 'set' },
       },
       {
         kind: 'append',
         target: { doc: DOC, property: PROP_TAGS },
         value: '<expression v="1">&quot;urgent&quot;</expression>',
+        trace: { node_id: vTags.nodeId, kind: 'append' },
       },
     ])
     // Connecting `Set` on `#Tags` disconnects `Add item` automatically!
@@ -6662,7 +6736,9 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     fg = connectPorts(fvTitle.graph, 'n1', 'out', fvTitle.nodeId, 'gate', values)
     fg = connectPorts(fg, fvIn.nodeId, 'out', fvTitle.nodeId, 'set', values)
     expect(graphProblems(fg, values)).toEqual([])
-    expect(compileFlowWithMap(fg, values).draft.rules[0].actions).toHaveLength(1)
+    expect(
+      compileFlowWithMap(fg, values).draft.rules[0].actions.map((a) => a.kind),
+    ).toEqual(['set'])
   })
 
   // FR-AUTO-269
@@ -7022,23 +7098,27 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(graphProblems(g, values)).toEqual([])
 
     const keepDraft = compileFlowWithMap(g, values).draft
-    const keepAction = keepDraft.rules[0]?.actions[0]
+    const keepLet = keepDraft.rules[0]?.actions[0]
+    const keepAction = keepDraft.rules[0]?.actions[1]
+    expect(keepLet?.kind).toBe('let')
     expect(keepAction?.kind).toBe('set')
-    if (keepAction?.kind === 'set') {
-      expect(keepAction.value).toContain('.filter(|item| item.')
-      expect(keepAction.value).toContain('&gt; 50)')
-      expect(keepAction.value).not.toContain('!(')
+    if (keepLet?.kind === 'let') {
+      expect(keepLet.value).toContain('.filter(|item| item.')
+      expect(keepLet.value).toContain('&gt; 50)')
+      expect(keepLet.value).not.toContain('!(')
     }
 
     // 1-click flip Keep -> Discard compiles to `.filter(|item| !(pred))`
     const flipped = flipFilterLoopEndPort(g, endNode.id, 'discard', values)
     expect(graphProblems(flipped, values)).toEqual([])
     const discardDraft = compileFlowWithMap(flipped, values).draft
-    const discardAction = discardDraft.rules[0]?.actions[0]
+    const discardLet = discardDraft.rules[0]?.actions[0]
+    const discardAction = discardDraft.rules[0]?.actions[1]
+    expect(discardLet?.kind).toBe('let')
     expect(discardAction?.kind).toBe('set')
-    if (discardAction?.kind === 'set') {
-      expect(discardAction.value).toContain('.filter(|item| !(item.')
-      expect(discardAction.value).toContain('&gt; 50))')
+    if (discardLet?.kind === 'let') {
+      expect(discardLet.value).toContain('.filter(|item| !(item.')
+      expect(discardLet.value).toContain('&gt; 50))')
     }
 
     // Hand-crafted graph wiring BOTH Keep and Discard surfaces a live diagnostic
@@ -7515,5 +7595,288 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(tidied.nodes[trigId].pos.x).toBeLessThan(
       tidied.nodes[cond.nodeId].pos.x,
     )
+  })
+
+  it('wraps barrier logic_gate preLets inside prerequisite When guards for plugin_query and causal nodes (FR-AUTO-257, FR-AUTO-289)', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('barrier-guarded-pq', 'rules')
+    const trigId = 'n1'
+    g = updateNode(
+      g,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: scheduleFromTrigger({
+                    kind: 'schedule',
+                    cron: '0 8 * * *',
+                    time_zone: 'UTC',
+                  }),
+                },
+              ],
+            }
+          : n,
+      values,
+      weatherCatalog,
+    )
+
+    // Pure `When` guard: Status == "Open" (NOT anchored to trigger)
+    const pureGuard = must(
+      addNode(g, 'condition', { values, catalog: weatherCatalog }),
+    )
+    g = updateNode(
+      pureGuard.graph,
+      pureGuard.nodeId,
+      (n) =>
+        n.kind === 'condition'
+          ? {
+              ...n,
+              row: {
+                kind: 'compare',
+                id: 'r_guard',
+                left: {
+                  kind: 'ref',
+                  ref: {
+                    kind: 'page_value',
+                    attrs: { doc: DOC, property: PROP_STATUS },
+                  },
+                },
+                operator: 'eq',
+                right: { kind: 'literal', valueType: 'string', value: 'Open' },
+              },
+            }
+          : n,
+      values,
+      weatherCatalog,
+    )
+
+    // Top-level `plugin_query` guarded by BOTH `trigId` and `pureGuard`
+    const pq = must(
+      addNode(g, 'plugin_query', {
+        pluginInstallationId: WEATHER_ID,
+        functionName: 'current',
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    g = connectPorts(
+      pq.graph,
+      trigId,
+      'out',
+      pq.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      pureGuard.nodeId,
+      'out',
+      pq.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    g = must(
+      spawnConstantForPort(
+        g,
+        pq.nodeId,
+        'arg:0',
+        { kind: 'literal', valueType: 'string', value: 'NYC' },
+        { values, catalog: weatherCatalog },
+      ),
+    ).graph
+
+    // Two downstream conditions fed by `pq.field_out:summary` converging on a barrier `AND` gate -> `Set`
+    const c1 = must(addNode(g, 'condition', { values, catalog: weatherCatalog }))
+    g = updateNode(
+      c1.graph,
+      c1.nodeId,
+      (n) =>
+        n.kind === 'condition'
+          ? {
+              ...n,
+              row: {
+                kind: 'compare',
+                id: 'r_c1',
+                left: { kind: 'empty' },
+                operator: 'neq',
+                right: { kind: 'literal', valueType: 'string', value: '' },
+              },
+            }
+          : n,
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      pq.nodeId,
+      'then',
+      c1.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      pq.nodeId,
+      'field_out:summary',
+      c1.nodeId,
+      'left',
+      values,
+      weatherCatalog,
+    )
+
+    const c2 = must(addNode(g, 'condition', { values, catalog: weatherCatalog }))
+    g = updateNode(
+      c2.graph,
+      c2.nodeId,
+      (n) =>
+        n.kind === 'condition'
+          ? {
+              ...n,
+              row: {
+                kind: 'compare',
+                id: 'r_c2',
+                left: { kind: 'empty' },
+                operator: 'neq',
+                right: { kind: 'literal', valueType: 'string', value: 'Rain' },
+              },
+            }
+          : n,
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      pq.nodeId,
+      'then',
+      c2.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      pq.nodeId,
+      'field_out:summary',
+      c2.nodeId,
+      'left',
+      values,
+      weatherCatalog,
+    )
+
+    const andGate = must(
+      addNode(g, 'logic_gate', {
+        gateOp: 'and',
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    g = connectPorts(
+      andGate.graph,
+      c1.nodeId,
+      'out',
+      andGate.nodeId,
+      'in:0',
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      c2.nodeId,
+      'out',
+      andGate.nodeId,
+      'in:1',
+      values,
+      weatherCatalog,
+    )
+
+    const setTitle = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TITLE } },
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    g = connectPorts(
+      setTitle.graph,
+      andGate.nodeId,
+      'out',
+      setTitle.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      pq.nodeId,
+      'field_out:summary',
+      setTitle.nodeId,
+      'set',
+      values,
+      weatherCatalog,
+    )
+
+    const compiled = compileFlowWithMap(g, values, weatherCatalog).draft
+    expect(compiled.rules).toHaveLength(1)
+    const rule = compiled.rules[0]
+    // Case 1 (single-branch rule): `pureGuard` lifts into `rule.if` strictly
+    // BEFORE `rule.actions[0]` (`let _n... = weather.current(...)`), and
+    // `andGate` runs inside `rule.actions[1]` AFTER `let`!
+    expect(rule.if).toHaveLength(1)
+    expect(JSON.stringify(rule.if[0])).toContain(pureGuard.nodeId)
+    expect(JSON.stringify(rule.if[0])).not.toContain(andGate.nodeId)
+    expect(rule.actions[0]?.kind).toBe('let')
+    expect(rule.actions[0]?.trace?.node_id).toBe(pq.nodeId)
+    expect(rule.actions[1]?.kind).toBe('if')
+    expect(rule.actions[1]?.trace?.node_id).toBe(andGate.nodeId)
+
+    // Case 2 (multi-branch rule where outer `if` cannot lift into `rule.if`):
+    // add an unguarded sibling write off `trigId`; `pureGuard` MUST remain an
+    // explicit `if` action wrapping BOTH `let _n...` and `if (andGate)`.
+    const siblingWrite = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
+    let gMulti = connectPorts(
+      siblingWrite.graph,
+      trigId,
+      'out',
+      siblingWrite.nodeId,
+      'gate',
+      values,
+      weatherCatalog,
+    )
+    gMulti = must(
+      spawnConstantForPort(
+        gMulti,
+        siblingWrite.nodeId,
+        'set',
+        { kind: 'literal', valueType: 'string', value: 'Checked' },
+        { values, catalog: weatherCatalog },
+      ),
+    ).graph
+    const multiRule = compileFlowWithMap(gMulti, values, weatherCatalog).draft
+      .rules[0]
+    expect(multiRule.if).toEqual([])
+    expect(multiRule.actions.some((a) => a.kind === 'let')).toBe(false)
+    const guardIf = multiRule.actions.find(
+      (a) => a.kind === 'if' && a.trace?.node_id === pureGuard.nodeId,
+    )
+    expect(guardIf?.kind).toBe('if')
+    if (guardIf?.kind === 'if') {
+      expect(guardIf.actions[0]?.kind).toBe('let')
+      expect(guardIf.actions[0]?.trace?.node_id).toBe(pq.nodeId)
+      expect(guardIf.actions[1]?.kind).toBe('if')
+      expect(guardIf.actions[1]?.trace?.node_id).toBe(andGate.nodeId)
+    }
   })
 })

@@ -14,6 +14,7 @@ import {
   errorText,
   parseSnapshot,
   readsPropertiesById,
+  takeAutomationTracesChanged,
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type {
@@ -141,6 +142,12 @@ class PageDocumentState {
     blocks: null,
   })
   newPropertyName = $state('')
+  /**
+   * DR-0096 (`NFR-AUTO-004`): reactive counter bumped whenever
+   * `map:automation-traces` changes (locally or via remote sync), so trace UI
+   * and error badges update without forcing a full `snapshot` rebuild.
+   */
+  tracesVersion = $state(0)
 }
 
 export const pageDocumentState = new PageDocumentState()
@@ -196,6 +203,8 @@ function resetPage(
     // Editors bound to the old Y.Doc remount on the new one (keyed on it).
     createCollaboration(state, token, pageSocket)
     refreshSnapshot()
+    takeAutomationTracesChanged(nextDocument)
+    pageDocumentState.tracesVersion += 1
   } catch (error) {
     noticesState.editorError = errorText(error)
   }
@@ -323,6 +332,9 @@ function makeHandlers(token: number) {
         // whole document a checked apply keeps, and read the snapshot again
         // only when something outside rich text changed.
         const structural = pageDocumentState.crdt.mergeTrustedUpdate(update)
+        const tracesChanged = takeAutomationTracesChanged(
+          pageDocumentState.crdt,
+        )
         if (event) {
           if (event.resync) {
             schedulePageMetaRefresh()
@@ -332,6 +344,7 @@ function makeHandlers(token: number) {
         } else {
           schedulePageMetaRefresh()
         }
+        if (tracesChanged) pageDocumentState.tracesVersion += 1
         if (structural || event?.resync) scheduleSnapshotRefresh()
         touchSelectedDocument()
         if (event?.resync) showNotice('Full state resynced.')
@@ -410,6 +423,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   }
   pageDocumentState.crdt = null
   pageDocumentState.initialLoaded = false
+  pageDocumentState.tracesVersion += 1
   pageDocumentState.snapshot = {
     shape: null,
     sections: {},
@@ -480,6 +494,8 @@ export async function connectDocument(id: DocumentId): Promise<void> {
       if (early.token === token) handlers.onUpdate(early.update, null)
     }
     refreshSnapshot()
+    takeAutomationTracesChanged(nextDocument)
+    pageDocumentState.tracesVersion += 1
     recordOfflineAccess(id)
   } catch (error) {
     if (token !== connectToken) return
@@ -700,14 +716,35 @@ export function sendPageUpdate(update: Uint8Array): void {
 }
 
 /**
+ * Sends a trace-only CRDT update produced by `recordAutomationTrace` on the
+ * open page (`DR-0096`, `NFR-AUTO-004`): forwards the update to the socket and
+ * Yjs editor doc and bumps `tracesVersion` without scheduling mention
+ * reconciliation, rebuilding `snapshot`, or draining unrelated automation runs.
+ */
+export function sendPageTraceUpdate(update: Uint8Array): void {
+  if (update.length === 0) return
+  const socket = pageDocumentState.socket
+  if (socket) flushSocketCollabUpdates(socket)
+  socket?.sendUpdate(update)
+  if (pageDocumentState.collabDoc)
+    Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
+  if (pageDocumentState.crdt) takeAutomationTracesChanged(pageDocumentState.crdt)
+  pageDocumentState.tracesVersion += 1
+}
+
+/**
  * FR-AUTO-015: says what the automations a change of the page ran did (the
  * update carries what they wrote); FR-AUTO-044, FR-AUTO-087: hands on what
  * the change did, for the automations the device runs beside it.
  */
 export function reportPageAutomations(): void {
-  announceAutomationRuns(pageDocumentState.crdt?.takeAutomationRuns())
+  const crdt = pageDocumentState.crdt
+  if (crdt && takeAutomationTracesChanged(crdt)) {
+    pageDocumentState.tracesVersion += 1
+  }
+  announceAutomationRuns(crdt?.takeAutomationRuns())
   const pageId = routingState.selectedId
-  const changes = pageDocumentState.crdt?.takeLocalChanges()
+  const changes = crdt?.takeLocalChanges()
   if (pageId && changes) reportLocalChanges(pageId, changes)
 }
 
@@ -728,6 +765,7 @@ export function closeSelectedPage(): void {
   endChecklistDrag()
   pageDocumentState.crdt = null
   pageDocumentState.initialLoaded = false
+  pageDocumentState.tracesVersion += 1
   documentsState.pageActivity = null
   accessState.pageSchemaBlocked = false
   accessState.pageCanWrite = true

@@ -6,8 +6,10 @@
 
 import type { ExpressionValues } from './expressionValues'
 import {
+  type ConditionExpr,
   normalizeConcurrencyPolicy,
   type PluginCatalog,
+  type TraceMeta,
 } from './automations'
 import {
   type CallNode,
@@ -45,15 +47,34 @@ import {
   type RulesDraft,
 } from './rulesDraft'
 import {
-  compileBoolNodeInner,
+  compileBoolNodeToConditionExpr,
+  compileCausalNodeToXml,
   type CompileCtx,
   compileSlotInner,
   compileSlotToXml,
-  compileTriggersToHeaderXml,
+  compileTriggersToHeaderWithMeta,
   escapeXmlText,
   pluginTag,
+  traceMetaForNode,
   wrapCodeXml,
 } from './flowCompileCodec'
+
+function isEmptyCondition(cond: ConditionExpr): boolean {
+  return typeof cond === 'string' && cond === ''
+}
+
+function letBindingNameForNode(
+  nodeId: string,
+  boundNodeIds: ReadonlyMap<string, string>,
+): string {
+  const sanitized = nodeId.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+/, '')
+  const base = `_${sanitized || 'step'}`.slice(0, 60)
+  const used = new Set(boundNodeIds.values())
+  if (!used.has(base)) return base
+  let suffix = 2
+  while (used.has(`${base}_${suffix}`)) suffix += 1
+  return `${base}_${suffix}`
+}
 
 function compileActionNode(
   node: FlowNode,
@@ -61,8 +82,10 @@ function compileActionNode(
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
   visited: ReadonlySet<string> = new Set(),
+  boundNodeIds?: ReadonlyMap<string, string>,
 ): RuleActionDraft | null {
   if (visited.has(node.id)) return null
+  const trace = traceMetaForNode(node, graph, values, catalog)
   switch (node.kind) {
     case 'value_source': {
       if (!isReferenceWriteGate(graph, node, values)) return null
@@ -73,7 +96,8 @@ function compileActionNode(
       return {
         kind,
         target,
-        value: compileSlotToXml(valueSlot, graph, catalog, values),
+        value: compileSlotToXml(valueSlot, graph, catalog, values, boundNodeIds),
+        trace,
       }
     }
     case 'set':
@@ -83,17 +107,18 @@ function compileActionNode(
       return {
         kind: node.kind,
         target,
-        value: compileSlotToXml(valueSlot, graph, catalog, values),
+        value: compileSlotToXml(valueSlot, graph, catalog, values, boundNodeIds),
+        trace,
       }
     }
     case 'call': {
       const call = node as CallNode
       if (call.rawXml !== undefined) {
-        return { kind: 'call', value: call.rawXml, as: call.as }
+        return { kind: 'call', value: call.rawXml, as: call.as, trace }
       }
       const id = call.pluginInstallationId.trim()
       if (!id || !call.functionName) {
-        return { kind: 'call', value: '', as: call.as }
+        return { kind: 'call', value: '', as: call.as, trace }
       }
       const plugin = catalog?.plugins.find((p) => p.id === id)
       const fn = plugin?.functions.find((f) => f.name === call.functionName)
@@ -106,20 +131,26 @@ function compileActionNode(
       const argCount = fn
         ? fn.params.length
         : Math.max(call.args.length, maxWiredArg + 1)
-      const ctx: CompileCtx = { graph, visited: new Set(), values, catalog }
+      const ctx: CompileCtx = {
+        graph,
+        visited: new Set(),
+        values,
+        catalog,
+        ...(boundNodeIds ? { boundNodeIds } : {}),
+      }
       const renderedArgs: string[] = []
       for (let i = 0; i < argCount; i += 1) {
         const slot = effectivePortSlot(graph, call.id, `arg:${i}`, call.args[i])
         const compiled = compileSlotInner(slot, ctx)
         if (!compiled) {
-          return { kind: 'call', value: '', as: call.as }
+          return { kind: 'call', value: '', as: call.as, trace }
         }
         renderedArgs.push(compiled)
       }
       const xml = wrapCodeXml(
         `${pluginTag(id)}.${escapeXmlText(call.functionName)}(${renderedArgs.join(', ')})`,
       )
-      return { kind: 'call', value: xml, as: call.as }
+      return { kind: 'call', value: xml, as: call.as, trace }
     }
     default:
       return null
@@ -514,6 +545,14 @@ function topoSortNodeIds(
 
 type IrAction =
   | {
+      kind: 'let'
+      as: string
+      valueXml: string
+      nodeId: string
+      trace: TraceMeta
+      extraActiveIds: string[]
+    }
+  | {
       kind: 'action'
       action: RuleActionDraft
       nodeId: string
@@ -524,8 +563,9 @@ type IrAction =
   | {
       kind: 'if'
       guardEntries: GuardInputRef[]
-      conditionXml: string
+      condition: ConditionExpr
       nodeId: string
+      trace?: TraceMeta
       whenTrue: IrAction[]
       whenFalse: IrAction[]
       extraActiveIds: string[]
@@ -534,6 +574,7 @@ type IrAction =
       kind: 'invoke'
       function: string
       entryNodeId: string
+      trace?: TraceMeta
       extraActiveIds?: string[]
     }
 
@@ -564,95 +605,136 @@ function collectActionWriteAndCallIds(
   return { writeNodeIds, callNodeIds }
 }
 
-function compileGuardEntriesToXmlList(
-  entries: readonly GuardInputRef[],
-  ctx: CompileCtx,
-): { conditions: string[]; conditionIds: string[] } {
-  const conditions: string[] = []
-  const conditionIds: string[] = []
-  for (const entry of entries) {
-    const node = ctx.graph.nodes[entry.nodeId]
-    if (!node) continue
-    const xml =
-      !entry.negated && node.kind === 'condition' && node.row.kind === 'expr'
-        ? node.row.xml
-        : wrapCodeXml(
-            compileBoolNodeInner(
-              entry.nodeId,
-              ctx,
-              null,
-              new Set(),
-              entry.negated,
-            ),
-          )
-    if (xml !== '') {
-      conditions.push(xml)
-      conditionIds.push(entry.nodeId)
-    }
-  }
-  return { conditions, conditionIds }
+function conditionExprMentionsIdent(
+  expr: ConditionExpr,
+  re: RegExp,
+): boolean {
+  if (typeof expr === 'string') return re.test(expr)
+  if (expr.op === 'leaf') return re.test(expr.expr)
+  if (expr.op === 'not') return conditionExprMentionsIdent(expr.item, re)
+  return expr.items.some((item) => conditionExprMentionsIdent(item, re))
 }
 
-function compileGuardEntriesAsSingleXml(
-  entries: readonly GuardInputRef[],
-  ctx: CompileCtx,
-): string {
-  if (entries.length === 0) return ''
-  if (entries.length === 1) {
-    const entry = entries[0]
-    const node = ctx.graph.nodes[entry.nodeId]
-    if (!node) return ''
-    return !entry.negated &&
-      node.kind === 'condition' &&
-      node.row.kind === 'expr'
-      ? node.row.xml
-      : wrapCodeXml(
-          compileBoolNodeInner(
-            entry.nodeId,
-            ctx,
-            null,
-            new Set(),
-            entry.negated,
-          ),
+function irMentionsIdent(items: readonly IrAction[], ident: string): boolean {
+  const re = new RegExp(`(?<![A-Za-z0-9_.])${ident}(?![A-Za-z0-9_])`)
+  const walk = (list: readonly IrAction[]): boolean =>
+    list.some((item) => {
+      if (item.kind === 'let') return re.test(item.valueXml)
+      if (item.kind === 'action') {
+        if (
+          item.action.kind === 'set' ||
+          item.action.kind === 'append' ||
+          item.action.kind === 'call' ||
+          item.action.kind === 'let'
+        ) {
+          return re.test(item.action.value)
+        }
+        return false
+      }
+      if (item.kind === 'if') {
+        return (
+          conditionExprMentionsIdent(item.condition, re) ||
+          walk(item.whenTrue) ||
+          walk(item.whenFalse)
         )
+      }
+      return false
+    })
+  return walk(items)
+}
+
+function irContainsInvoke(items: readonly IrAction[]): boolean {
+  return items.some(
+    (item) =>
+      item.kind === 'invoke' ||
+      (item.kind === 'if' &&
+        (irContainsInvoke(item.whenTrue) || irContainsInvoke(item.whenFalse))),
+  )
+}
+
+function dedupeLetBindingsInIr(
+  items: readonly IrAction[],
+  outerBound: ReadonlySet<string> = new Set(),
+): IrAction[] {
+  const seen = new Set(outerBound)
+  const out: IrAction[] = []
+  let pendingExtra: string[] = []
+  for (const item of items) {
+    if (item.kind === 'let') {
+      if (seen.has(item.as)) {
+        pendingExtra.push(item.nodeId, ...item.extraActiveIds)
+        continue
+      }
+      seen.add(item.as)
+      if (pendingExtra.length > 0) {
+        out.push({
+          ...item,
+          extraActiveIds: [...new Set([...item.extraActiveIds, ...pendingExtra])],
+        })
+        pendingExtra = []
+      } else {
+        out.push(item)
+      }
+      continue
+    }
+    if (item.kind === 'if') {
+      const nextItem: IrAction = {
+        ...item,
+        whenTrue: dedupeLetBindingsInIr(item.whenTrue, seen),
+        whenFalse: dedupeLetBindingsInIr(item.whenFalse, seen),
+        ...(pendingExtra.length > 0
+          ? {
+              extraActiveIds: [
+                ...new Set([...item.extraActiveIds, ...pendingExtra]),
+              ],
+            }
+          : {}),
+      }
+      pendingExtra = []
+      out.push(nextItem)
+      continue
+    }
+    if (pendingExtra.length > 0) {
+      out.push(...appendExtraActive([item], pendingExtra))
+      pendingExtra = []
+    } else {
+      out.push(item)
+    }
   }
-  const parts: string[] = []
-  for (const entry of entries) {
-    const inner = compileBoolNodeInner(
-      entry.nodeId,
-      ctx,
-      'and',
-      new Set(),
-      entry.negated,
-    )
-    if (inner !== '') parts.push(inner)
+  if (pendingExtra.length > 0 && out.length > 0) {
+    return appendExtraActive(out, pendingExtra)
   }
-  return parts.length > 0 ? wrapCodeXml(parts.join(' &amp;&amp; ')) : ''
+  return out
 }
 
 function dedupeSiblingIr(items: readonly IrAction[]): IrAction[] {
-  const out: IrAction[] = []
-  const seenInvokeIdx = new Map<string, number>()
+  // When multiple sibling paths converge on the same `invoke`, keep the LAST
+  // occurrence so every preceding causal step (`let`, `set`, `call`) across
+  // all converging branches executes before the shared downstream branch runs.
+  const lastInvokeIdx = new Map<string, number>()
+  items.forEach((item, idx) => {
+    if (item.kind === 'invoke') lastInvokeIdx.set(item.function, idx)
+  })
+  const mergedExtraByFn = new Map<string, string[]>()
   for (const item of items) {
-    if (item.kind === 'invoke') {
-      const prevIdx = seenInvokeIdx.get(item.function)
-      if (prevIdx !== undefined) {
-        if (item.extraActiveIds && item.extraActiveIds.length > 0) {
-          const prev = out[prevIdx]
-          if (prev.kind === 'invoke') {
-            const merged = [...(prev.extraActiveIds ?? [])]
-            for (const id of item.extraActiveIds) {
-              if (!merged.includes(id)) merged.push(id)
-            }
-            out[prevIdx] = { ...prev, extraActiveIds: merged }
-          }
-        }
-        continue
+    if (item.kind === 'invoke' && item.extraActiveIds?.length) {
+      const list = mergedExtraByFn.get(item.function) ?? []
+      for (const id of item.extraActiveIds) {
+        if (!list.includes(id)) list.push(id)
       }
-      seenInvokeIdx.set(item.function, out.length)
+      mergedExtraByFn.set(item.function, list)
+    }
+  }
+  const out: IrAction[] = []
+  items.forEach((item, idx) => {
+    if (item.kind === 'invoke') {
+      if (lastInvokeIdx.get(item.function) !== idx) return
+      const extra = mergedExtraByFn.get(item.function)
+      out.push(extra && extra.length > 0 ? { ...item, extraActiveIds: extra } : item)
+      return
     }
     out.push(item)
-  }
+  })
   return out
 }
 
@@ -662,7 +744,7 @@ function appendExtraActive(
 ): IrAction[] {
   if (extraIds.length === 0 || items.length === 0) return items
   const first = items[0]
-  if (first.kind === 'action' || first.kind === 'if') {
+  if (first.kind === 'let' || first.kind === 'action' || first.kind === 'if') {
     const merged = [...first.extraActiveIds]
     for (const id of extraIds) {
       if (!merged.includes(id)) merged.push(id)
@@ -824,6 +906,16 @@ function lowerIrActions(
     item: IrAction,
     topActionIndex: number,
   ): RuleActionDraft | null => {
+    if (item.kind === 'let') {
+      addExtra(item.nodeId)
+      for (const id of item.extraActiveIds) addExtra(id)
+      return {
+        kind: 'let',
+        as: item.as,
+        value: item.valueXml,
+        trace: item.trace,
+      }
+    }
     if (item.kind === 'action') {
       addExtra(item.nodeId)
       for (const id of item.extraActiveIds) addExtra(id)
@@ -856,7 +948,11 @@ function lowerIrActions(
           callSites.push({ nodeId: cs.nodeId, actionIndex: topActionIndex })
         }
       }
-      return { kind: 'invoke', function: item.function }
+      return {
+        kind: 'invoke',
+        function: item.function,
+        ...(item.trace ? { trace: item.trace } : {}),
+      }
     }
     addExtra(item.nodeId)
     for (const id of item.extraActiveIds) addExtra(id)
@@ -870,9 +966,10 @@ function lowerIrActions(
     if (loweredThen.length === 0 && loweredElse.length === 0) return null
     return {
       kind: 'if',
-      condition: item.conditionXml,
+      condition: item.condition,
       actions: loweredThen,
       ...(loweredElse.length > 0 ? { elseActions: loweredElse } : {}),
+      ...(item.trace ? { trace: item.trace } : {}),
     }
   }
 
@@ -1270,26 +1367,59 @@ function compileRulesModeDag(
     body: IrAction[],
     anchorNodeId: string,
     extraActive: readonly string[],
+    boundNodeIds: ReadonlyMap<string, string>,
   ): IrAction[] => {
     if (body.length === 0) return []
     if (pureGuards.length === 0) return appendExtraActive(body, extraActive)
-    const expanded = expandGuardRootsToEntries(graph, pureGuards)
-    const conditionXml = compileGuardEntriesAsSingleXml(expanded, ctx)
-    const guardIds = expanded.map((g) => g.nodeId)
-    if (conditionXml === '') {
-      return appendExtraActive(body, [...extraActive, ...guardIds])
+    const guardCtx: CompileCtx = { ...ctx, boundNodeIds }
+    const compiledGuards: Array<{
+      guard: GuardInputRef
+      condition: ConditionExpr
+      trace?: TraceMeta
+    }> = []
+    const allGuardIds: string[] = []
+    for (const guard of pureGuards) {
+      allGuardIds.push(guard.nodeId)
+      const cond = compileBoolNodeToConditionExpr(
+        guard.nodeId,
+        guardCtx,
+        new Set(),
+        guard.negated,
+      )
+      if (cond !== null && !isEmptyCondition(cond)) {
+        const gNode = graph.nodes[guard.nodeId]
+        compiledGuards.push({
+          guard,
+          condition: cond,
+          ...(gNode
+            ? { trace: traceMetaForNode(gNode, graph, ctx.values, ctx.catalog) }
+            : {}),
+        })
+      }
     }
-    return [
-      {
-        kind: 'if',
-        guardEntries: expanded,
-        conditionXml,
-        nodeId: expanded[0]?.nodeId ?? anchorNodeId,
-        whenTrue: body,
-        whenFalse: [],
-        extraActiveIds: [...extraActive, ...guardIds],
-      },
-    ]
+    if (compiledGuards.length === 0) {
+      return appendExtraActive(body, [...extraActive, ...allGuardIds])
+    }
+    let wrapped = body
+    for (let i = compiledGuards.length - 1; i >= 0; i -= 1) {
+      const { guard, condition, trace } = compiledGuards[i]
+      const isOuter = i === 0
+      wrapped = [
+        {
+          kind: 'if',
+          guardEntries: [guard],
+          condition,
+          nodeId: guard.nodeId || anchorNodeId,
+          ...(trace ? { trace } : {}),
+          whenTrue: wrapped,
+          whenFalse: [],
+          extraActiveIds: isOuter
+            ? [...extraActive, ...allGuardIds]
+            : [guard.nodeId],
+        },
+      ]
+    }
+    return wrapped
   }
 
   const mergeDistinctGuards = (
@@ -1309,10 +1439,21 @@ function compileRulesModeDag(
     return out
   }
 
+  const addActiveGuards = (
+    target: Set<string>,
+    guards: readonly GuardInputRef[],
+  ): void => {
+    for (const g of guards) target.add(guardRefKey(g))
+    for (const g of expandGuardRootsToEntries(graph, guards)) {
+      target.add(guardRefKey(g))
+    }
+  }
+
   const compileTargets = (
     targetIds: readonly string[],
     pathStack: ReadonlySet<string>,
     activeGuards: ReadonlySet<string> = new Set(),
+    boundNodeIds: ReadonlyMap<string, string> = new Map(),
   ): IrAction[] => {
     const ordered = topoSortNodeIds(
       [...new Set(targetIds)].sort(compareNodeIds),
@@ -1320,7 +1461,9 @@ function compileRulesModeDag(
     )
     const out: IrAction[] = []
     for (const tid of ordered) {
-      out.push(...compileFlowNode(tid, true, pathStack, activeGuards))
+      out.push(
+        ...compileFlowNode(tid, true, pathStack, activeGuards, boundNodeIds),
+      )
     }
     return dedupeSiblingIr(out)
   }
@@ -1330,11 +1473,19 @@ function compileRulesModeDag(
     allowFnCall: boolean,
     pathStack: ReadonlySet<string>,
     activeGuards: ReadonlySet<string> = new Set(),
+    boundNodeIds: ReadonlyMap<string, string> = new Map(),
   ): IrAction[] => {
     if (pathStack.has(nodeId)) return []
     const fnName = extractedFnByNodeId.get(nodeId)
     if (allowFnCall && fnName) {
-      return [{ kind: 'invoke', function: fnName, entryNodeId: nodeId }]
+      return [
+        {
+          kind: 'invoke',
+          function: fnName,
+          entryNodeId: nodeId,
+          trace: { node_id: nodeId, kind: 'invoke' },
+        },
+      ]
     }
     const node = graph.nodes[nodeId]
     if (!node || node.parentLoopId) return []
@@ -1354,15 +1505,53 @@ function compileRulesModeDag(
       )
       if (nextIds.length === 0) return []
       const nextActive = new Set(activeGuards)
-      for (const g of expandGuardRootsToEntries(graph, ownPure)) {
-        nextActive.add(guardRefKey(g))
+      addActiveGuards(nextActive, ownPure)
+
+      const alreadyBound = boundNodeIds.has(node.id)
+      const valueXml = alreadyBound
+        ? ''
+        : compileCausalNodeToXml(node, { ...ctx, boundNodeIds })
+      if (!alreadyBound && valueXml !== '') {
+        const letName = letBindingNameForNode(node.id, boundNodeIds)
+        const nextBound = new Map(boundNodeIds)
+        nextBound.set(node.id, letName)
+        const body = compileTargets(nextIds, nextPath, nextActive, nextBound)
+        if (body.length === 0) return []
+        const skipDuplicatePluginQuery =
+          isTopLevelPluginQuery(node) &&
+          !irMentionsIdent(body, letName) &&
+          irContainsInvoke(body)
+        const seq: IrAction[] = skipDuplicatePluginQuery
+          ? body
+          : [
+              {
+                kind: 'let',
+                as: letName,
+                valueXml,
+                nodeId: node.id,
+                trace: traceMetaForNode(node, graph, ctx.values, ctx.catalog),
+                extraActiveIds: [node.id, ...pqInfo.pqIds],
+              },
+              ...body,
+            ]
+        return wrapPureGuards(
+          ownPure,
+          seq,
+          node.id,
+          [node.id, ...pqInfo.pqIds],
+          boundNodeIds,
+        )
       }
-      const body = compileTargets(nextIds, nextPath, nextActive)
+
+      const body = compileTargets(nextIds, nextPath, nextActive, boundNodeIds)
       if (body.length === 0) return []
-      return wrapPureGuards(ownPure, body, node.id, [
+      return wrapPureGuards(
+        ownPure,
+        body,
         node.id,
-        ...pqInfo.pqIds,
-      ])
+        [node.id, ...pqInfo.pqIds],
+        boundNodeIds,
+      )
     }
 
     if (node.kind === 'condition') {
@@ -1375,27 +1564,37 @@ function compileRulesModeDag(
         activeGuards,
       )
       const baseActive = new Set(activeGuards)
-      for (const g of expandGuardRootsToEntries(graph, ownPure)) {
-        baseActive.add(guardRefKey(g))
-      }
+      addActiveGuards(baseActive, ownPure)
       const thenActive = new Set(baseActive)
       thenActive.add(guardRefKey({ nodeId: node.id, negated: false }))
       const elseActive = new Set(baseActive)
       elseActive.add(guardRefKey({ nodeId: node.id, negated: true }))
-      const thenIr = compileTargets(matchTargets, nextPath, thenActive)
-      const elseIr = compileTargets(elseTargets, nextPath, elseActive)
+      const thenIr = compileTargets(
+        matchTargets,
+        nextPath,
+        thenActive,
+        boundNodeIds,
+      )
+      const elseIr = compileTargets(
+        elseTargets,
+        nextPath,
+        elseActive,
+        boundNodeIds,
+      )
       if (thenIr.length === 0 && elseIr.length === 0) return []
 
-      const condXml =
-        node.row.kind === 'expr'
-          ? node.row.xml
-          : wrapCodeXml(
-              compileBoolNodeInner(node.id, ctx, null, new Set(), false),
-            )
+      const condCtx: CompileCtx = { ...ctx, boundNodeIds }
+      const condExpr = compileBoolNodeToConditionExpr(
+        node.id,
+        condCtx,
+        new Set(),
+        false,
+      )
+      const condTrace = traceMetaForNode(node, graph, ctx.values, ctx.catalog)
       const extraBase = [node.id, ...bypassedNotIds, ...pqInfo.pqIds]
 
       let branchIr: IrAction[]
-      if (condXml === '') {
+      if (condExpr === null || isEmptyCondition(condExpr)) {
         if (elseIr.length === 0) {
           branchIr = appendExtraActive(thenIr, extraBase)
         } else {
@@ -1403,8 +1602,9 @@ function compileRulesModeDag(
             {
               kind: 'if',
               guardEntries: [{ nodeId: node.id, negated: false }],
-              conditionXml: '',
+              condition: '',
               nodeId: node.id,
+              trace: condTrace,
               whenTrue: thenIr,
               whenFalse: elseIr,
               extraActiveIds: extraBase,
@@ -1412,34 +1612,63 @@ function compileRulesModeDag(
           ]
         }
       } else if (thenIr.length === 0 && elseIr.length > 0) {
-        const negXml = wrapCodeXml(
-          compileBoolNodeInner(node.id, ctx, null, new Set(), true),
-        )
-        branchIr = [
-          {
-            kind: 'if',
-            guardEntries: [{ nodeId: node.id, negated: true }],
-            conditionXml: negXml,
-            nodeId: node.id,
-            whenTrue: elseIr,
-            whenFalse: [],
-            extraActiveIds: extraBase,
-          },
-        ]
+        if (bypassedNotIds.length > 0) {
+          const notId = bypassedNotIds[0]
+          branchIr = [
+            {
+              kind: 'if',
+              guardEntries: [{ nodeId: node.id, negated: true }],
+              condition: {
+                op: 'not',
+                node_id: notId,
+                label: 'NOT',
+                item: condExpr,
+              },
+              nodeId: notId,
+              trace: { node_id: notId, kind: 'logic_gate', label: 'NOT' },
+              whenTrue: elseIr,
+              whenFalse: [],
+              extraActiveIds: extraBase,
+            },
+          ]
+        } else {
+          const negExpr =
+            compileBoolNodeToConditionExpr(node.id, condCtx, new Set(), true) ??
+            ''
+          branchIr = [
+            {
+              kind: 'if',
+              guardEntries: [{ nodeId: node.id, negated: true }],
+              condition: negExpr,
+              nodeId: node.id,
+              trace: condTrace,
+              whenTrue: elseIr,
+              whenFalse: [],
+              extraActiveIds: extraBase,
+            },
+          ]
+        }
       } else {
         branchIr = [
           {
             kind: 'if',
             guardEntries: [{ nodeId: node.id, negated: false }],
-            conditionXml: condXml,
+            condition: condExpr,
             nodeId: node.id,
+            trace: condTrace,
             whenTrue: thenIr,
             whenFalse: elseIr,
             extraActiveIds: extraBase,
           },
         ]
       }
-      return wrapPureGuards(ownPure, branchIr, node.id, extraBase)
+      return wrapPureGuards(
+        ownPure,
+        branchIr,
+        node.id,
+        extraBase,
+        boundNodeIds,
+      )
     }
 
     if (node.kind === 'logic_gate') {
@@ -1455,22 +1684,93 @@ function compileRulesModeDag(
           pqGuards.push(...info.guards)
           pqIds.push(...info.pqIds)
         }
-        const gateExpanded = expandGuardRootsToEntries(graph, [
-          { nodeId: node.id, negated: false },
-        ])
-        const allGuards = mergeDistinctGuards(
-          gateExpanded,
+
+        // Emit `Let` bindings for any root-canvas causal operations sitting
+        // upstream of the barrier's leaf conditions (`DR-0096`, `FR-AUTO-289`).
+        // Prerequisite `When` guards on those causal operations and any
+        // consumed `plugin_query` nodes MUST wrap both `preLets` and the
+        // barrier condition so no guarded query or causal node evaluates before
+        // its `When` guard holds (`FR-AUTO-257`).
+        const causalSubIds = topoSortNodeIds(
+          barrier.subtreeIds
+            .filter((subId) => {
+              const subNode = graph.nodes[subId]
+              return Boolean(
+                subNode &&
+                  !subNode.parentLoopId &&
+                  isCausalOperationNode(subNode) &&
+                  !boundNodeIds.has(subId),
+              )
+            })
+            .sort(compareNodeIds),
+          graph,
+        )
+        const causalDirectGuards: GuardInputRef[] = []
+        for (const causalId of causalSubIds) {
+          causalDirectGuards.push(...directPureGuardEntries(graph, causalId))
+          const causalNode = graph.nodes[causalId]
+          if (causalNode && isTopLevelPluginQuery(causalNode)) {
+            causalDirectGuards.push(
+              ...collectPluginQueryGateGuards(graph, causalId),
+            )
+            pqIds.push(causalId)
+          }
+        }
+        const prereqGuards = mergeDistinctGuards(
           pqGuards,
+          causalDirectGuards,
           activeGuards,
         )
-        const nextActive = new Set(activeGuards)
-        for (const g of allGuards) {
-          nextActive.add(guardRefKey(g))
+        const activeAfterPrereq = new Set(activeGuards)
+        addActiveGuards(activeAfterPrereq, prereqGuards)
+
+        const barrierBound = new Map(boundNodeIds)
+        const preLets: IrAction[] = []
+        for (const causalId of causalSubIds) {
+          const causalNode = graph.nodes[causalId]
+          if (!causalNode) continue
+          const valXml = compileCausalNodeToXml(causalNode, {
+            ...ctx,
+            boundNodeIds: barrierBound,
+          })
+          if (valXml === '') continue
+          const as = letBindingNameForNode(causalId, barrierBound)
+          barrierBound.set(causalId, as)
+          preLets.push({
+            kind: 'let',
+            as,
+            valueXml: valXml,
+            nodeId: causalId,
+            trace: traceMetaForNode(causalNode, graph, ctx.values, ctx.catalog),
+            extraActiveIds: [causalId],
+          })
         }
-        const body = compileTargets(nextIds, nextPath, nextActive)
+
+        const barrierGuards = mergeDistinctGuards(
+          [{ nodeId: node.id, negated: false }],
+          [],
+          activeAfterPrereq,
+        )
+        const nextActive = new Set(activeAfterPrereq)
+        addActiveGuards(nextActive, barrierGuards)
+        const body = compileTargets(nextIds, nextPath, nextActive, barrierBound)
         if (body.length === 0) return []
         const extra = [...new Set([node.id, ...barrier.subtreeIds, ...pqIds])]
-        return wrapPureGuards(allGuards, body, node.id, extra)
+        const barrierGuarded = wrapPureGuards(
+          barrierGuards,
+          body,
+          node.id,
+          extra,
+          barrierBound,
+        )
+        if (prereqGuards.length === 0) return [...preLets, ...barrierGuarded]
+        return wrapPureGuards(
+          prereqGuards,
+          [...preLets, ...barrierGuarded],
+          node.id,
+          extra,
+          boundNodeIds,
+        )
       }
       if (node.op === 'and') {
         const pureInputs = mergeDistinctGuards(
@@ -1481,14 +1781,18 @@ function compileRulesModeDag(
           activeGuards,
         )
         const nextActive = new Set(activeGuards)
-        for (const g of expandGuardRootsToEntries(graph, pureInputs)) {
-          nextActive.add(guardRefKey(g))
-        }
-        const body = compileTargets(nextIds, nextPath, nextActive)
+        addActiveGuards(nextActive, pureInputs)
+        const body = compileTargets(nextIds, nextPath, nextActive, boundNodeIds)
         if (body.length === 0) return []
-        return wrapPureGuards(pureInputs, body, node.id, [node.id])
+        return wrapPureGuards(
+          pureInputs,
+          body,
+          node.id,
+          [node.id],
+          boundNodeIds,
+        )
       }
-      const body = compileTargets(nextIds, nextPath, activeGuards)
+      const body = compileTargets(nextIds, nextPath, activeGuards, boundNodeIds)
       if (body.length === 0) return []
       return appendExtraActive(body, [node.id])
     }
@@ -1501,14 +1805,19 @@ function compileRulesModeDag(
         activeGuards,
       )
       const nextActive = new Set(activeGuards)
-      for (const g of expandGuardRootsToEntries(graph, ownPure)) {
-        nextActive.add(guardRefKey(g))
-      }
-      const compiled = compileActionNode(node, graph, ctx.values, ctx.catalog)
+      addActiveGuards(nextActive, ownPure)
+      const compiled = compileActionNode(
+        node,
+        graph,
+        ctx.values,
+        ctx.catalog,
+        new Set(),
+        boundNodeIds,
+      )
       const nextIds = (effectiveCtrlOut.get(node.id) ?? []).map(
         (e) => e.toNodeId,
       )
-      const tail = compileTargets(nextIds, nextPath, nextActive)
+      const tail = compileTargets(nextIds, nextPath, nextActive, boundNodeIds)
       const seq: IrAction[] = []
       if (compiled) {
         const { writeNodeIds, callNodeIds } = collectActionWriteAndCallIds(
@@ -1526,10 +1835,13 @@ function compileRulesModeDag(
         })
       }
       seq.push(...tail)
-      return wrapPureGuards(ownPure, dedupeSiblingIr(seq), node.id, [
+      return wrapPureGuards(
+        ownPure,
+        dedupeSiblingIr(seq),
         node.id,
-        ...pqInfo.pqIds,
-      ])
+        [node.id, ...pqInfo.pqIds],
+        boundNodeIds,
+      )
     }
 
     return []
@@ -1597,7 +1909,9 @@ function compileRulesModeDag(
     const fn = fnIrByName.get(oldName)
     const newName = renameMap.get(oldName)
     if (!fn || !newName) continue
-    const renamedBody = renameInvokesInIr(fn.bodyIr, renameMap)
+    const renamedBody = dedupeLetBindingsInIr(
+      renameInvokesInIr(fn.bodyIr, renameMap),
+    )
     const lowered = lowerIrActions(renamedBody, functionNodeMap, newName)
     if (lowered.actions.length === 0) continue
     functions.push({ name: newName, actions: lowered.actions })
@@ -1618,48 +1932,52 @@ function compileRulesModeDag(
   const rules: RuleDraft[] = []
   const ruleNodeMap: CompiledRuleNodeMap[] = []
   for (const { group, bodyIr: rawBodyIr } of groupIrs) {
-    let bodyIr = renameInvokesInIr(rawBodyIr, renameMap)
+    let bodyIr = dedupeLetBindingsInIr(renameInvokesInIr(rawBodyIr, renameMap))
     if (bodyIr.length === 0) continue
 
     // Lift an unambiguous outermost single-branch guard (`if C { ... }` with no `else`)
     // into `rule.if` so simple 1-path rules preserve shape-2 `rule.if` and identical Rhai.
-    const liftedGuards: GuardInputRef[] = []
+    const liftedConditions: ConditionExpr[] = []
+    const liftedConditionIds: string[] = []
     const seenLiftedGuards = new Set<string>()
     const liftedExtraActive: string[] = []
     while (
       bodyIr.length === 1 &&
       bodyIr[0].kind === 'if' &&
       bodyIr[0].whenFalse.length === 0 &&
-      bodyIr[0].conditionXml !== '' &&
+      !isEmptyCondition(bodyIr[0].condition) &&
       bodyIr[0].guardEntries.length > 0
     ) {
       const topIf = bodyIr[0]
-      for (const g of topIf.guardEntries) {
-        const key = guardRefKey(g)
-        if (!seenLiftedGuards.has(key)) {
-          seenLiftedGuards.add(key)
-          liftedGuards.push(g)
-        }
+      const key = topIf.guardEntries.map(guardRefKey).join('&')
+      if (!seenLiftedGuards.has(key)) {
+        seenLiftedGuards.add(key)
+        liftedConditions.push(topIf.condition)
+        liftedConditionIds.push(topIf.nodeId)
       }
       liftedExtraActive.push(topIf.nodeId, ...topIf.extraActiveIds)
       bodyIr = topIf.whenTrue
     }
 
-    const { conditions, conditionIds } = compileGuardEntriesToXmlList(
-      liftedGuards,
-      ctx,
-    )
     const lowered = lowerIrActions(bodyIr, functionNodeMap)
     if (lowered.actions.length === 0) continue
 
-    const on = compileTriggersToHeaderXml(group.triggerIds, ctx)
+    const { xml: on, triggerNodes } = compileTriggersToHeaderWithMeta(
+      group.triggerIds,
+      ctx,
+    )
     const extraActive = [
       ...new Set([...liftedExtraActive, ...lowered.extraActiveIds]),
     ]
-    rules.push({ on, if: conditions, actions: lowered.actions })
+    rules.push({
+      on,
+      if: liftedConditions,
+      actions: lowered.actions,
+      ...(triggerNodes.length > 0 ? { triggerNodes } : {}),
+    })
     ruleNodeMap.push({
       triggerIds: [...group.triggerIds],
-      conditionIds,
+      conditionIds: liftedConditionIds,
       actionIds: lowered.actionIds,
       ...(extraActive.length > 0 ? { extraActiveIds: extraActive } : {}),
       writeSites: lowered.writeSites,
@@ -1671,10 +1989,15 @@ function compileRulesModeDag(
   // rules so Rust WASM validates cron/headers and reports missing actions live.
   if (rules.length === 0) {
     for (const trigger of triggers) {
+      const { xml: on, triggerNodes } = compileTriggersToHeaderWithMeta(
+        [trigger.id],
+        ctx,
+      )
       rules.push({
-        on: compileTriggersToHeaderXml([trigger.id], ctx),
+        on,
         if: [],
         actions: [],
+        ...(triggerNodes.length > 0 ? { triggerNodes } : {}),
       })
       ruleNodeMap.push({
         triggerIds: [trigger.id],
@@ -1717,6 +2040,7 @@ export function compileFlowWithMap(
     const rootId = formulaNodes[0]?.id
 
     const reachable: string[] = []
+    const causalReachable: string[] = []
     const extraActive: string[] = []
     if (rootId) {
       const visited = new Set<string>([rootId])
@@ -1740,6 +2064,7 @@ export function compileFlowWithMap(
             queue.push(target.id)
           } else if (isCausalOperationNode(target)) {
             visited.add(target.id)
+            causalReachable.push(target.id)
             extraActive.push(target.id)
             queue.push(target.id)
           }
@@ -1747,14 +2072,63 @@ export function compileFlowWithMap(
       }
     }
 
-    const orderedIds = topoSortNodeIds(reachable, graph)
+    // Keep only causal operations that reach at least one formula write so
+    // dangling unconnected draft transforms never pollute formula actions.
+    const activeCausal: string[] = []
+    if (reachable.length > 0 && causalReachable.length > 0) {
+      const writeSet = new Set(reachable)
+      const canReachWrite = (startId: string): boolean => {
+        const seen = new Set<string>([startId])
+        const q = [startId]
+        while (q.length > 0) {
+          const cur = q.shift()
+          if (cur === undefined) break
+          for (const edge of graph.edges) {
+            if (edge.fromNodeId !== cur) continue
+            if (writeSet.has(edge.toNodeId)) return true
+            if (!seen.has(edge.toNodeId) && graph.nodes[edge.toNodeId]) {
+              seen.add(edge.toNodeId)
+              q.push(edge.toNodeId)
+            }
+          }
+        }
+        return false
+      }
+      for (const cid of causalReachable) {
+        if (canReachWrite(cid)) activeCausal.push(cid)
+      }
+    }
+
+    const orderedIds = topoSortNodeIds([...activeCausal, ...reachable], graph)
     const actions: RuleActionDraft[] = []
     const actionIds: string[] = []
     const writeSites: CompiledWriteSite[] = []
+    const boundNodeIds = new Map<string, string>()
     for (const aid of orderedIds) {
       const node = graph.nodes[aid]
       if (!node) continue
-      const compiled = compileActionNode(node, graph, values, catalog)
+      if (isCausalOperationNode(node)) {
+        const valueXml = compileCausalNodeToXml(node, { ...ctx, boundNodeIds })
+        if (valueXml === '') continue
+        const as = letBindingNameForNode(node.id, boundNodeIds)
+        boundNodeIds.set(node.id, as)
+        actions.push({
+          kind: 'let',
+          as,
+          value: valueXml,
+          trace: traceMetaForNode(node, graph, values, catalog),
+        })
+        actionIds.push(aid)
+        continue
+      }
+      const compiled = compileActionNode(
+        node,
+        graph,
+        values,
+        catalog,
+        new Set(),
+        boundNodeIds,
+      )
       if (compiled) {
         const idx = actions.length
         actions.push(compiled)
@@ -1768,7 +2142,16 @@ export function compileFlowWithMap(
         }
       }
     }
-    rules.push({ on: '', if: [], actions })
+    const rootNode = rootId ? graph.nodes[rootId] : undefined
+    const triggerNodes = rootNode
+      ? [traceMetaForNode(rootNode, graph, values, catalog)]
+      : undefined
+    rules.push({
+      on: '',
+      if: [],
+      actions,
+      ...(triggerNodes ? { triggerNodes } : {}),
+    })
     ruleNodeMap.push({
       triggerIds: rootId ? [rootId] : [],
       conditionIds: [],

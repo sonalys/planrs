@@ -446,6 +446,21 @@ pub(crate) fn written_label(
     write.property.clone()
 }
 
+/// Invokes `body` with a native monotonic microsecond clock on non-wasm32
+/// targets, and `None` on `wasm32` (where `Instant::now()` panics; browser
+/// callers pass a `performance.now()` clock via `run_automations_for_with_clock`).
+#[cfg(not(target_arch = "wasm32"))]
+fn with_native_clock<R>(body: impl FnOnce(Option<planrs_automation::TraceClock<'_>>) -> R) -> R {
+    let start = std::time::Instant::now();
+    let clock = || u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+    body(Some(&clock))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn with_native_clock<R>(body: impl FnOnce(Option<planrs_automation::TraceClock<'_>>) -> R) -> R {
+    body(None)
+}
+
 /// What a run reads and the members of its lists, as they are and as they
 /// were before the change that fired it.
 struct RunInputs {
@@ -741,11 +756,15 @@ impl CrdtDocument {
         planrs_automation::conflicts(id, automation, &others)
     }
 
-    /// Removes an automation. `false` when there was none by that id.
+    /// Removes an automation and all of its stored trace entries in the same
+    /// transaction (`FR-AUTO-285`). `false` when there was none by that id.
     pub fn remove_automation(&mut self, id: &str) -> bool {
-        self.automations
-            .remove(&mut self.doc.transact_mut(), id)
-            .is_some()
+        let mut txn = self.doc.transact_mut();
+        let removed = self.automations.remove(&mut txn, id).is_some();
+        if removed {
+            self.remove_automation_traces_in_txn(&mut txn, id);
+        }
+        removed
     }
 
     /// Runs the automations that watch a value this copy's own writes
@@ -768,6 +787,19 @@ impl CrdtDocument {
         &mut self,
         changes: &mut LocalChanges,
         now: i64,
+    ) -> Vec<AutomationRun> {
+        with_native_clock(|clock| self.run_automations_for_with_clock(changes, now, clock))
+    }
+
+    /// [`Self::run_automations_for`], timed by an injected monotonic
+    /// microsecond `clock` (used by `planrs-wasm` with browser
+    /// `performance.now()` so own-page runs record accurate execution traces
+    /// atomically in the same CRDT update; `DR-0096`, `FR-AUTO-286`).
+    pub fn run_automations_for_with_clock(
+        &mut self,
+        changes: &mut LocalChanges,
+        now: i64,
+        clock: Option<planrs_automation::TraceClock<'_>>,
     ) -> Vec<AutomationRun> {
         if changes.is_empty() || self.automations.len(&self.doc.transact()) == 0 {
             return Vec::new();
@@ -818,7 +850,16 @@ impl CrdtDocument {
                     members,
                     before,
                 };
-                runs.push(self.run_automation(id, &automation, &fired, &inputs, now, None));
+                runs.push(self.run_automation(
+                    id,
+                    &automation,
+                    &fired,
+                    &inputs,
+                    now,
+                    None,
+                    planrs_automation::TraceOrigin::Client,
+                    clock,
+                ));
             }
         }
         runs
@@ -901,14 +942,18 @@ impl CrdtDocument {
             before: members.clone(),
             members,
         };
-        Ok(self.run_automation(
-            id.to_owned(),
-            &automation,
-            &planrs_automation::Fired::Schedule,
-            &inputs,
-            now,
-            Some(plugins),
-        ))
+        Ok(with_native_clock(|clock| {
+            self.run_automation(
+                id.to_owned(),
+                &automation,
+                &planrs_automation::Fired::Schedule,
+                &inputs,
+                now,
+                Some(plugins),
+                planrs_automation::TraceOrigin::Server,
+                clock,
+            )
+        }))
     }
 
     /// Evaluates active plugin trigger subscriptions for `automation` against
@@ -1018,19 +1063,23 @@ impl CrdtDocument {
             before: members.clone(),
             members,
         };
-        Ok(self.run_automation(
-            id.to_owned(),
-            &automation,
-            &planrs_automation::Fired::Plugin {
-                installation_id: installation_id.to_owned(),
-                trigger: trigger.to_owned(),
-                inputs_json: inputs_json.to_owned(),
-                payload: payload.clone(),
-            },
-            &inputs,
-            now,
-            Some(plugins),
-        ))
+        Ok(with_native_clock(|clock| {
+            self.run_automation(
+                id.to_owned(),
+                &automation,
+                &planrs_automation::Fired::Plugin {
+                    installation_id: installation_id.to_owned(),
+                    trigger: trigger.to_owned(),
+                    inputs_json: inputs_json.to_owned(),
+                    payload: payload.clone(),
+                },
+                &inputs,
+                now,
+                Some(plugins),
+                planrs_automation::TraceOrigin::Server,
+                clock,
+            )
+        }))
     }
 
     /// What a run reads (DR-0066): the document's properties, and the
@@ -1523,15 +1572,17 @@ impl CrdtDocument {
         })
     }
 
-    /// Runs `automation` and writes what it returns in one transaction; a
-    /// write that cannot be made writes nothing of the run. A list or an
-    /// entry naming a block that is not the page's own checklist or entry
-    /// (gone, a view, or a block of another type) fails it (FR-AUTO-081,
-    /// FR-AUTO-090).
-    ///
-    /// `plugins` holds the catalog and the answers of a scheduled run on
-    /// the server (DR-0073); a device's run has none, and fails at a plugin
-    /// call, as only the server makes one.
+    /// Runs `automation`, writes what it returns in one transaction, and
+    /// records its execution trace into `map:automation-traces` for every
+    /// terminal outcome (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-286`, `FR-AUTO-287`).
+    /// Intermediate `NeedsCall` rounds write nothing. A write that cannot be
+    /// made writes nothing of document content while recording its failed trace
+    /// (`FR-AUTO-011`).
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "orchestrates traced execution, guarded writes, and atomic trace recording"
+    )]
     fn run_automation(
         &mut self,
         id: String,
@@ -1540,10 +1591,65 @@ impl CrdtDocument {
         inputs: &RunInputs,
         now: i64,
         plugins: Option<planrs_automation::Answers<'_>>,
+        origin: planrs_automation::TraceOrigin,
+        clock: Option<planrs_automation::TraceClock<'_>>,
     ) -> AutomationRun {
+        use planrs_automation::{
+            AutomationTrace, TRACE_SCHEMA_VERSION, TraceStatus, TraceStep, TraceStepKind,
+            TraceStepStatus, status_for_outcome, trigger_kind_for,
+        };
         let name = automation.name.trim().to_owned();
+        let trigger_kind = trigger_kind_for(automation, fired);
         let failed = |message: String| AutomationResult::Failed { message };
+        let persist_trace = |doc: &mut Self,
+                             status: TraceStatus,
+                             duration_us: u64,
+                             error: Option<String>,
+                             truncated: bool,
+                             steps: Vec<TraceStep>| {
+            let trace = AutomationTrace {
+                v: TRACE_SCHEMA_VERSION,
+                run_id: String::new(),
+                automation_id: id.clone(),
+                origin,
+                trigger_kind,
+                status,
+                started_at: now,
+                duration_us,
+                error,
+                truncated,
+                steps,
+            };
+            let recorded = doc.record_automation_trace(&id, &trace);
+            #[cfg(feature = "server")]
+            if let Err(error) = recorded {
+                tracing::warn!(%error, automation_id = %id, "failed to record automation trace");
+            }
+            #[cfg(not(feature = "server"))]
+            let _ = recorded;
+        };
         if let Some(message) = self.misnamed_block(automation) {
+            let step = TraceStep {
+                index: 0,
+                node_id: None,
+                kind: TraceStepKind::Trigger,
+                label: "Block check".to_owned(),
+                status: TraceStepStatus::Error,
+                branch: None,
+                started_offset_us: 0,
+                duration_us: 0,
+                input: None,
+                output: None,
+                error: Some(message.clone()),
+            };
+            persist_trace(
+                self,
+                TraceStatus::Failed,
+                0,
+                Some(message.clone()),
+                false,
+                vec![step],
+            );
             return AutomationRun {
                 automation: id,
                 name,
@@ -1552,89 +1658,255 @@ impl CrdtDocument {
         }
         // NFR-AUTO-002: a panic computing it is a failed run; nothing was
         // written yet, so the document is as it was.
-        let catalog = planrs_automation::plugins::catalog();
-        let none = planrs_automation::plugins::PluginAnswers::new();
         let scheduled = plugins.is_some();
-        let plugins = plugins.unwrap_or(planrs_automation::Answers {
-            catalog: &catalog,
-            answers: &none,
-        });
-        let outcome = planrs_automation::contained(|| {
-            planrs_automation::run_answered(
-                automation,
-                &inputs.stored,
-                &inputs.previous,
-                &inputs.members,
-                &inputs.before,
-                fired,
-                now,
-                plugins,
-            )
-        })
-        .and_then(|outcome| {
-            outcome.map_err(|failure| {
-                // Values named as the page names them, never by their ids
-                // (DR-0074 decision 9).
-                let labels = self.labels_for(automation);
-                planrs_automation::Failure {
-                    problems: planrs_automation::labelled_problems(failure.problems, &labels),
-                }
-                .to_string()
-            })
-        });
-        let result = match outcome {
-            Err(message) => failed(message),
-            Ok(planrs_automation::Round::Needs { call, part }) if scheduled => {
-                AutomationResult::NeedsCall { call, part }
+        let labels = self.labels_for(automation);
+        let contained_outcome = planrs_automation::contained(|| {
+            if let Some(plugins) = plugins {
+                planrs_automation::run_answered_traced(
+                    automation,
+                    &inputs.stored,
+                    &inputs.previous,
+                    &inputs.members,
+                    &inputs.before,
+                    fired,
+                    now,
+                    plugins,
+                    clock,
+                    Some(&labels),
+                )
+            } else {
+                planrs_automation::run_in_traced(
+                    automation,
+                    &inputs.stored,
+                    &inputs.previous,
+                    &inputs.members,
+                    &inputs.before,
+                    fired,
+                    now,
+                    clock,
+                    Some(&labels),
+                )
+                .map(|traced| planrs_automation::TracedRound {
+                    round: planrs_automation::Round::Done {
+                        outcome: traced.outcome,
+                        made: Vec::new(),
+                    },
+                    steps: traced.steps,
+                    duration_us: traced.duration_us,
+                    truncated: traced.truncated,
+                })
             }
-            Ok(planrs_automation::Round::Needs { call, .. }) => failed(format!(
-                "{}: a plugin is called only by the server, on a schedule or plugin trigger",
-                call.name()
-            )),
-            Ok(planrs_automation::Round::Done {
-                outcome: planrs_automation::Outcome::Skipped { condition },
-                made,
-            }) => AutomationResult::Skipped { condition, made },
-            Ok(planrs_automation::Round::Done {
-                outcome: planrs_automation::Outcome::Ran { writes },
-                made,
-            }) => match self.write_automation_properties(&writes, now) {
-                Ok(written) => AutomationResult::Ran {
-                    changed: written
-                        .into_iter()
-                        .filter_map(|index| writes.get(index))
-                        .map(|write| written_label(automation, &inputs.members, write))
-                        .collect(),
+        });
+        let result = match contained_outcome {
+            Err(panic_message) => {
+                let step = TraceStep {
+                    index: 0,
+                    node_id: None,
+                    kind: TraceStepKind::Write,
+                    label: "Execution".to_owned(),
+                    status: TraceStepStatus::Error,
+                    branch: None,
+                    started_offset_us: 0,
+                    duration_us: 0,
+                    input: None,
+                    output: None,
+                    error: Some(panic_message.clone()),
+                };
+                persist_trace(
+                    self,
+                    TraceStatus::Failed,
+                    0,
+                    Some(panic_message.clone()),
+                    false,
+                    vec![step],
+                );
+                failed(panic_message)
+            }
+            Ok(Err(traced_failure)) => {
+                let message = planrs_automation::Failure {
+                    problems: planrs_automation::labelled_problems(
+                        traced_failure.failure.problems,
+                        &labels,
+                    ),
+                }
+                .to_string();
+                persist_trace(
+                    self,
+                    TraceStatus::Failed,
+                    traced_failure.duration_us,
+                    Some(message.clone()),
+                    traced_failure.truncated,
+                    traced_failure.steps,
+                );
+                failed(message)
+            }
+            Ok(Ok(traced_round)) => match traced_round.round {
+                // DR-0096: intermediate NeedsCall rounds write nothing to the CRDT.
+                planrs_automation::Round::Needs { call, part } if scheduled => {
+                    AutomationResult::NeedsCall { call, part }
+                }
+                planrs_automation::Round::Needs { call, .. } => {
+                    let message = format!(
+                        "{}: a plugin is called only by the server, on a schedule or plugin trigger",
+                        call.name()
+                    );
+                    persist_trace(
+                        self,
+                        TraceStatus::Failed,
+                        traced_round.duration_us,
+                        Some(message.clone()),
+                        traced_round.truncated,
+                        traced_round.steps,
+                    );
+                    failed(message)
+                }
+                planrs_automation::Round::Done {
+                    outcome: planrs_automation::Outcome::Skipped { condition },
                     made,
-                },
-                Err(error) => failed(error.to_string()),
-            },
-            // DR-0071 decision 5 (FR-AUTO-202): by rule, the writes made
-            // all together.
-            Ok(planrs_automation::Round::Done {
-                outcome: planrs_automation::Outcome::Rules { rules, writes },
-                made,
-            }) => match self.write_automation_properties(&writes, now) {
-                Ok(written) => {
-                    // Each value named as the app names it (DR-0074
-                    // decision 9).
-                    let labels = self.labels_for(automation);
-                    AutomationResult::Rules {
-                        rules,
-                        changed: written
-                            .into_iter()
-                            .filter_map(|index| writes.get(index))
-                            .map(|write| {
-                                planrs_automation::dsl::document::labelled(
-                                    &written_label(automation, &inputs.members, write),
-                                    &labels,
-                                )
-                            })
-                            .collect(),
-                        made,
+                } => {
+                    persist_trace(
+                        self,
+                        TraceStatus::Skipped,
+                        traced_round.duration_us,
+                        None,
+                        traced_round.truncated,
+                        traced_round.steps,
+                    );
+                    AutomationResult::Skipped { condition, made }
+                }
+                planrs_automation::Round::Done {
+                    outcome: planrs_automation::Outcome::Ran { writes },
+                    made,
+                } => {
+                    let write_start = clock.map(|f| f());
+                    match self.write_automation_properties(&writes, now) {
+                        Ok(written) => {
+                            let write_us = write_start
+                                .zip(clock)
+                                .map_or(0, |(t0, f)| f().saturating_sub(t0));
+                            persist_trace(
+                                self,
+                                TraceStatus::Ran,
+                                traced_round.duration_us.saturating_add(write_us),
+                                None,
+                                traced_round.truncated,
+                                traced_round.steps,
+                            );
+                            AutomationResult::Ran {
+                                changed: written
+                                    .into_iter()
+                                    .filter_map(|index| writes.get(index))
+                                    .map(|write| written_label(automation, &inputs.members, write))
+                                    .collect(),
+                                made,
+                            }
+                        }
+                        Err(error) => {
+                            let msg = error.to_string();
+                            let write_us = write_start
+                                .zip(clock)
+                                .map_or(0, |(t0, f)| f().saturating_sub(t0));
+                            let mut steps = traced_round.steps;
+                            let idx = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+                            steps.push(TraceStep {
+                                index: idx,
+                                node_id: None,
+                                kind: TraceStepKind::Write,
+                                label: "Apply writes".to_owned(),
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                started_offset_us: traced_round.duration_us,
+                                duration_us: write_us,
+                                input: None,
+                                output: None,
+                                error: Some(msg.clone()),
+                            });
+                            persist_trace(
+                                self,
+                                TraceStatus::Failed,
+                                traced_round.duration_us.saturating_add(write_us),
+                                Some(msg.clone()),
+                                traced_round.truncated,
+                                steps,
+                            );
+                            failed(msg)
+                        }
                     }
                 }
-                Err(error) => failed(error.to_string()),
+                // DR-0071 decision 5 (FR-AUTO-202): by rule, the writes made
+                // all together.
+                planrs_automation::Round::Done {
+                    outcome:
+                        ref outcome @ planrs_automation::Outcome::Rules {
+                            ref rules,
+                            ref writes,
+                        },
+                    made,
+                } => {
+                    let trace_status = status_for_outcome(outcome);
+                    let rules = rules.clone();
+                    let writes = writes.clone();
+                    let write_start = clock.map(|f| f());
+                    match self.write_automation_properties(&writes, now) {
+                        Ok(written) => {
+                            let write_us = write_start
+                                .zip(clock)
+                                .map_or(0, |(t0, f)| f().saturating_sub(t0));
+                            persist_trace(
+                                self,
+                                trace_status,
+                                traced_round.duration_us.saturating_add(write_us),
+                                None,
+                                traced_round.truncated,
+                                traced_round.steps,
+                            );
+                            AutomationResult::Rules {
+                                rules,
+                                changed: written
+                                    .into_iter()
+                                    .filter_map(|index| writes.get(index))
+                                    .map(|write| {
+                                        planrs_automation::dsl::document::labelled(
+                                            &written_label(automation, &inputs.members, write),
+                                            &labels,
+                                        )
+                                    })
+                                    .collect(),
+                                made,
+                            }
+                        }
+                        Err(error) => {
+                            let msg = error.to_string();
+                            let write_us = write_start
+                                .zip(clock)
+                                .map_or(0, |(t0, f)| f().saturating_sub(t0));
+                            let mut steps = traced_round.steps;
+                            let idx = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+                            steps.push(TraceStep {
+                                index: idx,
+                                node_id: None,
+                                kind: TraceStepKind::Write,
+                                label: "Apply writes".to_owned(),
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                started_offset_us: traced_round.duration_us,
+                                duration_us: write_us,
+                                input: None,
+                                output: None,
+                                error: Some(msg.clone()),
+                            });
+                            persist_trace(
+                                self,
+                                TraceStatus::Failed,
+                                traced_round.duration_us.saturating_add(write_us),
+                                Some(msg.clone()),
+                                traced_round.truncated,
+                                steps,
+                            );
+                            failed(msg)
+                        }
+                    }
+                }
             },
         };
         AutomationRun {

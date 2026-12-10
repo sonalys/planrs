@@ -518,7 +518,12 @@ impl DocumentRepository for PostgresRepository {
         let Some(loaded) = self.load_document(source).await? else {
             return Ok(None);
         };
-        let state = loaded.state();
+        // FR-AUTO-285: cloned documents start with an empty automation trace ledger.
+        let mut cloned_doc = loaded.into_document();
+        let mentions = tagged_members(&cloned_doc);
+        cloned_doc.clear_automation_traces();
+        let state = cloned_doc.encode_state();
+        let state = state.as_slice();
         // `created by` stays with the source author instead of the cloning
         // user. The author is read from the row: the source's first event
         // may have been compacted away.
@@ -600,7 +605,6 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage("Failed to update the clone author activity"))?;
         }
         // FR-COLLAB-031: a copy tags whom its source tags.
-        let mentions = tagged_members(loaded.document());
         if !mentions.is_empty() {
             sqlx::query(
                 "INSERT INTO document_mentions (document_id, user_id, mentioned_at) \
@@ -1824,6 +1828,19 @@ impl DocumentRepository for PostgresRepository {
             }
         }
         Ok(dedup.into_iter().collect())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn record_automation_trace(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        automation_id: &str,
+        trace: &planrs_automation::AutomationTrace,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        self.documents
+            .record_automation_trace(id, actor_id, automation_id, trace)
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

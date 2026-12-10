@@ -9,7 +9,7 @@ import { FrameReader, type FrameSink, FrameWriter } from './wireRuntime'
 import type { AccessRelation } from '@/lib/models/types'
 
 /** The layout this build speaks; the server's `WIRE_VERSION` is the same. */
-export const WIRE_VERSION = 7
+export const WIRE_VERSION = 8
 
 /**
  * The server closes a connection that speaks another wire version with this

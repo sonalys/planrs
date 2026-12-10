@@ -39,6 +39,7 @@
     droppableStepsForPort,
     type FlowGraph,
     type FlowPaletteGroup,
+    type FlowTraceOverlay,
     findLoopStartNode,
     flowTypeLabel,
     type InsertableStep,
@@ -148,6 +149,10 @@
     remoteSelections?: readonly AwarenessFlowSelection[]
     remoteViews?: readonly AwarenessFlowView[]
     followed?: AwarenessFlowView | null
+    /** Optional execution trace overlay projecting visited/errored nodes & edges (`FR-AUTO-290`). */
+    traceOverlay?: FlowTraceOverlay | null
+    /** Canvas node ID matching the currently selected step in the trace timeline (`FR-AUTO-290`). */
+    traceFocusedNodeId?: string | null
     onselect: (nodeId: string | null) => void
     /** Opens and focuses the node's Inspector controls via keyboard (`Enter` / `F2`; `FR-AUTO-270`). */
     oneditnode?: (nodeId: string) => void
@@ -233,6 +238,8 @@
     remoteSelections = [],
     remoteViews = [],
     followed = null,
+    traceOverlay = null,
+    traceFocusedNodeId = null,
     onselect,
     oneditnode,
     onopenmap,
@@ -810,6 +817,13 @@
         : []
       const fromName = edgeEndLabel(graph, values, fromNode, catalog)
       const toName = edgeEndLabel(graph, values, toNode, catalog)
+      const traceState: FlowEdgeRenderItem['traceState'] = traceOverlay
+        ? traceOverlay.erroredEdgeIds.has(laid.edge.id)
+          ? 'error'
+          : traceOverlay.visitedEdgeIds.has(laid.edge.id)
+            ? 'taken'
+            : 'dimmed'
+        : undefined
       return {
         id: laid.edge.id,
         kind: laid.edge.kind,
@@ -828,6 +842,7 @@
         valueTypeName: laid.valueType?.type,
         error: errorEdgeIds.has(laid.edge.id),
         errorFocused: focusedErrorEdgeIds.has(laid.edge.id),
+        traceState,
         insertable: steps.length > 0,
         insertAriaLabel: `Insert step between ${fromName} and ${toName}`,
         disconnectable: true,
@@ -1502,6 +1517,13 @@
     focusNodeById(nodeId, opts)
   }
 
+  /** Pans `nodeId` into view without stealing DOM focus (e.g. when arrowing through timeline rows). */
+  export function revealNode(nodeId: string): void {
+    focusedNodeId = nodeId
+    const rect = layout.nodes[nodeId]
+    if (rect) ensureNodeVisible(rect)
+  }
+
   function focusNodeById(nodeId: string, opts?: { pan?: boolean }): void {
     focusedNodeId = nodeId
     const rect = layout.nodes[nodeId]
@@ -1560,6 +1582,7 @@
   class:in-map-scope={inMapScope}
   class:following={followed !== null}
   class:connecting={Boolean(wireDrag || pendingConnect)}
+  class:trace-active={traceOverlay !== null}
   style:--flow-follow={followed?.color}
   style:view-transition-name={heroStageActive ? 'map-scope-hero' : undefined}
 >
@@ -1752,6 +1775,11 @@
               : null}
             remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
             remoteEditingInside={isMapNode ? (remoteEditingInsideByMap.get(node.id) ?? []) : []}
+            traceActive={traceOverlay !== null}
+            traceVisited={traceOverlay ? traceOverlay.visitedNodeIds.has(node.id) : false}
+            traceStatus={traceOverlay ? (traceOverlay.statusByNodeId.get(node.id) ?? null) : null}
+            traceDurationUs={traceOverlay ? (traceOverlay.durationByNodeId.get(node.id) ?? null) : null}
+            traceFocused={traceFocusedNodeId === node.id}
             {onselect}
             onedit={(id) => (oneditnode ? oneditnode(id) : onselect(id))}
             onopenmap={(id) => onopenmap?.(id)}

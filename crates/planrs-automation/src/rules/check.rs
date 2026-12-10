@@ -18,8 +18,9 @@ use crate::dsl::scope::{Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
 use crate::engine;
 use crate::model::{
-    Automation, ENTRY_FIELDS, Handle, Location, MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS,
-    MAX_FUNCTIONS, Part, Rule, RuleAction, RuleFunction, Slot, Target, Trigger,
+    Automation, ConditionExpr, ENTRY_FIELDS, Handle, Location, MAX_ACTION_DEPTH,
+    MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, Part, Rule, RuleAction, RuleFunction, Slot, Target,
+    Trigger,
 };
 
 use super::{action_documents, documents, env_of, targets, trigger};
@@ -94,7 +95,7 @@ fn action_invokes(actions: &[RuleAction], outer: Option<usize>, out: &mut Vec<(u
     for (index, action) in actions.iter().enumerate() {
         let at = outer.unwrap_or(index);
         match action {
-            RuleAction::Invoke { function } => out.push((at, function.clone())),
+            RuleAction::Invoke { function, .. } => out.push((at, function.clone())),
             RuleAction::ForEach { then, .. } => action_invokes(then, Some(at), out),
             RuleAction::If {
                 then, else_then, ..
@@ -102,7 +103,10 @@ fn action_invokes(actions: &[RuleAction], outer: Option<usize>, out: &mut Vec<(u
                 action_invokes(then, Some(at), out);
                 action_invokes(else_then, Some(at), out);
             }
-            RuleAction::Set { .. } | RuleAction::Append { .. } | RuleAction::Call { .. } => {}
+            RuleAction::Set { .. }
+            | RuleAction::Append { .. }
+            | RuleAction::Call { .. }
+            | RuleAction::Let { .. } => {}
         }
     }
 }
@@ -115,6 +119,7 @@ fn max_action_depth(actions: &[RuleAction]) -> usize {
             RuleAction::Set { .. }
             | RuleAction::Append { .. }
             | RuleAction::Call { .. }
+            | RuleAction::Let { .. }
             | RuleAction::Invoke { .. } => 1,
             RuleAction::ForEach { then, .. } => 1 + max_action_depth(then),
             RuleAction::If {
@@ -232,7 +237,10 @@ fn expanded_stats(
     let mut max_depth: usize = 0;
     for action in actions {
         let (cost, depth) = match action {
-            RuleAction::Set { .. } | RuleAction::Append { .. } | RuleAction::Call { .. } => (1, 1),
+            RuleAction::Set { .. }
+            | RuleAction::Append { .. }
+            | RuleAction::Call { .. }
+            | RuleAction::Let { .. } => (1, 1),
             RuleAction::ForEach { then, .. } => {
                 let (c, d) = expanded_stats(then, fn_stats);
                 (1_usize.saturating_add(c), 1_usize.saturating_add(d))
@@ -247,7 +255,7 @@ fn expanded_stats(
                     1_usize.saturating_add(d1.max(d2)),
                 )
             }
-            RuleAction::Invoke { function } => match fn_stats.get(function.as_str()) {
+            RuleAction::Invoke { function, .. } => match fn_stats.get(function.as_str()) {
                 Some(&(fc, fd)) => (1_usize.saturating_add(fc), 1_usize.saturating_add(fd)),
                 None => (1, 1),
             },
@@ -290,7 +298,7 @@ fn rule_and_invoked_values(rule: &Rule, fn_map: &BTreeMap<&str, &RuleFunction>) 
 impl Checking<'_> {
     /// The errors of a document of `owner`'s `part`, read in `scope`,
     /// in the For each whose item is `item`, giving `expected`; its plugin
-    /// calls noted.
+    /// calls noted. Returns the inferred [`Type`].
     fn document(
         &mut self,
         (owner, part): (CheckOwner<'_>, Part),
@@ -298,9 +306,10 @@ impl Checking<'_> {
         (scope, item, env): (&ScopeRule, Option<&str>, &Env),
         expected: Option<&Type>,
         call: bool,
-    ) {
+    ) -> Type {
         let checked =
             check_rule_document_in(document, item, env, expected, self.plugins, call, scope);
+        let ty = checked.ty;
         self.problems.extend(
             checked
                 .diagnostics
@@ -322,6 +331,21 @@ impl Checking<'_> {
                 );
                 self.calls.extend(read.calls);
             }
+        }
+        ty
+    }
+
+    /// Checks every leaf expression of `condition` in `scope`.
+    fn condition_expr(
+        &mut self,
+        (owner, part): (CheckOwner<'_>, Part),
+        condition: &ConditionExpr,
+        (scope, item, env): (&ScopeRule, Option<&str>, &Env),
+    ) {
+        let mut docs = Vec::new();
+        condition.expressions(&mut docs);
+        for doc in docs {
+            self.document((owner, part), doc, (scope, item, env), None, false);
         }
     }
 
@@ -401,7 +425,8 @@ impl Checking<'_> {
             };
             let item = each.map(|(item, _)| item);
             match action {
-                RuleAction::Set { target, value } | RuleAction::Append { target, value } => {
+                RuleAction::Set { target, value, .. }
+                | RuleAction::Append { target, value, .. } => {
                     let append = matches!(action, RuleAction::Append { .. });
                     if formula && append {
                         self.problems.push(owner.problem(
@@ -544,6 +569,7 @@ impl Checking<'_> {
                     list,
                     item: name,
                     then,
+                    ..
                 } => {
                     if formula {
                         self.problems.push(owner.problem(
@@ -598,7 +624,7 @@ impl Checking<'_> {
                         depth + 1,
                     );
                 }
-                RuleAction::Call { value, name } => {
+                RuleAction::Call { value, name, .. } => {
                     if formula {
                         self.problems.push(owner.problem(
                             part,
@@ -624,10 +650,25 @@ impl Checking<'_> {
                         }
                     }
                 }
+                RuleAction::Let { name, value, .. } => {
+                    if each.is_some() {
+                        self.problems.push(
+                            owner.problem(part, "A Let binding is not supported inside a For each"),
+                        );
+                        continue;
+                    }
+                    let ty = self.document((owner, part), value, (scope, item, &env), None, false);
+                    if let Some(why) = answer_name_problem(name, rule_env, self.plugins) {
+                        self.problems.push(owner.problem(part, why));
+                    } else {
+                        rule_env.insert(name.clone(), ty);
+                    }
+                }
                 RuleAction::If {
                     condition,
                     then,
                     else_then,
+                    ..
                 } => {
                     if formula {
                         self.problems.push(owner.problem(
@@ -637,7 +678,7 @@ impl Checking<'_> {
                         ));
                         continue;
                     }
-                    self.document((owner, part), condition, (scope, item, &env), None, false);
+                    self.condition_expr((owner, part), condition, (scope, item, &env));
                     let mut then_env = rule_env.clone();
                     self.actions(
                         owner,
@@ -657,7 +698,7 @@ impl Checking<'_> {
                         depth + 1,
                     );
                 }
-                RuleAction::Invoke { function } => {
+                RuleAction::Invoke { function, .. } => {
                     if formula {
                         self.problems.push(owner.problem(
                             part,
@@ -695,25 +736,82 @@ impl Checking<'_> {
     }
 }
 
+/// Collects identifier tokens referenced in `rhai` (excluding member access after `.`).
+fn referenced_identifiers(rhai: &str) -> BTreeSet<&str> {
+    let bytes = rhai.as_bytes();
+    let mut out = BTreeSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if !preceded_by_dot {
+                out.insert(&rhai[start..i]);
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
 /// The page values a formula's assignment reads that another assignment
-/// writes (DR-0071 question 11, `FR-AUTO-182`): each refused at the
-/// assignment that reads it, the other's expression written as the hint.
+/// writes (DR-0071 question 11, `FR-AUTO-182`, `DR-0096`): each refused at
+/// the assignment that reads it, expanding intermediate `Let` bindings
+/// transitively so formula cycles through `Let` are caught identically.
 fn formula_reads(rule: &Rule, problems: &mut Vec<Problem>) {
-    let assignments: Vec<(usize, String, &Expression)> = rule
-        .then
-        .iter()
-        .enumerate()
-        .filter_map(|(index, action)| match action {
+    let mut let_reads: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let expand_reads = |expr: &Expression, let_reads: &BTreeMap<&str, BTreeSet<String>>| {
+        let mut read: BTreeSet<String> = values(expr).iter().map(value_name).collect();
+        if !let_reads.is_empty() && within_limits(expr).is_ok() {
+            let rhai = generate(expr, None).rhai;
+            for ident in referenced_identifiers(&rhai) {
+                if let Some(transitive) = let_reads.get(ident) {
+                    read.extend(transitive.iter().cloned());
+                }
+            }
+        }
+        read
+    };
+    let mut assignments: Vec<(usize, String, &Expression, BTreeSet<String>)> = Vec::new();
+    for (index, action) in rule.then.iter().enumerate() {
+        match action {
+            RuleAction::Let { name, value, .. } => {
+                let reads = expand_reads(value, &let_reads);
+                let_reads.insert(name.as_str(), reads);
+            }
             RuleAction::Set {
                 target: Target::Value(target),
                 value,
-            } => Some((index, value_name(target), value)),
-            _ => None,
-        })
-        .collect();
-    for (index, _, value) in &assignments {
-        let read: BTreeSet<String> = values(value).iter().map(value_name).collect();
-        for (other, target, written) in &assignments {
+                ..
+            } => {
+                let reads = expand_reads(value, &let_reads);
+                assignments.push((index, value_name(target), value, reads));
+            }
+            _ => {}
+        }
+    }
+    for (index, _, _, read) in &assignments {
+        for (other, target, written, _) in &assignments {
             if other == index || !read.contains(target) {
                 continue;
             }
@@ -1068,12 +1166,10 @@ pub(crate) fn check_rules(
                      (if … { … } else { … })",
                 ));
             }
-            checking.document(
+            checking.condition_expr(
                 (CheckOwner::Rule(index), part),
                 condition,
                 (scope, None, &env),
-                None,
-                false,
             );
         }
         let mut written = Vec::new();

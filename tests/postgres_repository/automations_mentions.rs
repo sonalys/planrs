@@ -666,3 +666,193 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
     })
     .await;
 }
+
+// FR-AUTO-285, FR-AUTO-287, NFR-AUTO-004: server execution traces persist in
+// `map:automation-traces` without re-projecting `document_automations` (keeping
+// author_id, next_run_at, and anchor_at) or populating `document_mentions`;
+// cloning via `clone_document_with_id` or `apply_document_batch` strips traces;
+// removing an automation clears its traces and blocks orphan server writes.
+#[tokio::test]
+async fn automation_traces_preserve_projections_and_strip_on_clone() {
+    use planrs::ports::repository::UpdateOutcome;
+    use planrs_automation::{
+        AutomationTrace, TRACE_SCHEMA_VERSION, TraceOrigin, TraceStatus, TraceStep, TraceStepKind,
+        TraceStepStatus, TraceTriggerKind,
+    };
+
+    with_database(|database| async move {
+        let (ann, bob) = (UserId::new(), UserId::new());
+        let id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let repository = &database.repository;
+
+        repository
+            .append_update(
+                id,
+                ann,
+                &automation_of(&database.state(id).await, "stamp", Some(&stamp(30))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let before_rows = projected(&database.pool, id).await;
+        let before_listed = repository.list_document_automations(id).await.unwrap();
+        assert_eq!(before_rows.len(), 1);
+        assert_eq!(before_rows[0].1, ann.as_uuid());
+        let before_anchor = before_listed[0].anchor_at;
+
+        // 1. First scheduled run writes `Stamp` and records a Server Ran trace.
+        let due = before_rows[0].3;
+        let first_run = repository
+            .run_scheduled_automation(id, "stamp", ann, due)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first_run.outcome.stored().is_some());
+        assert_eq!(projected(&database.pool, id).await, before_rows);
+        assert_eq!(
+            repository.list_document_automations(id).await.unwrap()[0].anchor_at,
+            before_anchor
+        );
+
+        // 2. Second scheduled run is a no-op on properties yet still persists a trace.
+        let second_run = repository
+            .run_scheduled_automation(id, "stamp", ann, due + chrono::Duration::seconds(1))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(second_run.outcome.stored().is_some());
+        assert_eq!(projected(&database.pool, id).await, before_rows);
+
+        // 3. Explicit `record_automation_trace` (even under another actor and with a
+        //    `$user` payload) never alters `document_automations` or `document_mentions`.
+        let failure_trace = AutomationTrace {
+            v: TRACE_SCHEMA_VERSION,
+            run_id: String::new(),
+            automation_id: "stamp".to_owned(),
+            origin: TraceOrigin::Server,
+            trigger_kind: TraceTriggerKind::Schedule,
+            status: TraceStatus::Failed,
+            started_at: (due + chrono::Duration::seconds(2)).timestamp_millis(),
+            duration_us: 250,
+            error: Some("out-of-CRDT failure".to_owned()),
+            truncated: false,
+            steps: vec![TraceStep {
+                index: 0,
+                node_id: None,
+                kind: TraceStepKind::Call,
+                label: "Weather.current".to_owned(),
+                status: TraceStepStatus::Error,
+                branch: None,
+                started_offset_us: 0,
+                duration_us: 250,
+                input: Some(json!({ "member": { "$user": bob.to_string() } })),
+                output: None,
+                error: Some("out-of-CRDT failure".to_owned()),
+            }],
+        };
+        let trace_outcome = repository
+            .record_automation_trace(id, bob, "stamp", &failure_trace)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(trace_outcome.stored().is_some());
+        assert_eq!(
+            projected(&database.pool, id).await,
+            before_rows,
+            "NFR-AUTO-004: trace write must not alter author_id or next_run_at"
+        );
+        assert_eq!(
+            repository.list_document_automations(id).await.unwrap()[0].anchor_at,
+            before_anchor,
+            "NFR-AUTO-004: trace write must not alter anchor_at"
+        );
+        assert!(
+            tagging(repository, bob).await.is_empty(),
+            "NFR-AUTO-004: trace step payloads must not populate document_mentions"
+        );
+
+        let loaded = repository.load_document(id).await.unwrap().unwrap();
+        let summary = loaded.document().automation_trace_summary("stamp");
+        assert_eq!(summary.traces.len(), 3);
+        assert!(summary.last_run_errored);
+        assert_eq!(summary.traces[0].status, TraceStatus::Failed);
+
+        // 4. `clone_document_with_id` starts with an empty trace ledger (FR-AUTO-285).
+        let copy = DocumentId::new();
+        repository
+            .clone_document_with_id(id, copy, &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let copy_doc = repository
+            .load_document(copy)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        assert!(copy_doc.automation_traces().is_empty());
+        assert_eq!(copy_doc.automations().len(), 1);
+
+        // 5. Batch cloning (`apply_document_batch` with `source: Some(id)`) strips traces too.
+        let batch_copy = DocumentId::new();
+        repository
+            .apply_document_batch(
+                ann,
+                &[DocumentBatchEntry {
+                    id: batch_copy,
+                    source: Some(id),
+                    properties: json!({}),
+                    update: None,
+                    relations: Vec::new(),
+                }],
+            )
+            .await
+            .unwrap();
+        let batch_copy_doc = repository
+            .load_document(batch_copy)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document();
+        assert!(batch_copy_doc.automation_traces().is_empty());
+        assert_eq!(batch_copy_doc.automations().len(), 1);
+
+        // 6. Removing the automation clears traces and blocks late orphan trace writes.
+        repository
+            .append_update(
+                id,
+                ann,
+                &automation_of(&database.state(id).await, "stamp", None),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            repository
+                .load_document(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .document()
+                .automation_traces()
+                .is_empty()
+        );
+        let orphan_outcome = repository
+            .record_automation_trace(id, ann, "stamp", &failure_trace)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(orphan_outcome, UpdateOutcome::Unchanged { .. }));
+        assert!(
+            repository
+                .load_document(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .document()
+                .automation_traces()
+                .is_empty()
+        );
+    })
+    .await;
+}

@@ -264,6 +264,40 @@ export class WasmCrdtDocument {
         return v2;
     }
     /**
+     * Writes `writes_json` and records `trace_json` for `automation_id`
+     * atomically in one CRDT update, running no automation (`DR-0096`,
+     * `FR-AUTO-286`). On write failure, content writes are rolled back and an
+     * error is returned without recording a trace so the caller may record a
+     * failed trace via [`Self::record_automation_trace`].
+     * @param {string} writes_json
+     * @param {string} automation_id
+     * @param {string} trace_json
+     * @returns {Uint8Array}
+     */
+    applyAutomationWritesWithTrace(writes_json, automation_id, trace_json) {
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(writes_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(automation_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(trace_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_applyAutomationWritesWithTrace(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v4;
+    }
+    /**
      * Writes what an automation run returned for this document
      * (`[{ property, value }]`, `null` removing it; `{ block, property,
      * value }` a field of a block of the page, DR-0066), all or
@@ -374,6 +408,30 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * Projected automation trace ledger per automation, as a JSON object
+     * `{ [automationId]: AutomationTraceSummary }` (`DR-0096`, `FR-AUTO-284`,
+     * `FR-AUTO-288`).
+     * @returns {string}
+     */
+    automationTraces() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmcrdtdocument_automationTraces(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * The automations this document holds, as a JSON object from id to
      * definition (DR-0062).
      * @returns {string}
@@ -447,6 +505,21 @@ export class WasmCrdtDocument {
         } finally {
             wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
         }
+    }
+    /**
+     * Clears all entries in `map:automation-traces` (for cloned pages;
+     * `FR-AUTO-285`), returning the CRDT update (or empty bytes if already
+     * empty).
+     * @returns {Uint8Array}
+     */
+    clearAutomationTraces() {
+        const ret = wasm.wasmcrdtdocument_clearAutomationTraces(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
     }
     /**
      * Creates the property `name` on the page `page_id` (DR-0068 (l)):
@@ -907,6 +980,35 @@ export class WasmCrdtDocument {
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
+    }
+    /**
+     * Records one execution trace into `map:automation-traces` and prunes
+     * older entries beyond 10 for `automation_id`, returning the CRDT update
+     * without triggering automations (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-286`,
+     * `NFR-AUTO-004`).
+     * @param {string} automation_id
+     * @param {string} trace_json
+     * @returns {Uint8Array}
+     */
+    recordAutomationTrace(automation_id, trace_json) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(automation_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(trace_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasmcrdtdocument_recordAutomationTrace(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
     }
     /**
      * The register of the documents this one depends on, as a JSON
@@ -1461,6 +1563,15 @@ export class WasmCrdtDocument {
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
+    }
+    /**
+     * Whether `map:automation-traces` changed since the last check (`DR-0096`,
+     * `NFR-AUTO-004`).
+     * @returns {boolean}
+     */
+    takeAutomationTracesChanged() {
+        const ret = wasm.wasmcrdtdocument_takeAutomationTracesChanged(this.__wbg_ptr);
+        return ret !== 0;
     }
     /**
      * What this copy's own writes changed since the last call, as JSON
@@ -2863,6 +2974,10 @@ function __wbg_get_imports() {
             const ret = arg0.node;
             return ret;
         },
+        __wbg_now_aaf3788efebf3b57: function() { return handleError(function () {
+            const ret = performance.now();
+            return ret;
+        }, arguments); },
         __wbg_process_91f425a63f58e399: function(arg0) {
             const ret = arg0.process;
             return ret;

@@ -9,7 +9,9 @@ use std::fmt::Write as _;
 use planrs_richtext::expression::{Expression, ItemField, ItemNode, Part, Piece, ValueNode};
 
 use crate::dsl::document::{column_name, plugin_name, value_name};
-use crate::model::{Action, Automation, Rule, RuleAction, RuleFunction, Target, Trigger};
+use crate::model::{
+    Action, Automation, ConditionExpr, Rule, RuleAction, RuleFunction, Target, Trigger,
+};
 
 /// A plugin installation's current display name (DR-0095), falling back to the
 /// global catalog or `(a missing plugin)`.
@@ -67,7 +69,11 @@ fn pieces_text(pieces: &[Piece], item: &str, labels: &BTreeMap<String, String>) 
 /// A document as its writer reads it: code as written, a template as a
 /// Rhai template, each node by its current name. `item` names the For
 /// each's item.
-fn document_text(document: &Expression, item: &str, labels: &BTreeMap<String, String>) -> String {
+pub(crate) fn document_text(
+    document: &Expression,
+    item: &str,
+    labels: &BTreeMap<String, String>,
+) -> String {
     match document {
         Expression::Code(pieces) => pieces_text(pieces, item, labels).trim().to_owned(),
         Expression::Template(parts) => {
@@ -94,13 +100,286 @@ fn document_text(document: &Expression, item: &str, labels: &BTreeMap<String, St
     }
 }
 
+/// Maximum byte length of a rendered synthetic `Let` expression that may be
+/// inlined into downstream listing expressions (`NFR-AUTO-002`). Larger
+/// expressions are kept as explicit `let <name> = ...;` bindings to prevent
+/// exponential blowup on diamond DAGs.
+const MAX_INLINED_EXPR_BYTES: usize = 2_048;
+
+/// Maximum additional bytes [`substitute_inlined_bounded`] may add beyond the
+/// input text length for a single rendered expression (`NFR-AUTO-002`).
+const MAX_SUBSTITUTED_GROWTH_BYTES: usize = 8_192;
+
+/// Advances past a backslash escape starting at `backslash_idx` without
+/// splitting a multi-byte UTF-8 character.
+fn advance_escaped(text: &str, backslash_idx: usize) -> usize {
+    text[backslash_idx + 1..]
+        .chars()
+        .next()
+        .map_or(text.len(), |ch| backslash_idx + 1 + ch.len_utf8())
+}
+
+/// Whether `expr` needs wrapping parentheses when substituted into an
+/// arbitrary expression position.
+fn needs_parens(expr: &str) -> bool {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('(') && trimmed.ends_with(')') {
+        let mut depth = 0_i32;
+        let mut wraps_whole = true;
+        for (idx, ch) in trimmed.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && idx + ch.len_utf8() < trimmed.len() {
+                        wraps_whole = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if wraps_whole && depth == 0 {
+            return false;
+        }
+    }
+    let bytes = trimmed.as_bytes();
+    let mut depth = 0_i32;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = advance_escaped(trimmed, i);
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            b'`' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'`' {
+                        i += 1;
+                        if i < bytes.len() && bytes[i] == b'`' {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b if depth == 0 && b.is_ascii_whitespace() => return true,
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'<' | b'>' | b'&' | b'|' | b'?'
+                if depth == 0 =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Replaces compiler synthetic `Let` bindings (`_nX`) in rendered listing code
+/// with their inlined expressions (`DR-0096`, `FR-AUTO-289`), keeping Rhai
+/// listings free of internal compiler plumbing while bounding total expansion
+/// (`NFR-AUTO-002`).
+fn substitute_inlined_bounded(text: &str, inlined: &BTreeMap<String, String>) -> (String, bool) {
+    if inlined.is_empty() {
+        return (text.to_owned(), false);
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_template = false;
+    let mut interp_depth: usize = 0;
+    let mut growth: usize = 0;
+    let mut capped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_template && interp_depth == 0 {
+            if b == b'`' {
+                out.push('`');
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'`' {
+                    out.push('`');
+                    i += 1;
+                } else {
+                    in_template = false;
+                }
+                continue;
+            }
+            if b == b'\\' && i + 1 < bytes.len() {
+                let next = advance_escaped(text, i);
+                out.push_str(&text[i..next]);
+                i = next;
+                continue;
+            }
+            if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                out.push_str("${");
+                i += 2;
+                interp_depth = 1;
+                continue;
+            }
+            let ch = text[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'`' {
+            in_template = true;
+            out.push('`');
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = advance_escaped(text, i);
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&text[start..i.min(bytes.len())]);
+            continue;
+        }
+        if interp_depth > 0 {
+            if b == b'{' {
+                interp_depth += 1;
+                out.push('{');
+                i += 1;
+                continue;
+            }
+            if b == b'}' {
+                interp_depth -= 1;
+                out.push('}');
+                i += 1;
+                continue;
+            }
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
+            let preceded_by_hash = start > 0 && bytes[start - 1] == b'#';
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &text[start..i];
+            if !preceded_by_dot
+                && !preceded_by_hash
+                && let Some(replacement) = inlined.get(ident)
+            {
+                let wrap = needs_parens(replacement);
+                let expanded_len = replacement.len() + if wrap { 2 } else { 0 };
+                let delta = expanded_len.saturating_sub(ident.len());
+                if growth.saturating_add(delta) <= MAX_SUBSTITUTED_GROWTH_BYTES {
+                    growth = growth.saturating_add(delta);
+                    if wrap {
+                        let _ = write!(out, "({replacement})");
+                    } else {
+                        out.push_str(replacement);
+                    }
+                } else {
+                    capped = true;
+                    out.push_str(ident);
+                }
+            } else {
+                out.push_str(ident);
+            }
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    (out, capped)
+}
+
+fn substitute_inlined(text: &str, inlined: &BTreeMap<String, String>) -> String {
+    substitute_inlined_bounded(text, inlined).0
+}
+
+/// Renders a [`ConditionExpr`] as standard Rhai boolean syntax (`A && B`,
+/// `A || B`, `!(A)`) with synthetic `Let` bindings substituted inline.
+fn condition_text(
+    condition: &ConditionExpr,
+    item: &str,
+    labels: &BTreeMap<String, String>,
+    inlined: &BTreeMap<String, String>,
+) -> String {
+    match condition {
+        ConditionExpr::Expr { expr, .. } => {
+            substitute_inlined(&document_text(expr, item, labels), inlined)
+        }
+        ConditionExpr::And { items, .. } => {
+            let rendered: Vec<String> = items
+                .iter()
+                .map(|child| {
+                    let text = condition_text(child, item, labels, inlined);
+                    if items.len() > 1 && needs_parens(&text) {
+                        format!("({text})")
+                    } else {
+                        text
+                    }
+                })
+                .collect();
+            rendered.join(" && ")
+        }
+        ConditionExpr::Or { items, .. } => {
+            let rendered: Vec<String> = items
+                .iter()
+                .map(|child| {
+                    let text = condition_text(child, item, labels, inlined);
+                    if items.len() > 1 && needs_parens(&text) {
+                        format!("({text})")
+                    } else {
+                        text
+                    }
+                })
+                .collect();
+            rendered.join(" || ")
+        }
+        ConditionExpr::Not { item: inner, .. } => {
+            let text = condition_text(inner, item, labels, inlined);
+            if needs_parens(&text) {
+                format!("!({text})")
+            } else {
+                format!("!{text}")
+            }
+        }
+    }
+}
+
 /// Body of one rule (`if` conditions + actions) at `indent`.
 fn write_rule_body(out: &mut String, indent: &str, rule: &Rule, labels: &BTreeMap<String, String>) {
+    let mut inlined = BTreeMap::new();
     let conditions: Vec<String> = rule
         .conditions
         .iter()
         .map(|condition| {
-            let text = document_text(condition, "", labels);
+            let text = condition_text(condition, "", labels, &inlined);
             if rule.conditions.len() > 1 {
                 format!("({text})")
             } else {
@@ -117,7 +396,7 @@ fn write_rule_body(out: &mut String, indent: &str, rule: &Rule, labels: &BTreeMa
         format!("{indent}  ")
     };
     for action in &rule.then {
-        write_rule_action(out, &inner, action, "", labels);
+        write_rule_action(out, &inner, action, "", labels, &mut inlined);
     }
     if !conditions.is_empty() {
         let _ = writeln!(out, "{indent}}}");
@@ -128,18 +407,20 @@ fn write_rule_body(out: &mut String, indent: &str, rule: &Rule, labels: &BTreeMa
 fn write_if_action(
     out: &mut String,
     (indent, prefix): (&str, &str),
-    (condition, then, else_then): (&Expression, &[RuleAction], &[RuleAction]),
+    (condition, then, else_then): (&ConditionExpr, &[RuleAction], &[RuleAction]),
     item: &str,
     labels: &BTreeMap<String, String>,
+    inlined: &BTreeMap<String, String>,
 ) {
     let _ = writeln!(
         out,
         "{indent}{prefix} {} {{",
-        document_text(condition, item, labels)
+        condition_text(condition, item, labels, inlined)
     );
     let inner = format!("{indent}  ");
+    let mut then_inlined = inlined.clone();
     for action in then {
-        write_rule_action(out, &inner, action, item, labels);
+        write_rule_action(out, &inner, action, item, labels, &mut then_inlined);
     }
     match else_then {
         [] => {
@@ -150,6 +431,7 @@ fn write_if_action(
                 condition: next_cond,
                 then: next_then,
                 else_then: next_else,
+                ..
             },
         ] => {
             write_if_action(
@@ -158,12 +440,14 @@ fn write_if_action(
                 (next_cond, next_then, next_else),
                 item,
                 labels,
+                inlined,
             );
         }
         _ => {
             let _ = writeln!(out, "{indent}}} else {{");
+            let mut else_inlined = inlined.clone();
             for action in else_then {
-                write_rule_action(out, &inner, action, item, labels);
+                write_rule_action(out, &inner, action, item, labels, &mut else_inlined);
             }
             let _ = writeln!(out, "{indent}}}");
         }
@@ -176,7 +460,7 @@ fn ordered_functions(functions: &[RuleFunction]) -> Vec<&RuleFunction> {
     fn collect_calls<'a>(actions: &'a [RuleAction], out: &mut Vec<&'a str>) {
         for action in actions {
             match action {
-                RuleAction::Invoke { function } => out.push(function.as_str()),
+                RuleAction::Invoke { function, .. } => out.push(function.as_str()),
                 RuleAction::ForEach { then, .. } => collect_calls(then, out),
                 RuleAction::If {
                     then, else_then, ..
@@ -184,7 +468,10 @@ fn ordered_functions(functions: &[RuleFunction]) -> Vec<&RuleFunction> {
                     collect_calls(then, out);
                     collect_calls(else_then, out);
                 }
-                RuleAction::Set { .. } | RuleAction::Append { .. } | RuleAction::Call { .. } => {}
+                RuleAction::Set { .. }
+                | RuleAction::Append { .. }
+                | RuleAction::Call { .. }
+                | RuleAction::Let { .. } => {}
             }
         }
     }
@@ -226,6 +513,7 @@ fn write_rule_action(
     action: &RuleAction,
     item: &str,
     labels: &BTreeMap<String, String>,
+    inlined: &mut BTreeMap<String, String>,
 ) {
     let target = |target: &Target| match target {
         Target::Value(value) => value_text(value, labels),
@@ -238,49 +526,70 @@ fn write_rule_action(
             labels,
         ),
     };
+    let render = |expr: &Expression, current_item: &str, map: &BTreeMap<String, String>| {
+        substitute_inlined(&document_text(expr, current_item, labels), map)
+    };
     let _ = match action {
-        RuleAction::Set { target: to, value } => writeln!(
+        RuleAction::Set {
+            target: to, value, ..
+        } => writeln!(
             out,
             "{indent}{} = {};",
             target(to),
-            document_text(value, item, labels)
+            render(value, item, inlined)
         ),
-        RuleAction::Append { target: to, value } => writeln!(
+        RuleAction::Append {
+            target: to, value, ..
+        } => writeln!(
             out,
             "{indent}{}.push({});",
             target(to),
-            document_text(value, item, labels)
+            render(value, item, inlined)
         ),
         RuleAction::ForEach {
             list,
             item: name,
             then,
+            ..
         } => {
             let _ = writeln!(
                 out,
                 "{indent}for {} in {} {{",
                 name.trim(),
-                document_text(list, "", labels)
+                render(list, "", inlined)
             );
             let inner = format!("{indent}  ");
+            let mut loop_inlined = inlined.clone();
             for action in then {
-                write_rule_action(out, &inner, action, name.trim(), labels);
+                write_rule_action(out, &inner, action, name.trim(), labels, &mut loop_inlined);
             }
             writeln!(out, "{indent}}}")
         }
-        RuleAction::Call { value, name } => match name {
+        RuleAction::Call { value, name, .. } => match name {
             Some(name) => writeln!(
                 out,
                 "{indent}let {} = {};",
                 name.trim(),
-                document_text(value, item, labels)
+                render(value, item, inlined)
             ),
-            None => writeln!(out, "{indent}{};", document_text(value, item, labels)),
+            None => writeln!(out, "{indent}{};", render(value, item, inlined)),
         },
+        RuleAction::Let { name, value, .. } => {
+            let (rendered, capped) =
+                substitute_inlined_bounded(&document_text(value, item, labels), inlined);
+            if name.starts_with('_') && !capped && rendered.len() <= MAX_INLINED_EXPR_BYTES {
+                inlined.insert(name.clone(), rendered);
+                Ok(())
+            } else {
+                inlined.remove(name);
+                writeln!(out, "{indent}let {} = {rendered};", name.trim())
+            }
+        }
         RuleAction::If {
             condition,
             then,
             else_then,
+            ..
         } => {
             write_if_action(
                 out,
@@ -288,10 +597,11 @@ fn write_rule_action(
                 (condition, then, else_then),
                 item,
                 labels,
+                inlined,
             );
             Ok(())
         }
-        RuleAction::Invoke { function } => writeln!(out, "{indent}{}();", function.trim()),
+        RuleAction::Invoke { function, .. } => writeln!(out, "{indent}{}();", function.trim()),
     };
 }
 
@@ -319,8 +629,9 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
         let ordered = ordered_functions(&automation.functions);
         for func in &ordered {
             let _ = writeln!(out, "fn {}() {{", func.name.trim());
+            let mut fn_inlined = BTreeMap::new();
             for action in &func.then {
-                write_rule_action(&mut out, "  ", action, "", labels);
+                write_rule_action(&mut out, "  ", action, "", labels, &mut fn_inlined);
             }
             out.push_str("}\n");
         }

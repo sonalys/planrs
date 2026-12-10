@@ -4,7 +4,12 @@
  */
 
 import type { ExpressionValues } from './expressionValues'
-import { handleType, type PluginCatalog } from './automations'
+import {
+  type ConditionExpr,
+  handleType,
+  isConditionExprNode,
+  type PluginCatalog,
+} from './automations'
 import {
   type AggregateOp,
   type CallNode,
@@ -1313,26 +1318,43 @@ function parseBoolTreeMasked(
   return addConditionNode(row, ctx)
 }
 
+function importSingleCondition(
+  cond: ConditionExpr,
+  ctx: ImportRuleCtx,
+): string {
+  if (isConditionExprNode(cond)) {
+    if (cond.op === 'leaf') {
+      return importSingleCondition(cond.expr, ctx)
+    }
+    if (cond.op === 'not') {
+      const innerId = importSingleCondition(cond.item, ctx)
+      return addLogicGateNode('not', [innerId], ctx)
+    }
+    const itemIds = cond.items.map((item) => importSingleCondition(item, ctx))
+    if (itemIds.length === 0) {
+      return addConditionNode(createEmptyConditionRow(0), ctx)
+    }
+    if (itemIds.length === 1) return itemIds[0]
+    return addLogicGateNode(cond.op, itemIds, ctx)
+  }
+  const parsed = parseExpressionXml(cond)
+  if (parsed.kind === 'empty') {
+    return addConditionNode(createEmptyConditionRow(0), ctx)
+  }
+  if (parsed.kind !== 'code') {
+    return addConditionNode({ kind: 'expr', id: 'row-0', xml: cond }, ctx)
+  }
+  const masked = maskPieces(parsed.pieces)
+  return parseBoolTreeMasked(masked.text, masked.nodes, ctx)
+}
+
 export function importRuleConditions(
-  condXmls: readonly string[],
+  conds: readonly ConditionExpr[],
   ctx: ImportRuleCtx,
 ): string[] {
-  if (condXmls.length === 0) return []
+  if (conds.length === 0) return []
 
-  const entryRootIds: string[] = []
-  for (const xml of condXmls) {
-    const parsed = parseExpressionXml(xml)
-    if (parsed.kind === 'empty') {
-      entryRootIds.push(addConditionNode(createEmptyConditionRow(0), ctx))
-    } else if (parsed.kind !== 'code') {
-      entryRootIds.push(
-        addConditionNode({ kind: 'expr', id: 'row-0', xml }, ctx),
-      )
-    } else {
-      const masked = maskPieces(parsed.pieces)
-      entryRootIds.push(parseBoolTreeMasked(masked.text, masked.nodes, ctx))
-    }
-  }
+  const entryRootIds = conds.map((cond) => importSingleCondition(cond, ctx))
 
   if (entryRootIds.length === 1) return entryRootIds
 

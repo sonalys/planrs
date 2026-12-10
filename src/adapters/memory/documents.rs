@@ -407,7 +407,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         id: DocumentId,
         properties: &Value,
     ) -> RepositoryResult<Option<DocumentSummary>> {
-        let (state, author, source_properties, source_automations) = {
+        let (mut state, author, source_properties, source_automations) = {
             let documents = self.documents.lock().await;
             let Some(document) = documents.get(&source) else {
                 return Ok(None);
@@ -423,6 +423,13 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if self.documents.lock().await.contains_key(&id) {
             return Err(RepositoryError::DocumentIdTaken(id));
         }
+        // FR-COLLAB-031: a copy tags whom its source tags.
+        // FR-AUTO-285: cloned documents start with an empty automation trace ledger.
+        let mut copied = CrdtDocument::restore(&state, &[])
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+        if copied.clear_automation_traces() {
+            state = copied.encode_state();
+        }
         let now = Utc::now();
         let event = if let Some(author) = author {
             let mut next_event_id = self.next_event_id.lock().await;
@@ -437,9 +444,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         } else {
             None
         };
-        // FR-COLLAB-031: a copy tags whom its source tags.
-        let copied = CrdtDocument::restore(&state, &[])
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
         let mentions = mentions_since(&copied, &BTreeMap::new(), now);
         // FR-AUTO-021: a copy schedules what its source schedules, each
         // still its author's, from now on.
@@ -1427,6 +1431,54 @@ impl DocumentRepository for InMemoryDocumentRepository {
             }
         }
         Ok(dedup.into_iter().collect())
+    }
+
+    async fn record_automation_trace(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        automation_id: &str,
+        trace: &planrs_automation::AutomationTrace,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_some() {
+            return Err(RepositoryError::DocumentTrashed);
+        }
+        let mut crdt = match document.live.take() {
+            Some(crdt) => crdt,
+            None => document.restored(id, self.pages_by_id)?,
+        };
+        if !crdt.automations().iter().any(|(id, _)| id == automation_id) {
+            document.live = Some(crdt);
+            return Ok(Some(UpdateOutcome::Unchanged {
+                last_event_id: document.last_event_id(),
+            }));
+        }
+        let delta = match crdt.edit_and_encode_delta(|crdt| {
+            crdt.record_automation_trace(automation_id, trace).map(drop)
+        }) {
+            (Ok(()), Some(delta)) => delta,
+            (Ok(()), None) => {
+                document.live = Some(crdt);
+                return Ok(Some(UpdateOutcome::Unchanged {
+                    last_event_id: document.last_event_id(),
+                }));
+            }
+            (Err(error), None) => {
+                document.live = Some(crdt);
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+            (Err(error), Some(_)) => {
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+        };
+        let outcome = self.store_change(document, &crdt, actor_id, delta).await?;
+        document.clients.entry(crdt.client_id()).or_insert(None);
+        document.live = Some(crdt);
+        Ok(Some(outcome))
     }
 
     async fn record_automation_run(

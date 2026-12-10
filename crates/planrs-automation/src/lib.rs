@@ -16,6 +16,7 @@ pub mod plugins;
 mod rules;
 mod run;
 pub mod schedule;
+pub mod trace;
 mod values;
 
 pub use analysis::{
@@ -25,13 +26,14 @@ pub use analysis::{
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::{listing, listing_with};
 pub use model::{
-    Action, Automation, BLOCK_KEYS, ConcurrencyPolicy, ENTRY_FIELDS, FLOW_FIELD,
+    Action, Automation, BLOCK_KEYS, ConcurrencyPolicy, ConditionExpr, ENTRY_FIELDS, FLOW_FIELD,
     FLOW_SCHEMA_VERSION, FUNCTIONS_FIELD, FlowNodeData, FlowUi, Handle, Location, MAX_ACTION_DEPTH,
-    MAX_EXPANDED_ACTIONS, MAX_FLOW_EDGES, MAX_FLOW_JSON_BYTES, MAX_FLOW_NESTING_DEPTH,
-    MAX_FLOW_NODES, MAX_FUNCTIONS, MAX_MEMBERS, MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES,
-    MIN_UI_COORD, Members, NodePosition, Part, RULES_FIELD, Rule, RuleAction, RuleFunction, Slot,
-    StoredFlowEdge, StoredFlowGraph, StoredFlowNode, Target, Trigger, UI_FIELD, Unread, ValueType,
-    has_rules, read_concurrency, split_path,
+    MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_EXPANDED_ACTIONS, MAX_FLOW_EDGES,
+    MAX_FLOW_JSON_BYTES, MAX_FLOW_NESTING_DEPTH, MAX_FLOW_NODES, MAX_FUNCTIONS, MAX_MEMBERS,
+    MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part,
+    RULES_FIELD, Rule, RuleAction, RuleFunction, Slot, StoredFlowEdge, StoredFlowGraph,
+    StoredFlowNode, Target, TraceMeta, Trigger, UI_FIELD, Unread, ValueType, has_rules,
+    read_concurrency, split_path,
 };
 pub use rules::{
     Lookup, MAX_RULES, TableColumn, checklist_handle, entry_field_handle, entry_handle, labels_of,
@@ -39,10 +41,20 @@ pub use rules::{
     table_cell_handle, table_handle, table_row_handle,
 };
 pub use run::{
-    Answers, Failure, Fired, Outcome, Round, RuleRun, Write, fired, fired_in, fired_with, run,
-    run_answered, run_in, run_with,
+    Answers, Failure, Fired, Outcome, Round, RuleRun, TraceClock, TracedFailure, TracedOutcome,
+    TracedRound, Write, fired, fired_in, fired_with, run, run_answered, run_answered_traced,
+    run_in, run_in_traced, run_with,
 };
 pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
+pub use trace::{
+    AutomationTrace, AutomationTraceSummary, MAX_JS_SAFE_INT, MAX_JS_SAFE_UINT,
+    MAX_TRACE_ARRAY_ITEMS, MAX_TRACE_BYTES, MAX_TRACE_ERROR_BYTES, MAX_TRACE_KIND_BYTES,
+    MAX_TRACE_LABEL_BYTES, MAX_TRACE_MAP_KEYS, MAX_TRACE_NODE_ID_BYTES, MAX_TRACE_STEPS,
+    MAX_TRACE_STRING_BYTES, MAX_TRACE_VALUE_DEPTH, MAX_TRACES_PER_AUTOMATION, TRACE_SCHEMA_VERSION,
+    TraceBranch, TraceOrigin, TraceStatus, TraceStep, TraceStepKind, TraceStepStatus,
+    TraceTriggerKind, normalize_trace, status_for_outcome, trigger_kind_for, truncate_trace_value,
+    truncate_utf8,
+};
 
 /// NFR-AUTO-002: runs automation code that reads what a member wrote, and
 /// turns a panic in it (a defect the robustness tests did not find) into an

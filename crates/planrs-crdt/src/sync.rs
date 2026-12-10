@@ -143,9 +143,12 @@ impl CrdtDocument {
         self.references_changed.store(false, Ordering::Relaxed);
         self.mentions_changed.store(false, Ordering::Relaxed);
         self.automations_changed.store(false, Ordering::Relaxed);
+        self.traces_changed.store(false, Ordering::Relaxed);
         let recorder = UpdateRecorder::default();
         recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
+        self.edit_recorder = Some(recorder.clone());
         let result = edit(self);
+        self.edit_recorder = None;
         UpdateRecorder::unsubscribe(&self.doc, UpdateRecorder::EDIT_KEY);
         // A server edit is no device's change: it runs no automation, and
         // nothing of it is kept for one (DR-0066).
@@ -266,6 +269,12 @@ impl CrdtDocument {
         self.properties_changed.swap(false, Ordering::Relaxed)
     }
 
+    /// Whether `map:automation-traces` changed since this was last asked
+    /// (`DR-0096`, `NFR-AUTO-004`).
+    pub fn take_traces_changed(&self) -> bool {
+        self.traces_changed.swap(false, Ordering::Relaxed)
+    }
+
     /// Refuses, before anything is applied, an update that skips changes
     /// this document does not have (FR-COLLAB-021): its items start past a
     /// client's clock or leave a gap in it, or it deletes items beyond what
@@ -360,6 +369,7 @@ impl CrdtDocument {
         self.references_changed.store(false, Ordering::Relaxed);
         self.mentions_changed.store(false, Ordering::Relaxed);
         self.automations_changed.store(false, Ordering::Relaxed);
+        self.traces_changed.store(false, Ordering::Relaxed);
         self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
         self.structure_changed.store(false, Ordering::Relaxed);
@@ -465,6 +475,10 @@ impl CrdtDocument {
         let backup = self.encode_state();
         let before_shape = self.shape_snapshot()?;
         let recorded_count = self.update_recorder.as_ref().map(UpdateRecorder::len);
+        #[cfg(feature = "server")]
+        let edit_recorded_count = self.edit_recorder.as_ref().map(UpdateRecorder::len);
+        #[cfg(not(feature = "server"))]
+        let edit_recorded_count: Option<usize> = None;
         self.structure_changed.store(false, Ordering::Relaxed);
         let result = (|| {
             self.apply_update_unchecked(update_bytes)?;
@@ -485,7 +499,7 @@ impl CrdtDocument {
             // A refused update leaves the document as it was. The backup is
             // its own state, so it needs no validation; rebuilding never
             // fails, and parked data stays parked as before.
-            self.rebuild_keeping(&backup, recorded_count, false);
+            self.rebuild_keeping(&backup, recorded_count, edit_recorded_count, false);
             return Err(error);
         }
         self.forget_tracked();
@@ -497,22 +511,35 @@ impl CrdtDocument {
     /// document. With `leak`, the document replaced is left behind, never
     /// dropped: a transaction left part written still holds it, and
     /// nothing may touch either again.
-    fn rebuild_keeping(&mut self, backup: &[u8], recorded_count: Option<usize>, leak: bool) {
+    fn rebuild_keeping(
+        &mut self,
+        backup: &[u8],
+        recorded_count: Option<usize>,
+        edit_recorded_count: Option<usize>,
+        leak: bool,
+    ) {
+        let client_id = self.doc.client_id().get();
         let recorder = self.update_recorder.take();
+        #[cfg(feature = "server")]
+        let edit_recorder = self.edit_recorder.take();
         let local_changes = std::mem::take(&mut self.local_changes);
         let entries_view = self.entries_view.take();
         let page = self.page.take();
+        let automation_page = self.automation_page.take();
+        let automation_labels = std::mem::take(&mut self.automation_labels);
         let property_view = self.property_view.take();
         let label_view = self.label_view.take();
         if leak {
             std::mem::forget(std::mem::take(self));
         }
-        *self = Self::rebuild(backup);
+        *self = Self::rebuild_with_client_id(backup, client_id);
         // The backup is the document the changes and the views were of,
         // and the page it was declared (DR-0068 (l)).
         self.local_changes = local_changes;
         self.entries_view = entries_view;
         self.page = page;
+        self.automation_page = automation_page;
+        self.automation_labels = automation_labels;
         self.property_view = property_view;
         self.label_view = label_view;
         if let Some(recorder) = recorder {
@@ -524,15 +551,33 @@ impl CrdtDocument {
             recorder.subscribe(&self.doc);
             self.update_recorder = Some(recorder);
         }
+        #[cfg(feature = "server")]
+        if let Some(edit_recorder) = edit_recorder {
+            // Preserve the active `edit_and_encode_delta` recorder across a
+            // discarded guarded write so a subsequent failed trace write still
+            // emits its delta (`DR-0096`).
+            if let Some(edit_recorded_count) = edit_recorded_count {
+                edit_recorder.truncate(edit_recorded_count);
+            }
+            edit_recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
+            self.edit_recorder = Some(edit_recorder);
+        }
+        #[cfg(not(feature = "server"))]
+        let _ = edit_recorded_count;
     }
 
     /// What a write that may write a label through the bridge keeps to
     /// fall back to: the document's state and how many updates it had
     /// recorded ([`Self::discard_failed_write`]).
-    pub(crate) fn write_backup(&self) -> (Vec<u8>, Option<usize>) {
+    pub(crate) fn write_backup(&self) -> (Vec<u8>, Option<usize>, Option<usize>) {
+        #[cfg(feature = "server")]
+        let edit_count = self.edit_recorder.as_ref().map(UpdateRecorder::len);
+        #[cfg(not(feature = "server"))]
+        let edit_count = None;
         (
             self.encode_state(),
             self.update_recorder.as_ref().map(UpdateRecorder::len),
+            edit_count,
         )
     }
 
@@ -541,11 +586,11 @@ impl CrdtDocument {
     /// committed, and the document is rebuilt from `backup`, its state
     /// before the write. The caller reports the write refused: nothing of
     /// it is kept.
-    pub(crate) fn discard_failed_write(&mut self, backup: (Vec<u8>, Option<usize>)) {
+    pub(crate) fn discard_failed_write(&mut self, backup: (Vec<u8>, Option<usize>, Option<usize>)) {
         #[cfg(feature = "server")]
         tracing::error!("an entry's label could not be written; the write is discarded");
-        let (state, recorded_count) = backup;
-        self.rebuild_keeping(&state, recorded_count, true);
+        let (state, recorded_count, edit_recorded_count) = backup;
+        self.rebuild_keeping(&state, recorded_count, edit_recorded_count, true);
     }
 
     /// Runs `write` in one transaction. When `guarded`, because it may

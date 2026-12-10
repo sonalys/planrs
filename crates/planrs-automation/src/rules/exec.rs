@@ -5,26 +5,31 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use planrs_richtext::expression::{Expression, ItemField};
-use serde_json::Value;
+use planrs_richtext::expression::{Expression, ItemField, Part as TemplatePart, Piece, ValueNode};
+use serde_json::{Value, json};
 
 use crate::analysis::Problem;
 use crate::dsl::Rewrite;
-use crate::dsl::document::{Generated, RunError, column_name, generate, value_name, within_limits};
+use crate::dsl::document::{
+    Generated, RunError, check_rule_document_in, column_name, generate, value_name, within_limits,
+};
 use crate::dsl::header::{HeaderContext, check_header};
 use crate::dsl::rewrite_in;
 use crate::dsl::scope::{Part as ScopePart, Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, Plugins, Type};
-use crate::engine::{self, Bindings, Item, change_name};
+use crate::engine::{self, Bindings, Item, change_name, dynamic_preview};
 use crate::model::{
-    Automation, Handle, Location, MAX_ACTION_DEPTH, Members, Part, Rule, RuleAction, RuleFunction,
-    Slot, Target, Trigger,
+    Automation, ConditionExpr, Handle, Location, MAX_ACTION_DEPTH, Members, Part, Rule, RuleAction,
+    RuleFunction, Slot, Target, TraceMeta, Trigger,
 };
-use crate::plugins::{PluginCatalog, PluginTriggerSubscriptionKey, canonical_trigger_inputs};
+use crate::plugins::{
+    PluginCatalog, PluginTriggerSubscriptionKey, RecordedPluginCall, canonical_trigger_inputs,
+};
 use crate::run::{
     Combined, Failure, Fired, Outcome, Planned, PlannedTarget, RuleRun, Values, combine, gained,
-    items_of,
+    items_of, trigger_matches_change,
 };
+use crate::trace::{StepRecord, TraceBranch, TraceCollector, TraceStepKind, TraceStepStatus};
 
 use super::check::derive_function_scopes;
 use super::env_of;
@@ -282,6 +287,84 @@ struct RuleInputs<'a> {
     fn_scopes: BTreeMap<String, ScopeRule>,
 }
 
+/// Pre-compiled boolean condition tree inside a `ForEach` body (`DR-0096`).
+enum CompiledLoopCondition {
+    Expr(Box<RunDoc>),
+    And(Vec<Self>),
+    Or(Vec<Self>),
+    Not(Box<Self>),
+}
+
+fn compile_loop_condition(
+    condition: &ConditionExpr,
+    (item, item_env, inner_scope): (&str, &Env, &ScopeRule),
+    catalog: &PluginCatalog,
+    bindings: &Bindings,
+) -> Result<CompiledLoopCondition, RunError> {
+    match condition {
+        ConditionExpr::Expr { expr, .. } => Ok(CompiledLoopCondition::Expr(Box::new(RunDoc::new(
+            expr,
+            (Some(item), item_env, inner_scope),
+            catalog,
+            bindings,
+        )?))),
+        ConditionExpr::And { items, .. } => Ok(CompiledLoopCondition::And(
+            items
+                .iter()
+                .map(|child| {
+                    compile_loop_condition(child, (item, item_env, inner_scope), catalog, bindings)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )),
+        ConditionExpr::Or { items, .. } => Ok(CompiledLoopCondition::Or(
+            items
+                .iter()
+                .map(|child| {
+                    compile_loop_condition(child, (item, item_env, inner_scope), catalog, bindings)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )),
+        ConditionExpr::Not { item: inner, .. } => Ok(CompiledLoopCondition::Not(Box::new(
+            compile_loop_condition(inner, (item, item_env, inner_scope), catalog, bindings)?,
+        ))),
+    }
+}
+
+fn eval_loop_condition(
+    condition: &CompiledLoopCondition,
+    bindings: &mut Bindings,
+) -> Result<bool, RunError> {
+    match condition {
+        CompiledLoopCondition::Expr(doc) => {
+            let value = doc.value(bindings)?;
+            if value.as_float().is_ok_and(|number| !number.is_finite()) {
+                return Err(RunError {
+                    message: "is not a finite number".to_owned(),
+                    positions: None,
+                });
+            }
+            Ok(crate::dsl::truthy(&value))
+        }
+        CompiledLoopCondition::And(items) => {
+            for child in items {
+                if !eval_loop_condition(child, bindings)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        CompiledLoopCondition::Or(items) => {
+            for child in items {
+                if eval_loop_condition(child, bindings)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        CompiledLoopCondition::Not(inner) => Ok(!eval_loop_condition(inner, bindings)?),
+    }
+}
+
 /// Pre-compiled tree of actions inside a `ForEach` body (`Set`, `Append`, and
 /// nested `If` branches, `FR-AUTO-240`).
 enum CompiledLoopAction<'a> {
@@ -291,7 +374,7 @@ enum CompiledLoopAction<'a> {
         doc: RunDoc,
     },
     If {
-        condition: RunDoc,
+        condition: CompiledLoopCondition,
         then: Vec<Self>,
         else_then: Vec<Self>,
     },
@@ -313,7 +396,7 @@ fn compile_loop_actions<'a>(
     actions
         .iter()
         .map(|inner| match inner {
-            RuleAction::Set { target, value } | RuleAction::Append { target, value } => {
+            RuleAction::Set { target, value, .. } | RuleAction::Append { target, value, .. } => {
                 let doc = RunDoc::new(
                     value,
                     (Some(item), item_env, inner_scope),
@@ -330,10 +413,11 @@ fn compile_loop_actions<'a>(
                 condition,
                 then,
                 else_then,
+                ..
             } => {
-                let condition = RunDoc::new(
+                let condition = compile_loop_condition(
                     condition,
-                    (Some(item), item_env, inner_scope),
+                    (item, item_env, inner_scope),
                     catalog,
                     bindings,
                 )?;
@@ -385,14 +469,7 @@ fn eval_loop_actions<'a>(
                 then,
                 else_then,
             } => {
-                let value = condition.value(bindings)?;
-                if value.as_float().is_ok_and(|number| !number.is_finite()) {
-                    return Err(RunError {
-                        message: "is not a finite number".to_owned(),
-                        positions: None,
-                    });
-                }
-                if crate::dsl::truthy(&value) {
+                if eval_loop_condition(condition, bindings)? {
                     eval_loop_actions(then, bindings, out)?;
                 } else {
                     eval_loop_actions(else_then, bindings, out)?;
@@ -401,6 +478,415 @@ fn eval_loop_actions<'a>(
         }
     }
     Ok(())
+}
+
+/// Inserts a key/value into a trace input map, disambiguating colliding display
+/// labels so no input value is silently overwritten.
+fn insert_input_entry(map: &mut serde_json::Map<String, Value>, base_key: String, value: Value) {
+    if !map.contains_key(&base_key) {
+        map.insert(base_key, value);
+        return;
+    }
+    let mut suffix = 2_u32;
+    loop {
+        let candidate = format!("{base_key} ({suffix})");
+        if !map.contains_key(&candidate) {
+            map.insert(candidate, value);
+            return;
+        }
+        suffix = suffix.saturating_add(1);
+    }
+}
+
+/// Collects every `ValueNode` (preserving `of`) in an expression document.
+fn collect_value_nodes<'a>(doc: &'a Expression, out: &mut Vec<&'a ValueNode>) {
+    fn scan_pieces<'a>(pieces: &'a [Piece], out: &mut Vec<&'a ValueNode>) {
+        for piece in pieces {
+            if let Piece::Value(val) = piece {
+                out.push(val);
+            }
+        }
+    }
+    match doc {
+        Expression::Code(pieces) => scan_pieces(pieces, out),
+        Expression::Template(parts) => {
+            for part in parts {
+                match part {
+                    TemplatePart::Value(val) => out.push(val),
+                    TemplatePart::Code(pieces) => scan_pieces(pieces, out),
+                    TemplatePart::Text(_) | TemplatePart::Item(_) => {}
+                }
+            }
+        }
+    }
+}
+
+/// Extracts labeled previews of every variable referenced by `doc` / `rhai`
+/// from already-evaluated `bindings` (zero extra evaluation, `DR-0096`).
+fn extract_doc_inputs(
+    doc: &Expression,
+    rhai: &str,
+    env: &Env,
+    bindings: &Bindings,
+    collector: &TraceCollector<'_>,
+) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    let mut seen_vars: BTreeSet<String> = BTreeSet::new();
+
+    let mut nodes = Vec::new();
+    collect_value_nodes(doc, &mut nodes);
+    for node in nodes {
+        let base = value_name(node);
+        let (var_name, label) = match node.of {
+            Some(of) => (
+                change_name(of.name(), &base),
+                format!("{}({})", of.name(), collector.label_for(&base)),
+            ),
+            None => (base.clone(), collector.label_for(&base).to_owned()),
+        };
+        if seen_vars.insert(var_name.clone())
+            && let Some(preview) = bindings.preview(&var_name)
+        {
+            insert_input_entry(&mut map, label, preview);
+        }
+    }
+
+    // Also include referenced local bindings (`_nX`, Call answers, `trigger`).
+    let bytes = rhai.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = rhai[i + 1..]
+                        .chars()
+                        .next()
+                        .map_or(bytes.len(), |ch| i + 1 + ch.len_utf8());
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if preceded_by_dot {
+                continue;
+            }
+            let ident = &rhai[start..i];
+            if ident.starts_with("v_")
+                || ident.starts_with("__")
+                || matches!(
+                    ident,
+                    "now" | "today" | "time" | "old" | "true" | "false" | "null"
+                )
+            {
+                continue;
+            }
+            if (ident == "trigger" || env.contains_key(ident))
+                && seen_vars.insert(ident.to_owned())
+                && let Some(preview) = bindings.preview(ident)
+            {
+                let label = collector.label_for(ident).to_owned();
+                insert_input_entry(&mut map, label, preview);
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    (!map.is_empty()).then_some(Value::Object(map))
+}
+
+/// Records inline plugin query calls executed inside a non-plugin step (such as
+/// a legacy/non-flow `Set` or `Condition`) so their real server latencies are
+/// preserved in the Gantt timeline (`DR-0096`).
+fn record_inline_plugin_calls(collector: &mut TraceCollector<'_>, calls: Vec<RecordedPluginCall>) {
+    for call in calls {
+        let start = collector.begin_step();
+        let input =
+            (!call.params.is_empty()).then(|| Value::Object(call.params.into_iter().collect()));
+        let status = if call.error.is_some() {
+            TraceStepStatus::Error
+        } else {
+            TraceStepStatus::Ok
+        };
+        collector.finish_step(
+            start,
+            StepRecord {
+                node_id: None,
+                kind: TraceStepKind::PluginQuery,
+                label: call.display_name,
+                status,
+                branch: None,
+                input,
+                output: call.output,
+                error: call.error,
+                extra_plugin_us: call.duration_us,
+            },
+        );
+    }
+}
+
+/// Evaluates a [`ConditionExpr`] with strict short-circuit semantics, recording
+/// `Condition` and `LogicGate` steps in `collector` (`DR-0096`, `FR-AUTO-289`).
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "evaluates Leaf/And/Or/Not conditions with short-circuiting and per-node tracing"
+)]
+fn eval_condition_expr(
+    inputs: &RuleInputs<'_>,
+    index: usize,
+    owner_fn: Option<&str>,
+    part: Part,
+    condition: &ConditionExpr,
+    fallback_trace: Option<&TraceMeta>,
+    is_if_root: bool,
+    (scope, env): (&ScopeRule, &Env),
+    bindings: &mut Bindings,
+    collector: &mut TraceCollector<'_>,
+) -> Result<(bool, String), Failure> {
+    let fail = |error| failed(index, owner_fn, part, error);
+    let branch_for = |held: bool| {
+        Some(if is_if_root {
+            if held {
+                TraceBranch::Then
+            } else {
+                TraceBranch::Else
+            }
+        } else if held {
+            TraceBranch::True
+        } else {
+            TraceBranch::False
+        })
+    };
+    match condition {
+        ConditionExpr::Expr { expr, trace } => {
+            let meta = trace.as_ref().or(fallback_trace);
+            let node_id = meta.map(|m| m.node_id.clone());
+            let label = meta
+                .and_then(|m| m.label.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    let rendered = crate::listing::document_text(expr, "", collector.labels());
+                    if rendered.is_empty() {
+                        "Condition".to_owned()
+                    } else {
+                        rendered
+                    }
+                });
+            let start = collector.begin_step();
+            crate::plugins::clear_step_calls();
+            let document = match RunDoc::new(expr, (None, env, scope), inputs.catalog, bindings) {
+                Ok(doc) => doc,
+                Err(error) => {
+                    let calls = crate::plugins::take_step_calls();
+                    let plugin_us = calls
+                        .iter()
+                        .map(|c| c.duration_us)
+                        .fold(0_u64, u64::saturating_add);
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id,
+                            kind: TraceStepKind::Condition,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: None,
+                            output: None,
+                            error: Some(error.message.clone()),
+                            extra_plugin_us: plugin_us,
+                        },
+                    );
+                    return Err(fail(error));
+                }
+            };
+            let step_input =
+                extract_doc_inputs(expr, &document.generated.rhai, env, bindings, collector);
+            let evaluated = document.value(bindings);
+            let calls = crate::plugins::take_step_calls();
+            match evaluated {
+                Err(error) => {
+                    let plugin_us = calls
+                        .iter()
+                        .map(|c| c.duration_us)
+                        .fold(0_u64, u64::saturating_add);
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id,
+                            kind: TraceStepKind::Condition,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: step_input,
+                            output: None,
+                            error: Some(error.message.clone()),
+                            extra_plugin_us: plugin_us,
+                        },
+                    );
+                    Err(fail(error))
+                }
+                Ok(value) => {
+                    let had_inline_calls = !calls.is_empty();
+                    if had_inline_calls {
+                        record_inline_plugin_calls(collector, calls);
+                    }
+                    let step_start = if had_inline_calls {
+                        collector.begin_step()
+                    } else {
+                        start
+                    };
+                    if value.as_float().is_ok_and(|number| !number.is_finite()) {
+                        let msg = "is not a finite number".to_owned();
+                        collector.finish_step(
+                            step_start,
+                            StepRecord {
+                                node_id,
+                                kind: TraceStepKind::Condition,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: step_input,
+                                output: Some(dynamic_preview(&value)),
+                                error: Some(msg.clone()),
+                                extra_plugin_us: 0,
+                            },
+                        );
+                        return Err(Failure {
+                            problems: vec![Problem {
+                                function: owner_fn.map(str::to_owned),
+                                ..Problem::in_rule(index, part, msg)
+                            }],
+                        });
+                    }
+                    let held = crate::dsl::truthy(&value);
+                    let output = if value.is_bool() {
+                        Value::Bool(held)
+                    } else {
+                        json!({
+                            "value": dynamic_preview(&value),
+                            "truthy": held,
+                        })
+                    };
+                    collector.finish_step(
+                        step_start,
+                        StepRecord {
+                            node_id,
+                            kind: TraceStepKind::Condition,
+                            label: label.clone(),
+                            status: TraceStepStatus::Ok,
+                            branch: branch_for(held),
+                            input: step_input,
+                            output: Some(output),
+                            error: None,
+                            extra_plugin_us: 0,
+                        },
+                    );
+                    Ok((held, label))
+                }
+            }
+        }
+        ConditionExpr::And { trace, items } | ConditionExpr::Or { trace, items } => {
+            let is_and = matches!(condition, ConditionExpr::And { .. });
+            let label = trace
+                .label
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| if is_and { "AND" } else { "OR" }.to_owned());
+            let mut gate_inputs = serde_json::Map::new();
+            let mut result = is_and;
+            for child in items {
+                let (child_held, child_label) = eval_condition_expr(
+                    inputs,
+                    index,
+                    owner_fn,
+                    part,
+                    child,
+                    None,
+                    false,
+                    (scope, env),
+                    bindings,
+                    collector,
+                )?;
+                insert_input_entry(&mut gate_inputs, child_label, Value::Bool(child_held));
+                if is_and && !child_held {
+                    result = false;
+                    break;
+                }
+                if !is_and && child_held {
+                    result = true;
+                    break;
+                }
+            }
+            let gate_start = collector.begin_step();
+            collector.finish_step(
+                gate_start,
+                StepRecord {
+                    node_id: Some(trace.node_id.clone()),
+                    kind: TraceStepKind::LogicGate,
+                    label: label.clone(),
+                    status: TraceStepStatus::Ok,
+                    branch: branch_for(result),
+                    input: (!gate_inputs.is_empty()).then_some(Value::Object(gate_inputs)),
+                    output: Some(Value::Bool(result)),
+                    error: None,
+                    extra_plugin_us: 0,
+                },
+            );
+            Ok((result, label))
+        }
+        ConditionExpr::Not { trace, item } => {
+            let label = trace
+                .label
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "NOT".to_owned());
+            let (child_held, child_label) = eval_condition_expr(
+                inputs,
+                index,
+                owner_fn,
+                part,
+                item,
+                None,
+                false,
+                (scope, env),
+                bindings,
+                collector,
+            )?;
+            let result = !child_held;
+            let gate_start = collector.begin_step();
+            let mut gate_inputs = serde_json::Map::new();
+            gate_inputs.insert(child_label, Value::Bool(child_held));
+            collector.finish_step(
+                gate_start,
+                StepRecord {
+                    node_id: Some(trace.node_id.clone()),
+                    kind: TraceStepKind::LogicGate,
+                    label: label.clone(),
+                    status: TraceStepStatus::Ok,
+                    branch: branch_for(result),
+                    input: Some(Value::Object(gate_inputs)),
+                    output: Some(Value::Bool(result)),
+                    error: None,
+                    extra_plugin_us: 0,
+                },
+            );
+            Ok((result, label))
+        }
+    }
 }
 
 /// Inserts a single-value change scope's derived variable names into `env`
@@ -429,12 +915,12 @@ fn insert_change_env_names(env: &mut Env, automation: &Automation, scope: &Scope
     }
 }
 
-/// Executes a slice of rule or helper-function actions recursively (`If` and
-/// run-once-per-snapshot `Invoke`, DR-0078).
+/// Executes a slice of rule or helper-function actions recursively (`If`,
+/// `Let`, and run-once-per-snapshot `Invoke`, DR-0078, DR-0096).
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "recursively executes every RuleAction kind on the shared snapshot"
+    reason = "recursively executes every RuleAction kind on the shared snapshot with tracing"
 )]
 fn exec_actions(
     inputs: &RuleInputs<'_>,
@@ -448,6 +934,7 @@ fn exec_actions(
     bindings: &mut Bindings,
     ran_functions: &mut BTreeSet<String>,
     planned: &mut Vec<Planned>,
+    collector: &mut TraceCollector<'_>,
     depth: usize,
 ) -> Result<(), Failure> {
     let automation = inputs.automation;
@@ -471,15 +958,122 @@ fn exec_actions(
         let fail = |error| failed(index, owner_fn, part, error);
         let names_no_value = || make_problem(part, "names no value");
         match action {
-            RuleAction::Set { target, value } | RuleAction::Append { target, value } => {
+            RuleAction::Set {
+                target,
+                value,
+                trace,
+            }
+            | RuleAction::Append {
+                target,
+                value,
+                trace,
+            } => {
+                let append = matches!(action, RuleAction::Append { .. });
+                let step_kind = if append {
+                    TraceStepKind::Append
+                } else {
+                    TraceStepKind::Set
+                };
+                let node_id = trace.as_ref().map(|m| m.node_id.clone());
                 let Target::Value(target) = target else {
+                    let start = collector.begin_step();
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id,
+                            kind: step_kind,
+                            label: trace.as_ref().and_then(|m| m.label.clone()).unwrap_or_else(
+                                || if append { "Append" } else { "Set" }.to_owned(),
+                            ),
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: None,
+                            output: None,
+                            error: Some("names no value".to_owned()),
+                            extra_plugin_us: 0,
+                        },
+                    );
                     return Err(names_no_value());
                 };
-                let append = matches!(action, RuleAction::Append { .. });
-                let document =
-                    RunDoc::new(value, (None, env, scope), catalog, bindings).map_err(fail)?;
-                let value = document.json(bindings).map_err(fail)?;
                 let target_name = value_name(target);
+                let target_label = collector.label_for(&target_name).to_owned();
+                let label = trace
+                    .as_ref()
+                    .and_then(|m| m.label.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        if append {
+                            format!("Append to {target_label}")
+                        } else {
+                            format!("Set {target_label}")
+                        }
+                    });
+                let start = collector.begin_step();
+                crate::plugins::clear_step_calls();
+                let document = match RunDoc::new(value, (None, env, scope), catalog, bindings) {
+                    Ok(doc) => doc,
+                    Err(error) => {
+                        let calls = crate::plugins::take_step_calls();
+                        let plugin_us = calls
+                            .iter()
+                            .map(|c| c.duration_us)
+                            .fold(0_u64, u64::saturating_add);
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: step_kind,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: None,
+                                output: None,
+                                error: Some(error.message.clone()),
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        return Err(fail(error));
+                    }
+                };
+                let step_input =
+                    extract_doc_inputs(value, &document.generated.rhai, env, bindings, collector);
+                let evaluated = document.json(bindings);
+                let calls = crate::plugins::take_step_calls();
+                let had_inline_calls = !calls.is_empty();
+                let value = match evaluated {
+                    Ok(val) => {
+                        if had_inline_calls {
+                            record_inline_plugin_calls(collector, calls);
+                        }
+                        val
+                    }
+                    Err(error) => {
+                        let plugin_us = calls
+                            .iter()
+                            .map(|c| c.duration_us)
+                            .fold(0_u64, u64::saturating_add);
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: step_kind,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: step_input,
+                                output: None,
+                                error: Some(error.message.clone()),
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        return Err(fail(error));
+                    }
+                };
+                let step_start = if had_inline_calls {
+                    collector.begin_step()
+                } else {
+                    start
+                };
                 let planned_target = if let Some(list) = automation.context.get(&target_name)
                     && let Some(block) = list.checklist_block()
                     && let Some(location) = list.members_location()
@@ -506,27 +1100,114 @@ fn exec_actions(
                         location,
                         fields: fields.clone(),
                     }
-                } else {
-                    let slot = automation
-                        .slot_at(&target_name)
-                        .ok_or_else(names_no_value)?;
+                } else if let Some(slot) = automation.slot_at(&target_name) {
                     PlannedTarget::Slot(slot)
+                } else {
+                    collector.finish_step(
+                        step_start,
+                        StepRecord {
+                            node_id,
+                            kind: step_kind,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: step_input,
+                            output: Some(value),
+                            error: Some("names no value".to_owned()),
+                            extra_plugin_us: 0,
+                        },
+                    );
+                    return Err(names_no_value());
                 };
+                let step_index = collector.finish_step(
+                    step_start,
+                    StepRecord {
+                        node_id,
+                        kind: step_kind,
+                        label,
+                        status: TraceStepStatus::Ok,
+                        branch: None,
+                        input: step_input,
+                        output: Some(json!({ "target": target_label, "value": &value })),
+                        error: None,
+                        extra_plugin_us: 0,
+                    },
+                );
                 planned.push(Planned {
                     part,
                     target: planned_target,
                     append,
                     value,
+                    step_index,
                 });
             }
-            RuleAction::ForEach { list, item, then } => {
-                let document =
-                    RunDoc::new(list, (None, env, scope), catalog, bindings).map_err(fail)?;
+            RuleAction::ForEach {
+                list,
+                item,
+                then,
+                trace,
+            } => {
+                let start = collector.begin_step();
+                let node_id = trace.as_ref().map(|m| m.node_id.clone());
+                let default_label = trace
+                    .as_ref()
+                    .and_then(|m| m.label.clone())
+                    .filter(|s| !s.is_empty());
+                let record_loop_error = |collector: &mut TraceCollector<'_>,
+                                         label: String,
+                                         input: Option<Value>,
+                                         msg: &str,
+                                         plugin_us: u64| {
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id: node_id.clone(),
+                            kind: TraceStepKind::ForEach,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input,
+                            output: None,
+                            error: Some(msg.to_owned()),
+                            extra_plugin_us: plugin_us,
+                        },
+                    );
+                };
+                let document = match RunDoc::new(list, (None, env, scope), catalog, bindings) {
+                    Ok(doc) => doc,
+                    Err(error) => {
+                        record_loop_error(
+                            collector,
+                            default_label.unwrap_or_else(|| "For each".to_owned()),
+                            None,
+                            &error.message,
+                            0,
+                        );
+                        return Err(fail(error));
+                    }
+                };
                 let message = |message: &str| make_problem(part, message);
-                let origin = origin_of(&document.generated.rhai)
-                    .ok_or_else(|| message("goes through no list"))?;
+                let Some(origin) = origin_of(&document.generated.rhai) else {
+                    record_loop_error(
+                        collector,
+                        default_label.unwrap_or_else(|| "For each".to_owned()),
+                        None,
+                        "goes through no list",
+                        0,
+                    );
+                    return Err(message("goes through no list"));
+                };
+                let list_label = collector.label_for(&origin.value).to_owned();
+                let label = default_label.unwrap_or_else(|| format!("For each in {list_label}"));
                 let Some(Handle::List { fields, .. }) = automation.context.get(&origin.value)
                 else {
+                    record_loop_error(
+                        collector,
+                        label,
+                        Some(json!({ "list": list_label })),
+                        "goes through no list",
+                        0,
+                    );
                     return Err(message("goes through no list"));
                 };
                 let item_type = Type::Record {
@@ -544,65 +1225,143 @@ fn exec_actions(
                 };
                 let mut item_env = env.clone();
                 item_env.insert(item.clone(), item_type.clone());
-                let compiled = bindings
-                    .with_name(item, |bindings| {
-                        compile_loop_actions(
-                            then,
-                            (item, &item_env, &inner_scope),
-                            catalog,
-                            bindings,
-                            depth + 1,
-                        )
-                    })
-                    .map_err(fail)?;
+                let compiled = match bindings.with_name(item, |bindings| {
+                    compile_loop_actions(
+                        then,
+                        (item, &item_env, &inner_scope),
+                        catalog,
+                        bindings,
+                        depth + 1,
+                    )
+                }) {
+                    Ok(compiled) => compiled,
+                    Err(error) => {
+                        record_loop_error(
+                            collector,
+                            label,
+                            Some(json!({ "list": list_label })),
+                            &error.message,
+                            0,
+                        );
+                        return Err(fail(error));
+                    }
+                };
                 let root = part_name(origin.part, &origin.value);
                 let scoped = scope.scope.as_deref() == Some(origin.value.as_str());
-                for (number, (member, entry)) in items(
+                let list_items = items(
                     &inputs.values,
                     inputs.lists,
                     &origin.value,
                     origin.part,
                     scoped,
-                )
-                .into_iter()
-                .enumerate()
-                {
+                );
+                let item_count = list_items.len();
+                let mut matched_count: usize = 0;
+                let mut write_count: usize = 0;
+                let mut loop_plugin_us: u64 = 0;
+                let planned_start = planned.len();
+                let loop_input = Some(json!({ "list": list_label, "item_count": item_count }));
+                for (number, (member, entry)) in list_items.into_iter().enumerate() {
                     let at = |error: String| message(&format!("item {}: {error}", number + 1));
-                    // The list narrowed to this item: kept when what it
-                    // keeps of it is not empty.
-                    let narrowed = bindings
-                        .with_bound(
-                            &root,
-                            |bindings| bindings.items(std::slice::from_ref(&entry), &list_type),
-                            |bindings| Ok(document.json(bindings)),
-                        )
-                        .map_err(at)?
-                        .map_err(fail)?;
+                    crate::plugins::clear_step_calls();
+                    let narrowed_res = bindings.with_bound(
+                        &root,
+                        |bindings| bindings.items(std::slice::from_ref(&entry), &list_type),
+                        |bindings| Ok(document.json(bindings)),
+                    );
+                    let calls = crate::plugins::take_step_calls();
+                    loop_plugin_us = loop_plugin_us.saturating_add(
+                        calls
+                            .iter()
+                            .map(|c| c.duration_us)
+                            .fold(0_u64, u64::saturating_add),
+                    );
+                    let narrowed = match narrowed_res {
+                        Ok(Ok(val)) => val,
+                        Ok(Err(error)) => {
+                            record_loop_error(
+                                collector,
+                                label,
+                                loop_input,
+                                &error.message,
+                                loop_plugin_us,
+                            );
+                            return Err(fail(error));
+                        }
+                        Err(error) => {
+                            record_loop_error(
+                                collector,
+                                label,
+                                loop_input,
+                                &format!("item {}: {error}", number + 1),
+                                loop_plugin_us,
+                            );
+                            return Err(at(error));
+                        }
+                    };
                     if !matches!(&narrowed, Value::Array(kept) if !kept.is_empty()) {
                         continue;
                     }
-                    let written = bindings
-                        .with_bound(
-                            item,
-                            |bindings| bindings.item(&entry, &item_type),
-                            |bindings| {
-                                let mut results = Vec::new();
-                                Ok(eval_loop_actions(&compiled, bindings, &mut results)
-                                    .map(|()| results))
-                            },
-                        )
-                        .map_err(at)?
-                        .map_err(fail)?;
+                    matched_count += 1;
+                    crate::plugins::clear_step_calls();
+                    let written_res = bindings.with_bound(
+                        item,
+                        |bindings| bindings.item(&entry, &item_type),
+                        |bindings| {
+                            let mut results = Vec::new();
+                            Ok(eval_loop_actions(&compiled, bindings, &mut results)
+                                .map(|()| results))
+                        },
+                    );
+                    let calls = crate::plugins::take_step_calls();
+                    loop_plugin_us = loop_plugin_us.saturating_add(
+                        calls
+                            .iter()
+                            .map(|c| c.duration_us)
+                            .fold(0_u64, u64::saturating_add),
+                    );
+                    let written = match written_res {
+                        Ok(Ok(val)) => val,
+                        Ok(Err(error)) => {
+                            record_loop_error(
+                                collector,
+                                label,
+                                loop_input,
+                                &error.message,
+                                loop_plugin_us,
+                            );
+                            return Err(fail(error));
+                        }
+                        Err(error) => {
+                            record_loop_error(
+                                collector,
+                                label,
+                                loop_input,
+                                &format!("item {}: {error}", number + 1),
+                                loop_plugin_us,
+                            );
+                            return Err(at(error));
+                        }
+                    };
                     for (target, append, value) in written {
                         let planned_target = match target {
                             Target::Item(field) => {
-                                let slot = member
+                                let Some(slot) = member
                                     .get(&match field {
                                         ItemField::Field(field) => field.clone(),
                                         ItemField::Column(column) => column_name(column),
                                     })
                                     .cloned()
-                                    .ok_or_else(names_no_value)?;
+                                else {
+                                    record_loop_error(
+                                        collector,
+                                        label,
+                                        loop_input,
+                                        "names no value",
+                                        loop_plugin_us,
+                                    );
+                                    return Err(names_no_value());
+                                };
                                 PlannedTarget::Slot(slot)
                             }
                             Target::Value(target_val) => {
@@ -634,33 +1393,300 @@ fn exec_actions(
                                         fields: fields.clone(),
                                     }
                                 } else {
-                                    let slot = automation
-                                        .slot_at(&target_name)
-                                        .ok_or_else(names_no_value)?;
+                                    let Some(slot) = automation.slot_at(&target_name) else {
+                                        record_loop_error(
+                                            collector,
+                                            label,
+                                            loop_input,
+                                            "names no value",
+                                            loop_plugin_us,
+                                        );
+                                        return Err(names_no_value());
+                                    };
                                     PlannedTarget::Slot(slot)
                                 }
                             }
                         };
+                        write_count += 1;
                         planned.push(Planned {
                             part,
                             target: planned_target,
                             append,
                             value,
+                            step_index: None,
                         });
                     }
+                }
+                let step_index = collector.finish_step(
+                    start,
+                    StepRecord {
+                        node_id,
+                        kind: TraceStepKind::ForEach,
+                        label,
+                        status: TraceStepStatus::Ok,
+                        branch: None,
+                        input: loop_input,
+                        output: Some(json!({
+                            "matched_count": matched_count,
+                            "write_count": write_count,
+                        })),
+                        error: None,
+                        extra_plugin_us: loop_plugin_us,
+                    },
+                );
+                for entry in &mut planned[planned_start..] {
+                    entry.step_index = step_index;
                 }
             }
             // FR-AUTO-132 (DR-0073): the command is made once its turn
             // comes; the actions after it read its answer by its name.
-            RuleAction::Call { value, name } => {
-                let document =
-                    RunDoc::new(value, (None, env, scope), catalog, bindings).map_err(fail)?;
-                let answer =
-                    crate::plugins::in_call_action(|| document.value(bindings)).map_err(fail)?;
-                if let Some(name) = name {
-                    let ty = crate::dsl::typed_with(&document.generated.rhai, env, catalog);
-                    bindings.bind(name, answer);
-                    env.insert(name.clone(), ty);
+            RuleAction::Call { value, name, trace } => {
+                let start = collector.begin_step();
+                let node_id = trace.as_ref().map(|m| m.node_id.clone());
+                let explicit_label = trace
+                    .as_ref()
+                    .and_then(|m| m.label.clone())
+                    .filter(|s| !s.is_empty());
+                crate::plugins::clear_step_calls();
+                let document = match RunDoc::new(value, (None, env, scope), catalog, bindings) {
+                    Ok(doc) => doc,
+                    Err(error) => {
+                        let calls = crate::plugins::take_step_calls();
+                        let plugin_us = calls
+                            .iter()
+                            .map(|c| c.duration_us)
+                            .fold(0_u64, u64::saturating_add);
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: TraceStepKind::Call,
+                                label: explicit_label
+                                    .unwrap_or_else(|| "Plugin command".to_owned()),
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: None,
+                                output: None,
+                                error: Some(error.message.clone()),
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        return Err(fail(error));
+                    }
+                };
+                let evaluated = crate::plugins::in_call_action(|| document.value(bindings));
+                let calls = crate::plugins::take_step_calls();
+                let plugin_us = calls
+                    .iter()
+                    .map(|c| c.duration_us)
+                    .fold(0_u64, u64::saturating_add);
+                let label = explicit_label
+                    .or_else(|| calls.first().map(|c| c.display_name.clone()))
+                    .unwrap_or_else(|| {
+                        crate::listing::document_text(value, "", collector.labels())
+                    });
+                let step_input = calls
+                    .first()
+                    .filter(|c| !c.params.is_empty())
+                    .map(|c| Value::Object(c.params.clone().into_iter().collect()))
+                    .or_else(|| {
+                        extract_doc_inputs(
+                            value,
+                            &document.generated.rhai,
+                            env,
+                            bindings,
+                            collector,
+                        )
+                    });
+                match evaluated {
+                    Err(error) => {
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: TraceStepKind::Call,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: step_input,
+                                output: None,
+                                error: Some(error.message.clone()),
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        return Err(fail(error));
+                    }
+                    Ok(answer) => {
+                        let output_preview = calls
+                            .first()
+                            .and_then(|c| c.output.clone())
+                            .unwrap_or_else(|| dynamic_preview(&answer));
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: TraceStepKind::Call,
+                                label: label.clone(),
+                                status: TraceStepStatus::Ok,
+                                branch: None,
+                                input: step_input,
+                                output: Some(output_preview),
+                                error: None,
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        if let Some(name) = name {
+                            if name.starts_with('_') {
+                                collector.register_label(name.clone(), label);
+                            }
+                            let ty = crate::dsl::typed_with(&document.generated.rhai, env, catalog);
+                            bindings.bind(name, answer);
+                            env.insert(name.clone(), ty);
+                        }
+                    }
+                }
+            }
+            // DR-0096: pure compiler-generated intermediate binding (`_nX`)
+            // evaluated once in causal order so fan-out wires avoid double
+            // evaluation and each data-flow block records one traced step.
+            RuleAction::Let { name, value, trace } => {
+                let start = collector.begin_step();
+                let node_id = trace.as_ref().map(|m| m.node_id.clone());
+                let step_kind = trace
+                    .as_ref()
+                    .and_then(|m| m.kind.as_deref())
+                    .and_then(TraceStepKind::from_hint)
+                    .unwrap_or(TraceStepKind::Transform);
+                let explicit_label = trace
+                    .as_ref()
+                    .and_then(|m| m.label.clone())
+                    .filter(|s| !s.is_empty());
+                let default_label = || {
+                    let rendered = crate::listing::document_text(value, "", collector.labels());
+                    if rendered.is_empty() {
+                        match step_kind {
+                            TraceStepKind::PluginQuery => "Plugin query".to_owned(),
+                            TraceStepKind::MapList => "Map list".to_owned(),
+                            TraceStepKind::FilterList => "Filter list".to_owned(),
+                            _ => "Transform".to_owned(),
+                        }
+                    } else {
+                        rendered
+                    }
+                };
+                crate::plugins::clear_step_calls();
+                let document = match RunDoc::new(value, (None, env, scope), catalog, bindings) {
+                    Ok(doc) => doc,
+                    Err(error) => {
+                        let calls = crate::plugins::take_step_calls();
+                        let plugin_us = calls
+                            .iter()
+                            .map(|c| c.duration_us)
+                            .fold(0_u64, u64::saturating_add);
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: step_kind,
+                                label: explicit_label.unwrap_or_else(default_label),
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: None,
+                                output: None,
+                                error: Some(error.message.clone()),
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        return Err(fail(error));
+                    }
+                };
+                let doc_input =
+                    extract_doc_inputs(value, &document.generated.rhai, env, bindings, collector);
+                let evaluated = document.value(bindings);
+                let calls = crate::plugins::take_step_calls();
+                let plugin_us = calls
+                    .iter()
+                    .map(|c| c.duration_us)
+                    .fold(0_u64, u64::saturating_add);
+                let is_plugin_step = step_kind == TraceStepKind::PluginQuery;
+                let label = explicit_label
+                    .or_else(|| {
+                        is_plugin_step
+                            .then(|| calls.first().map(|c| c.display_name.clone()))
+                            .flatten()
+                    })
+                    .unwrap_or_else(default_label);
+                let step_input = if is_plugin_step {
+                    calls
+                        .first()
+                        .filter(|c| !c.params.is_empty())
+                        .map(|c| Value::Object(c.params.clone().into_iter().collect()))
+                        .or(doc_input)
+                } else {
+                    doc_input
+                };
+                match evaluated {
+                    Err(error) => {
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id,
+                                kind: step_kind,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: step_input,
+                                output: None,
+                                error: Some(error.message.clone()),
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        return Err(fail(error));
+                    }
+                    Ok(val) => {
+                        let had_inline_calls = !calls.is_empty();
+                        if !is_plugin_step && had_inline_calls {
+                            record_inline_plugin_calls(collector, calls);
+                        }
+                        let step_start = if !is_plugin_step && had_inline_calls {
+                            collector.begin_step()
+                        } else {
+                            start
+                        };
+                        let output_preview = dynamic_preview(&val);
+                        collector.finish_step(
+                            step_start,
+                            StepRecord {
+                                node_id,
+                                kind: step_kind,
+                                label: label.clone(),
+                                status: TraceStepStatus::Ok,
+                                branch: None,
+                                input: step_input,
+                                output: Some(output_preview),
+                                error: None,
+                                extra_plugin_us: if is_plugin_step { plugin_us } else { 0 },
+                            },
+                        );
+                        if name.starts_with('_') {
+                            collector.register_label(name.clone(), label);
+                        }
+                        let ty = check_rule_document_in(
+                            value,
+                            None,
+                            env,
+                            None,
+                            Plugins {
+                                catalog,
+                                lenient: true,
+                            },
+                            false,
+                            scope,
+                        )
+                        .ty;
+                        bindings.bind(name, val);
+                        env.insert(name.clone(), ty);
+                    }
                 }
             }
             // FR-AUTO-240 (DR-0078): structured conditional branch inside a rule or function.
@@ -668,18 +1694,21 @@ fn exec_actions(
                 condition,
                 then,
                 else_then,
+                trace,
             } => {
-                let document =
-                    RunDoc::new(condition, (None, env, scope), catalog, bindings).map_err(fail)?;
-                let value = document.value(bindings).map_err(fail)?;
-                if value.as_float().is_ok_and(|number| !number.is_finite()) {
-                    return Err(make_problem(part, "is not a finite number"));
-                }
-                let branch = if crate::dsl::truthy(&value) {
-                    then
-                } else {
-                    else_then
-                };
+                let (held, _) = eval_condition_expr(
+                    inputs,
+                    index,
+                    owner_fn,
+                    part,
+                    condition,
+                    trace.as_ref(),
+                    true,
+                    (scope, env),
+                    bindings,
+                    collector,
+                )?;
+                let branch = if held { then } else { else_then };
                 if !branch.is_empty() {
                     let mark = bindings.mark();
                     let mut branch_env = env.clone();
@@ -695,6 +1724,7 @@ fn exec_actions(
                         bindings,
                         ran_functions,
                         planned,
+                        collector,
                         depth + 1,
                     );
                     bindings.rewind(mark);
@@ -703,17 +1733,64 @@ fn exec_actions(
             }
             // FR-AUTO-241, FR-AUTO-242 (DR-0078): invoke a named helper function
             // at most once per snapshot.
-            RuleAction::Invoke { function } => {
+            RuleAction::Invoke { function, trace } => {
+                let start = collector.begin_step();
+                let node_id = trace.as_ref().map(|m| m.node_id.clone());
+                let label = trace
+                    .as_ref()
+                    .and_then(|m| m.label.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("Branch {function}"));
                 if ran_functions.contains(function) {
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id,
+                            kind: TraceStepKind::Invoke,
+                            label,
+                            status: TraceStepStatus::Skipped,
+                            branch: Some(TraceBranch::AlreadyRan),
+                            input: None,
+                            output: None,
+                            error: None,
+                            extra_plugin_us: 0,
+                        },
+                    );
                     continue;
                 }
                 let Some(func) = inputs.fn_map.get(function.as_str()) else {
-                    return Err(make_problem(
-                        part,
-                        &format!("calls unknown function '{function}'"),
-                    ));
+                    let msg = format!("calls unknown function '{function}'");
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id,
+                            kind: TraceStepKind::Invoke,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: None,
+                            output: None,
+                            error: Some(msg.clone()),
+                            extra_plugin_us: 0,
+                        },
+                    );
+                    return Err(make_problem(part, &msg));
                 };
                 ran_functions.insert(function.clone());
+                let invoke_step = collector.finish_step(
+                    start,
+                    StepRecord {
+                        node_id,
+                        kind: TraceStepKind::Invoke,
+                        label,
+                        status: TraceStepStatus::Ok,
+                        branch: Some(TraceBranch::Ran),
+                        input: None,
+                        output: None,
+                        error: None,
+                        extra_plugin_us: 0,
+                    },
+                );
                 let fn_scope = inputs
                     .fn_scopes
                     .get(function.as_str())
@@ -734,9 +1811,13 @@ fn exec_actions(
                     bindings,
                     ran_functions,
                     planned,
+                    collector,
                     depth + 1,
                 );
                 bindings.rewind(mark);
+                if let Some(step_idx) = invoke_step {
+                    collector.update_span(step_idx, start.started_offset_us, res.is_err());
+                }
                 res?;
             }
         }
@@ -766,19 +1847,241 @@ fn scope_of(automation: &Automation, rule: &Rule, env: &Env, catalog: &PluginCat
     })
 }
 
+/// Records trigger step(s) for `rule` at the start of its execution (`DR-0096`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "attributes trigger nodes cleanly"
+)]
+fn record_rule_triggers(
+    inputs: &RuleInputs<'_>,
+    rule: &Rule,
+    scope: &ScopeRule,
+    fired: &Fired,
+    now: i64,
+    snapshot: &[(String, Value, Type)],
+    base: &Env,
+    collector: &mut TraceCollector<'_>,
+) {
+    let automation = inputs.automation;
+    let start = collector.begin_step();
+    let emit = |collector: &mut TraceCollector<'_>,
+                meta: Option<&TraceMeta>,
+                fallback_label: String,
+                input: Option<Value>,
+                output: Option<Value>| {
+        collector.finish_step(
+            start,
+            StepRecord {
+                node_id: meta.map(|m| m.node_id.clone()),
+                kind: TraceStepKind::Trigger,
+                label: meta
+                    .and_then(|m| m.label.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(fallback_label),
+                status: TraceStepStatus::Ok,
+                branch: None,
+                input,
+                output,
+                error: None,
+                extra_plugin_us: 0,
+            },
+        );
+    };
+    if rule.on.is_none() {
+        let mut before_map = serde_json::Map::new();
+        let mut after_map = serde_json::Map::new();
+        for (name, handle) in &automation.context {
+            let now_val = variable(&inputs.values, inputs.lists, name, handle, false);
+            let old_val = variable(&inputs.values, inputs.lists, name, handle, true);
+            if now_val != old_val {
+                let label = collector.label_for(name).to_owned();
+                before_map.insert(label.clone(), old_val);
+                after_map.insert(label, now_val);
+            }
+        }
+        emit(
+            collector,
+            rule.trigger_nodes.first(),
+            "Formula".to_owned(),
+            (!before_map.is_empty()).then_some(Value::Object(before_map)),
+            (!after_map.is_empty()).then_some(Value::Object(after_map)),
+        );
+        return;
+    }
+    match fired {
+        Fired::Schedule => {
+            let matching_meta = rule
+                .triggers
+                .iter()
+                .enumerate()
+                .find_map(|(pos, trig_idx)| {
+                    matches!(automation.when.get(*trig_idx), Some(Trigger::Schedule(_)))
+                        .then(|| rule.trigger_nodes.get(pos))
+                        .flatten()
+                })
+                .or_else(|| rule.trigger_nodes.first());
+            emit(
+                collector,
+                matching_meta,
+                "Schedule".to_owned(),
+                None,
+                Some(json!({ "kind": "schedule", "now": now })),
+            );
+        }
+        Fired::Plugin {
+            installation_id,
+            trigger,
+            inputs_json,
+            payload,
+        } => {
+            let plugin_name = inputs
+                .catalog
+                .plugin(installation_id)
+                .map_or("plugin", |p| p.name.as_str());
+            let fallback = format!("{plugin_name}.{trigger}");
+            let matching_meta = rule
+                .triggers
+                .iter()
+                .enumerate()
+                .find_map(|(pos, trig_idx)| {
+                    let Some(
+                        t @ Trigger::Plugin {
+                            installation_id: id,
+                            trigger: tr,
+                            ..
+                        },
+                    ) = automation.when.get(*trig_idx)
+                    else {
+                        return None;
+                    };
+                    (id == installation_id
+                        && tr == trigger
+                        && evaluate_plugin_trigger_inputs(t, base, snapshot, inputs.catalog)
+                            .is_some_and(|evaluated| evaluated == *inputs_json))
+                    .then(|| rule.trigger_nodes.get(pos))
+                    .flatten()
+                })
+                .or_else(|| rule.trigger_nodes.first());
+            emit(
+                collector,
+                matching_meta,
+                fallback,
+                None,
+                Some(payload.clone()),
+            );
+        }
+        _ => {
+            // Identify which individual trigger(s) in `rule.triggers` actually fired
+            // so multi-trigger flow rules highlight only the firing trigger node(s).
+            let mut matched_positions = Vec::new();
+            for (pos, trig_idx) in rule.triggers.iter().enumerate() {
+                if let Some(trig) = automation.when.get(*trig_idx)
+                    && trigger_matches_change(
+                        automation,
+                        inputs.values.stored,
+                        inputs.values.previous,
+                        inputs.lists.0,
+                        inputs.lists.1,
+                        trig,
+                    )
+                {
+                    matched_positions.push((pos, trig));
+                }
+            }
+            let (default_in, default_out) = if let Some(val_name) = &scope.scope
+                && let Some(handle) = automation.context.get(val_name)
+            {
+                let label = collector.label_for(val_name).to_owned();
+                let old_val = variable(&inputs.values, inputs.lists, val_name, handle, true);
+                let now_val = variable(&inputs.values, inputs.lists, val_name, handle, false);
+                (
+                    Some(json!({ label.clone(): old_val })),
+                    Some(json!({ label: now_val })),
+                )
+            } else {
+                (None, None)
+            };
+            if rule.trigger_nodes.len() == rule.triggers.len() && !matched_positions.is_empty() {
+                for (pos, trig) in matched_positions {
+                    let meta = rule.trigger_nodes.get(pos);
+                    let (t_in, t_out, fallback) = match trig {
+                        Trigger::Changed { handle }
+                        | Trigger::Added { handle }
+                        | Trigger::Removed { handle } => {
+                            let (base_name, _) = crate::model::split_path(handle);
+                            let label = collector.label_for(base_name).to_owned();
+                            if let Some(h) = automation.context.get(base_name) {
+                                let old_v =
+                                    variable(&inputs.values, inputs.lists, base_name, h, true);
+                                let now_v =
+                                    variable(&inputs.values, inputs.lists, base_name, h, false);
+                                (
+                                    Some(json!({ label.clone(): old_v })),
+                                    Some(json!({ label.clone(): now_v })),
+                                    format!("When {label} changes"),
+                                )
+                            } else {
+                                (
+                                    default_in.clone(),
+                                    default_out.clone(),
+                                    format!("When {label} changes"),
+                                )
+                            }
+                        }
+                        _ => (
+                            default_in.clone(),
+                            default_out.clone(),
+                            "Trigger".to_owned(),
+                        ),
+                    };
+                    emit(collector, meta, fallback, t_in, t_out);
+                }
+            } else {
+                let fallback = rule.on.as_ref().map_or_else(
+                    || "Trigger".to_owned(),
+                    |on| {
+                        let rendered = crate::listing::document_text(on, "", collector.labels());
+                        if rendered.is_empty() {
+                            "Trigger".to_owned()
+                        } else {
+                            format!("When {rendered}")
+                        }
+                    },
+                );
+                emit(
+                    collector,
+                    rule.trigger_nodes.first(),
+                    fallback,
+                    default_in,
+                    default_out,
+                );
+            }
+        }
+    }
+}
+
 /// Runs rule `index` on the run's one snapshot (`bindings`), its writes
-/// made on `combined` (DR-0071 decision 5, DR-0078).
+/// made on `combined` (DR-0071 decision 5, DR-0078, DR-0096).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "carries snapshot, fired trigger, and trace collector"
+)]
 fn run_rule(
     inputs: &RuleInputs<'_>,
     index: usize,
+    scope: &ScopeRule,
+    fired: &Fired,
+    now: i64,
+    snapshot: &[(String, Value, Type)],
     bindings: &mut Bindings,
     base: &Env,
     ran_functions: &mut BTreeSet<String>,
     combined: &mut Combined,
+    collector: &mut TraceCollector<'_>,
 ) -> Result<RuleRun, Failure> {
     let automation = inputs.automation;
     let rule = &automation.rules[index];
-    let scope = scope_of(automation, rule, base, inputs.catalog);
+    record_rule_triggers(inputs, rule, scope, fired, now, snapshot, base, collector);
     let mut env = base.clone();
     if let Some(value) = &scope.scope
         && let Some(handle) = automation.context.get(value)
@@ -797,20 +2100,22 @@ fn run_rule(
             env.insert(name, handle.ty());
         }
     }
-    let catalog = inputs.catalog;
     for (number, condition) in rule.conditions.iter().enumerate() {
         let part = Part::Condition(number);
-        let fail = |error| failed(index, None, part, error);
-        let document =
-            RunDoc::new(condition, (None, &env, &scope), catalog, bindings).map_err(fail)?;
-        let value = document.value(bindings).map_err(fail)?;
-        // FR-AUTO-011: a number that is not finite fails the run.
-        if value.as_float().is_ok_and(|number| !number.is_finite()) {
-            return Err(Failure {
-                problems: vec![Problem::in_rule(index, part, "is not a finite number")],
-            });
-        }
-        if !crate::dsl::truthy(&value) {
+        let fallback_meta = rule.condition_nodes.get(number).and_then(Option::as_ref);
+        let (held, _) = eval_condition_expr(
+            inputs,
+            index,
+            None,
+            part,
+            condition,
+            fallback_meta,
+            false,
+            (scope, &env),
+            bindings,
+            collector,
+        )?;
+        if !held {
             return Ok(RuleRun {
                 rule: index,
                 skipped: Some(number),
@@ -825,25 +2130,32 @@ fn run_rule(
         None,
         None,
         &rule.then,
-        &scope,
+        scope,
         &mut env,
         base,
         bindings,
         ran_functions,
         &mut planned,
+        collector,
         1,
     )?;
-    let (touched, entry_range) = combine(automation, inputs.values.stored, planned, combined)
-        .map_err(|failure| Failure {
-            problems: failure
-                .problems
-                .into_iter()
-                .map(|problem| Problem {
-                    rule: Some(index),
-                    ..problem
-                })
-                .collect(),
-        })?;
+    let (touched, entry_range) = combine(
+        automation,
+        inputs.values.stored,
+        planned,
+        combined,
+        Some(collector),
+    )
+    .map_err(|failure| Failure {
+        problems: failure
+            .problems
+            .into_iter()
+            .map(|problem| Problem {
+                rule: Some(index),
+                ..problem
+            })
+            .collect(),
+    })?;
     Ok(RuleRun {
         rule: index,
         skipped: None,
@@ -962,6 +2274,7 @@ pub(crate) fn run_rules(
     fired: &Fired,
     now: i64,
     catalog: &PluginCatalog,
+    collector: &mut TraceCollector<'_>,
 ) -> Result<Outcome, Failure> {
     let values = Values { stored, previous };
     let env = env_of(&automation.context);
@@ -1038,7 +2351,7 @@ pub(crate) fn run_rules(
             let trigger_dynamic = crate::dsl::from_plugin(payload, &payload_ty)
                 .map_err(|error| Failure::one(Part::Definition, error))?;
             Bindings::values_with_trigger(
-                snapshot,
+                snapshot.clone(),
                 now,
                 trigger_dynamic,
                 (Value::Object(serde_json::Map::new()), Type::Dict),
@@ -1046,7 +2359,7 @@ pub(crate) fn run_rules(
             .map_err(|error| Failure::one(Part::Definition, error))?
         }
         _ => Bindings::values(
-            snapshot,
+            snapshot.clone(),
             now,
             &fired.script_value(),
             (Value::Object(serde_json::Map::new()), Type::Dict),
@@ -1071,21 +2384,34 @@ pub(crate) fn run_rules(
         fn_map,
         fn_scopes,
     };
+    let default_scope = ScopeRule::default();
     let mut ran_functions = BTreeSet::new();
     let mut combined = Combined::default();
     let mut runs = Vec::new();
+    // Re-anchor trace start right before execution so setup/compilation time
+    // does not leave a leading void before `steps[0]` (`FR-AUTO-289`).
+    collector.reset_start();
     for index in matching {
         if index >= automation.rules.len() {
             continue;
         }
+        let scope = rule_scopes
+            .get(index)
+            .and_then(Option::as_ref)
+            .unwrap_or(&default_scope);
         let size = bindings.mark();
         let ran = run_rule(
             &inputs,
             index,
+            scope,
+            fired,
+            now,
+            &snapshot,
             &mut bindings,
             &env,
             &mut ran_functions,
             &mut combined,
+            collector,
         );
         bindings.rewind(size);
         runs.push(ran?);

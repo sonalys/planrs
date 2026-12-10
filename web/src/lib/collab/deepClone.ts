@@ -1,5 +1,6 @@
 import * as Y from 'yjs'
 import {
+  clearAutomationTraces,
   parseSnapshot,
   readBlock,
   readBlocksInside,
@@ -237,6 +238,8 @@ export async function planDeepClone(
   // FR-AUTO-129: the copy's automations name the copy and its copied
   // rows, never the original.
   updates.push(root.rewriteAutomationIds(JSON.stringify(Object.fromEntries(copies))))
+  // FR-AUTO-285: cloned pages start with an empty automation trace ledger.
+  updates.push(clearAutomationTraces(root))
   const update = merged(updates)
   return {
     rootId: rootCopy,

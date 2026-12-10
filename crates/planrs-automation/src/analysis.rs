@@ -136,18 +136,37 @@ pub(crate) fn is_identifier(name: &str) -> bool {
 }
 
 fn rule_actions_hold_nul(actions: &[crate::model::RuleAction]) -> bool {
+    let trace_nul = |trace: &Option<crate::model::TraceMeta>| {
+        trace
+            .as_ref()
+            .is_some_and(crate::model::trace_meta_holds_nul)
+    };
     actions.iter().any(|action| match action {
-        crate::model::RuleAction::Set { .. } | crate::model::RuleAction::Append { .. } => false,
-        crate::model::RuleAction::ForEach { item, then, .. } => {
-            item.contains('\0') || rule_actions_hold_nul(then)
+        crate::model::RuleAction::Set { trace, .. }
+        | crate::model::RuleAction::Append { trace, .. } => trace_nul(trace),
+        crate::model::RuleAction::ForEach {
+            item, then, trace, ..
+        } => item.contains('\0') || trace_nul(trace) || rule_actions_hold_nul(then),
+        crate::model::RuleAction::Call { name, trace, .. } => {
+            name.as_deref().is_some_and(|text| text.contains('\0')) || trace_nul(trace)
         }
-        crate::model::RuleAction::Call { name, .. } => {
-            name.as_deref().is_some_and(|text| text.contains('\0'))
+        crate::model::RuleAction::Let { name, trace, .. } => {
+            name.contains('\0') || trace_nul(trace)
         }
         crate::model::RuleAction::If {
-            then, else_then, ..
-        } => rule_actions_hold_nul(then) || rule_actions_hold_nul(else_then),
-        crate::model::RuleAction::Invoke { function } => function.contains('\0'),
+            condition,
+            then,
+            else_then,
+            trace,
+        } => {
+            condition.holds_nul()
+                || trace_nul(trace)
+                || rule_actions_hold_nul(then)
+                || rule_actions_hold_nul(else_then)
+        }
+        crate::model::RuleAction::Invoke { function, trace } => {
+            function.contains('\0') || trace_nul(trace)
+        }
     })
 }
 
@@ -194,10 +213,21 @@ fn holds_nul(automation: &Automation) -> bool {
             .then
             .iter()
             .any(|action| action.texts().into_iter().any(nul))
-        || automation
-            .rules
-            .iter()
-            .any(|rule| rule_actions_hold_nul(&rule.then))
+        || automation.rules.iter().any(|rule| {
+            rule.conditions
+                .iter()
+                .any(crate::model::ConditionExpr::holds_nul)
+                || rule
+                    .trigger_nodes
+                    .iter()
+                    .any(crate::model::trace_meta_holds_nul)
+                || rule
+                    .condition_nodes
+                    .iter()
+                    .flatten()
+                    .any(crate::model::trace_meta_holds_nul)
+                || rule_actions_hold_nul(&rule.then)
+        })
         || automation
             .functions
             .iter()
