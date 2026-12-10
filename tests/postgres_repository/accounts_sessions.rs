@@ -1,10 +1,10 @@
-//! User accounts, sessions, password changes, OIDC identities, and role tests.
+//! User accounts, sessions, password changes, OIDC identities, and group tests.
 
 use chrono::Utc;
 use planrs::{
     adapters::postgres::PostgresRepository,
     ports::repository::{
-        AccessRepository, InvitationId, InvitationRepository, RepositoryError, RoleDeletion,
+        AccessRepository, GroupDeletion, InvitationId, InvitationRepository, RepositoryError,
         SessionRepository, SubjectId, User, UserId, UserProfile, UserRepository,
     },
 };
@@ -20,7 +20,7 @@ fn member(username: &str) -> User {
 async fn sessions_resolve_expire_and_are_revoked() {
     with_database(|database| async move {
         let repository = &database.repository;
-        repository.ensure_role("member", false).await.unwrap();
+        repository.ensure_group("member").await.unwrap();
         let alice = member("alice");
         let bob = member("bob");
         repository.create_user(&alice).await.unwrap();
@@ -66,12 +66,12 @@ async fn sessions_resolve_expire_and_are_revoked() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            (user.id, user.username, user.password_hash, user.role),
+            (user.id, user.username, user.password_hash, user.groups),
             (
                 alice.id,
                 alice.username.clone(),
                 alice.password_hash.clone(),
-                alice.role.clone()
+                alice.groups.clone()
             )
         );
         // Unknown and expired sessions resolve to nothing.
@@ -155,7 +155,7 @@ async fn session_user(repository: &PostgresRepository, token_hash: &str) -> Opti
 async fn a_new_password_hash_ends_the_sessions_made_before_it() {
     with_database(|database| async move {
         let repository = &database.repository;
-        repository.ensure_role("member", false).await.unwrap();
+        repository.ensure_group("member").await.unwrap();
         let mut alice = member("alice");
         let bob = member("bob");
         repository.create_user(&alice).await.unwrap();
@@ -229,7 +229,7 @@ async fn a_new_password_hash_ends_the_sessions_made_before_it() {
 async fn a_stale_profile_write_keeps_a_changed_password() {
     with_database(|database| async move {
         let repository = &database.repository;
-        repository.ensure_role("member", false).await.unwrap();
+        repository.ensure_group("member").await.unwrap();
         let alice = member("alice");
         repository.create_user(&alice).await.unwrap();
         repository
@@ -264,7 +264,7 @@ async fn a_stale_profile_write_keeps_a_changed_password() {
 async fn a_password_change_keeps_only_the_session_that_made_it() {
     with_database(|database| async move {
         let repository = &database.repository;
-        repository.ensure_role("member", false).await.unwrap();
+        repository.ensure_group("member").await.unwrap();
         let alice = member("alice");
         let bob = member("bob");
         repository.create_user(&alice).await.unwrap();
@@ -360,45 +360,44 @@ async fn a_password_change_keeps_only_the_session_that_made_it() {
     .await;
 }
 
-fn account(username: &str, role: &str) -> User {
-    User {
-        role: role.to_string(),
-        ..member(username)
+fn account(username: &str, groups: &[&str]) -> User {
+    member(username).with_groups(groups.iter().copied())
+}
+
+/// Seeds the built-in groups (`admin` and `member`).
+async fn seed_groups(repository: &PostgresRepository) {
+    for group in ["admin", "member"] {
+        repository.ensure_group(group).await.unwrap();
     }
 }
 
-/// Seeds an administrating role, a second one, and a member role.
-async fn seed_roles(repository: &PostgresRepository) {
-    for (role, is_admin) in [("admin", true), ("steward", true), ("member", false)] {
-        repository.ensure_role(role, is_admin).await.unwrap();
-    }
-}
-
-/// `(username, role)` of a live account.
-async fn username_and_role(repository: &PostgresRepository, id: UserId) -> (String, String) {
+/// `(username, groups)` of a live account.
+async fn username_and_groups(repository: &PostgresRepository, id: UserId) -> (String, Vec<String>) {
     let user = repository
         .get_user_by_id(id)
         .await
         .unwrap()
         .expect("a live account");
-    (user.username, user.role)
+    (user.username, user.groups)
 }
 
-// The workspace keeps at least one live account whose role administers it.
+// The workspace keeps at least one live account in the built-in `admin` group.
+// FR-MEMBER-007, FR-MEMBER-012
 #[tokio::test]
 async fn the_last_administrator_cannot_be_demoted_or_deleted() {
     with_database(|database| async move {
         let repository = &database.repository;
-        seed_roles(repository).await;
-        let ada = account("ada", "admin");
-        let bob = account("bob", "member");
+        seed_groups(repository).await;
+        repository.ensure_group("engineering").await.unwrap();
+        let ada = account("ada", &["admin", "engineering"]);
+        let bob = account("bob", &["member"]);
         repository.create_user(&ada).await.unwrap();
         repository.create_user(&bob).await.unwrap();
 
         // Refused as a whole: the rename that came with it is not written.
         let demoted = User {
             username: "ada-renamed".to_string(),
-            role: "member".to_string(),
+            groups: vec!["member".to_string(), "engineering".to_string()],
             ..ada.clone()
         };
         assert!(matches!(
@@ -406,8 +405,11 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
             Err(RepositoryError::LastAdministrator)
         ));
         assert_eq!(
-            username_and_role(repository, ada.id).await,
-            ("ada".to_string(), "admin".to_string())
+            username_and_groups(repository, ada.id).await,
+            (
+                "ada".to_string(),
+                vec!["admin".to_string(), "engineering".to_string()]
+            )
         );
         assert!(matches!(
             repository.soft_delete_user(ada.id, ada.id).await,
@@ -415,29 +417,35 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
         ));
         assert!(repository.get_user_by_id(ada.id).await.unwrap().is_some());
 
-        // Another administrating role, or another name, keeps them one.
-        let steward = User {
-            username: "ada-steward".to_string(),
-            role: "steward".to_string(),
+        // Changing non-admin groups or username while keeping `admin` succeeds.
+        let updated_ada = User {
+            username: "ada-lead".to_string(),
+            groups: vec!["admin".to_string(), "member".to_string()],
             ..ada.clone()
         };
-        repository.update_user(&steward.summary()).await.unwrap();
+        repository
+            .update_user(&updated_ada.summary())
+            .await
+            .unwrap();
         assert_eq!(
-            username_and_role(repository, ada.id).await,
-            ("ada-steward".to_string(), "steward".to_string())
+            username_and_groups(repository, ada.id).await,
+            (
+                "ada-lead".to_string(),
+                vec!["admin".to_string(), "member".to_string()]
+            )
         );
 
-        // With a second administrator, one of the two may go.
+        // With a second administrator, one of the two may leave `admin`.
         let promoted = User {
-            role: "admin".to_string(),
+            groups: vec!["admin".to_string(), "member".to_string()],
             ..bob.clone()
         };
         repository.update_user(&promoted.summary()).await.unwrap();
         repository
             .update_user(
                 &User {
-                    role: "member".to_string(),
-                    ..steward.clone()
+                    groups: vec!["member".to_string()],
+                    ..updated_ada.clone()
                 }
                 .summary(),
             )
@@ -449,7 +457,7 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
         ));
 
         // A soft-deleted administrator does not count.
-        let carol = account("carol", "admin");
+        let carol = account("carol", &["admin"]);
         repository.create_user(&carol).await.unwrap();
         assert!(repository.soft_delete_user(carol.id, bob.id).await.unwrap());
         assert!(matches!(
@@ -460,7 +468,10 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
             repository.soft_delete_user(bob.id, bob.id).await,
             Err(RepositoryError::LastAdministrator)
         ));
-        assert_eq!(username_and_role(repository, bob.id).await.1, "admin");
+        assert_eq!(
+            username_and_groups(repository, bob.id).await.1,
+            vec!["admin".to_string(), "member".to_string()]
+        );
 
         // A member goes freely, and a gone account is not found.
         assert!(repository.soft_delete_user(ada.id, bob.id).await.unwrap());
@@ -500,9 +511,9 @@ async fn hold_administrators_lock(
 async fn administrators_removing_each_other_at_once_leave_one() {
     with_database(|database| async move {
         let repository = &database.repository;
-        seed_roles(repository).await;
-        let ada = account("ada", "admin");
-        let grace = account("grace", "admin");
+        seed_groups(repository).await;
+        let ada = account("ada", &["admin"]);
+        let grace = account("grace", &["admin"]);
         repository.create_user(&ada).await.unwrap();
         repository.create_user(&grace).await.unwrap();
 
@@ -511,23 +522,34 @@ async fn administrators_removing_each_other_at_once_leave_one() {
         let demotion = tokio::spawn({
             let repository = repository.clone();
             let user = User {
-                role: "member".to_string(),
+                groups: vec!["member".to_string()],
                 ..ada.clone()
             };
             async move { repository.update_user(&user.summary()).await }
         });
         database.wait_until_blocked_by(other_pid).await;
-        sqlx::query("UPDATE users SET role = 'member' WHERE id = $1")
+        sqlx::query("DELETE FROM user_groups WHERE user_id = $1 AND group_name = 'admin'")
             .bind(grace.id.as_uuid())
             .execute(&mut *other)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO user_groups (user_id, group_name) VALUES ($1, 'member') \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(grace.id.as_uuid())
+        .execute(&mut *other)
+        .await
+        .unwrap();
         other.commit().await.unwrap();
         assert!(matches!(
             demotion.await.unwrap(),
             Err(RepositoryError::LastAdministrator)
         ));
-        assert_eq!(username_and_role(repository, ada.id).await.1, "admin");
+        assert_eq!(
+            username_and_groups(repository, ada.id).await.1,
+            vec!["admin".to_string()]
+        );
 
         // Ada is deleted while Grace's deletion holds the lock.
         repository.update_user(&grace.summary()).await.unwrap();
@@ -550,11 +572,11 @@ async fn administrators_removing_each_other_at_once_leave_one() {
         ));
         assert!(repository.get_user_by_id(ada.id).await.unwrap().is_some());
 
-        // A role's `is_admin` can change too, so seeding roles waits as well.
+        // Ensuring the admin group coordinates with the same lock.
         let (other, other_pid) = hold_administrators_lock(&database.pool).await;
         let seeding = tokio::spawn({
             let repository = repository.clone();
-            async move { repository.ensure_role("admin", true).await }
+            async move { repository.ensure_group("admin").await }
         });
         database.wait_until_blocked_by(other_pid).await;
         other.rollback().await.unwrap();
@@ -568,7 +590,7 @@ async fn administrators_removing_each_other_at_once_leave_one() {
 async fn identities_link_one_live_account_each_and_profiles_round_trip() {
     with_database(|database| async move {
         let repository = &database.repository;
-        seed_roles(repository).await;
+        seed_groups(repository).await;
         let issuer = "https://id.example.com";
         let ada = member("ada").with_profile(UserProfile {
             first_name: Some("Ada".to_string()),
@@ -661,93 +683,68 @@ async fn identities_link_one_live_account_each_and_profiles_round_trip() {
     .await;
 }
 
-/// The relation the role holds on the workspace, if any.
-async fn role_level(pool: &PgPool, role: &str) -> Option<String> {
+/// The relation the group holds on the workspace, if any.
+async fn group_workspace_relation(pool: &PgPool, group: &str) -> Option<String> {
     sqlx::query_scalar(
         "SELECT relation FROM access_relations \
-         WHERE subject_id = 'role:' || $1 AND object_type = 'system' AND object_id = 'workspace'",
+         WHERE subject_id = 'group:' || $1 AND object_type = 'system' AND object_id = 'workspace'",
     )
-    .bind(role)
+    .bind(group)
     .fetch_optional(pool)
     .await
     .unwrap()
 }
 
-// FR-WORKSPACE-006, FR-MEMBER-007, FR-MEMBER-008, FR-MEMBER-009, FR-MEMBER-010
+// FR-WORKSPACE-006, FR-MEMBER-008, FR-MEMBER-010, FR-MEMBER-012, FR-MEMBER-013
 #[tokio::test]
-async fn a_role_level_is_one_workspace_relation() {
+async fn groups_and_multi_group_memberships_round_trip_and_enforce_in_use_deletion() {
     with_database(|database| async move {
         let repository = &database.repository;
-        seed_roles(repository).await;
+        seed_groups(repository).await;
         assert_eq!(
-            role_level(&database.pool, "admin").await.as_deref(),
+            group_workspace_relation(&database.pool, "admin")
+                .await
+                .as_deref(),
             Some("admin")
         );
         assert_eq!(
-            role_level(&database.pool, "member").await.as_deref(),
-            Some("member")
+            group_workspace_relation(&database.pool, "member").await,
+            None
         );
 
-        assert!(repository.create_role("engineering", false).await.unwrap());
-        assert!(!repository.create_role("engineering", true).await.unwrap());
+        assert!(repository.create_group("engineering").await.unwrap());
+        assert!(!repository.create_group("engineering").await.unwrap());
         assert_eq!(
-            role_level(&database.pool, "engineering").await.as_deref(),
-            Some("member")
+            group_workspace_relation(&database.pool, "engineering").await,
+            None
         );
         assert!(
             repository
-                .set_role_level("engineering", true)
-                .await
-                .unwrap()
-        );
-        assert!(
-            repository
-                .list_roles()
+                .list_groups()
                 .await
                 .unwrap()
                 .iter()
-                .any(|role| role.name == "engineering" && role.is_admin)
+                .any(|group| group.name == "engineering" && !group.builtin)
         );
-        assert!(!repository.set_role_level("missing", true).await.unwrap());
 
-        // The only administrator holds `engineering`: it cannot stop
-        // administering, and the account cannot leave it.
-        let ada = account("ada", "engineering");
+        let ada = account("ada", &["member", "engineering"]);
+        let bob = account("bob", &["admin"]);
         repository.create_user(&ada).await.unwrap();
-        assert!(matches!(
-            repository.set_role_level("engineering", false).await,
-            Err(RepositoryError::LastAdministrator)
-        ));
-        assert!(matches!(
-            repository
-                .update_user(
-                    &User {
-                        role: "member".to_string(),
-                        ..ada.clone()
-                    }
-                    .summary()
-                )
-                .await,
-            Err(RepositoryError::LastAdministrator)
-        ));
-        let bob = account("bob", "admin");
         repository.create_user(&bob).await.unwrap();
-        assert!(
-            repository
-                .set_role_level("engineering", false)
-                .await
-                .unwrap()
+        assert_eq!(
+            username_and_groups(repository, ada.id).await.1,
+            vec!["engineering".to_string(), "member".to_string()]
         );
 
         // Held by a live account, or by an active invitation: kept.
         assert_eq!(
-            repository.delete_role("engineering").await.unwrap(),
-            RoleDeletion::InUse
+            repository.delete_group("engineering").await.unwrap(),
+            GroupDeletion::InUse
         );
         repository
             .update_user(
                 &User {
-                    role: "member".to_string(),
+                    groups: vec!["member".to_string()],
                     ..ada.clone()
                 }
                 .summary(),
@@ -759,7 +756,7 @@ async fn a_role_level_is_one_workspace_relation() {
             .create_invitation(
                 invitation,
                 "code-hash",
-                "engineering",
+                &["member".to_string(), "engineering".to_string()],
                 None,
                 false,
                 bob.id,
@@ -768,18 +765,33 @@ async fn a_role_level_is_one_workspace_relation() {
             .await
             .unwrap();
         assert_eq!(
-            repository.delete_role("engineering").await.unwrap(),
-            RoleDeletion::InUse
+            repository.delete_group("engineering").await.unwrap(),
+            GroupDeletion::InUse
         );
         assert!(repository.revoke_invitation(invitation).await.unwrap());
 
-        // Deleted with its level and its grants; history names `member`.
-        let gone = account("gone", "engineering");
+        // Deleted with its grants; soft-deleted user history and past invitations
+        // preserve a non-empty `member` fallback when needed.
+        let gone = account("gone", &["engineering"]);
         repository.create_user(&gone).await.unwrap();
         assert!(repository.soft_delete_user(gone.id, bob.id).await.unwrap());
+        let sole_invite = InvitationId::new();
+        repository
+            .create_invitation(
+                sole_invite,
+                "sole-code-hash",
+                &["engineering".to_string()],
+                None,
+                false,
+                bob.id,
+                Utc::now() + chrono::Duration::days(1),
+            )
+            .await
+            .unwrap();
+        assert!(repository.revoke_invitation(sole_invite).await.unwrap());
         repository
             .set_relation(
-                &SubjectId::role("engineering"),
+                &SubjectId::group("engineering"),
                 "folder",
                 "0190a000-0000-7000-8000-000000000001",
                 "viewer",
@@ -787,32 +799,39 @@ async fn a_role_level_is_one_workspace_relation() {
             .await
             .unwrap();
         assert_eq!(
-            repository.delete_role("engineering").await.unwrap(),
-            RoleDeletion::Deleted
+            repository.delete_group("engineering").await.unwrap(),
+            GroupDeletion::Deleted
         );
-        assert_eq!(role_level(&database.pool, "engineering").await, None);
+        assert_eq!(
+            group_workspace_relation(&database.pool, "engineering").await,
+            None
+        );
         assert!(
             repository
-                .list_subject_relations(&SubjectId::role("engineering"))
+                .list_subject_relations(&SubjectId::group("engineering"))
                 .await
                 .unwrap()
                 .is_empty()
         );
-        let role_of_gone: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(gone.id.as_uuid())
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-        assert_eq!(role_of_gone, "member");
-        let invited_role: String = sqlx::query_scalar("SELECT role FROM invitations WHERE id = $1")
-            .bind(invitation.as_uuid())
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-        assert_eq!(invited_role, "member");
+        let groups_of_gone: Vec<String> = sqlx::query_scalar(
+            "SELECT group_name FROM user_groups WHERE user_id = $1 ORDER BY group_name",
+        )
+        .bind(gone.id.as_uuid())
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(groups_of_gone, vec!["member".to_string()]);
+        let invited_groups: Vec<String> = sqlx::query_scalar(
+            "SELECT group_name FROM invitation_groups WHERE invitation_id = $1 ORDER BY group_name",
+        )
+        .bind(sole_invite.as_uuid())
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(invited_groups, vec!["member".to_string()]);
         assert_eq!(
-            repository.delete_role("engineering").await.unwrap(),
-            RoleDeletion::NotFound
+            repository.delete_group("engineering").await.unwrap(),
+            GroupDeletion::NotFound
         );
     })
     .await;

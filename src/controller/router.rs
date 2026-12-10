@@ -6,6 +6,7 @@ use super::awareness::AwarenessOwners;
 use super::blobs::{download_blob, reference_blob, upload_blob};
 use super::events::{AccessEvent, AwarenessEvent, PublishedUpdate};
 use super::graphql::execute_graphql;
+use super::groups::{create_group, delete_group, list_groups};
 use super::hub::Topics;
 use super::invitations::{
     accept_invitation, archive_invitation, create_invitation, get_invitation, list_invitations,
@@ -18,7 +19,6 @@ use super::plugins::{
     list_plugin_indexes, list_plugins, plugin_catalog, plugin_logs, plugin_store, remove_plugin,
     remove_plugin_index, restart_plugin_background, update_plugin, upgrade_plugin,
 };
-use super::roles::{create_role, delete_role, list_roles, update_role};
 use super::session::{login, logout, recover_session};
 use super::setup::{create_initial_admin, setup_status};
 use super::users::{create_user, delete_user, list_users, update_user};
@@ -144,8 +144,8 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/auth/oidc/login", get(oidc_login))
         .route("/auth/oidc/callback", get(oidc_callback))
         .route("/users", get(list_users).post(create_user))
-        .route("/roles", get(list_roles).post(create_role))
-        .route("/roles/{name}", patch(update_role).delete(delete_role))
+        .route("/groups", get(list_groups).post(create_group))
+        .route("/groups/{name}", delete(delete_group))
         .route("/users/{user_id}", patch(update_user).delete(delete_user))
         .route(
             "/invitations",

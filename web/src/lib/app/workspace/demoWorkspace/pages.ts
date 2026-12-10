@@ -6,11 +6,11 @@ import type { CanvasValues } from '@/lib/models/canvas/canvas'
 import {
   type DocumentId,
   type FolderKey,
+  groupSubject,
   newColumnId,
   newDocumentId,
   newRowId,
   newSectionId,
-  roleSubject,
   type UserId,
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
@@ -831,7 +831,7 @@ export function planDemoWorkspace(
     },
   ]
   for (const id of [readOnlyChecklist, readOnlyEntry]) {
-    for (const subject of ['*', roleSubject('member')] as const) {
+    for (const subject of ['*', groupSubject('member')] as const) {
       relations.push({
         kind: 'set_relation',
         subject_id: subject,

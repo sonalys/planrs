@@ -68,13 +68,13 @@ function memberProfile(user: GraphqlProfile): MemberProfile {
 
 export async function graphqlMe(): Promise<WhoAmI | null> {
   const data = await graphqlRequest<{
-    me: ({ id: string; username: string; role: string } & GraphqlProfile) | null
-  }>(`query Me { me { id username role ${PROFILE_FIELDS} } }`)
+    me: ({ id: string; username: string; groups: string[] } & GraphqlProfile) | null
+  }>(`query Me { me { id username groups ${PROFILE_FIELDS} } }`)
   return data.me
     ? {
         user_id: userId(data.me.id),
         username: data.me.username,
-        role: data.me.role,
+        groups: data.me.groups,
         ...memberProfile(data.me),
       }
     : null
@@ -98,12 +98,14 @@ export async function graphqlUsers(): Promise<UserDirectoryEntry[]> {
  */
 export async function graphqlShareUsers(): Promise<UserSummary[]> {
   const data = await graphqlRequest<{
-    users: Array<{ id: string; username: string; role: string } & GraphqlProfile>
-  }>(`query ShareUsers { users { id username role ${PROFILE_FIELDS} } }`)
+    users: Array<
+      { id: string; username: string; groups: string[] } & GraphqlProfile
+    >
+  }>(`query ShareUsers { users { id username groups ${PROFILE_FIELDS} } }`)
   return data.users.map((user) => ({
     id: userId(user.id),
     username: user.username,
-    role: user.role,
+    groups: user.groups,
     ...memberProfile(user),
   }))
 }

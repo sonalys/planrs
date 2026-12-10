@@ -1,6 +1,6 @@
 # Demo workspace seed Specification
 
-Status: implemented (2026-12-08)
+Status: implemented (2026-12-10)
 
 Scope: how the client recognises an empty workspace, who may fill it with the
 demo content, what they and everyone else see, and which documents and access
@@ -31,7 +31,7 @@ row blocks follow
 
 ## Context
 
-Setup creates only the first administrator and the admin role's grants; it
+Setup creates only the first administrator and the `admin` group's grants; it
 creates no documents (`FR-WORKSPACE-003`). A new workspace therefore starts
 empty. The client notices that and offers an administrator the demo content,
 which exercises the product's page model end to end and gives reviewers
@@ -46,7 +46,7 @@ access relations it installs.
 
 ## Actors
 
-- **Administrator** — a member whose role administers the workspace; the only
+- **Administrator** — a member in the `admin` group; the only
   actor who can add the demo, and the owner of every document it creates.
 - **Member** — an authenticated non-admin user; sees the empty state without an
   action, and reads seeded documents through folder grants without writing them.
@@ -59,7 +59,7 @@ access relations it installs.
   no live page documents, or which has no workspace index yet.
 - **Gallery** — the seeded **All features** page.
 - **Read-only fixture** — a seeded document with a direct `viewer` grant for the
-  `member` role and the public subject.
+  `member` group (`group:member`) and the public subject.
 - **Private fixture** — a workspace-only seeded document with no public grant.
 
 ## Functional requirements
@@ -78,7 +78,7 @@ access relations it installs.
   documents created (DR-0060 stage 3).
 - **FR-SEED-003** The Resources folder shall grant the public subject `viewer`,
   and the read-only checklist and read-only table entry documents shall each
-  grant the `member` role and the public subject a direct `viewer` relation.
+  grant the `member` group (`group:member`) and the public subject a direct `viewer` relation.
 
 ### Gallery content
 

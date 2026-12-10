@@ -195,7 +195,7 @@ impl Workspace {
             Extension(AuthenticatedUser {
                 user_id,
                 username: "member".to_string(),
-                role: "member".to_string(),
+                groups: vec!["member".to_string()],
             })
         });
         let response = list_automations(

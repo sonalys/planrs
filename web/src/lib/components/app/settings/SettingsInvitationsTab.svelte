@@ -1,19 +1,23 @@
 <script lang="ts">
   import Chip from '@/lib/components/common/Chip.svelte'
   import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
-  import Select from '@/lib/components/forms/Select.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import { formatTime } from '@/lib/utils/format'
   import type {
     CreatedInvitation,
+    GroupSummary,
     InvitationSummary,
-    RoleSummary,
   } from '@/lib/models/types'
-  import { invitationStatus } from '@/lib/models/workspace/users'
+  import {
+    formatGroupList,
+    invitationStatus,
+    MEMBER_GROUP,
+    sortGroups,
+  } from '@/lib/models/workspace/users'
 
   interface Props {
-    roleOptions: RoleSummary[]
-    inviteRoleDraft?: string
+    groupOptions: GroupSummary[]
+    inviteGroupsDraft?: string[]
     inviteUsernameDraft?: string
     pinInviteUsername?: boolean
     creatingInvitation: boolean
@@ -32,8 +36,8 @@
   }
 
   let {
-    roleOptions,
-    inviteRoleDraft = $bindable('member'),
+    groupOptions,
+    inviteGroupsDraft = $bindable([MEMBER_GROUP]),
     inviteUsernameDraft = $bindable(''),
     pinInviteUsername = $bindable(false),
     creatingInvitation,
@@ -62,6 +66,12 @@
       (invitation) => invitationStatus(invitation) !== 'Active',
     ),
   )
+
+  function toggleInviteGroup(groupName: string, checked: boolean): void {
+    inviteGroupsDraft = checked
+      ? sortGroups([...inviteGroupsDraft, groupName])
+      : inviteGroupsDraft.filter((entry) => entry !== groupName)
+  }
 </script>
 
 {#if !invitationsOpen}
@@ -83,7 +93,7 @@
       <div>
         <h3>Invite member</h3>
         <p class="muted small">
-          Create a single-use link. Choose the role before sharing it.
+          Create a single-use link. Choose one or more groups before sharing it.
         </p>
       </div>
     </div>
@@ -94,29 +104,35 @@
         void onCreateInvitation()
       }}
     >
+      <fieldset class="group-picker">
+        <legend>Groups</legend>
+        <div class="group-picker-options">
+          {#each groupOptions as group (group.name)}
+            {@const checkboxId = `${uid}-invite-group-${group.name}`}
+            <div class="group-picker-option">
+              <input
+                id={checkboxId}
+                type="checkbox"
+                checked={inviteGroupsDraft.includes(group.name)}
+                disabled={creatingInvitation}
+                onchange={(event) =>
+                  toggleInviteGroup(group.name, event.currentTarget.checked)}
+              />
+              <label for={checkboxId}>{group.name}</label>
+            </div>
+          {/each}
+        </div>
+      </fieldset>
       <div class="settings-form-grid">
-        <label for={`${uid}-invite-role`}>
-          Role
-          <Select
-            id={`${uid}-invite-role`}
-            ariaLabel="Invitation role"
-            value={inviteRoleDraft}
-            options={roleOptions.map((role) => ({
-              value: role.name,
-              label:
-                role.is_admin && role.name !== 'admin'
-                  ? `${role.name} (admin)`
-                  : role.name,
-            }))}
-            onchange={(value) => (inviteRoleDraft = value)}
-          />
-        </label>
         <label for={`${uid}-invite-username`}>
           Username
           <input
             id={`${uid}-invite-username`}
             bind:value={inviteUsernameDraft}
             autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
             placeholder="Suggest a username (optional)"
           />
         </label>
@@ -130,7 +146,10 @@
         <span>Pin username (cannot be changed when they register)</span>
       </label>
       <div class="settings-form-actions">
-        <button type="submit" disabled={creatingInvitation}>
+        <button
+          type="submit"
+          disabled={creatingInvitation || inviteGroupsDraft.length === 0}
+        >
           {creatingInvitation ? 'Creating…' : 'Create invitation link'}
         </button>
       </div>
@@ -138,9 +157,9 @@
     {#if createdInvitation}
       <div class="invitation-created">
         <p class="muted small">
-          Share this link ({createdInvitation.invitation.role}, expires
-          {formatTime(createdInvitation.invitation.expires_at)}). It can be used
-          once.
+          Share this link ({formatGroupList(createdInvitation.invitation.groups)},
+          expires {formatTime(createdInvitation.invitation.expires_at)}). It can
+          be used once.
         </p>
         <div class="invite-link-row">
           <input

@@ -4,7 +4,7 @@
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import EmojiPickerHost from './EmojiPickerHost.svelte'
   import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
-  import { roleSubject } from '@/lib/models/ids'
+  import { groupSubject } from '@/lib/models/ids'
   import { contextMenuTitle } from '@/lib/models/workspace/contextTarget'
   import {
     canCreateFolderKey,
@@ -145,7 +145,7 @@
       shareTarget={shareState.shareTarget}
       users={membersState.managedUsers}
       relations={shareState.shareDraft.value}
-      roles={shareState.shareRoles}
+      groups={shareState.shareGroups}
       ownerId={shareState.shareOwnerId}
       inherited={shareState.shareInherited}
       currentUserId={authState.session?.user_id}
@@ -156,8 +156,8 @@
       membersError={membersState.usersError}
       notice={shareState.shareNotice}
       onPublicChange={(relation) => setShareDraft('*', relation)}
-      onRoleChange={(role, relation) =>
-        setShareDraft(roleSubject(role), relation)}
+      onGroupChange={(group, relation) =>
+        setShareDraft(groupSubject(group), relation)}
       onUserChange={(id, relation) => setShareDraft(id, relation)}
       onOwnerChange={requestOwnerTransfer}
       onOpenUser={openUserProfile}

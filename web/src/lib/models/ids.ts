@@ -34,11 +34,11 @@ export const WORKSPACE_FOLDER_KEY =
 /** A table row key: the UUID of a plain `row` block in the page document. */
 export type TableRowKey = RowId
 
-/** A workspace role grant applies to every user with that role. */
-export type RoleSubject = `role:${string}`
+/** A workspace group grant applies to every user who belongs to that group. */
+export type GroupSubject = `group:${string}`
 
-/** Access relation subjects are user ids, workspace roles, or public. */
-export type SubjectId = UserId | RoleSubject | '*'
+/** Access relation subjects are user ids, workspace groups, or public. */
+export type SubjectId = UserId | GroupSubject | '*'
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -158,18 +158,18 @@ export function newRowId(): RowId {
   return uuidv7() as RowId
 }
 
-const ROLE_SUBJECT_PATTERN = /^role:[a-z0-9_-]+$/
+const GROUP_SUBJECT_PATTERN = /^group:[a-z0-9_-]+$/
 
-export function roleSubject(role: string): RoleSubject {
-  return `role:${role}`
+export function groupSubject(group: string): GroupSubject {
+  return `group:${group}`
 }
 
-export function isRoleSubject(value: unknown): value is RoleSubject {
-  return typeof value === 'string' && ROLE_SUBJECT_PATTERN.test(value)
+export function isGroupSubject(value: unknown): value is GroupSubject {
+  return typeof value === 'string' && GROUP_SUBJECT_PATTERN.test(value)
 }
 
 export function subjectId(value: string): SubjectId {
-  if (value === '*' || isRoleSubject(value)) return value
+  if (value === '*' || isGroupSubject(value)) return value
   return userId(value)
 }
 

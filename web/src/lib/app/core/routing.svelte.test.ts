@@ -117,7 +117,7 @@ describe('signed-out hash navigation (FR-NAV-008)', () => {
   it('loads invitation routes on hash change while initialRouteDone is false', async () => {
     routingState.lastAppliedHash = '#/'
     const getInvitation = vi.spyOn(api, 'getInvitation').mockResolvedValue({
-      role: 'member',
+      groups: ['member'],
       username: 'guest-user',
       username_pinned: false,
       expires_at: '2027-01-01T00:00:00Z',
@@ -217,7 +217,7 @@ describe('automation flow and nested Map List topbar breadcrumbs (FR-NAV-011)', 
     authState.session = {
       user_id: AUTHOR_ID,
       username: 'admin',
-      role: 'admin',
+      groups: ['admin'],
     }
     routingState.selectedId = PUBLIC_PAGE
     documentsState.documents = [
@@ -288,7 +288,7 @@ describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', (
     authState.session = {
       user_id: AUTHOR_ID,
       username: 'admin',
-      role: 'admin',
+      groups: ['admin'],
     }
     let crumbs = $state<Array<{ id: string; label: string }>>([
       { id: 'settings:plugins', label: 'Plugins' },

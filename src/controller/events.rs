@@ -8,7 +8,7 @@ use super::ws_protocol::{
     FrameWriter, WsServerMessage, WsSubscriptionMode, awareness_frame, frames_with_update,
 };
 use crate::{
-    auth::Role,
+    auth::{MEMBER_GROUP, Principal},
     ports::repository::{DocumentId, DocumentUpdate, SubjectId, UserId},
 };
 use bytes::Bytes;
@@ -26,7 +26,7 @@ pub(super) enum AccessEvent {
     /// A document's folder/parent/content type or trash state changed. The
     /// server re-evaluates subscriptions for that document.
     DocumentChanged,
-    /// The subject's account was removed, or its role or password changed.
+    /// The subject's account was removed, or its groups or password changed.
     /// Its open connections end, except those opened with `keep_session`;
     /// a client that still has a valid session reconnects as the principal
     /// it now is.
@@ -166,49 +166,58 @@ pub(crate) async fn publish_subject_relations(
     state: &AppState,
     subject_id: &SubjectId,
 ) -> Result<(), HandlerError> {
-    // A role grant changes access for every connected user with that role, so
+    // A group grant changes access for every connected user in that group, so
     // fan the effective snapshot out to each active user channel without
-    // querying grants for offline users or re-fetching the role's grants per
+    // querying grants for offline users or re-fetching any group's grants per
     // user.
-    if let Some(role_name) = subject_id.role_name() {
+    if let Some(group_name) = subject_id.group_name() {
         let users = state.dependencies.user_repository.list_users().await?;
-        let active_subjects: Vec<SubjectId> = users
+        let active_users: Vec<(SubjectId, Vec<String>)> = users
             .into_iter()
-            .filter(|user| user.role == role_name)
-            .map(|user| SubjectId::user(user.id))
-            .filter(|user_subject| {
+            .filter(|user| user.groups.iter().any(|group| group == group_name))
+            .map(|user| (SubjectId::user(user.id), user.groups))
+            .filter(|(user_subject, _)| {
                 state
                     .access
                     .has_listeners(&access_subject_key(user_subject))
             })
             .collect();
-        if active_subjects.is_empty() {
+        if active_users.is_empty() {
             return Ok(());
         }
-        let mut subjects = Vec::with_capacity(active_subjects.len() + 1);
-        subjects.push(subject_id.clone());
-        subjects.extend(active_subjects.iter().cloned());
+        let mut subject_set = std::collections::HashSet::new();
+        let mut subjects = Vec::new();
+        for (user_subject, groups) in &active_users {
+            if subject_set.insert(user_subject.clone()) {
+                subjects.push(user_subject.clone());
+            }
+            for group in groups {
+                let group_subject = SubjectId::group(group);
+                if subject_set.insert(group_subject.clone()) {
+                    subjects.push(group_subject);
+                }
+            }
+        }
         let all_relations = state
             .dependencies
             .access_repository
             .list_subjects_relations(&subjects)
             .await?;
-        let mut role_relations = Vec::new();
-        let mut by_user: std::collections::HashMap<SubjectId, Vec<crate::auth::AccessRelation>> =
-            std::collections::HashMap::with_capacity(active_subjects.len());
+        let mut by_subject: std::collections::HashMap<SubjectId, Vec<crate::auth::AccessRelation>> =
+            std::collections::HashMap::new();
         for relation in all_relations {
-            if relation.subject_id == *subject_id {
-                role_relations.push(relation);
-            } else {
-                by_user
-                    .entry(relation.subject_id.clone())
-                    .or_default()
-                    .push(relation);
-            }
+            by_subject
+                .entry(relation.subject_id.clone())
+                .or_default()
+                .push(relation);
         }
-        for user_subject in active_subjects {
-            let mut relations = by_user.remove(&user_subject).unwrap_or_default();
-            relations.extend(role_relations.iter().cloned());
+        for (user_subject, groups) in active_users {
+            let mut relations = by_subject.get(&user_subject).cloned().unwrap_or_default();
+            for group in &groups {
+                if let Some(group_relations) = by_subject.get(&SubjectId::group(group)) {
+                    relations.extend(group_relations.iter().cloned());
+                }
+            }
             publish_access_event(
                 state,
                 &access_subject_key(&user_subject),
@@ -221,24 +230,24 @@ pub(crate) async fn publish_subject_relations(
     if !state.access.has_listeners(&key) {
         return Ok(());
     }
-    let (role, role_name) = match subject_id.user_id() {
+    let principal = match subject_id.user_id() {
         Some(user_id) => state
             .dependencies
             .user_repository
             .get_user_by_id(user_id)
             .await?
             .map_or_else(
-                || (Role::Member, Role::Member.as_str().to_string()),
-                |user| (Role::parse(&user.role), user.role),
+                || Principal::authenticated([MEMBER_GROUP]),
+                |user| Principal::authenticated(user.groups),
             ),
-        None => (Role::Public, Role::Public.as_str().to_string()),
+        None => Principal::Public,
     };
-    let relations = effective_relations_for(state, subject_id, role, &role_name).await?;
+    let relations = effective_relations_for(state, subject_id, &principal).await?;
     publish_access_event(state, &key, AccessEvent::Relations(relations));
     Ok(())
 }
 
-/// Ends the open connections of a user whose account, role, or password
+/// Ends the open connections of a user whose account, groups, or password
 /// changed, except those opened with the session `keep_session` (a token
 /// hash). A connection keeps the principal it was opened with, so without
 /// this a removed member would keep reading and writing until they left.

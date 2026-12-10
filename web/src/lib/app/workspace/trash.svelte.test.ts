@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmAccessControl } from '@/lib/api/wasm'
 import {
   documentId,
-  roleSubject,
+  groupSubject,
   userId,
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
@@ -87,7 +87,7 @@ describe('workspace trash state', () => {
     authState.session = {
       user_id: MEMBER_ID,
       username: 'alice',
-      role: 'member',
+      groups: ['member'],
     }
     const parentId = '0190a000-0000-7000-8000-000000001010'
     const editablePage = trashedSummary(parentId, {
@@ -167,7 +167,7 @@ describe('workspace trash state', () => {
     authState.session = {
       user_id: MEMBER_ID,
       username: 'admin',
-      role: 'admin',
+      groups: ['admin'],
     }
     const adminWritablePage = trashedSummary(
       '0190a000-0000-7000-8000-000000001020',
@@ -185,7 +185,7 @@ describe('workspace trash state', () => {
     )
     accessState.accessRelations = [
       {
-        subject_id: roleSubject('admin'),
+        subject_id: groupSubject('admin'),
         object_type: 'system',
         object_id: 'workspace',
         relation: 'admin',
@@ -225,7 +225,7 @@ describe('workspace trash state', () => {
     authState.session = {
       user_id: MEMBER_ID,
       username: 'admin',
-      role: 'admin',
+      groups: ['admin'],
     }
     const adminWritablePage = trashedSummary(
       '0190a000-0000-7000-8000-000000001030',
@@ -243,7 +243,7 @@ describe('workspace trash state', () => {
     )
     accessState.accessRelations = [
       {
-        subject_id: roleSubject('admin'),
+        subject_id: groupSubject('admin'),
         object_type: 'system',
         object_id: 'workspace',
         relation: 'admin',

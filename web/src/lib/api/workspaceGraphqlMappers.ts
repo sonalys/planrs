@@ -109,7 +109,7 @@ function fromGraphqlRelation(relation: GraphqlRelation): AccessRelation {
       subject_id: subjectId(relation.subjectId),
       object_type: 'system',
       object_id: relation.objectId,
-      relation: relation.relation === 'admin' ? 'admin' : 'member',
+      relation: 'admin',
     }
   }
   return {

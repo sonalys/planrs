@@ -9,9 +9,9 @@ use crate::ports::{self, repository::RepositoryResult};
 ///
 /// Onboarding no longer invents credentials: the first visitor creates the
 /// administrator account through `POST /api/setup`, which creates that account
-/// and the `admin` role grants only; the demo content is added from the web
-/// client. Startup only makes the workspace roles available and reports
-/// whether setup is still required.
+/// and the `admin` group grant only; the demo content is added from the web
+/// client. Startup only makes the built-in workspace groups available and
+/// reports whether setup is still required.
 pub struct Onboarding {
     user_repository: Arc<dyn ports::repository::UserRepository>,
     onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
@@ -30,11 +30,11 @@ impl Onboarding {
         }
     }
 
-    /// Seeds the baseline roles and returns `true` when the first visitor must
-    /// still create the administrator account.
+    /// Seeds the baseline groups and returns `true` when the first visitor
+    /// must still create the administrator account.
     #[tracing::instrument(name = "onboarding", skip(self))]
     pub async fn run(&self) -> RepositoryResult<bool> {
-        seed::seed_roles(self.user_repository.as_ref()).await?;
+        seed::seed_groups(self.user_repository.as_ref()).await?;
         let complete = self.onboarding_repository.is_onboarding_complete().await?;
         if complete {
             debug!("Onboarding is already complete");
@@ -73,11 +73,11 @@ mod tests {
 
         assert!(onboarding.run().await.unwrap());
         assert!(users.list_users().await.unwrap().is_empty());
-        assert_eq!(users.list_roles().await.unwrap().len(), 2);
+        assert_eq!(users.list_groups().await.unwrap().len(), 2);
 
         let admin =
             ports::repository::User::new("admin".to_string(), "not-a-real-hash".to_string())
-                .with_role("admin");
+                .with_groups(["admin"]);
         assert!(
             onboarding_repository
                 .create_initial_admin(&admin)

@@ -18,7 +18,7 @@ import type { ActivityPerson, DocumentActivity, WhoAmI } from '@/lib/models/type
 const session: WhoAmI = {
   user_id: userId('0190a000-0000-7000-8000-0000000000aa'),
   username: 'admin',
-  role: 'admin',
+  groups: ['admin'],
 }
 
 const activity: DocumentActivity = {

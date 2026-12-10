@@ -458,7 +458,7 @@ pub(crate) async fn restore_document_service(
         .ok_or(ServiceError::NotFound)?;
     // FR-TRASH-005 / FR-DOC-006: public visitors cannot observe trashed
     // documents, so restoring one must return NotFound rather than Forbidden.
-    if principal.role.is_public() && document.deleted_at.is_some() {
+    if principal.is_public() && document.deleted_at.is_some() {
         return Err(ServiceError::NotFound);
     }
     let control = document_access_control(state, principal, &document)

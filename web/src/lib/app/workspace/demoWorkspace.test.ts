@@ -429,7 +429,7 @@ describe('planDemoWorkspace', () => {
         relation: 'viewer',
       },
       ...fixtures.flatMap((id) =>
-        ['*', 'role:member'].map((subject) => ({
+        ['*', 'group:member'].map((subject) => ({
           kind: 'set_relation',
           subject_id: subject,
           object_type: 'document',
@@ -836,7 +836,7 @@ describe('demo access fixtures', () => {
   it('gives a guest read-only access to the public pages only', () => {
     const { relations, operations, page } = plan()
     const control = createDocumentAccessControl(
-      'public',
+      null,
       relations.map((change) => ({
         subject_id: change.subject_id,
         object_type: change.object_type,

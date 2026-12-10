@@ -9,12 +9,13 @@ import {
 import {
   type DocumentId,
   type FolderKey,
-  isRoleSubject,
+  isGroupSubject,
   tryFolderKey,
   tryUserId,
   type UserId,
 } from '@/lib/models/ids'
 import type { AccessRelation, InheritedAccess } from '@/lib/models/types'
+import { ADMIN_GROUP, MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 import { accessState, applyAccessRelations } from '@/lib/app/core/access.svelte'
 import { authState, handleUnauthorized } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
@@ -39,21 +40,13 @@ class ShareState {
   shareError = $state('')
   shareNotice = $state('')
   shareDirty = $derived(this.shareDraft.dirty)
-  shareRoles = $derived(
-    [
-      ...new Set([
-        'admin',
-        'member',
-        ...membersState.managedUsers
-          .map((user) => user.role)
-          .filter((role) => role.trim() !== ''),
-      ]),
-    ].sort((left, right) => {
-      if (left === right) return 0
-      if (left === 'admin') return -1
-      if (right === 'admin') return 1
-      return left.localeCompare(right)
-    }),
+  shareGroups = $derived(
+    sortGroups([
+      ADMIN_GROUP,
+      MEMBER_GROUP,
+      ...membersState.groups.map((group) => group.name),
+      ...membersState.managedUsers.flatMap((user) => user.groups ?? []),
+    ]),
   )
 }
 
@@ -319,7 +312,7 @@ export async function saveShareChanges(): Promise<void> {
     const mutations: RelationMutation[] = []
     for (const subject of changes) {
       const subjectValue =
-        subject === '*' || isRoleSubject(subject) ? subject : tryUserId(subject)
+        subject === '*' || isGroupSubject(subject) ? subject : tryUserId(subject)
       if (!subjectValue) continue
       const relation = shareState.shareDraft.value[subject] ?? ''
       if (relation === '') {

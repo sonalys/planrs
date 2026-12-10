@@ -19,14 +19,14 @@ const bob = userId('0190a000-0000-7000-8000-000000000302')
 const carol = userId('0190a000-0000-7000-8000-000000000303')
 
 const users = [
-  { id: alice, username: 'alice', role: 'admin' },
-  { id: bob, username: 'bob', role: 'member' },
-  { id: carol, username: 'carol', role: 'member' },
+  { id: alice, username: 'alice', groups: ['admin'] },
+  { id: bob, username: 'bob', groups: ['member'] },
+  { id: carol, username: 'carol', groups: ['member'] },
 ]
 
 function setup(overrides: Record<string, unknown> = {}) {
   const onPublicChange = vi.fn()
-  const onRoleChange = vi.fn()
+  const onGroupChange = vi.fn()
   const onUserChange = vi.fn()
   const onOpenUser = vi.fn()
   render(ShareOptions, {
@@ -38,12 +38,12 @@ function setup(overrides: Record<string, unknown> = {}) {
     loading: false,
     error: '',
     onPublicChange,
-    onRoleChange,
+    onGroupChange,
     onUserChange,
     onOpenUser,
     ...overrides,
   })
-  return { onPublicChange, onRoleChange, onUserChange, onOpenUser }
+  return { onPublicChange, onGroupChange, onUserChange, onOpenUser }
 }
 
 describe('ShareOptions', () => {
@@ -86,17 +86,17 @@ describe('ShareOptions', () => {
     ).toBeInTheDocument()
   })
 
-  it('shows only roles with access and keeps role grants out of the people list', async () => {
-    const { onRoleChange } = setup({
-      relations: { 'role:member': 'viewer', 'role:admin': 'editor' },
+  it('shows only groups with access and keeps group grants out of the people list', async () => {
+    const { onGroupChange } = setup({
+      relations: { 'group:member': 'viewer', 'group:admin': 'editor' },
     })
 
-    expect(screen.getByText('Role access')).toBeInTheDocument()
+    expect(screen.getByText('Group access')).toBeInTheDocument()
     expect(screen.getByText('Admins')).toBeInTheDocument()
     expect(screen.getByText('Members')).toBeInTheDocument()
     expect(screen.queryByText('Full access')).toBeNull()
-    expect(screen.queryByText('role:member')).toBeNull()
-    expect(screen.queryByText('role:admin')).toBeNull()
+    expect(screen.queryByText('group:member')).toBeNull()
+    expect(screen.queryByText('group:admin')).toBeNull()
 
     const adminSelect = screen.getByRole('combobox', {
       name: 'Access for admin',
@@ -108,37 +108,39 @@ describe('ShareOptions', () => {
     })
     expect(memberSelect).toHaveValue('viewer')
     await fireEvent.change(memberSelect, { target: { value: 'editor' } })
-    expect(onRoleChange).toHaveBeenCalledWith('member', 'editor')
+    expect(onGroupChange).toHaveBeenCalledWith('member', 'editor')
 
     await fireEvent.change(adminSelect, { target: { value: '' } })
-    expect(onRoleChange).toHaveBeenCalledWith('admin', '')
+    expect(onGroupChange).toHaveBeenCalledWith('admin', '')
 
     await fireEvent.change(memberSelect, { target: { value: '' } })
-    expect(onRoleChange).toHaveBeenCalledWith('member', '')
+    expect(onGroupChange).toHaveBeenCalledWith('member', '')
   })
 
-  it('adds a role by selecting it and choosing access', async () => {
-    const { onRoleChange } = setup({
-      roles: ['admin', 'member', 'guest'],
+  it('adds a group by selecting it and choosing access', async () => {
+    const { onGroupChange } = setup({
+      groups: ['admin', 'member', 'guest'],
       relations: {},
     })
 
-    expect(screen.getByText('No roles have direct access yet. Add one below.')).toBeInTheDocument()
+    expect(
+      screen.getByText('No groups have direct access yet. Add one below.'),
+    ).toBeInTheDocument()
     expect(
       screen.queryByRole('combobox', { name: 'Access for guest' }),
     ).toBeNull()
 
     await userEvent.selectOptions(
-      screen.getByRole('combobox', { name: 'Access for new role' }),
+      screen.getByRole('combobox', { name: 'Access for new group' }),
       'editor',
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Add role' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add group' }))
     await userEvent.type(
-      screen.getByRole('combobox', { name: 'Add role' }),
+      screen.getByRole('combobox', { name: 'Add group' }),
       'guest',
     )
     await userEvent.click(await screen.findByRole('option', { name: /Guest/ }))
-    expect(onRoleChange).toHaveBeenCalledWith('guest', 'editor')
+    expect(onGroupChange).toHaveBeenCalledWith('guest', 'editor')
   })
 
   it('shows only the people with direct grants for the object', () => {
@@ -154,10 +156,10 @@ describe('ShareOptions', () => {
     expect(screen.getByText('carol')).toBeInTheDocument()
     expect(screen.queryByText('alice')).toBeNull()
     expect(
-      screen.getByRole('combobox', { name: 'Role for bob' }),
+      screen.getByRole('combobox', { name: 'Access for bob' }),
     ).toHaveValue('editor')
     expect(
-      screen.getByRole('combobox', { name: 'Role for carol' }),
+      screen.getByRole('combobox', { name: 'Access for carol' }),
     ).toHaveValue('viewer')
   })
 
@@ -166,7 +168,7 @@ describe('ShareOptions', () => {
       relations: { [bob]: 'editor' },
     })
 
-    const bobSelect = screen.getByRole('combobox', { name: 'Role for bob' })
+    const bobSelect = screen.getByRole('combobox', { name: 'Access for bob' })
     await fireEvent.change(bobSelect, { target: { value: 'viewer' } })
     expect(onUserChange).toHaveBeenCalledWith(bob, 'viewer')
 
@@ -177,7 +179,7 @@ describe('ShareOptions', () => {
     expect(onOpenUser).toHaveBeenCalledWith(bob)
   })
 
-  it('searches users and adds them with the chosen role', async () => {
+  it('searches users and adds them with the chosen access', async () => {
     const { onUserChange } = setup({
       relations: { [bob]: 'editor' },
     })
@@ -186,7 +188,7 @@ describe('ShareOptions', () => {
     expect(screen.queryByText('bob')).not.toBeNull()
 
     await userEvent.selectOptions(
-      screen.getByRole('combobox', { name: 'Role for new people' }),
+      screen.getByRole('combobox', { name: 'Access for new people' }),
       'editor',
     )
     await userEvent.click(
@@ -221,18 +223,18 @@ describe('ShareOptions', () => {
   // FR-PROFILE-060
   it('names people by their full name and still finds them by username', async () => {
     const named = [
-      { id: alice, username: 'alice', role: 'admin' },
+      { id: alice, username: 'alice', groups: ['admin'] },
       {
         id: bob,
         username: 'bob',
-        role: 'member',
+        groups: ['member', 'engineering'],
         first_name: 'Robert',
         last_name: 'Zane',
       },
       {
         id: carol,
         username: 'carol',
-        role: 'member',
+        groups: ['member'],
         first_name: 'Carol',
         last_name: 'Ames',
       },
@@ -245,9 +247,9 @@ describe('ShareOptions', () => {
     expect(
       screen.getByRole('button', { name: 'Robert Zane' }),
     ).toBeInTheDocument()
-    expect(screen.getByText('@bob · member')).toBeInTheDocument()
+    expect(screen.getByText('@bob · member, engineering')).toBeInTheDocument()
     expect(
-      screen.getByRole('combobox', { name: 'Role for Robert Zane' }),
+      screen.getByRole('combobox', { name: 'Access for Robert Zane' }),
     ).toHaveValue('editor')
 
     await userEvent.click(
@@ -273,7 +275,7 @@ describe('ShareOptions', () => {
     expect(screen.getByText('Unknown user 0190a000')).toBeInTheDocument()
     expect(
       screen.getByRole('combobox', {
-        name: 'Role for Unknown user 0190a000',
+        name: 'Access for Unknown user 0190a000',
       }),
     ).toHaveValue('viewer')
   })

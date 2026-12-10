@@ -23,8 +23,6 @@ pub mod relation {
     pub const VIEWER: &str = "viewer";
     pub const EDITOR: &str = "editor";
     pub const ADMIN: &str = "admin";
-    /// A role's level when it does not administer the workspace (DR-0039).
-    pub const MEMBER: &str = "member";
     /// Links the workspace root folder and the workspace index to the system
     /// resource, so `admin` there reaches them. Structural, never stored.
     pub const WORKSPACE: &str = "workspace";
@@ -52,6 +50,12 @@ pub const WORKSPACE_SYSTEM: &str = "workspace";
 /// the workspace system resource.
 pub const WORKSPACE_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
 
+/// Built-in administrator group name (DR-0094).
+pub const ADMIN_GROUP: &str = "admin";
+
+/// Built-in default member group name (DR-0094).
+pub const MEMBER_GROUP: &str = "member";
+
 /// Wildcard subject used for public/link access tuples.
 pub const PUBLIC_SUBJECT: &str = "*";
 
@@ -72,9 +76,10 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// is reserved for parentless checklist documents that authenticated users can
 /// still edit. Workspace-wide management capabilities live on the system
 /// resource, so admins also need relation grants rather than code bypasses.
-/// One `admin` tuple on the system resource is the whole of an administrator's
-/// grant (DR-0039): the workspace root folder and the workspace index are
-/// linked to it, so it also writes the tree and the index.
+/// One `admin` tuple on the system resource (`group:admin` on
+/// `system:workspace`) is the whole of an administrator's grant (DR-0094):
+/// the workspace root folder and the workspace index are linked to it, so it
+/// also writes the tree and the index.
 ///
 /// Folder `editor` carries both capabilities: it can create new documents in
 /// the folder and edit existing ones. The separate `can_create` relation keeps
@@ -92,7 +97,6 @@ type user
 type system
   relations
     define admin: [user]
-    define member: [user]
 
 type folder
   relations
@@ -223,39 +227,46 @@ fn workspace_system() -> String {
     format!("{}:{WORKSPACE_SYSTEM}", object::SYSTEM)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Who an [`AccessControl`] instance evaluates permissions for (DR-0094).
+///
+/// An authenticated user carries the set of workspace groups they belong to;
+/// public link visitors carry no group memberships and are read-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Role {
-    Admin,
-    Member,
+pub enum Principal {
+    Authenticated(Vec<String>),
     Public,
 }
 
-impl Role {
-    pub fn parse(value: &str) -> Self {
-        if value.eq_ignore_ascii_case("admin") {
-            Self::Admin
-        } else if value.eq_ignore_ascii_case("public") {
-            Self::Public
-        } else {
-            Self::Member
-        }
+impl Principal {
+    pub fn authenticated<I, S>(groups: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut normalized = groups
+            .into_iter()
+            .map(Into::into)
+            .filter(|group| !group.is_empty())
+            .collect::<Vec<_>>();
+        normalized.sort();
+        normalized.dedup();
+        Self::Authenticated(normalized)
     }
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Admin => "admin",
-            Self::Member => "member",
-            Self::Public => "public",
-        }
-    }
-
-    pub fn is_admin(self) -> bool {
-        matches!(self, Self::Admin)
-    }
-
-    pub fn is_public(self) -> bool {
+    pub fn is_public(&self) -> bool {
         matches!(self, Self::Public)
+    }
+
+    pub fn groups(&self) -> &[String] {
+        match self {
+            Self::Authenticated(groups) => groups,
+            Self::Public => &[],
+        }
+    }
+
+    pub fn has_group(&self, name: &str) -> bool {
+        self.groups().iter().any(|group| group == name)
     }
 }
 
@@ -363,7 +374,7 @@ pub fn blob_referrers(properties: &Value) -> Vec<DocumentId> {
 /// synthetic subject, so the same graph resolver runs in the browser and on
 /// the server.
 pub struct AccessControl {
-    role: Role,
+    principal: Principal,
     documents: HashMap<DocumentId, DocumentMeta>,
     /// Normalized folder keys whose outgoing `parent` (and `workspace`, for
     /// [`WORKSPACE_FOLDER`]) structural edges are already stored in `engine`.
@@ -373,7 +384,26 @@ pub struct AccessControl {
 
 impl AccessControl {
     pub fn new(
-        role: Role,
+        groups: &[String],
+        relations: Vec<AccessRelation>,
+        documents: impl IntoIterator<Item = DocumentMeta>,
+    ) -> Self {
+        Self::for_principal(
+            Principal::authenticated(groups.iter().cloned()),
+            relations,
+            documents,
+        )
+    }
+
+    pub fn public(
+        relations: Vec<AccessRelation>,
+        documents: impl IntoIterator<Item = DocumentMeta>,
+    ) -> Self {
+        Self::for_principal(Principal::Public, relations, documents)
+    }
+
+    pub fn for_principal(
+        principal: Principal,
         relations: Vec<AccessRelation>,
         documents: impl IntoIterator<Item = DocumentMeta>,
     ) -> Self {
@@ -381,9 +411,9 @@ impl AccessControl {
             .into_iter()
             .map(|document| (document.id, document))
             .collect();
-        let (engine, stored_folders) = build_engine(role, relations, &documents);
+        let (engine, stored_folders) = build_engine(&principal, relations, &documents);
         Self {
-            role,
+            principal,
             documents,
             stored_folders,
             engine,
@@ -393,7 +423,7 @@ impl AccessControl {
     fn system_admin(&self) -> bool {
         // Public link visitors never hold workspace management capabilities,
         // even if a legacy tuple targets the public wildcard.
-        !self.role.is_public()
+        !self.principal.is_public()
             && self.check(
                 &principal(),
                 relation::ADMIN,
@@ -504,7 +534,7 @@ impl AccessControl {
     }
 
     pub fn can_write_document(&self, document: &DocumentMeta) -> bool {
-        if self.role.is_public() || document.content_type == BLOB_CONTENT_TYPE {
+        if self.principal.is_public() || document.content_type == BLOB_CONTENT_TYPE {
             return false;
         }
         self.document_can_write_with_engine(document)
@@ -540,7 +570,7 @@ impl AccessControl {
     }
 
     pub fn can_write_folder(&self, key: &str) -> bool {
-        if self.role.is_public() {
+        if self.principal.is_public() {
             return false;
         }
         let Some(key) = valid_folder_key(key) else {
@@ -566,7 +596,7 @@ impl AccessControl {
         tracing::instrument(name = "rebac.folder_create", skip_all, fields(folder = %key))
     )]
     pub fn can_create_folder(&self, key: &str) -> bool {
-        if self.role.is_public() {
+        if self.principal.is_public() {
             return false;
         }
         let Some(key) = valid_folder_key(key) else {
@@ -646,7 +676,8 @@ impl AccessControl {
     ) -> AccessLevel {
         // Public link visitors are read-only even when a legacy `editor` grant
         // addresses the public wildcard. Server and WASM share this cap.
-        if !self.role.is_public() && self.check(subject, relation::CAN_WRITE, object, context) {
+        if !self.principal.is_public() && self.check(subject, relation::CAN_WRITE, object, context)
+        {
             AccessLevel::Write
         } else if self.check(subject, relation::CAN_READ, object, context) {
             AccessLevel::Read
@@ -788,7 +819,7 @@ impl AccessControl {
                 }
             }
         }
-        if !self.role.is_public() {
+        if !self.principal.is_public() {
             // System pages and legacy checklist items are represented as
             // ordinary grants so the resolver has no special cases.
             if is_workspace_index(document) && !stored.is_some_and(is_workspace_index) {
@@ -855,14 +886,15 @@ fn referrers_in<'a>(
         name = "rebac.build",
         skip_all,
         fields(
-            role = %role.as_str(),
+            public = principal_info.is_public(),
+            groups = principal_info.groups().len(),
             relations = relations.len(),
             documents = documents.len()
         )
     )
 )]
 fn build_engine(
-    role: Role,
+    principal_info: &Principal,
     relations: Vec<AccessRelation>,
     documents: &HashMap<DocumentId, DocumentMeta>,
 ) -> (Engine, HashSet<String>) {
@@ -871,10 +903,25 @@ fn build_engine(
     let mut folders: HashSet<String> = HashSet::new();
 
     for relation in relations {
-        // Public link visitors never hold a workspace-wide capability, even
-        // through a stray tuple on the system resource.
-        if role.is_public() && relation.object_type == object::SYSTEM {
+        // Public link visitors never hold workspace-wide or group capabilities.
+        if principal_info.is_public()
+            && (relation.object_type == object::SYSTEM || relation.subject_id.is_group())
+        {
             continue;
+        }
+        // Group grants apply only to groups the authenticated principal holds,
+        // and only the built-in `admin` group can carry workspace admin
+        // (DR-0094, FR-WORKSPACE-006, FR-MEMBER-013).
+        if let Some(group) = relation.subject_id.group_name() {
+            if !principal_info.has_group(group) {
+                continue;
+            }
+            if relation.object_type == object::SYSTEM
+                && relation.relation == relation::ADMIN
+                && group != ADMIN_GROUP
+            {
+                continue;
+            }
         }
         let object_id = if relation.object_type == object::FOLDER {
             let Some(folder) = valid_folder_key(relation.object_id.as_str()) else {
@@ -895,7 +942,7 @@ fn build_engine(
 
     for document in documents.values() {
         let id = document.id.to_string();
-        if !role.is_public() && is_workspace_index(document) {
+        if !principal_info.is_public() && is_workspace_index(document) {
             // Every authenticated user can read the workspace index. Writing
             // it requires an explicit editor/owner relation, or `admin` on
             // the workspace, which the index is linked to.
@@ -910,7 +957,7 @@ fn build_engine(
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
         }
-        if !role.is_public() && is_legacy_checklist(document) {
+        if !principal_info.is_public() && is_legacy_checklist(document) {
             // Parentless, folderless checklist items predate the parent
             // property. They are not listed directly and are only useful
             // through a page.
@@ -995,12 +1042,12 @@ fn build_engine(
 mod tests {
     use std::sync::Arc;
 
-    use super::{AccessControl, Role};
+    use super::{ADMIN_GROUP, AccessControl, MEMBER_GROUP};
 
     #[test]
     fn access_control_instances_share_one_compiled_model() {
-        let first = AccessControl::new(Role::Member, Vec::new(), Vec::new());
-        let second = AccessControl::new(Role::Admin, Vec::new(), Vec::new());
+        let first = AccessControl::new(&[MEMBER_GROUP.to_string()], Vec::new(), Vec::new());
+        let second = AccessControl::new(&[ADMIN_GROUP.to_string()], Vec::new(), Vec::new());
         assert!(Arc::ptr_eq(
             first.engine.compiled(),
             second.engine.compiled()

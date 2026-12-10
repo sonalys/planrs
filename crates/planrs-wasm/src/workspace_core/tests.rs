@@ -55,7 +55,7 @@ fn core_imports_a_workspace_whose_relations_include_a_system_grant() {
     core.import_workspace(
         &serde_json::to_string(&documents).unwrap(),
         &serde_json::to_string(&relations).unwrap(),
-        "admin",
+        r#"["admin"]"#,
         "[]",
     )
     .unwrap();
@@ -76,7 +76,7 @@ fn core_exposes_folder_create_permission() {
     core.import_workspace(
         &serde_json::to_string(&documents).unwrap(),
         &serde_json::to_string(&relations).unwrap(),
-        "member",
+        r#"["member"]"#,
         "[]",
     )
     .unwrap();
@@ -101,7 +101,7 @@ fn core_owns_crdt_storage_access_and_graphql() {
     core.import_workspace(
         &serde_json::to_string(&documents).unwrap(),
         &serde_json::to_string(&relations).unwrap(),
-        "member",
+        r#"["member"]"#,
         "[]",
     )
     .unwrap();
@@ -149,7 +149,7 @@ fn core_owns_crdt_storage_access_and_graphql() {
         .import_workspace(
             &serde_json::to_string(&offline).unwrap(),
             "[]",
-            "member",
+            r#"["member"]"#,
             &offline_set,
         )
         .unwrap();
@@ -164,7 +164,7 @@ fn core_owns_crdt_storage_access_and_graphql() {
         .import_workspace(
             &serde_json::to_string(&documents).unwrap(),
             "[]",
-            "member",
+            r#"["member"]"#,
             "[]",
         )
         .unwrap();
@@ -185,7 +185,7 @@ fn core_owns_crdt_storage_access_and_graphql() {
         .import_workspace(
             &serde_json::to_string(&[document(doc_a, "page")]).unwrap(),
             "[]",
-            "member",
+            r#"["member"]"#,
             "[]",
         )
         .unwrap();
@@ -210,7 +210,7 @@ fn imported(documents: &[ApiDocumentSummary]) -> WorkspaceCore {
     core.import_workspace(
         &serde_json::to_string(documents).unwrap(),
         "[]",
-        "member",
+        r#"["member"]"#,
         "[]",
     )
     .unwrap();
@@ -346,7 +346,7 @@ fn an_import_makes_the_next_update_rebuild_the_row() {
     core.import_workspace(
         &serde_json::to_string(&[stale]).unwrap(),
         "[]",
-        "member",
+        r#"["member"]"#,
         "[]",
     )
     .unwrap();
@@ -428,7 +428,7 @@ fn an_import_that_changes_a_content_type_declares_the_document_again() {
         core.import_workspace(
             &serde_json::to_string(&[document(id, content_type)]).unwrap(),
             "[]",
-            "member",
+            r#"["member"]"#,
             "[]",
         )
         .unwrap();
@@ -469,7 +469,7 @@ fn a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it() {
     core.import_workspace(
         &serde_json::to_string(&[document(page, "page"), document(table_row, "page")]).unwrap(),
         "[]",
-        "member",
+        r#"["member"]"#,
         "[]",
     )
     .unwrap();
@@ -539,10 +539,10 @@ fn core_preserves_system_workspace_relations_across_import_query_and_restore() {
     let mut core = WorkspaceCore::new();
     let page = DocumentId::new();
     let documents = vec![document(page, "page")];
-    let admin_role = SubjectId::parse("role:admin").unwrap();
+    let admin_group = SubjectId::parse("group:admin").unwrap();
     let relations = vec![
         ApiAccessRelation {
-            subject_id: admin_role,
+            subject_id: admin_group,
             object_type: "system".to_string(),
             object_id: "workspace".into(),
             relation: "admin".to_string(),
@@ -558,14 +558,14 @@ fn core_preserves_system_workspace_relations_across_import_query_and_restore() {
     core.import_workspace(
         &serde_json::to_string(&documents).unwrap(),
         &serde_json::to_string(&relations).unwrap(),
-        "admin",
+        r#"["admin"]"#,
         "[]",
     )
     .unwrap();
 
     let query = "{ relations { subjectId objectType objectId relation } }";
     let listed = core.execute(query, "");
-    assert!(listed.contains("\"subjectId\":\"role:admin\""), "{listed}");
+    assert!(listed.contains("\"subjectId\":\"group:admin\""), "{listed}");
     assert!(listed.contains("\"objectType\":\"system\""), "{listed}");
     assert!(listed.contains("\"objectId\":\"workspace\""), "{listed}");
     assert!(listed.contains("\"relation\":\"admin\""), "{listed}");
@@ -619,7 +619,7 @@ fn trashed_documents_follow_server_effective_access_semantics() {
         .import_workspace(
             &serde_json::to_string(&[trashed_page.clone(), blob_doc.clone()]).unwrap(),
             &serde_json::to_string(&member_relations).unwrap(),
-            "member",
+            r#"["member"]"#,
             "[]",
         )
         .unwrap();
@@ -644,7 +644,7 @@ fn trashed_documents_follow_server_effective_access_semantics() {
         .import_workspace(
             &serde_json::to_string(&[trashed_page, blob_doc]).unwrap(),
             &serde_json::to_string(&public_relations).unwrap(),
-            "public",
+            "null",
             "[]",
         )
         .unwrap();

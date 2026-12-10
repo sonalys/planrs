@@ -1,35 +1,37 @@
 # OpenID Connect Sign-in Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-10)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
 Scope: signing in through an external OpenID Connect identity provider, as an
 option next to password sign-in: the environment configuration, the browser
 flow, how a provider identity finds or creates its account, how the
-provider's groups set the account's workspace role, and how the sign-in screen
+provider's groups set the account's workspace groups, and how the sign-in screen
 offers or starts single sign-on.
 
-Implemented by: `src/services/oidc.rs` (configuration, provider client, group-to-role
-rules), `src/controller/oidc.rs` (endpoints, accounts, role sync),
+Implemented by: `src/services/oidc.rs` (configuration, provider client, group
+mapping rules), `src/controller/oidc.rs` (endpoints, accounts, group sync),
 `src/ports/repository.rs` (`src/ports/repository/accounts.rs`) and the PostgreSQL (`src/adapters/postgres/users.rs`) and in-memory (`src/adapters/memory/accounts.rs`) user repositories
 (identity links), `migrations/202612020001_user_identities.sql`,
+`migrations/202612100001_multi_group_membership.sql`,
 `web/src/lib/app/core/sso.ts`, `web/src/lib/app/core/auth.svelte.ts`,
 `web/src/lib/app/boot.ts`, and
 `web/src/lib/components/auth/SignInScreen.svelte`.
 
 Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
-(`FR-AUTH`, `FR-MEMBER`, `FR-API`), DR-0038, and DR-0039 (role levels).
+(`FR-AUTH`, `FR-MEMBER`, `FR-API`), DR-0038, and DR-0094 (multi-group membership).
 
 ## Context
 
 Self-hosted workspaces usually already have an identity provider (Authentik,
 Keycloak, Authelia, Dex, Entra ID, Google). Single sign-on lets members use
 that account, lets the provider decide who may join, and lets the provider's
-groups decide each member's workspace role. Workspace roles are what access
-grants already address (`role:<name>`), so a role synced from a group works as
-a group for sharing. Why the flow, the identity links, and the role rules are
-built this way is recorded in DR-0038.
+groups decide each member's workspace groups. Workspace groups are what access
+grants address (`group:<name>`), so groups synced from the provider work
+directly for sharing across multiple overlapping teams. Why the flow, the
+identity links, and the group sync rules are built this way is recorded in
+DR-0038 and DR-0094.
 
 ## Actors
 
@@ -46,10 +48,11 @@ built this way is recorded in DR-0038.
 - **Pending sign-in** — the `state`, `nonce`, PKCE verifier, and return route
   of one single sign-on attempt, kept in a short-lived cookie in the browser
   that started it.
-- **Role map** — `PLANRS_OIDC_ROLE_MAP`, an ordered list of `Group=role`
-  translations from provider group names to workspace role names.
-- **Valid role name** — lowercase ASCII letters, digits, `-`, and `_`, as a
-  `role:` access subject requires, and not `public`.
+- **Group map** — `PLANRS_OIDC_GROUP_MAP`, an ordered list of
+  `ProviderGroup=group` translations from provider group names to workspace
+  group names.
+- **Valid group name** — 1–64 lowercase ASCII letters, digits, `-`, and `_`, as
+  a `group:` access subject requires, and not `public`.
 
 ## Functional requirements
 
@@ -62,8 +65,8 @@ built this way is recorded in DR-0038.
   error naming the variable when `PLANRS_OIDC_CLIENT_ID` or
   `PLANRS_OIDC_REDIRECT_URL` is missing, or when any `PLANRS_OIDC_*` variable
   holds a value it cannot use: a URL that is not absolute `http` or `https`, a
-  boolean other than `true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off`, a role map
-  entry without `=`, or a role or default role that is not a valid role name.
+  boolean other than `true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off`, a group map
+  entry without `=`, or a group or default group that is not a valid group name.
   Startup shall also stop when `PLANRS_OIDC_DISABLE_PASSWORD_LOGIN` is true
   while no issuer is set, since nobody could sign in.
 - **FR-OIDC-003** Startup shall not wait for the identity provider. When the
@@ -132,7 +135,7 @@ built this way is recorded in DR-0038.
   default `preferred_username`, then `email`, then `sub`) with every
   character outside the username rule replaced by `_`, skipping a claim that
   would lose more than half of its characters that way, with the workspace
-  viewer grant every new member gets, and with the role chosen by
+  viewer grant every new member gets, and with the groups chosen by
   `FR-OIDC-031`–`FR-OIDC-033`. When the name had to change to fit and is
   taken, the account shall get a short suffix derived from the identity.
 - **FR-OIDC-022** When an identity has no live linked account and new users
@@ -150,36 +153,35 @@ built this way is recorded in DR-0038.
 - **FR-OIDC-025** When the account an identity was linked to has been
   deleted, the identity shall be treated as having no account.
 
-### Groups and roles
+### Group sync
 
 - **FR-OIDC-030** While `PLANRS_OIDC_GROUP_SYNC` is true, every single sign-on
-  shall set the account's role from the groups in the groups claim
+  shall set the account's workspace groups from the groups in the groups claim
   (`PLANRS_OIDC_GROUPS_CLAIM`, default `groups`), and the account shall keep
-  that role until its next single sign-on.
-- **FR-OIDC-031** A group listed in the role map by its exact name shall
-  translate to its mapped role, and to no role when the mapped role is empty;
-  a group not listed shall become the role of the same name ignoring ASCII
-  case (`Engineering` becomes `engineering`) when its lowercased name is a
-  valid role name (at most 64 characters) and that role does not administer
-  the workspace, and no role otherwise, so only the role map can make a group
-  an administrator.
-- **FR-OIDC-032** When the groups translate to several roles, the account
-  shall get the first one that administers the workspace, and otherwise the
-  first one, ordering mapped groups by their place in the role map before
-  unmapped groups in claim order.
-- **FR-OIDC-033** When the groups translate to no role, or group sync is off
-  and the account is new, the account shall get `PLANRS_OIDC_DEFAULT_ROLE`
-  (default `member`).
-- **FR-OIDC-034** A role chosen by single sign-on that does not exist shall be
-  created at level `member` (`FR-WORKSPACE-006`), and an existing role's level
-  shall not change.
-- **FR-OIDC-035** When the chosen role would leave the workspace without an
-  administrator (`FR-MEMBER-007`), the account shall keep its role and the
-  sign-in shall still succeed.
-- **FR-OIDC-036** When single sign-on changes an existing account's role, the
+  those groups until its next single sign-on.
+- **FR-OIDC-031** A provider group listed in `PLANRS_OIDC_GROUP_MAP` by its
+  exact name shall translate to its mapped workspace group(s), and to no group
+  when the mapped target is empty; a provider group not listed shall translate
+  to the group of its ASCII-lowercased name (`Engineering` becomes
+  `engineering`) when that name is a valid group name (at most 64 characters)
+  and is not `admin`, and to no group otherwise, so only `PLANRS_OIDC_GROUP_MAP`
+  can grant the `admin` group (DR-0094).
+- **FR-OIDC-032** When the provider's groups claim translates to several
+  workspace groups, the account shall receive all of those groups
+  (deduplicated) rather than collapsing them to one (DR-0094).
+- **FR-OIDC-033** When the groups claim translates to no workspace group, or
+  group sync is off and the account is new, the account shall receive
+  `PLANRS_OIDC_DEFAULT_GROUP` (default `member`).
+- **FR-OIDC-034** Every workspace group resolved by single sign-on that does
+  not yet exist shall be created automatically as a non-admin custom group
+  (`FR-WORKSPACE-006`).
+- **FR-OIDC-035** When the resolved groups would leave the workspace without a
+  live user in the `admin` group (`FR-MEMBER-007`), the account shall keep its
+  existing groups and the sign-in shall still succeed.
+- **FR-OIDC-036** When single sign-on changes an existing account's groups, the
   account's open connections shall end (`FR-AUTH-011`).
 - **FR-OIDC-037** While group sync is off, single sign-on shall not change an
-  existing account's role.
+  existing account's groups.
 
 ### Name and picture
 
@@ -253,23 +255,22 @@ built this way is recorded in DR-0038.
 - Several providers at once.
 - Joining through an invitation with single sign-on; with password sign-in
   disabled, new members join through `PLANRS_OIDC_ALLOW_NEW_USERS`.
-- Group membership beyond one role per account; grants to roles are the
-  group mechanism (`FR-ACCESS-002`).
 
 ## Acceptance criteria
 
 - `FR-OIDC-002`, `FR-OIDC-031`–`FR-OIDC-033`, `FR-OIDC-021` (username
   rule) — unit tests in `src/services/oidc/tests.rs` (`src/services/oidc.rs`) parse every variable, refuse invalid
-  values, translate groups through the role map, order candidate roles, and
-  make usernames fit the rule.
+  values, resolve all mapped and unmapped non-admin groups through the group
+  map, fall back to the default group, and make usernames fit the rule.
 - `FR-OIDC-001`, `FR-OIDC-003`, `FR-OIDC-004`, `FR-OIDC-010`–`FR-OIDC-018`,
   `FR-OIDC-020`–`FR-OIDC-025`, `FR-OIDC-030`, `FR-OIDC-031`,
-  `FR-OIDC-033`–`FR-OIDC-037` — `src/controller/oidc_tests.rs` runs the
+  `FR-OIDC-032`–`FR-OIDC-037` — `src/controller/oidc_tests.rs` runs the
   whole flow against a fake identity provider that signs real RS256 ID
   tokens: new accounts, linked returns, opt-in linking, refusals, deleted
   accounts, forged or stale `state`, a wrong `nonce`, a wrong signature,
-  provider errors, an unreachable provider, userinfo claims, group sync with
-  created roles, the last administrator, and ended connections.
+  provider errors, an unreachable provider, userinfo claims, multi-group sync
+  with auto-created groups, explicit-map-only `admin`, the last administrator,
+  and ended connections.
 - `NFR-OIDC-002` — `src/services/oidc.rs` keeps the secret out of `Debug`;
   `src/telemetry.rs` redacts secret query parameters in request traces.
 - `FR-OIDC-060`–`FR-OIDC-062` — `src/controller/oidc_tests.rs` refuses

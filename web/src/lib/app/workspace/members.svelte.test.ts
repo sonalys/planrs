@@ -6,55 +6,51 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
     ...actual,
     api: {
       ...actual.api,
-      listRoles: vi.fn(),
-      createRole: vi.fn(),
-      updateRole: vi.fn(),
-      deleteRole: vi.fn(),
+      listGroups: vi.fn(),
+      createGroup: vi.fn(),
+      deleteGroup: vi.fn(),
     },
   }
 })
 
 import { ApiError, api } from '@/lib/api/client'
 import { documentId, userId } from '@/lib/models/ids'
-import type { RoleSummary } from '@/lib/models/types'
+import type { GroupSummary } from '@/lib/models/types'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { dialogsState } from '@/lib/app/core/dialogs.svelte'
 import { loadPageActivity, userLabel, userUsername } from '@/lib/app/core/documents.svelte'
 import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
 import {
-  createRole,
-  deleteRole,
+  createGroup,
+  deleteGroup,
+  groupMemberCounts,
   membersState,
   mergeKnownActivityPeople,
   resetGuestUserDirectory,
-  roleMemberCounts,
-  setRoleLevel,
 } from './members.svelte'
 
 /*
- * Requirements: an administrator creates a role with a valid, unused name at
- * level admin or member, changes the level of a role that is not built in,
- * and deletes a role nobody holds; the server's refusals are shown, and the
- * role list counts the members holding each role.
+ * Requirements: an administrator creates a custom group with a valid, unused
+ * name and deletes a custom group nobody holds; the server's refusals are
+ * shown, and the group list counts members across all groups each user holds.
  */
 
-const admin: RoleSummary = { name: 'admin', is_admin: true, builtin: true }
-const member: RoleSummary = { name: 'member', is_admin: false, builtin: true }
-const editors: RoleSummary = { name: 'editors', is_admin: false, builtin: false }
+const admin: GroupSummary = { name: 'admin', builtin: true }
+const member: GroupSummary = { name: 'member', builtin: true }
+const editors: GroupSummary = { name: 'editors', builtin: false }
 
 beforeEach(() => {
-  vi.mocked(api.listRoles).mockReset()
-  vi.mocked(api.createRole).mockReset()
-  vi.mocked(api.updateRole).mockReset()
-  vi.mocked(api.deleteRole).mockReset()
+  vi.mocked(api.listGroups).mockReset()
+  vi.mocked(api.createGroup).mockReset()
+  vi.mocked(api.deleteGroup).mockReset()
   // A refresh after a change answers with what the client already shows.
-  vi.mocked(api.listRoles).mockImplementation(async () => membersState.roles)
+  vi.mocked(api.listGroups).mockImplementation(async () => membersState.groups)
   connectionState.networkOnline = true
-  membersState.roles = [admin, member, editors]
-  membersState.rolesError = ''
-  membersState.roleNotice = ''
-  membersState.roleBusy = null
-  membersState.inviteRoleDraft = 'member'
+  membersState.groups = [admin, member, editors]
+  membersState.groupsError = ''
+  membersState.groupNotice = ''
+  membersState.groupBusy = null
+  membersState.inviteGroupsDraft = ['member']
   dialogsState.confirmDialog = null
 })
 
@@ -64,147 +60,126 @@ async function confirmDialog(): Promise<void> {
   await dialog.action()
 }
 
-describe('role member counts', () => {
-  // FR-MEMBER-011
-  it('counts the members holding each role', () => {
-    const counts = roleMemberCounts([
-      { id: userId('0190a000-0000-7000-8000-000000000501'), username: 'a', role: 'admin' },
-      { id: userId('0190a000-0000-7000-8000-000000000502'), username: 'b', role: 'editors' },
-      { id: userId('0190a000-0000-7000-8000-000000000503'), username: 'c', role: 'editors' },
+describe('group member counts', () => {
+  // FR-MEMBER-011, FR-MEMBER-012
+  it('counts every group each member belongs to', () => {
+    const counts = groupMemberCounts([
+      {
+        id: userId('0190a000-0000-7000-8000-000000000501'),
+        username: 'a',
+        groups: ['admin', 'editors'],
+      },
+      {
+        id: userId('0190a000-0000-7000-8000-000000000502'),
+        username: 'b',
+        groups: ['member', 'editors'],
+      },
+      {
+        id: userId('0190a000-0000-7000-8000-000000000503'),
+        username: 'c',
+        groups: ['editors'],
+      },
     ])
     expect(counts.get('admin')).toBe(1)
-    expect(counts.get('editors')).toBe(2)
-    expect(counts.get('member')).toBeUndefined()
+    expect(counts.get('member')).toBe(1)
+    expect(counts.get('editors')).toBe(3)
+    expect(counts.get('design')).toBeUndefined()
   })
 })
 
-describe('createRole', () => {
+describe('createGroup', () => {
   // FR-MEMBER-008
   it.each([
-    ['', 'Enter a role name.'],
+    ['', 'Enter a group name.'],
     ['Editors', 'Use lowercase letters, numbers, hyphens, and underscores.'],
     ['two words', 'Use lowercase letters, numbers, hyphens, and underscores.'],
     ['public', 'The name public is reserved.'],
-    ['editors', 'Role already exists.'],
+    ['editors', 'Group already exists.'],
   ])('refuses %j without asking the server', async (name, reason) => {
-    await expect(createRole(name, false)).resolves.toBe(false)
-    expect(membersState.rolesError).toBe(reason)
-    expect(api.createRole).not.toHaveBeenCalled()
+    await expect(createGroup(name)).resolves.toBe(false)
+    expect(membersState.groupsError).toBe(reason)
+    expect(api.createGroup).not.toHaveBeenCalled()
   })
 
   // FR-MEMBER-008
-  it('creates a valid role and lists it', async () => {
-    const created = { name: 'auditors_2', is_admin: true, builtin: false }
-    vi.mocked(api.createRole).mockResolvedValue(created)
+  it('creates a valid group and lists it', async () => {
+    const created: GroupSummary = { name: 'auditors_2', builtin: false }
+    vi.mocked(api.createGroup).mockResolvedValue(created)
 
-    await expect(createRole(' auditors_2 ', true)).resolves.toBe(true)
-    expect(api.createRole).toHaveBeenCalledWith('auditors_2', true)
-    expect(membersState.roles).toContainEqual(created)
-    expect(membersState.roleNotice).toBe('Created the auditors_2 role.')
-    expect(membersState.rolesError).toBe('')
-    expect(membersState.roleBusy).toBeNull()
-    expect(api.listRoles).toHaveBeenCalled()
+    await expect(createGroup(' auditors_2 ')).resolves.toBe(true)
+    expect(api.createGroup).toHaveBeenCalledWith('auditors_2')
+    expect(membersState.groups).toContainEqual(created)
+    expect(membersState.groupNotice).toBe('Created the auditors_2 group.')
+    expect(membersState.groupsError).toBe('')
+    expect(membersState.groupBusy).toBeNull()
+    expect(api.listGroups).toHaveBeenCalled()
   })
 
   // FR-MEMBER-008
   it("shows the server's refusal", async () => {
-    vi.mocked(api.createRole).mockRejectedValue(
-      new ApiError(409, 'Role already exists'),
+    vi.mocked(api.createGroup).mockRejectedValue(
+      new ApiError(409, 'Group already exists'),
     )
 
-    await expect(createRole('reviewers', false)).resolves.toBe(false)
-    expect(membersState.rolesError).toBe('Role already exists')
-    expect(membersState.roles).not.toContainEqual(
+    await expect(createGroup('reviewers')).resolves.toBe(false)
+    expect(membersState.groupsError).toBe('Group already exists')
+    expect(membersState.groups).not.toContainEqual(
       expect.objectContaining({ name: 'reviewers' }),
     )
-    expect(membersState.roleBusy).toBeNull()
+    expect(membersState.groupBusy).toBeNull()
   })
 
   // FR-MEMBER-011
   it('needs a connection', async () => {
     connectionState.networkOnline = false
 
-    await expect(createRole('reviewers', false)).resolves.toBe(false)
-    expect(membersState.rolesError).toBe('Creating a role needs a connection.')
-    expect(api.createRole).not.toHaveBeenCalled()
+    await expect(createGroup('reviewers')).resolves.toBe(false)
+    expect(membersState.groupsError).toBe('Creating a group needs a connection.')
+    expect(api.createGroup).not.toHaveBeenCalled()
   })
 })
 
-describe('setRoleLevel', () => {
-  // FR-MEMBER-009
-  it('changes the level of a role that is not built in', async () => {
-    vi.mocked(api.updateRole).mockResolvedValue({ ...editors, is_admin: true })
-
-    await setRoleLevel(editors, true)
-    expect(api.updateRole).toHaveBeenCalledWith('editors', true)
-    expect(membersState.roles).toContainEqual({ ...editors, is_admin: true })
-    expect(membersState.roleNotice).toBe(
-      'The editors role now administers the workspace.',
-    )
-  })
-
-  // FR-MEMBER-009
-  it('does not change a built-in role', async () => {
-    await setRoleLevel(admin, false)
-    expect(membersState.rolesError).toBe('Built-in roles cannot be changed.')
-    expect(api.updateRole).not.toHaveBeenCalled()
-  })
-
-  // FR-MEMBER-007, FR-MEMBER-009
-  it("shows the server's refusal and keeps the level", async () => {
-    const lead = { name: 'lead', is_admin: true, builtin: false }
-    membersState.roles = [admin, member, lead]
-    vi.mocked(api.updateRole).mockRejectedValue(
-      new ApiError(400, 'At least one admin is required'),
-    )
-
-    await setRoleLevel(lead, false)
-    expect(membersState.rolesError).toBe('At least one admin is required')
-    expect(membersState.roles).toContainEqual(lead)
-  })
-})
-
-describe('deleteRole', () => {
+describe('deleteGroup', () => {
   // FR-MEMBER-010
-  it('deletes a role after a confirmation', async () => {
-    membersState.inviteRoleDraft = 'editors'
-    vi.mocked(api.deleteRole).mockResolvedValue()
+  it('deletes a custom group after confirmation and keeps valid invite groups', async () => {
+    membersState.inviteGroupsDraft = ['editors']
+    vi.mocked(api.deleteGroup).mockResolvedValue()
 
-    deleteRole(editors)
-    expect(dialogsState.confirmDialog?.title).toBe('Delete the editors role?')
-    expect(api.deleteRole).not.toHaveBeenCalled()
+    deleteGroup(editors)
+    expect(dialogsState.confirmDialog?.title).toBe('Delete the editors group?')
+    expect(api.deleteGroup).not.toHaveBeenCalled()
     await confirmDialog()
-    expect(api.deleteRole).toHaveBeenCalledWith('editors')
-    expect(membersState.roles.map((role) => role.name)).toEqual([
+    expect(api.deleteGroup).toHaveBeenCalledWith('editors')
+    expect(membersState.groups.map((group) => group.name)).toEqual([
       'admin',
       'member',
     ])
-    expect(membersState.inviteRoleDraft).toBe('member')
-    expect(membersState.roleNotice).toBe('Deleted the editors role.')
+    expect(membersState.inviteGroupsDraft).toEqual(['member'])
+    expect(membersState.groupNotice).toBe('Deleted the editors group.')
   })
 
   // FR-MEMBER-010
-  it("shows the server's refusal for a role in use", async () => {
-    vi.mocked(api.deleteRole).mockRejectedValue(
+  it("shows the server's refusal for a group in use", async () => {
+    vi.mocked(api.deleteGroup).mockRejectedValue(
       new ApiError(
         409,
-        'The role is still held by a member or an active invitation',
+        'The group is still held by a member or an active invitation',
       ),
     )
 
-    deleteRole(editors)
+    deleteGroup(editors)
     await confirmDialog()
-    expect(membersState.rolesError).toBe(
-      'The role is still held by a member or an active invitation',
+    expect(membersState.groupsError).toBe(
+      'The group is still held by a member or an active invitation',
     )
-    expect(membersState.roles).toContainEqual(editors)
+    expect(membersState.groups).toContainEqual(editors)
   })
 
   // FR-MEMBER-010
-  it('does not offer to delete a built-in role', () => {
-    deleteRole(member)
+  it('does not offer to delete a built-in group', () => {
+    deleteGroup(member)
     expect(dialogsState.confirmDialog).toBeNull()
-    expect(membersState.rolesError).toBe('Built-in roles cannot be deleted.')
+    expect(membersState.groupsError).toBe('Built-in groups cannot be deleted.')
   })
 })
 

@@ -3,7 +3,10 @@
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
-    roleLabel,
+    groupLabel,
+    isAdminGroup,
+    MEMBER_GROUP,
+    sortGroups,
     validUsername,
     type AccountControls,
   } from '@/lib/models/workspace/users'
@@ -15,11 +18,15 @@
 
   type Panel = 'username' | 'password'
 
-  let { username, role, online, onSaveUsername, onSavePassword }: Props =
+  let { username, groups, online, onSaveUsername, onSavePassword }: Props =
     $props()
 
   const uid = $props.id()
   const MIN_PASSWORD_LENGTH = 8
+  const accountGroups = $derived.by(() => {
+    const ordered = sortGroups(groups)
+    return ordered.length > 0 ? ordered : [MEMBER_GROUP]
+  })
 
   let openPanel = $state<Panel | null>(null)
   let saving = $state(false)
@@ -413,19 +420,23 @@
           <Icon name="shield" size={16} />
         </span>
         <div class="account-row-text">
-          <span class="account-row-label">Role</span>
+          <span class="account-row-label">Groups</span>
           <span class="account-row-value">
             Set by a workspace administrator.
           </span>
         </div>
-        <Chip
-          tone={role === 'admin' ? 'accent' : 'neutral'}
-          size="sm"
-          uppercase
-          class={role === 'admin' ? 'role-badge admin' : 'role-badge'}
-        >
-          {roleLabel(role)}
-        </Chip>
+        <div class="account-group-chips">
+          {#each accountGroups as group (group)}
+            <Chip
+              tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+              size="sm"
+              uppercase
+              class={isAdminGroup(group) ? 'group-badge admin' : 'group-badge'}
+            >
+              {groupLabel(group)}
+            </Chip>
+          {/each}
+        </div>
       </div>
     </div>
 
@@ -716,6 +727,14 @@
       min-height: 36px;
       padding-inline: 14px;
     }
+  }
+
+  .account-group-chips {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 4px;
   }
 
   @media (prefers-reduced-motion: reduce) {

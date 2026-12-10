@@ -85,7 +85,7 @@ describe('documentAccess', () => {
         referrers: [unreadablePage],
       }),
     ]
-    const control = createDocumentAccessControl('member', relations, metas)
+    const control = createDocumentAccessControl(['member'], relations, metas)
     expect(control).not.toBeNull()
     try {
       expect(control?.canReadDocumentById(readableBlob)).toBe(true)
@@ -110,7 +110,7 @@ describe('documentAccess', () => {
     })
     const docs = [pageA, pageB]
     const control = createDocumentAccessControl(
-      'member',
+      ['member'],
       [],
       docs.map((doc) => documentMeta(doc.id, doc.properties)),
     )
@@ -119,7 +119,7 @@ describe('documentAccess', () => {
       // Loaded empty relation list (zero-grant user) must NOT fail open.
       expect(
         filterReadableDocuments(docs, {
-          role: 'member',
+          groups: ['member'],
           relations: [],
           relationsLoaded: true,
           isGuest: false,
@@ -128,7 +128,7 @@ describe('documentAccess', () => {
       ).toEqual([])
       expect(
         filterReadableDocuments(docs, {
-          role: 'member',
+          groups: ['member'],
           relations: [],
           isGuest: false,
           control,
@@ -137,7 +137,7 @@ describe('documentAccess', () => {
       // Unloaded pre-load state keeps source documents until access loads.
       expect(
         filterReadableDocuments(docs, {
-          role: 'member',
+          groups: ['member'],
           relations: [],
           relationsLoaded: false,
           isGuest: false,
@@ -161,7 +161,7 @@ describe('documentAccess', () => {
     }
 
     const readable = filterReadableDocuments([doc], {
-      role: 'member',
+      groups: ['member'],
       relations: [],
       relationsLoaded: true,
       isGuest: false,

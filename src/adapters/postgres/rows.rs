@@ -43,7 +43,7 @@ pub(super) fn user_from_row(row: &PgRow) -> RepositoryResult<User> {
         id: user_id_from_row(row, "id")?,
         username: column(row, "username")?,
         password_hash: column(row, "password_hash")?,
-        role: column(row, "role")?,
+        groups: column(row, "groups")?,
         profile: user_profile_from_row(row)?,
     })
 }
@@ -52,7 +52,7 @@ pub(super) fn user_summary_from_row(row: &PgRow) -> RepositoryResult<UserSummary
     Ok(UserSummary {
         id: user_id_from_row(row, "id")?,
         username: column(row, "username")?,
-        role: column(row, "role")?,
+        groups: column(row, "groups")?,
         profile: user_profile_from_row(row)?,
     })
 }
@@ -68,7 +68,7 @@ fn user_profile_from_row(row: &PgRow) -> RepositoryResult<UserProfile> {
 pub(super) fn invitation_from_row(row: &PgRow) -> RepositoryResult<Invitation> {
     Ok(Invitation {
         id: InvitationId::from(column::<Uuid>(row, "id")?),
-        role: column(row, "role")?,
+        groups: column(row, "groups")?,
         username: column(row, "username")?,
         username_pinned: column(row, "username_pinned")?,
         created_by: user_id_from_row(row, "created_by")?,

@@ -1,13 +1,14 @@
 //! Single sign-on endpoints: the sign-in methods the sign-in screen offers,
 //! the redirect to the provider, and the callback that finds or creates the
-//! account, syncs its role and profile, and opens a session (`FR-OIDC` in
-//! `oidc.spec.md`, DR-0038).
+//! account, syncs its groups and profile, and opens a session (`FR-OIDC` in
+//! `oidc.spec.md`, DR-0038, DR-0094).
 
 use super::events::end_live_sessions;
 use super::router::AppState;
 use super::session::{issue_session_cookie, session_cookie_secure};
 use crate::{
-    ports::repository::{RepositoryError, RoleSummary, SubjectId, User, UserProfile, UserSummary},
+    auth::ADMIN_GROUP,
+    ports::repository::{GroupSummary, RepositoryError, SubjectId, User, UserProfile, UserSummary},
     services::{
         oidc::{self, OidcConfig, OidcProvider, VerifiedIdentity},
         password,
@@ -399,19 +400,19 @@ async fn sign_in(
     } else {
         first_administrator(state, config, &identity, &profile).await?
     };
-    let roles = state
+    let known_groups = state
         .dependencies
         .user_repository
-        .list_roles()
+        .list_groups()
         .await
-        .map_err(server_error("Failed to list roles"))?;
+        .map_err(server_error("Failed to list groups"))?;
     let (mut user, created) = match first {
         Some(user) => (user, true),
-        None => account(state, config, &identity, &profile, &roles).await?,
+        None => account(state, config, &identity, &profile, &known_groups).await?,
     };
     if !created {
         if config.group_sync {
-            sync_role(state, config, &identity, &roles, &mut user).await?;
+            sync_groups(state, config, &identity, &known_groups, &mut user).await?;
         }
         if user.profile != profile {
             // FR-OIDC-050
@@ -435,42 +436,42 @@ async fn sign_in(
     Ok((user, session))
 }
 
-/// The role single sign-on gives (`FR-OIDC-030`–`FR-OIDC-033`).
-fn chosen_role(config: &OidcConfig, identity: &VerifiedIdentity, roles: &[RoleSummary]) -> String {
+/// The groups single sign-on assigns (`FR-OIDC-030`–`FR-OIDC-033`, DR-0094).
+fn chosen_groups(config: &OidcConfig, identity: &VerifiedIdentity) -> Vec<String> {
     if config.group_sync {
-        let groups = oidc::groups(&identity.claims, &config.groups_claim);
-        let candidates = config.candidate_roles(&groups);
-        let administers = |name: &str| roles.iter().any(|role| role.name == name && role.is_admin);
-        if let Some(role) = oidc::choose_role(&candidates, administers) {
-            return role.to_string();
-        }
+        let claim_groups = oidc::groups(&identity.claims, &config.groups_claim);
+        return config.resolve_groups(&claim_groups);
     }
-    config.default_role.clone()
+    vec![config.default_group.clone()]
 }
 
-/// Creates `role` without administrator rights unless it exists
-/// (`FR-OIDC-034`).
-async fn ensure_role(state: &AppState, role: &str, roles: &[RoleSummary]) -> Result<(), Refusal> {
-    if roles.iter().any(|known| known.name == role) {
-        return Ok(());
+/// Ensures every group in `groups` exists, creating missing custom groups
+/// without administrator rights (`FR-OIDC-034`).
+async fn ensure_groups(
+    state: &AppState,
+    groups: &[String],
+    known_groups: &[GroupSummary],
+) -> Result<(), Refusal> {
+    for group in groups {
+        if known_groups.iter().any(|known| known.name == *group) {
+            continue;
+        }
+        let created = state
+            .dependencies
+            .user_repository
+            .create_group(group)
+            .await
+            .map_err(server_error("Failed to add a group"))?;
+        if created {
+            tracing::info!(
+                target: "audit",
+                event = "group.created",
+                actor_id = "oidc",
+                group = %group,
+                "Created a group named by single sign-on"
+            );
+        }
     }
-    // At level `member`; a role created meanwhile is left as it is.
-    let created = state
-        .dependencies
-        .user_repository
-        .create_role(role, false)
-        .await
-        .map_err(server_error("Failed to add a role"))?;
-    if !created {
-        return Ok(());
-    }
-    tracing::info!(
-        target: "audit",
-        event = "role.created",
-        actor_id = "oidc",
-        role = %role,
-        "Created a role named by single sign-on"
-    );
     Ok(())
 }
 
@@ -481,7 +482,7 @@ async fn account(
     config: &OidcConfig,
     identity: &VerifiedIdentity,
     profile: &UserProfile,
-    roles: &[RoleSummary],
+    known_groups: &[GroupSummary],
 ) -> Result<(User, bool), Refusal> {
     let users = &state.dependencies.user_repository;
     if let Some(user) = users
@@ -544,10 +545,10 @@ async fn account(
     if !config.allow_new_users {
         return Err(Refusal::NotAllowed);
     }
-    let role = chosen_role(config, identity, roles);
-    ensure_role(state, &role, roles).await?;
+    let groups = chosen_groups(config, identity);
+    ensure_groups(state, &groups, known_groups).await?;
     let user = User::new(username, password::unusable_hash())
-        .with_role(&role)
+        .with_groups(&groups)
         .with_profile(profile.clone());
     match users
         .create_user_with_identity(&user, &identity.issuer, &identity.subject)
@@ -612,14 +613,14 @@ async fn grant_workspace_access(state: &AppState, user: &User, reason: &'static 
         actor_id = "oidc",
         user_id = %user.id,
         username = %user.username,
-        role = %user.role,
+        groups = ?user.groups,
         reason,
         "Created user from single sign-on"
     );
 }
 
 /// Setup through single sign-on (`FR-OIDC-062`): the identity becomes the
-/// first administrator, after the same role grants password setup makes
+/// first administrator, after the same group grants password setup makes
 /// (`FR-WORKSPACE-003`). `None` when someone else completed setup first; the
 /// caller then treats the identity like any other.
 async fn first_administrator(
@@ -628,18 +629,18 @@ async fn first_administrator(
     identity: &VerifiedIdentity,
     profile: &UserProfile,
 ) -> Result<Option<User>, Refusal> {
-    crate::services::seed::seed_roles(state.dependencies.user_repository.as_ref())
+    crate::services::seed::seed_groups(state.dependencies.user_repository.as_ref())
         .await
-        .map_err(server_error("Failed to seed roles during setup"))?;
+        .map_err(server_error("Failed to seed groups during setup"))?;
     crate::services::seed::grant_admin_access(state.dependencies.access_repository.as_ref())
         .await
         .map_err(server_error(
-            "Failed to grant the administrator role during setup",
+            "Failed to grant the administrator group during setup",
         ))?;
     let username =
         oidc::username(&identity.claims, &config.username_claim).ok_or(Refusal::Provider)?;
     let user = User::new(username, password::unusable_hash())
-        .with_role("admin")
+        .with_groups([ADMIN_GROUP])
         .with_profile(profile.clone());
     match state
         .dependencies
@@ -656,20 +657,20 @@ async fn first_administrator(
     }
 }
 
-/// Moves an existing account to the role its groups choose
-/// (`FR-OIDC-030`, `FR-OIDC-035`, `FR-OIDC-036`).
-async fn sync_role(
+/// Updates an existing account's group memberships from its provider groups
+/// (`FR-OIDC-030`, `FR-OIDC-035`, `FR-OIDC-036`, DR-0094).
+async fn sync_groups(
     state: &AppState,
     config: &OidcConfig,
     identity: &VerifiedIdentity,
-    roles: &[RoleSummary],
+    known_groups: &[GroupSummary],
     user: &mut User,
 ) -> Result<(), Refusal> {
-    let role = chosen_role(config, identity, roles);
-    if role == user.role {
+    let groups = chosen_groups(config, identity);
+    if groups == user.groups {
         return Ok(());
     }
-    ensure_role(state, &role, roles).await?;
+    ensure_groups(state, &groups, known_groups).await?;
     // Read again right before the write, which also sets the username, so a
     // rename made since this sign-in began is kept.
     if let Some(current) = state
@@ -684,7 +685,7 @@ async fn sync_role(
     let updated = UserSummary {
         id: user.id,
         username: user.username.clone(),
-        role: role.clone(),
+        groups: groups.clone(),
         profile: user.profile.clone(),
     };
     match state
@@ -700,31 +701,31 @@ async fn sync_role(
                 actor_id = "oidc",
                 user_id = %user.id,
                 username = %user.username,
-                role = %role,
-                previous_role = %user.role,
-                role_changed = true,
+                groups = ?groups,
+                previous_groups = ?user.groups,
+                groups_changed = true,
                 reason = "oidc_group_sync",
-                "Synced role from single sign-on groups"
+                "Synced groups from single sign-on"
             );
-            user.role = role;
+            user.groups = groups;
             end_live_sessions(state, user.id, None);
             Ok(())
         }
         Err(RepositoryError::LastAdministrator) => {
             tracing::warn!(
                 target: "audit",
-                event = "user.role_sync_skipped",
+                event = "user.group_sync_skipped",
                 actor_id = "oidc",
                 user_id = %user.id,
                 username = %user.username,
-                role = %user.role,
-                wanted_role = %role,
+                groups = ?user.groups,
+                wanted_groups = ?groups,
                 reason = "last_administrator",
-                "Kept the role: the workspace needs an administrator"
+                "Kept the groups: the workspace needs an administrator"
             );
             Ok(())
         }
-        Err(error) => Err(server_error("Failed to sync a role")(error)),
+        Err(error) => Err(server_error("Failed to sync groups")(error)),
     }
 }
 

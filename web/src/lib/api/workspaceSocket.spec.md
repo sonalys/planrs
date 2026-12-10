@@ -1,6 +1,6 @@
 # Relation Transport Specification
 
-Status: implemented (2026-11-28)
+Status: implemented (2026-12-10)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -76,8 +76,8 @@ Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
 - **FR-REL-041** The local GraphQL schema shall expose `folderRelations` with
   the same response shape as the server.
 - **FR-REL-042** `graphqlShareUsers()` shall request the authenticated `users`
-  directory including `role`, without changing the existing mention directory
-  query shape.
+  directory including `groups`, without changing the existing mention directory
+  query shape (DR-0094).
 
 ## Acceptance criteria
 

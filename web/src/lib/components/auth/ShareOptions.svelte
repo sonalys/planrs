@@ -1,13 +1,14 @@
 <script lang="ts">
   import Select from '@/lib/components/forms/Select.svelte'
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
-  import { isRoleSubject, roleSubject, tryUserId } from '@/lib/models/ids'
+  import { groupSubject, isGroupSubject, tryUserId } from '@/lib/models/ids'
   import type { UserId } from '@/lib/models/ids'
   import type { UserSummary } from '@/lib/models/types'
   import {
     hasFullName,
     memberDisplayName,
     memberSearchOption,
+    sortGroups,
   } from '@/lib/models/workspace/users'
 
   const PUBLIC_OPTIONS = [
@@ -20,14 +21,14 @@
     { value: 'viewer', label: 'Anyone with link can view' },
   ]
 
-  const ROLE_OPTIONS = [
-    { value: '', label: 'No role access' },
+  const GROUP_OPTIONS = [
+    { value: '', label: 'No group access' },
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can edit' },
   ]
 
-  const FOLDER_ROLE_OPTIONS = [
-    { value: '', label: 'No role access' },
+  const FOLDER_GROUP_OPTIONS = [
+    { value: '', label: 'No group access' },
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can create and edit' },
   ]
@@ -59,13 +60,13 @@
     users: UserSummary[]
     relations: Record<string, string>
     targetKind?: 'document' | 'folder'
-    roles?: string[]
+    groups?: string[]
     currentUserId?: UserId | null
     saving: boolean
     loading: boolean
     error: string
     onPublicChange: (relation: string) => void
-    onRoleChange: (role: string, relation: string) => void
+    onGroupChange: (group: string, relation: string) => void
     onUserChange: (id: UserId, relation: string) => void
     onOpenUser: (id: UserId) => void
   }
@@ -75,13 +76,13 @@
     users,
     relations,
     targetKind = 'document',
-    roles = [],
+    groups = [],
     currentUserId = null,
     saving,
     loading,
     error,
     onPublicChange,
-    onRoleChange,
+    onGroupChange,
     onUserChange,
     onOpenUser,
   }: Props = $props()
@@ -94,8 +95,8 @@
   const publicValue = $derived(
     publicRelation === 'editor' ? 'viewer' : publicRelation,
   )
-  const roleOptions = $derived(
-    targetKind === 'folder' ? FOLDER_ROLE_OPTIONS : ROLE_OPTIONS,
+  const groupOptions = $derived(
+    targetKind === 'folder' ? FOLDER_GROUP_OPTIONS : GROUP_OPTIONS,
   )
   const userOptions = $derived(
     targetKind === 'folder' ? FOLDER_USER_OPTIONS : USER_OPTIONS,
@@ -104,8 +105,8 @@
     targetKind === 'folder' ? FOLDER_NEW_USER_OPTIONS : NEW_USER_OPTIONS,
   )
 
-  let newRole = $state('viewer')
-  let newRoleGrant = $state('viewer')
+  let newAccess = $state('viewer')
+  let newGroupGrant = $state('viewer')
 
   const usersById = $derived(
     new Map(users.map((user) => [user.id, user] as const)),
@@ -116,7 +117,7 @@
     relation: string
     /** The member's shown name (FR-PROFILE-060). */
     name: string
-    /** The username beside a full name, the role, and whether it is you. */
+    /** The username beside a full name, their groups, and whether it is you. */
     detail: string
     isCurrent: boolean
   }
@@ -125,13 +126,14 @@
   // even when the cached member list is stale or a user was renamed elsewhere.
   const grants = $derived(
     Object.entries(relations)
-      .filter(([subject]) => subject !== '*' && !isRoleSubject(subject))
+      .filter(([subject]) => subject !== '*' && !isGroupSubject(subject))
       .flatMap(([subject, relation]): DirectGrant[] => {
         const id = tryUserId(subject)
         if (!id) return []
         const user = usersById.get(id)
         const isCurrent = id === currentUserId
         const handle = user && hasFullName(user) ? `@${user.username.trim()}` : ''
+        const userGroups = sortGroups(user?.groups ?? []).join(', ')
         return [
           {
             id,
@@ -139,7 +141,7 @@
             name: user
               ? memberDisplayName(user) || user.username
               : `Unknown user ${id.slice(0, 8)}`,
-            detail: [handle, user?.role ?? '', isCurrent ? 'you' : '']
+            detail: [handle, userGroups, isCurrent ? 'you' : '']
               .filter((part) => part.trim() !== '')
               .join(' · '),
             isCurrent,
@@ -161,44 +163,41 @@
       .sort((left, right) => left.title.localeCompare(right.title)),
   )
 
-  const roleList = $derived.by(() => {
+  const groupList = $derived.by(() => {
     const available =
-      roles.length > 0
-        ? roles
-        : users.map((user) => user.role).filter((role) => role.trim() !== '')
-    return [...new Set(available)].sort((left, right) => {
-      if (left === right) return 0
-      if (left === 'admin') return -1
-      if (right === 'admin') return 1
-      return left.localeCompare(right)
-    })
+      groups.length > 0
+        ? groups
+        : users.flatMap((user) => user.groups ?? [])
+    return sortGroups(available)
   })
 
-  const roleGrants = $derived(
+  const groupGrants = $derived(
     Object.entries(relations)
-      .filter(([subject]) => isRoleSubject(subject))
+      .filter(([subject]) => isGroupSubject(subject))
       .map(([subject, relation]) => ({
         subject,
-        role: subject.slice('role:'.length),
+        group: subject.slice('group:'.length),
         relation,
       }))
-      .sort((left, right) => roleLabel(left.role).localeCompare(roleLabel(right.role))),
+      .sort((left, right) =>
+        groupTitle(left.group).localeCompare(groupTitle(right.group)),
+      ),
   )
 
-  const availableRoleOptions = $derived(
-    roleList
-      .filter((role) => !(roleSubject(role) in relations))
-      .map((role) => ({
-        id: role,
-        title: roleLabel(role),
-        description: `Everyone with the ${role} role`,
+  const availableGroupOptions = $derived(
+    groupList
+      .filter((group) => !(groupSubject(group) in relations))
+      .map((group) => ({
+        id: group,
+        title: groupTitle(group),
+        description: `Everyone in the ${group} group`,
       })),
   )
 
-  function roleLabel(role: string): string {
-    if (role === 'admin') return 'Admins'
-    if (role === 'member') return 'Members'
-    return role.charAt(0).toUpperCase() + role.slice(1)
+  function groupTitle(group: string): string {
+    if (group === 'admin') return 'Admins'
+    if (group === 'member') return 'Members'
+    return group.charAt(0).toUpperCase() + group.slice(1)
   }
 
   const publicTitle = $derived(
@@ -233,28 +232,28 @@
   </div>
 </section>
 
-<section class="access-section" aria-labelledby="access-roles-title">
-  <h3 id="access-roles-title">Role access</h3>
-  {#if roleGrants.length === 0}
+<section class="access-section" aria-labelledby="access-groups-title">
+  <h3 id="access-groups-title">Group access</h3>
+  {#if groupGrants.length === 0}
     <p class="muted small access-hint">
-      No roles have direct access yet. Add one below.
+      No groups have direct access yet. Add one below.
     </p>
   {:else}
     <ul class="access-list">
-      {#each roleGrants as grant (grant.subject)}
+      {#each groupGrants as grant (grant.subject)}
         <li class="access-row">
           <div class="user-identity">
-            <strong>{roleLabel(grant.role)}</strong>
+            <strong>{groupTitle(grant.group)}</strong>
             <span class="muted small">
-              Everyone with the {grant.role} role
+              Everyone in the {grant.group} group
             </span>
           </div>
           <Select
-            ariaLabel={`Access for ${grant.role}`}
+            ariaLabel={`Access for ${grant.group}`}
             value={grant.relation}
-            options={roleOptions}
+            options={groupOptions}
             disabled={saving}
-            onchange={(value) => onRoleChange(grant.role, value)}
+            onchange={(value) => onGroupChange(grant.group, value)}
           />
         </li>
       {/each}
@@ -262,25 +261,25 @@
   {/if}
 </section>
 
-<section class="access-section" aria-labelledby="access-add-role-title">
-  <h3 id="access-add-role-title">Add role access</h3>
+<section class="access-section" aria-labelledby="access-add-group-title">
+  <h3 id="access-add-group-title">Add group access</h3>
   <div class="access-add-controls">
     <SearchPicker
       value={null}
-      options={availableRoleOptions}
-      placeholder="Add a role…"
-      searchPlaceholder="Search roles"
-      ariaLabel="Add role"
-      emptyLabel="No roles available."
+      options={availableGroupOptions}
+      placeholder="Add a group…"
+      searchPlaceholder="Search groups"
+      ariaLabel="Add group"
+      emptyLabel="No groups available."
       disabled={saving}
-      onchange={(role) => onRoleChange(role, newRoleGrant)}
+      onchange={(group) => onGroupChange(group, newGroupGrant)}
     />
     <Select
-      ariaLabel="Access for new role"
-      value={newRoleGrant}
+      ariaLabel="Access for new group"
+      value={newGroupGrant}
       options={newUserOptions}
       disabled={saving}
-      onchange={(value) => (newRoleGrant = value)}
+      onchange={(value) => (newGroupGrant = value)}
     />
   </div>
 </section>
@@ -306,7 +305,7 @@
             <span class="muted small">{grant.detail}</span>
           </div>
           <Select
-            ariaLabel={`Role for ${grant.name}`}
+            ariaLabel={`Access for ${grant.name}`}
             value={grant.relation}
             options={userOptions}
             disabled={saving}
@@ -329,14 +328,14 @@
       ariaLabel="Search people"
       emptyLabel="No matching people."
       disabled={saving}
-      onchange={(id) => onUserChange(id as UserId, newRole)}
+      onchange={(id) => onUserChange(id as UserId, newAccess)}
     />
     <Select
-      ariaLabel="Role for new people"
-      value={newRole}
+      ariaLabel="Access for new people"
+      value={newAccess}
       options={newUserOptions}
       disabled={saving}
-      onchange={(value) => (newRole = value)}
+      onchange={(value) => (newAccess = value)}
     />
   </div>
   {#if loading}

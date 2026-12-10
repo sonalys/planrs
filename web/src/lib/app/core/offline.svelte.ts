@@ -33,6 +33,7 @@ import {
 } from '@/lib/api/documentAccess'
 import { type DocumentId, isDocumentId, tryDocumentId } from '@/lib/models/ids'
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
+import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 import { createYieldBudget, type YieldBudget } from '@/lib/utils/yieldToMain'
 import { accessState, rebuildAccessControl } from './access.svelte'
 import { authState } from './auth.svelte'
@@ -180,7 +181,7 @@ function offlineSettingsVisible(): boolean {
 
 interface OfflineAccessSnapshot {
   userId: string
-  role: string
+  groups: string[] | null
   relations: AccessRelation[]
   documents: DocumentMetaJson[]
   savedAt: number
@@ -233,10 +234,18 @@ export function persistOfflineAccess(
     const meta = accessMetaFor(id)
     if (meta) metas.push(meta)
   }
+  const sessionGroups = authState.session
+    ? sortGroups(authState.session.groups ?? [])
+    : null
   const snapshot: OfflineAccessSnapshot = {
     userId: subject,
-    role:
-      authState.session?.role ?? (authState.publicMode ? 'public' : 'member'),
+    groups: authState.session
+      ? sessionGroups && sessionGroups.length > 0
+        ? sessionGroups
+        : [MEMBER_GROUP]
+      : authState.publicMode
+        ? null
+        : [MEMBER_GROUP],
     relations,
     documents: metas,
     savedAt: Date.now(),

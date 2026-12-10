@@ -796,7 +796,7 @@ async fn sessions_resolve_expire_and_are_revoked() {
         id: UserId::new(),
         username: username.to_string(),
         password_hash: "not-a-real-hash".to_string(),
-        role: "member".to_string(),
+        groups: vec!["member".to_string()],
         profile: UserProfile::default(),
     };
     let alice = member("alice");
@@ -1008,22 +1008,21 @@ async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
 #[tokio::test]
 async fn the_last_administrator_cannot_be_demoted_or_deleted() {
     let users = InMemoryUserRepository::new();
-    for (role, is_admin) in [("admin", true), ("steward", true), ("member", false)] {
-        users.ensure_role(role, is_admin).await.unwrap();
+    for group in ["admin", "member", "engineering"] {
+        users.ensure_group(group).await.unwrap();
     }
-    let account = |username: &str, role: &str| User {
-        role: role.to_string(),
-        ..User::new(username.to_string(), "not-a-real-hash".to_string())
+    let account = |username: &str, groups: &[&str]| {
+        User::new(username.to_string(), "not-a-real-hash".to_string()).with_groups(groups)
     };
-    let role_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().role;
-    let ada = account("ada", "admin");
-    let bob = account("bob", "member");
+    let groups_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().groups;
+    let ada = account("ada", &["admin"]);
+    let bob = account("bob", &["member"]);
     users.create_user(&ada).await.unwrap();
     users.create_user(&bob).await.unwrap();
 
     let demoted = User {
         username: "ada-renamed".to_string(),
-        role: "member".to_string(),
+        groups: vec!["member".to_string()],
         ..ada.clone()
     };
     assert!(matches!(
@@ -1031,40 +1030,37 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
         Err(RepositoryError::LastAdministrator)
     ));
     let stored = users.get_user_by_id(ada.id).await.unwrap().unwrap();
-    assert_eq!(
-        (stored.username.as_str(), stored.role.as_str()),
-        ("ada", "admin")
-    );
+    assert_eq!(stored.username.as_str(), "ada");
+    assert_eq!(stored.groups, ["admin"]);
     assert!(matches!(
         users.soft_delete_user(ada.id, ada.id).await,
         Err(RepositoryError::LastAdministrator)
     ));
     assert!(users.get_user_by_id(ada.id).await.unwrap().is_some());
 
-    // Another administrating role keeps them one.
-    let steward = User {
-        role: "steward".to_string(),
+    // Adding a custom group while keeping `admin` succeeds.
+    let multi = User {
+        groups: vec!["admin".to_string(), "engineering".to_string()],
         ..ada.clone()
     };
-    users.update_user(&steward.summary()).await.unwrap();
-    assert_eq!(role_of(ada.id).await, "steward");
+    users.update_user(&multi.summary()).await.unwrap();
+    assert_eq!(groups_of(ada.id).await, ["admin", "engineering"]);
 
-    // With a second administrator, one of the two may go.
+    // With a second administrator, one of the two may lose `admin`.
     users
         .update_user(
             &User {
-                role: "admin".to_string(),
+                groups: vec!["admin".to_string(), "member".to_string()],
                 ..bob.clone()
             }
             .summary(),
         )
         .await
         .unwrap();
-    users.update_user(&ada.summary()).await.unwrap();
     users
         .update_user(
             &User {
-                role: "member".to_string(),
+                groups: vec!["member".to_string()],
                 ..ada.clone()
             }
             .summary(),
@@ -1077,14 +1073,14 @@ async fn the_last_administrator_cannot_be_demoted_or_deleted() {
     ));
 
     // A soft-deleted administrator does not count.
-    let carol = account("carol", "admin");
+    let carol = account("carol", &["admin"]);
     users.create_user(&carol).await.unwrap();
     assert!(users.soft_delete_user(carol.id, bob.id).await.unwrap());
     assert!(matches!(
         users.soft_delete_user(bob.id, bob.id).await,
         Err(RepositoryError::LastAdministrator)
     ));
-    assert_eq!(role_of(bob.id).await, "admin");
+    assert_eq!(groups_of(bob.id).await, ["admin", "member"]);
 
     // A member goes freely, and a gone account is not found.
     assert!(users.soft_delete_user(ada.id, bob.id).await.unwrap());

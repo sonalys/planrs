@@ -12,7 +12,7 @@ function setup(overrides: Record<string, unknown> = {}) {
   }
   const view = render(AccountSettings, {
     username: 'alice',
-    role: 'admin',
+    groups: ['admin'],
     online: true,
     ...callbacks,
     ...overrides,

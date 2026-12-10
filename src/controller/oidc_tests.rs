@@ -384,7 +384,7 @@ impl Harness {
         let access = Arc::new(InMemoryAccessRepository::sharing(&users));
         let onboarding = Arc::new(InMemoryOnboardingRepository::with_users(users.clone()));
         let invitations = Arc::new(InMemoryInvitationRepository::default());
-        crate::services::seed::seed_roles(users.as_ref())
+        crate::services::seed::seed_groups(users.as_ref())
             .await
             .unwrap();
         let state = Arc::new(AppState::new(Dependencies {
@@ -429,7 +429,7 @@ impl Harness {
             "root".to_string(),
             crate::services::password::hash_blocking("root-password").unwrap(),
         )
-        .with_role("admin");
+        .with_groups(["admin"]);
         assert!(self.onboarding.create_initial_admin(&root).await.unwrap());
         root
     }
@@ -526,7 +526,7 @@ impl Harness {
         let response = self
             .post_json(
                 "/api/graphql",
-                &json!({ "query": "{ me { id username role firstName lastName avatarUrl } }" }),
+                &json!({ "query": "{ me { id username groups firstName lastName avatarUrl } }" }),
                 Some(session),
             )
             .await;
@@ -538,13 +538,13 @@ impl Harness {
         self.users.get_user_by_username(username).await.unwrap()
     }
 
-    async fn roles(&self) -> Vec<(String, bool)> {
+    async fn groups(&self) -> Vec<String> {
         self.users
-            .list_roles()
+            .list_groups()
             .await
             .unwrap()
             .into_iter()
-            .map(|role| (role.name, role.is_admin))
+            .map(|group| group.name)
             .collect()
     }
 }
@@ -761,7 +761,7 @@ async fn a_new_identity_gets_a_member_account_when_new_users_are_allowed() {
     assert!(session_cookie.contains("HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000"));
 
     let ada = harness.user("ada_lovelace").await.expect("the new account");
-    assert_eq!(ada.role, "member");
+    assert_eq!(ada.groups, ["member"]);
     assert_eq!(ada.profile.first_name.as_deref(), Some("Ada"));
     assert_eq!(ada.profile.last_name.as_deref(), Some("Lovelace"));
     assert_eq!(
@@ -789,7 +789,7 @@ async fn a_new_identity_gets_a_member_account_when_new_users_are_allowed() {
         json!({
             "id": ada.id.to_string(),
             "username": "ada_lovelace",
-            "role": "member",
+            "groups": ["member"],
             "firstName": "Ada",
             "lastName": "Lovelace",
             "avatarUrl": "https://id.example.com/ada.png",
@@ -1191,7 +1191,7 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-    assert_eq!(ada.role, "engineering");
+    assert_eq!(ada.groups, ["engineering"]);
     assert_eq!(ada.profile.first_name.as_deref(), Some("Ada"));
 
     // A failing userinfo request must not sign in with fewer groups.
@@ -1214,7 +1214,7 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
         )
         .await
         .assert_refused("provider");
-    assert_eq!(harness.user("ada").await.unwrap().role, "engineering");
+    assert_eq!(harness.user("ada").await.unwrap().groups, ["engineering"]);
 
     // Without a userinfo endpoint the ID token is all there is.
     harness
@@ -1236,38 +1236,36 @@ async fn userinfo_fills_missing_claims_and_must_be_about_the_same_person() {
 // FR-OIDC-030, FR-OIDC-031, FR-OIDC-032, FR-OIDC-033, FR-OIDC-034,
 // FR-OIDC-036
 #[tokio::test]
-async fn groups_choose_the_role_and_new_roles_are_created_without_admin_rights() {
+async fn groups_sync_all_resolved_groups_and_create_missing_custom_groups() {
     let harness = Harness::start(&[
         ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
         ("PLANRS_OIDC_GROUP_SYNC", "true"),
-        (
-            "PLANRS_OIDC_ROLE_MAP",
-            "Admins=admin, Stewards=steward, Everyone=",
-        ),
+        ("PLANRS_OIDC_GROUP_MAP", "Admins=admin, Everyone="),
     ])
     .await;
     harness.finish_setup().await;
-    harness.users.ensure_role("steward", true).await.unwrap();
     let (logs, _guard) = CapturedLogs::start();
 
-    // Unmapped valid names become roles; `Ops Team` is not a role name and
-    // `Everyone` maps to none.
+    // Unmapped valid names become workspace groups; `Ops Team` is invalid and
+    // `Everyone` is ignored via the map. Both `engineering` and `design` apply.
     harness
         .sign_in(json!({
             "sub": "ada-1",
             "preferred_username": "ada",
-            "groups": ["Everyone", "Ops Team", "engineering", "design"],
+            "groups": ["Everyone", "Ops Team", "engineering", "Design"],
         }))
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-    assert_eq!(ada.role, "engineering");
-    let roles = harness.roles().await;
-    assert!(roles.contains(&("engineering".to_string(), false)));
-    assert!(!roles.iter().any(|(name, _)| name == "design"));
-    assert!(logs.has("role.created", "role", "engineering"));
+    assert_eq!(ada.groups, ["design", "engineering"]);
+    let groups = harness.groups().await;
+    assert!(groups.contains(&"engineering".to_string()));
+    assert!(groups.contains(&"design".to_string()));
+    assert!(logs.has("group.created", "group", "engineering"));
+    assert!(logs.has("group.created", "group", "design"));
 
-    // An administering role wins over earlier groups, through the map.
+    // Adding an explicitly mapped `admin` group preserves her other groups too,
+    // and revokes open connections so they reconnect with the new group set.
     let mut revoked =
         subscribe_access_events(&harness.state, access_subject_key(&SubjectId::user(ada.id)));
     harness
@@ -1278,64 +1276,34 @@ async fn groups_choose_the_role_and_new_roles_are_created_without_admin_rights()
         }))
         .await
         .assert_signed_in();
-    assert_eq!(harness.user("ada").await.unwrap().role, "admin");
+    assert_eq!(
+        harness.user("ada").await.unwrap().groups,
+        ["admin", "engineering"]
+    );
     assert!(matches!(
         revoked.try_recv(),
         Ok(AccessEvent::Revoked { keep_session: None })
     ));
     assert!(logs.has("user.updated", "reason", "oidc_group_sync"));
 
-    // An existing administering role keeps its level when the map names it.
+    // Unmapped `admin` / `Admin` never grants built-in `admin` (FR-OIDC-031).
     harness
         .sign_in(json!({
             "sub": "ada-1",
             "preferred_username": "ada",
-            "groups": ["Stewards"],
+            "groups": ["admin", "Admin", "engineering"],
         }))
         .await
         .assert_signed_in();
-    assert_eq!(harness.user("ada").await.unwrap().role, "steward");
-    assert!(
-        harness
-            .roles()
-            .await
-            .contains(&("steward".to_string(), true))
-    );
-    // Unmapped, the same name grants nothing (FR-OIDC-031).
-    harness
-        .sign_in(json!({
-            "sub": "ada-1",
-            "preferred_username": "ada",
-            "groups": ["steward", "engineering"],
-        }))
-        .await
-        .assert_signed_in();
-    assert_eq!(harness.user("ada").await.unwrap().role, "engineering");
-    // An unmapped group matches its role ignoring case, still never an
-    // administering one: `Steward` is passed over, `Design` becomes `design`.
-    harness
-        .sign_in(json!({
-            "sub": "ada-1",
-            "preferred_username": "ada",
-            "groups": ["Steward", "Design"],
-        }))
-        .await
-        .assert_signed_in();
-    assert_eq!(harness.user("ada").await.unwrap().role, "design");
-    assert!(
-        harness
-            .roles()
-            .await
-            .contains(&("design".to_string(), false))
-    );
+    assert_eq!(harness.user("ada").await.unwrap().groups, ["engineering"]);
 
-    // No usable group: the default role.
+    // No usable group: falls back to the default group (`member`).
     harness
         .sign_in(json!({ "sub": "ada-1", "preferred_username": "ada", "groups": [] }))
         .await
         .assert_signed_in();
-    assert_eq!(harness.user("ada").await.unwrap().role, "member");
-    // The same role again changes nothing and ends no connection.
+    assert_eq!(harness.user("ada").await.unwrap().groups, ["member"]);
+    // The same group set again changes nothing and ends no connection.
     let mut quiet =
         subscribe_access_events(&harness.state, access_subject_key(&SubjectId::user(ada.id)));
     harness
@@ -1360,16 +1328,16 @@ async fn group_sync_never_removes_the_last_administrator() {
         .await
         .assert_signed_in();
     assert_eq!(harness.me(&session).await["id"], root.id.to_string());
-    assert_eq!(harness.user("root").await.unwrap().role, "admin");
-    assert!(logs.has("user.role_sync_skipped", "reason", "last_administrator"));
+    assert_eq!(harness.user("root").await.unwrap().groups, ["admin"]);
+    assert!(logs.has("user.group_sync_skipped", "reason", "last_administrator"));
 }
 
 // FR-OIDC-037
 #[tokio::test]
-async fn without_group_sync_the_role_is_left_alone() {
+async fn without_group_sync_groups_are_left_alone() {
     let harness = Harness::start(&[
         ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
-        ("PLANRS_OIDC_DEFAULT_ROLE", "guest"),
+        ("PLANRS_OIDC_DEFAULT_GROUP", "guest"),
     ])
     .await;
     harness.finish_setup().await;
@@ -1378,18 +1346,13 @@ async fn without_group_sync_the_role_is_left_alone() {
         .await
         .assert_signed_in();
     let ada = harness.user("ada").await.unwrap();
-    // A new account gets the default role, created when missing.
-    assert_eq!(ada.role, "guest");
-    assert!(
-        harness
-            .roles()
-            .await
-            .contains(&("guest".to_string(), false))
-    );
+    // A new account gets the default group, created when missing.
+    assert_eq!(ada.groups, ["guest"]);
+    assert!(harness.groups().await.contains(&"guest".to_string()));
     harness
         .users
         .update_user(&crate::ports::repository::UserSummary {
-            role: "member".to_string(),
+            groups: vec!["member".to_string()],
             ..ada.summary()
         })
         .await
@@ -1398,7 +1361,7 @@ async fn without_group_sync_the_role_is_left_alone() {
         .sign_in(json!({ "sub": "ada-1", "preferred_username": "ada", "groups": ["admin"] }))
         .await
         .assert_signed_in();
-    assert_eq!(harness.user("ada").await.unwrap().role, "member");
+    assert_eq!(harness.user("ada").await.unwrap().groups, ["member"]);
 }
 
 // FR-OIDC-017
@@ -1448,7 +1411,7 @@ async fn with_password_sign_in_disabled_no_password_is_accepted() {
         .create_invitation(
             InvitationId::new(),
             &super::invitations::hash_invitation_code(code),
-            "member",
+            &["member".to_string()],
             None,
             false,
             root.id,
@@ -1500,14 +1463,14 @@ async fn with_password_sign_in_disabled_the_first_sign_in_sets_up_the_workspace(
 
     let users = harness.users.list_users().await.unwrap();
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0].role, "admin");
+    assert_eq!(users[0].groups, ["admin"]);
     assert!(harness.onboarding.is_onboarding_complete().await.unwrap());
     // The starting administrator grants exist (FR-WORKSPACE-003).
     assert_eq!(
         harness
             .access
             .get_relation(
-                &SubjectId::role("admin"),
+                &SubjectId::group("admin"),
                 "system",
                 crate::auth::WORKSPACE_SYSTEM
             )
@@ -1525,7 +1488,7 @@ async fn with_password_sign_in_disabled_the_first_sign_in_sets_up_the_workspace(
         .assert_signed_in();
     let me = harness.me(&session).await;
     assert_eq!(me["username"], winner);
-    assert_eq!(me["role"], "admin");
+    assert_eq!(me["groups"], json!(["admin"]));
 }
 
 fn pending_with(cookie: &str, change: impl FnOnce(&mut Value)) -> String {
@@ -1635,7 +1598,7 @@ async fn only_an_exact_username_links_and_adjusted_names_get_a_suffix() {
 
 // FR-OIDC-031
 #[tokio::test]
-async fn a_provider_group_named_like_an_admin_role_grants_nothing() {
+async fn a_provider_group_named_admin_grants_nothing_without_an_explicit_map() {
     let harness = Harness::start(&[
         ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
         ("PLANRS_OIDC_GROUP_SYNC", "true"),
@@ -1646,7 +1609,7 @@ async fn a_provider_group_named_like_an_admin_role_grants_nothing() {
         .sign_in(json!({ "sub": "eve-1", "preferred_username": "eve", "groups": ["admin"] }))
         .await
         .assert_signed_in();
-    assert_eq!(harness.user("eve").await.unwrap().role, "member");
+    assert_eq!(harness.user("eve").await.unwrap().groups, ["member"]);
 }
 
 // FR-OIDC-020
@@ -1681,11 +1644,11 @@ async fn with_password_sign_in_disabled_no_invitation_is_created() {
             super::session::AuthenticatedUser {
                 user_id: root.id,
                 username: root.username.clone(),
-                role: root.role.clone(),
+                groups: root.groups.clone(),
             },
         )),
         Json(super::invitations::CreateInvitationRequest {
-            role: "member".to_string(),
+            groups: Some(vec!["member".to_string()]),
             username: None,
             pin_username: false,
         }),

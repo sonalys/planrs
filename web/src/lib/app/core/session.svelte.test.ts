@@ -146,7 +146,7 @@ describe('the device owner', () => {
   })
 
   it('comes from the cached session on an older device, else the offline verifier', () => {
-    cacheJson('session', { ...ada, role: 'member' })
+    cacheJson('session', { ...ada, groups: ['member'] })
     expect(readDeviceOwner()).toEqual({ user_id: 'u-ada', username: 'ada' })
     expect(readJson('deviceOwner', null)).toEqual({
       user_id: 'u-ada',
@@ -154,7 +154,7 @@ describe('the device owner', () => {
     })
 
     localStorage.clear()
-    cacheJson('localAuth', { ...bob, role: 'member', salt: 's', verifier: 'v' })
+    cacheJson('localAuth', { ...bob, groups: ['member'], salt: 's', verifier: 'v' })
     expect(readDeviceOwner()).toEqual({ user_id: 'u-bob', username: 'bob' })
   })
 

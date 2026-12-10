@@ -28,7 +28,7 @@ export class WasmAccessControl {
     canWriteFolder(key: string): boolean;
     hasDocument(id: string): boolean;
     isAdmin(): boolean;
-    constructor(role: string, relations_json: string, documents_json: string);
+    constructor(groups_json: string, relations_json: string, documents_json: string);
 }
 
 export class WasmCrdtDocument {
@@ -311,7 +311,7 @@ export class WorkspaceCore {
     canWrite(document_id: string): boolean;
     documentState(document_id: string): Uint8Array;
     execute(query: string, variables_json: string): string;
-    importWorkspace(documents_json: string, relations_json: string, role: string, offline_set_json: string): void;
+    importWorkspace(documents_json: string, relations_json: string, groups_json: string, offline_set_json: string): void;
     constructor();
     restore(snapshot: Uint8Array | number[]): boolean;
     snapshot(): Uint8Array;

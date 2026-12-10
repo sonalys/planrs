@@ -15,8 +15,12 @@ import {
 } from './users'
 import type { UserDirectoryEntry, UserSummary } from '@/lib/models/types'
 
-function summary(id: string, username: string, role = 'writer'): UserSummary {
-  return { id: userId(id), username, role }
+function summary(
+  id: string,
+  username: string,
+  groups: string[] = ['writer'],
+): UserSummary {
+  return { id: userId(id), username, groups }
 }
 
 function directoryEntry(id: string, username: string): UserDirectoryEntry {
@@ -37,7 +41,7 @@ describe('replaceManagedUser', () => {
 
     const updated = replaceManagedUser(users, {
       ...summary(BOB, 'zoe'),
-      role: 'admin',
+      groups: ['admin'],
     })
 
     expect(updated.map((user) => user.username)).toEqual([
@@ -47,7 +51,7 @@ describe('replaceManagedUser', () => {
     ])
     expect(updated.find((user) => user.id === BOB)).toMatchObject({
       username: 'zoe',
-      role: 'admin',
+      groups: ['admin'],
     })
   })
 
@@ -220,22 +224,22 @@ describe('userMentionOptions', () => {
 
 // FR-PROFILE-060, FR-PROFILE-062
 describe('memberSearchOption', () => {
-  it('titles a member by full name with the username and role beside it', () => {
+  it('titles a member by full name with the username and groups beside it', () => {
     expect(
       memberSearchOption({
-        ...summary(ALICE, 'ada_l', 'admin'),
+        ...summary(ALICE, 'ada_l', ['admin', 'engineering']),
         first_name: 'Ada',
         last_name: 'Lovelace',
       }),
     ).toEqual({
       id: userId(ALICE),
       title: 'Ada Lovelace',
-      description: '@ada_l · admin',
+      description: '@ada_l · admin, engineering',
       keywords: 'ada_l',
     })
   })
 
-  it('titles a member without a name by username, with only the role', () => {
+  it('titles a member without a name by username, with only their groups', () => {
     expect(memberSearchOption(summary(BOB, 'bob'))).toEqual({
       id: userId(BOB),
       title: 'bob',
@@ -244,14 +248,14 @@ describe('memberSearchOption', () => {
     })
   })
 
-  it('drops an empty role from the description', () => {
+  it('drops empty groups from the description', () => {
     expect(
       memberSearchOption({
-        ...summary(CAROL, 'carol', ''),
+        ...summary(CAROL, 'carol', []),
         first_name: 'Carol',
       }).description,
     ).toBe('@carol')
-    expect(memberSearchOption(summary(CAROL, 'carol', ' ')).description).toBe(
+    expect(memberSearchOption(summary(CAROL, 'carol', [' '])).description).toBe(
       '',
     )
   })

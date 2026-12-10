@@ -115,7 +115,7 @@ async fn graphql_serves_documents_and_relations() {
     let user = Some(Extension(AuthenticatedUser {
         user_id,
         username: "alice".to_string(),
-        role: "admin".to_string(),
+        groups: vec!["admin".to_string()],
     }));
     let response = execute_graphql(
             State(state.clone()),
@@ -241,7 +241,7 @@ async fn graphql_applies_relation_change_batches() {
     let user = Some(Extension(AuthenticatedUser {
         user_id: UserId::new(),
         username: "alice".to_string(),
-        role: "admin".to_string(),
+        groups: vec!["admin".to_string()],
     }));
     let response = execute_graphql(
             State(state.clone()),
@@ -287,16 +287,10 @@ async fn rebac_relations_are_inherited_and_combined() {
         }))
         .await
         .unwrap();
-    let member = AccessPrincipal::new(
-        SubjectId::user(UserId::new()),
-        Role::Member,
-        Role::Member.as_str().to_string(),
-    );
-    let admin = AccessPrincipal::new(
-        SubjectId::user(UserId::new()),
-        Role::Admin,
-        Role::Admin.as_str().to_string(),
-    );
+    let member =
+        AccessPrincipal::authenticated(SubjectId::user(UserId::new()), vec!["member".to_string()]);
+    let admin =
+        AccessPrincipal::authenticated(SubjectId::user(UserId::new()), vec!["admin".to_string()]);
     grant_admin_relations(&state).await;
 
     assert_eq!(
@@ -331,8 +325,9 @@ async fn rebac_relations_are_inherited_and_combined() {
     );
 }
 
+// FR-MEMBER-012, FR-ACCESS-005
 #[tokio::test]
-async fn dynamic_role_relations_apply() {
+async fn dynamic_group_relations_apply_across_multiple_groups() {
     let state = test_state();
     let page = state
         .dependencies
@@ -343,10 +338,9 @@ async fn dynamic_role_relations_apply() {
         }))
         .await
         .unwrap();
-    let member = AccessPrincipal::new(
+    let member = AccessPrincipal::authenticated(
         SubjectId::user(UserId::new()),
-        Role::Member,
-        "auditor".to_string(),
+        vec!["auditor".to_string(), "engineering".to_string()],
     );
 
     assert_eq!(
@@ -358,7 +352,7 @@ async fn dynamic_role_relations_apply() {
         .dependencies
         .access_repository
         .set_relation(
-            &SubjectId::role("auditor"),
+            &SubjectId::group("auditor"),
             "folder",
             WORKSPACE_FOLDER,
             "viewer",
@@ -374,7 +368,7 @@ async fn dynamic_role_relations_apply() {
         .dependencies
         .access_repository
         .set_relation(
-            &SubjectId::role("auditor"),
+            &SubjectId::group("engineering"),
             "folder",
             PROJECTS_FOLDER,
             "editor",
@@ -386,7 +380,7 @@ async fn dynamic_role_relations_apply() {
         AccessLevel::Write
     );
 
-    // User and role grants are combined; the higher grant wins.
+    // User and group grants are combined; the higher grant wins.
     state
         .dependencies
         .access_repository
@@ -844,7 +838,7 @@ async fn a_profile_lists_the_documents_that_tag_a_member_and_the_caller_may_read
         Some(Extension(AuthenticatedUser {
             user_id: member_id,
             username: "member".to_string(),
-            role: "member".to_string(),
+            groups: vec!["member".to_string()],
         })),
         Json(GraphqlRequest {
             query: format!(
@@ -1045,12 +1039,12 @@ async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
         )
         .await
         .unwrap();
-    // A grant on the root of the chain, addressed to a role.
+    // A grant on the root of the chain, addressed to a group.
     state
         .dependencies
         .access_repository
         .set_relation(
-            &SubjectId::role("member"),
+            &SubjectId::group("member"),
             "folder",
             WORKSPACE_FOLDER,
             "viewer",
@@ -1072,7 +1066,7 @@ async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
             && relation.relation == "viewer"
     }));
     assert!(relations.iter().any(|relation| {
-        relation.subject_id == SubjectId::role("member")
+        relation.subject_id == SubjectId::group("member")
             && relation.object_id.as_str() == WORKSPACE_FOLDER
     }));
 
@@ -1098,8 +1092,8 @@ async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
 async fn user_and_relation_endpoints_require_admin_privileges() {
     let state = test_state();
     grant_admin_relations(&state).await;
-    let admin = test_user("admin".to_string(), "admin-password").with_role("admin");
-    let member = test_user("bob".to_string(), "bob-password").with_role("member");
+    let admin = test_user("admin".to_string(), "admin-password").with_groups(["admin"]);
+    let member = test_user("bob".to_string(), "bob-password").with_groups(["member"]);
     for user in [&admin, &member] {
         state
             .dependencies
@@ -1122,7 +1116,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
             Json(CreateUserRequest {
                 username: "eve".to_string(),
                 password: "password".to_string(),
-                role: None,
+                groups: None,
             }),
         )
         .await
@@ -1149,7 +1143,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
             Json(CreateUserRequest {
                 username: "eve".to_string(),
                 password: "password".to_string(),
-                role: None,
+                groups: None,
             }),
         )
         .await
@@ -1171,14 +1165,14 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
             Json(UpdateUserRequest {
                 username: Some("root".to_string()),
                 password: None,
-                role: None,
+                groups: None,
             }),
         )
         .await
         .status(),
         StatusCode::FORBIDDEN
     );
-    // Members may change their own password, but not their own role.
+    // Members may change their own password, but not their own groups.
     assert_eq!(
         update_user(
             State(state.clone()),
@@ -1188,7 +1182,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
             Json(UpdateUserRequest {
                 username: None,
                 password: Some("new-password".to_string()),
-                role: None,
+                groups: None,
             }),
         )
         .await
@@ -1204,7 +1198,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
             Json(UpdateUserRequest {
                 username: None,
                 password: None,
-                role: Some("admin".to_string()),
+                groups: Some(vec!["admin".to_string()]),
             }),
         )
         .await
@@ -1225,7 +1219,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
             Json(CreateUserRequest {
                 username: "eve".to_string(),
                 password: "password".to_string(),
-                role: None,
+                groups: None,
             }),
         )
         .await
@@ -1428,7 +1422,7 @@ async fn relation_broadcasts_coalesce_and_skip_offline_role_members() {
     let admin_caller = Some(Extension(AuthenticatedUser {
         user_id: admin_id,
         username: "admin".to_string(),
-        role: "admin".to_string(),
+        groups: vec!["admin".to_string()],
     }));
     let before_reads = server.access.subject_reads();
     let response = graphql_call(
@@ -1449,21 +1443,21 @@ async fn relation_broadcasts_coalesce_and_skip_offline_role_members() {
     assert_eq!(snapshot["relations"].as_array().unwrap().len(), 2);
     assert_eq!(server.access.subject_reads() - before_reads, 1);
 
-    // A role grant queries grants once for connected role members (skipping
+    // A group grant queries grants once for connected group members (skipping
     // offline Charlie).
-    let before_role_reads = server.access.subject_reads();
+    let before_group_reads = server.access.subject_reads();
     let response = graphql_call(
         &server.state,
         admin_caller,
         format!(
-            "mutation {{ setRelation(subjectId: \"role:member\", objectType: \"folder\", objectId: \"{PROJECTS_FOLDER}\", relation: \"viewer\") }}"
+            "mutation {{ setRelation(subjectId: \"group:member\", objectType: \"folder\", objectId: \"{PROJECTS_FOLDER}\", relation: \"viewer\") }}"
         ),
     )
     .await;
     assert_eq!(response["data"]["setRelation"], json!(true));
-    let role_snapshot = next_text_of_type(&mut socket, "access_changed").await;
-    assert_eq!(role_snapshot["relations"].as_array().unwrap().len(), 3);
-    assert_eq!(server.access.subject_reads() - before_role_reads, 1);
+    let group_snapshot = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(group_snapshot["relations"].as_array().unwrap().len(), 3);
+    assert_eq!(server.access.subject_reads() - before_group_reads, 1);
 }
 
 // FR-ACCESS-003, FR-GRAPHQL-004: atomic repository operations prevent demoting
@@ -1553,7 +1547,7 @@ async fn graphql_memoizes_effective_relations_per_request_and_invalidates_on_mut
     let bob_caller = Some(Extension(AuthenticatedUser {
         user_id: bob_id,
         username: "bob".to_string(),
-        role: "member".to_string(),
+        groups: vec!["member".to_string()],
     }));
 
     // Multi-field GraphQL query sharing one request principal coalesces

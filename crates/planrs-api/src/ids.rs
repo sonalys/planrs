@@ -113,14 +113,14 @@ uuid_id! {
     InvitationId
 }
 
-/// Subject of an access relation: a concrete user, a workspace role, or the
+/// Subject of an access relation: a concrete user, a workspace group, or the
 /// public wildcard used for link access.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SubjectId(String);
 
 impl SubjectId {
     pub const PUBLIC: &'static str = "*";
-    pub const ROLE_PREFIX: &'static str = "role:";
+    pub const GROUP_PREFIX: &'static str = "group:";
 
     pub fn public() -> Self {
         Self(Self::PUBLIC.to_string())
@@ -130,24 +130,24 @@ impl SubjectId {
         Self(id.to_string())
     }
 
-    /// A grant that applies to every user with the given workspace role.
-    pub fn role(name: &str) -> Self {
-        Self(format!("{}{name}", Self::ROLE_PREFIX))
+    /// A grant that applies to every user belonging to the given workspace group.
+    pub fn group(name: &str) -> Self {
+        Self(format!("{}{name}", Self::GROUP_PREFIX))
     }
 
     pub fn parse(value: &str) -> Result<Self, String> {
         if value == Self::PUBLIC {
             return Ok(Self::public());
         }
-        if let Some(role) = value.strip_prefix(Self::ROLE_PREFIX) {
-            if !role.is_empty()
-                && role.chars().all(|ch| {
+        if let Some(group) = value.strip_prefix(Self::GROUP_PREFIX) {
+            if !group.is_empty()
+                && group.chars().all(|ch| {
                     ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-'
                 })
             {
                 return Ok(Self(value.to_string()));
             }
-            return Err(format!("invalid subject role: {role}"));
+            return Err(format!("invalid subject group: {group}"));
         }
         UserId::parse(value)
             .map(Self::user)
@@ -162,12 +162,12 @@ impl SubjectId {
         UserId::parse(&self.0).ok()
     }
 
-    pub fn role_name(&self) -> Option<&str> {
-        self.0.strip_prefix(Self::ROLE_PREFIX)
+    pub fn group_name(&self) -> Option<&str> {
+        self.0.strip_prefix(Self::GROUP_PREFIX)
     }
 
-    pub fn is_role(&self) -> bool {
-        self.role_name().is_some()
+    pub fn is_group(&self) -> bool {
+        self.group_name().is_some()
     }
 
     pub fn is_public(&self) -> bool {
@@ -279,18 +279,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn role_subjects_accept_dynamic_names() {
-        let role = SubjectId::parse("role:auditor").unwrap();
-        assert_eq!(role.as_str(), "role:auditor");
-        assert_eq!(role.role_name(), Some("auditor"));
-        assert!(role.is_role());
-        assert_eq!(role.user_id(), None);
+    fn group_subjects_accept_dynamic_names() {
+        let group = SubjectId::parse("group:auditor").unwrap();
+        assert_eq!(group.as_str(), "group:auditor");
+        assert_eq!(group.group_name(), Some("auditor"));
+        assert!(group.is_group());
+        assert_eq!(group.user_id(), None);
     }
 
     #[test]
-    fn role_subjects_reject_empty_or_unsafe_names() {
-        assert!(SubjectId::parse("role:").is_err());
-        assert!(SubjectId::parse("role:Auditor").is_err());
-        assert!(SubjectId::parse("role:auditor/admin").is_err());
+    fn group_subjects_reject_empty_or_unsafe_names() {
+        assert!(SubjectId::parse("group:").is_err());
+        assert!(SubjectId::parse("group:Auditor").is_err());
+        assert!(SubjectId::parse("group:auditor/admin").is_err());
+        assert!(SubjectId::parse("role:member").is_err());
     }
 }

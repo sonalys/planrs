@@ -1,7 +1,7 @@
 //! WebAssembly bindings for [`planrs_auth`].
 
 use planrs_api::DocumentId;
-use planrs_auth::{AUTH_MODEL, AccessControl, AccessRelation, DocumentMeta, Role};
+use planrs_auth::{AUTH_MODEL, AccessControl, AccessRelation, DocumentMeta, Principal};
 use wasm_bindgen::prelude::*;
 
 use crate::js_error;
@@ -19,13 +19,22 @@ pub struct WasmAccessControl {
 #[wasm_bindgen]
 impl WasmAccessControl {
     #[wasm_bindgen(constructor)]
-    pub fn new(role: &str, relations_json: &str, documents_json: &str) -> Result<Self, JsValue> {
+    pub fn new(
+        groups_json: &str,
+        relations_json: &str,
+        documents_json: &str,
+    ) -> Result<Self, JsValue> {
+        let groups: Option<Vec<String>> = serde_json::from_str(groups_json).map_err(js_error)?;
         let relations: Vec<AccessRelation> =
             serde_json::from_str(relations_json).map_err(js_error)?;
         let documents: Vec<DocumentMeta> =
             serde_json::from_str(documents_json).map_err(js_error)?;
+        let principal = match groups {
+            Some(groups) => Principal::authenticated(groups),
+            None => Principal::Public,
+        };
         Ok(Self {
-            inner: AccessControl::new(Role::parse(role), relations, documents),
+            inner: AccessControl::for_principal(principal, relations, documents),
         })
     }
 

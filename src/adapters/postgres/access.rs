@@ -164,7 +164,7 @@ impl AccessRepository for PostgresRepository {
              WHERE object_type = 'folder' \
                AND (object_id = $1 OR object_id LIKE $1 || '/%') \
                AND subject_id <> '*' \
-               AND subject_id NOT LIKE 'role:%' \
+               AND subject_id NOT LIKE 'group:%' \
                AND relation IN ('viewer', 'editor') \
              ORDER BY subject_id ASC",
         )

@@ -25,7 +25,7 @@ use std::sync::Arc;
 pub(super) struct AuthenticatedUser {
     pub user_id: UserId,
     pub username: String,
-    pub role: String,
+    pub groups: Vec<String>,
 }
 
 /// The session token a request carries in its cookie, if any.
@@ -173,7 +173,7 @@ pub(super) async fn recover_session(
                 extensions.insert(AuthenticatedUser {
                     user_id: user.id,
                     username: user.username,
-                    role: user.role,
+                    groups: user.groups,
                 });
                 extensions.insert(SessionHash(token_hash));
             }

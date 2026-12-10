@@ -41,13 +41,13 @@ export function documentMeta(
 }
 
 export function createDocumentAccessControl(
-  role: string,
+  groups: readonly string[] | null,
   relations: AccessRelation[],
   documents: DocumentMetaJson[],
 ): WasmAccessControl | null {
   try {
     return new WasmAccessControl(
-      role,
+      JSON.stringify(groups),
       JSON.stringify(relations),
       JSON.stringify(documents),
     )
@@ -57,7 +57,7 @@ export function createDocumentAccessControl(
 }
 
 export interface ReadableDocumentsContext {
-  role?: string
+  groups?: readonly string[] | null
   relations: AccessRelation[]
   /**
    * Whether `relations` came from a loaded authorization snapshot (including an

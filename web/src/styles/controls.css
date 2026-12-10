@@ -79,7 +79,7 @@ button.secondary {
   border-color: var(--border-strong);
 }
 
-button.secondary:hover:not(:disabled) {
+button.secondary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--hover);
 }
 

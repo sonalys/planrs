@@ -6,7 +6,7 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/client')>()
   return {
     ...actual,
-    api: { ...actual.api, listRoles: vi.fn(), createRole: vi.fn() },
+    api: { ...actual.api, listGroups: vi.fn(), createGroup: vi.fn() },
   }
 })
 
@@ -25,14 +25,14 @@ const bob = userId('0190a000-0000-7000-8000-000000000302')
 const carol = userId('0190a000-0000-7000-8000-000000000303')
 
 beforeEach(() => {
-  vi.mocked(api.listRoles).mockReset()
-  vi.mocked(api.createRole).mockReset()
-  vi.mocked(api.listRoles).mockImplementation(async () => membersState.roles)
+  vi.mocked(api.listGroups).mockReset()
+  vi.mocked(api.createGroup).mockReset()
+  vi.mocked(api.listGroups).mockImplementation(async () => membersState.groups)
   connectionState.networkOnline = true
-  membersState.roles = []
-  membersState.rolesError = ''
-  membersState.roleNotice = ''
-  membersState.roleBusy = null
+  membersState.groups = []
+  membersState.groupsError = ''
+  membersState.groupNotice = ''
+  membersState.groupBusy = null
   authState.authMethods = { password: true, oidc: null }
   localStorage.removeItem(STORAGE_KEY)
   document.head.innerHTML = '<meta name="color-scheme" content="light dark" />'
@@ -61,7 +61,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     onRemoveUser: vi.fn(),
   }
   render(SettingsPage, {
-    session: { user_id: alice, username: 'alice', role: 'admin' },
+    session: { user_id: alice, username: 'alice', groups: ['admin'] },
     isAdmin: false,
     networkOnline: true,
     displayUsername: () => 'alice',
@@ -76,8 +76,8 @@ function setup(overrides: Record<string, unknown> = {}) {
     offlineStorageError: '',
     offlineStorageNotice: '',
     offlineStorageRows: [],
-    roles: [],
-    inviteRoleDraft: 'member',
+    groups: [],
+    inviteGroupsDraft: ['member'],
     inviteUsernameDraft: '',
     pinInviteUsername: false,
     creatingInvitation: false,
@@ -169,7 +169,7 @@ describe('SettingsPage', () => {
     const member: UserSummary = {
       id: alice,
       username: 'alice',
-      role: 'admin',
+      groups: ['admin'],
     }
     const { onStartUserEdit } = setup({
       settingsTab: 'users',
@@ -190,7 +190,7 @@ describe('SettingsPage', () => {
       session: {
         user_id: alice,
         username: 'alice',
-        role: 'admin',
+        groups: ['admin'],
         first_name: 'Alice',
         last_name: 'Liddell',
         avatar_url: 'https://id.example/alice.png',
@@ -220,7 +220,7 @@ describe('SettingsPage', () => {
     const named: UserSummary = {
       id: alice,
       username: 'alice',
-      role: 'admin',
+      groups: ['admin'],
       first_name: 'Alice',
       last_name: 'Liddell',
       avatar_url: 'https://id.example/alice.png',
@@ -228,8 +228,13 @@ describe('SettingsPage', () => {
     setup({
       settingsTab: 'users',
       isAdmin: true,
-      managedUsers: [named, { id: bob, username: 'bob', role: 'member' }],
-      editingUser: { id: alice, username: 'alice', password: '', role: 'admin' },
+      managedUsers: [named, { id: bob, username: 'bob', groups: ['member'] }],
+      editingUser: {
+        id: alice,
+        username: 'alice',
+        password: '',
+        groups: ['admin'],
+      },
     })
 
     const [aliceRow, bobRow] = within(
@@ -264,84 +269,93 @@ describe('SettingsPage', () => {
     expect(screen.getByText(/signing in with Pocket ID/)).toBeVisible()
   })
 
-  // FR-MEMBER-007, FR-ACCESS-005
-  it('marks members of any administering role as administrators', () => {
+  // FR-MEMBER-007, FR-MEMBER-012, FR-ACCESS-005
+  it('shows all groups for each member and accents only the built-in admin group', () => {
     setup({
       settingsTab: 'users',
       isAdmin: true,
-      roles: [{ name: 'steward', is_admin: true, builtin: false }],
+      groups: [{ name: 'engineering', builtin: false }],
       managedUsers: [
-        { id: bob, username: 'bob', role: 'steward' },
-        { id: carol, username: 'carol', role: 'member' },
+        { id: bob, username: 'bob', groups: ['admin', 'engineering'] },
+        { id: carol, username: 'carol', groups: ['member', 'engineering'] },
       ],
     })
 
     const [bobRow, carolRow] = within(
       document.querySelector('.user-list') as HTMLElement,
     ).getAllByRole('listitem')
-    expect(bobRow.querySelector('.role-badge')).toHaveClass('admin')
-    expect(carolRow.querySelector('.role-badge')).not.toHaveClass('admin')
+    const bobBadges = bobRow.querySelectorAll('.group-badge')
+    expect(bobBadges).toHaveLength(2)
+    expect(bobBadges[0]).toHaveClass('admin')
+    expect(bobBadges[0]).toHaveTextContent('Admin')
+    expect(bobBadges[1]).not.toHaveClass('admin')
+    expect(bobBadges[1]).toHaveTextContent('Engineering')
+    const carolBadges = carolRow.querySelectorAll('.group-badge')
+    expect(carolBadges).toHaveLength(2)
+    expect(carolBadges[0]).not.toHaveClass('admin')
+    expect(carolBadges[1]).not.toHaveClass('admin')
   })
 
-  // FR-MEMBER-011
-  it('lists the roles in the members tab with the members holding each', () => {
+  // FR-MEMBER-011, FR-MEMBER-012
+  it('lists groups in the members tab with multi-group member counts and tooltip delete blockers', () => {
     setup({
       settingsTab: 'users',
       isAdmin: true,
-      roles: [
-        { name: 'admin', is_admin: true, builtin: true },
-        { name: 'member', is_admin: false, builtin: true },
-        { name: 'editors', is_admin: false, builtin: false },
-        { name: 'guests', is_admin: false, builtin: false },
+      groups: [
+        { name: 'admin', builtin: true },
+        { name: 'member', builtin: true },
+        { name: 'editors', builtin: false },
+        { name: 'guests', builtin: false },
       ],
       managedUsers: [
-        { id: alice, username: 'alice', role: 'admin' },
-        { id: bob, username: 'bob', role: 'member' },
-        { id: carol, username: 'carol', role: 'editors' },
+        { id: alice, username: 'alice', groups: ['admin', 'editors'] },
+        { id: bob, username: 'bob', groups: ['member'] },
+        { id: carol, username: 'carol', groups: ['editors'] },
       ],
     })
 
-    const roles = screen.getByRole('list', { name: 'Roles' })
-    expect(within(roles).getAllByText('1 user')).toHaveLength(3)
-    expect(within(roles).getByText('0 users')).toBeVisible()
+    const groups = screen.getByRole('list', { name: 'Groups' })
+    expect(within(groups).getAllByText('1 user')).toHaveLength(2)
+    expect(within(groups).getByText('2 users')).toBeVisible()
+    expect(within(groups).getByText('0 users')).toBeVisible()
     expect(
-      screen.getByRole('button', { name: 'Delete the editors role' }),
+      screen.getByRole('button', { name: 'Delete the editors group' }),
     ).toHaveAccessibleDescription(
-      'Held by 1 user; move them to another role first.',
+      'Held by 2 users; remove them from this group first.',
     )
     expect(
-      screen.getByRole('button', { name: 'Delete the guests role' }),
-    ).toBeEnabled()
+      screen.getByRole('button', { name: 'Delete the guests group' }),
+    ).not.toHaveAttribute('aria-disabled')
   })
 
   // FR-MEMBER-008, FR-MEMBER-011
-  it("shows the server's refusal of a new role", async () => {
+  it("shows the server's refusal of a new group", async () => {
     const user = userEvent.setup()
-    vi.mocked(api.createRole).mockRejectedValue(
-      new ApiError(409, 'Role already exists'),
+    vi.mocked(api.createGroup).mockRejectedValue(
+      new ApiError(409, 'Group already exists'),
     )
     setup({ settingsTab: 'users', isAdmin: true })
 
-    await user.type(screen.getByLabelText('New role'), 'reviewers')
-    await user.click(screen.getByRole('button', { name: 'Create role' }))
-    expect(api.createRole).toHaveBeenCalledWith('reviewers', false)
+    await user.type(screen.getByLabelText('New group'), 'reviewers')
+    await user.click(screen.getByRole('button', { name: 'Create group' }))
+    expect(api.createGroup).toHaveBeenCalledWith('reviewers')
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Role already exists',
+      'Group already exists',
     )
-    expect(screen.getByLabelText('New role')).toHaveValue('reviewers')
+    expect(screen.getByLabelText('New group')).toHaveValue('reviewers')
   })
 
   // FR-MEMBER-008
-  it('refuses an invalid role name before asking the server', async () => {
+  it('refuses an invalid group name before asking the server', async () => {
     const user = userEvent.setup()
     setup({ settingsTab: 'users', isAdmin: true })
 
-    await user.type(screen.getByLabelText('New role'), 'Big Team')
-    await user.click(screen.getByRole('button', { name: 'Create role' }))
+    await user.type(screen.getByLabelText('New group'), 'Big Team')
+    await user.click(screen.getByRole('button', { name: 'Create group' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Use lowercase letters, numbers, hyphens, and underscores.',
     )
-    expect(api.createRole).not.toHaveBeenCalled()
+    expect(api.createGroup).not.toHaveBeenCalled()
   })
 
   // FR-ASSISTIVE-016

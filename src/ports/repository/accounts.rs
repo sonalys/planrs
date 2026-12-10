@@ -1,59 +1,84 @@
-//! Persistence ports and DTOs for accounts, roles, onboarding, invitations,
+//! Persistence ports and DTOs for accounts, groups, onboarding, invitations,
 //! and sessions.
 
 use chrono::{DateTime, Utc};
 
 use super::{InvitationId, RepositoryResult, UserId};
 
-/// A role and whether its level administers the workspace. The level is one
-/// relation from `role:<name>` to the workspace system resource, `admin` or
-/// `member` (`FR-WORKSPACE-006`, DR-0039); `is_admin` is read from it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct RoleSummary {
-    pub name: String,
-    pub is_admin: bool,
+/// Canonicalizes a list of workspace group names: trims whitespace, drops
+/// empty entries, sorts alphabetically, and removes duplicates (`DR-0094`).
+pub fn normalize_groups<I, S>(groups: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut normalized = groups
+        .into_iter()
+        .map(|group| group.as_ref().trim().to_string())
+        .filter(|group| !group.is_empty())
+        .collect::<Vec<_>>();
+    normalized.sort();
+    normalized.dedup();
+    normalized
 }
 
-/// What deleting a role did (`FR-MEMBER-010`).
+/// Whether `name` is one of the two built-in workspace groups (`admin`,
+/// `member`) that cannot be deleted (`FR-WORKSPACE-006`, `FR-MEMBER-010`).
+pub fn is_builtin_group(name: &str) -> bool {
+    matches!(name, crate::auth::ADMIN_GROUP | crate::auth::MEMBER_GROUP)
+}
+
+/// A workspace group (`FR-WORKSPACE-006`, `FR-MEMBER-008`, DR-0094).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct GroupSummary {
+    pub name: String,
+    pub builtin: bool,
+}
+
+impl GroupSummary {
+    pub fn new(name: impl Into<String>) -> Self {
+        let name = name.into();
+        let builtin = is_builtin_group(&name);
+        Self { name, builtin }
+    }
+}
+
+/// What deleting a group did (`FR-MEMBER-010`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RoleDeletion {
+pub enum GroupDeletion {
     Deleted,
     NotFound,
-    /// A live account or an active invitation still holds the role.
+    /// A live account or an active invitation still holds the group.
     InUse,
 }
 
 #[async_trait::async_trait]
 pub trait UserRepository: Sync + Send {
     async fn create_user(&self, user: &User) -> RepositoryResult<()>;
-    /// Idempotently makes a workspace role available at the given level, for
-    /// startup seeding: it sets the level without the last-administrator
-    /// check.
-    async fn ensure_role(&self, name: &str, is_admin: bool) -> RepositoryResult<()>;
-    async fn list_roles(&self) -> RepositoryResult<Vec<RoleSummary>>;
-    /// Creates a role at the given level. Returns `false`, changing nothing,
-    /// when a role of that name exists (`FR-MEMBER-008`, `FR-OIDC-034`).
-    async fn create_role(&self, name: &str, is_admin: bool) -> RepositoryResult<bool>;
-    /// Sets a role's level. Returns `false` for an unknown role. Fails with
-    /// [`super::RepositoryError::LastAdministrator`], writing nothing, when no
-    /// live account would be left whose role administers the workspace
-    /// (`FR-MEMBER-009`).
-    async fn set_role_level(&self, name: &str, is_admin: bool) -> RepositoryResult<bool>;
-    /// Deletes a role no live account and no active invitation holds, with
-    /// its level and every grant addressed to it; deleted accounts and past
-    /// invitations that named it name `member` instead (`FR-MEMBER-010`).
-    async fn delete_role(&self, name: &str) -> RepositoryResult<RoleDeletion>;
+    /// Idempotently makes a workspace group available for startup seeding.
+    /// For built-in `admin`, also ensures `group:admin` carries
+    /// `system:workspace#admin`.
+    async fn ensure_group(&self, name: &str) -> RepositoryResult<()>;
+    async fn list_groups(&self) -> RepositoryResult<Vec<GroupSummary>>;
+    /// Creates a non-admin custom group. Returns `false`, changing nothing,
+    /// when a group of that name already exists (`FR-MEMBER-008`,
+    /// `FR-OIDC-034`).
+    async fn create_group(&self, name: &str) -> RepositoryResult<bool>;
+    /// Deletes a group no live account and no active invitation holds, along
+    /// with every grant addressed to `group:<name>`; deleted accounts and past
+    /// invitations that held only this group receive `member` instead
+    /// (`FR-MEMBER-010`).
+    async fn delete_group(&self, name: &str) -> RepositoryResult<GroupDeletion>;
     async fn get_user_by_username(&self, username: &str) -> RepositoryResult<Option<User>>;
     async fn get_user_by_id(&self, id: UserId) -> RepositoryResult<Option<User>>;
     async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>>;
-    /// Writes the account's username and role.
+    /// Writes the account's username and group memberships.
     ///
     /// Fails with [`super::RepositoryError::LastAdministrator`], writing
-    /// nothing, when the change would leave no live account whose role
-    /// administers the workspace (`RoleSummary::is_admin`). The check and the
-    /// write are one unit, and changes that can affect administrators are
-    /// serialized, so two administrators demoting each other cannot both
-    /// succeed.
+    /// nothing, when the change would leave no live account holding the
+    /// built-in `admin` group. The check and the write are one unit, and
+    /// changes that can affect administrators are serialized, so two
+    /// administrators removing each other from `admin` cannot both succeed.
     ///
     /// The password is not part of it: it changes only through
     /// [`SessionRepository::change_password`], so a write based on an older
@@ -111,7 +136,7 @@ pub trait OnboardingRepository: Sync + Send {
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Invitation {
     pub id: InvitationId,
-    pub role: String,
+    pub groups: Vec<String>,
     pub username: Option<String>,
     pub username_pinned: bool,
     pub created_by: UserId,
@@ -138,7 +163,7 @@ pub trait InvitationRepository: Sync + Send {
         &self,
         id: InvitationId,
         code_hash: &str,
-        role: &str,
+        groups: &[String],
         username: Option<&str>,
         username_pinned: bool,
         created_by: UserId,
@@ -207,7 +232,7 @@ pub struct User {
     pub id: UserId,
     pub username: String,
     pub password_hash: String,
-    pub role: String,
+    pub groups: Vec<String>,
     pub profile: UserProfile,
 }
 
@@ -224,7 +249,7 @@ pub struct UserProfile {
 pub struct UserSummary {
     pub id: UserId,
     pub username: String,
-    pub role: String,
+    pub groups: Vec<String>,
     /// Read-only here: `update_user` never writes it.
     #[serde(flatten)]
     pub profile: UserProfile,
@@ -238,7 +263,7 @@ impl User {
             id: UserId::new(),
             username,
             password_hash,
-            role: "member".to_string(),
+            groups: vec![crate::auth::MEMBER_GROUP.to_string()],
             profile: UserProfile::default(),
         }
     }
@@ -248,15 +273,26 @@ impl User {
         UserSummary {
             id: self.id,
             username: self.username.clone(),
-            role: self.role.clone(),
+            groups: self.groups.clone(),
             profile: self.profile.clone(),
         }
     }
 
     #[must_use]
-    pub fn with_role(mut self, role: &str) -> Self {
-        self.role = role.to_string();
+    pub fn with_groups<I, S>(mut self, groups: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.groups = normalize_groups(groups);
         self
+    }
+
+    /// Compatibility helper for untouched plugin test modules.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_role(self, role: &str) -> Self {
+        self.with_groups([role])
     }
 
     #[must_use]

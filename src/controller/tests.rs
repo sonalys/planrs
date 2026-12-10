@@ -81,7 +81,6 @@ use crate::{
             InMemoryUserRepository,
         },
     },
-    auth::Role,
     crdt::{SectionType, SetSection},
     ports::repository::{
         AccessRepository, DocumentId, DocumentRepository, DocumentSummary, SessionRepository,
@@ -255,7 +254,7 @@ pub(super) fn test_state_with_plugins(
     plugins: Option<Arc<crate::services::plugins::Plugins>>,
 ) -> Arc<AppState> {
     let users = Arc::new(InMemoryUserRepository::new());
-    // Role levels written through the users fake reach access checks.
+    // Group grants written through the users fake reach access checks.
     let access = Arc::new(InMemoryAccessRepository::sharing(&users));
     Arc::new(AppState::new(Dependencies {
         user_repository: users.clone(),
@@ -331,8 +330,9 @@ impl TestServer {
         }
     }
 
-    async fn session(&self, username: &str, role: &str) -> (UserId, String) {
-        let user = test_user(username.to_string(), &format!("{username}-password")).with_role(role);
+    async fn session(&self, username: &str, group: &str) -> (UserId, String) {
+        let user =
+            test_user(username.to_string(), &format!("{username}-password")).with_groups([group]);
         self.state
             .dependencies
             .user_repository
@@ -346,7 +346,7 @@ impl TestServer {
             .create_session(&hash_session_token(&token), user.id, &user.password_hash)
             .await
             .unwrap();
-        if role == "admin" {
+        if group == "admin" {
             grant_admin_relations(&self.state).await;
         }
         (user.id, token)
@@ -396,19 +396,11 @@ impl TestServer {
 }
 
 fn member_principal(user_id: UserId) -> AccessPrincipal {
-    AccessPrincipal::new(
-        SubjectId::user(user_id),
-        Role::Member,
-        Role::Member.as_str().to_string(),
-    )
+    AccessPrincipal::authenticated(SubjectId::user(user_id), vec!["member".to_string()])
 }
 
 fn admin_principal(user_id: UserId) -> AccessPrincipal {
-    AccessPrincipal::new(
-        SubjectId::user(user_id),
-        Role::Admin,
-        Role::Admin.as_str().to_string(),
-    )
+    AccessPrincipal::authenticated(SubjectId::user(user_id), vec!["admin".to_string()])
 }
 
 #[expect(
@@ -418,12 +410,12 @@ fn admin_principal(user_id: UserId) -> AccessPrincipal {
 fn authenticated(
     user_id: UserId,
     username: &str,
-    role: &str,
+    group: &str,
 ) -> Option<Extension<AuthenticatedUser>> {
     Some(Extension(AuthenticatedUser {
         user_id,
         username: username.to_string(),
-        role: role.to_string(),
+        groups: vec![group.to_string()],
     }))
 }
 

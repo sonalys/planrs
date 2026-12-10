@@ -4,11 +4,12 @@ import { linkPreviewFromAnswer, type LinkPreview } from '@/lib/models/page/link'
 import type {
   AuthMethods,
   CreatedInvitation,
+  GroupSummary,
   InvitationDetails,
   InvitationSummary,
-  RoleSummary,
   UserSummary,
 } from '@/lib/models/types'
+import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 
 export class ApiError extends Error {
   readonly status: number
@@ -48,14 +49,29 @@ async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
  * Remaining REST surface: login and user administration. All workspace
  * data, document mutations, activity, history, and relations use `/api/graphql`.
  */
-function parseUserSummary(value: Omit<UserSummary, 'id'> & { id: string }): UserSummary {
-  return { ...value, id: userId(value.id) }
+function parseGroups(value: unknown): string[] {
+  if (!Array.isArray(value)) return [MEMBER_GROUP]
+  const valid = sortGroups(
+    value.filter((entry): entry is string => typeof entry === 'string'),
+  )
+  return valid.length > 0 ? valid : [MEMBER_GROUP]
+}
+
+function parseUserSummary(
+  value: Omit<UserSummary, 'id' | 'groups'> & { id: string; groups?: string[] },
+): UserSummary {
+  return {
+    ...value,
+    id: userId(value.id),
+    groups: parseGroups(value.groups),
+  }
 }
 
 function parseCreatedInvitation(value: {
-  invitation: Omit<InvitationSummary, 'created_by' | 'used_by'> & {
+  invitation: Omit<InvitationSummary, 'created_by' | 'used_by' | 'groups'> & {
     created_by: string
     used_by: string | null
+    groups?: string[]
   }
   code: string
 }): CreatedInvitation {
@@ -63,6 +79,7 @@ function parseCreatedInvitation(value: {
     code: value.code,
     invitation: {
       ...value.invitation,
+      groups: parseGroups(value.invitation.groups),
       created_by: userId(value.invitation.created_by),
       used_by: value.invitation.used_by
         ? userId(value.invitation.used_by)
@@ -71,26 +88,28 @@ function parseCreatedInvitation(value: {
   }
 }
 
-function parseInvitation(value: {
-  id: string
-  created_by: string
-  used_by: string | null
-} & Omit<InvitationSummary, 'id' | 'created_by' | 'used_by'>): InvitationSummary {
+function parseInvitation(
+  value: {
+    id: string
+    created_by: string
+    used_by: string | null
+    groups?: string[]
+  } & Omit<InvitationSummary, 'id' | 'created_by' | 'used_by' | 'groups'>,
+): InvitationSummary {
   return {
     ...value,
     id: value.id,
+    groups: parseGroups(value.groups),
     created_by: userId(value.created_by),
     used_by: value.used_by ? userId(value.used_by) : null,
   }
 }
 
-type RolePayload = Omit<RoleSummary, 'builtin'> & { builtin?: boolean }
+type GroupPayload = Omit<GroupSummary, 'builtin'> & { builtin?: boolean }
 
-/** A server role; an older server omits `builtin`, so infer it from the name. */
-function parseRole(value: RolePayload): RoleSummary {
+function parseGroup(value: GroupPayload): GroupSummary {
   return {
     name: value.name,
-    is_admin: value.is_admin === true,
     builtin:
       typeof value.builtin === 'boolean'
         ? value.builtin
@@ -98,8 +117,8 @@ function parseRole(value: RolePayload): RoleSummary {
   }
 }
 
-function rolePath(name: string): string {
-  return `/api/roles/${encodeURIComponent(name)}`
+function groupPath(name: string): string {
+  return `/api/groups/${encodeURIComponent(name)}`
 }
 
 /** A stored blob as the upload answers it (FR-BLOB-001). */
@@ -337,44 +356,35 @@ export const api = {
     return users.map(parseUserSummary)
   },
 
-  async listRoles(): Promise<RoleSummary[]> {
-    const roles = await jsonRequest<RolePayload[]>('/api/roles')
-    return roles.map(parseRole)
+  async listGroups(): Promise<GroupSummary[]> {
+    const groups = await jsonRequest<GroupPayload[]>('/api/groups')
+    return groups.map(parseGroup)
   },
 
-  /** Creates a role at level `admin` or `member` (FR-MEMBER-008). */
-  async createRole(name: string, isAdmin: boolean): Promise<RoleSummary> {
-    const role = await jsonRequest<RolePayload>('/api/roles', {
+  /** Creates a custom group (FR-MEMBER-008). */
+  async createGroup(name: string): Promise<GroupSummary> {
+    const group = await jsonRequest<GroupPayload>('/api/groups', {
       method: 'POST',
-      body: JSON.stringify({ name, is_admin: isAdmin }),
+      body: JSON.stringify({ name }),
     })
-    return parseRole(role)
+    return parseGroup(group)
   },
 
-  /** Changes the level of a role that is not built in (FR-MEMBER-009). */
-  async updateRole(name: string, isAdmin: boolean): Promise<RoleSummary> {
-    const role = await jsonRequest<RolePayload>(rolePath(name), {
-      method: 'PATCH',
-      body: JSON.stringify({ is_admin: isAdmin }),
-    })
-    return parseRole(role)
-  },
-
-  /** Deletes a role nobody holds (FR-MEMBER-010). */
-  async deleteRole(name: string): Promise<void> {
-    await jsonRequest<null>(rolePath(name), { method: 'DELETE' })
+  /** Deletes a custom group nobody holds (FR-MEMBER-010). */
+  async deleteGroup(name: string): Promise<void> {
+    await jsonRequest<null>(groupPath(name), { method: 'DELETE' })
   },
 
   async createUser(
     username: string,
     password: string,
-    role: string = 'member',
+    groups: string[] = [MEMBER_GROUP],
   ): Promise<UserSummary> {
     const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
       '/api/users',
       {
         method: 'POST',
-        body: JSON.stringify({ username, password, role }),
+        body: JSON.stringify({ username, password, groups }),
       },
     )
     return parseUserSummary(user)
@@ -382,7 +392,7 @@ export const api = {
 
   async updateUser(
     id: UserId,
-    updates: { username?: string; password?: string; role?: string },
+    updates: { username?: string; password?: string; groups?: string[] },
   ): Promise<UserSummary> {
     const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
       `/api/users/${encodeURIComponent(id)}`,
@@ -416,20 +426,21 @@ export const api = {
   },
 
   async createInvitation(
-    role: string,
+    groups: string[],
     username: string | null = null,
     pinUsername = false,
   ): Promise<CreatedInvitation> {
     const created = await jsonRequest<{
-      invitation: Omit<InvitationSummary, 'created_by' | 'used_by'> & {
+      invitation: Omit<InvitationSummary, 'created_by' | 'used_by' | 'groups'> & {
         created_by: string
         used_by: string | null
+        groups?: string[]
       }
       code: string
     }>('/api/invitations', {
       method: 'POST',
       body: JSON.stringify({
-        role,
+        groups,
         username: username?.trim() || null,
         pin_username: pinUsername,
       }),
@@ -466,9 +477,13 @@ export const api = {
   },
 
   async getInvitation(code: string): Promise<InvitationDetails> {
-    return jsonRequest<InvitationDetails>(
-      `/api/invitations/code/${encodeURIComponent(code)}`,
-    )
+    const details = await jsonRequest<
+      Omit<InvitationDetails, 'groups'> & { groups?: string[] }
+    >(`/api/invitations/code/${encodeURIComponent(code)}`)
+    return {
+      ...details,
+      groups: parseGroups(details.groups),
+    }
   },
 
   async acceptInvitation(

@@ -19,7 +19,6 @@ use super::router::AppState;
 use super::session::AuthenticatedUser;
 use super::ws_session::{Persisted, publish_outcome};
 use crate::{
-    auth::Role,
     crdt::{AutomationResult, AutomationRun},
     ports::repository::{DocumentId, DueAutomation, RepositoryResult, ScheduledRun, SubjectId},
     services::plugins::{
@@ -203,7 +202,7 @@ enum AuthorAccess {
 }
 
 /// The author's access to the document, decided as for any write of theirs:
-/// a live account, with their role, and a grant to write the document
+/// a live account, with their groups, and a grant to write the document
 /// (`FR-AUTO-020`, `FR-AUTO-022`).
 async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResult<AuthorAccess> {
     let Some(author) = state
@@ -216,11 +215,7 @@ async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResul
             "The member who saved this automation no longer has an account",
         ));
     };
-    let principal = AccessPrincipal::new(
-        SubjectId::user(author.id),
-        Role::parse(&author.role),
-        author.role,
-    );
+    let principal = AccessPrincipal::authenticated(SubjectId::user(author.id), author.groups);
     Ok(
         match document_access_by_id(state, &principal, due.document_id).await? {
             None => AuthorAccess::DocumentGone,

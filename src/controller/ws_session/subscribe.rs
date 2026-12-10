@@ -46,8 +46,7 @@ pub(super) fn spawn_access_task(
     events_tx: tokio::sync::mpsc::Sender<HubEvent>,
 ) -> tokio::task::JoinHandle<()> {
     let access_subject = principal.subject_id.clone();
-    let access_role = principal.role;
-    let access_role_name = principal.role_name.clone();
+    let access_principal = principal.auth_principal();
     tokio::spawn(async move {
         loop {
             match access_events.recv().await {
@@ -80,7 +79,7 @@ pub(super) fn spawn_access_task(
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     // A revocation may have been among the dropped events:
                     // end the connection unless its session still resolves
-                    // to the same account in the same role.
+                    // to the same account with the same groups.
                     if let Some(SessionHash(hash)) = &session {
                         let current = state
                             .dependencies
@@ -89,7 +88,9 @@ pub(super) fn spawn_access_task(
                             .await;
                         let unchanged = matches!(
                             &current,
-                            Ok(Some(user)) if user.role == access_role_name
+                            Ok(Some(user))
+                                if crate::auth::Principal::authenticated(user.groups.clone())
+                                    == access_principal
                         );
                         if !unchanged {
                             let _ = events_tx.send(HubEvent::Revoked).await;
@@ -99,24 +100,20 @@ pub(super) fn spawn_access_task(
                     // The relay fell behind and dropped snapshots, so read
                     // the current relations. When that fails, send nothing:
                     // an empty list would tell the client it lost all access.
-                    let relations = match effective_relations_for(
-                        &state,
-                        &access_subject,
-                        access_role,
-                        &access_role_name,
-                    )
-                    .await
-                    {
-                        Ok(relations) => relations,
-                        Err(error) => {
-                            tracing::error!(
-                                error = &error as &dyn std::error::Error,
-                                subject_id = %access_subject,
-                                "Failed to reload relations after a lagged access relay"
-                            );
-                            continue;
-                        }
-                    };
+                    let relations =
+                        match effective_relations_for(&state, &access_subject, &access_principal)
+                            .await
+                        {
+                            Ok(relations) => relations,
+                            Err(error) => {
+                                tracing::error!(
+                                    error = &error as &dyn std::error::Error,
+                                    subject_id = %access_subject,
+                                    "Failed to reload relations after a lagged access relay"
+                                );
+                                continue;
+                            }
+                        };
                     if events_tx
                         .send(HubEvent::AccessChanged {
                             document_id: None,

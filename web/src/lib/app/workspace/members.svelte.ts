@@ -6,21 +6,28 @@ import { errorText } from '@/lib/api/wasm'
 import type {
   ActivityPerson,
   CreatedInvitation,
+  GroupSummary,
   InvitationSummary,
-  RoleSummary,
   UserDirectoryEntry,
   UserSummary,
 } from '@/lib/models/types'
 import {
-  type RoleAction,
+  ADMIN_GROUP,
+  formatGroupList,
+  type GroupAction,
+  hasAdminGroup,
+  MEMBER_GROUP,
   replaceDirectoryUser,
   replaceManagedUser,
+  sameGroupSet,
+  sortGroups,
   updatedProfile,
   type UserEditState,
   validUsername,
 } from '@/lib/models/workspace/users'
 import { invitationLink } from '@/lib/navigation/router'
 import { copyTextFallback } from '@/lib/utils/clipboard'
+import { refreshAccessRelations } from '@/lib/app/core/access.svelte'
 import {
   authState,
   handleUnauthorized,
@@ -50,8 +57,8 @@ class MembersState {
   )
   usersLoading = $state(false)
   usersError = $state('')
-  roles = $state<RoleSummary[]>([])
-  inviteRoleDraft = $state('member')
+  groups = $state<GroupSummary[]>([])
+  inviteGroupsDraft = $state<string[]>([MEMBER_GROUP])
   inviteUsernameDraft = $state('')
   pinInviteUsername = $state(false)
   creatingInvitation = $state(false)
@@ -64,10 +71,10 @@ class MembersState {
   createdInvitationLink = $state('')
   editingUser = $state<UserEditState | null>(null)
   savingUser = $state(false)
-  /** The role request in flight; every role action waits for it. */
-  roleBusy = $state<RoleAction | null>(null)
-  rolesError = $state('')
-  roleNotice = $state('')
+  /** The group request in flight; every group action waits for it. */
+  groupBusy = $state<GroupAction | null>(null)
+  groupsError = $state('')
+  groupNotice = $state('')
 }
 
 export const membersState = new MembersState()
@@ -169,14 +176,22 @@ function applyUserSummary(updated: UserSummary): void {
   )
   cacheJson('users', membersState.userDirectory)
   if (authState.session?.user_id === updated.id) {
+    const groupsChanged = !sameGroupSet(
+      authState.session.groups ?? [],
+      updated.groups,
+    )
     authState.session = {
       ...authState.session,
       username: updated.username,
+      groups: updated.groups,
       ...updatedProfile(updated, authState.session),
     }
     cacheJson('session', authState.session)
     updateLocalAuthIdentity()
     refreshCollaborationIdentity()
+    if (groupsChanged) {
+      void refreshAccessRelations(true)
+    }
   }
 }
 
@@ -238,7 +253,7 @@ export async function loadShareUsers(): Promise<void> {
       membersState.userDirectory.map((user) => ({
         id: user.id,
         username: user.username,
-        role: '',
+        groups: [],
         first_name: user.first_name ?? null,
         last_name: user.last_name ?? null,
         avatar_url: user.avatar_url ?? null,
@@ -265,15 +280,15 @@ export async function loadShareUsers(): Promise<void> {
       }
     }
     if (authState.isAdmin) {
-      // Admins may share with accounts that are not workspace members yet;
-      // merge the full user list in the background without blocking the
-      // dialog's first render.
+      // Admins may share with accounts or custom groups that are not yet
+      // reflected in the member directory; refresh both in the background.
       void api
         .listUsers()
         .then((users) => setManagedUsers(users))
         .catch(() => {
           // The GraphQL directory already rendered; keep it.
         })
+      void loadGroups()
     }
   } catch (error) {
     if (authState.isAdmin) {
@@ -296,32 +311,31 @@ export async function loadShareUsers(): Promise<void> {
   }
 }
 
-/// Show a role list and keep the invitation form on a role that still exists.
-function setRoles(next: RoleSummary[]): void {
-  membersState.roles = next
+/// Show a group list and keep the invitation form on groups that still exist.
+function setGroups(next: GroupSummary[]): void {
+  membersState.groups = next
   const available = new Set([
-    'admin',
-    'member',
-    ...membersState.roles.map((role) => role.name),
+    ADMIN_GROUP,
+    MEMBER_GROUP,
+    ...membersState.groups.map((group) => group.name),
   ])
-  if (!available.has(membersState.inviteRoleDraft)) {
-    membersState.inviteRoleDraft = available.has('member')
-      ? 'member'
-      : [...available][0]
-  }
+  const kept = sortGroups(
+    membersState.inviteGroupsDraft.filter((group) => available.has(group)),
+  )
+  membersState.inviteGroupsDraft = kept.length > 0 ? kept : [MEMBER_GROUP]
 }
 
-async function loadRoles(): Promise<void> {
+export async function loadGroups(): Promise<void> {
   if (!connectionState.networkOnline) return
   try {
-    setRoles(await api.listRoles())
+    setGroups(await api.listGroups())
   } catch (error) {
     if (handleUnauthorized(error)) {
       closeSettings()
       return
     }
-    // Role options fall back to admin/member; invitations still validate
-    // the role on the server.
+    // Group options fall back to admin/member; invitations still validate
+    // groups on the server.
   }
 }
 
@@ -348,54 +362,56 @@ async function loadInvitations(): Promise<void> {
 }
 
 export function loadMembers(): void {
-  void Promise.all([loadUsers(), loadRoles(), loadInvitations()])
+  void Promise.all([loadUsers(), loadGroups(), loadInvitations()])
 }
 
 /**
- * How many loaded members hold each role, for the settings role list
+ * How many loaded members belong to each group, for the settings group list
  * (FR-MEMBER-011).
  */
-export function roleMemberCounts(
+export function groupMemberCounts(
   users: readonly UserSummary[],
 ): Map<string, number> {
   const counts = new Map<string, number>()
   for (const user of users) {
-    counts.set(user.role, (counts.get(user.role) ?? 0) + 1)
+    for (const group of new Set(user.groups ?? [])) {
+      counts.set(group, (counts.get(group) ?? 0) + 1)
+    }
   }
   return counts
 }
 
-const ROLE_NAME_RULE =
+const GROUP_NAME_RULE =
   'Use lowercase letters, numbers, hyphens, and underscores.'
 
-/** Why the server would refuse a new role name, or `null` (FR-MEMBER-008). */
-function newRoleProblem(name: string): string | null {
-  if (name === '') return 'Enter a role name.'
-  if (!/^[a-z0-9_-]+$/.test(name)) return ROLE_NAME_RULE
+/** Why the server would refuse a new group name, or `null` (FR-MEMBER-008). */
+function newGroupProblem(name: string): string | null {
+  if (name === '') return 'Enter a group name.'
+  if (!/^[a-z0-9_-]+$/.test(name)) return GROUP_NAME_RULE
   if (name === 'public') return 'The name public is reserved.'
-  if (membersState.roles.some((role) => role.name === name)) {
-    return 'Role already exists.'
+  if (membersState.groups.some((group) => group.name === name)) {
+    return 'Group already exists.'
   }
   return null
 }
 
 /**
- * Run one role request at a time, online only, and show its rejection in the
- * role list. Resolves to whether the server accepted it.
+ * Run one group request at a time, online only, and show its rejection in the
+ * group list. Resolves to whether the server accepted it.
  */
-async function runRoleAction(
-  action: RoleAction,
+async function runGroupAction(
+  action: GroupAction,
   verb: string,
   request: () => Promise<void>,
 ): Promise<boolean> {
-  if (membersState.roleBusy) return false
-  membersState.roleNotice = ''
+  if (membersState.groupBusy) return false
+  membersState.groupNotice = ''
   if (!requireOnline(verb)) {
-    membersState.rolesError = `${verb} needs a connection.`
+    membersState.groupsError = `${verb} needs a connection.`
     return false
   }
-  membersState.roleBusy = action
-  membersState.rolesError = ''
+  membersState.groupBusy = action
+  membersState.groupsError = ''
   try {
     await request()
   } catch (error) {
@@ -403,88 +419,62 @@ async function runRoleAction(
       closeSettings()
       return false
     }
-    membersState.rolesError = isNetworkError(error)
+    membersState.groupsError = isNetworkError(error)
       ? `${verb} needs a connection.`
       : errorText(error)
     return false
   } finally {
-    membersState.roleBusy = null
+    membersState.groupBusy = null
   }
-  // The server's list may also hold roles single sign-on created meanwhile.
-  void loadRoles()
+  // The server's list may also hold groups single sign-on created meanwhile.
+  void loadGroups()
   return true
 }
 
-/** FR-MEMBER-008: resolves to whether the role was created. */
-export async function createRole(
-  rawName: string,
-  isAdmin: boolean,
-): Promise<boolean> {
+/** FR-MEMBER-008: resolves to whether the group was created. */
+export async function createGroup(rawName: string): Promise<boolean> {
   const name = rawName.trim()
-  const problem = newRoleProblem(name)
+  const problem = newGroupProblem(name)
   if (problem) {
-    membersState.roleNotice = ''
-    membersState.rolesError = problem
+    membersState.groupNotice = ''
+    membersState.groupsError = problem
     return false
   }
-  return runRoleAction({ kind: 'create', name }, 'Creating a role', async () => {
-    const created = await api.createRole(name, isAdmin)
-    setRoles([
-      ...membersState.roles.filter((role) => role.name !== created.name),
-      created,
-    ])
-    membersState.roleNotice = `Created the ${created.name} role.`
-  })
-}
-
-/** FR-MEMBER-009: switch a role that is not built in between the levels. */
-export async function setRoleLevel(
-  role: RoleSummary,
-  isAdmin: boolean,
-): Promise<void> {
-  if (role.builtin) {
-    membersState.rolesError = 'Built-in roles cannot be changed.'
-    return
-  }
-  if (role.is_admin === isAdmin) return
-  await runRoleAction(
-    { kind: 'level', name: role.name },
-    'Changing a role',
+  return runGroupAction(
+    { kind: 'create', name },
+    'Creating a group',
     async () => {
-      const updated = await api.updateRole(role.name, isAdmin)
-      setRoles(
-        membersState.roles.map((entry) =>
-          entry.name === updated.name ? updated : entry,
-        ),
-      )
-      membersState.roleNotice = updated.is_admin
-        ? `The ${updated.name} role now administers the workspace.`
-        : `The ${updated.name} role is now a member role.`
+      const created = await api.createGroup(name)
+      setGroups([
+        ...membersState.groups.filter((group) => group.name !== created.name),
+        created,
+      ])
+      membersState.groupNotice = `Created the ${created.name} group.`
     },
   )
 }
 
-/** FR-MEMBER-010: delete a role nobody holds, after a confirmation. */
-export function deleteRole(role: RoleSummary): void {
-  if (role.builtin) {
-    membersState.rolesError = 'Built-in roles cannot be deleted.'
+/** FR-MEMBER-010: delete a custom group nobody holds, after a confirmation. */
+export function deleteGroup(group: GroupSummary): void {
+  if (group.builtin) {
+    membersState.groupsError = 'Built-in groups cannot be deleted.'
     return
   }
   requestConfirm({
-    title: `Delete the ${role.name} role?`,
+    title: `Delete the ${group.name} group?`,
     message:
-      'Pages shared with this role lose that access. Removed members and past invitations that named it will name member instead.',
-    confirmLabel: 'Delete role',
+      'Pages shared with this group lose that access. Removed members and past invitations that only named it will keep member instead.',
+    confirmLabel: 'Delete group',
     action: async () => {
-      await runRoleAction(
-        { kind: 'delete', name: role.name },
-        'Deleting a role',
+      await runGroupAction(
+        { kind: 'delete', name: group.name },
+        'Deleting a group',
         async () => {
-          await api.deleteRole(role.name)
-          setRoles(
-            membersState.roles.filter((entry) => entry.name !== role.name),
+          await api.deleteGroup(group.name)
+          setGroups(
+            membersState.groups.filter((entry) => entry.name !== group.name),
           )
-          membersState.roleNotice = `Deleted the ${role.name} role.`
+          membersState.groupNotice = `Deleted the ${group.name} group.`
         },
       )
     },
@@ -498,6 +488,11 @@ export async function createInvitation(): Promise<void> {
   }
   if (!requireOnline('Creating an invitation')) {
     membersState.invitationsError = 'Creating an invitation needs a connection.'
+    return
+  }
+  const groups = sortGroups(membersState.inviteGroupsDraft)
+  if (groups.length === 0) {
+    membersState.invitationsError = 'Select at least one group.'
     return
   }
   const username = membersState.inviteUsernameDraft.trim()
@@ -516,7 +511,7 @@ export async function createInvitation(): Promise<void> {
   membersState.createdInvitationLink = ''
   try {
     const created = await api.createInvitation(
-      membersState.inviteRoleDraft,
+      groups,
       username === '' ? null : username,
       membersState.pinInviteUsername,
     )
@@ -529,7 +524,7 @@ export async function createInvitation(): Promise<void> {
     )
     membersState.invitationNotice = created.invitation.username
       ? `Invitation link ready with username ${created.invitation.username}.`
-      : `Invitation link ready for the ${created.invitation.role} role.`
+      : `Invitation link ready for ${formatGroupList(created.invitation.groups)}.`
     await loadInvitations()
   } catch (error) {
     if (handleUnauthorized(error)) {
@@ -559,7 +554,7 @@ export async function copyCreatedInvitation(): Promise<void> {
 
 export function cancelInvitation(invitation: InvitationSummary): void {
   requestConfirm({
-    title: `Cancel the ${invitation.role} invitation?`,
+    title: `Cancel the ${formatGroupList(invitation.groups)} invitation?`,
     message:
       'The link will stop working immediately. This cannot be undone; create a new link to invite someone.',
     confirmLabel: 'Cancel invitation',
@@ -617,7 +612,7 @@ export function startUserEdit(user: UserSummary): void {
     id: user.id,
     username: user.username,
     password: '',
-    role: user.role,
+    groups: sortGroups(user.groups),
   }
   membersState.usersError = ''
 }
@@ -635,6 +630,20 @@ export async function saveUserEdit(): Promise<void> {
     membersState.usersError = 'Username must not be empty.'
     return
   }
+  const groups = sortGroups(edit.groups)
+  if (groups.length === 0) {
+    membersState.usersError = 'Select at least one group.'
+    return
+  }
+  const existing = membersState.managedUsers.find((user) => user.id === edit.id)
+  if (
+    edit.id === authState.session?.user_id &&
+    hasAdminGroup(existing?.groups) &&
+    !hasAdminGroup(groups)
+  ) {
+    membersState.usersError = 'You cannot remove yourself from the admin group.'
+    return
+  }
   if (!requireOnline('Updating a user')) {
     membersState.usersError = 'Updating a user needs a connection.'
     return
@@ -642,14 +651,11 @@ export async function saveUserEdit(): Promise<void> {
   membersState.savingUser = true
   membersState.usersError = ''
   try {
-    const roleChange =
-      edit.id !== authState.session?.user_id &&
-      edit.role !==
-        membersState.managedUsers.find((user) => user.id === edit.id)?.role
+    const groupsChanged = !sameGroupSet(groups, existing?.groups ?? [])
     const updated = await api.updateUser(edit.id, {
       username,
       ...(edit.password !== '' ? { password: edit.password } : {}),
-      ...(roleChange ? { role: edit.role } : {}),
+      ...(groupsChanged ? { groups } : {}),
     })
     applyUserSummary(updated)
     if (authState.session?.user_id === updated.id && edit.password !== '') {

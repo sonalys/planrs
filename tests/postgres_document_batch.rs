@@ -480,7 +480,7 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 Some(page_update.clone()),
                 &[
                     (caller_subject.clone(), "owner"),
-                    (SubjectId::role("admin"), "editor"),
+                    (SubjectId::group("admin"), "editor"),
                     (SubjectId::public(), "viewer"),
                 ],
             ),
@@ -714,7 +714,7 @@ async fn batch_stores_documents_events_activity_and_relations() {
         let user = |id: UserId, relation: &str| (id.to_string(), relation.to_string());
         let mut page_relations = vec![
             user(caller, "owner"),
-            ("role:admin".to_string(), "editor".to_string()),
+            ("group:admin".to_string(), "editor".to_string()),
             ("*".to_string(), "viewer".to_string()),
         ];
         page_relations.sort();
@@ -1137,7 +1137,7 @@ async fn batch_of_five_hundred_operations() {
 async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
     with_database(|database| async move {
         let repository = &database.repository;
-        repository.ensure_role("member", false).await.unwrap();
+        repository.ensure_group("member").await.unwrap();
         let user = |name: &str| User::new(name.to_string(), "not-a-real-hash".to_string());
         let ada = user("ada");
         repository.create_user(&ada).await.unwrap();

@@ -52,7 +52,7 @@ describe('resolving a page the device does not know', () => {
     authState.session = {
       user_id: 'u-member' as UserId,
       username: 'member',
-      role: 'member',
+      groups: ['member'],
     }
     connectionState.networkOnline = true
     // The server cannot be reached; the device's copy has no such page.
@@ -93,7 +93,7 @@ describe('resolving a page the device does not know', () => {
     authState.session = {
       user_id: 'u-member' as UserId,
       username: 'member',
-      role: 'member',
+      groups: ['member'],
     }
     connectionState.networkOnline = true
     const remote = vi
@@ -136,7 +136,7 @@ describe('resolving a page the device does not know', () => {
     authState.session = {
       user_id: 'u-member' as UserId,
       username: 'member',
-      role: 'member',
+      groups: ['member'],
     }
     connectionState.networkOnline = true
     vi.spyOn(adapters.remote, 'getDocument').mockResolvedValue(null)

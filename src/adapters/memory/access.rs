@@ -19,9 +19,9 @@ pub struct InMemoryAccessRepository {
 }
 
 impl InMemoryAccessRepository {
-    /// An access repository over the same tuples as `users`, so role levels
-    /// written through the user repository reach access checks, as they do
-    /// in PostgreSQL's one `access_relations` table.
+    /// An access repository over the same tuples as `users`, so group admin
+    /// grants written through the user repository reach access checks, as they
+    /// do in PostgreSQL's one `access_relations` table.
     pub fn sharing(users: &InMemoryUserRepository) -> Self {
         Self {
             relations: users.relations.clone(),

@@ -71,7 +71,7 @@ describe('Topbar', () => {
       session: {
         user_id: '0190a000-0000-7000-8000-0000000000aa',
         username: 'admin',
-        role: 'admin',
+        groups: ['admin'],
       },
       pageCanWrite: true,
     })
@@ -99,7 +99,7 @@ describe('Topbar', () => {
       session: {
         user_id: '0190a000-0000-7000-8000-0000000000aa',
         username: 'guest',
-        role: 'viewer',
+        groups: ['member'],
       },
     })
     expect(screen.queryByRole('button', { name: 'Move to trash' })).toBeNull()

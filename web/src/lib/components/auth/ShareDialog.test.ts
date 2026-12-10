@@ -34,14 +34,14 @@ const PARENT = folderKey(
 )
 
 const users = [
-  { id: alice, username: 'alice', role: 'admin' },
-  { id: bob, username: 'bob', role: 'member' },
+  { id: alice, username: 'alice', groups: ['admin'] },
+  { id: bob, username: 'bob', groups: ['member'] },
 ]
 
 function setup(overrides: Record<string, unknown> = {}) {
   const callbacks = {
     onPublicChange: vi.fn(),
-    onRoleChange: vi.fn(),
+    onGroupChange: vi.fn(),
     onUserChange: vi.fn(),
     onOwnerChange: vi.fn(),
     onOpenUser: vi.fn(),
@@ -80,7 +80,7 @@ describe('ShareDialog', () => {
     })
 
     const bobSelect = screen.getByRole('combobox', {
-      name: 'Role for bob',
+      name: 'Access for bob',
     })
     expect(
       within(bobSelect).getByRole('option', {
@@ -100,7 +100,7 @@ describe('ShareDialog', () => {
       screen.getByRole('combobox', { name: 'General access' }),
     ).toBeInTheDocument()
     const bobSelect = screen.getByRole('combobox', {
-      name: 'Role for bob',
+      name: 'Access for bob',
     })
     expect(bobSelect).toHaveValue('editor')
     expect(screen.getByText('bob')).toBeInTheDocument()
@@ -201,7 +201,7 @@ describe('ShareDialog', () => {
           folderLabel: 'Workspace',
         },
         {
-          subject_id: 'role:member',
+          subject_id: 'group:member',
           relation: 'editor',
           folder: PROJECTS,
           folderLabel: 'Projects',
@@ -235,7 +235,7 @@ describe('ShareDialog', () => {
       screen.queryByText('Inherited from folders'),
     ).not.toBeInTheDocument()
     expect(screen.queryByText('From Workspace')).not.toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Role for bob' })).toHaveValue(
+    expect(screen.getByRole('combobox', { name: 'Access for bob' })).toHaveValue(
       'viewer',
     )
   })
@@ -278,7 +278,7 @@ describe('ShareDialog', () => {
     expect(onPublicChange).toHaveBeenCalledWith('viewer')
 
     await fireEvent.change(
-      screen.getByRole('combobox', { name: 'Role for bob' }),
+      screen.getByRole('combobox', { name: 'Access for bob' }),
       { target: { value: 'viewer' } },
     )
     expect(onUserChange).toHaveBeenCalledWith(bob, 'viewer')

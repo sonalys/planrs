@@ -1,6 +1,6 @@
 # planrs Product Specification
 
-Status: accepted (2026-12-09)
+Status: accepted (2026-12-10)
 
 Scope: product-wide actors, workspace lifecycle, access model, collaboration,
 offline guarantees, and deployment contract. Detailed feature behavior lives in
@@ -20,13 +20,15 @@ members or public links.
 - **Visitor** — unauthenticated; can complete setup, log in, or accept an
   invitation, but cannot read workspace content.
 - **Public link visitor** — unauthenticated holder of a public share link;
-  resolves to the synthetic `public` role and can only read explicitly granted
+  resolves to the synthetic public principal and can only read explicitly granted
   documents.
-- **Member** — authenticated non-administrator; can read the workspace index and
-  the documents and folders granted to them, and write where they hold `editor`
-  or `owner`.
-- **Admin** — authenticated workspace administrator; can manage users, roles,
-  and invitations, share any folder or document, and administer the workspace.
+- **Member** — authenticated non-administrator; belongs to one or more
+  non-admin groups (such as `member`), can read the workspace index and
+  the documents and folders granted to them or their groups, and write where
+  they hold `editor` or `owner`.
+- **Admin** — authenticated workspace administrator in the built-in `admin`
+  group; can manage users, groups, and invitations, share any folder or
+  document, and administer the workspace.
 - **System** — startup and background maintenance; acts without a user principal
   and is never used to bypass request authorization.
 
@@ -35,8 +37,8 @@ members or public links.
 | Capability | Requirements | Owning spec | Status |
 | --- | --- | --- | --- |
 | Workspace setup and identity | `FR-WORKSPACE`, `FR-AUTH` | this spec | accepted |
-| Membership, roles, invitations | `FR-MEMBER` | this spec | accepted |
-| Single sign-on, identity links, group-to-role sync | `FR-OIDC` | [`oidc.spec.md`](../../src/controller/oidc.spec.md) | implemented |
+| Membership, groups, invitations | `FR-MEMBER` | this spec | accepted |
+| Single sign-on, identity links, group sync | `FR-OIDC` | [`oidc.spec.md`](../../src/controller/oidc.spec.md) | implemented |
 | Member profile and own account | `FR-PROFILE` | [`UserProfile.spec.md`](../../web/src/lib/components/auth/UserProfile.spec.md) | implemented |
 | Documents, folders, and pages | `FR-DOC` | this spec; detailed spec pending | accepted |
 | Empty workspace and demo seed | `FR-SEED` | [`workspaceSeed.spec.md`](../../web/src/lib/app/workspace/workspaceSeed.spec.md) | implemented |
@@ -70,8 +72,8 @@ members or public links.
 - **FR-WORKSPACE-002** The first visitor shall create the administrator account
   through `POST /api/setup`; concurrent setup attempts shall create exactly one
   administrator.
-- **FR-WORKSPACE-003** Creating the first administrator shall give the `admin`
-  role its level, `admin` on the workspace (`FR-ACCESS-005`), before the
+- **FR-WORKSPACE-003** Creating the first administrator shall grant `group:admin`
+  the `admin` relation on the workspace (`FR-ACCESS-005`) before the
   account is stored, shall fail setup when it cannot, and shall create no
   documents; an administrator adds demo content from the client
   ([`workspaceSeed.spec.md`](../../web/src/lib/app/workspace/workspaceSeed.spec.md)).
@@ -80,10 +82,11 @@ members or public links.
 - **FR-WORKSPACE-005** Folder keys shall be UUID paths rooted at the workspace
   root; relation and folder-chain operations shall reject malformed or legacy
   keys.
-- **FR-WORKSPACE-006** Workspace roles shall be named rows, and each role's
-  level shall be exactly one relation from the role to the workspace system
-  object: `admin` or `member` (DR-0039); startup shall ensure the baseline
-  `admin` and `member` roles and their levels exist without duplicating them.
+- **FR-WORKSPACE-006** Workspace groups shall be named rows, with built-in
+  `admin` and `member` groups seeded idempotently at startup; built-in `admin`
+  shall be the only group that administers the workspace through the single
+  relation `group:admin` -> `system:workspace#admin`, while `member` and all
+  custom groups shall be non-admin groups (DR-0094).
 - **FR-WORKSPACE-007** Folder keys shall contain at most 25 UUID segments and
   shall be stored and queried without leading or trailing slashes; deeper
   folder keys shall be rejected by access checks, document placement, and
@@ -123,8 +126,8 @@ members or public links.
   invitation requests cannot stall other requests.
 - **FR-AUTH-010** When setup is already complete, a setup request shall be
   refused before any password is hashed or any data is written.
-- **FR-AUTH-011** When an account is removed, or its role or password
-  changes, the server shall end that account's open connections. A password
+- **FR-AUTH-011** When an account is removed, or its groups or password
+  change, the server shall end that account's open connections. A password
   change shall also invalidate that account's sessions. When users change
   their own password, the session they made the change with, and its
   connections, shall stay valid throughout.
@@ -160,16 +163,17 @@ members or public links.
   exposing the workspace user directory, and shall clear guest-resolved
   identities when leaving public mode.
 
-## Membership and roles
+## Membership and groups
 
 - **FR-MEMBER-001** Only administrators shall list, create, or delete users,
-  list roles, and create, list, revoke, or archive invitations; a user may
-  update their own profile, but only an administrator may change roles or
-  manage another user.
+  list, create, or delete groups, and create, list, revoke, or archive
+  invitations; a user may update their own profile, but only an administrator
+  may change group memberships or manage another user.
 - **FR-MEMBER-002** An invitation shall be single-use, expire seven days after
-  creation, carry an administrator-chosen role, and be revocable until used.
+  creation, carry one or more administrator-chosen groups (defaulting to
+  `["member"]`), and be revocable until used.
 - **FR-MEMBER-003** Accepting a valid invitation shall create the member with
-  the invited role and open an authenticated session.
+  all invited groups and open an authenticated session.
 - **FR-MEMBER-004** Archiving an invitation shall hide it from the active list
   without deleting its history; revoking shall cancel it before use.
 - **FR-MEMBER-005** Deleting a user shall be soft: the account, grants, document
@@ -177,27 +181,38 @@ members or public links.
   reusable, and the user shall disappear from listings and login.
 - **FR-MEMBER-006** A user shall not delete their own account, and the last
   remaining account shall not be deleted.
-- **FR-MEMBER-007** The last user whose role administers the workspace shall
-  not be removed or moved to a role that does not, whatever those roles are
-  named, also when several such changes are made at the same time. A role
-  administers the workspace when its level is `admin` (`FR-WORKSPACE-006`).
-- **FR-MEMBER-008** An administrator shall be able to create a role with a
-  name of lowercase letters, digits, `-`, and `_`, other than `public`, at
-  level `admin` or `member`; a name that is already a role shall be refused.
-- **FR-MEMBER-009** An administrator shall be able to change the level of a
-  role other than the built-in `admin` and `member`; a change that would leave
-  no live account whose role administers the workspace shall be refused
-  (`FR-MEMBER-007`), and the accounts holding the role shall get the new
-  access on their live connections.
-- **FR-MEMBER-010** An administrator shall be able to delete a role other than
-  `admin` and `member` that no live account and no active invitation holds;
-  deleting it shall remove its level and every grant addressed to it, and
-  deleted accounts and past invitations that named it shall name `member`
-  instead.
-- **FR-MEMBER-011** The settings members tab shall list the roles with their
-  level and how many users hold each (labelled as `user` / `users`), and let
-  an administrator create a role, change a role's level, and delete a role,
-  saying why a built-in role or a role in use cannot be deleted.
+- **FR-MEMBER-007** The last live user belonging to the `admin` group shall
+  not be removed or stripped of the `admin` group, also when several such
+  changes are made at the same time (DR-0094).
+- **FR-MEMBER-008** An administrator shall be able to create a custom group via
+  `POST /api/groups` with `{ name }` of lowercase letters, digits, `-`, and `_`
+  (at most 64 characters), other than `public`; custom groups shall never
+  administer the workspace, and a name that is already a group shall be refused
+  (DR-0094).
+- **FR-MEMBER-009** Withdrawn (2026-12-10, DR-0094): built-in `admin` is now
+  the only administrator group, so mutable custom role levels and
+  `PATCH /api/roles/{name}` were removed. The ID is retired and is not reused.
+- **FR-MEMBER-010** An administrator shall be able to delete a group other than
+  built-in `admin` and `member` via `DELETE /api/groups/{name}` when no live
+  account and no active invitation holds it; deleting it shall remove every
+  grant addressed to `group:<name>`, and remove it from soft-deleted accounts
+  and past invitations (assigning `member` if no group remains) (DR-0094).
+- **FR-MEMBER-011** The settings members tab shall list the workspace groups
+  with how many users hold each (labelled as `user` / `users`), keeping
+  `Built in` on built-in rows without repeating `admin`/`member` as a duplicate
+  badge, placing the `Create group` button to the right of the name input, and
+  explaining why a built-in group (`Built-in groups cannot be deleted.`) or a
+  group in use cannot be deleted in an accessible tooltip on the disabled
+  delete button (DR-0094).
+- **FR-MEMBER-012** Every live user shall belong to one or more workspace
+  groups (defaulting to `["member"]`), and an administrator shall be able to
+  assign or remove multiple groups per user via `PATCH /api/users/{id}` and the
+  settings members tab, except removing `admin` from themselves or from the
+  last live administrator (`FR-MEMBER-007`, DR-0094).
+- **FR-MEMBER-013** ReBAC access control shall address group grants as
+  `group:<name>` subjects and combine effective permissions across every group
+  a user holds; only `group:admin` may grant workspace administration
+  (`system:workspace#admin`) (`FR-ACCESS-005`, DR-0094).
 
 ## Documents and workspace structure
 
@@ -285,9 +300,10 @@ members or public links.
   grant even when the inherited grant is stronger, and among inherited grants
   the strongest shall win.
 - **FR-ACCESS-005** Holding `admin` on the workspace system object, directly
-  or through a role at level `admin`, shall by that one relation manage the
-  workspace, write the whole workspace tree, and write the workspace index; no
-  folder or index grant shall be needed for it (DR-0039).
+  or through the built-in `admin` group (`group:admin`), shall by that one
+  relation manage the workspace, write the whole workspace tree, and write the
+  workspace index; no folder or index grant shall be needed for it (DR-0039,
+  DR-0094).
 - **FR-ACCESS-006** Access changes shall take effect on live subscriptions;
   writes queued or attempted after a downgrade or revocation shall be rejected.
 - **FR-ACCESS-007** When a reference or linked table cell points at a target
@@ -326,8 +342,8 @@ members or public links.
   reload, and `FR-ACCESS-007` shall apply to it (DR-0054).
 - **FR-ACCESS-016** When the device clears what it kept of pages and
   folders that are gone, it shall keep the relations it holds to anything
-  else (the member's role in the workspace), so a member's role is the same
-  after a reload as before it.
+  else (the member's workspace admin relation), so a member's access is the
+  same after a reload as before it.
 
 ## Real-time collaboration
 
@@ -1103,7 +1119,7 @@ evidence is concentrated in these suites:
 | Area | Evidence |
 | --- | --- |
 | Setup, auth, membership | [`src/controller/tests.rs`](../../src/controller/tests.rs) (`src/controller/tests/auth_users.rs`) tests; [`src/services/onboarding.rs`](../../src/services/onboarding.rs) tests; password rules (`FR-AUTH-007`–`009`) in [`src/services/password.rs`](../../src/services/password.rs) |
-| Roles and role levels (`FR-WORKSPACE-006`, `FR-MEMBER-007`–`011`, `FR-ACCESS-005`) | [`src/controller/roles_tests.rs`](../../src/controller/roles_tests.rs) (create, level change reaching holders, last administrator, delete with grants), `a_role_level_is_one_workspace_relation` in [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs) (`tests/postgres_repository/accounts_sessions.rs`, PostgreSQL only), `one_workspace_admin_tuple_writes_the_tree_and_the_index` and `workspace_admin_reaches_only_the_workspace_tree` in [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs); settings UI in [`RoleManager.test.ts`](../../web/src/lib/components/auth/RoleManager.test.ts), [`members.svelte.test.ts`](../../web/src/lib/app/workspace/members.svelte.test.ts), [`SettingsPage.test.ts`](../../web/src/lib/components/app/SettingsPage.test.ts) |
+| Groups and multi-group membership (`FR-WORKSPACE-006`, `FR-MEMBER-007`–`008`, `FR-MEMBER-010`–`013`, `FR-ACCESS-005`) | [`src/controller/groups_tests.rs`](../../src/controller/groups_tests.rs) (create custom non-admin group, delete with grants, in-use/built-in refusals), multi-group membership and last-admin tests in [`src/controller/tests/auth_users.rs`](../../src/controller/tests/auth_users.rs) and [`tests/postgres_repository/accounts_sessions.rs`](../../tests/postgres_repository/accounts_sessions.rs) (PostgreSQL only), multi-group fan-out and single-admin-group tests in [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs); settings UI in [`GroupManager.test.ts`](../../web/src/lib/components/auth/GroupManager.test.ts), [`members.svelte.test.ts`](../../web/src/lib/app/workspace/members.svelte.test.ts), [`SettingsPage.test.ts`](../../web/src/lib/components/app/SettingsPage.test.ts) |
 | Storage, retention, sessions (`FR-TRASH-004`, `FR-AUTH-012`–`013`, `FR-API-006`–`007`, `NFR-RELIABILITY-004`–`005`) | [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs) (`tests/postgres_repository/`), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database |
 | Live-subscription state (`NFR-RELIABILITY-003`) | [`src/controller/hub.rs`](../../src/controller/hub.rs) tests |
 | Hot-document cache and write-back (`NFR-RELIABILITY-001`, `005`–`014`, `FR-API-005`) | the unit tests of [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs) ([`src/adapters/document_cache/tests.rs`](../../src/adapters/document_cache/tests.rs)), against a fake store (reads and writes served from memory, least recently used eviction skipping documents in use and documents with unstored updates until a flush stores them, idle documents stored and let go while recently used and busy ones stay, a write-back merging the log events its copy lacks, a write-back over another process's snapshot dropping its copy, the flush task outliving a panicking tick, write-back after a failed write, a refused update leaving nothing in memory, a stale copy reloaded, purged documents dropped); the write-back cases of [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs) (`tests/postgres_repository/documents_cache.rs`: an acknowledged update survives a restart without a flush, a write-back stores an update committed while it waited, two servers appending at once lose no update, an update behind another server's write-back marks the snapshot behind, a trashed document refuses updates, a timed-out write-back is retried, eviction and the idle release store the snapshot, the listing projection and activity are stored with the update, a purged document is not written back), which run only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database; the settings parsers in [`src/main.rs`](../../src/main.rs) |
@@ -1122,7 +1138,7 @@ evidence is concentrated in these suites:
 | Blocks read tolerantly (`FR-COLLAB-038`, `FR-COLLAB-040`–`042`, `NFR-RELIABILITY-030`, DR-0067) | `a_field_of_another_kind_reads_as_its_zero_value` (a tick, label, and indent of another kind merged from a peer are accepted and read as false, empty, and 0, the stored value left, and a whole-block write of the block read so succeeds), `a_field_never_hides_what_the_block_holds` (a field `value` on a text block does not hide its text, and writing the block shows the edit), `an_entrys_page_is_never_read` (a field `page` on an entry, and a `page` in its record whatever it holds, are read in none of `block`, `blocks_inside`, and the entries an automation reads, `FR-CHECK-092`), `retyping_a_block_drops_its_old_fields` (`patch_block`, `set_block`, and `set_page_block`), `a_number_a_writer_stores_reads_back_as_written` (a number in a field reads back as the very number written, `serde_json`'s `float_roundtrip`), and `no_field_value_stops_a_read_or_a_merge` (a seeded generator of arbitrary values in every field and record of entry, checklist, view, and text blocks, merged as a peer's updates, then read, encoded and restored, merged as trusted, run through automations, and searched for mentions) in [`crates/planrs-crdt/src/lib.rs`](../../crates/planrs-crdt/src/lib.rs); `the_server_accepts_fields_within_their_limits` in [`crates/planrs-crdt/src/lib.rs`](../../crates/planrs-crdt/src/lib.rs) (a field of another kind accepted); [`blocksInside.test.ts`](../../web/src/lib/collab/blocksInside.test.ts) (the browser's reader takes each name from the same source) |
 | Tables as page blocks (`FR-COLLAB-080`–`084`, `NFR-RELIABILITY-042`, DR-0060 stage 3) | In [`crates/planrs-crdt/src/tests/tables.rs`](../../crates/planrs-crdt/src/tests/tables.rs) (`crates/planrs-crdt/src/blocks.rs`): `table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits` (`FR-COLLAB-080`), `table_row_blocks_keep_cells_solely_in_fields` (`FR-COLLAB-081`), `retyping_a_row_block_drops_all_existing_fields` (`FR-COLLAB-082`), `removing_a_column_block_cleans_sibling_row_cells_and_mentions_atomically` (`FR-COLLAB-083`), `set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writes` (`FR-COLLAB-084`, exported through `setBlocksFields` in [`web/src/lib/api/wasm.ts`](../../web/src/lib/api/wasm.ts)), and `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth` (`NFR-RELIABILITY-042`: 100×10 mixed-type table single-cell/add/remove/reorder update sizes proportional to the change, bounded growth over 100 repeated edits, and in-write aggregations); JS↔WASM replica and web parity in [`blocksInside.test.ts`](../../web/src/lib/collab/blocksInside.test.ts) (`reads table column and row blocks from map:fields identically to the WASM core`), [`pageBlocks.test.ts`](../../web/src/lib/collab/pageBlocks.test.ts) (`stores column/row fields in map:fields, drops stale row fields on retype, and cleans sibling row cells on column removal`), and [`tableBlocks.test.ts`](../../web/src/lib/app/page/tableBlocks.test.ts) (`reads and edits a 100x10 mixed-type table with proportional single-cell updates and atomic column cleanup`) |
 | Where a member is tagged: the register follows the mentions a device writes, the server and the device project it (`FR-COLLAB-031`–`032`, `FR-SYNC-044`, DR-0061) | `the_register_follows_the_members_a_document_mentions` in [`crates/planrs-crdt/src/lib.rs`](../../crates/planrs-crdt/src/lib.rs) (a mention in rich text and a member as a nested property value are registered, deleting the mention takes the member out, a register in line writes nothing, and the server is told the register changed); "the members the page tags" in [`pageDocument.svelte.test.ts`](../../web/src/lib/app/page/pageDocument.svelte.test.ts) (registered a while after the last edit, nothing more when in line, and at once when the page closes), "registers the members a write leaves the document mentioning" in [`documentSockets.test.ts`](../../web/src/lib/api/documentSockets.test.ts) and [`replicas.test.ts`](../../web/src/lib/api/replicas.test.ts); `who_a_document_tags_is_stored_only_when_the_register_changed` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs), `batch_rows_carry_final_values_and_merge_rows_that_share_a_key` in [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs), and `who_a_document_tags_is_stored_with_the_update_that_changes_it` in [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs) (tagged, retagged keeping the first time, untagged, a property change leaving them, a copy and a batch document, after a restart, and trash leaving a document out); `a_profile_lists_the_documents_that_tag_a_member_and_the_caller_may_read` in [`src/controller/tests.rs`](../../src/controller/tests.rs); the `FR-SYNC-044` cases of [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) |
-| The device keeps a member's workspace role when it clears stale caches (`FR-ACCESS-016`) | "drops stale and deleted-user relations" in [`cleanup.test.ts`](../../web/src/lib/api/cleanup.test.ts): relations to pages and folders that are gone, and every relation of a removed member, are dropped; the member's `system` relation stays |
+| The device keeps a member's workspace admin relation when it clears stale caches (`FR-ACCESS-016`) | "drops stale and deleted-user relations" in [`cleanup.test.ts`](../../web/src/lib/api/cleanup.test.ts): relations to pages and folders that are gone, and every relation of a removed member, are dropped; the member's `system` relation stays |
 | The document grammar, client ids, and subscriptions by state vector (`FR-COLLAB-023`–`024`, `NFR-RELIABILITY-025`–`029`, DR-0058) | `a_root_holds_only_what_its_name_says` in [`crates/planrs-crdt/src/update_skim.rs`](../../crates/planrs-crdt/src/update_skim.rs) (a root of any name after its kind accepts that kind; a root of no kind or of a kind alone, a keyed entry of a list or of rich text, an element of a map, a plain value or a string in rich text's root, a shared type in a map or a list, a nested map, list, or fragment, and a name over 128 bytes are refused) and `a_shared_type_is_never_an_entry_of_a_map` in [`crates/planrs-crdt/src/lib.rs`](../../crates/planrs-crdt/src/lib.rs) (also when it takes the place of an entry or follows an element, in the core's roots and in roots the core knows nothing of, refused before anything is applied; next to an element of rich text it is accepted); `a_document_holds_a_bounded_number_of_roots` in [`crates/planrs-crdt/src/lib.rs`](../../crates/planrs-crdt/src/lib.rs); [`RichTextEditor.roots.collab.test.ts`](../../web/src/lib/components/editor/RichTextEditor.roots.collab.test.ts) (the page body and a checklist label bind to `text:` roots and no other root holds rich text); `a_crdt_client_is_the_member_who_first_wrote_under_it` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs) (another member's update under a client id, a replay of it, an update under the server's, and one under a client the stored state holds with nobody recorded are refused before the document is touched; what the document already holds, the whole state included, is answered and stores nothing whoever sends it; owners survive a reload; a server edit whose copy drew a member's client id is made on a new copy), `an_update_under_another_members_crdt_client_is_refused` in [`src/controller/tests.rs`](../../src/controller/tests.rs), `a_replayed_update_records_no_event_activity_or_editor` in [`src/adapters/memory.rs`](../../src/adapters/memory.rs), and `a_crdt_client_stays_its_members_across_a_restart` in [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs); `a_subscription_naming_what_the_device_holds_gets_only_the_rest` in [`src/controller/tests.rs`](../../src/controller/tests.rs) and `a_load_naming_what_the_reader_holds_returns_the_rest` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs) (bytes that are no vector, an empty vector, and one ahead of the server get the whole state every reader shares) and the "subscriptions that name what the device holds" suite of [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (the vector is the confirmed copy's and leaves out unanswered edits; a partial answer, also in chunks, leaves every reader the whole document; a partial answer without a copy or one that does not fit subscribes again without a vector; `sections` subscriptions and rolled-back documents name none); [`documentSockets.test.ts`](../../web/src/lib/api/documentSockets.test.ts) (writes in a row and at once share one client and run one at a time, two documents use two, a final refusal, a failed write, and a rollback of another socket's edit start a new one, a failing write does not block the next); `a_trusted_merge_tells_typing_from_a_change_of_structure` in [`crates/planrs-crdt/src/lib.rs`](../../crates/planrs-crdt/src/lib.rs) and "tells typing from a change of the block list" in [`pageBlocks.test.ts`](../../web/src/lib/collab/pageBlocks.test.ts) (typing reports no change of structure, a property, a block, and a move do, and a repeated update does not) |
 | A document's size limit and its listing projection (`FR-COLLAB-022`, `NFR-RELIABILITY-024`, DR-0056) | `a_change_that_would_make_the_document_too_large_is_refused` and `the_listing_projection_is_stored_only_when_a_property_changed` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs) (an update and a command over the limit are refused finally, nothing is appended, the stored state is served, and a change that fits is stored; a section edit and a command carry no projection, a property edit and an edit inside a nested property value do) |
 | The server's own edits, reads, and values (`NFR-RELIABILITY-018`–`021`, DR-0056) | `edits_made_on_one_copy_share_one_client_and_carry_only_their_change`, `writing_the_value_a_key_holds_makes_no_update`, `integers_no_javascript_number_holds_are_refused`, `json_values_keep_integers_floats_and_nesting`, `restoring_in_one_transaction_matches_applying_updates_one_by_one`, `page_blocks_round_trip_in_order_whatever_their_number`, and `the_cached_shape_follows_updates_to_the_shape` in [`crates/planrs-crdt/src/lib.rs`](../../crates/planrs-crdt/src/lib.rs); `commands_on_a_cached_document_share_one_client_and_store_only_their_edit`, `a_refused_command_keeps_the_cached_document_and_stores_nothing`, `a_command_that_changes_nothing_stores_nothing`, `a_load_hands_out_the_cached_state_without_reading_the_store`, and `reads_share_one_encoding_until_the_document_changes` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs); `a_command_stores_only_its_edit_and_a_refused_one_nothing` in [`src/adapters/memory.rs`](../../src/adapters/memory.rs); `websocket_section_commands_are_stored_under_one_crdt_client` in [`src/controller/tests.rs`](../../src/controller/tests.rs) |

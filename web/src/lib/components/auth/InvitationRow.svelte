@@ -3,7 +3,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import { formatTime } from '@/lib/utils/format'
   import type { InvitationSummary } from '@/lib/models/types'
-  import { roleLabel } from '@/lib/models/workspace/users'
+  import { groupLabel, sortGroups } from '@/lib/models/workspace/users'
 
   interface Props {
     invitation: InvitationSummary
@@ -18,6 +18,9 @@
   const statusTone = $derived<ChipTone>(
     status === 'Active' ? 'good' : status === 'Cancelled' ? 'bad' : 'neutral',
   )
+  const groupsTitle = $derived(
+    sortGroups(invitation.groups).map(groupLabel).join(', ') || 'Member',
+  )
 </script>
 
 <li class="invitation-row">
@@ -26,7 +29,7 @@
   </span>
   <div class="invitation-info">
     <div class="invitation-title">
-      <strong>{roleLabel(invitation.role)} invitation</strong>
+      <strong>{groupsTitle} invitation</strong>
       <Chip tone={statusTone} size="sm" uppercase>
         {status}
       </Chip>

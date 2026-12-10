@@ -171,7 +171,7 @@ impl Workspace {
     }
 
     async fn member(&self, username: &str) -> Member {
-        let user = User::new(username.to_string(), "x".to_string()).with_role("member");
+        let user = User::new(username.to_string(), "x".to_string()).with_groups(["member"]);
         self.state
             .dependencies
             .user_repository
