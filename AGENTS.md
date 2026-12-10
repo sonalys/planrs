@@ -44,19 +44,26 @@ rulebook and index; read linked runbooks only when the task needs them.
 
 5. **Frontend standards (`web/`).**
    Before editing `.svelte`, client `.ts`, CSS, or markup under `web/` (skip
-   only for test-only or build/CI config), load the `modern-web-guidance` skill,
-   retrieve matching guides, adapt them to Svelte 5, and list the applied guide
-   IDs (or searched topics) in your summary. When delegating frontend work,
-   instruct the subagent to do the same. Use `@/` for cross-directory imports
-   and relative imports within a directory (DR-0083, enforced by
-   `web/src/lib/architecture.test.ts`). Exercise UI changes in the running app
-   (`docs/agents/frontend-browser-testing.md`) with zero new console errors or
-   Svelte warnings.
+   only for test-only or build/CI config), load `modern-web-guidance`, retrieve
+   matching guides, adapt them to Svelte 5, and list applied guide IDs (or
+   searched topics) in your summary (instruct frontend subagents to do the
+   same). Reuse existing components
+   (`web/src/lib/components/{common,forms,navigation}/`) and match sibling
+   pages' UI/UX, alignment, copy restraint (no duplicated buttons/text or chip
+   overuse), and active/focus tokens (`web/src/styles/{tokens,controls}.css`).
+   Use `@/` across directories and relative imports within a directory
+   (DR-0083, enforced by `web/src/lib/architecture.test.ts`). Exercise UI
+   changes in the running app (`docs/agents/frontend-browser-testing.md`) with
+   zero new console errors or Svelte warnings.
 
-6. **Pass the narrowest static gate before review.**
+6. **Pass static gates and run specialized reviewers.**
    Run the matching cache-backed static gate below and fix every finding
    (formatting, lints, type errors, unused deps, dead code — delete dead code
-   instead of silencing tools) before handing off for review.
+   instead of silencing tools) before review. Delegate review to
+   `backend-reviewer` (Rust/WASM/SQL/wire/scripts) and/or `frontend-reviewer`
+   (`web/` UI/TS/CSS) from `.agents/plugins/planrs-reviewers/` with
+   `workspace: "inherit"` (run both in parallel for cross-cutting diffs; no
+   generic reviewer).
 
 7. **Verify and land once via `make merge-land`.**
    From a clean linked worktree with all changes committed, land via
@@ -78,7 +85,7 @@ Query indexes with `rg` and read only the matching section; do not bulk-read
 | Spec registry, prefixes, code anchors, gap register | [`docs/specs/README.md`](docs/specs/README.md) |
 | Why a cross-cutting decision was made | [`docs/design/README.md`](docs/design/README.md) |
 | Spec lifecycle and writing rules | [`docs/README.md`](docs/README.md) |
-| Worktrees, multi-session isolation, spec queries, LSP bridge, manual merge, DoD | [`docs/agents/workspace-workflow.md`](docs/agents/workspace-workflow.md) |
+| Worktrees, multi-session isolation, specialized reviewers, spec queries, LSP bridge, manual merge, DoD | [`docs/agents/workspace-workflow.md`](docs/agents/workspace-workflow.md) |
 | Preview app (`agent-env.sh`), browser/Firefox testing, breakpoints | [`docs/agents/frontend-browser-testing.md`](docs/agents/frontend-browser-testing.md) |
 | Commands and operator setup | [`Makefile`](Makefile), [`README.md`](README.md) |
 
