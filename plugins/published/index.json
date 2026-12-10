@@ -19,10 +19,10 @@
         {
           "version": "0.1.0",
           "url": "../index/weather-0.1.0.wasm",
-          "sha256": "1c927e98e38eeb2a4ae6a2dea3ca527766bcd3ac5bf66abd91c9fea77d063da4",
-          "size": 177273,
+          "sha256": "13b80dc48b0d8a9b6f1e76a855293756258a3f338d086b50a6f834a998fe4002",
+          "size": 177122,
           "host": "planrs:plugin@0.1.0",
-          "signature": "yGOutrn7v/62qLHt5S6vAVhfQhAU+xyTek4r5py9XJ0Ilf7rQicRPfDifmOKMctUMvhvNAJCd38aIB/yttU1Dg=="
+          "signature": "ByAHaX5G85+c6IybUK5DiD+8EphGEdGaIoyYEF6grseDn1VGfYm630YdFpFocq/AKX9hMOW1HMoKyY8Xq8MRCw=="
         }
       ]
     },

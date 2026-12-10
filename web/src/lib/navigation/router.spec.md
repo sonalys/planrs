@@ -1,6 +1,6 @@
 # Router Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-10)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -79,6 +79,17 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   hash) when a deep-linked alias does not exist once installations have loaded,
   refuse malformed subpaths, and reflect the active Plugins sub-tab or open
   plugin in the topbar breadcrumb trail and browser tab title (`FR-NAV-004`).
+- **FR-NAV-013** When an administrator opens a plugin's install or update review
+  screen in Settings → Plugins, the system shall encode it in the hash route
+  (`#/settings/plugins/store/install/<index-id>/<plugin-id>/<version>` and
+  `#/settings/plugins/installed/<alias>/update`), push a history entry on in-app
+  navigation, restore the screen on direct open, reload, and browser Back/Forward
+  without pushing duplicate entries, canonicalize missing or unavailable
+  install/update targets back to `#/settings/plugins/store` or
+  `#/settings/plugins/installed/<alias>` (or `#/settings/plugins` when the alias
+  does not exist), reflect the active screen in the topbar breadcrumb trail and
+  browser tab title (`FR-NAV-004`), and wire the single top-right Settings Back
+  button to return to the parent view.
 
 ## Focus and the URL
 
@@ -122,10 +133,12 @@ Canonical shapes:
 .../p/<page-id>/automations/<id>                one automation
 .../p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List inside an automation (FR-NAV-010)
 #/settings/<tab>                                settings tab (user|users|offline|plugins)
-#/settings/plugins/store                        plugins Store tab (FR-NAV-012)
-#/settings/plugins/sources                      plugins Sources tab (FR-NAV-012)
-#/settings/plugins/installed/<alias>            installed plugin detail view (FR-NAV-012)
-#/settings/plugins/installed/<alias>/settings   installed plugin detail with inline settings open (FR-NAV-012)
+#/settings/plugins/store                                       plugins Store tab (FR-NAV-012)
+#/settings/plugins/store/install/<index-id>/<plugin-id>/<ver>  plugin install screen (FR-NAV-013)
+#/settings/plugins/sources                                     plugins Sources tab (FR-NAV-012)
+#/settings/plugins/installed/<alias>                           installed plugin detail view (FR-NAV-012)
+#/settings/plugins/installed/<alias>/settings                  installed plugin detail with inline settings open (FR-NAV-012)
+#/settings/plugins/installed/<alias>/update                    installed plugin update review screen (FR-NAV-013)
 ```
 
 The top bar is a sibling of the page's scroller (`.main`) in the same grid
@@ -204,3 +217,11 @@ it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
   Plugins tabs and extension detail views; `SettingsPage.test.ts` and
   `PluginsTab.test.ts` verify controlled deep-path tab/detail navigation,
   single top-right Back navigation, and unknown-alias canonical fallback.
+- `FR-NAV-013` — `router.test.ts` round-trips
+  `#/settings/plugins/store/install/<index-id>/<plugin-id>/<version>` and
+  `#/settings/plugins/installed/<alias>/update` (including encoded segments) and
+  rejects malformed subpaths; `routing.svelte.test.ts` verifies topbar
+  `breadcrumbItems` and tab title for install and update screens;
+  `SettingsPage.test.ts` and `PluginsTab.test.ts` verify deep-path install and
+  update navigation, single top-right Back handling, and canonical fallback for
+  unavailable targets.

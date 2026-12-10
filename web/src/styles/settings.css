@@ -291,7 +291,8 @@
   gap: 12px;
 }
 
-.settings-card h3 {
+.settings-card h3,
+.settings-card h4 {
   margin: 0;
   font-size: var(--text-md);
 }
@@ -304,7 +305,11 @@
   flex-wrap: wrap;
 }
 
-.settings-card-head h3 {
+.settings-card-head h3,
+.settings-card-head h4 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin: 0;
   font-size: var(--text-md);
 }

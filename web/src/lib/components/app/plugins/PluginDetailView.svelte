@@ -225,12 +225,11 @@
           {/if}
 
           {#if capabilities.length > 0}
-            <p class="muted small detail-caps-line">
-              {#each capabilities as cap, index (cap)}
-                {#if index > 0}<span class="meta-dot" aria-hidden="true"> · </span>{/if}
-                <span>{capabilityLabel(cap)}</span>
+            <div class="detail-caps-row" aria-label="Capabilities">
+              {#each capabilities as cap (cap)}
+                <Chip size="sm">{capabilityLabel(cap)}</Chip>
               {/each}
-            </p>
+            </div>
           {/if}
 
           {#if status.kind === 'on'}
@@ -481,28 +480,32 @@
       {/if}
     {/if}
 
-    <!-- FR-PLUGIN-064: Logs start collapsed by default and poll live only while expanded -->
-    <div class="card-disclosure-section" class:has-divider={hasBackground}>
-      <button
-        type="button"
-        class="card-disclosure-btn"
-        aria-expanded={logOpen}
-        aria-controls={logId}
-        onclick={() => (logOpen = !logOpen)}
-      >
-        <span class="card-disclosure-copy">
-          <Icon name={logOpen ? 'chevron-down' : 'chevron-right'} size={15} />
-          <span id={logsTitleId} class="card-disclosure-title">
-            Logs{' '}<span class="visually-hidden">of {installation.alias}</span>
+    <!-- FR-PLUGIN-064: Show logs directly when they are Activity's only content; collapse behind a Logs disclosure when persistent background activity is present -->
+    {#if hasBackground}
+      <div class="card-disclosure-section has-divider">
+        <button
+          type="button"
+          class="card-disclosure-btn"
+          aria-expanded={logOpen}
+          aria-controls={logId}
+          onclick={() => (logOpen = !logOpen)}
+        >
+          <span class="card-disclosure-copy">
+            <Icon name={logOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+            <span id={logsTitleId} class="card-disclosure-title">
+              Logs{' '}<span class="visually-hidden">of {installation.alias}</span>
+            </span>
           </span>
-        </span>
-      </button>
-      <div id={logId} class="card-disclosure-body" hidden={!logOpen}>
-        {#if logOpen}
-          <PluginLogPanel installationId={installation.id} alias={installation.alias} />
-        {/if}
+        </button>
+        <div id={logId} class="card-disclosure-body" hidden={!logOpen}>
+          {#if logOpen}
+            <PluginLogPanel installationId={installation.id} alias={installation.alias} />
+          {/if}
+        </div>
       </div>
-    </div>
+    {:else}
+      <PluginLogPanel installationId={installation.id} alias={installation.alias} />
+    {/if}
   </section>
 
   <PluginApiExplorer
@@ -628,9 +631,12 @@
     opacity: 0.55;
   }
 
-  .detail-caps-line {
-    margin: 0.1rem 0 0;
-    line-height: 1.4;
+  .detail-caps-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    margin-block-start: 0.2rem;
   }
 
   .detail-summary {

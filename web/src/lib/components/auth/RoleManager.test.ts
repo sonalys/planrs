@@ -66,11 +66,11 @@ describe('RoleManager', () => {
       .map((item) => item.querySelector('strong')?.textContent)
     expect(names).toEqual(['admin', 'member', 'editors', 'reviewers'])
     expect(within(roleRow('admin')).getByText('Admin')).toBeVisible()
-    expect(within(roleRow('admin')).getByText('1 member')).toBeVisible()
+    expect(within(roleRow('admin')).getByText('1 user')).toBeVisible()
     expect(within(roleRow('member')).getByText('Member')).toBeVisible()
-    expect(within(roleRow('member')).getByText('3 members')).toBeVisible()
+    expect(within(roleRow('member')).getByText('3 users')).toBeVisible()
     expect(within(roleRow('member')).getByText('Built in')).toBeVisible()
-    expect(within(roleRow('editors')).getByText('2 members')).toBeVisible()
+    expect(within(roleRow('editors')).getByText('2 users')).toBeVisible()
     expect(
       within(roleRow('editors')).getByRole('button', { name: 'Admin' }),
     ).toHaveAttribute('aria-pressed', 'true')
@@ -116,10 +116,10 @@ describe('RoleManager', () => {
     }
     expect(deleteButton('editors')).toBeDisabled()
     expect(deleteButton('editors')).toHaveAccessibleDescription(
-      'Held by 2 members; move them to another role first.',
+      'Held by 2 users; move them to another role first.',
     )
     expect(within(roleRow('reviewers')).getByText(
-      'Held by 1 member; move them to another role first.',
+      'Held by 1 user; move them to another role first.',
     )).toBeVisible()
     expect(deleteButton('guests')).toBeDisabled()
     expect(deleteButton('guests')).toHaveAccessibleDescription(

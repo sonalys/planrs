@@ -131,6 +131,70 @@ describe('settings routes', () => {
     expect(parseRoute('#/settings/plugins/installed/healthcheck/other')).toBeNull()
     expect(parseRoute('#/settings/user/extra')).toBeNull()
   })
+
+  // FR-NAV-013
+  it('round-trips plugin install and update review screens and rejects malformed paths', () => {
+    expect(
+      settingsRouteHash('plugins', {
+        tab: 'store',
+        install: {
+          indexId: 'idx-1',
+          pluginId: 'planrs-examples.weather',
+          version: '0.1.0',
+        },
+      }),
+    ).toBe('#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0')
+    expect(
+      settingsRouteHash('plugins', {
+        tab: 'installed',
+        alias: 'weather',
+        update: true,
+      }),
+    ).toBe('#/settings/plugins/installed/weather/update')
+
+    expect(
+      parseRoute('#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0'),
+    ).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: {
+        tab: 'store',
+        install: {
+          indexId: 'idx-1',
+          pluginId: 'planrs-examples.weather',
+          version: '0.1.0',
+        },
+      },
+    })
+    expect(parseRoute('#/settings/plugins/store/install/a%2Fb/c%2Fd/1.0.0%2Bbuild')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: {
+        tab: 'store',
+        install: {
+          indexId: 'a/b',
+          pluginId: 'c/d',
+          version: '1.0.0+build',
+        },
+      },
+    })
+    expect(parseRoute('#/settings/plugins/installed/weather/update')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: { tab: 'installed', alias: 'weather', update: true },
+    })
+
+    expect(parseRoute('#/settings/plugins/store/install')).toBeNull()
+    expect(parseRoute('#/settings/plugins/store/install/idx-1/weather')).toBeNull()
+    expect(parseRoute('#/settings/plugins/store/install/idx-1//0.1.0')).toBeNull()
+    expect(parseRoute('#/settings/plugins/store/install/idx-1/weather/0.1.0/extra')).toBeNull()
+  })
 })
 
 // FR-NAV-001

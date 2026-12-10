@@ -4,6 +4,7 @@
    * its groups, each with its label, help, and default; a secret is shown
    * only as set or not, and replaced or cleared, never read back.
    */
+  import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
   import type { PluginSetting, SettingValue } from '@/lib/api/plugins'
 
   interface Props {
@@ -104,6 +105,17 @@
     else secretEdits[setting.key] = text
   }
 
+  function choiceOptions(setting: PluginSetting): SelectOption[] {
+    const opts: SelectOption[] = []
+    if (!setting.required || values[setting.key] === '') {
+      opts.push({ value: '', label: setting.required ? 'Choose an option' : 'None' })
+    }
+    for (const option of setting.options ?? []) {
+      opts.push({ value: option.value, label: option.label })
+    }
+    return opts
+  }
+
   function keepSecret(setting: PluginSetting): void {
     delete secretEdits[setting.key]
     revealed[setting.key] = false
@@ -155,23 +167,17 @@
         <!-- Hints above the control, so autofill popovers do not cover them. -->
         {@render help(setting)}
         {#if setting.kind === 'choice'}
-          <select
+          <Select
             id={idOf(setting)}
             name={nameOf(setting)}
-            data-label={setting.label}
+            dataLabel={setting.label}
             required={setting.required}
-            value={values[setting.key] ?? ''}
-            aria-describedby={describedBy(setting)}
-            aria-invalid={invalid(setting)}
-            onchange={(event) => (values[setting.key] = event.currentTarget.value)}
-          >
-            {#if !setting.required || values[setting.key] === ''}
-              <option value="">{setting.required ? 'Choose an option' : 'None'}</option>
-            {/if}
-            {#each setting.options ?? [] as option (option.value)}
-              <option value={option.value}>{option.label}</option>
-            {/each}
-          </select>
+            value={String(values[setting.key] ?? '')}
+            options={choiceOptions(setting)}
+            ariaDescribedby={describedBy(setting)}
+            ariaInvalid={invalid(setting)}
+            onchange={(next) => (values[setting.key] = next)}
+          />
         {:else if setting.kind === 'integer' || setting.kind === 'number'}
           <input
             id={idOf(setting)}
@@ -306,12 +312,15 @@
 
 {#each groups as group (group.name)}
   {#if inline}
-    <div class="plugin-inline-fields">
-      {#if group.custom}
-        <h5 class="plugin-inline-group-title">{group.name}</h5>
-      {/if}
+    <fieldset class="plugin-inline-group">
+      <legend
+        class:plugin-inline-group-title={group.custom}
+        class:visually-hidden={!group.custom}
+      >
+        {group.name}
+      </legend>
       {@render fieldEntries(group.entries)}
-    </div>
+    </fieldset>
   {:else}
     <fieldset class="plugin-fieldset">
       <legend>{group.name}</legend>
@@ -332,15 +341,19 @@
     min-inline-size: 0;
   }
 
-  .plugin-inline-fields {
+  .plugin-inline-group {
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
     min-inline-size: 0;
   }
 
   .plugin-inline-group-title {
-    margin: 0;
+    padding: 0;
+    margin: 0 0 0.35rem;
     font-size: 0.84rem;
     font-weight: 600;
     color: var(--text);
@@ -381,8 +394,14 @@
     display: block;
   }
 
-  .plugin-field :is(input, select, textarea):user-invalid,
-  .plugin-field :is(input, select, textarea)[aria-invalid='true'] {
+  .plugin-field :global(.select-control) {
+    inline-size: 100%;
+  }
+
+  .plugin-field :is(input, textarea):user-invalid,
+  .plugin-field :is(input, textarea)[aria-invalid='true'],
+  .plugin-field :global(.select-control select:user-invalid),
+  .plugin-field :global(.select-control select[aria-invalid='true']) {
     border-color: var(--bad);
   }
 

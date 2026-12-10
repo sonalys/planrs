@@ -330,6 +330,45 @@ describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', (
       ])
       syncTabTitle()
       expect(document.title).toBe('Healthcheck Monitor · planrs')
+
+      // FR-NAV-013: install and update screens extend breadcrumbs and tab title.
+      crumbs = [
+        { id: 'settings:plugins', label: 'Plugins' },
+        { id: 'settings:plugins:store', label: 'Store' },
+        { id: 'settings:plugins:store:install', label: 'Install Weather' },
+      ]
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([
+        { id: 'settings', label: 'Settings' },
+        { id: 'settings:plugins', label: 'Plugins' },
+        { id: 'settings:plugins:store', label: 'Store' },
+        { id: 'settings:plugins:store:install', label: 'Install Weather' },
+      ])
+      syncTabTitle()
+      expect(document.title).toBe('Install Weather · planrs')
+
+      crumbs = [
+        { id: 'settings:plugins', label: 'Plugins' },
+        { id: 'settings:plugins:installed:weather', label: 'Weather' },
+        { id: 'settings:plugins:update', label: 'Update Weather' },
+      ]
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([
+        { id: 'settings', label: 'Settings' },
+        { id: 'settings:plugins', label: 'Plugins' },
+        { id: 'settings:plugins:installed:weather', label: 'Weather' },
+        { id: 'settings:plugins:update', label: 'Update Weather' },
+      ])
+      syncTabTitle()
+      expect(document.title).toBe('Update Weather · planrs')
     } finally {
       dispose()
     }

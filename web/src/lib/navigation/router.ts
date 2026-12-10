@@ -14,11 +14,13 @@
  *   .../p/<page-id>/automations/new/map/<n1>[/…]    nested Map List in a new automation
  *   .../p/<page-id>/automations/<id>                one automation of the page
  *   .../p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List in an automation
- *   #/settings/<tab>                                settings page (user|users|offline|plugins)
- *   #/settings/plugins/store                        plugins Store tab (FR-NAV-012)
- *   #/settings/plugins/sources                      plugins Sources tab (FR-NAV-012)
- *   #/settings/plugins/installed/<alias>            installed plugin detail view (FR-NAV-012)
- *   #/settings/plugins/installed/<alias>/settings   installed plugin detail with settings open (FR-NAV-012)
+ *   #/settings/<tab>                                              settings page (user|users|offline|plugins)
+ *   #/settings/plugins/store                                      plugins Store tab (FR-NAV-012)
+ *   #/settings/plugins/store/install/<index-id>/<plugin-id>/<ver> plugin install screen (FR-NAV-013)
+ *   #/settings/plugins/sources                                    plugins Sources tab (FR-NAV-012)
+ *   #/settings/plugins/installed/<alias>                          installed plugin detail view (FR-NAV-012)
+ *   #/settings/plugins/installed/<alias>/settings                 installed plugin detail with settings open (FR-NAV-012)
+ *   #/settings/plugins/installed/<alias>/update                   installed plugin update review screen (FR-NAV-013)
  */
 import { tryDocumentId, tryFolderKey, tryUserId } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
@@ -34,10 +36,17 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
 
 export type PluginsSubTab = 'installed' | 'store' | 'sources'
 
-/** Sub-route inside Settings -> Plugins (FR-NAV-012). */
+/** Target for the full-page plugin install screen (FR-NAV-013). */
+interface PluginInstallRoute {
+  indexId: string
+  pluginId: string
+  version: string
+}
+
+/** Sub-route inside Settings -> Plugins (FR-NAV-012, FR-NAV-013). */
 export type PluginsRoute =
-  | { tab: 'installed'; alias?: string; settings?: boolean }
-  | { tab: 'store' }
+  | { tab: 'installed'; alias?: string; settings?: boolean; update?: boolean }
+  | { tab: 'store'; install?: PluginInstallRoute }
   | { tab: 'sources' }
 
 function isSettingsTab(value: string): value is SettingsTab {
@@ -138,9 +147,25 @@ export function parseRoute(hash: string): AppRoute | null {
       }
       return null
     }
+    if (sub === 'store' && segments.length === 6 && safeDecode(segments[2]) === 'install') {
+      const [, , , rawIndexId, rawPluginId, rawVersion] = segments
+      if (rawIndexId === '' || rawPluginId === '' || rawVersion === '') return null
+      const indexId = safeDecode(rawIndexId)
+      const pluginId = safeDecode(rawPluginId)
+      const version = safeDecode(rawVersion)
+      if (!indexId || !pluginId || !version) return null
+      return {
+        folderKey: null,
+        pageId: null,
+        focus: null,
+        settingsTab: 'plugins',
+        plugins: { tab: 'store', install: { indexId, pluginId, version } },
+      }
+    }
+    const fourth = segments.length === 4 ? safeDecode(segments[3]) : null
     if (
       (segments.length === 3 ||
-        (segments.length === 4 && safeDecode(segments[3]) === 'settings')) &&
+        (segments.length === 4 && (fourth === 'settings' || fourth === 'update'))) &&
       sub === 'installed'
     ) {
       const rawAlias = segments[2]
@@ -153,9 +178,11 @@ export function parseRoute(hash: string): AppRoute | null {
         focus: null,
         settingsTab: 'plugins',
         plugins:
-          segments.length === 4
+          fourth === 'settings'
             ? { tab: 'installed', alias, settings: true }
-            : { tab: 'installed', alias },
+            : fourth === 'update'
+              ? { tab: 'installed', alias, update: true }
+              : { tab: 'installed', alias },
       }
     }
     return null
@@ -274,7 +301,12 @@ export function settingsRouteHash(
     if (plugins.tab === 'installed') {
       if (!plugins.alias) return '#/settings/plugins'
       const base = `#/settings/plugins/installed/${encodeURIComponent(plugins.alias)}`
+      if (plugins.update) return `${base}/update`
       return plugins.settings ? `${base}/settings` : base
+    }
+    if (plugins.tab === 'store' && plugins.install) {
+      const { indexId, pluginId, version } = plugins.install
+      return `#/settings/plugins/store/install/${encodeURIComponent(indexId)}/${encodeURIComponent(pluginId)}/${encodeURIComponent(version)}`
     }
     return `#/settings/plugins/${plugins.tab}`
   }
