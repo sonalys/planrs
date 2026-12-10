@@ -6,6 +6,7 @@ import type { DocumentId } from '@/lib/models/ids'
 import { partSource } from '@/lib/models/page/properties'
 import type { DocumentSummary } from '@/lib/models/types'
 import {
+  accessState,
   createAccessControl,
   freeAccessControlIfUnused,
 } from '@/lib/app/core/access.svelte'
@@ -49,6 +50,9 @@ class TrashState {
   trashLoading = $state(false)
   trashError = $state('')
   trashGroups = $derived.by(() => {
+    // Track accessControl so trashGroups recomputes when WASM finishes
+    // initializing or rebuildAccessControl() replaces the model.
+    void accessState.accessControl
     const groups = new Map<string, DocumentSummary[]>()
     for (const document of this.trashDocuments) {
       if (!isStandaloneTrashedPage(document)) continue

@@ -236,24 +236,14 @@ impl LocalDatabase {
         object_id: &str,
         relation: &str,
     ) -> Result<(), String> {
+        if !matches!(object_type, "document" | "folder") {
+            return Err("Invalid object type".to_string());
+        }
         let object_id = if object_type == "folder" {
             normalize_folder_key(object_id).ok_or_else(|| "Invalid folder key".to_string())?
         } else {
             object_id.to_string()
         };
-        self.set_relation_checked(subject_id, object_type, &object_id, relation)
-    }
-
-    fn set_relation_checked(
-        &mut self,
-        subject_id: &str,
-        object_type: &str,
-        object_id: &str,
-        relation: &str,
-    ) -> Result<(), String> {
-        if !matches!(object_type, "document" | "folder") {
-            return Err("Invalid object type".to_string());
-        }
         if !matches!(relation, "" | "viewer" | "editor" | "owner") {
             return Err("Invalid relation".to_string());
         }
@@ -267,7 +257,7 @@ impl LocalDatabase {
         // demoted to a lower grant; ownership must be transferred instead.
         if relation != "owner"
             && self
-                .relations(Some(subject_id), Some(object_type), Some(object_id))?
+                .relations(Some(subject_id), Some(object_type), Some(&object_id))?
                 .iter()
                 .any(|existing| existing.relation == "owner")
         {
@@ -280,11 +270,11 @@ impl LocalDatabase {
                 .execute_with_params(
                     "DELETE FROM relations \
                      WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
-                    gluesql::params![object_type, object_id],
+                    gluesql::params![object_type, object_id.as_str()],
                 )
                 .map_err(|error| error.to_string())?;
         }
-        self.write_relation(subject_id, object_type, object_id, relation)
+        self.write_relation(subject_id, object_type, &object_id, relation)
     }
 
     fn write_relation(
@@ -329,9 +319,9 @@ impl LocalDatabase {
         &mut self,
         relations: Vec<RelationInput>,
     ) -> Result<(), String> {
-        self.glue
-            .execute("DELETE FROM relations")
-            .map_err(|error| error.to_string())?;
+        // Validate and normalize every snapshot row before wiping the table so
+        // an invalid input never leaves `relations` partially cleared.
+        let mut prepared = Vec::with_capacity(relations.len());
         for relation in relations {
             // Preserve workspace system role grants across offline snapshots so
             // local relation queries never demote workspace admins (FR-ACCESS-016).
@@ -341,13 +331,16 @@ impl LocalDatabase {
                 {
                     return Err("Invalid relation".to_string());
                 }
-                self.write_relation(
-                    &relation.subject_id,
-                    &relation.object_type,
-                    &relation.object_id,
-                    &relation.relation,
-                )?;
+                prepared.push((
+                    relation.subject_id,
+                    relation.object_type,
+                    relation.object_id,
+                    relation.relation,
+                ));
                 continue;
+            }
+            if !matches!(relation.object_type.as_str(), "document" | "folder") {
+                return Err("Invalid object type".to_string());
             }
             // A server snapshot may still contain a legacy public editor
             // grant. Import it as viewer instead of failing the whole sync;
@@ -355,10 +348,16 @@ impl LocalDatabase {
             let relation_value = if relation.subject_id == "*"
                 && !matches!(relation.relation.as_str(), "" | "viewer")
             {
-                "viewer"
+                "viewer".to_string()
             } else {
-                relation.relation.as_str()
+                relation.relation
             };
+            if !matches!(relation_value.as_str(), "" | "viewer" | "editor" | "owner") {
+                return Err("Invalid relation".to_string());
+            }
+            if relation_value == "owner" && relation.object_type != "document" {
+                return Err("Only documents have owners".to_string());
+            }
             // Normalize valid folder paths while keeping legacy server keys
             // importable without breaking offline sync.
             let object_id = if relation.object_type == "folder" {
@@ -366,12 +365,31 @@ impl LocalDatabase {
             } else {
                 relation.object_id
             };
-            self.set_relation_checked(
-                &relation.subject_id,
-                &relation.object_type,
-                &object_id,
+            prepared.push((
+                relation.subject_id,
+                relation.object_type,
+                object_id,
                 relation_value,
-            )?;
+            ));
+        }
+
+        self.glue
+            .execute("DELETE FROM relations")
+            .map_err(|error| error.to_string())?;
+        // Bulk snapshot replacement intentionally allows later rows in the
+        // batch to supersede earlier duplicate tuples (for example stale cached
+        // owner rows followed by post-transfer `[userA:editor, userB:owner]`).
+        for (subject_id, object_type, object_id, relation_value) in prepared {
+            if relation_value == "owner" {
+                self.glue
+                    .execute_with_params(
+                        "DELETE FROM relations \
+                         WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
+                        gluesql::params![object_type.as_str(), object_id.as_str()],
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            self.write_relation(&subject_id, &object_type, &object_id, &relation_value)?;
         }
         Ok(())
     }

@@ -383,3 +383,77 @@ fn replace_relations_preserves_system_workspace_grants_while_set_relation_reject
     );
     assert!(!folders.contains("\"system\""), "{folders}");
 }
+
+// FR-ACCESS-003, FR-ACCESS-016: bulk snapshot replacement supersedes earlier
+// owner duplicates (e.g. merged offline caches after an owner transfer) and
+// validates every row before wiping existing grants on failure.
+#[test]
+fn replace_relations_handles_post_transfer_duplicates_and_validates_atomically() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: &str| local.execute(query, variables, None);
+
+    // Seed an initial valid snapshot including system:workspace#admin.
+    let initial = execute(
+        "mutation { replaceRelations(relations: [\
+            {subjectId: \"role:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
+            {subjectId: \"user-a\", objectType: \"document\", objectId: \"doc-1\", relation: \"owner\"}\
+        ]) }",
+        "",
+    );
+    assert!(initial.contains("\"replaceRelations\":true"), "{initial}");
+
+    // A failing replaceRelations must NOT wipe the previously stored rows.
+    let invalid = execute(
+        "mutation { replaceRelations(relations: [\
+            {subjectId: \"user-b\", objectType: \"document\", objectId: \"doc-1\", relation: \"viewer\"},\
+            {subjectId: \"user-c\", objectType: \"bogus\", objectId: \"doc-1\", relation: \"viewer\"}\
+        ]) }",
+        "",
+    );
+    assert!(invalid.contains("Invalid object type"), "{invalid}");
+    let after_failed = execute(
+        "{ relations { subjectId objectType objectId relation } }",
+        "",
+    );
+    assert!(
+        after_failed.contains("\"objectType\":\"system\""),
+        "{after_failed}"
+    );
+    assert!(
+        after_failed.contains("\"subjectId\":\"user-a\""),
+        "{after_failed}"
+    );
+    assert!(
+        !after_failed.contains("\"subjectId\":\"user-b\""),
+        "{after_failed}"
+    );
+
+    // Merged snapshot after an ownership transfer (`[user-a:owner, user-a:editor, user-b:owner]`)
+    // succeeds with user-a as editor and user-b as the sole owner.
+    let transferred = execute(
+        "mutation { replaceRelations(relations: [\
+            {subjectId: \"role:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
+            {subjectId: \"user-a\", objectType: \"document\", objectId: \"doc-1\", relation: \"owner\"},\
+            {subjectId: \"user-a\", objectType: \"document\", objectId: \"doc-1\", relation: \"editor\"},\
+            {subjectId: \"user-b\", objectType: \"document\", objectId: \"doc-1\", relation: \"owner\"}\
+        ]) }",
+        "",
+    );
+    assert!(
+        transferred.contains("\"replaceRelations\":true"),
+        "{transferred}"
+    );
+    let stored: serde_json::Value = serde_json::from_str(&execute(
+        "{ relations(objectId: \"doc-1\") { subjectId relation } }",
+        "",
+    ))
+    .unwrap();
+    assert_eq!(
+        stored["data"]["relations"],
+        json!([
+            { "subjectId": "user-a", "relation": "editor" },
+            { "subjectId": "user-b", "relation": "owner" }
+        ]),
+        "{stored}"
+    );
+}
