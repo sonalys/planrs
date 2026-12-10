@@ -32,6 +32,7 @@
   let open = $state(initialOpen())
   let activeIndex = $state(-1)
   let scrollbarWidth = $state(0)
+  let overlayScrollbar = $state(false)
   let root = $state<HTMLDivElement | null>(null)
   let list = $state<HTMLElement | null>(null)
   let tabButton = $state<HTMLButtonElement | null>(null)
@@ -51,6 +52,9 @@
     },
     setScrollbarWidth: (next) => {
       scrollbarWidth = next
+    },
+    setOverlayScrollbar: (next) => {
+      overlayScrollbar = next
     },
   })
 
@@ -238,6 +242,7 @@
   <div
     class="page-toc"
     class:open
+    class:overlay-scrollbar={overlayScrollbar}
     bind:this={root}
     onfocusout={handleFocusOut}
     style={`--toc-scrollbar: ${scrollbarWidth}px`}
@@ -309,6 +314,9 @@
     width: var(--toc-tab-width);
     height: calc(100vh - 44px);
     overflow: hidden;
+    /* FR-SECTION-147: pass clicks in the empty rail below the tab through to
+       the page and its scrollbar instead of blocking pointer hit-testing. */
+    pointer-events: none;
   }
 
   /* The open tab overlaps the panel's left border by 1px (below). */
@@ -340,6 +348,12 @@
     color: var(--muted);
     font: inherit;
     cursor: pointer;
+    pointer-events: auto;
+  }
+
+  .page-toc.overlay-scrollbar .page-toc-tab {
+    border-right: 1px solid var(--border);
+    border-radius: 0 0 8px 8px;
   }
 
   .page-toc-tab > :global(svg) {
@@ -362,6 +376,11 @@
     margin-right: -1px;
   }
 
+  .page-toc.overlay-scrollbar.open .page-toc-tab {
+    border-right: 0;
+    border-radius: 0 0 0 8px;
+  }
+
   .page-toc-tab-label {
     writing-mode: vertical-rl;
     font-size: 11px;
@@ -381,6 +400,11 @@
     border-top: 1px solid var(--border);
     border-left: 1px solid var(--border);
     background: var(--sidebar);
+    pointer-events: auto;
+  }
+
+  .page-toc.overlay-scrollbar .page-toc-panel {
+    border-right: 1px solid var(--border);
   }
 
   @media (prefers-reduced-motion: no-preference) {

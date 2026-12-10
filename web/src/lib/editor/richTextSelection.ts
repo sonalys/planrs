@@ -72,6 +72,8 @@ export const PLACE_CARET_EVENT = 'planrs-place-caret'
 export interface PlaceCaretDetail {
   node: Node
   offset: number
+  /** When true, select the inline atom element at `node` as a NodeSelection. */
+  selectNode?: boolean
   placed: boolean
 }
 

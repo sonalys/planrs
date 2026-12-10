@@ -21,6 +21,11 @@ export function setGoalColumn(x: number | null): void {
   goalColumn = x
 }
 
+/** The active vertical-run goal column, if any (FR-SECTION-146). */
+export function currentGoalColumn(): number | null {
+  return goalColumn
+}
+
 /**
  * Viewport x the caret keeps when it crosses into another field: the column
  * of a run of ArrowUp and ArrowDown, or else where the caret is.
@@ -51,10 +56,65 @@ function isSignificantChild(node: Node): boolean {
 }
 
 /**
+ * Whether `node` is an inline non-editable atom inside rich text (such as a
+ * mention or document reference chip), not a read-only editor root or an
+ * opaque section widget frame (FR-SECTION-146).
+ */
+function isInlineAtomElement(node: Node): node is HTMLElement {
+  if (!(node instanceof HTMLElement)) return false
+  if (node.matches('.rich-text-content')) return false
+  if (node.hasAttribute('data-section-widget-frame')) return false
+  if (node.matches('[data-doc-ref], [data-user-id]')) return true
+  return (
+    node.getAttribute('contenteditable') === 'false' &&
+    node.closest('.rich-text-content') !== null
+  )
+}
+
+/**
+ * Return the inline atom element when `selection` represents a single
+ * ProseMirror inline-atom NodeSelection rather than an extended text range
+ * (FR-SECTION-146).
+ */
+export function selectedInlineAtom(
+  selection: Selection | null,
+): HTMLElement | null {
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+    return null
+  }
+  const range = selection.getRangeAt(0)
+  if (
+    range.startContainer === range.endContainer &&
+    range.startContainer.nodeType === Node.ELEMENT_NODE &&
+    range.endOffset === range.startOffset + 1
+  ) {
+    const child = range.startContainer.childNodes[range.startOffset]
+    if (child && isInlineAtomElement(child)) return child
+  }
+  const common =
+    range.commonAncestorContainer instanceof Element
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement
+  const selected = common?.closest<HTMLElement>('.ProseMirror-selectednode')
+  if (selected && isInlineAtomElement(selected)) {
+    const atomRange = document.createRange()
+    atomRange.selectNode(selected)
+    if (
+      range.compareBoundaryPoints(Range.START_TO_START, atomRange) >= 0 &&
+      range.compareBoundaryPoints(Range.END_TO_END, atomRange) <= 0
+    ) {
+      return selected
+    }
+  }
+  return null
+}
+
+/**
  * The same caret position at the deepest node: (an element, child i) becomes
- * the start of child i, down to a text node or an empty element. Code that
- * places a caret often names the element (`selectNodeContents`), and the
- * editor then moves the selection into its text, with nothing moving.
+ * the start of child i, down to a text node or an empty element, without
+ * descending into inline non-editable atoms (FR-SECTION-146). Code that places
+ * a caret often names the element (`selectNodeContents`), and the editor then
+ * moves the selection into its text, with nothing moving.
  */
 export function leafPoint(
   node: Node,
@@ -63,13 +123,14 @@ export function leafPoint(
   let current = node
   let at = offset
   while (current.nodeType === Node.ELEMENT_NODE && current.hasChildNodes()) {
+    if (isInlineAtomElement(current)) break
     const children = current.childNodes
     if (at < children.length) {
       let child: Node | null = children[at] ?? null
       while (child && !isSignificantChild(child)) {
         child = child.nextSibling
       }
-      if (!child) break
+      if (!child || isInlineAtomElement(child)) break
       current = child
       at = 0
     } else {
@@ -77,7 +138,7 @@ export function leafPoint(
       while (child && !isSignificantChild(child)) {
         child = child.previousSibling
       }
-      if (!child) break
+      if (!child || isInlineAtomElement(child)) break
       current = child
       at =
         child.nodeType === Node.TEXT_NODE
@@ -88,16 +149,84 @@ export function leafPoint(
   return { node: current, offset: at }
 }
 
-/** Viewport x of a collapsed DOM selection. */
+/** Bounding rect of the inline character or element immediately after `(node, offset)`. */
+function nextInlineRect(node: Node, offset: number): DOMRect | null {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const text = node as Text
+    if (offset < text.length) {
+      const next = document.createRange()
+      next.setStart(text, offset)
+      next.setEnd(text, offset + 1)
+      const rect = next.getClientRects()[0] ?? next.getBoundingClientRect()
+      return rect.height > 0 ? rect : null
+    }
+    const sibling = text.nextSibling
+    if (sibling instanceof Element) {
+      if (sibling.tagName === 'BR') return null
+      const rect = sibling.getClientRects()[0] ?? sibling.getBoundingClientRect()
+      return rect.height > 0 ? rect : null
+    }
+    if (
+      sibling?.nodeType === Node.TEXT_NODE &&
+      (sibling.textContent?.length ?? 0) > 0
+    ) {
+      const next = document.createRange()
+      next.setStart(sibling, 0)
+      next.setEnd(sibling, 1)
+      const rect = next.getClientRects()[0] ?? next.getBoundingClientRect()
+      return rect.height > 0 ? rect : null
+    }
+    return null
+  }
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const child = node.childNodes[offset]
+    if (child instanceof Element && child.tagName !== 'BR') {
+      const rect = child.getClientRects()[0] ?? child.getBoundingClientRect()
+      return rect.height > 0 ? rect : null
+    }
+    if (
+      child?.nodeType === Node.TEXT_NODE &&
+      (child.textContent?.length ?? 0) > 0
+    ) {
+      const next = document.createRange()
+      next.setStart(child, 0)
+      next.setEnd(child, 1)
+      const rect = next.getClientRects()[0] ?? next.getBoundingClientRect()
+      return rect.height > 0 ? rect : null
+    }
+  }
+  return null
+}
+
+/** Viewport x of a collapsed DOM selection or selected inline atom. */
 function caretColumnXFromSelection(): number | null {
   const selection = window.getSelection()
   if (!selection || selection.rangeCount === 0) return null
   const range = selection.getRangeAt(0)
-  if (!range.collapsed) return null
+  if (!range.collapsed) {
+    const atom = selectedInlineAtom(selection)
+    if (!atom) return null
+    const rect = atom.getClientRects()[0] ?? atom.getBoundingClientRect()
+    return rect.height > 0 || rect.width > 0 ? rect.left : null
+  }
   const rect = range.getBoundingClientRect()
-  if (rect.height > 0 || rect.width > 0) return rect.left
-  const first = range.getClientRects()[0]
-  return first ? first.left : null
+  const base =
+    rect.height > 0 || rect.width > 0 ? rect : (range.getClientRects()[0] ?? null)
+  if (!base) return null
+  // FR-SECTION-146: at a soft-wrap boundary right after whitespace, the browser
+  // draws the caret at the start of the wrapped line while a collapsed range's
+  // box still reports the trailing edge of the previous line.
+  if (range.startContainer.nodeType === Node.TEXT_NODE) {
+    const text = range.startContainer as Text
+    const offset = range.startOffset
+    if (offset > 0 && /\s/.test(text.data.charAt(offset - 1))) {
+      const next = nextInlineRect(text, offset)
+      if (next && next.top >= base.bottom - 2) {
+        return next.left
+      }
+    }
+  }
+  return base.left
 }
 
 function mirrorFor(field: HTMLInputElement | HTMLTextAreaElement): HTMLElement {
@@ -170,11 +299,22 @@ export function fieldOffsetForColumn(
 }
 
 interface CaretCandidate {
-  node: Text
+  node: Node
   offset: number
   left: number
   top: number
   height: number
+}
+
+function insideInlineAtom(node: Node, scope: HTMLElement): boolean {
+  for (
+    let parent = node instanceof Element ? node : node.parentElement;
+    parent && parent !== scope;
+    parent = parent.parentElement
+  ) {
+    if (isInlineAtomElement(parent)) return true
+  }
+  return false
 }
 
 function caretCandidates(target: HTMLElement): CaretCandidate[] {
@@ -183,6 +323,7 @@ function caretCandidates(target: HTMLElement): CaretCandidate[] {
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text
+    if (insideInlineAtom(text, target)) continue
     for (let offset = 0; offset <= text.length; offset += 1) {
       range.setStart(text, offset)
       range.setEnd(text, offset)
@@ -196,6 +337,32 @@ function caretCandidates(target: HTMLElement): CaretCandidate[] {
         height: rect.height,
       })
     }
+  }
+  for (const element of target.querySelectorAll<HTMLElement>(
+    '[data-doc-ref], [data-user-id], [contenteditable="false"]',
+  )) {
+    if (!isInlineAtomElement(element)) continue
+    const parent = element.parentNode
+    if (!parent || !target.contains(parent)) continue
+    const index = Array.prototype.indexOf.call(parent.childNodes, element)
+    const rect = element.getClientRects()[0] ?? element.getBoundingClientRect()
+    if (rect.height <= 0) continue
+    candidates.push(
+      {
+        node: parent,
+        offset: index,
+        left: rect.left,
+        top: rect.top,
+        height: rect.height,
+      },
+      {
+        node: parent,
+        offset: index + 1,
+        left: rect.right,
+        top: rect.top,
+        height: rect.height,
+      },
+    )
   }
   return candidates
 }
@@ -233,10 +400,15 @@ export function contentEditableCaretRangeAtColumn(
     const style = getComputedStyle(target)
     const measured = Number.parseFloat(style.lineHeight)
     const lineHeight = Number.isFinite(measured) && measured > 0 ? measured : 20
-    const y =
+    const rawY =
       direction > 0 ? rect.top + lineHeight / 2 : rect.bottom - lineHeight / 2
+    const y = Math.min(Math.max(rawY, rect.top + 1), rect.bottom - 1)
     const point = caretRangeAtPoint(columnX, y)
-    if (point && target.contains(point.startContainer)) {
+    if (
+      point &&
+      target.contains(point.startContainer) &&
+      !insideInlineAtom(point.startContainer, target)
+    ) {
       point.collapse(true)
       return point
     }

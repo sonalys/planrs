@@ -453,6 +453,20 @@ caret back, wherever it was (DR-0085).
   arrow trail (`FR-SECTION-134`), while its entered state shall capture arrow
   keys inside the block without advancing or invoking the page arrow trail
   until `Escape` returns focus to the outer block-focused level.
+- **FR-SECTION-145** When a writer or reader moves vertically into a text or
+  heading block from another textual block or field—including after horizontal
+  movement such as `ArrowUp`, `ArrowRight`, `ArrowDown`—the system shall place
+  the caret at the horizontal column matching the caret's current position on
+  the target block's first or last visual line, including headings whose glyph
+  metrics overflow a tight line height and sections outside the current
+  viewport, without snapping to position 0 or the end of the line.
+- **FR-SECTION-146** When a plain arrow sequence crosses an inline atom (such
+  as a mention or document reference), an inline formatting mark boundary, or a
+  soft-wrapped line start, or retraces a horizontal detour before continuing
+  vertically (`ArrowUp`, `ArrowRight`, `ArrowLeft`, `ArrowDown` or `ArrowUp`),
+  the system shall keep the arrow trail (`FR-SECTION-134`) and vertical caret
+  column (`FR-SECTION-141`) intact without clearing the trail or adopting the
+  end column of the preceding visual line.
 
 ### Contents panel
 
@@ -486,6 +500,12 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - **FR-SECTION-105** On a narrow screen, while the contents panel is open, it
   shall reach the window's right edge, over the page's scrollbar, and the
   page shall not scroll under it.
+- **FR-SECTION-147** On desktop viewports where the page scroller uses overlay
+  scrollbars, the **Contents** rail (whether collapsed or expanded) and
+  beside-content mouse handling (`FR-SECTION-073`) shall leave the page's
+  vertical scrollbar unobstructed and unhandled by the page, so pointer clicks
+  and drags along the scrollbar scroll the page natively without calling
+  `preventDefault()` or moving focus or the caret.
 - **FR-SECTION-106** When a member presses Ctrl+] on a page that has a
   **Contents** tab, wherever focus is, the system shall open a collapsed
   contents panel and move focus to the entry for the current section: the
@@ -1567,3 +1587,30 @@ block's text and labels as `FR-SECTION-124` says.
   `ArrowDown`/`ArrowUp`) without triggering `arrowTrail` or escaping the
   canvas, exits via `Escape` to outer focus, and arrows back out to adjacent
   text (`arrowTrail.ts`, `CanvasBlock.svelte`, `canvasKeyboard.ts`).
+- `FR-SECTION-145` — `PageSections.arrowKeys.browser.test.ts` runs `ArrowUp`,
+  `ArrowRight`, `ArrowDown` and `ArrowDown`, `ArrowRight`, `ArrowUp` between a
+  heading (`h2` with tight line height) and adjacent textual blocks (paragraph,
+  checklist entry, and text view), including off-screen targets, and asserts
+  the caret lands at the horizontal column matching the shifted position rather
+  than snapping to position 0 or the end of the line (`flowSync.ts`,
+  `caretColumn.ts`). Verified in real Firefox 162 against the running app on
+  the "All features" page.
+- `FR-SECTION-146` — `PageSections.arrowKeys.browser.test.ts` exercises
+  `ArrowUp`, `ArrowRight`, `ArrowLeft`, `ArrowDown` across inline mention and
+  reference atoms and inline formatting marks (`<code>`), retraced horizontal
+  detours before another vertical step (`ArrowUp`, `ArrowRight`, `ArrowLeft`,
+  `ArrowUp`), and `ArrowDown` from the start of a soft-wrapped line, asserting
+  exact trail return and column preservation (`arrowTrail.ts`,
+  `caretColumn.ts`, `flowSync.ts`, `editorClipboard.ts`,
+  `RichTextEditor.svelte`).
+- `FR-SECTION-147` — `PageToc.browser.test.ts` verifies that `.page-toc` passes
+  pointer events through its empty rail space while keeping the tab and panel
+  interactive and leaving clearance for overlay scrollbars on scrollable
+  desktop pages (while preserving `FR-SECTION-105` on narrow screens);
+  `PageSections.selection.browser.test.ts` verifies that mouse presses in the
+  vertical scrollbar zone of an overflowing scroller—including overlay
+  scrollbars where `offsetWidth === clientWidth` and presses targeting a child
+  wrapper such as `.page-shell`—are not `preventDefault()`ed and do not steal
+  focus or place a caret (`PageToc.svelte`, `tocScanner.ts`,
+  `pageSelectionBridge.ts`). Verified in real Firefox 162 (overlay and classic
+  scrollbar modes) against the running app.

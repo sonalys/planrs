@@ -188,22 +188,91 @@ function blockSide(
   return point ? { ...point, frames: [] } : null
 }
 
+/**
+ * Width of the trailing edge reserved for overlay scrollbars (such as Firefox
+ * GTK and macOS overlay scrollbars where `offsetWidth === clientWidth`) so
+ * beside-content mouse handling never cancels native scrollbar clicks or drags
+ * (FR-SECTION-073, FR-SECTION-147).
+ */
+const OVERLAY_SCROLLBAR_WIDTH = 14
+
 function scrollsItsContent(element: HTMLElement): boolean {
   if (element.scrollHeight <= element.clientHeight) return false
   return /auto|scroll/.test(getComputedStyle(element).overflowY)
 }
 
-/** Whether a press is outside an element's client area: on its scrollbar. */
-function pressedOnScrollbar(element: HTMLElement, event: MouseEvent): boolean {
-  const box = element.getBoundingClientRect()
-  const left = box.left + element.clientLeft
-  const top = box.top + element.clientTop
-  return (
+/**
+ * Whether a press lies on an element's classic or overlay scrollbar
+ * (FR-SECTION-073, FR-SECTION-147).
+ */
+function pressedOnScrollbar(
+  scroller: HTMLElement,
+  target: HTMLElement,
+  event: MouseEvent,
+): boolean {
+  const box = scroller.getBoundingClientRect()
+  const left = box.left + scroller.clientLeft
+  const top = box.top + scroller.clientTop
+  if (
     event.clientX < left ||
-    event.clientX >= left + element.clientWidth ||
+    event.clientX >= left + scroller.clientWidth ||
     event.clientY < top ||
-    event.clientY >= top + element.clientHeight
+    event.clientY >= top + scroller.clientHeight
+  ) {
+    return true
+  }
+  const style = getComputedStyle(scroller)
+  const borderX =
+    (Number.parseFloat(style.borderLeftWidth) || 0) +
+    (Number.parseFloat(style.borderRightWidth) || 0)
+  const layoutScrollbarX = Math.max(
+    0,
+    scroller.offsetWidth - borderX - scroller.clientWidth,
   )
+  const borderY =
+    (Number.parseFloat(style.borderTopWidth) || 0) +
+    (Number.parseFloat(style.borderBottomWidth) || 0)
+  const layoutScrollbarY = Math.max(
+    0,
+    scroller.offsetHeight - borderY - scroller.clientHeight,
+  )
+  const hasOverlayX = scrollsItsContent(scroller) && layoutScrollbarX === 0
+  const hasOverlayY =
+    scroller.scrollWidth > scroller.clientWidth &&
+    /auto|scroll/.test(style.overflowX) &&
+    layoutScrollbarY === 0
+  if (!hasOverlayX && !hasOverlayY) return false
+
+  // When a browser hits a native overlay scrollbar, the event targets the
+  // scroller itself even though a descendant (such as `.page-shell`) sits at
+  // those viewport coordinates.
+  if (target === scroller) {
+    const under = document.elementFromPoint(event.clientX, event.clientY)
+    if (under && under !== scroller && scroller.contains(under)) return true
+  }
+
+  const desktopOverlay =
+    target !== scroller ||
+    (typeof window.matchMedia === 'function' &&
+      !window.matchMedia('(pointer: coarse)').matches)
+  if (!desktopOverlay) return false
+  if (hasOverlayX) {
+    if (style.direction === 'rtl') {
+      if (event.clientX < left + OVERLAY_SCROLLBAR_WIDTH) return true
+    } else if (
+      event.clientX >=
+      left + scroller.clientWidth - OVERLAY_SCROLLBAR_WIDTH
+    ) {
+      return true
+    }
+  }
+  if (
+    hasOverlayY &&
+    event.clientY >= top + scroller.clientHeight - OVERLAY_SCROLLBAR_WIDTH
+  ) {
+    return true
+  }
+  return false
 }
 
 /**
@@ -1229,11 +1298,14 @@ export function createPageSelectionBridge(deps: PageSelectionBridgeDeps) {
     const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
     if (!pageEditor) return
     // The box that scrolls the page also holds the blank space beside a page
-    // narrower than it; only its scrollbar is the scroller's own.
+    // narrower than it; only its scrollbar is the scroller's own. Check the
+    // enclosing scroller too because an overlay scrollbar press can target a
+    // full-width child such as `.page-shell` (FR-SECTION-073, FR-SECTION-147).
+    const scroller = scrollsItsContent(target) ? target : contentScroller()
     if (
       target.contains(bridge) &&
-      scrollsItsContent(target) &&
-      pressedOnScrollbar(target, event)
+      scroller &&
+      pressedOnScrollbar(scroller, target, event)
     ) {
       return
     }

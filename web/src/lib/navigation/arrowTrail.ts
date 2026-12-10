@@ -1,7 +1,9 @@
 import { isBlockCaret } from '@/lib/editor/blockCaret'
 import {
+  currentGoalColumn,
   leafPoint,
   measuredCaretColumnX,
+  selectedInlineAtom,
   setGoalColumn,
 } from '@/lib/editor/caretColumn'
 import { placeEditorCaret } from './focusNavigation'
@@ -39,6 +41,8 @@ interface CaretSpot {
   element: Element
   /** The caret in the element's text, when the selection is inside it. */
   caret: { node: Node; offset: number } | null
+  /** Selected inline atom (mention/reference NodeSelection), when active. */
+  atom: HTMLElement | null
   /** The caret in a text field, when the element is one. */
   field: number | null
 }
@@ -48,6 +52,8 @@ interface Step {
   from: CaretSpot
   /** Where the move left the caret; null until its key is released. */
   to: CaretSpot | null
+  /** Vertical goal column active before this step, restored if retraced. */
+  goalColumn: number | null
 }
 
 function isTextField(
@@ -83,7 +89,7 @@ function caretSpot(): CaretSpot | 'selection' | null {
   if (isTextField(element)) {
     const caret = fieldCaret(element)
     if (caret === 'selection') return 'selection'
-    return { element, caret: null, field: caret }
+    return { element, caret: null, atom: null, field: caret }
   }
   const selection = window.getSelection()
   const anchor = selection?.anchorNode ?? null
@@ -92,22 +98,95 @@ function caretSpot(): CaretSpot | 'selection' | null {
     anchor !== null &&
     focus !== null &&
     (element.contains(anchor) || element.contains(focus))
-  if (!selection || !inside) return { element, caret: null, field: null }
-  if (!selection.isCollapsed) return 'selection'
-  if (!focus || !element.contains(focus)) {
-    return { element, caret: null, field: null }
+  if (!selection || !inside) {
+    return { element, caret: null, atom: null, field: null }
   }
-  return { element, caret: leafPoint(focus, selection.focusOffset), field: null }
+  if (!selection.isCollapsed) {
+    // FR-SECTION-146: a single selected inline atom (mention or reference
+    // NodeSelection) is a caret stop, not an extended user text selection.
+    const atom = selectedInlineAtom(selection)
+    if (atom && element.contains(atom)) {
+      return { element, caret: null, atom, field: null }
+    }
+    return 'selection'
+  }
+  if (!focus || !element.contains(focus)) {
+    return { element, caret: null, atom: null, field: null }
+  }
+  return {
+    element,
+    caret: leafPoint(focus, selection.focusOffset),
+    atom: null,
+    field: null,
+  }
+}
+
+const BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, pre, blockquote'
+
+function owningBlock(node: Node, scope: Element): Element {
+  const element = node instanceof Element ? node : node.parentElement
+  const block = element?.closest(BLOCK_SELECTOR)
+  return block && scope.contains(block) ? block : scope
+}
+
+/**
+ * Whether two DOM caret points inside `scope` represent the same visual caret
+ * position (for example across an inline mark boundary such as `<code>` or
+ * `<strong>` with zero text, breaks, or atoms between them; FR-SECTION-146).
+ */
+function equivalentCaretPoints(
+  scope: Element,
+  a: { node: Node; offset: number },
+  b: { node: Node; offset: number },
+): boolean {
+  if (
+    !a.node.isConnected ||
+    !b.node.isConnected ||
+    !scope.contains(a.node) ||
+    !scope.contains(b.node)
+  ) {
+    return false
+  }
+  if (owningBlock(a.node, scope) !== owningBlock(b.node, scope)) return false
+  try {
+    const first = document.createRange()
+    first.setStart(a.node, a.offset)
+    first.collapse(true)
+    const second = document.createRange()
+    second.setStart(b.node, b.offset)
+    second.collapse(true)
+    const order = first.compareBoundaryPoints(Range.START_TO_START, second)
+    if (order === 0) return true
+    const between = document.createRange()
+    if (order < 0) {
+      between.setStart(a.node, a.offset)
+      between.setEnd(b.node, b.offset)
+    } else {
+      between.setStart(b.node, b.offset)
+      between.setEnd(a.node, a.offset)
+    }
+    if (between.toString().length > 0) return false
+    const fragment = between.cloneContents()
+    return (
+      fragment.querySelector(
+        'br, img, hr, [data-doc-ref], [data-user-id], [contenteditable="false"]',
+      ) === null
+    )
+  } catch {
+    return false
+  }
 }
 
 /** Whether two spots are the same place. */
 function sameCaretSpot(a: CaretSpot, b: CaretSpot): boolean {
-  return (
-    a.element === b.element &&
-    a.field === b.field &&
-    a.caret?.node === b.caret?.node &&
-    a.caret?.offset === b.caret?.offset
-  )
+  if (a.element !== b.element || a.field !== b.field || a.atom !== b.atom) {
+    return false
+  }
+  if (a.caret?.node === b.caret?.node && a.caret?.offset === b.caret?.offset) {
+    return true
+  }
+  if (!a.caret || !b.caret) return false
+  return equivalentCaretPoints(a.element, a.caret, b.caret)
 }
 
 /**
@@ -118,12 +197,23 @@ function sameCaretSpot(a: CaretSpot, b: CaretSpot): boolean {
  * position 0 or schedules ProseMirror's stale-selection sync.
  */
 function restoreCaretSpot(spot: CaretSpot): boolean {
-  const { element, caret, field } = spot
+  const { element, caret, atom, field } = spot
   if (!(element instanceof HTMLElement) || !element.isConnected) return false
+  if (atom && !atom.isConnected) return false
   if (caret && !caret.node.isConnected) return false
   if (field !== null && isTextField(element)) {
     element.focus({ preventScroll: true })
     element.setSelectionRange(field, field)
+  } else if (atom && !isBlockCaret(element)) {
+    if (!placeEditorCaret(atom, 0, true)) {
+      const selection = window.getSelection()
+      if (!selection) return false
+      const range = document.createRange()
+      range.selectNode(atom)
+      selection.removeAllRanges()
+      selection.addRange(range)
+      element.focus({ preventScroll: true })
+    }
   } else if (caret && !isBlockCaret(element)) {
     if (!placeEditorCaret(caret.node, caret.offset)) {
       const selection = window.getSelection()
@@ -152,7 +242,8 @@ function restoreCaretSpot(spot: CaretSpot): boolean {
     element.focus({ preventScroll: true })
   }
   const shown =
-    caret?.node instanceof Element ? caret.node : caret?.node.parentElement
+    atom ??
+    (caret?.node instanceof Element ? caret.node : caret?.node.parentElement)
   ;(shown ?? element).scrollIntoView({ block: 'nearest', inline: 'nearest' })
   return true
 }
@@ -178,6 +269,9 @@ export function installArrowTrail(root: HTMLElement): () => void {
   const columnHere = (spot: CaretSpot): number | null => {
     const inside =
       spot.field !== null ||
+      (spot.atom !== null &&
+        !isBlockCaret(spot.element) &&
+        spot.element.contains(spot.atom)) ||
       (spot.caret !== null &&
         !isBlockCaret(spot.element) &&
         spot.element.contains(spot.caret.node))
@@ -237,9 +331,10 @@ export function installArrowTrail(root: HTMLElement): () => void {
     const last = steps[steps.length - 1]
     const continues =
       last !== undefined && last.to !== null && sameCaretSpot(last.to, here)
+    const previousGoal = currentGoalColumn()
     // A run of ArrowUp and ArrowDown keeps the column it started at.
     if (!isVertical(event.key)) setGoalColumn(null)
-    else if (!continues || !last || !isVertical(last.key)) {
+    else if (!continues || !last || !isVertical(last.key) || previousGoal === null) {
       setGoalColumn(columnHere(here))
     }
     if (last && !continues) {
@@ -253,11 +348,19 @@ export function installArrowTrail(root: HTMLElement): () => void {
         event.preventDefault()
         event.stopImmediatePropagation()
         steps.pop()
+        // FR-SECTION-146: undoing a horizontal detour restores any vertical
+        // run's goal column that was active before the detour.
+        setGoalColumn(last.goalColumn)
         return
       }
       clear()
     }
-    const step: Step = { key: event.key, from: here, to: null }
+    const step: Step = {
+      key: event.key,
+      from: here,
+      to: null,
+      goalColumn: previousGoal,
+    }
     steps.push(step)
     pending = step
     if (steps.length > MAX_STEPS) steps.shift()
