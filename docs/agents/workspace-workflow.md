@@ -22,7 +22,8 @@ land branches atomically.
     sandbox and keep builds/tests sandboxed.
 - **Delegated work:** when spawning subagents or swarm workers that edit files,
   use `workspace: "share"` (linked worktree) or `workspace: "branch"` (isolated
-  clone). Readers and reviewers keep `workspace: "inherit"`.
+  clone). Readers, `backend-reviewer`, and `frontend-reviewer` keep
+  `workspace: "inherit"`.
 - **Guardrail:** `.agents/hooks.json` (`scripts/agent-guard-main.sh`) notices
   when a session starts on `main` and blocks file write/edit tool calls targeting
   the main checkout on `main`.
@@ -215,6 +216,25 @@ exposing `tools.lsp` for Rust, TypeScript, and Svelte in runtimes that load
   once under the main checkout's `.opencode/tools/` and is shared across
   worktrees.
 
+## Specialized reviewers
+
+Review is split into two read-only Antigravity subagents packaged in
+[`.agents/plugins/planrs-reviewers/`](../../.agents/plugins/planrs-reviewers/plugin.json)
+(no generic reviewer; minimal read-only toolset `read_file`, `run_command`,
+`manage_task`):
+
+| Touched paths | Subagent | Prompt context to pass |
+| --- | --- | --- |
+| `src/`, `crates/`, `migrations/`, `wit/`, `plugins/`, `scripts/`, `Makefile`, `.gitea/`, backend specs | `backend-reviewer` | Base ref/diff scope, owning `FR-*`/`NFR-*` IDs or DRs, static gates already run, running preview telemetry if relevant |
+| `web/`, frontend specs | `frontend-reviewer` | Base ref/diff scope, owning `FR-*`/`NFR-*` IDs, applied `modern-web-guidance` guide IDs (or searched topics), sibling reference pages/components, running preview URL/page if active |
+| Cross-cutting (Rust/WASM/wire + `web/`) | Both in parallel | Each reviewer's scoped context above plus shared wire/GraphQL/WASM contract notes |
+
+- Always pass `workspace: "inherit"` so the reviewer inspects the active
+  worktree's exact diff without cloning or mutating files.
+- Pass the matching static gate (`make static-rust`, `make static-web`, or
+  `make static`) before invoking reviewers so they spend tokens on real defects
+  rather than formatting or lint noise.
+
 ## Definition of done
 
 - [ ] Work was performed in a linked worktree (main checkout untouched).
@@ -227,8 +247,10 @@ exposing `tools.lsp` for Rust, TypeScript, and Svelte in runtimes that load
       `make static`) passed with zero findings and dead code removed.
 - [ ] Touched files report no new LSP diagnostics (when `tools.lsp` is active).
 - [ ] Frontend changes applied `modern-web-guidance` guides (IDs named in the
-      summary) and were exercised in the running app with no new console errors
-      or Svelte warnings.
+      summary), reused existing components and tokens, and were exercised in the
+      running app with no new console errors or Svelte warnings.
+- [ ] Diff reviewed by `backend-reviewer` and/or `frontend-reviewer` (parallel
+      for cross-cutting diffs) with findings resolved.
 - [ ] Landed via `make merge-land` (or rebased + matching merge gate in worktree
       for manual merges), preview stopped, worktree and branch removed, and
       `make cache-prune` run.
