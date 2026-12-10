@@ -186,15 +186,16 @@ in DR-0038.
 | `PLANRS_OIDC_ALLOW_NEW_USERS` | `false` | Create an account for anyone the provider signs in. Otherwise only linked accounts can sign in. |
 | `PLANRS_OIDC_LINK_EXISTING_USERS` | `false` | On a first sign-in, take over the existing account whose username equals the username claim exactly. Only enable it if users cannot choose their username at the provider. |
 | `PLANRS_OIDC_USERNAME_CLAIM` | `preferred_username` | The claim new usernames come from (then `email`, then `sub`); characters outside letters, digits, `-`, and `_` become `_`. |
-| `PLANRS_OIDC_DEFAULT_ROLE` | `member` | The role for new accounts, and for accounts whose groups give no role. |
-| `PLANRS_OIDC_GROUP_SYNC` | `false` | Set each account's role from its groups at every sign-in. |
+| `PLANRS_OIDC_DEFAULT_GROUP` | `member` | The group for new accounts, and for accounts whose provider groups yield no workspace group. |
+| `PLANRS_OIDC_GROUP_SYNC` | `false` | Set each account's groups from its provider groups at every sign-in. |
 | `PLANRS_OIDC_GROUPS_CLAIM` | `groups` | The claim holding the groups; a dotted path such as `realm_access.roles` reaches nested claims. |
-| `PLANRS_OIDC_ROLE_MAP` | empty | `Group=role` translations, separated by commas, semicolons, or newlines, for example `Admins=admin,Staff=member,Everyone=`. An empty role ignores the group. Unmapped groups whose names, ignoring case, are valid role names (letters, digits, `-`, `_`) become roles of the same name in lowercase, so `Engineering` syncs to `engineering` without a map entry, but never an administering one: only the map can make a group an administrator. Map entries match group names exactly. |
+| `PLANRS_OIDC_GROUP_MAP` | empty | `ProviderGroup=workspace_group` translations, separated by commas, semicolons, or newlines, for example `Admins=admin,Staff=member,Everyone=`. An empty workspace group ignores the provider group. Unmapped groups whose names, ignoring case, are valid group names (letters, digits, `-`, `_`) become workspace groups of the same name in lowercase, so `Engineering` syncs to `engineering` without a map entry, except `admin`: only an explicit map entry can grant `admin`. Map entries match provider group names exactly. |
 | `PLANRS_OIDC_DISABLE_PASSWORD_LOGIN` | `false` | Allow only single sign-on. The first person to sign in on a fresh workspace becomes the administrator. |
 
-With group sync on, the first mapped group wins, except that a role that
-administers the workspace always wins. Roles the provider names are created at
-level `member` and can be promoted in the Members settings. The provider also
+With group sync on, every resolved group from the claim is assigned to the
+account (falling back to `PLANRS_OIDC_DEFAULT_GROUP` if none resolve), and
+custom groups named by the provider are created automatically. Only the
+built-in `admin` group administers the workspace. The provider also
 supplies each person's first name, last name, and picture (`given_name`,
 `family_name`, `picture`), which the app shows wherever it shows that person.
 An invalid value in any of these variables stops startup with a message naming
@@ -211,7 +212,7 @@ PLANRS_OIDC_NAME="Pocket ID"
 PLANRS_OIDC_SCOPES="openid profile email groups"
 PLANRS_OIDC_ALLOW_NEW_USERS=true
 PLANRS_OIDC_GROUP_SYNC=true
-PLANRS_OIDC_ROLE_MAP="planrs_admins=admin"
+PLANRS_OIDC_GROUP_MAP="planrs_admins=admin"
 PLANRS_OIDC_AUTO_REDIRECT=true
 ```
 

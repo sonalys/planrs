@@ -147,7 +147,7 @@ struct GraphqlUserMentionPage {
 struct GraphqlUserInfo {
     id: String,
     username: String,
-    role: String,
+    groups: Vec<String>,
     first_name: Option<String>,
     last_name: Option<String>,
     avatar_url: Option<String>,
@@ -157,7 +157,7 @@ struct GraphqlUserInfo {
 struct GraphqlDirectoryUser {
     id: String,
     username: String,
-    role: String,
+    groups: Vec<String>,
     first_name: Option<String>,
     last_name: Option<String>,
     avatar_url: Option<String>,
@@ -283,7 +283,7 @@ impl GraphqlQuery {
         Ok(Some(GraphqlUserInfo {
             id: user.user_id.to_string(),
             username: user.username.clone(),
-            role: user.role.clone(),
+            groups: user.groups.clone(),
             first_name: profile.first_name,
             last_name: profile.last_name,
             avatar_url: profile.avatar_url,
@@ -297,30 +297,29 @@ impl GraphqlQuery {
                 GraphqlErrorCode::Forbidden,
             ));
         }
-        // Every role at level `admin` reaches the workspace (FR-ACCESS-005).
-        let (users, member_ids, roles) = tokio::try_join!(
+        // Members of built-in `admin` reach the workspace (FR-ACCESS-005, DR-0094).
+        let (users, member_ids) = tokio::try_join!(
             context.state.dependencies.user_repository.list_users(),
             context
                 .state
                 .dependencies
                 .access_repository
                 .list_workspace_member_ids(WORKSPACE_FOLDER),
-            context.state.dependencies.user_repository.list_roles(),
         )
         .map_err(graphql_repository_error)?;
         let member_ids: HashSet<_> = member_ids.into_iter().collect();
-        let admin_roles: HashSet<_> = roles
-            .into_iter()
-            .filter(|role| role.is_admin)
-            .map(|role| role.name)
-            .collect();
         Ok(users
             .into_iter()
-            .filter(|user| admin_roles.contains(&user.role) || member_ids.contains(&user.id))
+            .filter(|user| {
+                user.groups
+                    .iter()
+                    .any(|group| group == crate::auth::ADMIN_GROUP)
+                    || member_ids.contains(&user.id)
+            })
             .map(|user| GraphqlDirectoryUser {
                 id: user.id.to_string(),
                 username: user.username,
-                role: user.role,
+                groups: user.groups,
                 first_name: user.profile.first_name,
                 last_name: user.profile.last_name,
                 avatar_url: user.profile.avatar_url,

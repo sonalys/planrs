@@ -350,7 +350,7 @@ fn replace_relations_preserves_system_workspace_grants_while_set_relation_reject
     let execute = |query: &str, variables: &str| local.execute(query, variables, None);
 
     let direct_mutation = execute(
-        "mutation { setRelation(subjectId: \"role:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\") }",
+        "mutation { setRelation(subjectId: \"group:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\") }",
         "",
     );
     assert!(
@@ -360,7 +360,7 @@ fn replace_relations_preserves_system_workspace_grants_while_set_relation_reject
 
     let replace = execute(
         "mutation { replaceRelations(relations: [\
-            {subjectId: \"role:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
+            {subjectId: \"group:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
             {subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"owner\"}\
         ]) }",
         "",
@@ -374,7 +374,7 @@ fn replace_relations_preserves_system_workspace_grants_while_set_relation_reject
     assert!(all.contains("\"objectType\":\"system\""), "{all}");
     assert!(all.contains("\"objectId\":\"workspace\""), "{all}");
     assert!(all.contains("\"relation\":\"admin\""), "{all}");
-    assert!(all.contains("\"subjectId\":\"role:admin\""), "{all}");
+    assert!(all.contains("\"subjectId\":\"group:admin\""), "{all}");
 
     let root = "0190a000-0000-7000-8000-000000000001";
     let folders = execute(
@@ -395,7 +395,7 @@ fn replace_relations_handles_post_transfer_duplicates_and_validates_atomically()
     // Seed an initial valid snapshot including system:workspace#admin.
     let initial = execute(
         "mutation { replaceRelations(relations: [\
-            {subjectId: \"role:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
+            {subjectId: \"group:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
             {subjectId: \"user-a\", objectType: \"document\", objectId: \"doc-1\", relation: \"owner\"}\
         ]) }",
         "",
@@ -432,7 +432,7 @@ fn replace_relations_handles_post_transfer_duplicates_and_validates_atomically()
     // succeeds with user-a as editor and user-b as the sole owner.
     let transferred = execute(
         "mutation { replaceRelations(relations: [\
-            {subjectId: \"role:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
+            {subjectId: \"group:admin\", objectType: \"system\", objectId: \"workspace\", relation: \"admin\"},\
             {subjectId: \"user-a\", objectType: \"document\", objectId: \"doc-1\", relation: \"owner\"},\
             {subjectId: \"user-a\", objectType: \"document\", objectId: \"doc-1\", relation: \"editor\"},\
             {subjectId: \"user-b\", objectType: \"document\", objectId: \"doc-1\", relation: \"owner\"}\

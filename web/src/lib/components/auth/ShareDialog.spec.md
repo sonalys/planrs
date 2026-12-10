@@ -1,6 +1,6 @@
 # Sharing Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-12-10)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -22,7 +22,7 @@ Server enforcement lives in `src/controller/relations.spec.md`.
 
 - **Workspace admin** — may share every folder and document.
 - **Document owner** — may share the document they own.
-- **Member** — may view the dialog only through a document owner or admin role.
+- **Member** — may view the dialog only through a document owner or `admin` group.
 
 ## Definitions
 
@@ -72,8 +72,9 @@ Server enforcement lives in `src/controller/relations.spec.md`.
 
 ### Editing grants
 
-- **FR-SHARE-030** The system shall expose general link access, role access,
-  and direct user access as separate editable sections.
+- **FR-SHARE-030** The system shall expose general link access, group access
+  (`group:<name>`), and direct user access as separate editable sections
+  (DR-0094).
 - **FR-SHARE-031** A change to any select shall update the draft immediately
   without contacting the server.
 - **FR-SHARE-032** The system shall consider the draft dirty when any subject's
@@ -99,12 +100,12 @@ Server enforcement lives in `src/controller/relations.spec.md`.
 
 - **FR-SHARE-040** When the dialog opens, the system shall load the member
   directory through the authenticated GraphQL `users` query, including
-  workspace roles.
+  workspace groups.
 - **FR-SHARE-041** When the current user is an administrator, the system may
   refresh the directory with the full admin user list in the background; the
   admin-only REST request shall not block the first dialog render.
 - **FR-SHARE-042** The directory used by sharing shall include each member's
-  workspace role so the dialog can label role access.
+  workspace groups so the dialog can label group access.
 - **FR-SHARE-043** When the dialog opens with no cached managed-user list but a
   cached mention directory exists, the system shall seed the member list from
   the mention directory so the dialog never appears empty while loading.

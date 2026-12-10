@@ -12,13 +12,15 @@
   import type { PluginsRoute, SettingsTab } from '@/lib/navigation/router'
   import type {
     CreatedInvitation,
+    GroupSummary,
     InvitationSummary,
-    RoleSummary,
     UserSummary,
     WhoAmI,
   } from '@/lib/models/types'
   import {
+    ADMIN_GROUP,
     invitationStatus,
+    MEMBER_GROUP,
     type UserEditState,
   } from '@/lib/models/workspace/users'
 
@@ -58,8 +60,8 @@
     onPruneUnusedOfflinePages: () => void
     onConfirmClearOfflinePages: () => void
 
-    roles: RoleSummary[]
-    inviteRoleDraft: string
+    groups: GroupSummary[]
+    inviteGroupsDraft: string[]
     inviteUsernameDraft: string
     pinInviteUsername: boolean
     creatingInvitation: boolean
@@ -78,7 +80,7 @@
     managedUsers: UserSummary[]
     usersLoading: boolean
     usersError: string
-    editingUser: UserEditState | null
+    editingUser?: UserEditState | null
     savingUser: boolean
     onOpenUserProfile: (id: UserSummary['id']) => void
     onStartUserEdit: (user: UserSummary) => void
@@ -116,8 +118,8 @@
     onRemoveOfflinePage,
     onPruneUnusedOfflinePages,
     onConfirmClearOfflinePages,
-    roles,
-    inviteRoleDraft = $bindable('member'),
+    groups,
+    inviteGroupsDraft = $bindable([MEMBER_GROUP]),
     inviteUsernameDraft = $bindable(''),
     pinInviteUsername = $bindable(false),
     creatingInvitation,
@@ -135,7 +137,7 @@
     managedUsers,
     usersLoading,
     usersError,
-    editingUser,
+    editingUser = $bindable<UserEditState | null>(null),
     savingUser,
     onOpenUserProfile,
     onStartUserEdit,
@@ -180,27 +182,21 @@
     return items
   })
 
-  const roleOptions = $derived.by(() => {
-    // Keep the built-in roles selectable even before the role list loads, and
-    // merge custom roles from the server without duplicating admin/member.
-    const merged = new Map<string, RoleSummary>([
-      ['admin', { name: 'admin', is_admin: true, builtin: true }],
-      ['member', { name: 'member', is_admin: false, builtin: true }],
+  const groupOptions = $derived.by(() => {
+    // Keep the built-in groups selectable even before the group list loads, and
+    // merge custom groups from the server without duplicating admin/member.
+    const merged = new Map<string, GroupSummary>([
+      [ADMIN_GROUP, { name: ADMIN_GROUP, builtin: true }],
+      [MEMBER_GROUP, { name: MEMBER_GROUP, builtin: true }],
     ])
-    for (const role of roles) merged.set(role.name, role)
+    for (const group of groups) merged.set(group.name, group)
     return [...merged.values()].sort((left, right) => {
-      if (left.is_admin !== right.is_admin) return left.is_admin ? -1 : 1
+      if (left.builtin !== right.builtin) return left.builtin ? -1 : 1
+      if (left.name === ADMIN_GROUP) return -1
+      if (right.name === ADMIN_GROUP) return 1
       return left.name.localeCompare(right.name)
     })
   })
-
-  // FR-MEMBER-007, FR-ACCESS-005: any role at level `admin` administers, not
-  // only the role named `admin`.
-  const adminRoles = $derived(
-    new Set(
-      roleOptions.filter((role) => role.is_admin).map((role) => role.name),
-    ),
-  )
 
   const activeInvitations = $derived(
     invitations.filter(
@@ -208,9 +204,9 @@
     ),
   )
 
-  // FR-MEMBER-011: active invitations also hold a role so it cannot be deleted.
-  const invitedRoles = $derived(
-    new Set(activeInvitations.map((invitation) => invitation.role)),
+  // FR-MEMBER-011: active invitations also hold groups so they cannot be deleted.
+  const invitedGroups = $derived(
+    new Set(activeInvitations.flatMap((invitation) => invitation.groups)),
   )
 </script>
 
@@ -249,7 +245,6 @@
         {isAdmin}
         {networkOnline}
         {displayUsername}
-        {adminRoles}
         {signingOut}
         {signOutError}
         {onOpenUserProfile}
@@ -284,8 +279,8 @@
       />
     {:else if isAdmin}
       <SettingsInvitationsTab
-        {roleOptions}
-        bind:inviteRoleDraft
+        {groupOptions}
+        bind:inviteGroupsDraft
         bind:inviteUsernameDraft
         bind:pinInviteUsername
         {creatingInvitation}
@@ -305,13 +300,12 @@
       <SettingsMembersTab
         {session}
         {networkOnline}
-        {roleOptions}
-        {adminRoles}
-        {invitedRoles}
+        {groupOptions}
+        {invitedGroups}
         {managedUsers}
         {usersLoading}
         {usersError}
-        {editingUser}
+        bind:editingUser
         {savingUser}
         {onOpenUserProfile}
         {onStartUserEdit}

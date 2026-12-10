@@ -1,6 +1,6 @@
 # GraphQL Relation Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-12-10)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
@@ -57,7 +57,8 @@ Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDial
 ### `users`
 
 - **FR-GRAPHQL-030** The query shall remain available to any authenticated user.
-- **FR-GRAPHQL-031** The query shall return `id`, `username`, and `role`.
+- **FR-GRAPHQL-031** The query shall return `id`, `username`, and `groups`
+  (DR-0094).
 - **FR-GRAPHQL-032** The directory shall contain workspace members and admins,
   matching the existing share-directory filter.
 - **FR-GRAPHQL-033** Existing clients that select only `id` and `username` shall

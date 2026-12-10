@@ -12,8 +12,9 @@ pub mod documents;
 
 pub use self::access::{AccessRepository, DeleteRelationOutcome};
 pub use self::accounts::{
-    Invitation, InvitationRepository, OnboardingRepository, RoleDeletion, RoleSummary,
-    SessionRepository, User, UserProfile, UserRepository, UserSummary,
+    GroupDeletion, GroupSummary, Invitation, InvitationRepository, OnboardingRepository,
+    SessionRepository, User, UserProfile, UserRepository, UserSummary, is_builtin_group,
+    normalize_groups,
 };
 pub use self::batch::{
     DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,

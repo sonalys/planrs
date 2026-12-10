@@ -100,7 +100,7 @@ async fn graphql_documents_can_be_created_updated_trashed_and_restored() {
     let user = Some(Extension(AuthenticatedUser {
         user_id: UserId::new(),
         username: "alice".to_string(),
-        role: "admin".to_string(),
+        groups: vec!["admin".to_string()],
     }));
 
     let response = execute_graphql(
@@ -506,11 +506,8 @@ async fn trashed_documents_are_read_only_but_visitable() {
         }))
         .await
         .unwrap();
-    let admin = AccessPrincipal::new(
-        SubjectId::user(UserId::new()),
-        Role::Admin,
-        Role::Admin.as_str().to_string(),
-    );
+    let admin =
+        AccessPrincipal::authenticated(SubjectId::user(UserId::new()), vec!["admin".to_string()]);
     grant_admin_relations(&state).await;
     assert_eq!(
         document_access(&state, &admin, &page).await.unwrap(),
@@ -606,11 +603,8 @@ async fn public_principals_never_list_or_read_trashed_documents() {
     let state = test_state();
     grant_admin_relations(&state).await;
     let admin = admin_principal(UserId::new());
-    let viewer = AccessPrincipal::new(
-        SubjectId::user(UserId::new()),
-        Role::Member,
-        Role::Member.as_str().to_string(),
-    );
+    let viewer =
+        AccessPrincipal::authenticated(SubjectId::user(UserId::new()), vec!["member".to_string()]);
     let anonymous = AccessPrincipal::from_extension(None);
 
     let live_public = state
@@ -849,7 +843,7 @@ async fn inaccessible_documents_look_missing() {
     let member = Some(Extension(AuthenticatedUser {
         user_id: UserId::new(),
         username: "bob".to_string(),
-        role: "member".to_string(),
+        groups: vec!["member".to_string()],
     }));
 
     let principal = AccessPrincipal::from_extension(member.as_ref());
@@ -1503,11 +1497,7 @@ async fn trashed_parent_never_grants_public_read_to_live_child() {
         .set_relation(&member.subject_id, "folder", PUBLIC_FOLDER, "viewer")
         .await
         .unwrap();
-    let public = AccessPrincipal::new(
-        SubjectId::public(),
-        Role::Public,
-        Role::Public.as_str().to_string(),
-    );
+    let public = AccessPrincipal::public();
 
     assert_eq!(
         document_access(&state, &public, &child).await.unwrap(),

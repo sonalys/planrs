@@ -4,7 +4,7 @@
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
-    auth::{AccessControl, AccessLevel, DocumentMeta, Role},
+    auth::{ADMIN_GROUP, AccessControl, AccessLevel, DocumentMeta, Principal},
     ports::repository::{
         DocumentId, DocumentSummary, RepositoryError, RepositoryResult, SubjectId,
     },
@@ -47,12 +47,7 @@ impl RelationsMemo {
         };
         let relations = cell
             .get_or_try_init(|| {
-                effective_relations_for(
-                    state,
-                    &principal.subject_id,
-                    principal.role,
-                    &principal.role_name,
-                )
+                effective_relations_for(state, &principal.subject_id, &principal.principal)
             })
             .await?;
         Ok(relations.clone())
@@ -67,19 +62,33 @@ impl RelationsMemo {
 #[derive(Clone)]
 pub(crate) struct AccessPrincipal {
     pub(crate) subject_id: SubjectId,
-    pub(crate) role: Role,
-    pub(crate) role_name: String,
+    pub(crate) principal: Principal,
     relations_memo: Option<Arc<RelationsMemo>>,
 }
 
 impl AccessPrincipal {
-    pub(crate) fn new(subject_id: SubjectId, role: Role, role_name: String) -> Self {
+    pub(crate) fn authenticated(subject_id: SubjectId, groups: Vec<String>) -> Self {
         Self {
             subject_id,
-            role,
-            role_name,
+            principal: Principal::authenticated(groups),
             relations_memo: None,
         }
+    }
+
+    pub(crate) fn public() -> Self {
+        Self {
+            subject_id: SubjectId::public(),
+            principal: Principal::Public,
+            relations_memo: None,
+        }
+    }
+
+    pub(crate) fn is_public(&self) -> bool {
+        self.principal.is_public()
+    }
+
+    pub(crate) fn auth_principal(&self) -> Principal {
+        self.principal.clone()
     }
 
     /// Enables per-request memoization of [`effective_relations`] on this
@@ -101,20 +110,12 @@ impl AccessPrincipal {
     pub(super) fn from_extension(user: Option<&Extension<AuthenticatedUser>>) -> Self {
         match user {
             Some(Extension(user)) => Self::from_user(user),
-            None => Self::new(
-                SubjectId::public(),
-                Role::Public,
-                Role::Public.as_str().to_string(),
-            ),
+            None => Self::public(),
         }
     }
 
     pub(super) fn from_user(user: &AuthenticatedUser) -> Self {
-        Self::new(
-            SubjectId::user(user.user_id),
-            Role::parse(&user.role),
-            user.role.clone(),
-        )
+        Self::authenticated(SubjectId::user(user.user_id), user.groups.clone())
     }
 }
 
@@ -136,28 +137,35 @@ pub(crate) fn can_create_in_folder(
     relations: &[crate::auth::AccessRelation],
     key: &str,
 ) -> bool {
-    AccessControl::new(principal.role, relations.to_vec(), []).can_create_folder(key)
+    AccessControl::for_principal(principal.auth_principal(), relations.to_vec(), [])
+        .can_create_folder(key)
 }
 
 /// Subjects whose direct tuples compose `principal`'s effective grants.
-fn principal_subjects(subject_id: &SubjectId, role: Role, role_name: &str) -> Vec<SubjectId> {
-    if !role.is_public() && !role_name.is_empty() {
-        vec![subject_id.clone(), SubjectId::role(role_name)]
-    } else {
-        vec![subject_id.clone()]
+fn principal_subjects(subject_id: &SubjectId, principal: &Principal) -> Vec<SubjectId> {
+    let mut subjects = Vec::with_capacity(1 + principal.groups().len());
+    subjects.push(subject_id.clone());
+    if !principal.is_public() {
+        for group in principal.groups() {
+            subjects.push(SubjectId::group(group));
+        }
     }
+    subjects
 }
 
-/// Targeted lookup for `system:workspace#admin` (`FR-ACCESS-005`, DR-0039)
+/// Targeted lookup for `system:workspace#admin` (`FR-ACCESS-005`, DR-0094)
 /// without loading every grant the principal holds.
 pub(crate) async fn can_manage_workspace(
     state: &AppState,
     principal: &AccessPrincipal,
 ) -> RepositoryResult<bool> {
-    if principal.role.is_public() {
+    if principal.is_public() {
         return Ok(false);
     }
-    let subjects = principal_subjects(&principal.subject_id, principal.role, &principal.role_name);
+    let mut subjects = vec![principal.subject_id.clone()];
+    if principal.principal.has_group(ADMIN_GROUP) {
+        subjects.push(SubjectId::group(ADMIN_GROUP));
+    }
     state
         .dependencies
         .access_repository
@@ -194,7 +202,7 @@ pub(crate) async fn can_manage_relations(
     object_type: &str,
     object_id: &str,
 ) -> RepositoryResult<bool> {
-    if principal.role.is_public() {
+    if principal.is_public() {
         return Ok(false);
     }
     if object_type != "document" {
@@ -211,15 +219,14 @@ pub(crate) async fn can_manage_relations(
     Ok(is_admin || direct.as_deref() == Some("owner"))
 }
 
-/// User-specific grants plus grants addressed to the user's workspace role,
-/// loaded in one batched query.
+/// User-specific grants plus grants addressed to every workspace group the
+/// user belongs to, loaded in one batched query (`FR-MEMBER-013`).
 pub(super) async fn effective_relations_for(
     state: &AppState,
     subject_id: &SubjectId,
-    role: Role,
-    role_name: &str,
+    principal: &Principal,
 ) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
-    let subjects = principal_subjects(subject_id, role, role_name);
+    let subjects = principal_subjects(subject_id, principal);
     state
         .dependencies
         .access_repository
@@ -234,13 +241,7 @@ pub(crate) async fn effective_relations(
     if let Some(memo) = &principal.relations_memo {
         return memo.get_or_load(state, principal).await;
     }
-    effective_relations_for(
-        state,
-        &principal.subject_id,
-        principal.role,
-        &principal.role_name,
-    )
-    .await
+    effective_relations_for(state, &principal.subject_id, &principal.principal).await
 }
 
 /// Builds an [`AccessControl`] plus the exact document/ancestor metadata it was
@@ -289,7 +290,7 @@ fn build_access_contexts(
     let mut chains = Vec::with_capacity(metas.len());
     let mut held = HashMap::new();
     for (summary, meta) in documents.iter().zip(metas) {
-        let chain = if principal.role.is_public() && summary.deleted_at.is_some() {
+        let chain = if principal.is_public() && summary.deleted_at.is_some() {
             // FR-TRASH-005: a trashed document is never visible to public
             // principals, and must not enter `held` where a live child or blob
             // in the same batch could inherit from it.
@@ -303,7 +304,8 @@ fn build_access_contexts(
         };
         chains.push(chain);
     }
-    let control = AccessControl::new(principal.role, relations, held.into_values());
+    let control =
+        AccessControl::for_principal(principal.auth_principal(), relations, held.into_values());
     (control, chains)
 }
 
@@ -322,7 +324,7 @@ pub(super) async fn document_access_contexts_with_relations(
 ) -> RepositoryResult<(AccessControl, Vec<Vec<DocumentMeta>>)> {
     if documents.is_empty() {
         return Ok((
-            AccessControl::new(principal.role, Vec::new(), []),
+            AccessControl::for_principal(principal.auth_principal(), Vec::new(), []),
             Vec::new(),
         ));
     }
@@ -348,7 +350,7 @@ pub(super) async fn document_access_contexts(
 ) -> RepositoryResult<(AccessControl, Vec<Vec<DocumentMeta>>)> {
     if documents.is_empty() {
         return Ok((
-            AccessControl::new(principal.role, Vec::new(), []),
+            AccessControl::for_principal(principal.auth_principal(), Vec::new(), []),
             Vec::new(),
         ));
     }
@@ -390,7 +392,7 @@ impl KnownDocuments {
         summaries: &[DocumentSummary],
         documents: &[DocumentMeta],
     ) -> RepositoryResult<Self> {
-        let public = principal.role.is_public();
+        let public = principal.is_public();
         let mut known: HashMap<DocumentId, Option<DocumentMeta>> = summaries
             .iter()
             .zip(documents)
@@ -526,7 +528,11 @@ async fn blob_access_with_relations(
     blob: DocumentMeta,
     relations: Vec<crate::auth::AccessRelation>,
 ) -> RepositoryResult<AccessLevel> {
-    let own = AccessControl::new(principal.role, relations.clone(), vec![blob.clone()]);
+    let own = AccessControl::for_principal(
+        principal.auth_principal(),
+        relations.clone(),
+        vec![blob.clone()],
+    );
     if own.can_read_document(&blob) {
         return Ok(AccessLevel::Read);
     }
@@ -545,7 +551,7 @@ async fn blob_access_with_relations(
         .document_repository
         .get_document_summaries_with_ancestors(&referrers, crate::auth::MAX_ANCESTORS)
         .await?;
-    let public = principal.role.is_public();
+    let public = principal.is_public();
     let mut documents = Vec::with_capacity(summaries.len() + 1);
     documents.push(blob.clone());
     for summary in summaries {
@@ -557,7 +563,7 @@ async fn blob_access_with_relations(
             &summary.properties,
         ));
     }
-    let control = AccessControl::new(principal.role, relations, documents);
+    let control = AccessControl::for_principal(principal.auth_principal(), relations, documents);
     if control.can_read_document(&blob) {
         Ok(AccessLevel::Read)
     } else {
@@ -632,7 +638,7 @@ pub(crate) fn effective_access(
     deleted: bool,
 ) -> AccessLevel {
     if deleted {
-        if !principal.role.is_public() && access.can_read() {
+        if !principal.is_public() && access.can_read() {
             AccessLevel::Read
         } else {
             AccessLevel::None
@@ -698,7 +704,7 @@ pub(crate) async fn filter_readable_documents_with_relations(
     if documents.is_empty() {
         return Ok(documents);
     }
-    let public = principal.role.is_public();
+    let public = principal.is_public();
     if public {
         // FR-TRASH-005: exclude trashed documents before constructing
         // `AccessControl` so a trashed parent in the same page cannot pass
@@ -746,7 +752,8 @@ pub(crate) async fn filter_readable_documents_with_relations(
             }
         }
     }
-    let control = AccessControl::new(principal.role, relations.to_vec(), metas);
+    let control =
+        AccessControl::for_principal(principal.auth_principal(), relations.to_vec(), metas);
     documents.retain(|document| control.can_read_document_id(document.id));
     Ok(documents)
 }
@@ -937,10 +944,9 @@ mod tests {
             .await,
         );
 
-        let principal = AccessPrincipal::new(
+        let principal = AccessPrincipal::authenticated(
             SubjectId::user(UserId::new()),
-            Role::Member,
-            Role::Member.as_str().to_string(),
+            vec![crate::auth::MEMBER_GROUP.to_string()],
         );
         // Grants along the chains, so the decisions below differ.
         for (object, relation) in [(p2, "editor"), (deep[8], "viewer"), (x, "viewer")] {

@@ -1,13 +1,14 @@
-//! Role management (`FR-MEMBER-008`–`FR-MEMBER-010`, `FR-WORKSPACE-006`):
-//! a role's level is one relation on the workspace, and administrators create
-//! roles, change their level, and delete them.
+//! Workspace group management (`FR-WORKSPACE-006`, `FR-MEMBER-008`,
+//! `FR-MEMBER-010`–`FR-MEMBER-013`, DR-0094): built-in `admin` is the sole
+//! administrator group, users may hold multiple groups, and administrators
+//! create and delete custom groups.
 
 use super::access::workspace_admin_capability;
-use super::events::{AccessEvent, access_subject_key, subscribe_access_events};
-use super::roles::{
-    CreateRoleRequest, UpdateRoleRequest, create_role, delete_role, list_roles, update_role,
+use super::events::{
+    AccessEvent, access_subject_key, publish_subject_relations, subscribe_access_events,
 };
-use super::router::{AppState, Dependencies};
+use super::groups::{CreateGroupRequest, create_group, delete_group, list_groups};
+use super::router::{AppState, Dependencies, app_with_state};
 use super::session::AuthenticatedUser;
 use crate::{
     adapters::memory::{
@@ -19,13 +20,14 @@ use crate::{
 };
 use axum::{
     Json,
-    body::to_bytes,
+    body::{Body, to_bytes},
     extract::{Extension, Path, State},
-    http::StatusCode,
+    http::{Request, StatusCode},
     response::Response,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tower::ServiceExt as _;
 
 struct Workspace {
     state: Arc<AppState>,
@@ -34,7 +36,7 @@ struct Workspace {
 }
 
 impl Workspace {
-    /// `root` administers through the `admin` role; `mia` is a member.
+    /// `root` administers through the built-in `admin` group; `mia` is in `member`.
     async fn new() -> Self {
         let users = Arc::new(InMemoryUserRepository::new());
         let documents = Arc::new(InMemoryDocumentRepository::default());
@@ -54,10 +56,10 @@ impl Workspace {
             link_previews: None,
             plugins: None,
         }));
-        crate::services::seed::seed_roles(users.as_ref())
+        crate::services::seed::seed_groups(users.as_ref())
             .await
             .unwrap();
-        let root = User::new("root".to_string(), "x".to_string()).with_role("admin");
+        let root = User::new("root".to_string(), "x".to_string()).with_groups(["admin"]);
         let mia = User::new("mia".to_string(), "x".to_string());
         users.create_user(&root).await.unwrap();
         users.create_user(&mia).await.unwrap();
@@ -68,7 +70,7 @@ impl Workspace {
         Extension(AuthenticatedUser {
             user_id: user.id,
             username: user.username.clone(),
-            role: user.role.clone(),
+            groups: user.groups.clone(),
         })
     }
 
@@ -82,28 +84,14 @@ impl Workspace {
             .unwrap()
     }
 
-    async fn create(&self, as_user: &User, name: &str, is_admin: bool) -> (StatusCode, String) {
+    async fn create(&self, as_user: &User, name: &str) -> (StatusCode, String) {
         read(
-            create_role(
+            create_group(
                 State(self.state.clone()),
                 Some(Self::session(as_user)),
-                Json(CreateRoleRequest {
+                Json(CreateGroupRequest {
                     name: name.to_string(),
-                    is_admin,
                 }),
-            )
-            .await,
-        )
-        .await
-    }
-
-    async fn set_level(&self, name: &str, is_admin: bool) -> (StatusCode, String) {
-        read(
-            update_role(
-                State(self.state.clone()),
-                Some(Self::session(&self.root)),
-                Path(name.to_string()),
-                Json(UpdateRoleRequest { is_admin }),
             )
             .await,
         )
@@ -112,7 +100,7 @@ impl Workspace {
 
     async fn delete(&self, name: &str) -> (StatusCode, String) {
         read(
-            delete_role(
+            delete_group(
                 State(self.state.clone()),
                 Some(Self::session(&self.root)),
                 Path(name.to_string()),
@@ -122,9 +110,9 @@ impl Workspace {
         .await
     }
 
-    async fn roles(&self) -> Value {
+    async fn groups(&self) -> Value {
         let (status, body) =
-            read(list_roles(State(self.state.clone()), Some(Self::session(&self.root))).await)
+            read(list_groups(State(self.state.clone()), Some(Self::session(&self.root))).await)
                 .await;
         assert_eq!(status, StatusCode::OK);
         serde_json::from_str(&body).unwrap()
@@ -137,9 +125,9 @@ impl Workspace {
             .unwrap()
     }
 
-    async fn hold(&self, user: &User, role: &str) -> User {
+    async fn set_groups(&self, user: &User, groups: &[&str]) -> User {
         let updated = User {
-            role: role.to_string(),
+            groups: groups.iter().map(|group| (*group).to_string()).collect(),
             ..self.user(user.id).await
         };
         self.state
@@ -148,7 +136,7 @@ impl Workspace {
             .update_user(&updated.summary())
             .await
             .unwrap();
-        updated
+        self.user(user.id).await
     }
 }
 
@@ -160,17 +148,17 @@ async fn read(response: Response) -> (StatusCode, String) {
 
 // FR-WORKSPACE-006, FR-MEMBER-011
 #[tokio::test]
-async fn roles_are_listed_with_their_level() {
+async fn groups_are_listed_with_built_in_flags() {
     let workspace = Workspace::new().await;
     assert_eq!(
-        workspace.roles().await,
+        workspace.groups().await,
         json!([
-            { "name": "admin", "is_admin": true, "builtin": true },
-            { "name": "member", "is_admin": false, "builtin": true },
+            { "name": "admin", "builtin": true },
+            { "name": "member", "builtin": true },
         ])
     );
     let (status, _) = read(
-        list_roles(
+        list_groups(
             State(workspace.state.clone()),
             Some(Workspace::session(&workspace.mia)),
         )
@@ -180,133 +168,131 @@ async fn roles_are_listed_with_their_level() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-// FR-MEMBER-008
+// FR-MEMBER-008, FR-WORKSPACE-006
 #[tokio::test]
-async fn administrators_create_roles_with_valid_names() {
+async fn administrators_create_non_admin_groups_with_valid_names() {
     let workspace = Workspace::new().await;
     for name in ["", "Engineering", "two words", "public", "eng/ops"] {
-        let (status, body) = workspace.create(&workspace.root, name, false).await;
+        let (status, body) = workspace.create(&workspace.root, name).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
         assert_eq!(
             body,
             "Use lowercase letters, numbers, hyphens, and underscores"
         );
     }
-    let (status, _) = workspace.create(&workspace.mia, "engineering", false).await;
+    let (status, _) = workspace.create(&workspace.mia, "engineering").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    let (status, body) = workspace
-        .create(&workspace.root, "engineering", false)
-        .await;
+    let (status, body) = workspace.create(&workspace.root, "engineering").await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!({ "name": "engineering", "is_admin": false, "builtin": false })
+        json!({ "name": "engineering", "builtin": false })
     );
-    let (status, body) = workspace.create(&workspace.root, "engineering", true).await;
+    let (status, body) = workspace.create(&workspace.root, "engineering").await;
     assert_eq!(
         (status, body.as_str()),
-        (StatusCode::CONFLICT, "Role already exists")
+        (StatusCode::CONFLICT, "Group already exists")
     );
 
-    // The level is one relation on the workspace.
+    // Custom groups carry no system-level workspace capability.
     let relations = workspace
         .state
         .dependencies
         .access_repository
-        .list_subject_relations(&SubjectId::role("engineering"))
+        .list_subject_relations(&SubjectId::group("engineering"))
         .await
         .unwrap();
-    assert_eq!(relations.len(), 1);
-    assert_eq!(
-        (
-            relations[0].object_type.as_str(),
-            relations[0].object_id.as_str(),
-            relations[0].relation.as_str()
-        ),
-        ("system", crate::auth::WORKSPACE_SYSTEM, "member")
-    );
+    assert!(relations.is_empty());
 
-    // A role created at level `admin` administers through that alone.
-    let (status, _) = workspace.create(&workspace.root, "steward", true).await;
-    assert_eq!(status, StatusCode::CREATED);
-    let mia = workspace.hold(&workspace.mia, "steward").await;
-    assert!(workspace.administers(&mia).await);
+    let mia = workspace
+        .set_groups(&workspace.mia, &["member", "engineering"])
+        .await;
+    assert!(!workspace.administers(&mia).await);
+
+    // PATCH /api/groups/{name} does not exist: only built-in `admin` administers.
+    let response = app_with_state(workspace.state.clone())
+        .oneshot(
+            Request::patch("/api/groups/engineering")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"is_admin":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
-// FR-MEMBER-009, FR-MEMBER-007
+// FR-MEMBER-012, FR-MEMBER-013
 #[tokio::test]
-async fn a_level_change_reaches_holders_and_keeps_an_administrator() {
+async fn group_grant_fan_out_preserves_all_groups_held_by_a_member() {
     let workspace = Workspace::new().await;
-    for name in ["admin", "member"] {
-        let (status, body) = workspace.set_level(name, false).await;
-        assert_eq!(
-            (status, body.as_str()),
-            (StatusCode::BAD_REQUEST, "Built-in roles cannot be changed")
-        );
-    }
-    assert_eq!(
-        workspace.set_level("missing", true).await.0,
-        StatusCode::NOT_FOUND
-    );
-
-    workspace
-        .create(&workspace.root, "engineering", false)
+    workspace.create(&workspace.root, "engineering").await;
+    workspace.create(&workspace.root, "design").await;
+    let mia = workspace
+        .set_groups(&workspace.mia, &["member", "engineering", "design"])
         .await;
-    let mia = workspace.hold(&workspace.mia, "engineering").await;
-    assert!(!workspace.administers(&mia).await);
+    assert_eq!(mia.groups, ["design", "engineering", "member"]);
+
+    let access = &workspace.state.dependencies.access_repository;
+    access
+        .set_relation(
+            &SubjectId::group("design"),
+            "folder",
+            crate::services::seed::RESOURCES_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
     let mut events = subscribe_access_events(
         &workspace.state,
         access_subject_key(&SubjectId::user(mia.id)),
     );
-    let (status, body) = workspace.set_level("engineering", true).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap()["is_admin"],
-        json!(true)
-    );
-    assert!(workspace.administers(&mia).await);
-    // Her live connections get the role's new relations.
+    access
+        .set_relation(
+            &SubjectId::group("engineering"),
+            "folder",
+            crate::services::seed::PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    publish_subject_relations(&workspace.state, &SubjectId::group("engineering"))
+        .await
+        .unwrap();
+
     match events.try_recv() {
         Ok(AccessEvent::Relations(relations)) => {
             assert!(relations.iter().any(|relation| {
-                relation.object_type == "system" && relation.relation == "admin"
+                relation.subject_id == SubjectId::group("engineering")
+                    && relation.relation == "editor"
+            }));
+            assert!(relations.iter().any(|relation| {
+                relation.subject_id == SubjectId::group("design") && relation.relation == "viewer"
             }));
         }
-        _ => panic!("expected a relations snapshot for the role's holder"),
+        _ => panic!("expected a relations snapshot containing grants from all groups"),
     }
-
-    // With root moved to `member`, only `engineering` administers: it keeps
-    // its level.
-    workspace.hold(&workspace.root, "member").await;
-    let (status, body) = workspace.set_level("engineering", false).await;
-    assert_eq!(
-        (status, body.as_str()),
-        (StatusCode::BAD_REQUEST, "At least one admin is required")
-    );
-    assert!(workspace.administers(&mia).await);
 }
 
 // FR-MEMBER-010
 #[tokio::test]
-async fn deleting_a_role_removes_its_level_and_grants() {
+async fn deleting_a_group_removes_its_grants_when_unused() {
     let workspace = Workspace::new().await;
     for name in ["admin", "member"] {
         let (status, body) = workspace.delete(name).await;
         assert_eq!(
             (status, body.as_str()),
-            (StatusCode::BAD_REQUEST, "Built-in roles cannot be deleted")
+            (StatusCode::BAD_REQUEST, "Built-in groups cannot be deleted")
         );
     }
     assert_eq!(workspace.delete("missing").await.0, StatusCode::NOT_FOUND);
 
-    workspace
-        .create(&workspace.root, "engineering", false)
-        .await;
+    workspace.create(&workspace.root, "engineering").await;
     let access = &workspace.state.dependencies.access_repository;
     access
         .set_relation(
-            &SubjectId::role("engineering"),
+            &SubjectId::group("engineering"),
             "folder",
             crate::services::seed::WORKSPACE_FOLDER,
             "viewer",
@@ -314,23 +300,25 @@ async fn deleting_a_role_removes_its_level_and_grants() {
         .await
         .unwrap();
 
-    // Held by a live account.
-    workspace.hold(&workspace.mia, "engineering").await;
+    // Held by a live account alongside another group.
+    workspace
+        .set_groups(&workspace.mia, &["member", "engineering"])
+        .await;
     let in_use = (
         StatusCode::CONFLICT,
-        "The role is still held by a member or an active invitation".to_string(),
+        "The group is still held by a member or an active invitation".to_string(),
     );
     assert_eq!(workspace.delete("engineering").await, in_use);
-    workspace.hold(&workspace.mia, "member").await;
+    workspace.set_groups(&workspace.mia, &["member"]).await;
 
-    // Offered by an active invitation.
+    // Offered by an active invitation alongside another group.
     let invitations = &workspace.state.dependencies.invitation_repository;
     let invitation = InvitationId::new();
     invitations
         .create_invitation(
             invitation,
             "hash",
-            "engineering",
+            &["member".to_string(), "engineering".to_string()],
             None,
             false,
             workspace.root.id,
@@ -347,18 +335,18 @@ async fn deleting_a_role_removes_its_level_and_grants() {
     );
     assert!(
         access
-            .list_subject_relations(&SubjectId::role("engineering"))
+            .list_subject_relations(&SubjectId::group("engineering"))
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
         !workspace
-            .roles()
+            .groups()
             .await
             .as_array()
             .unwrap()
             .iter()
-            .any(|role| role["name"] == "engineering")
+            .any(|group| group["name"] == "engineering")
     );
 }

@@ -34,7 +34,7 @@ function edited(document: DocumentSummary, count: number): UserActivityEntry {
 
 function account(overrides: Partial<AccountControls> = {}): AccountControls {
   return {
-    role: 'admin',
+    groups: ['admin'],
     online: true,
     onSaveUsername: vi.fn(async () => null),
     onSavePassword: vi.fn(async () => null),
@@ -213,13 +213,14 @@ describe('UserProfile', () => {
   })
 
   // FR-PROFILE-010
-  it('shows the username, role, and change controls on the own profile', async () => {
-    setup({ account: account({ role: 'admin' }) })
+  it('shows the username, groups, and change controls on the own profile', async () => {
+    setup({ account: account({ groups: ['admin', 'engineering'] }) })
     await screen.findByText('Notes')
 
     const section = screen.getByRole('region', { name: 'Account' })
     expect(within(section).getByText('alice')).toBeVisible()
     expect(within(section).getByText('Admin')).toBeVisible()
+    expect(within(section).getByText('Engineering')).toBeVisible()
     expect(
       within(section).getByRole('button', { name: 'Change username' }),
     ).toBeEnabled()

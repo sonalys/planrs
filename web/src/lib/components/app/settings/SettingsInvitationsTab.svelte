@@ -1,19 +1,23 @@
 <script lang="ts">
   import Chip from '@/lib/components/common/Chip.svelte'
+  import GroupChipInput from '@/lib/components/auth/GroupChipInput.svelte'
   import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
-  import Select from '@/lib/components/forms/Select.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import { formatTime } from '@/lib/utils/format'
   import type {
     CreatedInvitation,
+    GroupSummary,
     InvitationSummary,
-    RoleSummary,
   } from '@/lib/models/types'
-  import { invitationStatus } from '@/lib/models/workspace/users'
+  import {
+    formatGroupList,
+    invitationStatus,
+    MEMBER_GROUP,
+  } from '@/lib/models/workspace/users'
 
   interface Props {
-    roleOptions: RoleSummary[]
-    inviteRoleDraft?: string
+    groupOptions: GroupSummary[]
+    inviteGroupsDraft?: string[]
     inviteUsernameDraft?: string
     pinInviteUsername?: boolean
     creatingInvitation: boolean
@@ -32,8 +36,8 @@
   }
 
   let {
-    roleOptions,
-    inviteRoleDraft = $bindable('member'),
+    groupOptions,
+    inviteGroupsDraft = $bindable([MEMBER_GROUP]),
     inviteUsernameDraft = $bindable(''),
     pinInviteUsername = $bindable(false),
     creatingInvitation,
@@ -83,7 +87,7 @@
       <div>
         <h3>Invite member</h3>
         <p class="muted small">
-          Create a single-use link. Choose the role before sharing it.
+          Create a single-use link. Choose one or more groups before sharing it.
         </p>
       </div>
     </div>
@@ -94,29 +98,29 @@
         void onCreateInvitation()
       }}
     >
+      <GroupChipInput
+        id={`${uid}-invite-groups`}
+        label="Groups"
+        hint={inviteGroupsDraft.length === 0
+          ? 'Select at least one group.'
+          : ''}
+        groups={groupOptions}
+        selected={inviteGroupsDraft}
+        disabled={creatingInvitation}
+        onchange={(next) => {
+          inviteGroupsDraft = next
+        }}
+      />
       <div class="settings-form-grid">
-        <label for={`${uid}-invite-role`}>
-          Role
-          <Select
-            id={`${uid}-invite-role`}
-            ariaLabel="Invitation role"
-            value={inviteRoleDraft}
-            options={roleOptions.map((role) => ({
-              value: role.name,
-              label:
-                role.is_admin && role.name !== 'admin'
-                  ? `${role.name} (admin)`
-                  : role.name,
-            }))}
-            onchange={(value) => (inviteRoleDraft = value)}
-          />
-        </label>
         <label for={`${uid}-invite-username`}>
           Username
           <input
             id={`${uid}-invite-username`}
             bind:value={inviteUsernameDraft}
             autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
             placeholder="Suggest a username (optional)"
           />
         </label>
@@ -130,7 +134,10 @@
         <span>Pin username (cannot be changed when they register)</span>
       </label>
       <div class="settings-form-actions">
-        <button type="submit" disabled={creatingInvitation}>
+        <button
+          type="submit"
+          disabled={creatingInvitation || inviteGroupsDraft.length === 0}
+        >
           {creatingInvitation ? 'Creating…' : 'Create invitation link'}
         </button>
       </div>
@@ -138,9 +145,9 @@
     {#if createdInvitation}
       <div class="invitation-created">
         <p class="muted small">
-          Share this link ({createdInvitation.invitation.role}, expires
-          {formatTime(createdInvitation.invitation.expires_at)}). It can be used
-          once.
+          Share this link ({formatGroupList(createdInvitation.invitation.groups)},
+          expires {formatTime(createdInvitation.invitation.expires_at)}). It can
+          be used once.
         </p>
         <div class="invite-link-row">
           <input

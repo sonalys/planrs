@@ -323,12 +323,10 @@ impl LocalDatabase {
         // an invalid input never leaves `relations` partially cleared.
         let mut prepared = Vec::with_capacity(relations.len());
         for relation in relations {
-            // Preserve workspace system role grants across offline snapshots so
+            // Preserve workspace system admin grants across offline snapshots so
             // local relation queries never demote workspace admins (FR-ACCESS-016).
             if relation.object_type == "system" {
-                if relation.subject_id == "*"
-                    || !matches!(relation.relation.as_str(), "admin" | "member")
-                {
+                if relation.subject_id == "*" || relation.relation.as_str() != "admin" {
                     return Err("Invalid relation".to_string());
                 }
                 prepared.push((

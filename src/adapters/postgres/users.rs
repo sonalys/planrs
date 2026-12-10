@@ -4,22 +4,42 @@
 use chrono::{DateTime, Utc};
 
 use super::{
-    PostgresRepository, another_administrator_remains, column, lock_administrators,
-    refuse_last_administrator,
+    PostgresRepository, another_administrator_remains, column, ensure_admin_group_grant,
+    lock_administrators, refuse_last_administrator,
     rows::{invitation_from_row, user_from_row, user_summary_from_row},
-    user_write_error, write_role_level,
+    user_write_error,
 };
-use crate::ports::repository::{
-    Invitation, InvitationId, InvitationRepository, OnboardingRepository, RepositoryError,
-    RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, User, UserId, UserProfile,
-    UserRepository, UserSummary,
+use crate::{
+    auth::ADMIN_GROUP,
+    ports::repository::{
+        GroupDeletion, GroupSummary, Invitation, InvitationId, InvitationRepository,
+        OnboardingRepository, RepositoryError, RepositoryResult, SessionRepository, User, UserId,
+        UserProfile, UserRepository, UserSummary, normalize_groups,
+    },
 };
 
-/// The columns `user_from_row` reads, as a literal for `concat!`: sqlx only
-/// takes literal SQL.
+/// The columns `user_from_row` reads, assuming the `users` table is aliased as
+/// `account` (sqlx only takes literal SQL).
 macro_rules! user_columns {
     () => {
-        "id, username, password_hash, role, first_name, last_name, avatar_url"
+        "account.id, account.username, account.password_hash, \
+         COALESCE(ARRAY(SELECT ug.group_name FROM user_groups ug \
+                        WHERE ug.user_id = account.id ORDER BY ug.group_name ASC), \
+                  ARRAY[]::TEXT[]) AS groups, \
+         account.first_name, account.last_name, account.avatar_url"
+    };
+}
+
+/// The columns `invitation_from_row` reads, assuming the `invitations` table
+/// is aliased as `inv`.
+macro_rules! invitation_columns {
+    () => {
+        "inv.id, \
+         COALESCE(ARRAY(SELECT ig.group_name FROM invitation_groups ig \
+                        WHERE ig.invitation_id = inv.id ORDER BY ig.group_name ASC), \
+                  ARRAY[]::TEXT[]) AS groups, \
+         inv.username, inv.username_pinned, inv.created_by, inv.created_at, inv.expires_at, \
+         inv.used_at, inv.used_by, inv.revoked_at, inv.archived_at"
     };
 }
 
@@ -59,50 +79,59 @@ async fn insert_identity(
     Ok(())
 }
 
-/// Inserts an account row with its profile.
-async fn insert_user<'e, E>(executor: E, user: &User) -> Result<(), sqlx::Error>
-where
-    E: sqlx::PgExecutor<'e>,
-{
+/// Inserts an account row with its profile and group memberships inside
+/// `transaction`.
+async fn insert_user(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: &User,
+) -> Result<(), sqlx::Error> {
+    let groups = normalize_groups(&user.groups);
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, role, first_name, last_name, avatar_url) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO users (id, username, password_hash, first_name, last_name, avatar_url) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(user.id.as_uuid())
     .bind(&user.username)
     .bind(&user.password_hash)
-    .bind(&user.role)
     .bind(user.profile.first_name.as_deref())
     .bind(user.profile.last_name.as_deref())
     .bind(user.profile.avatar_url.as_deref())
-    .execute(executor)
-    .await
-    .map(|_| ())
+    .execute(&mut **transaction)
+    .await?;
+    if !groups.is_empty() {
+        sqlx::query(
+            "INSERT INTO user_groups (user_id, group_name) \
+             SELECT $1, group_name FROM unnest($2::text[]) AS group_name \
+             ON CONFLICT (user_id, group_name) DO NOTHING",
+        )
+        .bind(user.id.as_uuid())
+        .bind(&groups)
+        .execute(&mut **transaction)
+        .await?;
+    }
+    Ok(())
 }
 
 #[async_trait::async_trait]
 impl UserRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn ensure_role(&self, name: &str, is_admin: bool) -> RepositoryResult<()> {
-        const CONTEXT: &str = "Failed to seed role";
+    async fn ensure_group(&self, name: &str) -> RepositoryResult<()> {
+        const CONTEXT: &str = "Failed to seed group";
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        // Changing a level changes who administers the workspace, so it must
-        // not land between another change's check and its write.
-        lock_administrators(&mut transaction)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        sqlx::query("INSERT INTO roles (name) VALUES ($1) ON CONFLICT DO NOTHING")
+        sqlx::query("INSERT INTO groups (name) VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(name)
             .execute(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        write_role_level(&mut transaction, name, is_admin)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
+        if name == ADMIN_GROUP {
+            ensure_admin_group_grant(&mut transaction)
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?;
+        }
         transaction
             .commit()
             .await
@@ -110,28 +139,35 @@ impl UserRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn list_roles(&self) -> RepositoryResult<Vec<RoleSummary>> {
-        let roles =
-            sqlx::query("SELECT name, is_admin FROM role_levels ORDER BY is_admin DESC, name ASC")
-                .fetch_all(&self.pool)
-                .await
-                .map_err(RepositoryError::storage("Failed to list roles"))?
-                .iter()
-                .map(|row| {
-                    Ok(RoleSummary {
-                        name: column(row, "name")?,
-                        is_admin: column(row, "is_admin")?,
-                    })
-                })
-                .collect::<RepositoryResult<Vec<_>>>()?;
-        Ok(roles)
+    async fn list_groups(&self) -> RepositoryResult<Vec<GroupSummary>> {
+        let groups = sqlx::query(
+            "SELECT name FROM groups \
+             ORDER BY CASE name WHEN 'admin' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, name ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to list groups"))?
+        .iter()
+        .map(|row| Ok(GroupSummary::new(column::<String>(row, "name")?)))
+        .collect::<RepositoryResult<Vec<_>>>()?;
+        Ok(groups)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn create_user(&self, user: &User) -> RepositoryResult<()> {
-        insert_user(&self.pool, user)
+        const CONTEXT: &str = "Failed to create user";
+        let mut transaction = self
+            .pool
+            .begin()
             .await
-            .map_err(user_write_error("Failed to create user"))
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        insert_user(&mut transaction, user)
+            .await
+            .map_err(user_write_error(CONTEXT))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -139,7 +175,7 @@ impl UserRepository for PostgresRepository {
         let user = sqlx::query(concat!(
             "SELECT ",
             user_columns!(),
-            " FROM users WHERE username = $1 AND deleted_at IS NULL"
+            " FROM users account WHERE account.username = $1 AND account.deleted_at IS NULL"
         ))
         .bind(username)
         .fetch_optional(&self.pool)
@@ -155,7 +191,7 @@ impl UserRepository for PostgresRepository {
         let user = sqlx::query(concat!(
             "SELECT ",
             user_columns!(),
-            " FROM users WHERE id = $1 AND deleted_at IS NULL"
+            " FROM users account WHERE account.id = $1 AND account.deleted_at IS NULL"
         ))
         .bind(id.as_uuid())
         .fetch_optional(&self.pool)
@@ -169,8 +205,13 @@ impl UserRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>> {
         let users = sqlx::query(
-            "SELECT id, username, role, first_name, last_name, avatar_url FROM users \
-             WHERE deleted_at IS NULL ORDER BY username ASC",
+            "SELECT account.id, account.username, \
+                    COALESCE(ARRAY(SELECT ug.group_name FROM user_groups ug \
+                                   WHERE ug.user_id = account.id ORDER BY ug.group_name ASC), \
+                             ARRAY[]::TEXT[]) AS groups, \
+                    account.first_name, account.last_name, account.avatar_url \
+             FROM users account \
+             WHERE account.deleted_at IS NULL ORDER BY account.username ASC",
         )
         .fetch_all(&self.pool)
         .await
@@ -184,6 +225,8 @@ impl UserRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()> {
         const CONTEXT: &str = "Failed to update user";
+        let groups = normalize_groups(&user.groups);
+        let stays_admin = groups.iter().any(|group| group == ADMIN_GROUP);
         let mut transaction = self
             .pool
             .begin()
@@ -192,39 +235,57 @@ impl UserRepository for PostgresRepository {
         lock_administrators(&mut transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        // Whether the account administers the workspace now, and whether it
-        // still will under the new role. An unknown role administers nothing
-        // (and the write below fails on its foreign key).
-        let row = sqlx::query(
-            "SELECT old_role.is_admin AS is_admin, \
-                    COALESCE(new_role.is_admin, false) AS stays_admin \
+        let is_admin: Option<bool> = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM user_groups ug \
+                 WHERE ug.user_id = account.id AND ug.group_name = 'admin' \
+             ) \
              FROM users account \
-             JOIN role_levels old_role ON old_role.name = account.role \
-             LEFT JOIN role_levels new_role ON new_role.name = $2 \
              WHERE account.id = $1 AND account.deleted_at IS NULL",
         )
         .bind(user.id.as_uuid())
-        .bind(&user.role)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
-        if let Some(row) = row
-            && column::<bool>(&row, "is_admin")?
-            && !column::<bool>(&row, "stays_admin")?
+        if let Some(true) = is_admin
+            && !stays_admin
             && !another_administrator_remains(&mut transaction, user.id).await?
         {
             return refuse_last_administrator(transaction).await;
         }
-        sqlx::query(
-            "UPDATE users SET username = $2, role = $3 \
+        let updated = sqlx::query(
+            "UPDATE users SET username = $2 \
              WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(user.id.as_uuid())
         .bind(&user.username)
-        .bind(&user.role)
         .execute(&mut *transaction)
         .await
-        .map_err(user_write_error(CONTEXT))?;
+        .map_err(user_write_error(CONTEXT))?
+        .rows_affected();
+        if updated > 0 {
+            sqlx::query(
+                "DELETE FROM user_groups \
+                 WHERE user_id = $1 AND NOT (group_name = ANY($2::text[]))",
+            )
+            .bind(user.id.as_uuid())
+            .bind(&groups)
+            .execute(&mut *transaction)
+            .await
+            .map_err(user_write_error(CONTEXT))?;
+            if !groups.is_empty() {
+                sqlx::query(
+                    "INSERT INTO user_groups (user_id, group_name) \
+                     SELECT $1, group_name FROM unnest($2::text[]) AS group_name \
+                     ON CONFLICT (user_id, group_name) DO NOTHING",
+                )
+                .bind(user.id.as_uuid())
+                .bind(&groups)
+                .execute(&mut *transaction)
+                .await
+                .map_err(user_write_error(CONTEXT))?;
+            }
+        }
         transaction
             .commit()
             .await
@@ -243,8 +304,11 @@ impl UserRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let is_admin: Option<bool> = sqlx::query_scalar(
-            "SELECT account_role.is_admin FROM users account \
-             JOIN role_levels account_role ON account_role.name = account.role \
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM user_groups ug \
+                 WHERE ug.user_id = account.id AND ug.group_name = 'admin' \
+             ) \
+             FROM users account \
              WHERE account.id = $1 AND account.deleted_at IS NULL",
         )
         .bind(id.as_uuid())
@@ -276,39 +340,21 @@ impl UserRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn create_role(&self, name: &str, is_admin: bool) -> RepositoryResult<bool> {
-        const CONTEXT: &str = "Failed to create a role";
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        lock_administrators(&mut transaction)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        let created = sqlx::query("INSERT INTO roles (name) VALUES ($1) ON CONFLICT DO NOTHING")
+    async fn create_group(&self, name: &str) -> RepositoryResult<bool> {
+        const CONTEXT: &str = "Failed to create a group";
+        let created = sqlx::query("INSERT INTO groups (name) VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(name)
-            .execute(&mut *transaction)
+            .execute(&self.pool)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?
             .rows_affected()
             > 0;
-        if !created {
-            return Ok(false);
-        }
-        write_role_level(&mut transaction, name, is_admin)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        Ok(true)
+        Ok(created)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn set_role_level(&self, name: &str, is_admin: bool) -> RepositoryResult<bool> {
-        const CONTEXT: &str = "Failed to change a role's level";
+    async fn delete_group(&self, name: &str) -> RepositoryResult<GroupDeletion> {
+        const CONTEXT: &str = "Failed to delete a group";
         let mut transaction = self
             .pool
             .begin()
@@ -317,92 +363,58 @@ impl UserRepository for PostgresRepository {
         lock_administrators(&mut transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        let administers: Option<bool> =
-            sqlx::query_scalar("SELECT is_admin FROM role_levels WHERE name = $1")
-                .bind(name)
-                .fetch_optional(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage(CONTEXT))?;
-        let Some(administers) = administers else {
-            return Ok(false);
-        };
-        if administers && !is_admin {
-            // Someone outside this role must still administer.
-            let remains: bool = sqlx::query_scalar(
-                "SELECT EXISTS ( \
-                     SELECT 1 FROM users account \
-                     JOIN role_levels account_role ON account_role.name = account.role \
-                     WHERE account_role.is_admin AND account.deleted_at IS NULL \
-                       AND account.role <> $1 \
-                 )",
-            )
-            .bind(name)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-            let held: bool = sqlx::query_scalar(
-                "SELECT EXISTS ( \
-                     SELECT 1 FROM users WHERE role = $1 AND deleted_at IS NULL \
-                 )",
-            )
-            .bind(name)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-            if held && !remains {
-                return refuse_last_administrator(transaction).await;
-            }
-        }
-        write_role_level(&mut transaction, name, is_admin)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        Ok(true)
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn delete_role(&self, name: &str) -> RepositoryResult<RoleDeletion> {
-        const CONTEXT: &str = "Failed to delete a role";
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        lock_administrators(&mut transaction)
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        // Locked, so no account or invitation can take the role meanwhile.
-        let exists = sqlx::query("SELECT name FROM roles WHERE name = $1 FOR UPDATE")
+        // Locked, so no account or invitation can take the group meanwhile.
+        let exists = sqlx::query("SELECT name FROM groups WHERE name = $1 FOR UPDATE")
             .bind(name)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?
             .is_some();
         if !exists {
-            return Ok(RoleDeletion::NotFound);
+            return Ok(GroupDeletion::NotFound);
         }
         let in_use: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM users WHERE role = $1 AND deleted_at IS NULL) \
-                 OR EXISTS ( \
-                     SELECT 1 FROM invitations WHERE role = $1 \
-                       AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now() \
-                 )",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM user_groups ug \
+                 JOIN users account ON account.id = ug.user_id \
+                 WHERE ug.group_name = $1 AND account.deleted_at IS NULL \
+             ) OR EXISTS ( \
+                 SELECT 1 FROM invitation_groups ig \
+                 JOIN invitations inv ON inv.id = ig.invitation_id \
+                 WHERE ig.group_name = $1 \
+                   AND inv.used_at IS NULL AND inv.revoked_at IS NULL AND inv.expires_at > now() \
+             )",
         )
         .bind(name)
         .fetch_one(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
         if in_use {
-            return Ok(RoleDeletion::InUse);
+            return Ok(GroupDeletion::InUse);
         }
         for statement in [
-            "UPDATE users SET role = 'member' WHERE role = $1",
-            "UPDATE invitations SET role = 'member' WHERE role = $1",
-            "DELETE FROM access_relations WHERE subject_id = 'role:' || $1",
-            "DELETE FROM roles WHERE name = $1",
+            // Soft-deleted accounts and past invitations that held only this
+            // group receive `member` so no historical row is left empty.
+            "INSERT INTO user_groups (user_id, group_name) \
+             SELECT ug.user_id, 'member' FROM user_groups ug \
+             WHERE ug.group_name = $1 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM user_groups other \
+                   WHERE other.user_id = ug.user_id AND other.group_name <> $1 \
+               ) \
+             ON CONFLICT (user_id, group_name) DO NOTHING",
+            "DELETE FROM user_groups WHERE group_name = $1",
+            "INSERT INTO invitation_groups (invitation_id, group_name) \
+             SELECT ig.invitation_id, 'member' FROM invitation_groups ig \
+             WHERE ig.group_name = $1 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM invitation_groups other \
+                   WHERE other.invitation_id = ig.invitation_id AND other.group_name <> $1 \
+               ) \
+             ON CONFLICT (invitation_id, group_name) DO NOTHING",
+            "DELETE FROM invitation_groups WHERE group_name = $1",
+            "DELETE FROM access_relations WHERE subject_id = 'group:' || $1",
+            "DELETE FROM groups WHERE name = $1",
         ] {
             sqlx::query(statement)
                 .bind(name)
@@ -414,7 +426,7 @@ impl UserRepository for PostgresRepository {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        Ok(RoleDeletion::Deleted)
+        Ok(GroupDeletion::Deleted)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -439,14 +451,14 @@ impl UserRepository for PostgresRepository {
         issuer: &str,
         subject: &str,
     ) -> RepositoryResult<Option<User>> {
-        sqlx::query(
-            "SELECT account.id, account.username, account.password_hash, account.role, \
-                    account.first_name, account.last_name, account.avatar_url \
-             FROM user_identities identity \
-             JOIN users account ON account.id = identity.user_id \
-             WHERE identity.issuer = $1 AND identity.subject = $2 \
-               AND account.deleted_at IS NULL",
-        )
+        sqlx::query(concat!(
+            "SELECT ",
+            user_columns!(),
+            " FROM user_identities identity \
+              JOIN users account ON account.id = identity.user_id \
+              WHERE identity.issuer = $1 AND identity.subject = $2 \
+                AND account.deleted_at IS NULL"
+        ))
         .bind(issuer)
         .bind(subject)
         .fetch_optional(&self.pool)
@@ -497,7 +509,7 @@ impl UserRepository for PostgresRepository {
             .begin()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        insert_user(&mut *transaction, user)
+        insert_user(&mut transaction, user)
             .await
             .map_err(user_write_error(CONTEXT))?;
         insert_identity(&mut transaction, user.id, issuer, subject).await?;
@@ -570,7 +582,7 @@ impl PostgresRepository {
                 .map_err(RepositoryError::storage("Failed to roll back onboarding"))?;
             return Ok(false);
         }
-        insert_user(&mut *transaction, user)
+        insert_user(&mut transaction, user)
             .await
             .map_err(user_write_error("Failed to create onboarding user"))?;
         if let Some((issuer, subject)) = identity {
@@ -591,39 +603,63 @@ impl InvitationRepository for PostgresRepository {
         &self,
         id: InvitationId,
         code_hash: &str,
-        role: &str,
+        groups: &[String],
         username: Option<&str>,
         username_pinned: bool,
         created_by: UserId,
         expires_at: DateTime<Utc>,
     ) -> RepositoryResult<Invitation> {
+        const CONTEXT: &str = "Failed to create invitation";
+        let groups = normalize_groups(groups);
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
         let row = sqlx::query(
             "INSERT INTO invitations \
-                (id, code_hash, role, username, username_pinned, created_by, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) \
-             RETURNING id, role, username, username_pinned, created_by, created_at, expires_at, \
-                       used_at, used_by, revoked_at, archived_at",
+                (id, code_hash, username, username_pinned, created_by, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             RETURNING id, ARRAY[]::TEXT[] AS groups, username, username_pinned, created_by, \
+                       created_at, expires_at, used_at, used_by, revoked_at, archived_at",
         )
         .bind(id.as_uuid())
         .bind(code_hash)
-        .bind(role)
         .bind(username)
         .bind(username_pinned)
         .bind(created_by.as_uuid())
         .bind(expires_at)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *transaction)
         .await
-        .map_err(RepositoryError::storage("Failed to create invitation"))?;
-        invitation_from_row(&row)
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        if !groups.is_empty() {
+            sqlx::query(
+                "INSERT INTO invitation_groups (invitation_id, group_name) \
+                 SELECT $1, group_name FROM unnest($2::text[]) AS group_name \
+                 ON CONFLICT (invitation_id, group_name) DO NOTHING",
+            )
+            .bind(id.as_uuid())
+            .bind(&groups)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let mut invitation = invitation_from_row(&row)?;
+        invitation.groups = groups;
+        Ok(invitation)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_invitations(&self) -> RepositoryResult<Vec<Invitation>> {
-        let rows = sqlx::query(
-            "SELECT id, role, username, username_pinned, created_by, created_at, expires_at, \
-                    used_at, used_by, revoked_at, archived_at \
-             FROM invitations WHERE archived_at IS NULL ORDER BY created_at DESC",
-        )
+        let rows = sqlx::query(concat!(
+            "SELECT ",
+            invitation_columns!(),
+            " FROM invitations inv WHERE inv.archived_at IS NULL ORDER BY inv.created_at DESC"
+        ))
         .fetch_all(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to list invitations"))?;
@@ -635,11 +671,11 @@ impl InvitationRepository for PostgresRepository {
         &self,
         code_hash: &str,
     ) -> RepositoryResult<Option<Invitation>> {
-        let row = sqlx::query(
-            "SELECT id, role, username, username_pinned, created_by, created_at, expires_at, \
-                    used_at, used_by, revoked_at, archived_at \
-             FROM invitations WHERE code_hash = $1",
-        )
+        let row = sqlx::query(concat!(
+            "SELECT ",
+            invitation_columns!(),
+            " FROM invitations inv WHERE inv.code_hash = $1"
+        ))
         .bind(code_hash)
         .fetch_optional(&self.pool)
         .await
@@ -654,11 +690,15 @@ impl InvitationRepository for PostgresRepository {
         user_id: UserId,
     ) -> RepositoryResult<Option<Invitation>> {
         let row = sqlx::query(
-            "UPDATE invitations SET used_at = now(), used_by = $2 \
-             WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL \
-               AND expires_at > now() \
-             RETURNING id, role, username, username_pinned, created_by, created_at, expires_at, \
-                       used_at, used_by, revoked_at, archived_at",
+            "UPDATE invitations inv SET used_at = now(), used_by = $2 \
+             WHERE inv.code_hash = $1 AND inv.used_at IS NULL AND inv.revoked_at IS NULL \
+               AND inv.expires_at > now() \
+             RETURNING inv.id, \
+                       COALESCE(ARRAY(SELECT ig.group_name FROM invitation_groups ig \
+                                      WHERE ig.invitation_id = inv.id ORDER BY ig.group_name ASC), \
+                                ARRAY[]::TEXT[]) AS groups, \
+                       inv.username, inv.username_pinned, inv.created_by, inv.created_at, \
+                       inv.expires_at, inv.used_at, inv.used_by, inv.revoked_at, inv.archived_at",
         )
         .bind(code_hash)
         .bind(user_id.as_uuid())
@@ -775,15 +815,15 @@ impl SessionRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>> {
-        sqlx::query(
-            "SELECT account.id, account.username, account.password_hash, account.role, \
-                    account.first_name, account.last_name, account.avatar_url \
-             FROM sessions session \
-             JOIN users account ON account.id = session.user_id \
-             WHERE session.token_hash = $1 AND session.expires_at > now() \
-               AND account.deleted_at IS NULL \
-               AND session.password_hash = account.password_hash",
-        )
+        sqlx::query(concat!(
+            "SELECT ",
+            user_columns!(),
+            " FROM sessions session \
+              JOIN users account ON account.id = session.user_id \
+              WHERE session.token_hash = $1 AND session.expires_at > now() \
+                AND account.deleted_at IS NULL \
+                AND session.password_hash = account.password_hash"
+        ))
         .bind(token_hash)
         .fetch_optional(&self.pool)
         .await

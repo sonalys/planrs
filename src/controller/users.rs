@@ -1,4 +1,4 @@
-//! Member accounts and roles.
+//! Member accounts and group memberships.
 
 use super::access::workspace_admin_capability;
 use super::error::INTERNAL_ERROR_MESSAGE;
@@ -6,7 +6,10 @@ use super::events::end_live_sessions;
 use super::router::AppState;
 use super::session::{AuthenticatedUser, SessionHash};
 use crate::{
-    ports::repository::{RepositoryError, RepositoryResult, SubjectId, UserId},
+    auth::{ADMIN_GROUP, MEMBER_GROUP},
+    ports::repository::{
+        RepositoryError, RepositoryResult, SubjectId, UserId, is_builtin_group, normalize_groups,
+    },
     ports::{
         self,
         repository::{UserProfile, UserSummary},
@@ -19,14 +22,14 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(serde::Deserialize)]
 pub(super) struct CreateUserRequest {
     pub(super) username: String,
     pub(super) password: String,
     #[serde(default)]
-    pub(super) role: Option<String>,
+    pub(super) groups: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -34,7 +37,7 @@ pub(super) struct UpdateUserRequest {
     pub(super) username: Option<String>,
     pub(super) password: Option<String>,
     #[serde(default)]
-    pub(super) role: Option<String>,
+    pub(super) groups: Option<Vec<String>>,
 }
 
 #[tracing::instrument(name = "http.list_users", skip_all)]
@@ -87,14 +90,23 @@ pub(super) async fn create_user(
     if payload.password.is_empty() {
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
     }
-    let role = payload.role.unwrap_or_else(|| "member".to_string());
-    match workspace_role_exists(&state, &role).await {
+    let groups = match payload.groups {
+        Some(raw) => {
+            let groups = normalize_groups(raw);
+            if groups.is_empty() {
+                return (StatusCode::BAD_REQUEST, "At least one group is required").into_response();
+            }
+            groups
+        }
+        None => vec![MEMBER_GROUP.to_string()],
+    };
+    match workspace_groups_exist(&state, &groups).await {
         Ok(true) => {}
-        Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
+        Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown group").into_response(),
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
-                "Failed to validate user role"
+                "Failed to validate user groups"
             );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
@@ -103,7 +115,7 @@ pub(super) async fn create_user(
         Ok(password_hash) => password_hash,
         Err(refusal) => return refusal.into_response(),
     };
-    let user = ports::repository::User::new(username.clone(), password_hash).with_role(&role);
+    let user = ports::repository::User::new(username.clone(), password_hash).with_groups(&groups);
     let id = user.id;
     match state.dependencies.user_repository.create_user(&user).await {
         Ok(()) => {
@@ -144,7 +156,7 @@ pub(super) async fn create_user(
                 actor_id = %actor_id,
                 user_id = %id,
                 username = %username,
-                role = %role,
+                groups = ?groups,
                 "Created user"
             );
             (
@@ -152,7 +164,7 @@ pub(super) async fn create_user(
                 Json(UserSummary {
                     id,
                     username,
-                    role,
+                    groups,
                     profile: UserProfile::default(),
                 }),
             )
@@ -182,7 +194,7 @@ pub(super) async fn update_user(
     let Some(Extension(current)) = current else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if payload.username.is_none() && payload.password.is_none() && payload.role.is_none() {
+    if payload.username.is_none() && payload.password.is_none() && payload.groups.is_none() {
         return (StatusCode::BAD_REQUEST, "Nothing to update").into_response();
     }
     let can_manage = match workspace_admin_capability(&state, &current).await {
@@ -230,38 +242,47 @@ pub(super) async fn update_user(
         },
         None => None,
     };
-    let role = match payload.role {
-        Some(role) => {
+    let groups = match payload.groups {
+        Some(raw) => {
             if !can_manage {
                 return StatusCode::FORBIDDEN.into_response();
             }
-            if current.user_id == user_id {
-                return (StatusCode::BAD_REQUEST, "You cannot change your own role")
+            let groups = normalize_groups(raw);
+            if groups.is_empty() {
+                return (StatusCode::BAD_REQUEST, "At least one group is required").into_response();
+            }
+            let was_admin = existing.groups.iter().any(|group| group == ADMIN_GROUP);
+            let stays_admin = groups.iter().any(|group| group == ADMIN_GROUP);
+            if current.user_id == user_id && was_admin && !stays_admin {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "You cannot remove yourself from the admin group",
+                )
                     .into_response();
             }
-            match workspace_role_exists(&state, &role).await {
+            match workspace_groups_exist(&state, &groups).await {
                 Ok(true) => {}
-                Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
+                Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown group").into_response(),
                 Err(error) => {
                     tracing::error!(
                         error = &error as &dyn std::error::Error,
-                        "Failed to validate user role"
+                        "Failed to validate user groups"
                     );
                     return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                 }
             }
-            role
+            groups
         }
-        None => existing.role.clone(),
+        None => existing.groups.clone(),
     };
     let username_changed = existing.username != username;
-    let role_changed = existing.role != role;
+    let groups_changed = existing.groups != groups;
     // The password is written separately, by `change_password`, so the
     // session making a change to its own password stays valid throughout.
     let updated = UserSummary {
         id: existing.id,
         username: username.clone(),
-        role: role.clone(),
+        groups: groups.clone(),
         profile: existing.profile.clone(),
     };
     match state
@@ -312,19 +333,22 @@ pub(super) async fn update_user(
         actor_id = %actor_id,
         user_id = %existing.id,
         username = %username,
-        role = %role,
+        groups = ?groups,
         username_changed,
         password_changed,
-        role_changed,
+        groups_changed,
         "Updated user"
     );
-    if password_changed || role_changed {
+    if groups_changed {
+        // Every open connection must reconnect to adopt the new group set.
+        end_live_sessions(&state, existing.id, None);
+    } else if password_changed {
         end_live_sessions(&state, existing.id, keep_session.as_deref());
     }
     Json(UserSummary {
         id: existing.id,
         username,
-        role,
+        groups,
         profile: existing.profile,
     })
     .into_response()
@@ -437,17 +461,27 @@ pub(super) fn valid_username(username: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
-pub(super) async fn workspace_role_exists(state: &AppState, role: &str) -> RepositoryResult<bool> {
-    if role == "admin" || role == "member" {
+pub(super) async fn workspace_groups_exist(
+    state: &AppState,
+    groups: &[String],
+) -> RepositoryResult<bool> {
+    if groups.is_empty() {
+        return Ok(false);
+    }
+    if groups.iter().all(|group| is_builtin_group(group)) {
         return Ok(true);
     }
-    Ok(state
+    let known: HashSet<String> = state
         .dependencies
         .user_repository
-        .list_roles()
+        .list_groups()
         .await?
+        .into_iter()
+        .map(|group| group.name)
+        .collect();
+    Ok(groups
         .iter()
-        .any(|candidate| candidate.name == role))
+        .all(|group| is_builtin_group(group) || known.contains(group)))
 }
 
 /// Hashes a password a user chose, or says how to refuse the request.

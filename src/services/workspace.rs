@@ -380,7 +380,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
     ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
         // FR-TRASH-005: unauthenticated public-link principals never list
         // trashed documents.
-        if query.trashed && self.principal.role.is_public() {
+        if query.trashed && self.principal.is_public() {
             return Ok(ApiPage {
                 items: Vec::new(),
                 next_cursor: None,
@@ -444,7 +444,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             Some((document, access)) if access.can_read() => {
                 // FR-TRASH-005: a trashed document appears missing to the
                 // public principal.
-                if self.principal.role.is_public() && document.deleted_at.is_some() {
+                if self.principal.is_public() && document.deleted_at.is_some() {
                     return Ok(None);
                 }
                 Ok(Some(api_document_summary(document)))

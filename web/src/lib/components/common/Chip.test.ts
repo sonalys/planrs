@@ -28,7 +28,7 @@ describe('Chip', () => {
       size: 'sm',
       uppercase: true,
       tabular: true,
-      class: 'role-badge admin',
+      class: 'group-badge admin',
       children: label,
     })
 
@@ -37,6 +37,6 @@ describe('Chip', () => {
     expect(chip).toHaveAttribute('data-size', 'sm')
     expect(chip).toHaveAttribute('data-uppercase', 'true')
     expect(chip).toHaveAttribute('data-tabular', 'true')
-    expect(chip).toHaveClass('role-badge', 'admin')
+    expect(chip).toHaveClass('group-badge', 'admin')
   })
 })

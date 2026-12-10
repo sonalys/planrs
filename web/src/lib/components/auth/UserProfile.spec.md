@@ -1,6 +1,6 @@
 # Member Profile Specification
 
-Status: implemented (2026-12-08)
+Status: implemented (2026-12-10)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -35,7 +35,7 @@ pictures from single sign-on),
 
 - **Own profile** — the profile whose member is the signed-in user.
 - **Account section** — the part of the own profile that shows the username,
-  role, and password controls.
+  groups, and password controls.
 - **Change form** — the form revealed in place by a **Change** control in the
   account section.
 
@@ -64,8 +64,8 @@ pictures from single sign-on),
 ### Account section
 
 - **FR-PROFILE-010** When the profile is the member's own, the system shall
-  show an account section with their username, their role, and controls to
-  change the username and the password.
+  show an account section with their username, their workspace groups, and
+  controls to change the username and the password.
 - **FR-PROFILE-011** When the profile belongs to another member, the system
   shall not show an account section.
 - **FR-PROFILE-012** When the profile owner activates a **Change** control,
@@ -161,7 +161,7 @@ pictures from single sign-on),
   `SettingsPage.svelte` delegates the signed-in profile, appearance, and
   workspace summary to `settings/SettingsGeneralTab.svelte` (`FR-PROFILE-050`),
   offline storage controls to `settings/SettingsOfflineTab.svelte`, and
-  administrator invitations and member/role management to
+  administrator invitations and member/group management to
   `settings/SettingsInvitationsTab.svelte` and `settings/SettingsMembersTab.svelte`;
   `SidebarFooter.svelte` renders the sidebar footer identity and profile action
   (`FR-PROFILE-004`).

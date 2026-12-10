@@ -10,14 +10,19 @@
   import type { ThemePreference } from '@/lib/storage/jsonCache'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type { UserSummary, WhoAmI } from '@/lib/models/types'
-  import { memberDisplayName } from '@/lib/models/workspace/users'
+  import {
+    groupLabel,
+    isAdminGroup,
+    MEMBER_GROUP,
+    memberDisplayName,
+    sortGroups,
+  } from '@/lib/models/workspace/users'
 
   interface Props {
     session: WhoAmI
     isAdmin: boolean
     networkOnline: boolean
     displayUsername: () => string
-    adminRoles: ReadonlySet<string>
     signingOut?: boolean
     signOutError?: string
     onOpenUserProfile: (id: UserSummary['id']) => void
@@ -30,7 +35,6 @@
     isAdmin,
     networkOnline,
     displayUsername,
-    adminRoles,
     signingOut = false,
     signOutError = '',
     onOpenUserProfile,
@@ -54,6 +58,10 @@
     memberDisplayName({ ...session, username: sessionUsername }) ||
       displayUsername(),
   )
+  const sessionGroups = $derived.by(() => {
+    const groups = sortGroups(session.groups ?? [])
+    return groups.length > 0 ? groups : [MEMBER_GROUP]
+  })
 
   // FR-ASSISTIVE-016: three-state appearance control in Settings > User.
   const themeOptions = $derived<readonly SegmentedOption<ThemePreference>[]>([
@@ -77,14 +85,16 @@
       {#if sessionUsername !== '' && sessionName !== sessionUsername}
         <span class="muted small">@{sessionUsername}</span>
       {/if}
-      <Chip
-        tone={adminRoles.has(session.role ?? '') ? 'accent' : 'neutral'}
-        size="sm"
-        uppercase
-        class={adminRoles.has(session.role ?? '') ? 'role-badge admin' : 'role-badge'}
-      >
-        {session.role ?? 'member'}
-      </Chip>
+      {#each sessionGroups as group (group)}
+        <Chip
+          tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+          size="sm"
+          uppercase
+          class={isAdminGroup(group) ? 'group-badge admin' : 'group-badge'}
+        >
+          {groupLabel(group)}
+        </Chip>
+      {/each}
     </div>
     <p class="muted small settings-profile-note">
       Your username and password live on your profile.
@@ -155,15 +165,19 @@
   </div>
   <div class="settings-rows">
     <div class="settings-row">
-      <span>Role</span>
-      <Chip
-        tone={adminRoles.has(session.role ?? '') ? 'accent' : 'neutral'}
-        size="sm"
-        uppercase
-        class={adminRoles.has(session.role ?? '') ? 'role-badge admin' : 'role-badge'}
-      >
-        {session.role ?? 'member'}
-      </Chip>
+      <span>Groups</span>
+      <div class="settings-group-chips">
+        {#each sessionGroups as group (group)}
+          <Chip
+            tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+            size="sm"
+            uppercase
+            class={isAdminGroup(group) ? 'group-badge admin' : 'group-badge'}
+          >
+            {groupLabel(group)}
+          </Chip>
+        {/each}
+      </div>
     </div>
     <div class="settings-row">
       <span>Connection</span>
@@ -174,7 +188,7 @@
   </div>
   {#if isAdmin}
     <p class="muted small">
-      Remove users and change roles from the Members tab. Removing a user keeps
+      Remove users and manage groups from the Members tab. Removing a user keeps
       document history.
     </p>
   {/if}

@@ -18,8 +18,8 @@ pub enum RepositoryError {
     DocumentIdTaken(DocumentId),
     #[error("Document is in the trash")]
     DocumentTrashed,
-    /// The change would leave no live account whose role administers the
-    /// workspace.
+    /// The change would leave no live account belonging to the built-in
+    /// `admin` group.
     #[error("At least one admin is required")]
     LastAdministrator,
     /// The account already has an identity from that provider, or the

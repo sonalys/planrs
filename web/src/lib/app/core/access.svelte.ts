@@ -24,6 +24,7 @@ import {
 } from '@/lib/models/page/referenceAccess'
 import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
+import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 import { parseRoute } from '@/lib/navigation/router'
 import { authState, handleUnauthorized } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
@@ -115,15 +116,27 @@ function accessDocumentMetas(
   return [...metas.values()]
 }
 
-function currentRole(): string {
-  return authState.session?.role ?? (authState.publicMode ? 'public' : 'member')
+function currentGroups(): string[] | null {
+  if (authState.session) {
+    const groups = sortGroups(authState.session.groups ?? [])
+    return groups.length > 0 ? groups : [MEMBER_GROUP]
+  }
+  return authState.publicMode ? null : [MEMBER_GROUP]
 }
 
 interface CachedAccessControl {
-  role: string
+  groups: readonly string[] | null
   relations: AccessRelation[]
   metas: DocumentMetaJson[]
   control: WasmAccessControl
+}
+
+function samePrincipalGroups(
+  left: readonly string[] | null,
+  right: readonly string[] | null,
+): boolean {
+  if (left === null || right === null) return left === right
+  return sameStringList(left, right)
 }
 
 let cachedAccessControl: CachedAccessControl | null = null
@@ -214,23 +227,23 @@ export function freeAccessControlIfUnused(
 }
 
 function getOrCreateSharedAccessControl(
-  role: string,
+  groups: readonly string[] | null,
   relations: AccessRelation[],
   metas: DocumentMetaJson[],
 ): WasmAccessControl | null {
   if (
     cachedAccessControl &&
-    cachedAccessControl.role === role &&
+    samePrincipalGroups(cachedAccessControl.groups, groups) &&
     sameAccessRelations(cachedAccessControl.relations, relations) &&
     sameDocumentMetas(cachedAccessControl.metas, metas)
   ) {
     return cachedAccessControl.control
   }
-  const next = createDocumentAccessControl(role, relations, metas)
+  const next = createDocumentAccessControl(groups, relations, metas)
   if (!next) return null
   const previous = cachedAccessControl?.control ?? null
   cachedAccessControl = {
-    role,
+    groups: groups === null ? null : [...groups],
     relations: relations.map((entry) => ({ ...entry })),
     metas: metas.map((meta) => ({
       ...meta,
@@ -249,16 +262,16 @@ export function createAccessControl(
   relations: AccessRelation[] = accessState.accessRelations,
   extra: DocumentMetaJson[] = [],
 ): WasmAccessControl | null {
-  const role = currentRole()
+  const groups = currentGroups()
   const metas = accessDocumentMetas(source, extra)
   if (
     source === documentsState.documents &&
     relations === accessState.accessRelations &&
     extra.length === 0
   ) {
-    return getOrCreateSharedAccessControl(role, relations, metas)
+    return getOrCreateSharedAccessControl(groups, relations, metas)
   }
-  return createDocumentAccessControl(role, relations, metas)
+  return createDocumentAccessControl(groups, relations, metas)
 }
 
 // The sidebar asks about a folder for every row it draws. Building the model
@@ -273,7 +286,7 @@ export function createAccessControl(
 const folderAccessControl = $derived.by(() => {
   void accessState.accessControl
   return getOrCreateSharedAccessControl(
-    currentRole(),
+    currentGroups(),
     accessState.accessRelations,
     accessDocumentMetas(undefined, []),
   )
@@ -733,7 +746,7 @@ export function filterReadableDocuments(
   const control = createAccessControl(source)
   try {
     return filterReadableSourceDocuments(source, {
-      role: authState.session?.role,
+      groups: currentGroups(),
       relations: accessState.accessRelations,
       relationsLoaded: accessState.accessRelationsFetchedAt > 0,
       isGuest: authState.isGuest,

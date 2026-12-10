@@ -54,8 +54,8 @@ pub(super) struct SetupRequest {
 
 /// Creates the workspace administrator on a fresh database. The first visitor
 /// reaches this through the setup screen; the server never generates
-/// credentials of its own. Setup installs the baseline roles and the `admin`
-/// role grants before the account exists, and creates no documents: the demo
+/// credentials of its own. Setup installs the baseline groups and the `admin`
+/// group grant before the account exists, and creates no documents: the demo
 /// content is added from the web client.
 #[tracing::instrument(name = "http.setup", skip_all)]
 pub(super) async fn create_initial_admin(
@@ -96,11 +96,11 @@ pub(super) async fn create_initial_admin(
         }
     }
     if let Err(error) =
-        crate::services::seed::seed_roles(state.dependencies.user_repository.as_ref()).await
+        crate::services::seed::seed_groups(state.dependencies.user_repository.as_ref()).await
     {
         tracing::error!(
             error = &error as &dyn std::error::Error,
-            "Failed to seed roles during setup"
+            "Failed to seed groups during setup"
         );
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
@@ -110,7 +110,7 @@ pub(super) async fn create_initial_admin(
     {
         tracing::error!(
             error = &error as &dyn std::error::Error,
-            "Failed to grant the administrator role during setup"
+            "Failed to grant the administrator group during setup"
         );
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
@@ -119,7 +119,8 @@ pub(super) async fn create_initial_admin(
         Ok(password_hash) => password_hash,
         Err(refusal) => return refusal.into_response(),
     };
-    let user = ports::repository::User::new(username.clone(), password_hash).with_role("admin");
+    let user = ports::repository::User::new(username.clone(), password_hash)
+        .with_groups([crate::auth::ADMIN_GROUP]);
     let user_id = user.id;
     match state
         .dependencies
@@ -169,7 +170,7 @@ pub(super) async fn create_initial_admin(
         actor_id = "system",
         user_id = %user_id,
         username = %username,
-        role = "admin",
+        groups = ?user.groups,
         reason = "setup",
         "Created workspace administrator"
     );
@@ -189,7 +190,7 @@ pub(super) async fn create_initial_admin(
         Json(UserSummary {
             id: user_id,
             username,
-            role: "admin".to_string(),
+            groups: user.groups,
             profile: UserProfile::default(),
         }),
     )

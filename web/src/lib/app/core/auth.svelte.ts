@@ -13,6 +13,8 @@ import type { AuthMethods, MemberProfile, WhoAmI } from '@/lib/models/types'
 import {
   type AccountControls,
   isOwnProfile,
+  MEMBER_GROUP,
+  sortGroups,
   validUsername,
 } from '@/lib/models/workspace/users'
 import {
@@ -44,9 +46,14 @@ import {
 export interface LocalAuth extends MemberProfile {
   user_id: UserId
   username: string
-  role: string
+  groups: string[]
   salt: string
   verifier: string
+}
+
+function normalizedGroups(groups?: readonly string[] | null): string[] {
+  const ordered = sortGroups(groups ?? [])
+  return ordered.length > 0 ? ordered : [MEMBER_GROUP]
 }
 
 class AuthState {
@@ -109,7 +116,7 @@ class AuthState {
     this.session &&
       isOwnProfile(this.session.user_id, routingState.profileUserId)
       ? {
-          role: this.session.role ?? 'member',
+          groups: normalizedGroups(this.session.groups),
           online: connectionState.networkOnline,
           onSaveUsername: (username) => coreLifecycle.saveProfileName(username),
           onSavePassword: (password) =>
@@ -245,7 +252,7 @@ export function saveLocalAuth(password: string): void {
     authState.localAuth = {
       user_id: authState.session.user_id,
       username: authState.session.username ?? '',
-      role: authState.session.role ?? 'member',
+      groups: normalizedGroups(authState.session.groups),
       ...profileOf(authState.session),
       salt,
       verifier,
@@ -272,7 +279,9 @@ export function updateLocalAuthIdentity(): void {
   authState.localAuth = {
     ...authState.localAuth,
     username: authState.session.username ?? authState.localAuth.username,
-    role: authState.session.role ?? authState.localAuth.role,
+    groups: authState.session.groups
+      ? normalizedGroups(authState.session.groups)
+      : normalizedGroups(authState.localAuth.groups),
     ...profileOf(authState.session),
   }
   cacheJson('localAuth', authState.localAuth)
@@ -300,7 +309,7 @@ async function loginOffline(): Promise<boolean> {
   authState.session = {
     user_id: authState.localAuth.user_id,
     username: authState.localAuth.username,
-    role: authState.localAuth.role,
+    groups: normalizedGroups(authState.localAuth.groups),
     ...profileOf(authState.localAuth),
   }
   connectionState.networkOnline = false
@@ -357,7 +366,7 @@ export async function submitSetup(): Promise<void> {
       {
         user_id: user.id,
         username: user.username,
-        role: user.role,
+        groups: user.groups,
         ...profileOf(user),
       },
       authState.setupPassword,
@@ -441,7 +450,7 @@ export async function joinWithInvitation(): Promise<void> {
       {
         user_id: user.id,
         username: user.username,
-        role: user.role,
+        groups: user.groups,
         ...profileOf(user),
       },
       password,

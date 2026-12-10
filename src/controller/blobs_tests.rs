@@ -15,7 +15,6 @@ use crate::{
             InMemoryUserRepository,
         },
     },
-    auth::Role,
     ports::{
         blob_store::BlobStore,
         repository::{AccessRepository, DocumentId, DocumentSummary, SubjectId, User, UserId},
@@ -73,8 +72,11 @@ struct Member {
 }
 
 impl Member {
-    fn principal(&self, role: Role) -> AccessPrincipal {
-        AccessPrincipal::new(SubjectId::user(self.id), role, role.as_str().to_string())
+    fn principal(&self, groups: &[&str]) -> AccessPrincipal {
+        AccessPrincipal::authenticated(
+            SubjectId::user(self.id),
+            groups.iter().map(|group| (*group).to_string()).collect(),
+        )
     }
 }
 
@@ -129,8 +131,8 @@ impl Workspace {
         }
     }
 
-    async fn member(&self, username: &str, role: &str) -> Member {
-        let user = User::new(username.to_string(), "x".to_string()).with_role(role);
+    async fn member(&self, username: &str, group: &str) -> Member {
+        let user = User::new(username.to_string(), "x".to_string()).with_groups([group]);
         self.state
             .dependencies
             .user_repository
@@ -144,7 +146,7 @@ impl Workspace {
             .create_session(&hash_session_token(&token), user.id, &user.password_hash)
             .await
             .unwrap();
-        if role == "admin" {
+        if group == "admin" {
             crate::services::seed::grant_admin_access(self.access.as_ref())
                 .await
                 .unwrap();
@@ -637,7 +639,7 @@ async fn a_pending_blob_document_waits_for_its_upload() {
     let workspace = Workspace::new();
     let alice = workspace.member("alice", "member").await;
     let bob = workspace.member("bob", "member").await;
-    let author = alice.principal(Role::Member);
+    let author = alice.principal(&["member"]);
     let page = workspace.page(PROJECTS_FOLDER, &alice).await;
     let bobs_page = workspace.page(RESOURCES_FOLDER, &bob).await;
     // Alice reads Bob's page but cannot write it.
@@ -861,7 +863,7 @@ async fn a_pending_blob_document_waits_for_its_upload() {
 async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
     let workspace = Workspace::new();
     let alice = workspace.member("alice", "member").await;
-    let author = alice.principal(Role::Member);
+    let author = alice.principal(&["member"]);
     let page = workspace.page(PROJECTS_FOLDER, &alice).await;
     workspace
         .grant(
@@ -1488,7 +1490,7 @@ async fn a_blob_document_is_read_only_for_its_owner_and_administrators() {
         .grant(&SubjectId::user(root.id), "document", &id, "editor")
         .await;
 
-    for principal in [alice.principal(Role::Member), root.principal(Role::Admin)] {
+    for principal in [alice.principal(&["member"]), root.principal(&["admin"])] {
         for patch in [
             json!({ "path": "0".repeat(64) }),
             json!({ "referrers": [] }),
@@ -1587,7 +1589,7 @@ async fn only_an_upload_makes_a_blob_document() {
 
     let workspace = Workspace::new();
     let root = workspace.member("root", "admin").await;
-    let admin = root.principal(Role::Admin);
+    let admin = root.principal(&["admin"]);
     let page = workspace.page(PROJECTS_FOLDER, &root).await;
     let id = workspace.uploaded(&root, page, PNG).await;
     let blob_id = DocumentId::parse(&id).unwrap();
@@ -2060,7 +2062,7 @@ async fn a_purged_pending_blob_can_be_recreated_by_its_late_upload() {
     let blob_id = DocumentId::new();
     create_document_with_id_service(
         &workspace.state,
-        &alice.principal(Role::Member),
+        &alice.principal(&["member"]),
         json!({
             "content_type": "blob",
             "referrers": [page],

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  groupSubject,
   newDocumentId,
-  roleSubject,
   userId,
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
@@ -53,7 +53,7 @@ describe('WorkspaceCore offline parity', () => {
     const adminId = userId('0190a000-0000-7000-8000-00000000d001')
     const page = makePage(newDocumentId(), { title: 'Admin page' })
     const systemAdmin: AccessRelation = {
-      subject_id: roleSubject('admin'),
+      subject_id: groupSubject('admin'),
       object_type: 'system',
       object_id: 'workspace',
       relation: 'admin',
@@ -67,13 +67,13 @@ describe('WorkspaceCore offline parity', () => {
     cacheJson('session', {
       user_id: adminId,
       username: 'admin',
-      role: 'admin',
+      groups: ['admin'],
     })
     cacheJson('documents', [page])
     cacheJson('accessRelations', [systemAdmin, pageOwner])
     cacheJson('offlineAccess', {
       userId: adminId,
-      role: 'admin',
+      groups: ['admin'],
       relations: [systemAdmin, pageOwner],
       documents: [],
       savedAt: Date.now(),
@@ -90,7 +90,7 @@ describe('WorkspaceCore offline parity', () => {
     expect(coreRelations).toEqual(expect.arrayContaining([systemAdmin]))
   })
 
-  it('seeds public role when no session is active, even if a prior user snapshot is on hold', async () => {
+  it('seeds public principal when no session is active, even if a prior user snapshot is on hold', async () => {
     const priorAdmin = userId('0190a000-0000-7000-8000-00000000d002')
     const page = makePage(newDocumentId(), { title: 'Public page' })
     const importSpy = vi.spyOn(WorkspaceCore.prototype, 'importWorkspace')
@@ -100,19 +100,19 @@ describe('WorkspaceCore offline parity', () => {
     expect(importSpy).toHaveBeenLastCalledWith(
       expect.any(String),
       expect.any(String),
-      'public',
+      'null',
       expect.any(String),
     )
 
     // Case 2: device data on hold with a prior admin's offlineAccess snapshot
-    // and no active session — must still seed 'public', never 'admin'/'member'.
+    // and no active session — must still seed 'null' (public), never ['admin']/['member'].
     cacheJson('session', null)
     cacheJson('offlineAccess', {
       userId: priorAdmin,
-      role: 'admin',
+      groups: ['admin'],
       relations: [
         {
-          subject_id: roleSubject('admin'),
+          subject_id: groupSubject('admin'),
           object_type: 'system',
           object_id: 'workspace',
           relation: 'admin',
@@ -125,23 +125,23 @@ describe('WorkspaceCore offline parity', () => {
     expect(importSpy).toHaveBeenLastCalledWith(
       expect.any(String),
       expect.any(String),
-      'public',
+      'null',
       expect.any(String),
     )
 
     // Case 3: signed-in member with a different user's stale offlineAccess
-    // snapshot uses the signed-in session's role, not the stale admin role.
+    // snapshot uses the signed-in session's groups, not the stale admin groups.
     const memberId = userId('0190a000-0000-7000-8000-00000000d003')
     cacheJson('session', {
       user_id: memberId,
       username: 'bob',
-      role: 'member',
+      groups: ['member'],
     })
     await seedWorkspaceCore([page], [], false)
     expect(importSpy).toHaveBeenLastCalledWith(
       expect.any(String),
       expect.any(String),
-      'member',
+      '["member"]',
       expect.any(String),
     )
   })
@@ -181,7 +181,7 @@ describe('WorkspaceCore offline parity', () => {
     const adminId = userId('0190a000-0000-7000-8000-00000000d010')
     const page = makePage(newDocumentId(), { title: 'Workspace page' })
     const systemAdmin: AccessRelation = {
-      subject_id: roleSubject('admin'),
+      subject_id: groupSubject('admin'),
       object_type: 'system',
       object_id: 'workspace',
       relation: 'admin',
@@ -195,14 +195,14 @@ describe('WorkspaceCore offline parity', () => {
     const session = {
       user_id: adminId,
       username: 'admin',
-      role: 'admin',
+      groups: ['admin'],
     }
     cacheJson('session', session)
     cacheJson('documents', [page])
     cacheJson('accessRelations', [systemAdmin, pageOwner])
     cacheJson('offlineAccess', {
       userId: adminId,
-      role: 'admin',
+      groups: ['admin'],
       relations: [systemAdmin, pageOwner],
       documents: [],
       savedAt: Date.now(),

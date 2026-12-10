@@ -316,8 +316,8 @@
           onRemoveOfflinePage={(id) => void removeOfflinePage(id)}
           onPruneUnusedOfflinePages={() => void pruneUnusedOfflinePages()}
           onConfirmClearOfflinePages={confirmClearOfflinePages}
-          roles={membersState.roles}
-          bind:inviteRoleDraft={membersState.inviteRoleDraft}
+          groups={membersState.groups}
+          bind:inviteGroupsDraft={membersState.inviteGroupsDraft}
           bind:inviteUsernameDraft={membersState.inviteUsernameDraft}
           bind:pinInviteUsername={membersState.pinInviteUsername}
           creatingInvitation={membersState.creatingInvitation}
@@ -335,7 +335,7 @@
           managedUsers={membersState.managedUsers}
           usersLoading={membersState.usersLoading}
           usersError={membersState.usersError}
-          editingUser={membersState.editingUser}
+          bind:editingUser={membersState.editingUser}
           savingUser={membersState.savingUser}
           onOpenUserProfile={openUserProfile}
           onStartUserEdit={startUserEdit}

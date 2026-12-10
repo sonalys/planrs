@@ -174,14 +174,14 @@ export class WasmAccessControl {
         return ret !== 0;
     }
     /**
-     * @param {string} role
+     * @param {string} groups_json
      * @param {string} relations_json
      * @param {string} documents_json
      */
-    constructor(role, relations_json, documents_json) {
+    constructor(groups_json, relations_json, documents_json) {
         let ptr0, len0, ptr1, len1, ptr2, len2;
         try {
-            ptr0 = passStringToWasm0(role, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr0 = passStringToWasm0(groups_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
             ptr1 = passStringToWasm0(relations_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
@@ -1622,17 +1622,17 @@ export class WorkspaceCore {
     /**
      * @param {string} documents_json
      * @param {string} relations_json
-     * @param {string} role
+     * @param {string} groups_json
      * @param {string} offline_set_json
      */
-    importWorkspace(documents_json, relations_json, role, offline_set_json) {
+    importWorkspace(documents_json, relations_json, groups_json, offline_set_json) {
         let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
         try {
             ptr0 = passStringToWasm0(documents_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
             ptr1 = passStringToWasm0(relations_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
-            ptr2 = passStringToWasm0(role, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr2 = passStringToWasm0(groups_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len2 = WASM_VECTOR_LEN;
             ptr3 = passStringToWasm0(offline_set_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len3 = WASM_VECTOR_LEN;

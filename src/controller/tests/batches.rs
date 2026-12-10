@@ -1049,7 +1049,7 @@ async fn graphql_applies_a_document_batch() {
     let user = Some(Extension(AuthenticatedUser {
         user_id: UserId::new(),
         username: "alice".to_string(),
-        role: "admin".to_string(),
+        groups: vec!["admin".to_string()],
     }));
     let page_id = DocumentId::new();
     let copy_id = DocumentId::new();

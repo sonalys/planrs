@@ -202,7 +202,7 @@
   {#if account}
     <AccountSettings
       {username}
-      role={account.role}
+      groups={account.groups}
       online={account.online}
       onSaveUsername={account.onSaveUsername}
       onSavePassword={account.onSavePassword}

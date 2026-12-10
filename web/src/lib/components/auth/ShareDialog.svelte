@@ -3,7 +3,7 @@
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
-  import { isRoleSubject } from '@/lib/models/ids'
+  import { isGroupSubject } from '@/lib/models/ids'
   import type { UserId } from '@/lib/models/ids'
   import type { UserSummary } from '@/lib/models/types'
   import type { InheritedAccess } from '@/lib/models/types'
@@ -19,7 +19,7 @@
     shareTarget: ShareTarget
     users: UserSummary[]
     relations: Record<string, string>
-    roles?: string[]
+    groups?: string[]
     ownerId?: UserId | null
     inherited?: InheritedAccess[]
     currentUserId?: UserId | null
@@ -30,7 +30,7 @@
     membersError: string
     notice: string
     onPublicChange: (relation: string) => void
-    onRoleChange: (role: string, relation: string) => void
+    onGroupChange: (group: string, relation: string) => void
     onUserChange: (id: UserId, relation: string) => void
     onOwnerChange: (id: UserId) => void
     onOpenUser: (id: UserId) => void
@@ -43,7 +43,7 @@
     shareTarget,
     users,
     relations,
-    roles = [],
+    groups = [],
     ownerId = null,
     inherited = [],
     currentUserId = null,
@@ -54,7 +54,7 @@
     membersError,
     notice,
     onPublicChange,
-    onRoleChange,
+    onGroupChange,
     onUserChange,
     onOwnerChange,
     onOpenUser,
@@ -79,15 +79,15 @@
       .map(memberSearchOption),
   )
 
-  function roleName(role: string): string {
-    if (role === 'admin') return 'Admins'
-    if (role === 'member') return 'Members'
-    return role.charAt(0).toUpperCase() + role.slice(1)
+  function groupName(group: string): string {
+    if (group === 'admin') return 'Admins'
+    if (group === 'member') return 'Members'
+    return group.charAt(0).toUpperCase() + group.slice(1)
   }
 
   function subjectLabel(subject: string): string {
     if (subject === '*') return 'Anyone with the link'
-    if (isRoleSubject(subject)) return roleName(subject.slice('role:'.length))
+    if (isGroupSubject(subject)) return groupName(subject.slice('group:'.length))
     const user = safeUsers.find((entry) => entry.id === subject)
     return user
       ? memberDisplayName(user) || user.username
@@ -195,14 +195,14 @@
       users={safeUsers}
       {relations}
       targetKind={shareTarget.kind}
-      {roles}
+      {groups}
       {currentUserId}
       {saving}
       {loading}
       error={membersError}
       publicRelation={relations['*'] ?? ''}
       {onPublicChange}
-      {onRoleChange}
+      {onGroupChange}
       {onUserChange}
       {onOpenUser}
     />

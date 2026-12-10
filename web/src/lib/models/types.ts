@@ -124,13 +124,13 @@ export interface MemberProfile {
 export interface WhoAmI extends MemberProfile {
   user_id: UserId
   username?: string
-  role?: string
+  groups?: string[]
 }
 
 export interface UserSummary extends MemberProfile {
   id: UserId
   username: string
-  role: string
+  groups: string[]
 }
 
 /** The sign-in methods the server offers (`GET /api/auth/methods`). */
@@ -139,17 +139,15 @@ export interface AuthMethods {
   oidc: { name: string; auto_redirect: boolean } | null
 }
 
-export interface RoleSummary {
+export interface GroupSummary {
   name: string
-  /** The role's level is `admin`: it administers the workspace. */
-  is_admin: boolean
-  /** The built-in `admin` and `member` roles cannot change or be deleted. */
+  /** The built-in `admin` and `member` groups cannot be deleted. */
   builtin: boolean
 }
 
 export interface InvitationSummary {
   id: string
-  role: string
+  groups: string[]
   username: string | null
   username_pinned: boolean
   created_by: UserId
@@ -162,7 +160,7 @@ export interface InvitationSummary {
 }
 
 export interface InvitationDetails {
-  role: string
+  groups: string[]
   username: string | null
   username_pinned: boolean
   expires_at: string
@@ -206,7 +204,7 @@ export interface UserMentionEntry {
 }
 
 export type AccessGrant = 'viewer' | 'editor' | 'owner'
-type SystemGrant = 'admin' | 'member'
+type SystemGrant = 'admin'
 
 export type AccessRelation =
   | {

@@ -29,7 +29,7 @@ const createdControls: FakeControl[] = []
 
 const createDocumentAccessControlMock = vi.fn(
   (
-    _role: string,
+    _groups: readonly string[] | null,
     _relations: AccessRelation[],
     metas: DocumentMetaJson[],
   ): WasmAccessControl | null => {
@@ -79,10 +79,10 @@ const createDocumentAccessControlMock = vi.fn(
 vi.mock('@/lib/api/documentAccess', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/documentAccess')>()),
   createDocumentAccessControl: (
-    role: string,
+    groups: readonly string[] | null,
     relations: AccessRelation[],
     metas: DocumentMetaJson[],
-  ) => createDocumentAccessControlMock(role, relations, metas),
+  ) => createDocumentAccessControlMock(groups, relations, metas),
 }))
 
 const {
@@ -301,7 +301,7 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     authState.session = {
       user_id: '0190a000-0000-7000-8000-00000000b001' as never,
       username: 'alice',
-      role: 'member',
+      groups: ['member'],
     }
     connectionState.networkOnline = true
     const lookupSpy = vi

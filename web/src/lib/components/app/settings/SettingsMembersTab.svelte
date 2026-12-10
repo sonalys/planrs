@@ -2,34 +2,36 @@
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import RoleManager from '@/lib/components/auth/RoleManager.svelte'
-  import Select from '@/lib/components/forms/Select.svelte'
+  import GroupChipInput from '@/lib/components/auth/GroupChipInput.svelte'
+  import GroupManager from '@/lib/components/auth/GroupManager.svelte'
   import {
-    createRole,
-    deleteRole,
+    createGroup,
+    deleteGroup,
+    groupMemberCounts,
     membersState,
-    roleMemberCounts,
-    setRoleLevel,
   } from '@/lib/app/workspace/members.svelte'
   import { avatarColor } from '@/lib/utils/avatar'
-  import type { RoleSummary, UserSummary, WhoAmI } from '@/lib/models/types'
+  import type { GroupSummary, UserSummary, WhoAmI } from '@/lib/models/types'
   import {
+    ADMIN_GROUP,
+    groupLabel,
+    hasAdminGroup,
     hasFullName,
+    isAdminGroup,
     memberDisplayName,
-    roleLabel,
+    sortGroups,
     type UserEditState,
   } from '@/lib/models/workspace/users'
 
   interface Props {
     session: WhoAmI | null
     networkOnline: boolean
-    roleOptions: RoleSummary[]
-    adminRoles: ReadonlySet<string>
-    invitedRoles: ReadonlySet<string>
+    groupOptions: GroupSummary[]
+    invitedGroups: ReadonlySet<string>
     managedUsers: UserSummary[]
     usersLoading: boolean
     usersError: string
-    editingUser: UserEditState | null
+    editingUser?: UserEditState | null
     savingUser: boolean
     onOpenUserProfile: (id: UserSummary['id']) => void
     onStartUserEdit: (user: UserSummary) => void
@@ -41,13 +43,12 @@
   let {
     session,
     networkOnline,
-    roleOptions,
-    adminRoles,
-    invitedRoles,
+    groupOptions,
+    invitedGroups,
     managedUsers,
     usersLoading,
     usersError,
-    editingUser,
+    editingUser = $bindable<UserEditState | null>(null),
     savingUser,
     onOpenUserProfile,
     onStartUserEdit,
@@ -67,9 +68,9 @@
     }),
   )
 
-  // FR-MEMBER-011: what holds each role, so the role list can say why a role
-  // in use cannot be deleted.
-  const memberCounts = $derived(roleMemberCounts(managedUsers))
+  // FR-MEMBER-011: how many loaded members belong to each group.
+  const memberCounts = $derived(groupMemberCounts(managedUsers))
+  const adminCount = $derived(memberCounts.get(ADMIN_GROUP) ?? 0)
 </script>
 
 <section class="card settings-card settings-members">
@@ -91,6 +92,8 @@
     <ul class="user-list">
       {#each settingsUsers as user (user.id)}
         {@const isSelf = user.id === session?.user_id}
+        {@const userGroups = sortGroups(user.groups)}
+        {@const isLastAdmin = hasAdminGroup(user.groups) && adminCount <= 1}
         <li class="user-row" class:editing={editingUser?.id === user.id}>
           <div class="user-main">
             <span
@@ -115,14 +118,16 @@
                 {#if isSelf}
                   <Chip size="sm" uppercase>You</Chip>
                 {/if}
-                <Chip
-                  tone={adminRoles.has(user.role) ? 'accent' : 'neutral'}
-                  size="sm"
-                  uppercase
-                  class={adminRoles.has(user.role) ? 'role-badge admin' : 'role-badge'}
-                >
-                  {roleLabel(user.role)}
-                </Chip>
+                {#each userGroups as group (group)}
+                  <Chip
+                    tone={isAdminGroup(group) ? 'accent' : 'neutral'}
+                    size="sm"
+                    uppercase
+                    class={isAdminGroup(group) ? 'group-badge admin' : 'group-badge'}
+                  >
+                    {groupLabel(group)}
+                  </Chip>
+                {/each}
               </div>
               {#if hasFullName(user)}
                 <span class="muted small">@{user.username}</span>
@@ -142,7 +147,7 @@
                   type="button"
                   class="secondary small danger-text"
                   onclick={() => onRemoveUser(user)}
-                  disabled={isSelf || managedUsers.length <= 1}
+                  disabled={isSelf || managedUsers.length <= 1 || isLastAdmin}
                 >
                   Remove
                 </button>
@@ -150,6 +155,9 @@
             {/if}
           </div>
           {#if editingUser && editingUser.id === user.id}
+            {@const adminLocked =
+              (isSelf || isLastAdmin) &&
+              editingUser.groups.includes(ADMIN_GROUP)}
             <div class="user-edit">
               <div class="settings-form-grid">
                 <label for={`${uid}-edit-username-${user.id}`}>
@@ -159,7 +167,10 @@
                     value={editingUser.username}
                     oninput={(event) => {
                       if (editingUser) {
-                        editingUser.username = event.currentTarget.value
+                        editingUser = {
+                          ...editingUser,
+                          username: event.currentTarget.value,
+                        }
                       }
                     }}
                   />
@@ -171,7 +182,10 @@
                     value={editingUser.password}
                     oninput={(event) => {
                       if (editingUser) {
-                        editingUser.password = event.currentTarget.value
+                        editingUser = {
+                          ...editingUser,
+                          password: event.currentTarget.value,
+                        }
                       }
                     }}
                     type="password"
@@ -179,29 +193,35 @@
                     placeholder="Leave blank to keep"
                   />
                 </label>
-                <label for={`${uid}-edit-role-${user.id}`}>
-                  Role
-                  <Select
-                    id={`${uid}-edit-role-${user.id}`}
-                    ariaLabel={`Role for ${user.username}`}
-                    value={editingUser.role}
-                    disabled={isSelf}
-                    options={roleOptions.map((role) => ({
-                      value: role.name,
-                      label: role.name,
-                    }))}
-                    onchange={(value) => {
-                      if (editingUser) editingUser.role = value
-                    }}
-                  />
-                </label>
               </div>
+              <GroupChipInput
+                id={`${uid}-edit-groups-${user.id}`}
+                label="Groups"
+                hint={adminLocked
+                  ? isSelf
+                    ? 'You cannot remove yourself from the admin group.'
+                    : 'At least one administrator must remain in the admin group.'
+                  : editingUser.groups.length === 0
+                    ? 'Select at least one group.'
+                    : ''}
+                groups={groupOptions}
+                selected={editingUser.groups}
+                lockedGroups={adminLocked
+                  ? new Set([ADMIN_GROUP])
+                  : new Set()}
+                disabled={savingUser}
+                onchange={(next) => {
+                  if (editingUser) {
+                    editingUser = { ...editingUser, groups: next }
+                  }
+                }}
+              />
               <div class="user-actions">
                 <button
                   type="button"
                   class="small"
                   onclick={() => void onSaveUserEdit()}
-                  disabled={savingUser}
+                  disabled={savingUser || editingUser.groups.length === 0}
                 >
                   {savingUser ? 'Saving…' : 'Save changes'}
                 </button>
@@ -221,15 +241,14 @@
   {/if}
 </section>
 
-<RoleManager
-  roles={roleOptions}
+<GroupManager
+  groups={groupOptions}
   {memberCounts}
-  {invitedRoles}
+  {invitedGroups}
   online={networkOnline}
-  busy={membersState.roleBusy}
-  error={membersState.rolesError}
-  notice={membersState.roleNotice}
-  onCreate={createRole}
-  onSetLevel={(role, isAdmin) => void setRoleLevel(role, isAdmin)}
-  onDelete={deleteRole}
+  busy={membersState.groupBusy}
+  error={membersState.groupsError}
+  notice={membersState.groupNotice}
+  onCreate={createGroup}
+  onDelete={deleteGroup}
 />

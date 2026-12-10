@@ -350,8 +350,8 @@ pub(in crate::controller) fn evaluate_access_relations(
     // Build one `AccessControl` over the freshest cached metadata per document
     // and evaluate via `document_access_by_id` so `document_context` never
     // unions a newer snapshot with an older cached copy in `MemoryStore`.
-    let control = AccessControl::new(
-        principal.role,
+    let control = AccessControl::for_principal(
+        principal.auth_principal(),
         relations.to_vec(),
         freshest_subscription_metas(subscriptions),
     );

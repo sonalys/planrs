@@ -7,7 +7,7 @@ import type { InvitationSummary } from '@/lib/models/types'
 
 const invitation: InvitationSummary = {
   id: 'invitation-1',
-  role: 'member',
+  groups: ['member', 'engineering'],
   username: 'new-person',
   username_pinned: false,
   created_by: userId('0190a000-0000-7000-8000-000000000301'),
@@ -32,7 +32,9 @@ describe('InvitationRow', () => {
       onArchive,
     })
 
-    expect(screen.getByText('Member invitation')).toBeInTheDocument()
+    expect(
+      screen.getByText('Member, Engineering invitation'),
+    ).toBeInTheDocument()
     expect(screen.getByText('new-person')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onCancel).toHaveBeenCalledWith(invitation)

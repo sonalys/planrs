@@ -12,17 +12,17 @@ const meta = {
   args: {
     publicRelation: '',
     users: [
-      { id: alice, username: 'alice', role: 'admin' },
-      { id: bob, username: 'bob', role: 'member' },
+      { id: alice, username: 'alice', groups: ['admin'] },
+      { id: bob, username: 'bob', groups: ['member'] },
     ],
     relations: {},
-    roles: ['admin', 'member'],
+    groups: ['admin', 'member'],
     currentUserId: alice,
     saving: false,
     loading: false,
     error: '',
     onPublicChange: fn(),
-    onRoleChange: fn(),
+    onGroupChange: fn(),
     onUserChange: fn(),
     onOpenUser: fn(),
   },
@@ -35,8 +35,8 @@ export const ShowsAccessOptions: Story = {
   args: {
     relations: {
       [bob]: 'editor',
-      'role:member': 'viewer',
-      'role:admin': 'editor',
+      'group:member': 'viewer',
+      'group:admin': 'editor',
     },
   },
   play: async ({ canvasElement }) => {
@@ -45,7 +45,7 @@ export const ShowsAccessOptions: Story = {
       name: 'General access',
     })
     const bobSelect = canvas.getByRole('combobox', {
-      name: 'Role for bob',
+      name: 'Access for bob',
     })
     const memberSelect = canvas.getByRole('combobox', {
       name: 'Access for member',
@@ -68,14 +68,14 @@ export const ShowsAccessOptions: Story = {
       within(memberSelect)
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
-    ).toEqual(['No role access', 'Can view', 'Can edit'])
+    ).toEqual(['No group access', 'Can view', 'Can edit'])
     await expect(adminSelect).toHaveValue('editor')
   },
 }
 
 export const ChangesPublicAndMemberAccess: Story = {
   args: {
-    relations: { [bob]: 'editor', 'role:member': 'viewer' },
+    relations: { [bob]: 'editor', 'group:member': 'viewer' },
   },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
@@ -87,7 +87,7 @@ export const ChangesPublicAndMemberAccess: Story = {
     await expect(args.onPublicChange).toHaveBeenCalledWith('viewer')
 
     await userEvent.selectOptions(
-      canvas.getByRole('combobox', { name: 'Role for bob' }),
+      canvas.getByRole('combobox', { name: 'Access for bob' }),
       'viewer',
     )
     await expect(args.onUserChange).toHaveBeenCalledWith(bob, 'viewer')
@@ -96,7 +96,7 @@ export const ChangesPublicAndMemberAccess: Story = {
       canvas.getByRole('combobox', { name: 'Access for member' }),
       'editor',
     )
-    await expect(args.onRoleChange).toHaveBeenCalledWith('member', 'editor')
+    await expect(args.onGroupChange).toHaveBeenCalledWith('member', 'editor')
   },
 }
 
@@ -108,7 +108,7 @@ export const SearchesPeopleToAdd: Story = {
     const canvas = within(canvasElement)
 
     await userEvent.selectOptions(
-      canvas.getByRole('combobox', { name: 'Role for new people' }),
+      canvas.getByRole('combobox', { name: 'Access for new people' }),
       'editor',
     )
     await userEvent.click(

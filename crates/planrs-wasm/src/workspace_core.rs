@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DocumentId, DocumentSummary as ApiDocumentSummary,
 };
-use planrs_auth::{AccessControl, DocumentMeta, MAX_ANCESTORS, Role};
+use planrs_auth::{AccessControl, DocumentMeta, MAX_ANCESTORS, MEMBER_GROUP, Principal};
 use planrs_local_graphql::{
     Document as GraphqlDocument, DocumentInput, LocalGraphql, RelationInput,
 };
@@ -39,7 +39,7 @@ const CORE_SNAPSHOT_MAGIC: &[u8] = b"planrs-core\0";
 /// Version of the layout that follows the magic bytes. Raise it when
 /// [`CoreSnapshot`] or its codec changes. The snapshot is a cache of server
 /// state, so an older one is discarded, not migrated.
-const CORE_SNAPSHOT_VERSION: u32 = 4;
+const CORE_SNAPSHOT_VERSION: u32 = 5;
 
 pub struct WorkspaceCore {
     /// Whether a page's document is declared one, reading its properties by
@@ -55,7 +55,7 @@ pub struct WorkspaceCore {
     relations: Vec<ApiAccessRelation>,
     access: AccessControl,
     trashed: HashSet<DocumentId>,
-    role: Role,
+    principal: Principal,
     offline_set: Vec<String>,
 }
 
@@ -65,21 +65,22 @@ struct CoreSnapshot {
     graphql: Vec<u8>,
     documents: Vec<(String, Vec<u8>)>,
     relations: Vec<ApiAccessRelation>,
-    role: String,
+    groups: Option<Vec<String>>,
     offline_set: Vec<String>,
 }
 
 impl WorkspaceCore {
     pub fn new() -> Self {
+        let principal = Principal::authenticated([MEMBER_GROUP]);
         Self {
             pages_by_id: PAGES_BY_ID,
             graphql: LocalGraphql::new(),
             documents: HashMap::new(),
             rows_replaced: HashSet::new(),
             relations: Vec::new(),
-            access: AccessControl::new(Role::Member, Vec::new(), []),
+            access: AccessControl::for_principal(principal.clone(), Vec::new(), []),
             trashed: HashSet::new(),
-            role: Role::Member,
+            principal,
             offline_set: Vec::new(),
         }
     }
@@ -88,19 +89,24 @@ impl WorkspaceCore {
         &mut self,
         documents_json: &str,
         relations_json: &str,
-        role: &str,
+        groups_json: &str,
         offline_set_json: &str,
     ) -> Result<(), String> {
         let documents: Vec<ApiDocumentSummary> =
             serde_json::from_str(documents_json).map_err(|error| error.to_string())?;
         let relations: Vec<ApiAccessRelation> =
             serde_json::from_str(relations_json).map_err(|error| error.to_string())?;
+        let groups: Option<Vec<String>> =
+            serde_json::from_str(groups_json).map_err(|error| error.to_string())?;
         let offline_set: Vec<String> = if offline_set_json.trim().is_empty() {
             Vec::new()
         } else {
             serde_json::from_str(offline_set_json).map_err(|error| error.to_string())?
         };
-        let role = Role::parse(role);
+        let principal = match groups {
+            Some(groups) => Principal::authenticated(groups),
+            None => Principal::Public,
+        };
         let filtered = filter_documents(&documents, &offline_set);
         // Drop local CRDT state for documents that disappeared from the
         // server projection (for example after the 30-day trash purge) or that
@@ -132,7 +138,7 @@ impl WorkspaceCore {
         self.redeclare_documents()?;
 
         // The projection stores document/folder grants plus non-public system
-        // workspace role grants so offline relation reads preserve admin status
+        // workspace admin grants so offline relation reads preserve admin status
         // (`FR-ACCESS-016`). Unknown future relation kinds still feed the
         // access model below without failing the import (`FR-SYNC-003`).
         let relation_inputs = relations
@@ -148,7 +154,8 @@ impl WorkspaceCore {
         self.graphql.replace_relations(relation_inputs)?;
 
         self.relations = relations;
-        self.role = role;
+        let is_public = principal.is_public();
+        self.principal = principal;
         self.offline_set = offline_set;
         let mut metas = Vec::with_capacity(filtered.len());
         let mut trashed = HashSet::new();
@@ -158,7 +165,7 @@ impl WorkspaceCore {
                 trashed.insert(document.id);
                 // FR-TRASH-005: trashed documents are invisible to public
                 // principals and must not grant blob/child read access.
-                if role.is_public() {
+                if is_public {
                     continue;
                 }
             }
@@ -278,7 +285,10 @@ impl WorkspaceCore {
                 .map(|(id, document)| (id.clone(), document.encode_state()))
                 .collect(),
             relations: self.relations.clone(),
-            role: self.role.as_str().to_string(),
+            groups: match &self.principal {
+                Principal::Authenticated(groups) => Some(groups.clone()),
+                Principal::Public => None,
+            },
             offline_set: self.offline_set.clone(),
         };
         let payload = postcard::to_allocvec(&snapshot).map_err(|error| error.to_string())?;
@@ -315,7 +325,10 @@ impl WorkspaceCore {
         self.documents = documents;
         self.rows_replaced.clear();
         self.relations = snapshot.relations;
-        self.role = Role::parse(&snapshot.role);
+        self.principal = match snapshot.groups {
+            Some(groups) => Principal::authenticated(groups),
+            None => Principal::Public,
+        };
         self.offline_set = snapshot.offline_set;
         self.rebuild_access().is_ok()
     }
@@ -324,7 +337,7 @@ impl WorkspaceCore {
         let Ok(id) = DocumentId::parse(document_id) else {
             return false;
         };
-        if self.trashed.contains(&id) && self.role.is_public() {
+        if self.trashed.contains(&id) && self.principal.is_public() {
             return false;
         }
         self.access.can_read_document_id(id)
@@ -361,7 +374,7 @@ impl WorkspaceCore {
             let is_trashed = document.deleted_at.is_some();
             if is_trashed {
                 trashed.insert(id);
-                if self.role.is_public() {
+                if self.principal.is_public() {
                     continue;
                 }
             }
@@ -389,7 +402,7 @@ impl WorkspaceCore {
             })
             .collect::<Vec<_>>();
         self.trashed = trashed;
-        self.access = AccessControl::new(self.role, relations, metas);
+        self.access = AccessControl::for_principal(self.principal.clone(), relations, metas);
     }
 }
 
@@ -430,16 +443,14 @@ fn new_document(
 
 /// Whether the local projection stores this relation: a `viewer`, `editor`,
 /// or `owner` grant on a document or folder (where only documents have owners
-/// and the public subject only reads), or a non-public `system` role grant
-/// (`admin` / `member`) so offline relation queries preserve workspace admin
-/// status (`FR-ACCESS-016`).
+/// and the public subject only reads), or a non-public `system` admin grant
+/// so offline relation queries preserve workspace admin status
+/// (`FR-ACCESS-016`).
 fn projection_accepts(relation: &ApiAccessRelation) -> bool {
     let public = relation.subject_id.is_public();
     match (relation.object_type.as_str(), relation.relation.as_str()) {
         ("document" | "folder", "viewer") => true,
-        ("document" | "folder", "editor")
-        | ("document", "owner")
-        | ("system", "admin" | "member") => !public,
+        ("document" | "folder", "editor") | ("document", "owner") | ("system", "admin") => !public,
         _ => false,
     }
 }
@@ -522,11 +533,16 @@ pub mod wasm {
             &mut self,
             documents_json: &str,
             relations_json: &str,
-            role: &str,
+            groups_json: &str,
             offline_set_json: &str,
         ) -> Result<(), JsValue> {
             self.inner
-                .import_workspace(documents_json, relations_json, role, offline_set_json)
+                .import_workspace(
+                    documents_json,
+                    relations_json,
+                    groups_json,
+                    offline_set_json,
+                )
                 .map_err(js_error)
         }
 

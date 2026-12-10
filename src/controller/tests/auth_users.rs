@@ -147,7 +147,7 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let admin: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(admin["username"], "admin");
-    assert_eq!(admin["role"], "admin");
+    assert_eq!(admin["groups"], json!(["admin"]));
 
     let users = state
         .dependencies
@@ -156,7 +156,7 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
         .await
         .unwrap();
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0].role, "admin");
+    assert_eq!(users[0].groups, vec!["admin".to_string()]);
     let documents = state
         .dependencies
         .document_repository
@@ -179,11 +179,12 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
     let admin_relations = state
         .dependencies
         .access_repository
-        .list_subject_relations(&SubjectId::role("admin"))
+        .list_subject_relations(&SubjectId::group("admin"))
         .await
         .unwrap();
-    // FR-WORKSPACE-003, FR-WORKSPACE-006, FR-ACCESS-005: the role's level is
-    // its whole grant; it needs no folder or index grant.
+    // FR-WORKSPACE-003, FR-WORKSPACE-006, FR-ACCESS-005: the built-in admin
+    // group holds the sole workspace admin relation; it needs no folder or
+    // index grant.
     let granted: Vec<_> = admin_relations
         .iter()
         .map(|granted| {
@@ -197,7 +198,7 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
     assert_eq!(
         granted,
         [("system", crate::auth::WORKSPACE_SYSTEM, "admin")],
-        "the admin role holds exactly its level"
+        "the admin group holds exactly the workspace admin grant"
     );
     let relations = state
         .dependencies
@@ -255,18 +256,26 @@ async fn concurrent_setup_creates_exactly_one_admin() {
         .await
         .unwrap();
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0].role, "admin");
+    assert_eq!(users[0].groups, vec!["admin".to_string()]);
 }
 
-// Requirement: administrators create single-use invitation links with a
-// chosen role. The link carries a URL-encoded code; the visitor redeems it
-// to create their own account. Expired, cancelled, and already-used links
-// are rejected. Any administrator can cancel an outstanding invitation.
+// Requirement: administrators create single-use invitation links with
+// chosen groups. The link carries a URL-encoded code; the visitor redeems it
+// to create their own account with those groups. Expired, cancelled, and
+// already-used links are rejected. Any administrator can cancel an
+// outstanding invitation.
+// FR-MEMBER-013
 #[tokio::test]
 async fn invitations_create_members_and_can_be_cancelled() {
     let state = test_state();
     grant_admin_relations(&state).await;
-    let admin = test_user("admin".to_string(), "secret").with_role("admin");
+    state
+        .dependencies
+        .user_repository
+        .ensure_group("engineering")
+        .await
+        .unwrap();
+    let admin = test_user("admin".to_string(), "secret").with_groups(["admin"]);
     let admin_id = admin.id;
     state
         .dependencies
@@ -280,7 +289,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
         State(state.clone()),
         caller.clone(),
         Json(CreateInvitationRequest {
-            role: "member".to_string(),
+            groups: Some(vec!["member".to_string(), "engineering".to_string()]),
             username: None,
             pin_username: false,
         }),
@@ -291,14 +300,17 @@ async fn invitations_create_members_and_can_be_cancelled() {
     let created: Value = serde_json::from_slice(&bytes).unwrap();
     let code = created["code"].as_str().unwrap().to_string();
     let invitation_id = InvitationId::parse(created["invitation"]["id"].as_str().unwrap()).unwrap();
-    assert_eq!(created["invitation"]["role"], "member");
+    assert_eq!(
+        created["invitation"]["groups"],
+        json!(["engineering", "member"])
+    );
     assert!(created["invitation"]["expires_at"].is_string());
 
     let response = get_invitation(State(state.clone()), Path(code.clone())).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let details: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(details["role"], "member");
+    assert_eq!(details["groups"], json!(["engineering", "member"]));
 
     let response = accept_invitation(
         State(state.clone()),
@@ -320,7 +332,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
     assert!(cookie.starts_with("session="));
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let bob: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(bob["role"], "member");
+    assert_eq!(bob["groups"], json!(["engineering", "member"]));
 
     // The same link cannot be redeemed twice.
     let response = accept_invitation(
@@ -339,7 +351,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
         State(state.clone()),
         caller.clone(),
         Json(CreateInvitationRequest {
-            role: "admin".to_string(),
+            groups: Some(vec!["admin".to_string()]),
             username: None,
             pin_username: false,
         }),
@@ -371,7 +383,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
         .create_invitation(
             InvitationId::new(),
             &hash_invitation_code(expired_code),
-            "member",
+            &["member".to_string()],
             None,
             false,
             admin_id,
@@ -398,7 +410,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
         State(state.clone()),
         caller.clone(),
         Json(CreateInvitationRequest {
-            role: "member".to_string(),
+            groups: Some(vec!["member".to_string()]),
             username: None,
             pin_username: false,
         }),
@@ -434,7 +446,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
         State(state.clone()),
         caller.clone(),
         Json(CreateInvitationRequest {
-            role: "member".to_string(),
+            groups: None,
             username: Some("pinned_user".to_string()),
             pin_username: true,
         }),
@@ -445,6 +457,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
     let created: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(created["invitation"]["username"], "pinned_user");
     assert_eq!(created["invitation"]["username_pinned"], true);
+    assert_eq!(created["invitation"]["groups"], json!(["member"]));
     let pinned_code = created["code"].as_str().unwrap().to_string();
     let response = get_invitation(State(state.clone()), Path(pinned_code.clone())).await;
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -495,7 +508,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
         State(state.clone()),
         authenticated(member_id, "member", "member"),
         Json(CreateInvitationRequest {
-            role: "admin".to_string(),
+            groups: Some(vec!["admin".to_string()]),
             username: None,
             pin_username: false,
         }),
@@ -504,8 +517,8 @@ async fn invitations_create_members_and_can_be_cancelled() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
-// Requirement: any signed-in user can list, create, rename, reset, or
-// remove workspace users through `GET/POST/PATCH/DELETE /api/users`.
+// Requirement: administrators can list, create, rename, reset, update groups,
+// or remove workspace users through `GET/POST/PATCH/DELETE /api/users`.
 // Passwords are bcrypt-hashed and never returned; ids are UUIDv7. New
 // user-management endpoints require admin, while a user may still update
 // their own username/password from Settings.
@@ -513,7 +526,7 @@ async fn invitations_create_members_and_can_be_cancelled() {
 async fn users_can_be_managed() {
     let state = test_state();
     grant_admin_relations(&state).await;
-    let alice = test_user("alice".to_string(), "secret").with_role("admin");
+    let alice = test_user("alice".to_string(), "secret").with_groups(["admin"]);
     let alice_id = alice.id;
     assert_eq!(alice_id.as_uuid().get_version_num(), 7);
     state
@@ -525,7 +538,7 @@ async fn users_can_be_managed() {
     let caller = Some(Extension(AuthenticatedUser {
         user_id: alice_id,
         username: "alice".to_string(),
-        role: "admin".to_string(),
+        groups: vec!["admin".to_string()],
     }));
 
     let response = create_user(
@@ -534,7 +547,7 @@ async fn users_can_be_managed() {
         Json(CreateUserRequest {
             username: "bob".to_string(),
             password: "password".to_string(),
-            role: None,
+            groups: None,
         }),
     )
     .await;
@@ -544,6 +557,7 @@ async fn users_can_be_managed() {
     let bob_id = UserId::parse(created["id"].as_str().unwrap()).unwrap();
     assert_eq!(bob_id.as_uuid().get_version_num(), 7);
     assert_eq!(created["username"], "bob");
+    assert_eq!(created["groups"], json!(["member"]));
 
     let response = list_users(State(state.clone()), caller.clone()).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -559,7 +573,7 @@ async fn users_can_be_managed() {
         Json(UpdateUserRequest {
             username: Some("robert".to_string()),
             password: Some("new-password".to_string()),
-            role: None,
+            groups: None,
         }),
     )
     .await;
@@ -791,26 +805,25 @@ async fn an_ended_session_closes_the_websocket_with_4401() {
     ));
 }
 
-// FR-MEMBER-007
+// FR-MEMBER-007, FR-MEMBER-012
 #[tokio::test]
-async fn the_last_administrator_keeps_the_role_and_the_account() {
+async fn the_last_administrator_keeps_the_admin_group_and_the_account() {
     let state = test_state();
     grant_admin_relations(&state).await;
     let users = &state.dependencies.user_repository;
-    crate::services::seed::seed_roles(users.as_ref())
+    crate::services::seed::seed_groups(users.as_ref())
         .await
         .unwrap();
-    // A second administering role, known only by its flag.
-    users.ensure_role("steward", true).await.unwrap();
+    users.ensure_group("engineering").await.unwrap();
 
-    let alice = test_user("alice".to_string(), "secret").with_role("steward");
-    let bob = test_user("bob".to_string(), "secret").with_role("admin");
+    let alice = test_user("alice".to_string(), "secret").with_groups(["admin", "engineering"]);
+    let bob = test_user("bob".to_string(), "secret").with_groups(["admin"]);
     let carol = test_user("carol".to_string(), "secret");
     for user in [&alice, &bob, &carol] {
         users.create_user(user).await.unwrap();
     }
     // Carol manages the workspace through a grant of her own, so she can
-    // act on administrators without holding an administering role.
+    // act on administrators without holding the `admin` group.
     state
         .dependencies
         .access_repository
@@ -821,10 +834,10 @@ async fn the_last_administrator_keeps_the_role_and_the_account() {
         Some(Extension(AuthenticatedUser {
             user_id: carol.id,
             username: carol.username.clone(),
-            role: carol.role.clone(),
+            groups: carol.groups.clone(),
         }))
     };
-    let set_role = async |target: UserId, role: &str| {
+    let set_groups = async |target: UserId, groups: &[&str]| {
         update_user(
             State(state.clone()),
             carol_session(),
@@ -833,26 +846,72 @@ async fn the_last_administrator_keeps_the_role_and_the_account() {
             Json(UpdateUserRequest {
                 username: None,
                 password: None,
-                role: Some(role.to_string()),
+                groups: Some(groups.iter().map(|group| (*group).to_string()).collect()),
             }),
         )
         .await
         .status()
     };
-    let role_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().role;
+    let groups_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().groups;
 
-    // While another administrator remains, one may step down.
-    assert_eq!(set_role(bob.id, "member").await, StatusCode::OK);
+    // While another administrator remains, one may leave `admin`.
+    assert_eq!(set_groups(bob.id, &["member"]).await, StatusCode::OK);
 
-    // Alice is the last one, in a role that is not named "admin".
-    assert_eq!(set_role(alice.id, "member").await, StatusCode::BAD_REQUEST);
-    assert_eq!(role_of(alice.id).await, "steward");
+    // Alice is the last administrator: she cannot leave `admin` or be deleted.
+    assert_eq!(
+        set_groups(alice.id, &["member", "engineering"]).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        groups_of(alice.id).await,
+        vec!["admin".to_string(), "engineering".to_string()]
+    );
     let response = delete_user(State(state.clone()), carol_session(), Path(alice.id)).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-    // Moving her to another administering role keeps an administrator.
-    assert_eq!(set_role(alice.id, "admin").await, StatusCode::OK);
-    assert_eq!(role_of(alice.id).await, "admin");
+    // Editing her non-admin groups while keeping `admin` succeeds, including
+    // when she edits herself.
+    let alice_session = Some(Extension(AuthenticatedUser {
+        user_id: alice.id,
+        username: alice.username.clone(),
+        groups: vec!["admin".to_string(), "engineering".to_string()],
+    }));
+    let response = update_user(
+        State(state.clone()),
+        alice_session.clone(),
+        None,
+        Path(alice.id),
+        Json(UpdateUserRequest {
+            username: None,
+            password: None,
+            groups: Some(vec!["admin".to_string(), "member".to_string()]),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        groups_of(alice.id).await,
+        vec!["admin".to_string(), "member".to_string()]
+    );
+
+    // Even with a second admin, an admin cannot remove `admin` from themselves.
+    assert_eq!(
+        set_groups(bob.id, &["admin", "member"]).await,
+        StatusCode::OK
+    );
+    let response = update_user(
+        State(state.clone()),
+        alice_session,
+        None,
+        Path(alice.id),
+        Json(UpdateUserRequest {
+            username: None,
+            password: None,
+            groups: Some(vec!["member".to_string()]),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 /// Whether the server ends the connection within a few seconds.
@@ -902,14 +961,14 @@ async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
         Some(Extension(AuthenticatedUser {
             user_id: alice_id,
             username: "alice".to_string(),
-            role: "member".to_string(),
+            groups: vec!["member".to_string()],
         })),
         Some(Extension(SessionHash(hash_session_token(&this_device)))),
         Path(alice_id),
         Json(UpdateUserRequest {
             username: None,
             password: Some("a-new-password".to_string()),
-            role: None,
+            groups: None,
         }),
     )
     .await;
@@ -954,11 +1013,11 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
         Some(Extension(AuthenticatedUser {
             user_id: admin_id,
             username: "admin".to_string(),
-            role: "admin".to_string(),
+            groups: vec!["admin".to_string()],
         }))
     };
 
-    // A role change: the connection was opened as a member.
+    // A group membership change: the connection was opened as a member.
     let (bob_id, bob_token) = server.session("bob", "member").await;
     let mut bob = server.connect(&bob_token).await;
     consume_initial_access(&mut bob).await;
@@ -970,12 +1029,15 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
         Json(UpdateUserRequest {
             username: None,
             password: None,
-            role: Some("admin".to_string()),
+            groups: Some(vec!["admin".to_string()]),
         }),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(closes(&mut bob).await, "a role change ends the connection");
+    assert!(
+        closes(&mut bob).await,
+        "a group membership change ends the connection"
+    );
 
     // A removed account, and one whose password was replaced.
     let (carol_id, carol_token) = server.session("carol", "member").await;
@@ -991,7 +1053,7 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
         Json(UpdateUserRequest {
             username: None,
             password: Some("a-new-password".to_string()),
-            role: None,
+            groups: None,
         }),
     )
     .await;
@@ -1030,7 +1092,7 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
 async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
     let state = test_state();
     grant_admin_relations(&state).await;
-    let alice = test_user("alice".to_string(), "secret").with_role("admin");
+    let alice = test_user("alice".to_string(), "secret").with_groups(["admin"]);
     let alice_id = alice.id;
     let bob = test_user("bob".to_string(), "secret");
     let bob_id = bob.id;
@@ -1073,7 +1135,7 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
     let caller = Some(Extension(AuthenticatedUser {
         user_id: alice_id,
         username: "alice".to_string(),
-        role: "admin".to_string(),
+        groups: vec!["admin".to_string()],
     }));
 
     let response = delete_user(State(state.clone()), caller, Path(bob_id)).await;

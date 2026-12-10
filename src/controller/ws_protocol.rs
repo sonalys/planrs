@@ -802,7 +802,7 @@ mod tests {
                             relation: "editor".into(),
                         },
                         AccessRelation {
-                            subject_id: SubjectId::parse("role:member").unwrap(),
+                            subject_id: SubjectId::parse("group:member").unwrap(),
                             object_type: "folder".into(),
                             object_id: ObjectId::parse("workspace"),
                             relation: "viewer".into(),

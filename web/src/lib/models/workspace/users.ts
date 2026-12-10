@@ -7,16 +7,19 @@ import type {
 } from '@/lib/models/types'
 import type { UserId } from '@/lib/models/ids'
 
+export const ADMIN_GROUP = 'admin'
+export const MEMBER_GROUP = 'member'
+
 export interface UserEditState {
   id: UserId
   username: string
   password: string
-  role: string
+  groups: string[]
 }
 
-/** A role request in flight, for the settings role list (FR-MEMBER-011). */
-export interface RoleAction {
-  kind: 'create' | 'level' | 'delete'
+/** A group request in flight, for the settings group list (FR-MEMBER-011). */
+export interface GroupAction {
+  kind: 'create' | 'delete'
   name: string
 }
 
@@ -25,10 +28,50 @@ export interface RoleAction {
  * save resolves to `null` on success or to the reason it was rejected.
  */
 export interface AccountControls {
-  role: string
+  groups: string[]
   online: boolean
   onSaveUsername: (username: string) => Promise<string | null>
   onSavePassword: (password: string) => Promise<string | null>
+}
+
+export function isAdminGroup(group: string): boolean {
+  return group === ADMIN_GROUP
+}
+
+export function hasAdminGroup(groups?: readonly string[] | null): boolean {
+  return Array.isArray(groups) && groups.includes(ADMIN_GROUP)
+}
+
+/**
+ * Deduplicate and order group names with built-ins first (`admin`, `member`),
+ * then custom groups alphabetically.
+ */
+export function sortGroups(groups: readonly string[]): string[] {
+  const unique = [...new Set(groups.map((group) => group.trim()).filter((group) => group !== ''))]
+  return unique.sort((left, right) => {
+    if (left === right) return 0
+    if (left === ADMIN_GROUP) return -1
+    if (right === ADMIN_GROUP) return 1
+    if (left === MEMBER_GROUP) return -1
+    if (right === MEMBER_GROUP) return 1
+    return left.localeCompare(right)
+  })
+}
+
+export function sameGroupSet(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  const a = sortGroups(left)
+  const b = sortGroups(right)
+  if (a.length !== b.length) return false
+  return a.every((group, index) => group === b[index])
+}
+
+/** Comma-separated display list of group names, falling back to `member`. */
+export function formatGroupList(groups?: readonly string[] | null): string {
+  const ordered = sortGroups(groups ?? [])
+  return ordered.length > 0 ? ordered.join(', ') : MEMBER_GROUP
 }
 
 /** Whether a routed profile belongs to the signed-in user. */
@@ -114,7 +157,7 @@ export function hasFullName(user: NamedMember): boolean {
 
 /**
  * A people-picker entry for a member: the shown name as the title, the
- * username beside a full name and the role as the description, and the
+ * username beside a full name and their groups as the description, and the
  * username as a search keyword (FR-PROFILE-060, FR-PROFILE-062).
  */
 export function memberSearchOption(user: UserSummary): {
@@ -123,10 +166,11 @@ export function memberSearchOption(user: UserSummary): {
   description: string
   keywords: string
 } {
+  const groups = sortGroups(user.groups ?? []).join(', ')
   return {
     id: user.id,
     title: memberDisplayName(user) || user.username,
-    description: [hasFullName(user) ? `@${user.username.trim()}` : '', user.role]
+    description: [hasFullName(user) ? `@${user.username.trim()}` : '', groups]
       .filter((part) => part.trim() !== '')
       .join(' · '),
     keywords: user.username,
@@ -202,8 +246,8 @@ export function safeAvatarUrl(value: unknown): string | null {
   }
 }
 
-export function roleLabel(role: string): string {
-  const label = role.trim()
+export function groupLabel(group: string): string {
+  const label = group.trim()
   return label === ''
     ? 'Member'
     : label.charAt(0).toUpperCase() + label.slice(1)

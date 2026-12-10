@@ -1,9 +1,9 @@
-//! Single sign-on through an `OpenID Connect` provider (DR-0038, `FR-OIDC` in
-//! `src/controller/oidc.spec.md`).
+//! Single sign-on through an `OpenID Connect` provider (DR-0038, DR-0094,
+//! `FR-OIDC` in `src/controller/oidc.spec.md`).
 //!
 //! This module holds the operator's configuration, the protocol client, and
-//! the rules that turn the provider's claims into a username, a role, and a
-//! profile. The HTTP endpoints and the account changes are in
+//! the rules that turn the provider's claims into a username, workspace
+//! groups, and a profile. The HTTP endpoints and the account changes are in
 //! `controller::oidc`.
 
 use std::{
@@ -54,12 +54,13 @@ impl ConfigError {
     }
 }
 
-/// A group-to-role translation from `PLANRS_OIDC_ROLE_MAP`. `role` is `None`
-/// for an entry such as `Everyone=`, which gives the group no role.
+/// A provider-group-to-workspace-group translation from `PLANRS_OIDC_GROUP_MAP`.
+/// `workspace_group` is `None` for an entry such as `Everyone=`, which ignores
+/// that provider group.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoleMapping {
-    pub group: String,
-    pub role: Option<String>,
+pub struct GroupMapping {
+    pub provider_group: String,
+    pub workspace_group: Option<String>,
 }
 
 /// The operator's single sign-on settings, read from `PLANRS_OIDC_*`.
@@ -83,8 +84,8 @@ pub struct OidcConfig {
     pub link_existing_users: bool,
     pub auto_redirect: bool,
     pub group_sync: bool,
-    pub default_role: String,
-    pub role_map: Vec<RoleMapping>,
+    pub default_group: String,
+    pub group_map: Vec<GroupMapping>,
     /// Only single sign-on signs anyone in (`FR-OIDC-060`).
     pub disable_password_login: bool,
 }
@@ -109,8 +110,8 @@ impl fmt::Debug for OidcConfig {
             .field("link_existing_users", &self.link_existing_users)
             .field("auto_redirect", &self.auto_redirect)
             .field("group_sync", &self.group_sync)
-            .field("default_role", &self.default_role)
-            .field("role_map", &self.role_map)
+            .field("default_group", &self.default_group)
+            .field("group_map", &self.group_map)
             .field("disable_password_login", &self.disable_password_login)
             .finish()
     }
@@ -167,11 +168,11 @@ impl OidcConfig {
             }
         }
 
-        let default_role = value("PLANRS_OIDC_DEFAULT_ROLE").unwrap_or_else(|| "member".into());
-        if !valid_role_name(&default_role) {
+        let default_group = value("PLANRS_OIDC_DEFAULT_GROUP").unwrap_or_else(|| "member".into());
+        if !valid_group_name(&default_group) {
             return Err(ConfigError::new(
-                "PLANRS_OIDC_DEFAULT_ROLE",
-                format!("{default_role:?} is not a valid role name"),
+                "PLANRS_OIDC_DEFAULT_GROUP",
+                format!("{default_group:?} is not a valid group name"),
             ));
         }
 
@@ -189,76 +190,61 @@ impl OidcConfig {
             link_existing_users: flag("PLANRS_OIDC_LINK_EXISTING_USERS", false)?,
             auto_redirect: flag("PLANRS_OIDC_AUTO_REDIRECT", false)?,
             group_sync: flag("PLANRS_OIDC_GROUP_SYNC", false)?,
-            default_role,
-            role_map: parse_role_map(value("PLANRS_OIDC_ROLE_MAP").as_deref().unwrap_or(""))?,
+            default_group,
+            group_map: parse_group_map(value("PLANRS_OIDC_GROUP_MAP").as_deref().unwrap_or(""))?,
             disable_password_login,
         }))
     }
 
-    /// The roles the groups translate to, best first (`FR-OIDC-031`,
-    /// `FR-OIDC-032`): mapped groups in role-map order, then unmapped groups
-    /// whose lowercased names are valid role names in claim order, without
-    /// repeats. The map matches a group by its exact name; an unmapped group
-    /// matches its role ignoring case, so `Engineering` is `engineering`.
-    pub fn candidate_roles(&self, groups: &[String]) -> Vec<Candidate> {
-        let mut candidates = Vec::<Candidate>::new();
-        let mut add = |role: &str, mapped: bool| {
-            if !candidates.iter().any(|known| known.role == role) {
-                candidates.push(Candidate {
-                    role: role.to_string(),
-                    mapped,
-                });
-            }
-        };
-        for mapping in &self.role_map {
-            if let Some(role) = &mapping.role
-                && groups.contains(&mapping.group)
+    /// All workspace groups resolved from the provider's `claim_groups`
+    /// (`FR-OIDC-031`–`FR-OIDC-033`, DR-0094):
+    /// - every exact match in `group_map` whose target is non-empty (an empty
+    ///   target ignores that provider group);
+    /// - every unmapped provider group whose ASCII-lowercased name passes
+    ///   [`valid_group_name`] and is not `admin` (only `group_map` may grant
+    ///   `admin`).
+    ///
+    /// Returns a sorted, deduplicated non-empty list, falling back to
+    /// `[self.default_group]` when no group resolves.
+    pub fn resolve_groups(&self, claim_groups: &[String]) -> Vec<String> {
+        let mut resolved = Vec::<String>::new();
+        for mapping in &self.group_map {
+            if let Some(workspace_group) = &mapping.workspace_group
+                && claim_groups.contains(&mapping.provider_group)
             {
-                add(role, true);
+                resolved.push(workspace_group.clone());
             }
         }
-        for group in groups {
-            let mapped = self.role_map.iter().any(|mapping| mapping.group == *group);
-            let role = group.to_ascii_lowercase();
-            if !mapped && valid_role_name(&role) {
-                add(&role, false);
+        for provider_group in claim_groups {
+            let mapped = self
+                .group_map
+                .iter()
+                .any(|mapping| mapping.provider_group == *provider_group);
+            if mapped {
+                continue;
+            }
+            let workspace_group = provider_group.to_ascii_lowercase();
+            if valid_group_name(&workspace_group) && workspace_group != crate::auth::ADMIN_GROUP {
+                resolved.push(workspace_group);
             }
         }
-        candidates
+        resolved.sort();
+        resolved.dedup();
+        if resolved.is_empty() {
+            resolved.push(self.default_group.clone());
+        }
+        resolved
     }
 }
 
-/// A role a group translates to, and whether the role map said so.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    pub role: String,
-    pub mapped: bool,
-}
+/// The longest group name, so groups from provider claims stay readable.
+pub const MAX_GROUP_NAME_CHARS: usize = 64;
 
-/// The role to give (`FR-OIDC-032`): the first candidate that administers
-/// the workspace, else the first candidate. A group only reaches an
-/// administering role through the role map: a provider group that happens to
-/// be named like one is passed over (`FR-OIDC-031`).
-pub fn choose_role(candidates: &[Candidate], administers: impl Fn(&str) -> bool) -> Option<&str> {
-    let allowed = || {
-        candidates
-            .iter()
-            .filter(|candidate| candidate.mapped || !administers(&candidate.role))
-    };
-    allowed()
-        .find(|candidate| administers(&candidate.role))
-        .or_else(|| allowed().next())
-        .map(|candidate| candidate.role.as_str())
-}
-
-/// The longest role name, so roles from provider groups stay readable.
-pub const MAX_ROLE_NAME_CHARS: usize = 64;
-
-/// Whether `name` can be a workspace role: what a `role:` access subject
-/// accepts, minus `public`, which `Role::parse` reads as the public principal.
-pub fn valid_role_name(name: &str) -> bool {
+/// Whether `name` can be a workspace group: what a `group:` access subject
+/// accepts, minus `public`, which stays reserved.
+pub fn valid_group_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= MAX_ROLE_NAME_CHARS
+        && name.len() <= MAX_GROUP_NAME_CHARS
         && name != "public"
         && name
             .chars()
@@ -285,41 +271,41 @@ fn http_url(variable: &'static str, raw: &str) -> Result<Url, ConfigError> {
     Ok(url)
 }
 
-/// `Group=role` entries separated by commas, semicolons, or newlines. The
-/// role follows the last `=`, so a group name may contain `=`; an empty role
-/// gives the group none.
-fn parse_role_map(raw: &str) -> Result<Vec<RoleMapping>, ConfigError> {
-    const VARIABLE: &str = "PLANRS_OIDC_ROLE_MAP";
+/// `ProviderGroup=workspace_group` entries separated by commas, semicolons,
+/// or newlines. The workspace group follows the last `=`, so a provider group
+/// name may contain `=`; an empty right-hand side ignores that provider group.
+fn parse_group_map(raw: &str) -> Result<Vec<GroupMapping>, ConfigError> {
+    const VARIABLE: &str = "PLANRS_OIDC_GROUP_MAP";
     let mut mappings = Vec::new();
     for entry in raw
         .split([',', ';', '\n'])
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
     {
-        let Some((group, role)) = entry.rsplit_once('=') else {
+        let Some((provider_group, workspace_group)) = entry.rsplit_once('=') else {
             return Err(ConfigError::new(
                 VARIABLE,
-                format!("entry {entry:?} must look like Group=role"),
+                format!("entry {entry:?} must look like ProviderGroup=group"),
             ));
         };
-        let (group, role) = (group.trim(), role.trim());
-        if group.is_empty() {
+        let (provider_group, workspace_group) = (provider_group.trim(), workspace_group.trim());
+        if provider_group.is_empty() {
             return Err(ConfigError::new(
                 VARIABLE,
                 format!("entry {entry:?} names no group"),
             ));
         }
-        if !role.is_empty() && !valid_role_name(role) {
+        if !workspace_group.is_empty() && !valid_group_name(workspace_group) {
             return Err(ConfigError::new(
                 VARIABLE,
                 format!(
-                    "{role:?} in {entry:?} is not a valid role name (lowercase letters, digits, - and _)"
+                    "{workspace_group:?} in {entry:?} is not a valid group name (lowercase letters, digits, - and _)"
                 ),
             ));
         }
-        mappings.push(RoleMapping {
-            group: group.to_string(),
-            role: (!role.is_empty()).then(|| role.to_string()),
+        mappings.push(GroupMapping {
+            provider_group: provider_group.to_string(),
+            workspace_group: (!workspace_group.is_empty()).then(|| workspace_group.to_string()),
         });
     }
     Ok(mappings)

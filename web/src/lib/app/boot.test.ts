@@ -48,7 +48,7 @@ vi.mock('@/lib/app/page/pageProperties.svelte', async (importOriginal) => ({
 const ada: WhoAmI = {
   user_id: 'u-ada' as UserId,
   username: 'ada',
-  role: 'member',
+  groups: ['member'],
 }
 
 function deferred<T = void>() {

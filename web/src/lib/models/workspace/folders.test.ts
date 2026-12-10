@@ -218,12 +218,12 @@ describe('resolved folder tree visibility', () => {
       page(NESTED_PAGE, 'Nested hidden page', RESTRICTED_CHILD_FOLDER),
     ]
     const control = createDocumentAccessControl(
-      'member',
+      ['member'],
       RELATIONS,
       workspacePages.map((entry) => documentMeta(entry.id, entry.properties)),
     )
     const readable = filterReadableDocuments(workspacePages, {
-      role: 'member',
+      groups: ['member'],
       relations: RELATIONS,
       isGuest: false,
       control,
@@ -267,12 +267,12 @@ describe('resolved folder tree visibility', () => {
       },
     ]
     const control = createDocumentAccessControl(
-      'admin',
+      ['admin'],
       relations,
       workspacePages.map((entry) => documentMeta(entry.id, entry.properties)),
     )
     const readable = filterReadableDocuments(workspacePages, {
-      role: 'admin',
+      groups: ['admin'],
       relations,
       isGuest: false,
       control,
@@ -283,7 +283,7 @@ describe('resolved folder tree visibility', () => {
   it('shows no documents to guests without relations', async () => {
     const workspacePages = [page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER)]
     const readable = filterReadableDocuments(workspacePages, {
-      role: 'member',
+      groups: null,
       relations: [],
       isGuest: true,
       control: null,
@@ -343,7 +343,7 @@ describe('resolved folder tree visibility', () => {
       PUBLIC_PAGE,
       page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER).properties,
     )
-    const control = createDocumentAccessControl('public', relations, [meta])
+    const control = createDocumentAccessControl(null, relations, [meta])
     expect(control).not.toBeNull()
     expect(control?.canReadDocument(JSON.stringify(meta))).toBe(true)
     expect(control?.canWriteDocument(JSON.stringify(meta))).toBe(false)
@@ -354,7 +354,7 @@ describe('resolved folder tree visibility', () => {
 
   it('allows folder editors to create pages in that folder and below', async () => {
     await initWasm()
-    const control = createDocumentAccessControl('member', RELATIONS, [])
+    const control = createDocumentAccessControl(['member'], RELATIONS, [])
     expect(control).not.toBeNull()
     expect(control?.canCreateFolder(PUBLIC_FOLDER)).toBe(true)
     expect(control?.canCreateFolder(PUBLIC_ARCHIVE_FOLDER)).toBe(true)
@@ -362,7 +362,7 @@ describe('resolved folder tree visibility', () => {
     expect(control?.canCreateFolder(RESTRICTED_FOLDER)).toBe(false)
 
     const rootEditor = createDocumentAccessControl(
-      'member',
+      ['member'],
       [
         {
           subject_id: MEMBER,
@@ -380,7 +380,7 @@ describe('resolved folder tree visibility', () => {
   it('never grants creation to viewers', async () => {
     await initWasm()
     const control = createDocumentAccessControl(
-      'member',
+      ['member'],
       [
         {
           subject_id: MEMBER,

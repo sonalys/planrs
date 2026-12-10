@@ -3,9 +3,10 @@
 use super::access::workspace_admin_capability;
 use super::router::AppState;
 use super::session::{AuthenticatedUser, issue_session_cookie};
-use super::users::{USERNAME_RULE, hash_new_password, valid_username, workspace_role_exists};
+use super::users::{USERNAME_RULE, hash_new_password, valid_username, workspace_groups_exist};
 use crate::{
-    ports::repository::{InvitationId, RepositoryError, SubjectId},
+    auth::MEMBER_GROUP,
+    ports::repository::{InvitationId, RepositoryError, SubjectId, normalize_groups},
     ports::{
         self,
         repository::{UserProfile, UserSummary},
@@ -25,7 +26,8 @@ const INVITATION_LIFETIME_DAYS: i64 = 7;
 
 #[derive(serde::Deserialize)]
 pub(super) struct CreateInvitationRequest {
-    pub(super) role: String,
+    #[serde(default)]
+    pub(super) groups: Option<Vec<String>>,
     #[serde(default)]
     pub(super) username: Option<String>,
     #[serde(default)]
@@ -57,22 +59,31 @@ pub(super) async fn create_invitation(
         return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
     }
     if let Err(error) =
-        crate::services::seed::seed_roles(state.dependencies.user_repository.as_ref()).await
+        crate::services::seed::seed_groups(state.dependencies.user_repository.as_ref()).await
     {
         tracing::error!(
             error = &error as &dyn std::error::Error,
-            "Failed to seed roles before creating an invitation"
+            "Failed to seed groups before creating an invitation"
         );
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let role = payload.role.trim().to_string();
-    match workspace_role_exists(&state, &role).await {
+    let groups = match payload.groups {
+        Some(raw) => {
+            let groups = normalize_groups(raw);
+            if groups.is_empty() {
+                return (StatusCode::BAD_REQUEST, "At least one group is required").into_response();
+            }
+            groups
+        }
+        None => vec![MEMBER_GROUP.to_string()],
+    };
+    match workspace_groups_exist(&state, &groups).await {
         Ok(true) => {}
-        Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
+        Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown group").into_response(),
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
-                "Failed to validate invitation role"
+                "Failed to validate invitation groups"
             );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
@@ -99,7 +110,7 @@ pub(super) async fn create_invitation(
         .create_invitation(
             InvitationId::new(),
             &hash_invitation_code(&code),
-            &role,
+            &groups,
             username.as_deref(),
             payload.pin_username,
             user.user_id,
@@ -121,7 +132,7 @@ pub(super) async fn create_invitation(
         event = "invitation.created",
         actor_id = %user.user_id,
         invitation_id = %invitation.id,
-        role = %role,
+        groups = ?groups,
         username = invitation.username.as_deref().unwrap_or(""),
         username_pinned = invitation.username_pinned,
         expires_at = %invitation.expires_at,
@@ -270,7 +281,7 @@ pub(super) async fn get_invitation(
         }
     };
     Json(serde_json::json!({
-        "role": invitation.role,
+        "groups": invitation.groups,
         "username": invitation.username,
         "username_pinned": invitation.username_pinned,
         "expires_at": invitation.expires_at,
@@ -333,8 +344,8 @@ pub(super) async fn accept_invitation(
         Ok(password_hash) => password_hash,
         Err(refusal) => return refusal.into_response(),
     };
-    let user =
-        ports::repository::User::new(username.clone(), password_hash).with_role(&invitation.role);
+    let user = ports::repository::User::new(username.clone(), password_hash)
+        .with_groups(&invitation.groups);
     let user_id = user.id;
     // The invitation's `used_by` references the new account, so create the
     // account first. If the link was redeemed concurrently, remove this
@@ -431,7 +442,7 @@ pub(super) async fn accept_invitation(
         actor_id = "invitation",
         user_id = %user_id,
         username = %username,
-        role = %invitation.role,
+        groups = ?invitation.groups,
         invitation_id = %invitation.id,
         "Created invited user"
     );
@@ -458,7 +469,7 @@ pub(super) async fn accept_invitation(
         Json(UserSummary {
             id: user_id,
             username,
-            role: invitation.role,
+            groups: invitation.groups,
             profile: UserProfile::default(),
         }),
     )

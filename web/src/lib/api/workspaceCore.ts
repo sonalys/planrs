@@ -19,6 +19,7 @@ import type {
   DocumentSummary,
   Page,
 } from '@/lib/models/types'
+import { MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
 import { WorkspaceCore, initWasm } from './wasm'
 
 /**
@@ -129,29 +130,37 @@ function relationKey(relation: AccessRelation): string {
   return `${relation.subject_id}|${relation.object_type}|${relation.object_id}|${relation.relation}`
 }
 
-function resolveCoreRole(explicitRole?: string): string {
-  if (explicitRole) return explicitRole
-  const session = readJson<{ user_id?: string; role?: string } | null>(
+function resolveCoreGroups(
+  explicitGroups?: readonly string[] | null,
+): string[] | null {
+  if (explicitGroups !== undefined) {
+    return explicitGroups === null ? null : sortGroups(explicitGroups)
+  }
+  const session = readJson<{ user_id?: string; groups?: string[] } | null>(
     'session',
     null,
   )
   if (!session) {
     // Public mode (including initial enterPublicMode and while prior device
-    // data is on hold) must never inherit `'member'` or a previous user's
-    // cached role.
-    return 'public'
+    // data is on hold) must never inherit `['member']` or a previous user's
+    // cached groups.
+    return null
   }
   const offlineAccess = readJson<{
     userId?: string
-    role?: string
+    groups?: string[] | null
   } | null>('offlineAccess', null)
   if (
-    offlineAccess?.role &&
+    offlineAccess &&
+    Array.isArray(offlineAccess.groups) &&
+    offlineAccess.groups.length > 0 &&
     (!session.user_id || offlineAccess.userId === session.user_id)
   ) {
-    return offlineAccess.role
+    return sortGroups(offlineAccess.groups)
   }
-  return session.role ?? 'member'
+  return Array.isArray(session.groups) && session.groups.length > 0
+    ? sortGroups(session.groups)
+    : [MEMBER_GROUP]
 }
 
 /**
@@ -162,7 +171,7 @@ export async function seedWorkspaceCore(
   documents: DocumentSummary[],
   relations: AccessRelation[],
   force = false,
-  explicitRole?: string,
+  explicitGroups?: readonly string[] | null,
 ): Promise<void> {
   const configuredOfflineSet = readOfflineDocumentIds()
   // Documents made on this device and not yet synced exist nowhere else, so
@@ -179,11 +188,12 @@ export async function seedWorkspaceCore(
       : storedOfflineSet.length > 0
         ? storedOfflineSet
         : ['00000000-0000-0000-0000-000000000000']
-  const role = resolveCoreRole(explicitRole)
-  // The rotation and role change the offline projection without touching
+  const groups = resolveCoreGroups(explicitGroups)
+  const groupsJson = JSON.stringify(groups)
+  // The rotation and groups change the offline projection without touching
   // document state, so include both in the signature.
   const offlineSignature = offlineSet.toSorted().join(',')
-  const signature = `${role}:${documents.length}:${documents.reduce(
+  const signature = `${groupsJson}:${documents.length}:${documents.reduce(
     (max, document) => Math.max(max, Date.parse(document.updated_at) || 0),
     0,
   )}:${relations.map(relationKey).toSorted().join(',')}:${offlineSignature}`
@@ -196,7 +206,7 @@ export async function seedWorkspaceCore(
     core.importWorkspace(
       JSON.stringify(documents),
       JSON.stringify(relations),
-      role,
+      groupsJson,
       JSON.stringify(offlineSet),
     )
     seededSignature = signature
@@ -351,7 +361,7 @@ function fromLocalRelation(relation: LocalRelation): AccessRelation {
       subject_id: subjectId(relation.subjectId),
       object_type: 'system',
       object_id: relation.objectId,
-      relation: relation.relation === 'admin' ? 'admin' : 'member',
+      relation: 'admin',
     }
   }
   return {

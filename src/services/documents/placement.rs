@@ -52,7 +52,7 @@ impl PlacementCache {
         relations: Vec<AccessRelation>,
         summaries: Vec<DocumentSummary>,
     ) -> Self {
-        let public = principal.role.is_public();
+        let public = principal.is_public();
         let mut by_id = HashMap::with_capacity(summaries.len());
         let mut metas = Vec::with_capacity(summaries.len());
         for summary in summaries {
@@ -64,7 +64,7 @@ impl PlacementCache {
             }
             by_id.insert(summary.id, summary);
         }
-        let control = AccessControl::new(principal.role, relations, metas);
+        let control = AccessControl::for_principal(principal.auth_principal(), relations, metas);
         let is_admin = control.is_admin();
         Self {
             is_admin,

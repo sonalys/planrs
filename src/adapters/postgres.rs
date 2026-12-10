@@ -127,8 +127,8 @@ async fn lock_administrators(
         .map(|_| ())
 }
 
-/// Whether a live account other than `id` has a role that administers the
-/// workspace. Run with the administrators lock held.
+/// Whether a live account other than `id` belongs to the built-in `admin`
+/// group (`DR-0094`). Run with the administrators lock held.
 async fn another_administrator_remains(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: UserId,
@@ -136,8 +136,8 @@ async fn another_administrator_remains(
     sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM users account \
-             JOIN role_levels account_role ON account_role.name = account.role \
-             WHERE account_role.is_admin AND account.deleted_at IS NULL AND account.id <> $1 \
+             JOIN user_groups ug ON ug.user_id = account.id \
+             WHERE ug.group_name = 'admin' AND account.deleted_at IS NULL AND account.id <> $1 \
          )",
     )
     .bind(id.as_uuid())
@@ -146,21 +146,16 @@ async fn another_administrator_remains(
     .map_err(RepositoryError::storage("Failed to count administrators"))
 }
 
-/// Writes a role's one level tuple on the workspace (DR-0039). Run with the
-/// administrators lock held.
-async fn write_role_level(
+/// Ensures `group:admin` holds the single workspace admin grant (`DR-0094`).
+async fn ensure_admin_group_grant(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    name: &str,
-    is_admin: bool,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
-         VALUES ('role:' || $1, 'system', 'workspace', $2) \
+         VALUES ('group:admin', 'system', 'workspace', 'admin') \
          ON CONFLICT (subject_id, object_type, object_id) \
          DO UPDATE SET relation = EXCLUDED.relation",
     )
-    .bind(name)
-    .bind(if is_admin { "admin" } else { "member" })
     .execute(&mut **transaction)
     .await
     .map(|_| ())
@@ -238,7 +233,7 @@ pub struct PostgresRepository {
 impl PostgresRepository {
     /// Key of the transaction-level advisory lock that serializes the
     /// changes that can take administration away from an account:
-    /// `update_user`, `soft_delete_user`, and `ensure_role`. Holding it, the
+    /// `update_user`, `soft_delete_user`, and `delete_group`. Holding it, the
     /// check that another live administrator remains and the write it guards
     /// are one unit. Onboarding (`create_initial_admin`) uses a lock of its
     /// own.

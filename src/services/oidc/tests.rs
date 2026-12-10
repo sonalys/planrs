@@ -58,8 +58,8 @@ fn defaults_fill_every_optional_variable() {
     assert!(!config.link_existing_users);
     assert!(!config.auto_redirect);
     assert!(!config.group_sync);
-    assert_eq!(config.default_role, "member");
-    assert!(config.role_map.is_empty());
+    assert_eq!(config.default_group, "member");
+    assert!(config.group_map.is_empty());
     assert!(!config.disable_password_login);
     assert!(
         with(&[("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true")])
@@ -99,9 +99,9 @@ fn every_variable_is_read() {
         ("PLANRS_OIDC_LINK_EXISTING_USERS", "1"),
         ("PLANRS_OIDC_AUTO_REDIRECT", "ON"),
         ("PLANRS_OIDC_GROUP_SYNC", "true"),
-        ("PLANRS_OIDC_DEFAULT_ROLE", "guest"),
+        ("PLANRS_OIDC_DEFAULT_GROUP", "guest"),
         (
-            "PLANRS_OIDC_ROLE_MAP",
+            "PLANRS_OIDC_GROUP_MAP",
             "Admin=admin, Staff = member; Everyone=\nteam=eng=engineering",
         ),
     ])
@@ -116,18 +116,18 @@ fn every_variable_is_read() {
     assert!(config.link_existing_users);
     assert!(config.auto_redirect);
     assert!(config.group_sync);
-    assert_eq!(config.default_role, "guest");
-    let mapping = |group: &str, role: Option<&str>| RoleMapping {
-        group: group.to_string(),
-        role: role.map(str::to_string),
+    assert_eq!(config.default_group, "guest");
+    let mapping = |provider_group: &str, workspace_group: Option<&str>| GroupMapping {
+        provider_group: provider_group.to_string(),
+        workspace_group: workspace_group.map(str::to_string),
     };
     assert_eq!(
-        config.role_map,
+        config.group_map,
         [
             mapping("Admin", Some("admin")),
             mapping("Staff", Some("member")),
             mapping("Everyone", None),
-            // The role follows the last `=`.
+            // The workspace group follows the last `=`.
             mapping("team=eng", Some("engineering")),
         ]
     );
@@ -184,150 +184,102 @@ fn unusable_values_stop_startup_naming_the_variable() {
         "PLANRS_OIDC_AUTO_REDIRECT"
     );
     assert_eq!(
-        refused(&[("PLANRS_OIDC_DEFAULT_ROLE", "Member")]),
-        "PLANRS_OIDC_DEFAULT_ROLE"
+        refused(&[("PLANRS_OIDC_DEFAULT_GROUP", "Member")]),
+        "PLANRS_OIDC_DEFAULT_GROUP"
     );
     assert_eq!(
-        refused(&[("PLANRS_OIDC_DEFAULT_ROLE", "public")]),
-        "PLANRS_OIDC_DEFAULT_ROLE"
+        refused(&[("PLANRS_OIDC_DEFAULT_GROUP", "public")]),
+        "PLANRS_OIDC_DEFAULT_GROUP"
     );
     assert_eq!(
-        refused(&[("PLANRS_OIDC_ROLE_MAP", "Admin")]),
-        "PLANRS_OIDC_ROLE_MAP"
+        refused(&[("PLANRS_OIDC_GROUP_MAP", "Admin")]),
+        "PLANRS_OIDC_GROUP_MAP"
     );
     assert_eq!(
-        refused(&[("PLANRS_OIDC_ROLE_MAP", "=admin")]),
-        "PLANRS_OIDC_ROLE_MAP"
+        refused(&[("PLANRS_OIDC_GROUP_MAP", "=admin")]),
+        "PLANRS_OIDC_GROUP_MAP"
     );
     assert_eq!(
-        refused(&[("PLANRS_OIDC_ROLE_MAP", "Admin=Admin")]),
-        "PLANRS_OIDC_ROLE_MAP"
+        refused(&[("PLANRS_OIDC_GROUP_MAP", "Admin=Admin")]),
+        "PLANRS_OIDC_GROUP_MAP"
     );
     assert_eq!(
-        refused(&[("PLANRS_OIDC_ROLE_MAP", "Everyone=public")]),
-        "PLANRS_OIDC_ROLE_MAP"
+        refused(&[("PLANRS_OIDC_GROUP_MAP", "Everyone=public")]),
+        "PLANRS_OIDC_GROUP_MAP"
     );
 }
 
-// FR-OIDC-031
+// FR-OIDC-031, FR-OIDC-032, FR-OIDC-033
 #[test]
-fn groups_translate_through_the_map_or_keep_a_valid_name() {
-    let config = with(&[("PLANRS_OIDC_ROLE_MAP", "Admin=admin,Everyone=,staff=member")])
-        .unwrap()
-        .unwrap();
-    let roles = |names: &[&str]| {
-        let groups: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
-        config
-            .candidate_roles(&groups)
-            .into_iter()
-            .map(|candidate| (candidate.role, candidate.mapped))
-            .collect::<Vec<_>>()
+fn groups_translate_through_the_map_or_keep_valid_non_admin_names() {
+    let config = with(&[(
+        "PLANRS_OIDC_GROUP_MAP",
+        "Admin=admin,Everyone=,staff=member",
+    )])
+    .unwrap()
+    .unwrap();
+    let resolve = |names: &[&str]| {
+        let claim_groups: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+        config.resolve_groups(&claim_groups)
     };
-    assert_eq!(roles(&["Admin"]), [("admin".to_string(), true)]);
-    // A mapped group with no role, and names that are not role names in
-    // any case.
-    let long = "a".repeat(MAX_ROLE_NAME_CHARS + 1);
-    assert!(
-        roles(&[
-            "Everyone", "Ops Team", "/eng", "public", "Public", "Ärzte", "", &long
-        ])
-        .is_empty()
-    );
-    // The map wins over the group's own name.
-    assert_eq!(roles(&["staff"]), [("member".to_string(), true)]);
+    assert_eq!(resolve(&["Admin"]), ["admin"]);
+    // Ignored or invalid names fall back to the default group (`member`).
+    let long = "a".repeat(MAX_GROUP_NAME_CHARS + 1);
     assert_eq!(
-        roles(&["engineering", "design-team"]),
-        [
-            ("engineering".to_string(), false),
-            ("design-team".to_string(), false)
-        ]
+        resolve(&[
+            "Everyone", "Ops Team", "/eng", "public", "Public", "Ärzte", "", &long
+        ]),
+        ["member"]
+    );
+    // The map wins over the provider group's own name.
+    assert_eq!(resolve(&["staff"]), ["member"]);
+    // All valid groups are kept, sorted and deduplicated.
+    assert_eq!(
+        resolve(&["engineering", "design-team", "engineering"]),
+        ["design-team", "engineering"]
     );
 }
 
-// FR-OIDC-031
+// FR-OIDC-031, FR-OIDC-032
 #[test]
-fn an_unmapped_group_matches_its_role_ignoring_case() {
-    let config = with(&[("PLANRS_OIDC_ROLE_MAP", "Staff=member")])
+fn an_unmapped_group_matches_ignoring_case_and_all_resolved_groups_are_kept() {
+    let config = with(&[("PLANRS_OIDC_GROUP_MAP", "Staff=member,Admins=admin")])
         .unwrap()
         .unwrap();
-    let groups: Vec<String> = [
+    let claim_groups: Vec<String> = [
         "Engineering",
         "engineering",
         "Design-Team",
         "STAFF",
         "Staff",
+        "Admins",
     ]
     .iter()
     .map(|name| (*name).to_string())
     .collect();
-    // The map matches `Staff` exactly; `STAFF` is not that group, so it
-    // matches the role `staff` by name like any other unmapped group.
+    // The map matches `Staff` and `Admins` exactly; `STAFF` is unmapped so it
+    // becomes `staff`, and all resolved groups are returned sorted.
     assert_eq!(
-        config.candidate_roles(&groups),
-        [
-            candidate("member", true),
-            candidate("engineering", false),
-            candidate("design-team", false),
-            candidate("staff", false),
-        ]
+        config.resolve_groups(&claim_groups),
+        ["admin", "design-team", "engineering", "member", "staff"]
     );
 }
 
-fn candidate(role: &str, mapped: bool) -> Candidate {
-    Candidate {
-        role: role.to_string(),
-        mapped,
-    }
-}
-
-// FR-OIDC-032
+// FR-OIDC-031
 #[test]
-fn mapped_roles_come_first_and_administrators_win() {
-    let config = with(&[("PLANRS_OIDC_ROLE_MAP", "Staff=member,Admin=admin")])
-        .unwrap()
-        .unwrap();
-    let groups: Vec<String> = ["design", "Admin", "Staff", "design"]
-        .iter()
-        .map(|name| (*name).to_string())
-        .collect();
-    let candidates = config.candidate_roles(&groups);
-    assert_eq!(
-        candidates,
-        [
-            candidate("member", true),
-            candidate("admin", true),
-            candidate("design", false)
-        ]
-    );
-    assert_eq!(
-        choose_role(&candidates, |role| role == "admin"),
-        Some("admin")
-    );
-    assert_eq!(choose_role(&candidates, |_| false), Some("member"));
-    assert_eq!(choose_role(&[], |_| true), None);
-}
-
-// FR-OIDC-031, FR-OIDC-032
-#[test]
-fn an_unmapped_group_never_reaches_an_administering_role() {
+fn an_unmapped_group_never_grants_admin() {
     let config = with(&[]).unwrap().unwrap();
-    let groups: Vec<String> = ["admin", "steward", "engineering"]
+    let claim_groups: Vec<String> = ["admin", "Admin", "ADMIN", "engineering"]
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    let candidates = config.candidate_roles(&groups);
-    let administers = |role: &str| role == "admin" || role == "steward";
-    assert_eq!(choose_role(&candidates, administers), Some("engineering"));
-    assert_eq!(choose_role(&[candidate("admin", false)], administers), None);
-    // Ignoring case does not open a way around the map.
-    let groups: Vec<String> = ["Admin", "STEWARD"]
+    assert_eq!(config.resolve_groups(&claim_groups), ["engineering"]);
+
+    let admin_only: Vec<String> = ["admin", "Admin"]
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    assert_eq!(
-        choose_role(&config.candidate_roles(&groups), administers),
-        None
-    );
+    assert_eq!(config.resolve_groups(&admin_only), ["member"]);
 }
 
 // FR-OIDC-030
