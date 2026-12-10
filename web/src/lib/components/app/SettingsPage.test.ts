@@ -328,6 +328,69 @@ describe('SettingsPage', () => {
     ).not.toHaveAttribute('aria-disabled')
   })
 
+  // FR-MEMBER-012, FR-MEMBER-013
+  it('uses the group chip-input combobox for invitations and member editing while locking self admin', async () => {
+    const user = userEvent.setup()
+    setup({
+      settingsTab: 'users',
+      isAdmin: true,
+      groups: [
+        { name: 'admin', builtin: true },
+        { name: 'member', builtin: true },
+        { name: 'engineering', builtin: false },
+      ],
+      managedUsers: [
+        { id: alice, username: 'alice', groups: ['admin'] },
+        { id: bob, username: 'bob', groups: ['member'] },
+      ],
+      editingUser: {
+        id: alice,
+        username: 'alice',
+        password: '',
+        groups: ['admin'],
+      },
+    })
+
+    const inviteCard = screen
+      .getByRole('heading', { name: 'Invite member' })
+      .closest('section') as HTMLElement
+    const inviteCombobox = within(inviteCard).getByRole('combobox', {
+      name: 'Groups',
+    })
+    expect(
+      within(inviteCard).getByRole('button', { name: 'Remove member group' }),
+    ).toBeVisible()
+    await user.click(inviteCombobox)
+    await user.type(inviteCombobox, 'eng')
+    await user.keyboard('{Enter}')
+    expect(
+      within(inviteCard).getByRole('button', {
+        name: 'Remove engineering group',
+      }),
+    ).toBeVisible()
+
+    const aliceRow = within(
+      document.querySelector('.user-list') as HTMLElement,
+    ).getAllByRole('listitem')[0]
+    expect(
+      within(aliceRow).queryByRole('button', { name: 'Remove admin group' }),
+    ).toBeNull()
+    const editCombobox = within(aliceRow).getByRole('combobox', {
+      name: 'Groups',
+    })
+    expect(editCombobox).toHaveAccessibleDescription(
+      'You cannot remove yourself from the admin group.',
+    )
+    await user.click(editCombobox)
+    await user.type(editCombobox, 'eng')
+    await user.keyboard('{Enter}')
+    expect(
+      within(aliceRow).getByRole('button', {
+        name: 'Remove engineering group',
+      }),
+    ).toBeVisible()
+  })
+
   // FR-MEMBER-008, FR-MEMBER-011
   it("shows the server's refusal of a new group", async () => {
     const user = userEvent.setup()

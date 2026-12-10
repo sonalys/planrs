@@ -2,6 +2,7 @@
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  import GroupChipInput from '@/lib/components/auth/GroupChipInput.svelte'
   import GroupManager from '@/lib/components/auth/GroupManager.svelte'
   import {
     createGroup,
@@ -70,14 +71,6 @@
   // FR-MEMBER-011: how many loaded members belong to each group.
   const memberCounts = $derived(groupMemberCounts(managedUsers))
   const adminCount = $derived(memberCounts.get(ADMIN_GROUP) ?? 0)
-
-  function toggleEditingGroup(groupName: string, checked: boolean): void {
-    if (!editingUser) return
-    const next = checked
-      ? sortGroups([...editingUser.groups, groupName])
-      : editingUser.groups.filter((entry) => entry !== groupName)
-    editingUser = { ...editingUser, groups: next }
-  }
 </script>
 
 <section class="card settings-card settings-members">
@@ -201,38 +194,28 @@
                   />
                 </label>
               </div>
-              <fieldset class="group-picker">
-                <legend>Groups</legend>
-                <div class="group-picker-options">
-                  {#each groupOptions as group (group.name)}
-                    {@const checkboxId = `${uid}-edit-group-${user.id}-${group.name}`}
-                    {@const checked = editingUser.groups.includes(group.name)}
-                    {@const lockGroup =
-                      group.name === ADMIN_GROUP && adminLocked}
-                    <div class="group-picker-option">
-                      <input
-                        id={checkboxId}
-                        type="checkbox"
-                        {checked}
-                        disabled={savingUser || lockGroup}
-                        onchange={(event) =>
-                          toggleEditingGroup(
-                            group.name,
-                            event.currentTarget.checked,
-                          )}
-                      />
-                      <label for={checkboxId}>{group.name}</label>
-                    </div>
-                  {/each}
-                </div>
-                {#if adminLocked}
-                  <p class="muted small">
-                    {isSelf
-                      ? 'You cannot remove yourself from the admin group.'
-                      : 'At least one administrator must remain in the admin group.'}
-                  </p>
-                {/if}
-              </fieldset>
+              <GroupChipInput
+                id={`${uid}-edit-groups-${user.id}`}
+                label="Groups"
+                hint={adminLocked
+                  ? isSelf
+                    ? 'You cannot remove yourself from the admin group.'
+                    : 'At least one administrator must remain in the admin group.'
+                  : editingUser.groups.length === 0
+                    ? 'Select at least one group.'
+                    : ''}
+                groups={groupOptions}
+                selected={editingUser.groups}
+                lockedGroups={adminLocked
+                  ? new Set([ADMIN_GROUP])
+                  : new Set()}
+                disabled={savingUser}
+                onchange={(next) => {
+                  if (editingUser) {
+                    editingUser = { ...editingUser, groups: next }
+                  }
+                }}
+              />
               <div class="user-actions">
                 <button
                   type="button"

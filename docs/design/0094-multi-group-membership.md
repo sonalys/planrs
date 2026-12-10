@@ -55,7 +55,7 @@ Behavior is specified in [`docs/specs/product.spec.md`](../specs/product.spec.md
   - Keep `Built in` on built-in rows (`admin`, `member`) and remove the duplicate `ADMIN`/`MEMBER` level chips and custom level toggles.
   - Remove the inline `"Built-in roles cannot be deleted."` line and surface delete blockers (`"Built-in groups cannot be deleted."` or in-use reasons) as an accessible `popover="hint"` / `role="tooltip"` tooltip on the `aria-disabled="true"` `Delete` button (`aria-describedby`, `interestfor` + hover/focus/Escape fallback per WCAG 1.4.13).
   - Place the `Create group` button inline to the right of the `New group` text input and remove the `"Administers the workspace"` checkbox.
-- Update `SettingsMembersTab.svelte` and `SettingsInvitationsTab.svelte` to display multi-group chips and native checkbox `<fieldset>` multi-group pickers (preserving self-admin and last-admin guards), update `SettingsGeneralTab.svelte` and `AccountSettings.svelte` to show `Groups`, and update `ShareDialog.svelte` / `ShareOptions.svelte` to share with `group:<name>` targets (`Group access`).
+- Update `SettingsMembersTab.svelte` and `SettingsInvitationsTab.svelte` to display multi-group chips and an accessible chip-input combobox (`GroupChipInput.svelte`: selected groups render as removable `<Chip>` tokens with explicit `×` remove buttons and no Backspace removal, typing filters unselected workspace groups in a floating listbox with ArrowUp/ArrowDown/Enter/Escape while preserving self-admin and last-admin locks), update `SettingsGeneralTab.svelte` and `AccountSettings.svelte` to show `Groups`, and update `ShareDialog.svelte` / `ShareOptions.svelte` to share with `group:<name>` targets (`Group access`).
 
 ## Consequences
 
@@ -79,4 +79,4 @@ Behavior is specified in [`docs/specs/product.spec.md`](../specs/product.spec.md
 - `src/controller/websocket.protocol`, `src/controller/ws_protocol.rs`, `web/src/lib/editor/schemaFingerprint.json` — wire v7 and `group:` vector.
 - `src/ports/repository/accounts.rs`, `src/adapters/{postgres,memory}/{users,accounts,access}.rs` — multi-group persistence and last-admin lock.
 - `src/services/{seed,oidc}.rs`, `src/controller/{groups,users,invitations,oidc,graphql,access,events,session,setup,router}.rs` — HTTP/GraphQL/OIDC multi-group handling.
-- `web/src/lib/components/auth/{GroupManager,ShareDialog,ShareOptions,AccountSettings,InvitationRow}.svelte`, `web/src/lib/components/app/settings/Settings{Members,Invitations,General}Tab.svelte`, `web/src/lib/app/workspace/{members,share}.svelte.ts` — frontend UI and state.
+- `web/src/lib/components/auth/{GroupManager,GroupChipInput,ShareDialog,ShareOptions,AccountSettings,InvitationRow}.svelte`, `web/src/lib/components/app/settings/Settings{Members,Invitations,General}Tab.svelte`, `web/src/lib/app/workspace/{members,share}.svelte.ts` — frontend UI and state.

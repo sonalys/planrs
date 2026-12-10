@@ -145,7 +145,7 @@ describe('GroupManager', () => {
     expect(input).toHaveValue('')
   })
 
-  // FR-MEMBER-013
+  // FR-MEMBER-011
   it('consumes Escape only while a delete tooltip is open so Settings stays open', async () => {
     setup()
     const adminDelete = screen.getByRole('button', {

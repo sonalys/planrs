@@ -1,5 +1,6 @@
 <script lang="ts">
   import Chip from '@/lib/components/common/Chip.svelte'
+  import GroupChipInput from '@/lib/components/auth/GroupChipInput.svelte'
   import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import { formatTime } from '@/lib/utils/format'
@@ -12,7 +13,6 @@
     formatGroupList,
     invitationStatus,
     MEMBER_GROUP,
-    sortGroups,
   } from '@/lib/models/workspace/users'
 
   interface Props {
@@ -66,12 +66,6 @@
       (invitation) => invitationStatus(invitation) !== 'Active',
     ),
   )
-
-  function toggleInviteGroup(groupName: string, checked: boolean): void {
-    inviteGroupsDraft = checked
-      ? sortGroups([...inviteGroupsDraft, groupName])
-      : inviteGroupsDraft.filter((entry) => entry !== groupName)
-  }
 </script>
 
 {#if !invitationsOpen}
@@ -104,25 +98,19 @@
         void onCreateInvitation()
       }}
     >
-      <fieldset class="group-picker">
-        <legend>Groups</legend>
-        <div class="group-picker-options">
-          {#each groupOptions as group (group.name)}
-            {@const checkboxId = `${uid}-invite-group-${group.name}`}
-            <div class="group-picker-option">
-              <input
-                id={checkboxId}
-                type="checkbox"
-                checked={inviteGroupsDraft.includes(group.name)}
-                disabled={creatingInvitation}
-                onchange={(event) =>
-                  toggleInviteGroup(group.name, event.currentTarget.checked)}
-              />
-              <label for={checkboxId}>{group.name}</label>
-            </div>
-          {/each}
-        </div>
-      </fieldset>
+      <GroupChipInput
+        id={`${uid}-invite-groups`}
+        label="Groups"
+        hint={inviteGroupsDraft.length === 0
+          ? 'Select at least one group.'
+          : ''}
+        groups={groupOptions}
+        selected={inviteGroupsDraft}
+        disabled={creatingInvitation}
+        onchange={(next) => {
+          inviteGroupsDraft = next
+        }}
+      />
       <div class="settings-form-grid">
         <label for={`${uid}-invite-username`}>
           Username
