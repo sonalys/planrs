@@ -1229,3 +1229,177 @@ type folder
         Err(Error::ResolutionTooComplex)
     );
 }
+
+// ---------------------------------------------------------------------------
+// 14. Review findings: Intersection excluded leak, cursors, direct userset trace
+// ---------------------------------------------------------------------------
+
+#[test]
+fn intersection_short_circuit_does_not_leak_excluded_into_outer_wildcard_difference() {
+    // Regression: when the first child of Intersection is a Difference whose
+    // concrete users emptied while `excluded` is non-empty, short-circuiting
+    // must return SubjectSet::empty() rather than keeping `acc.excluded`, so
+    // an outer wildcard exclusion does not spuriously re-include `user:alice`
+    // and `and` remains commutative.
+    let model = Model::parse(
+        r"
+model
+  schema 1.1
+type user
+type document
+  relations
+    define everyone: [user:*]
+    define member: [user]
+    define banned: [user]
+    define active: [user]
+    define sub_left: (member but not banned) and active
+    define sub_right: active and (member but not banned)
+    define viewer_left: everyone but not sub_left
+    define viewer_right: everyone but not sub_right
+",
+    )
+    .unwrap();
+    let mut store = MemoryStore::new();
+    store.add("user:*", "everyone", "document:1").unwrap();
+    store.add("user:alice", "member", "document:1").unwrap();
+    store.add("user:alice", "banned", "document:1").unwrap();
+
+    let engine = Engine::from_memory(model, store).unwrap();
+    let doc = Object::new("document", "1");
+    let filters = vec!["user".to_string()];
+
+    let left = engine.list_subjects(&doc, "viewer_left", &filters).unwrap();
+    let right = engine
+        .list_subjects(&doc, "viewer_right", &filters)
+        .unwrap();
+    assert_eq!(left, vec![Subject::new("user", "*")]);
+    assert_eq!(right, vec![Subject::new("user", "*")]);
+}
+
+#[test]
+fn empty_sql_subject_cursor_and_bare_wildcard_engine_cursor() {
+    let model = Model::parse(
+        r"
+model
+  schema 1.1
+type user
+type group
+  relations
+    define member: [user]
+type document
+  relations
+    define viewer: [user, user:*, group#member]
+",
+    )
+    .unwrap();
+    let mut store = MemoryStore::new();
+    store.add("user:*", "viewer", "document:1").unwrap();
+    store.add("user:!admin", "viewer", "document:1").unwrap();
+    store.add("user:alice", "viewer", "document:1").unwrap();
+    store
+        .add("group:!eng#member", "viewer", "document:1")
+        .unwrap();
+    store
+        .add("group:ops#member", "viewer", "document:1")
+        .unwrap();
+
+    let engine = Engine::from_memory(model, store).unwrap();
+    let doc = Object::new("document", "1");
+    let api = engine.sql();
+
+    // 1. SqlApi with after = Some("") must behave identically to None for both
+    //    concrete filters (keeping "*") and userset filters (keeping IDs < '#').
+    let sql_users: Vec<String> = api
+        .list_accessible_subjects("document", "1", "viewer", "user", None, Some(""))
+        .unwrap()
+        .into_iter()
+        .map(|row| row.subject_id)
+        .collect();
+    assert_eq!(sql_users, vec!["*", "!admin", "alice"]);
+
+    let sql_groups: Vec<String> = api
+        .list_accessible_subjects("document", "1", "viewer", "group#member", None, Some(""))
+        .unwrap()
+        .into_iter()
+        .map(|row| row.subject_id)
+        .collect();
+    assert_eq!(sql_groups, vec!["!eng", "ops"]);
+
+    let sql_single_with_tuples: Vec<String> = api
+        .list_accessible_subjects_with_tuples(
+            "document",
+            "1",
+            "viewer",
+            &["user".to_string()],
+            None,
+            Some(""),
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| row.subject_id)
+        .collect();
+    assert_eq!(sql_single_with_tuples, vec!["*", "!admin", "alice"]);
+
+    // 2. Engine::list_subjects_page with bare after = Some("*") must advance
+    //    past wildcards (excluding "user:*") and keep concrete subjects even
+    //    when their ID sorts before '*' in ASCII ("user:!admin").
+    let after_wc: Vec<String> = engine
+        .list_subjects_page(&doc, "viewer", &["user".to_string()], None, Some("*"))
+        .unwrap()
+        .into_iter()
+        .map(|row| row.subject_id)
+        .collect();
+    assert_eq!(after_wc, vec!["user:!admin", "user:alice"]);
+}
+
+#[test]
+fn explain_direct_userset_match_does_not_duplicate_evidence_or_consume_child_budget() {
+    let model = Model::parse(
+        r"
+model
+  schema 1.1
+type user
+type group
+  relations
+    define member: [user]
+type document
+  relations
+    define viewer: [group#member]
+",
+    )
+    .unwrap();
+    let mut store = MemoryStore::new();
+    store
+        .add("group:eng#member", "viewer", "document:1")
+        .unwrap();
+
+    let engine = Engine::from_memory(model, store).unwrap();
+    let subject = Subject::userset("group", "eng", "member");
+    let doc = Object::new("document", "1");
+
+    let trace = engine.explain(&subject, "viewer", &doc, Some(1)).unwrap();
+    assert!(trace.result);
+    assert!(trace.root.result);
+    assert!(!trace.truncated);
+    assert_eq!(trace.node_count, 1);
+    assert!(trace.root.children.is_empty());
+    assert_eq!(
+        trace.root.evidence,
+        vec![TraceEvidence {
+            subject_type: "group".to_string(),
+            subject_id: "eng".to_string(),
+            relation: "viewer".to_string(),
+            object_type: "document".to_string(),
+            object_id: "1".to_string(),
+        }]
+    );
+
+    // Unbounded explain produces the same single evidence and no spurious self-child.
+    let full = engine.explain(&subject, "viewer", &doc, None).unwrap();
+    assert!(full.result);
+    assert!(!full.truncated);
+    assert_eq!(full.node_count, 1);
+    assert!(full.root.children.is_empty());
+    assert_eq!(full.root.evidence.len(), 1);
+}

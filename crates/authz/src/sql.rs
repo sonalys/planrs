@@ -35,7 +35,7 @@ impl Engine {
 /// Translate a SQL `p_after` bare subject id into the engine's canonical
 /// subject form for a single filter (`user` or `group#member`).
 fn sql_subject_cursor(filter: &str, after: Option<&str>) -> Option<String> {
-    let after = after?;
+    let after = after.filter(|value| !value.is_empty())?;
     match filter.split_once('#') {
         Some((type_name, relation)) => Some(format!("{type_name}:{after}#{relation}")),
         None => Some(format!("{filter}:{after}")),

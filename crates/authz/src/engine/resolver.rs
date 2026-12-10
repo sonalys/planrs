@@ -1106,7 +1106,7 @@ impl Resolver<'_> {
                 )?;
                 for child in iter {
                     if acc.is_empty_concrete() {
-                        break;
+                        return Ok(SubjectSet::empty());
                     }
                     let piece = self.eval_subject_set_rewrite(
                         child,
@@ -1643,6 +1643,9 @@ impl Resolver<'_> {
         }
         let mut tracing_children = true;
         for tuple in &tuples {
+            if tuple.subject == *subject {
+                continue;
+            }
             let Some(target_relation) = &tuple.subject.relation else {
                 continue;
             };
@@ -1726,11 +1729,9 @@ fn after_subject_cursor(subject: &Subject, after: &str) -> bool {
     }
     if let Ok(cursor) = Subject::parse(after) {
         cmp_subject_order(subject, &cursor) == Ordering::Greater
+    } else if after == "*" {
+        !subject.is_wildcard()
     } else {
-        let cursor_wildcard = after == "*";
-        match cursor_wildcard.cmp(&subject.is_wildcard()) {
-            Ordering::Equal => subject.to_string_form().as_str() > after,
-            other => other == Ordering::Greater,
-        }
+        !subject.is_wildcard() && subject.to_string_form().as_str() > after
     }
 }
