@@ -38,10 +38,19 @@ export function blockFields(sectionId: string): HTMLElement[] {
  * placing the caret at position 0 (FR-SECTION-142). Returns false when no
  * rich-text editor claimed the point.
  */
-export function placeEditorCaret(node: Node, offset: number): boolean {
+export function placeEditorCaret(
+  node: Node,
+  offset: number,
+  selectNode = false,
+): boolean {
   const target = node instanceof Element ? node : node.parentElement
   if (!target) return false
-  const detail: PlaceCaretDetail = { node, offset, placed: false }
+  const detail: PlaceCaretDetail = {
+    node,
+    offset,
+    ...(selectNode ? { selectNode: true } : {}),
+    placed: false,
+  }
   target.dispatchEvent(
     new CustomEvent(PLACE_CARET_EVENT, { detail, bubbles: true }),
   )

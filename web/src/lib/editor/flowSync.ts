@@ -2,6 +2,7 @@ import type { Editor } from '@tiptap/core'
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import {
   type EditorState,
+  NodeSelection,
   Selection,
   TextSelection,
   type Transaction,
@@ -27,7 +28,11 @@ import {
 } from '@/lib/navigation/focusNavigation'
 import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
 import { isBlockCaret } from './blockCaret'
-import { caretColumnX, caretRangeAtPoint } from './caretColumn'
+import {
+  caretColumnX,
+  caretRangeAtPoint,
+  contentEditableCaretRangeAtColumn,
+} from './caretColumn'
 import {
   type CollaborationConfig,
   flowContentExtensions,
@@ -235,6 +240,96 @@ function sameFlowStructure(
   )
 }
 
+/** Whether `selection` is a caret or a single selected inline atom (FR-SECTION-146). */
+function isCaretOrInlineAtomSelection(selection: Selection): boolean {
+  return (
+    selection.empty ||
+    (selection instanceof NodeSelection && selection.node.isInline)
+  )
+}
+
+/** Whether two coordinate boxes lie on the same visual line. */
+function sameVisualLine(
+  a: { top: number; bottom: number },
+  b: { top: number; bottom: number },
+): boolean {
+  const midA = (a.top + a.bottom) / 2
+  const midB = (b.top + b.bottom) / 2
+  const height = Math.max(a.bottom - a.top, b.bottom - b.top, 8)
+  return Math.abs(midA - midB) <= height / 2
+}
+
+/**
+ * Resolve the ProseMirror position on the first (`!atEnd`) or last (`atEnd`)
+ * visual line of flow section `sectionId` closest to horizontal viewport
+ * coordinate `columnX` (FR-SECTION-145).
+ *
+ * Probes the vertical midpoint of the boundary line clamped inside the owning
+ * textblock's bounding box (so tight line-heights whose glyph metrics overflow
+ * the block box in Firefox never miss the line) and falls back to DOM candidate
+ * measurement when `posAtCoords` returns null or lands outside the section
+ * (for example while the section is still off-screen during smooth scrolling).
+ */
+function sectionPositionForColumn(
+  view: EditorView,
+  sectionId: string,
+  range: { from: number; to: number },
+  atEnd: boolean,
+  columnX: number,
+): number {
+  const boundaryPos = atEnd ? range.to : range.from
+  if (range.from === range.to) return boundaryPos
+  let blockEl: HTMLElement | null = null
+  try {
+    const boundary = view.coordsAtPos(boundaryPos)
+    let probeY = (boundary.top + boundary.bottom) / 2
+    const domAtBoundary = view.domAtPos(boundaryPos)
+    const boundaryEl =
+      domAtBoundary.node instanceof Element
+        ? domAtBoundary.node
+        : domAtBoundary.node.parentElement
+    const candidateBlock = boundaryEl?.closest<HTMLElement>(
+      'p, h1, h2, h3, h4, h5, h6, li, pre, blockquote',
+    )
+    if (candidateBlock && view.dom.contains(candidateBlock)) {
+      blockEl = candidateBlock
+      const box = candidateBlock.getBoundingClientRect()
+      if (box.height > 0) {
+        probeY = Math.min(Math.max(probeY, box.top + 1), box.bottom - 1)
+      }
+    }
+    const hit = view.posAtCoords({ left: columnX, top: probeY })
+    if (hit && hit.pos >= range.from && hit.pos <= range.to) {
+      return hit.pos
+    }
+  } catch {
+    // Fall through to DOM geometry fallback below.
+  }
+  const sectionEl = view.dom.querySelector<HTMLElement>(
+    `[data-page-section="${CSS.escape(sectionId)}"]`,
+  )
+  const fallbackTarget =
+    blockEl ??
+    sectionEl?.querySelector<HTMLElement>('.rich-text-section') ??
+    sectionEl
+  if (fallbackTarget) {
+    const domRange = contentEditableCaretRangeAtColumn(
+      fallbackTarget,
+      columnX,
+      atEnd ? -1 : 1,
+    )
+    if (domRange) {
+      try {
+        const pos = view.posAtDOM(domRange.startContainer, domRange.startOffset)
+        if (pos >= range.from && pos <= range.to) return pos
+      } catch {
+        // Keep section boundary fallback below.
+      }
+    }
+  }
+  return boundaryPos
+}
+
 /**
  * Apply `selection` and focus `view` without letting `dom.focus()` place the
  * caret at position 0 or schedule ProseMirror's stale-selection sync timer
@@ -245,7 +340,10 @@ export function focusViewSelection(
   selection: Selection,
 ): void {
   view.dispatch(view.state.tr.setSelection(selection))
-  if (!view.hasFocus() || !view.editable) {
+  if (
+    !(selection instanceof NodeSelection) &&
+    (!view.hasFocus() || !view.editable)
+  ) {
     const domSelection = view.dom.ownerDocument.getSelection()
     if (domSelection) {
       try {
@@ -1186,7 +1284,11 @@ export function createFlowSyncController(
     direction: -1 | 1,
   ): boolean {
     const editor = host.getEditor()
-    if (!editor || !host.isFlowMode() || !view.state.selection.empty) {
+    if (
+      !editor ||
+      !host.isFlowMode() ||
+      !isCaretOrInlineAtomSelection(view.state.selection)
+    ) {
       return false
     }
     const currentId = sectionIdAt(view.state.doc, view.state.selection.from)
@@ -1196,10 +1298,9 @@ export function createFlowSyncController(
     const cursor = view.coordsAtPos(view.state.selection.from)
     const first = view.coordsAtPos(current.from)
     const last = view.coordsAtPos(current.to)
-    const tolerance = 3
     if (direction > 0) {
-      if (Math.abs(cursor.top - last.top) > tolerance) return false
-    } else if (Math.abs(cursor.top - first.top) > tolerance) {
+      if (!sameVisualLine(cursor, last)) return false
+    } else if (!sameVisualLine(cursor, first)) {
       return false
     }
     const ids: string[] = []
@@ -1225,19 +1326,16 @@ export function createFlowSyncController(
     }
     const sibling = sectionTextRange(view.state.doc, siblingId)
     if (!sibling) return false
-    const anchor = view.coordsAtPos(
-      direction > 0 ? sibling.from : sibling.to,
+    // FR-SECTION-141, FR-SECTION-145: keep the column of a vertical arrow run
+    // across blocks and resolve it against the target line's vertical center.
+    const columnX = caretColumnX() ?? cursor.left
+    const position = sectionPositionForColumn(
+      view,
+      siblingId,
+      sibling,
+      direction < 0,
+      columnX,
     )
-    const hit = view.posAtCoords({
-      // FR-SECTION-141: keep the column of a vertical arrow run across blocks.
-      left: caretColumnX() ?? cursor.left,
-      top: anchor.bottom - 1,
-    })
-    const position = hit
-      ? Math.min(Math.max(hit.pos, sibling.from), sibling.to)
-      : direction > 0
-        ? sibling.from
-        : sibling.to
     const selection = inlineTextSelection(view.state.doc, position)
     if (!selection) return false
     view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
@@ -1254,22 +1352,12 @@ export function createFlowSyncController(
     if (!editor) return false
     const range = sectionTextRange(editor.state.doc, id)
     if (!range) return false
-    let position = atEnd ? range.to : range.from
-    if (columnX !== null) {
-      try {
-        const boundary = editor.view.coordsAtPos(position)
-        const hit = editor.view.posAtCoords({
-          left: columnX,
-          // Aim inside the first (or last) line rather than at its baseline.
-          top: boundary.bottom - 1,
-        })
-        if (hit && hit.pos >= range.from && hit.pos <= range.to) {
-          position = hit.pos
-        }
-      } catch {
-        // Keep the section boundary when coordinates are unavailable.
-      }
-    }
+    const position =
+      columnX !== null
+        ? sectionPositionForColumn(editor.view, id, range, atEnd, columnX)
+        : atEnd
+          ? range.to
+          : range.from
     const selection = inlineTextSelection(editor.state.doc, position)
     if (!selection) return false
     focusViewSelection(editor.view, selection)
@@ -1430,13 +1518,14 @@ export function createFlowSyncController(
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
-      !view.state.selection.empty
+      !isCaretOrInlineAtomSelection(view.state.selection)
     ) {
       return false
     }
     const onNavigateSection = host.getOnNavigateSection()
     if (
       (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      view.state.selection.empty &&
       !host.isFlowMode() &&
       host.isCharacterNavigation() &&
       onNavigateSection
@@ -1476,11 +1565,7 @@ export function createFlowSyncController(
       const bounds = documentTextBounds(view.state.doc)
       const first = view.coordsAtPos(bounds.first)
       const last = view.coordsAtPos(bounds.last)
-      const tolerance = 3
-      if (
-        event.key === 'ArrowUp' &&
-        Math.abs(current.top - first.top) <= tolerance
-      ) {
+      if (event.key === 'ArrowUp' && sameVisualLine(current, first)) {
         event.preventDefault()
         onNavigateSection(
           'previous',
@@ -1491,10 +1576,7 @@ export function createFlowSyncController(
         )
         return true
       }
-      if (
-        event.key === 'ArrowDown' &&
-        Math.abs(current.top - last.top) <= tolerance
-      ) {
+      if (event.key === 'ArrowDown' && sameVisualLine(current, last)) {
         event.preventDefault()
         onNavigateSection(
           'next',

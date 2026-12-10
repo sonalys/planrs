@@ -11,7 +11,7 @@
   import { GapCursor } from '@tiptap/pm/gapcursor'
   import { redoDepth, undoDepth } from '@tiptap/pm/history'
   import type { ResolvedPos, Schema } from '@tiptap/pm/model'
-  import { Plugin, TextSelection } from '@tiptap/pm/state'
+  import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state'
   import { ySyncPluginKey, yUndoPluginKey } from '@tiptap/y-tiptap'
   import { flushSync, untrack } from 'svelte'
   import * as Y from 'yjs'
@@ -63,6 +63,7 @@
     adoptNativeSelection,
     createFlowSyncController,
     editorIsYBound,
+    focusViewSelection,
     ownsDOMPosition,
     sectionTextRange,
     selectFlowCaretAtPoint,
@@ -1797,6 +1798,29 @@
       if (frame && view.dom.contains(frame)) return
       // FR-SECTION-139, FR-CHECK-102: a read-only field holds a caret too.
       if (!view.editable && !isReadOnlyField(view.dom)) return
+      // FR-SECTION-146: restore an inline atom NodeSelection (mention or
+      // document reference) without collapsing it to a text caret.
+      if (detail.selectNode && detail.node instanceof HTMLElement) {
+        try {
+          const pos = view.posAtDOM(detail.node, 0)
+          const atomPos = view.state.doc.nodeAt(pos)?.isAtom
+            ? pos
+            : pos > 0 && view.state.doc.nodeAt(pos - 1)?.isAtom
+              ? pos - 1
+              : -1
+          if (atomPos >= 0) {
+            focusViewSelection(
+              view,
+              NodeSelection.create(view.state.doc, atomPos),
+            )
+            event.stopPropagation()
+            detail.placed = true
+          }
+        } catch {
+          // Ignore disconnected or non-ProseMirror nodes.
+        }
+        return
+      }
       const range = document.createRange()
       try {
         range.setStart(detail.node, detail.offset)

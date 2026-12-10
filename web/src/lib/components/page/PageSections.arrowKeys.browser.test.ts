@@ -918,6 +918,334 @@ describe('single arrow steps between checklist entries and their neighbors', () 
     expect(offsetInText(heading.id)).toBe(0)
   })
 
+  // FR-SECTION-145: Up, Right, Down (and Down, Right, Up) between textual
+  // blocks preserves the shifted horizontal column instead of snapping to pos 0
+  // or the end of the line, including headings with tight line-height and
+  // off-screen targets.
+  it('preserves shifted horizontal column on Up/Right/Down across headings, paragraphs, checklists, and views', async () => {
+    const abovePara: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<p>First paragraph line above the heading</p>',
+    }
+    const heading: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Table view',
+    }
+    const belowPara: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<p>Second paragraph line below the heading</p>',
+    }
+    const checklist = BLOCKS[BlockType.Checklist]()
+    const headingBelowChecklist: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Local table',
+    }
+    const shownText: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<p>Viewed paragraph text with enough width</p>',
+    }
+    const viewText: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: shownText.id },
+    }
+    const headingBelowView: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Canvas view',
+    }
+    const items: ChecklistItemState[] = [
+      'Review the table view above carefully',
+      'Check the redacted private reference',
+    ].map((text, index) => ({
+      key: `checklist:col:${index}`,
+      index,
+      indent: 0,
+      targetId: documentId(`0190a000-0000-7000-8000-00000000f20${index}`),
+      mapping: { label: 'label', done: 'checked' },
+      values: { label: text, checked: false },
+      labelIsProperty: true,
+      label: text,
+      done: false,
+      loaded: true,
+      status: 'live',
+    }))
+    await renderPage(
+      [
+        abovePara,
+        heading,
+        belowPara,
+        checklist,
+        headingBelowChecklist,
+        viewText,
+        headingBelowView,
+      ],
+      new Map([[shownText.id, shownText]]),
+      items,
+    )
+
+    // Give headings a tight line-height matching editor.css (`line-height: 1.2`)
+    // where glyph boxes can exceed the element box in Firefox.
+    for (const h2 of document.querySelectorAll<HTMLElement>('[data-flow-editor] h2')) {
+      h2.style.lineHeight = '1.2'
+      h2.style.fontSize = '1.4375rem'
+    }
+
+    // 1. Heading <-> Paragraph above: Up, Right, Down keeps shifted column (not 0)
+    for (const startPos of [3, 6, 8]) {
+      placeInTextAt(heading.id, startPos)
+      await settle()
+      await press('ArrowUp')
+      expect(offsetInText(abovePara.id)).not.toBeNull()
+      await press('ArrowRight')
+      await press('ArrowDown')
+      const landed = offsetInText(heading.id)
+      expect(landed).not.toBeNull()
+      expect(landed).toBeGreaterThanOrEqual(startPos)
+    }
+
+    // 2. Paragraph below -> Heading above -> Back: Up, Right, Down keeps column
+    for (const startPos of [4, 10]) {
+      placeInTextAt(belowPara.id, startPos)
+      await settle()
+      await press('ArrowUp')
+      const inHeading = offsetInText(heading.id)
+      expect(inHeading).not.toBeNull()
+      expect(inHeading).toBeGreaterThan(0)
+      expect(inHeading).toBeLessThan('Table view'.length)
+      await press('ArrowRight')
+      await press('ArrowDown')
+      const landed = offsetInText(belowPara.id)
+      expect(landed).not.toBeNull()
+      expect(landed).toBeGreaterThan(startPos - 1)
+    }
+
+    // 3. Heading below editable checklist: Up, Right, Down keeps column (not 0)
+    for (const startPos of [3, 6, 9]) {
+      placeInTextAt(headingBelowChecklist.id, startPos)
+      await settle()
+      await press('ArrowUp')
+      expect(offsetIn(label(checklist.id, 1))).not.toBeNull()
+      await press('ArrowRight')
+      await press('ArrowDown')
+      const landed = offsetInText(headingBelowChecklist.id)
+      expect(landed).not.toBeNull()
+      expect(landed).toBeGreaterThan(0)
+    }
+
+    // 4. Heading below read-only text view: Up, Right, Down keeps column (not 0)
+    for (const startPos of [3, 6, 9]) {
+      placeInTextAt(headingBelowView.id, startPos)
+      await settle()
+      await press('ArrowUp')
+      const viewed = blockFields(viewText.id)[0]
+      if (!viewed) throw new Error('viewed text missing')
+      expect(offsetIn(viewed)).not.toBeNull()
+      await press('ArrowRight')
+      await press('ArrowDown')
+      const landed = offsetInText(headingBelowView.id)
+      expect(landed).not.toBeNull()
+      expect(landed).toBeGreaterThan(0)
+    }
+
+    // 5. Off-screen flow section targeted by planrs-focus-section keeps column
+    const flow = document.querySelector<HTMLElement>('[data-flow-editor]')
+    const canvasHeadingEl = document.querySelector<HTMLElement>(
+      `[data-page-section="${headingBelowView.id}"] h2`,
+    )
+    if (!flow || !canvasHeadingEl) throw new Error('flow or heading missing')
+    const h2Left = canvasHeadingEl.getBoundingClientRect().left
+    // Push the heading far below the viewport so caretRangeFromPoint returns null.
+    const spacer = document.createElement('div')
+    spacer.style.height = '4000px'
+    document.body.prepend(spacer)
+    try {
+      expect(canvasHeadingEl.getBoundingClientRect().top).toBeGreaterThan(
+        window.innerHeight,
+      )
+      flow.dispatchEvent(
+        new CustomEvent('planrs-focus-section', {
+          bubbles: true,
+          detail: {
+            id: headingBelowView.id,
+            atEnd: false,
+            columnX: h2Left + 65,
+          },
+        }),
+      )
+      await settle()
+      const landed = offsetInText(headingBelowView.id)
+      expect(landed).not.toBeNull()
+      expect(landed).toBeGreaterThan(0)
+      expect(landed).toBeLessThan('Canvas view'.length)
+    } finally {
+      spacer.remove()
+    }
+  })
+
+  // FR-SECTION-146, FR-SECTION-134, FR-SECTION-141: arrow trail and vertical
+  // goal column stay intact across inline atoms (mentions), inline mark
+  // boundaries, undone horizontal detours, and soft-wrapped line starts.
+  it('keeps arrow trail and column across inline atoms, mark boundaries, horizontal detours, and soft wraps', async () => {
+    const topPara: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<p>Top paragraph with plenty of words across the full line</p>',
+    }
+    const atomAndMarkPara: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value:
+        '<p>Rich text <span data-user-id="0190a000-0000-7000-8000-000000000001">@admin</span> and <code>inline code</code> right here</p>',
+    }
+    const headingBelow: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Checklist view heading text',
+    }
+    const wrappedPara: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value:
+        '<p>alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau</p>',
+    }
+    const headingAfterWrap: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'After wrapped paragraph',
+    }
+    const container = await renderPage([
+      topPara,
+      atomAndMarkPara,
+      headingBelow,
+      wrappedPara,
+      headingAfterWrap,
+    ])
+
+    // 1. Up, Right (onto @admin NodeSelection), Left, Down retraces cleanly!
+    const atomEl = document.querySelector<HTMLElement>(
+      `[data-page-section="${atomAndMarkPara.id}"] [data-user-id]`,
+    )
+    if (!atomEl) throw new Error('mention atom missing')
+    const atomLeft = atomEl.getBoundingClientRect().left
+    const headingEl = document.querySelector<HTMLElement>(
+      `[data-page-section="${headingBelow.id}"] h2`,
+    )
+    if (!headingEl) throw new Error('heading below missing')
+    // Start in the heading just left of @admin so ArrowUp lands right before
+    // @admin and ArrowRight selects the @admin NodeSelection.
+    const startRange = document.createRange()
+    const hText = headingEl.firstChild as Text
+    let nearAtomOffset = 0
+    let bestDist = Number.POSITIVE_INFINITY
+    for (let i = 0; i <= hText.length; i += 1) {
+      startRange.setStart(hText, i)
+      startRange.setEnd(hText, i)
+      const dist = Math.abs(startRange.getBoundingClientRect().left - (atomLeft - 4))
+      if (dist < bestDist) {
+        bestDist = dist
+        nearAtomOffset = i
+      }
+    }
+    placeInTextAt(headingBelow.id, nearAtomOffset)
+    await settle()
+    await press('ArrowUp')
+    // Step right until the mention chip is selected via NodeSelection.
+    let rightSteps = 0
+    while (
+      !document.querySelector('.ProseMirror-selectednode') &&
+      rightSteps < 6
+    ) {
+      await press('ArrowRight')
+      rightSteps += 1
+    }
+    expect(document.querySelector('.ProseMirror-selectednode')).toBe(atomEl)
+    // Reverse every Right step, then Down: must return to exact starting offset!
+    for (let i = 0; i < rightSteps; i += 1) {
+      await press('ArrowLeft')
+    }
+    await press('ArrowDown')
+    expect(offsetInText(headingBelow.id)).toBe(nearAtomOffset)
+
+    // 2. Up, Right, Left, Up across an inline <code> mark boundary preserves
+    // the vertical run's goal column instead of dropping it after the detour.
+    const codeEl = document.querySelector<HTMLElement>(
+      `[data-page-section="${atomAndMarkPara.id}"] code`,
+    )
+    if (!codeEl) throw new Error('code mark missing')
+    const codeLeft = codeEl.getBoundingClientRect().left
+    let nearCodeOffset = 0
+    bestDist = Number.POSITIVE_INFINITY
+    for (let i = 0; i <= hText.length; i += 1) {
+      startRange.setStart(hText, i)
+      startRange.setEnd(hText, i)
+      const dist = Math.abs(startRange.getBoundingClientRect().left - codeLeft)
+      if (dist < bestDist) {
+        bestDist = dist
+        nearCodeOffset = i
+      }
+    }
+    placeInTextAt(headingBelow.id, nearCodeOffset)
+    await settle()
+    const startSel = window.getSelection()
+    if (!startSel || startSel.rangeCount === 0) throw new Error('selection missing')
+    const startX = startSel.getRangeAt(0).getBoundingClientRect().left
+    await press('ArrowUp')
+    await press('ArrowRight')
+    await press('ArrowLeft')
+    await press('ArrowUp')
+    expect(offsetInText(topPara.id)).not.toBeNull()
+    const topSel = window.getSelection()
+    if (!topSel || topSel.rangeCount === 0) throw new Error('top selection missing')
+    const topX = topSel.getRangeAt(0).getBoundingClientRect().left
+    expect(Math.abs(topX - startX)).toBeLessThan(20)
+
+    // 3. Soft-wrap line-2 start: pressing ArrowDown lands near pos 0 of the
+    // heading below, never teleporting to the end of line 1.
+    container.style.maxWidth = '240px'
+    await settle()
+    const wrapP = document.querySelector<HTMLElement>(
+      `[data-page-section="${wrappedPara.id}"] p`,
+    )
+    if (!wrapP?.firstChild || wrapP.firstChild.nodeType !== Node.TEXT_NODE) {
+      throw new Error('wrapped paragraph missing')
+    }
+    const wrapText = wrapP.firstChild as Text
+    const charRange = document.createRange()
+    charRange.setStart(wrapText, 0)
+    charRange.setEnd(wrapText, 1)
+    const firstLineTop = charRange.getBoundingClientRect().top
+    // Find the first offset after a space whose following character sits on the
+    // last visual line.
+    let lastLineStartOffset = -1
+    let maxTop = firstLineTop
+    for (let i = 0; i < wrapText.length; i += 1) {
+      charRange.setStart(wrapText, i)
+      charRange.setEnd(wrapText, i + 1)
+      const rect = charRange.getBoundingClientRect()
+      if (rect.top > maxTop + 4) {
+        maxTop = rect.top
+        lastLineStartOffset = i
+      }
+    }
+    expect(lastLineStartOffset).toBeGreaterThan(0)
+    expect(wrapText.data.charAt(lastLineStartOffset - 1)).toBe(' ')
+    placeInTextAt(wrappedPara.id, lastLineStartOffset)
+    await settle()
+    await press('ArrowDown')
+    expect(offsetInText(headingAfterWrap.id)).toBe(0)
+  })
+
   // FR-SECTION-134, FR-SECTION-108, FR-SECTION-109: page header stops retrace
   // cleanly with the arrow trail installed on `.page`.
   it('retraces ArrowDown/ArrowUp across PageTitle, PageProperties, and the first block without changing caret offset', async () => {

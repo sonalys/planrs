@@ -3750,4 +3750,113 @@ describe('opaque blocks selected tint vs focused outline', () => {
     // 6. Link block has no tint when collapsed
     expect(overlayTint(contentOf(linkId))).toBeNull()
   })
+
+  // FR-SECTION-073, FR-SECTION-147
+  it('leaves presses on classic and overlay vertical scrollbars to the browser without stealing focus', async () => {
+    const main = document.createElement('main')
+    main.className = 'main'
+    main.style.cssText =
+      'position: fixed; inset: 0; overflow-y: auto; overflow-x: hidden; height: 480px;'
+    const shell = document.createElement('div')
+    shell.className = 'page-shell'
+    shell.style.cssText = 'width: 100%; min-height: 1800px; padding: 0 120px;'
+    const pageEl = document.createElement('article')
+    pageEl.className = 'page'
+    shell.append(pageEl)
+    main.append(shell)
+    document.body.append(main)
+
+    try {
+      const paragraphId = '0190a000-0000-7000-8000-000000000f01' as SectionId
+      render(PageSectionsHarness, {
+        target: pageEl,
+        props: {
+          sections: [
+            {
+              id: paragraphId,
+              type: 'text',
+              value: '<p>Scrollbar press should not focus this paragraph.</p>',
+            },
+          ],
+          newSectionAfterKey: null,
+        },
+      })
+      await waitFor(() =>
+        expect(pageEl.querySelector('[data-flow-editor] p')).toHaveTextContent(
+          'Scrollbar press should not focus this paragraph.',
+        ),
+      )
+
+      const paragraph = pageEl.querySelector<HTMLElement>('[data-flow-editor] p')
+      if (!paragraph) throw new Error('paragraph missing')
+      const lineY =
+        paragraph.getBoundingClientRect().top +
+        paragraph.getBoundingClientRect().height / 2
+
+      // Simulate overlay scrollbars (`offsetWidth === clientWidth`) while
+      // vertically overflowing, matching Firefox GTK / macOS.
+      Object.defineProperty(main, 'offsetWidth', {
+        configurable: true,
+        get: () => main.clientWidth,
+      })
+
+      const mainBox = main.getBoundingClientRect()
+      const scrollbarX = mainBox.left + main.clientWidth - 6
+
+      for (const pressTarget of [main, shell]) {
+        ;(document.activeElement as HTMLElement | null)?.blur?.()
+        pressTarget.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            pointerType: 'mouse',
+            clientX: scrollbarX,
+            clientY: lineY,
+          }),
+        )
+        const down = new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          clientX: scrollbarX,
+          clientY: lineY,
+        })
+        pressTarget.dispatchEvent(down)
+        expect(down.defaultPrevented).toBe(false)
+        expect(document.activeElement).not.toBe(
+          pageEl.querySelector('[data-flow-editor]'),
+        )
+      }
+
+      // Pressing further left in the blank margin (outside the 16px overlay
+      // scrollbar strip) still places the caret on the line (FR-SECTION-070).
+      const marginX = paragraph.getBoundingClientRect().right + 20
+      expect(marginX).toBeLessThan(mainBox.left + main.clientWidth - 20)
+      shell.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          pointerType: 'mouse',
+          clientX: marginX,
+          clientY: lineY,
+        }),
+      )
+      const marginDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: marginX,
+        clientY: lineY,
+      })
+      shell.dispatchEvent(marginDown)
+      expect(marginDown.defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(
+        pageEl.querySelector('[data-flow-editor]'),
+      )
+    } finally {
+      main.remove()
+    }
+  })
 })

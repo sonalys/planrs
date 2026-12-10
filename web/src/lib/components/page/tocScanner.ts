@@ -8,7 +8,16 @@ interface TocScannerCallbacks {
   getActiveIndex: () => number
   setActiveIndex: (next: number) => void
   setScrollbarWidth: (next: number) => void
+  setOverlayScrollbar?: (next: boolean) => void
 }
+
+/**
+ * Clearance reserved for desktop overlay scrollbars (such as Firefox GTK and
+ * macOS overlay scrollbars where `offsetWidth === clientWidth`, FR-SECTION-147)
+ * so the fixed contents tab and open panel never block clicks or drags on the
+ * vertical scrollbar.
+ */
+const OVERLAY_SCROLLBAR_CLEARANCE = 14
 
 interface TocScanner {
   scan: () => void
@@ -132,6 +141,7 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
   let scanTimer: ReturnType<typeof setTimeout> | null = null
   let frame = 0
   let lastScrollbarWidth = 0
+  let lastOverlayScrollbar = false
   // FR-SECTION-101: the caret or focused control the mark follows until the
   // page scrolls; while it is null the mark follows the reading line.
   let place: Node | null = null
@@ -151,10 +161,26 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
     if (!host) return
     // Fixed positioning is relative to the viewport, so dock the contents
     // rail to the main column's content edge instead of covering its scrollbar.
-    const next = Math.max(0, host.offsetWidth - host.clientWidth)
+    const layoutScrollbar = Math.max(0, host.offsetWidth - host.clientWidth)
+    const hasVerticalScroll =
+      host.scrollHeight > host.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(host).overflowY)
+    const desktop =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      !window.matchMedia('(max-width: 860px)').matches
+    // FR-SECTION-147: overlay scrollbars take zero layout width, so reserve
+    // a narrow clearance on scrollable desktop pages to keep the scrollbar
+    // unobstructed whether the contents rail is collapsed or expanded.
+    const overlay = layoutScrollbar === 0 && hasVerticalScroll && desktop
+    const next = overlay ? OVERLAY_SCROLLBAR_CLEARANCE : layoutScrollbar
     if (next !== lastScrollbarWidth) {
       lastScrollbarWidth = next
       callbacks.setScrollbarWidth(next)
+    }
+    if (overlay !== lastOverlayScrollbar) {
+      lastOverlayScrollbar = overlay
+      callbacks.setOverlayScrollbar?.(overlay)
     }
   }
 
@@ -355,7 +381,12 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
       typeof ResizeObserver === 'function' && host
         ? new ResizeObserver(scheduleMeasure)
         : null
-    if (host) resize?.observe(host)
+    if (host) {
+      resize?.observe(host)
+      const content =
+        host.querySelector<HTMLElement>('.page') ?? host.firstElementChild
+      if (content) resize?.observe(content)
+    }
     return () => {
       host?.removeEventListener('scroll', onScroll)
       host?.removeEventListener('scrollend', endChoosing)

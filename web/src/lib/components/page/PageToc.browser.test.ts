@@ -257,4 +257,59 @@ describe('PageToc on the page editor', () => {
     )
     expect(entries(nav)[1]).not.toHaveAttribute('aria-current')
   })
+
+  // FR-SECTION-147
+  it('passes pointer events through the empty rail and leaves desktop overlay scrollbars unobstructed', async () => {
+    const page = await renderPage()
+    const main = page.parentElement
+    if (!main) throw new Error('main missing')
+    page.style.minHeight = '2000px'
+    // Simulate an overlay-scrollbar scroller (`offsetWidth === clientWidth`
+    // while vertically overflowing, as on Firefox GTK / macOS).
+    Object.defineProperty(main, 'offsetWidth', {
+      configurable: true,
+      get: () => main.clientWidth,
+    })
+
+    render(
+      PageToc,
+      { pageId: '0190a000-0000-7000-8000-000000000440', onopen: vi.fn() },
+      { baseElement: main },
+    )
+    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    const toc = document.querySelector<HTMLElement>('.page-toc')
+    if (!toc) throw new Error('page-toc missing')
+
+    await waitFor(() => {
+      expect(toc.style.getPropertyValue('--toc-scrollbar')).toBe('14px')
+      expect(toc).toHaveClass('overlay-scrollbar')
+    })
+
+    // Empty rail space below the tab does not intercept pointer hits.
+    expect(getComputedStyle(toc).pointerEvents).toBe('none')
+    expect(getComputedStyle(tab).pointerEvents).toBe('auto')
+    const tabBox = tab.getBoundingClientRect()
+    const belowTabHit = document.elementFromPoint(
+      tabBox.left + tabBox.width / 2,
+      tabBox.bottom + 80,
+    )
+    expect(belowTabHit).not.toBe(toc)
+    expect(toc.contains(belowTabHit)).toBe(false)
+
+    // The right-edge overlay scrollbar strip is uncovered both collapsed and open.
+    const scrollbarX = window.innerWidth - 5
+    expect(toc.contains(document.elementFromPoint(scrollbarX, 80))).toBe(false)
+    expect(toc.contains(document.elementFromPoint(scrollbarX, 300))).toBe(false)
+
+    await openContents()
+    const panel = document.querySelector<HTMLElement>('.page-toc-panel')
+    if (!panel) throw new Error('page-toc-panel missing')
+    expect(getComputedStyle(panel).pointerEvents).toBe('auto')
+    await waitFor(() =>
+      expect(panel.getBoundingClientRect().right).toBeLessThanOrEqual(
+        window.innerWidth - 14 + 1,
+      ),
+    )
+    expect(toc.contains(document.elementFromPoint(scrollbarX, 300))).toBe(false)
+  })
 })
