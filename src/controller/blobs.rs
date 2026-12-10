@@ -428,8 +428,15 @@ pub(super) async fn upload_blob(
         // it first (FR-BLOB-018).
         Err(BlobCreateError::IdTaken) => match requested_blob(&state, &principal, id).await {
             Ok(RequestedBlob::Replayed(existing)) => upload_response(StatusCode::OK, &existing),
-            // The member made it pending meanwhile: the bytes are its own.
+            // The member made it pending meanwhile: enforce the same referrer
+            // check as the initial pending path (`FR-BLOB-018`).
             Ok(RequestedBlob::Pending(pending)) => {
+                if !blob_referrers(&pending.properties).contains(&document) {
+                    return plain(
+                        StatusCode::BAD_REQUEST,
+                        "Name a document the blob was made for",
+                    );
+                }
                 fill_pending(&state, &principal, &pending, &stored).await
             }
             Ok(RequestedBlob::New) => internal_error(),

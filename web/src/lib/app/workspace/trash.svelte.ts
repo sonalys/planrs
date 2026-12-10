@@ -2,11 +2,14 @@ import { ApiError } from '@/lib/api/client'
 import { isNetworkError } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
 import { forgetPages } from '@/lib/collab/indexDocument'
-import { documentMeta } from '@/lib/api/documentAccess'
 import type { DocumentId } from '@/lib/models/ids'
 import { partSource } from '@/lib/models/page/properties'
 import type { DocumentSummary } from '@/lib/models/types'
-import { createAccessControl } from '@/lib/app/core/access.svelte'
+import {
+  accessState,
+  createAccessControl,
+  freeAccessControlIfUnused,
+} from '@/lib/app/core/access.svelte'
 import { authState, handleUnauthorized } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import {
@@ -47,6 +50,9 @@ class TrashState {
   trashLoading = $state(false)
   trashError = $state('')
   trashGroups = $derived.by(() => {
+    // Track accessControl so trashGroups recomputes when WASM finishes
+    // initializing or rebuildAccessControl() replaces the model.
+    void accessState.accessControl
     const groups = new Map<string, DocumentSummary[]>()
     for (const document of this.trashDocuments) {
       if (!isStandaloneTrashedPage(document)) continue
@@ -59,33 +65,9 @@ class TrashState {
       group.push(document)
       groups.set(key, group)
     }
-    const control = authState.session
-      ? createAccessControl(this.trashDocuments)
-      : null
-    const canEvaluateWrite = authState.isAdmin || control !== null
-    return [...groups.entries()]
-      .map(([key, items]) => {
-        const restorableIds = canEvaluateWrite ? new Set<DocumentId>() : undefined
-        if (restorableIds && authState.session) {
-          for (const item of items) {
-            if (authState.isAdmin) {
-              restorableIds.add(item.id)
-            } else if (control) {
-              try {
-                if (
-                  control.canWriteDocument(
-                    JSON.stringify(documentMeta(item.id, item.properties)),
-                  )
-                ) {
-                  restorableIds.add(item.id)
-                }
-              } catch {
-                // Unresolvable metadata stays read-only.
-              }
-            }
-          }
-        }
-        return {
+    if (groups.size === 0 || !authState.session) {
+      return [...groups.entries()]
+        .map(([key, items]) => ({
           key,
           label: trashFolderLabel(key),
           items: items.toSorted((left, right) =>
@@ -93,10 +75,41 @@ class TrashState {
               documentDisplayTitle(right),
             ),
           ),
-          restorableIds,
-        }
-      })
-      .sort((left, right) => left.label.localeCompare(right.label))
+          restorableIds: undefined,
+        }))
+        .toSorted((left, right) => left.label.localeCompare(right.label))
+    }
+    const control = createAccessControl(this.trashDocuments)
+    try {
+      return [...groups.entries()]
+        .map(([key, items]) => {
+          const restorableIds = control ? new Set<DocumentId>() : undefined
+          if (restorableIds && control) {
+            for (const item of items) {
+              try {
+                if (control.canWriteDocumentById(item.id)) {
+                  restorableIds.add(item.id)
+                }
+              } catch {
+                // Unresolvable metadata stays read-only.
+              }
+            }
+          }
+          return {
+            key,
+            label: trashFolderLabel(key),
+            items: items.toSorted((left, right) =>
+              documentDisplayTitle(left).localeCompare(
+                documentDisplayTitle(right),
+              ),
+            ),
+            restorableIds,
+          }
+        })
+        .toSorted((left, right) => left.label.localeCompare(right.label))
+    } finally {
+      freeAccessControlIfUnused(control)
+    }
   })
 }
 

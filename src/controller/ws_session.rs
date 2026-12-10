@@ -8,7 +8,9 @@ mod writes;
 pub(super) use self::subscribe::{initial_section_values, spawn_subscription_task};
 pub(super) use self::writes::{Persisted, publish_outcome};
 #[cfg(test)]
-pub(super) use self::writes::{persist_update, process_ws_message, write_check_batch};
+pub(super) use self::writes::{
+    evaluate_access_relations, persist_update, process_ws_message, write_check_batch,
+};
 
 use self::subscribe::spawn_access_task;
 use self::writes::handle_ws_command;
@@ -37,7 +39,10 @@ use axum::{
 use bytes::Bytes;
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tracing::Instrument;
@@ -61,12 +66,23 @@ const WRITE_CHECK_WINDOW: Duration = Duration::from_secs(2);
 /// documents left out stay due and go with later writes.
 pub(super) const MAX_WRITE_CHECK_BATCH: usize = 256;
 
+static NEXT_META_REVISION: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn next_meta_revision() -> u64 {
+    NEXT_META_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(super) struct Subscription {
     document_id: DocumentId,
     mode: WsSubscriptionMode,
     can_write: bool,
     deleted: bool,
     last_access_check: Instant,
+    /// When `metas` was last loaded from the repository (distinct from
+    /// `last_access_check`, which relation-only broadcasts also refresh) and a
+    /// monotonic revision breaking ties on coarse clocks.
+    metas_updated_at: Instant,
+    metas_revision: u64,
     /// Document plus its ancestor chain, kept so relation changes can be
     /// re-evaluated in memory without another query per subscription.
     metas: Vec<DocumentMeta>,
@@ -82,12 +98,15 @@ pub(super) struct Subscription {
 impl Subscription {
     #[cfg(test)]
     pub(super) fn for_test(state_through: i64) -> Self {
+        let now = Instant::now();
         Self {
             document_id: DocumentId::new(),
             mode: WsSubscriptionMode::Stream,
             can_write: false,
             deleted: false,
-            last_access_check: Instant::now(),
+            last_access_check: now,
+            metas_updated_at: now,
+            metas_revision: next_meta_revision(),
             metas: Vec::new(),
             task: tokio::spawn(async {}),
             state_through,
@@ -108,6 +127,28 @@ impl Subscription {
             mode,
             can_write,
             last_access_check,
+            metas_updated_at: last_access_check,
+            ..Self::for_test(0)
+        }
+    }
+
+    /// A subscription to `document_id` with cached metadata `metas` captured at
+    /// `metas_updated_at`.
+    #[cfg(test)]
+    pub(super) fn with_metas_for_test(
+        document_id: DocumentId,
+        mode: WsSubscriptionMode,
+        can_write: bool,
+        metas_updated_at: Instant,
+        metas: Vec<DocumentMeta>,
+    ) -> Self {
+        Self {
+            document_id,
+            mode,
+            can_write,
+            last_access_check: metas_updated_at,
+            metas_updated_at,
+            metas,
             ..Self::for_test(0)
         }
     }

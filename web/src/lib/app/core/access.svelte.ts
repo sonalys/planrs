@@ -31,7 +31,6 @@ import {
   documentsState,
   documentSummary,
   isDocumentTrashed,
-  PAGE_CONTENT_TYPE,
 } from './documents.svelte'
 import { showWarning } from './notices.svelte'
 import { offlineState, persistOfflineAccess } from './offline.svelte'
@@ -151,6 +150,19 @@ function sameAccessRelations(
   return true
 }
 
+function sameStringList(
+  left?: readonly string[],
+  right?: readonly string[],
+): boolean {
+  const a = left ?? []
+  const b = right ?? []
+  if (a.length !== b.length) return false
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false
+  }
+  return true
+}
+
 function sameDocumentMetas(
   left: readonly DocumentMetaJson[],
   right: readonly DocumentMetaJson[],
@@ -165,7 +177,8 @@ function sameDocumentMetas(
       a.id !== b.id ||
       a.content_type !== b.content_type ||
       a.folder !== b.folder ||
-      a.parent !== b.parent
+      a.parent !== b.parent ||
+      !sameStringList(a.referrers, b.referrers)
     ) {
       return false
     }
@@ -184,7 +197,9 @@ const referenceAccessCache = new Map<
   WasmAccessControl | null | undefined
 >()
 
-function freeAccessControlIfUnused(control: WasmAccessControl | null): void {
+export function freeAccessControlIfUnused(
+  control: WasmAccessControl | null,
+): void {
   if (!control || typeof control.free !== 'function') return
   if (control === accessState.accessControl) return
   if (control === cachedAccessControl?.control) return
@@ -217,7 +232,10 @@ function getOrCreateSharedAccessControl(
   cachedAccessControl = {
     role,
     relations: relations.map((entry) => ({ ...entry })),
-    metas: metas.map((meta) => ({ ...meta })),
+    metas: metas.map((meta) => ({
+      ...meta,
+      ...(meta.referrers ? { referrers: [...meta.referrers] } : {}),
+    })),
     control: next,
   }
   if (previous && previous !== next) {
@@ -261,7 +279,28 @@ const folderAccessControl = $derived.by(() => {
   )
 })
 
+let referenceRebuildQueued = false
+let referenceRebuildPending = false
+
+/**
+ * Coalesce bursts of on-demand reference metadata resolutions in the same
+ * microtask wave into one WASM access rebuild instead of K sequential full
+ * workspace rebuilds.
+ */
+function scheduleReferenceAccessRebuild(): void {
+  referenceRebuildPending = true
+  if (referenceRebuildQueued) return
+  referenceRebuildQueued = true
+  queueMicrotask(() => {
+    referenceRebuildQueued = false
+    if (!referenceRebuildPending) return
+    referenceRebuildPending = false
+    rebuildAccessControl()
+  })
+}
+
 export function rebuildAccessControl(): void {
+  referenceRebuildPending = false
   invalidateReferenceAccess()
   const previous = accessState.accessControl
   const next = createAccessControl()
@@ -373,9 +412,10 @@ export function applyAccessRelations(relations: AccessRelation[]): void {
   const subject =
     authState.session?.user_id ?? (authState.publicMode ? '*' : '')
   const nextRelations = onHold ? relations : mergeQueuedMutations(relations)
-  const changed =
-    JSON.stringify(accessState.accessRelations) !==
-    JSON.stringify(nextRelations)
+  const changed = !sameAccessRelations(
+    accessState.accessRelations,
+    nextRelations,
+  )
   accessState.accessRelations = nextRelations
   accessState.accessRelationsFetchedAt = Date.now()
   accessState.accessRelationsFetchedFor = subject
@@ -411,6 +451,9 @@ export function cachedWriteAccess(documentId: DocumentId): boolean {
   const control = createAccessControl()
   if (!control) return accessState.pageAccessCache[documentId]?.write ?? true
   try {
+    if (control.hasDocument(summary.id)) {
+      return control.canWriteDocumentById(summary.id)
+    }
     return control.canWriteDocument(
       JSON.stringify(documentMeta(summary.id, summary.properties)),
     )
@@ -468,49 +511,34 @@ function invalidateReferenceAccess(): void {
 
 /**
  * Resolve access for a document that may not be in the cached document list
- * yet (for example a checklist item or a reference target). `undefined`
- * means the WASM core is unavailable, `null` means no metadata was found.
+ * yet (for example a reference target). `undefined` means the WASM core is
+ * unavailable, `null` means no metadata was found.
  */
 function referenceAccessControl(
   id: DocumentId,
-  parentId?: DocumentId,
 ): WasmAccessControl | null | undefined {
   void referenceAccessVersion
-  const key = `${id}|${parentId ?? ''}`
-  if (referenceAccessCache.has(key)) {
-    return referenceAccessCache.get(key)
+  if (referenceAccessCache.has(id)) {
+    return referenceAccessCache.get(id)
   }
-  const resolved = computeReferenceAccessControl(id, parentId)
-  referenceAccessCache.set(key, resolved)
+  const resolved = computeReferenceAccessControl(id)
+  referenceAccessCache.set(id, resolved)
   return resolved
 }
 
 function computeReferenceAccessControl(
   id: DocumentId,
-  parentId?: DocumentId,
 ): WasmAccessControl | null | undefined {
-  const extra: DocumentMetaJson[] = parentId
-    ? [
-        documentMeta(id, {
-          content_type: PAGE_CONTENT_TYPE,
-          parent: parentId,
-        }),
-      ]
-    : []
-  let checkedCurrent: WasmAccessControl | null = null
-  if (!parentId) {
-    const current = accessState.accessControl ?? createAccessControl()
-    if (!current) return undefined
-    checkedCurrent = current
-    try {
-      if (current.hasDocument(id)) return current
-    } catch {
-      return undefined
-    }
+  const current = accessState.accessControl ?? createAccessControl()
+  if (!current) return undefined
+  try {
+    if (current.hasDocument(id)) return current
+  } catch {
+    return undefined
   }
-  const fresh = createAccessControl(undefined, undefined, extra)
+  const fresh = createAccessControl()
   if (!fresh) return undefined
-  if (fresh === checkedCurrent) return null
+  if (fresh === current) return null
   try {
     if (fresh.hasDocument(id)) return fresh
   } catch {
@@ -526,19 +554,13 @@ function computeReferenceAccessControl(
  * is not the same as a denial: the server filters the document list, so a
  * readable page may simply not be loaded yet.
  */
-export function referenceAccess(
-  id: DocumentId,
-  parentId?: DocumentId,
-): ReferenceAccessKind {
-  return referenceAccessKind(referenceAccessControl(id, parentId), id)
+export function referenceAccess(id: DocumentId): ReferenceAccessKind {
+  return referenceAccessKind(referenceAccessControl(id), id)
 }
 
-export function canReadReference(
-  id: DocumentId | null | undefined,
-  parentId?: DocumentId,
-): boolean {
+export function canReadReference(id: DocumentId | null | undefined): boolean {
   if (!id) return false
-  const access = referenceAccess(id, parentId)
+  const access = referenceAccess(id)
   return access === 'readable' || access === 'unavailable'
 }
 
@@ -580,7 +602,7 @@ export function ensureReferenceMetadata(id: DocumentId): void {
           [id]: document,
         }
         failedDocumentRequests.delete(id)
-        rebuildAccessControl()
+        scheduleReferenceAccessRebuild()
         return
       }
       // FR-ACCESS-011: a request that found the network gone is answered
@@ -596,7 +618,7 @@ export function ensureReferenceMetadata(id: DocumentId): void {
         ...accessState.deniedReferenceIds,
         [id]: true,
       }
-      rebuildAccessControl()
+      scheduleReferenceAccessRebuild()
     })
     .catch((error) => {
       if (handleUnauthorized(error)) return
@@ -648,9 +670,8 @@ export function referenceOfflineUnavailable(id: DocumentId): boolean {
  */
 export function referenceReadState(
   id: DocumentId,
-  parentId?: DocumentId,
 ): 'readable' | 'offline' | 'unreadable' {
-  const access = referenceAccess(id, parentId)
+  const access = referenceAccess(id)
   if (access === 'readable' || access === 'unavailable') return 'readable'
   return referenceVisible(id, access).offline ? 'offline' : 'unreadable'
 }
@@ -667,12 +688,10 @@ export function tableDocumentReadable(id: DocumentId): boolean {
   return visible
 }
 
-export function canWriteReference(
-  id: DocumentId | null | undefined,
-  parentId?: DocumentId,
-): boolean {
+export function canWriteReference(id: DocumentId | null | undefined): boolean {
   if (!id) return false
-  const control = referenceAccessControl(id, parentId)
+  if (isDocumentTrashed(id)) return false
+  const control = referenceAccessControl(id)
   if (control === undefined || control === null) return accessState.pageCanWrite
   try {
     return control.canWriteDocumentById(id)
@@ -716,6 +735,7 @@ export function filterReadableDocuments(
     return filterReadableSourceDocuments(source, {
       role: authState.session?.role,
       relations: accessState.accessRelations,
+      relationsLoaded: accessState.accessRelationsFetchedAt > 0,
       isGuest: authState.isGuest,
       control,
     })

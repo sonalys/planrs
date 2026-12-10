@@ -504,19 +504,17 @@ impl GraphqlQuery {
         id: String,
     ) -> FieldResult<GraphqlDocumentActivity> {
         let document_id = graphql_document_id(&id)?;
-        match document_access_by_id(&context.state, &context.principal, document_id).await {
-            Ok(Some(access)) if access.can_read() => {}
+        let summary = match super::access::document_with_access(
+            &context.state,
+            &context.principal,
+            document_id,
+        )
+        .await
+        {
+            Ok(Some((summary, access))) if access.can_read() => summary,
             Ok(Some(_) | None) => return Err(graphql_not_found()),
             Err(error) => return Err(graphql_repository_error(error)),
-        }
-        let summary = context
-            .state
-            .dependencies
-            .document_repository
-            .get_document_summary(document_id)
-            .await
-            .map_err(graphql_repository_error)?
-            .ok_or_else(graphql_not_found)?;
+        };
         let activity = context
             .state
             .dependencies
@@ -781,34 +779,61 @@ impl GraphqlMutation {
         changes: Vec<RelationChangeInput>,
     ) -> FieldResult<bool> {
         let backend = graphql_backend(context);
+        let mut affected_subjects = Vec::new();
+        let mut seen_subjects = HashSet::new();
+        let mut outcome: FieldResult<bool> = Ok(true);
         for change in changes {
-            let subject_id = SubjectId::parse(&change.subject_id)
-                .map_err(|_| graphql_message("Invalid user id"))?;
-            match change.relation.as_deref().filter(|value| !value.is_empty()) {
+            let Ok(subject_id) = SubjectId::parse(&change.subject_id) else {
+                outcome = Err(graphql_message("Invalid user id"));
+                break;
+            };
+            let result = match change.relation.as_deref().filter(|value| !value.is_empty()) {
                 Some(relation) => {
                     backend
-                        .set_relation(SetRelationInput {
+                        .set_relation_quiet(SetRelationInput {
                             subject_id,
                             object_type: change.object_type,
                             object_id: change.object_id.into(),
                             relation: relation.to_string(),
                         })
                         .await
-                        .map_err(graphql_error)?;
                 }
                 None => {
                     backend
-                        .delete_relation(DeleteRelationInput {
+                        .delete_relation_quiet(DeleteRelationInput {
                             subject_id,
                             object_type: change.object_type,
                             object_id: change.object_id.into(),
                         })
                         .await
-                        .map_err(graphql_error)?;
+                }
+            };
+            match result {
+                Ok(subjects) => {
+                    for subject in subjects {
+                        if seen_subjects.insert(subject.clone()) {
+                            affected_subjects.push(subject);
+                        }
+                    }
+                }
+                Err(error) => {
+                    outcome = Err(graphql_error(error));
+                    break;
                 }
             }
         }
-        Ok(true)
+        // Coalesce broadcasts to once per unique affected subject, including
+        // subjects whose edits already persisted before a later error.
+        for subject in affected_subjects {
+            if let Err(error) = super::events::publish_subject_relations(&context.state, &subject)
+                .await
+                .map_err(|error| graphql_message(error.into_client_message()))
+                && outcome.is_ok()
+            {
+                outcome = Err(error);
+            }
+        }
+        outcome
     }
 }
 

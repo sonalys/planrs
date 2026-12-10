@@ -3,7 +3,6 @@ import type { JSONContent } from '@tiptap/core'
 import { readPageState } from '@/lib/api/documentSockets'
 import { parseSnapshot } from '@/lib/api/wasm'
 import {
-  canReadReference,
   ensureReferenceMetadata,
   referenceAccess,
   referenceVisible,
@@ -102,26 +101,20 @@ async function readDocumentValues(
 }
 
 /**
- * Whether a preview may read a document. A checklist's list is read as a part
- * of the page it belongs to, and its entries as a part of the list. A row's
- * cell or a canvas object can point at any page, so it is judged by its own
- * metadata, never with the source page as a made-up parent; an unknown one is
+ * Whether a preview may read a document. A row's cell or a canvas object can
+ * point at any page, so it is judged by its own metadata; an unknown one is
  * asked for and stays hidden until the answer comes (as table cells are,
  * `syncTableData`).
  */
-function previewAccess(
-  id: DocumentId,
-  parentId?: DocumentId,
-): 'readable' | 'offline' | 'hidden' {
-  if (parentId) return canReadReference(id, parentId) ? 'readable' : 'hidden'
+function previewAccess(id: DocumentId): 'readable' | 'offline' | 'hidden' {
   const { visible, request, offline } = referenceVisible(id, referenceAccess(id))
   if (request) ensureReferenceMetadata(id)
   // FR-ACCESS-012: unknown while offline is not available offline.
   return visible ? 'readable' : offline ? 'offline' : 'hidden'
 }
 
-function previewReadable(id: DocumentId, parentId?: DocumentId): boolean {
-  return previewAccess(id, parentId) === 'readable'
+function previewReadable(id: DocumentId): boolean {
+  return previewAccess(id) === 'readable'
 }
 
 /**
@@ -129,11 +122,8 @@ function previewReadable(id: DocumentId, parentId?: DocumentId): boolean {
  * it. Reads are shared and kept for a while, so every preview of a session
  * that shows the same document reads it once.
  */
-function previewDocument(
-  id: DocumentId,
-  parentId?: DocumentId,
-): Promise<DocumentValues | null> {
-  if (!previewReadable(id, parentId)) return Promise.resolve(null)
+function previewDocument(id: DocumentId): Promise<DocumentValues | null> {
+  if (!previewReadable(id)) return Promise.resolve(null)
   const now = Date.now()
   const cached = documents.get(id)
   if (cached && now - cached.at < PREVIEW_TTL_MS) return cached.values

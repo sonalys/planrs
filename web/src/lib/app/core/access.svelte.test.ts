@@ -17,7 +17,9 @@ interface FakeControl {
   free: ReturnType<typeof vi.fn>
   canCreateFolder: ReturnType<typeof vi.fn>
   canReadDocument: ReturnType<typeof vi.fn>
+  canReadDocumentById: ReturnType<typeof vi.fn>
   canWriteDocument: ReturnType<typeof vi.fn>
+  canWriteDocumentById: ReturnType<typeof vi.fn>
   hasDocument: ReturnType<typeof vi.fn>
   isAdmin: ReturnType<typeof vi.fn>
 }
@@ -48,7 +50,15 @@ const createDocumentAccessControlMock = vi.fn(
         if (control.freed) throw new Error('use after free')
         return true
       }),
+      canReadDocumentById: vi.fn(() => {
+        if (control.freed) throw new Error('use after free')
+        return true
+      }),
       canWriteDocument: vi.fn(() => {
+        if (control.freed) throw new Error('use after free')
+        return true
+      }),
+      canWriteDocumentById: vi.fn(() => {
         if (control.freed) throw new Error('use after free')
         return true
       }),
@@ -77,10 +87,15 @@ vi.mock('@/lib/api/documentAccess', async (importOriginal) => ({
 
 const {
   accessState,
+  cachedWriteAccess,
   canCreateFolderKey,
+  canWriteReference,
   createAccessControl,
+  ensureReferenceMetadata,
   rebuildAccessControl,
 } = await import('./access.svelte')
+const { authState } = await import('./auth.svelte')
+const { connectionState, workspace } = await import('./connection.svelte')
 const { documentsState } = await import('./documents.svelte')
 const { offlineState } = await import('./offline.svelte')
 
@@ -230,5 +245,86 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
     expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(2)
     expect(firstBuilt?.free).toHaveBeenCalledTimes(1)
     expect(accessState.accessControl).toBe(createdControls[1])
+  })
+
+  // FR-BLOB-022
+  it('rebuilds when a blob document changes referrers', () => {
+    const blobId = newDocumentId()
+    const refA = newDocumentId()
+    const refB = newDocumentId()
+    documentsState.documents = [
+      makeSummary(blobId, { content_type: 'blob', referrers: [refA] }),
+    ]
+    rebuildAccessControl()
+    expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(1)
+
+    // Same referrers keeps the shared instance.
+    documentsState.documents = [
+      makeSummary(blobId, { content_type: 'blob', referrers: [refA] }),
+    ]
+    rebuildAccessControl()
+    expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(1)
+
+    // Changing blob referrers invalidates the cache and rebuilds.
+    documentsState.documents = [
+      makeSummary(blobId, { content_type: 'blob', referrers: [refA, refB] }),
+    ]
+    rebuildAccessControl()
+    expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(2)
+  })
+
+  // FR-TRASH-001
+  it('denies canWriteReference for trashed documents and uses canWriteDocumentById in cachedWriteAccess', () => {
+    const docId = newDocumentId()
+    documentsState.documents = [
+      makeSummary(docId, { content_type: 'page', folder: folderA }),
+    ]
+    documentsState.documentDeletedAt = {}
+    rebuildAccessControl()
+    const built = createdControls.at(-1)
+    expect(built).toBeDefined()
+
+    expect(cachedWriteAccess(docId)).toBe(true)
+    expect(built?.canWriteDocumentById).toHaveBeenCalledWith(docId)
+    expect(built?.canWriteDocument).not.toHaveBeenCalled()
+    expect(canWriteReference(docId)).toBe(true)
+
+    documentsState.documentDeletedAt = { [docId]: '2026-12-09T00:00:00Z' }
+    expect(canWriteReference(docId)).toBe(false)
+    expect(cachedWriteAccess(docId)).toBe(false)
+    documentsState.documentDeletedAt = {}
+  })
+
+  // NFR-WS-004
+  it('coalesces concurrent ensureReferenceMetadata completions into one WASM rebuild', async () => {
+    const ids = Array.from({ length: 5 }, () => newDocumentId())
+    authState.session = {
+      user_id: '0190a000-0000-7000-8000-00000000b001' as never,
+      username: 'alice',
+      role: 'member',
+    }
+    connectionState.networkOnline = true
+    const lookupSpy = vi
+      .spyOn(workspace, 'lookupDocument')
+      .mockImplementation(async (id) => ({
+        document: makeSummary(id, { content_type: 'page', folder: folderA }),
+        fromServer: true,
+      }))
+
+    try {
+      for (const id of ids) {
+        ensureReferenceMetadata(id)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(lookupSpy).toHaveBeenCalledTimes(5)
+      expect(createDocumentAccessControlMock).toHaveBeenCalledTimes(1)
+      for (const id of ids) {
+        expect(accessState.hydratedDocuments[id]?.id).toBe(id)
+      }
+    } finally {
+      lookupSpy.mockRestore()
+      authState.session = null
+    }
   })
 })

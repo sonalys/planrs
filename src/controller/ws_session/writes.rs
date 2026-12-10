@@ -2,13 +2,16 @@
 
 use super::{MAX_WRITE_CHECK_BATCH, Subscription, WsSession};
 use crate::{
-    auth::{AccessControl, AccessLevel, AccessRelation},
+    auth::{AccessControl, AccessLevel, AccessRelation, DocumentMeta},
     controller::{
         access::{
             AccessPrincipal, document_access_context, document_access_contexts, effective_access,
         },
         error::HandlerError,
-        events::{PublishedUpdate, publish_awareness, publish_awareness_request, publish_update},
+        events::{
+            PublishedUpdate, publish_awareness, publish_awareness_request, publish_update,
+            release_awareness,
+        },
         router::AppState,
         ws_protocol::{
             FrameWriter, UpdateRefusal, WsClientMessage, WsReply, WsServerMessage,
@@ -17,10 +20,14 @@ use crate::{
         },
     },
     crdt::PROPERTIES_SECTION,
-    ports::repository::{DocumentCommand, DocumentId, RepositoryResult, UpdateOutcome, UserId},
+    ports::repository::{DocumentCommand, DocumentId, UpdateOutcome, UserId},
 };
 use axum::extract::ws::WebSocket;
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Instant,
+};
 
 impl WsSession<'_> {
     pub(super) async fn handle_update(
@@ -48,7 +55,7 @@ impl WsSession<'_> {
         // refused as invalid when stored.
         let update_id = crate::crdt::update_id(&update)
             .unwrap_or_else(|_| crate::crdt::update_hash_id(&update));
-        match self.store_update(document_id, &update).await {
+        match self.store_update(socket, document_id, &update).await {
             Ok(id) => send_ws_message(
                 socket,
                 &WsServerMessage::UpdateAck {
@@ -69,6 +76,7 @@ impl WsSession<'_> {
     /// or the newest one when it added nothing (FR-COLLAB-020).
     async fn store_update(
         &mut self,
+        socket: &mut WebSocket,
         document_id: DocumentId,
         update: &[u8],
     ) -> Result<i64, UpdateRefusal> {
@@ -84,6 +92,8 @@ impl WsSession<'_> {
             (true, None) => return Err(UpdateRefusal::for_now("Authentication required")),
             (true, Some(actor_id)) => match revalidate_write_access(
                 self.state,
+                socket,
+                self.session_id,
                 self.principal,
                 document_id,
                 self.subscriptions,
@@ -92,7 +102,7 @@ impl WsSession<'_> {
             {
                 Ok(true) => actor_id,
                 Ok(false) => return Err(UpdateRefusal::of_update("Forbidden")),
-                Err(error) => return Err(UpdateRefusal::from_error(error.into())),
+                Err(error) => return Err(UpdateRefusal::from_error(error)),
             },
         };
         let outcome = persist_update(self.state, document_id, actor_id, update)
@@ -120,11 +130,32 @@ pub(super) async fn handle_ws_command(
             .to_string()
             .into());
     }
+    if matches!(message, WsClientMessage::GetSection { .. }) {
+        // FR-ACCESS-006: revalidate read access before serving section data.
+        revalidate_document_access(state, socket, principal, subscriptions, document_id).await?;
+        if !subscriptions
+            .values()
+            .any(|subscription| subscription.document_id == document_id)
+        {
+            release_awareness(state, session_id, document_id);
+            return Ok(());
+        }
+    }
     let is_write = matches!(
         message,
         WsClientMessage::DefineShape { .. } | WsClientMessage::SetSection { .. }
     );
-    if is_write && !revalidate_write_access(state, principal, document_id, subscriptions).await? {
+    if is_write
+        && !revalidate_write_access(
+            state,
+            socket,
+            session_id,
+            principal,
+            document_id,
+            subscriptions,
+        )
+        .await?
+    {
         return Err("Forbidden".to_string().into());
     }
     match process_ws_message(state, session_id, document_id, message, actor_id, is_write).await? {
@@ -135,10 +166,12 @@ pub(super) async fn handle_ws_command(
 
 async fn revalidate_write_access(
     state: &AppState,
+    socket: &mut WebSocket,
+    session_id: &str,
     principal: &AccessPrincipal,
     document_id: DocumentId,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
-) -> RepositoryResult<bool> {
+) -> Result<bool, HandlerError> {
     let now = Instant::now();
     {
         let writable = subscriptions
@@ -160,29 +193,69 @@ async fn revalidate_write_access(
     // across a page's entries and rows costs one check per window, not one
     // per document.
     let due = write_check_batch(subscriptions, document_id, now);
+    let due_set: HashSet<DocumentId> = due.iter().copied().collect();
     let summaries = state
         .dependencies
         .document_repository
         .get_document_summaries(&due)
         .await?;
     let (control, chains) = document_access_contexts(state, principal, &summaries).await?;
-    let mut writable: HashMap<DocumentId, bool> = due.iter().map(|id| (*id, false)).collect();
-    for (summary, chain) in summaries.iter().zip(&chains) {
-        let access = effective_access(
-            principal,
-            control.document_access(&chain[0]),
-            summary.deleted_at.is_some(),
-        );
-        writable.insert(summary.id, access.can_write());
-    }
-    let checked = Instant::now();
-    for subscription in subscriptions.values_mut() {
-        if let Some(can_write) = writable.get(&subscription.document_id) {
-            subscription.can_write = *can_write;
-            subscription.last_access_check = checked;
+    let mut alive: HashMap<DocumentId, (bool, bool, Vec<DocumentMeta>)> =
+        HashMap::with_capacity(summaries.len());
+    for (summary, chain) in summaries.iter().zip(chains) {
+        let deleted = summary.deleted_at.is_some();
+        let access = effective_access(principal, control.document_access(&chain[0]), deleted);
+        if access.can_read() {
+            alive.insert(summary.id, (access.can_write(), deleted, chain));
         }
     }
-    Ok(writable.get(&document_id).copied().unwrap_or(false))
+    let checked = Instant::now();
+    let revision = super::next_meta_revision();
+    let mut revoked_keys = Vec::new();
+    for (key, subscription) in subscriptions.iter_mut() {
+        if !due_set.contains(&subscription.document_id) {
+            continue;
+        }
+        if let Some((can_write, deleted, metas)) = alive.get(&subscription.document_id) {
+            subscription.can_write = *can_write;
+            subscription.deleted = *deleted;
+            subscription.metas.clone_from(metas);
+            subscription.last_access_check = checked;
+            subscription.metas_updated_at = checked;
+            subscription.metas_revision = revision;
+        } else {
+            revoked_keys.push(key.clone());
+        }
+    }
+    if !revoked_keys.is_empty() {
+        let mut writer = FrameWriter::new();
+        let mut revoked_docs = HashSet::new();
+        for key in revoked_keys {
+            if let Some(subscription) = subscriptions.remove(&key) {
+                subscription.task.abort();
+                if revoked_docs.insert(subscription.document_id) {
+                    writer.message(&WsServerMessage::Error {
+                        document_id: Some(subscription.document_id),
+                        message: "Document not found".to_string(),
+                    })?;
+                }
+            }
+        }
+        for revoked_id in revoked_docs {
+            if !subscriptions
+                .values()
+                .any(|subscription| subscription.document_id == revoked_id)
+            {
+                release_awareness(state, session_id, revoked_id);
+            }
+        }
+        if !writer.is_empty() {
+            send_frame(socket, writer.finish()).await?;
+        }
+    }
+    Ok(alive
+        .get(&document_id)
+        .is_some_and(|(can_write, _, _)| *can_write))
 }
 
 /// The documents one write check covers (FR-COLLAB-004, NFR-WS-005): the
@@ -220,6 +293,86 @@ pub(in crate::controller) fn write_check_batch(
         .collect()
 }
 
+/// Selects the freshest cached `DocumentMeta` per document across all active
+/// subscriptions deterministically so `apply_access_relations` never depends on
+/// `HashMap` iteration order or unions divergent snapshots of the same document.
+fn freshest_subscription_metas(
+    subscriptions: &HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+) -> Vec<DocumentMeta> {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct MetaRank {
+        updated_at: Instant,
+        revision: u64,
+        is_root: bool,
+        subscription_doc: uuid::Uuid,
+    }
+
+    let mut all_metas: HashMap<DocumentId, (MetaRank, DocumentMeta)> = HashMap::new();
+    for subscription in subscriptions.values() {
+        for (index, meta) in subscription.metas.iter().enumerate() {
+            let rank = MetaRank {
+                updated_at: subscription.metas_updated_at,
+                revision: subscription.metas_revision,
+                is_root: index == 0,
+                subscription_doc: subscription.document_id.as_uuid(),
+            };
+            match all_metas.entry(meta.id) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert((rank, meta.clone()));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if rank > slot.get().0 {
+                        slot.insert((rank, meta.clone()));
+                    }
+                }
+            }
+        }
+    }
+    all_metas.into_values().map(|(_, meta)| meta).collect()
+}
+
+/// Re-evaluates all open subscriptions in memory against a fresh relation
+/// snapshot using one shared `AccessControl` (`O(S + R)`). Returns the keys
+/// whose read access was revoked.
+pub(in crate::controller) fn evaluate_access_relations(
+    principal: &AccessPrincipal,
+    subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    relations: &[AccessRelation],
+) -> Vec<(DocumentId, WsSubscriptionMode)> {
+    let mut revoked = Vec::new();
+    if subscriptions.is_empty() {
+        return revoked;
+    }
+    // Build one `AccessControl` over the freshest cached metadata per document
+    // and evaluate via `document_access_by_id` so `document_context` never
+    // unions a newer snapshot with an older cached copy in `MemoryStore`.
+    let control = AccessControl::new(
+        principal.role,
+        relations.to_vec(),
+        freshest_subscription_metas(subscriptions),
+    );
+    let checked = Instant::now();
+    for (key, subscription) in subscriptions.iter_mut() {
+        let access = subscription
+            .metas
+            .first()
+            .map_or(AccessLevel::None, |meta| {
+                effective_access(
+                    principal,
+                    control.document_access_by_id(meta.id),
+                    subscription.deleted,
+                )
+            });
+        if access.can_read() {
+            subscription.can_write = access.can_write();
+            subscription.last_access_check = checked;
+        } else {
+            revoked.push(key.clone());
+        }
+    }
+    revoked
+}
+
 /// Applies a fresh relation snapshot to every open subscription on this
 /// connection. The metadata captured at subscribe time makes this an in-memory
 /// decision, so a grant/revoke costs no database queries per socket.
@@ -229,30 +382,7 @@ pub(super) async fn apply_access_relations(
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     relations: Vec<AccessRelation>,
 ) -> Result<(), String> {
-    let mut revoked = Vec::new();
-    for (key, subscription) in subscriptions.iter_mut() {
-        let control = AccessControl::new(
-            principal.role,
-            relations.clone(),
-            subscription.metas.clone(),
-        );
-        let access = subscription
-            .metas
-            .first()
-            .map_or(AccessLevel::None, |meta| {
-                effective_access(
-                    principal,
-                    control.document_access(meta),
-                    subscription.deleted,
-                )
-            });
-        if access.can_read() {
-            subscription.can_write = access.can_write();
-            subscription.last_access_check = Instant::now();
-        } else {
-            revoked.push(key.clone());
-        }
-    }
+    let revoked = evaluate_access_relations(principal, subscriptions, &relations);
     let mut writer = FrameWriter::new();
     for key in revoked {
         if let Some(subscription) = subscriptions.remove(&key) {
@@ -310,12 +440,16 @@ pub(super) async fn revalidate_document_access(
         send_error(socket, Some(document_id), "Document not found".to_string()).await?;
         return Ok(());
     }
+    let checked = Instant::now();
+    let revision = super::next_meta_revision();
     for key in keys {
         if let Some(subscription) = subscriptions.get_mut(&key) {
             subscription.metas.clone_from(&metas);
             subscription.can_write = access.can_write();
             subscription.deleted = deleted;
-            subscription.last_access_check = Instant::now();
+            subscription.last_access_check = checked;
+            subscription.metas_updated_at = checked;
+            subscription.metas_revision = revision;
         }
     }
     Ok(())

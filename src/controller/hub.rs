@@ -63,6 +63,14 @@ impl<K: Eq + Hash, T: Clone> Topics<K, T> {
             .subscribe()
     }
 
+    /// Whether any active receiver is currently subscribed to `key`.
+    pub(super) fn has_listeners(&self, key: &K) -> bool {
+        self.lock()
+            .channels
+            .get(key)
+            .is_some_and(|sender| sender.receiver_count() > 0)
+    }
+
     /// Delivers `value` to the current listeners of `key`, if there are any.
     pub(super) fn publish(&self, key: &K, value: T) {
         let mut inner = self.lock();

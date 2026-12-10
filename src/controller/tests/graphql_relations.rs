@@ -1292,3 +1292,233 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
         json!("viewer")
     );
 }
+
+// FR-WORKSPACE-005, FR-WORKSPACE-007, FR-GRAPHQL-005: folder relation keys are
+// trimmed before storage and lookup, malformed/empty/over-deep keys are
+// rejected across set, delete, and read operations.
+#[tokio::test]
+async fn folder_relation_keys_are_normalized_and_validated() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let member_id = UserId::new();
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+
+    // Slashed folder key is stored trimmed and visible under canonical lookup.
+    let slashed = format!("/{PROJECTS_FOLDER}/");
+    backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(member_id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(&slashed),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        state
+            .dependencies
+            .access_repository
+            .get_relation(&SubjectId::user(member_id), "folder", PROJECTS_FOLDER)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("viewer")
+    );
+    assert!(
+        state
+            .dependencies
+            .access_repository
+            .get_relation(&SubjectId::user(member_id), "folder", &slashed)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // `object_relations` and `folder_relations` find the grant using either
+    // canonical or slashed spelling.
+    let via_canonical = backend
+        .object_relations("folder", PROJECTS_FOLDER)
+        .await
+        .unwrap();
+    let via_slashed = backend.object_relations("folder", &slashed).await.unwrap();
+    let via_chain = backend
+        .folder_relations(std::slice::from_ref(&slashed))
+        .await
+        .unwrap();
+    assert_eq!(via_canonical.len(), 1);
+    assert_eq!(via_slashed.len(), 1);
+    assert_eq!(via_chain.len(), 1);
+    assert_eq!(via_canonical[0].object_id.as_str(), PROJECTS_FOLDER);
+
+    // `delete_relation` normalizes folder keys and rejects invalid/empty ones.
+    backend
+        .delete_relation(DeleteRelationInput {
+            subject_id: SubjectId::user(member_id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(&slashed),
+        })
+        .await
+        .unwrap();
+    assert!(
+        state
+            .dependencies
+            .access_repository
+            .get_relation(&SubjectId::user(member_id), "folder", PROJECTS_FOLDER)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let mut deep_segments = vec![WORKSPACE_FOLDER.to_string()];
+    for _ in 0..crate::auth::MAX_ANCESTORS {
+        deep_segments.push(DocumentId::new().to_string());
+    }
+    let too_deep = deep_segments.join("/");
+    for bad in ["", "   ", "workspace/projects", &too_deep] {
+        assert!(matches!(
+            backend
+                .delete_relation(DeleteRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder(bad),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+        assert!(matches!(
+            backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder(bad),
+                    relation: "viewer".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+    }
+    assert!(matches!(
+        backend.folder_relations(&[too_deep]).await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+}
+
+// FR-GRAPHQL-050, FR-ACCESS-006: `applyRelationChanges` coalesces subject
+// broadcasts and role relation updates skip offline users without listeners.
+#[tokio::test]
+async fn relation_broadcasts_coalesce_and_skip_offline_role_members() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (_offline_id, _) = server.session("charlie", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let doc1 = server
+        .document(json!({ "content_type": "page", "folder": PROJECTS_FOLDER }))
+        .await;
+    let doc2 = server
+        .document(json!({ "content_type": "page", "folder": PROJECTS_FOLDER }))
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+
+    let admin_caller = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "admin".to_string(),
+        role: "admin".to_string(),
+    }));
+    let before_reads = server.access.subject_reads();
+    let response = graphql_call(
+        &server.state,
+        admin_caller.clone(),
+        format!(
+            "mutation {{ applyRelationChanges(changes: [\
+                {{subjectId: \"{bob_id}\", objectType: \"document\", objectId: \"{}\", relation: \"viewer\"}},\
+                {{subjectId: \"{bob_id}\", objectType: \"document\", objectId: \"{}\", relation: \"editor\"}}\
+            ]) }}",
+            doc1.id, doc2.id
+        ),
+    )
+    .await;
+    assert_eq!(response["data"]["applyRelationChanges"], json!(true));
+    // Two changes for Bob produce one coalesced `access_changed` snapshot.
+    let snapshot = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(snapshot["relations"].as_array().unwrap().len(), 2);
+    assert_eq!(server.access.subject_reads() - before_reads, 1);
+
+    // A role grant queries grants once for connected role members (skipping
+    // offline Charlie).
+    let before_role_reads = server.access.subject_reads();
+    let response = graphql_call(
+        &server.state,
+        admin_caller,
+        format!(
+            "mutation {{ setRelation(subjectId: \"role:member\", objectType: \"folder\", objectId: \"{PROJECTS_FOLDER}\", relation: \"viewer\") }}"
+        ),
+    )
+    .await;
+    assert_eq!(response["data"]["setRelation"], json!(true));
+    let role_snapshot = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(role_snapshot["relations"].as_array().unwrap().len(), 3);
+    assert_eq!(server.access.subject_reads() - before_role_reads, 1);
+}
+
+// FR-ACCESS-003, FR-GRAPHQL-004: atomic repository operations prevent demoting
+// or deleting an owner and return the previous owner on transfer.
+#[tokio::test]
+async fn atomic_owner_protection_blocks_demotion_and_deletion() {
+    let state = test_state();
+    let owner = SubjectId::user(UserId::new());
+    let next_owner = SubjectId::user(UserId::new());
+    let doc_id = DocumentId::new().to_string();
+    let repo = state.dependencies.access_repository.as_ref();
+
+    repo.set_relation(&owner, "document", &doc_id, "owner")
+        .await
+        .unwrap();
+    assert!(
+        !repo
+            .set_non_owner_relation(&owner, "document", &doc_id, "viewer")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        repo.delete_non_owner_relation(&owner, "document", &doc_id)
+            .await
+            .unwrap(),
+        crate::ports::repository::DeleteRelationOutcome::ProtectedOwner
+    );
+    assert_eq!(
+        repo.get_relation(&owner, "document", &doc_id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("owner")
+    );
+
+    let previous = repo
+        .transfer_owner("document", &doc_id, &next_owner)
+        .await
+        .unwrap();
+    assert_eq!(previous, vec![owner.clone()]);
+    assert!(
+        repo.set_non_owner_relation(&owner, "document", &doc_id, "viewer")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        repo.delete_non_owner_relation(&owner, "document", &doc_id)
+            .await
+            .unwrap(),
+        crate::ports::repository::DeleteRelationOutcome::Deleted
+    );
+    assert_eq!(
+        repo.delete_non_owner_relation(&owner, "document", &doc_id)
+            .await
+            .unwrap(),
+        crate::ports::repository::DeleteRelationOutcome::NotFound
+    );
+}

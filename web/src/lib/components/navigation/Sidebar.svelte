@@ -560,7 +560,7 @@
                         </span>
                       </button>
                       <!-- FR-SIDEBAR-084: restore shows only with write access. -->
-                      {#if isAdmin || (group.restorableIds ? group.restorableIds.has(page.id) : canWriteReference(page.id))}
+                      {#if group.restorableIds ? group.restorableIds.has(page.id) : isAdmin || canWriteReference(page.id)}
                         <button
                           type="button"
                           class="tree-action trash-restore"

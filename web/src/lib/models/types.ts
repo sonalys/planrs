@@ -206,13 +206,21 @@ export interface UserMentionEntry {
 }
 
 export type AccessGrant = 'viewer' | 'editor' | 'owner'
+type SystemGrant = 'admin' | 'member'
 
-export interface AccessRelation {
-  subject_id: SubjectId
-  object_type: 'document' | 'folder'
-  object_id: DocumentId | FolderKey
-  relation: AccessGrant
-}
+export type AccessRelation =
+  | {
+      subject_id: SubjectId
+      object_type: 'document' | 'folder'
+      object_id: DocumentId | FolderKey
+      relation: AccessGrant
+    }
+  | {
+      subject_id: SubjectId
+      object_type: 'system'
+      object_id: string
+      relation: SystemGrant
+    }
 
 export interface InheritedAccess {
   subject_id: SubjectId

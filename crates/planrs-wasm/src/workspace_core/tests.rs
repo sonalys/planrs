@@ -531,3 +531,155 @@ fn a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it() {
         .unwrap();
     assert_eq!(row(&core, table_row)["Done"], json!(true));
 }
+
+// FR-ACCESS-016: offline fallback preserves `system:workspace` admin grants
+// across `import_workspace`, local GraphQL `relations`, and snapshot restore.
+#[test]
+fn core_preserves_system_workspace_relations_across_import_query_and_restore() {
+    let mut core = WorkspaceCore::new();
+    let page = DocumentId::new();
+    let documents = vec![document(page, "page")];
+    let admin_role = SubjectId::parse("role:admin").unwrap();
+    let relations = vec![
+        ApiAccessRelation {
+            subject_id: admin_role,
+            object_type: "system".to_string(),
+            object_id: "workspace".into(),
+            relation: "admin".to_string(),
+        },
+        ApiAccessRelation {
+            subject_id: SubjectId::user(UserId::new()),
+            object_type: "document".to_string(),
+            object_id: page.to_string().into(),
+            relation: "viewer".to_string(),
+        },
+    ];
+
+    core.import_workspace(
+        &serde_json::to_string(&documents).unwrap(),
+        &serde_json::to_string(&relations).unwrap(),
+        "admin",
+        "[]",
+    )
+    .unwrap();
+
+    let query = "{ relations { subjectId objectType objectId relation } }";
+    let listed = core.execute(query, "");
+    assert!(listed.contains("\"subjectId\":\"role:admin\""), "{listed}");
+    assert!(listed.contains("\"objectType\":\"system\""), "{listed}");
+    assert!(listed.contains("\"objectId\":\"workspace\""), "{listed}");
+    assert!(listed.contains("\"relation\":\"admin\""), "{listed}");
+    assert!(core.can_create_folder(ROOT_FOLDER));
+
+    let snapshot = core.snapshot().unwrap();
+    let mut restored = WorkspaceCore::new();
+    assert!(restored.restore(&snapshot));
+    let restored_listed = restored.execute(query, "");
+    assert!(
+        restored_listed.contains("\"objectType\":\"system\""),
+        "{restored_listed}"
+    );
+    assert!(
+        restored_listed.contains("\"objectId\":\"workspace\""),
+        "{restored_listed}"
+    );
+    assert!(
+        restored_listed.contains("\"relation\":\"admin\""),
+        "{restored_listed}"
+    );
+    assert!(restored.can_create_folder(ROOT_FOLDER));
+}
+
+// FR-TRASH-001, FR-TRASH-005: trashed documents are read-only for
+// authenticated readers and completely unreadable (including via blob
+// referrers) for public principals, both after import and after restore.
+#[test]
+fn trashed_documents_follow_server_effective_access_semantics() {
+    let page = DocumentId::new();
+    let blob = DocumentId::new();
+    let mut trashed_page = document(page, "page");
+    trashed_page.deleted_at = Some("2026-12-01T00:00:00Z".to_string());
+    let mut blob_doc = document(blob, "blob");
+    blob_doc.properties["referrers"] = json!([page.to_string()]);
+    blob_doc
+        .properties
+        .as_object_mut()
+        .unwrap()
+        .remove("folder");
+
+    // Authenticated editor: trashed page is readable, never writable.
+    let mut member_core = WorkspaceCore::new();
+    let member_relations = vec![ApiAccessRelation {
+        subject_id: SubjectId::user(UserId::new()),
+        object_type: "folder".to_string(),
+        object_id: ROOT_FOLDER.into(),
+        relation: "editor".to_string(),
+    }];
+    member_core
+        .import_workspace(
+            &serde_json::to_string(&[trashed_page.clone(), blob_doc.clone()]).unwrap(),
+            &serde_json::to_string(&member_relations).unwrap(),
+            "member",
+            "[]",
+        )
+        .unwrap();
+    assert!(member_core.can_read(&page.to_string()));
+    assert!(!member_core.can_write(&page.to_string()));
+
+    let snapshot = member_core.snapshot().unwrap();
+    let mut restored_member = WorkspaceCore::new();
+    assert!(restored_member.restore(&snapshot));
+    assert!(restored_member.can_read(&page.to_string()));
+    assert!(!restored_member.can_write(&page.to_string()));
+
+    // Public principal: trashed page and any blob referenced only by it are unreadable.
+    let mut public_core = WorkspaceCore::new();
+    let public_relations = vec![ApiAccessRelation {
+        subject_id: SubjectId::public(),
+        object_type: "document".to_string(),
+        object_id: page.to_string().into(),
+        relation: "viewer".to_string(),
+    }];
+    public_core
+        .import_workspace(
+            &serde_json::to_string(&[trashed_page, blob_doc]).unwrap(),
+            &serde_json::to_string(&public_relations).unwrap(),
+            "public",
+            "[]",
+        )
+        .unwrap();
+    assert!(!public_core.can_read(&page.to_string()));
+    assert!(!public_core.can_write(&page.to_string()));
+    assert!(!public_core.can_read(&blob.to_string()));
+
+    let public_snapshot = public_core.snapshot().unwrap();
+    let mut restored_public = WorkspaceCore::new();
+    assert!(restored_public.restore(&public_snapshot));
+    assert!(!restored_public.can_read(&page.to_string()));
+    assert!(!restored_public.can_read(&blob.to_string()));
+}
+
+#[test]
+fn offline_set_filter_follows_up_to_max_ancestors_hops() {
+    // Build a 26-hop parent chain (27 documents: root..leaf). Selecting only
+    // the leaf keeps the leaf plus its 25 nearest ancestors (MAX_ANCESTORS = 25),
+    // exceeding the former hardcoded limit of 16.
+    let ids: Vec<DocumentId> = (0..=26).map(|_| DocumentId::new()).collect();
+    let mut docs = Vec::with_capacity(ids.len());
+    for (index, &id) in ids.iter().enumerate() {
+        let mut doc = document(id, "page");
+        if index > 0 {
+            doc.properties["parent"] = json!(ids[index - 1].to_string());
+        }
+        docs.push(doc);
+    }
+
+    let leaf = ids[26];
+    let kept = filter_documents(&docs, &[leaf.to_string()]);
+    let kept_ids: HashSet<DocumentId> = kept.iter().map(|doc| doc.id).collect();
+    assert_eq!(kept_ids.len(), MAX_ANCESTORS + 1);
+    for &id in &ids[1..] {
+        assert!(kept_ids.contains(&id), "missing ancestor {id}");
+    }
+    assert!(!kept_ids.contains(&ids[0]));
+}

@@ -1,11 +1,30 @@
 use std::collections::BTreeMap;
 
 use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
+use planrs_api::DocumentId;
 use serde_json::{Value as JsonValue, json};
 
 use crate::{
     AccessRelation, Document, DocumentInput, DocumentPage, RelationInput, SNAPSHOT_VERSION,
 };
+
+const MAX_FOLDER_SEGMENTS: usize = 25;
+
+/// Validates and trims a UUID-path folder key (`FR-GRAPHQL-005`).
+pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
+    let trimmed = key.trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut segments = 0usize;
+    for segment in trimmed.split('/') {
+        segments += 1;
+        if segments > MAX_FOLDER_SEGMENTS || DocumentId::parse(segment).is_err() {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
 
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS documents (\
@@ -220,6 +239,11 @@ impl LocalDatabase {
         if !matches!(object_type, "document" | "folder") {
             return Err("Invalid object type".to_string());
         }
+        let object_id = if object_type == "folder" {
+            normalize_folder_key(object_id).ok_or_else(|| "Invalid folder key".to_string())?
+        } else {
+            object_id.to_string()
+        };
         if !matches!(relation, "" | "viewer" | "editor" | "owner") {
             return Err("Invalid relation".to_string());
         }
@@ -229,13 +253,15 @@ impl LocalDatabase {
         if relation == "owner" && object_type != "document" {
             return Err("Only documents have owners".to_string());
         }
-        if relation.is_empty()
+        // FR-ACCESS-003, FR-GRAPHQL-004: an existing owner cannot be removed or
+        // demoted to a lower grant; ownership must be transferred instead.
+        if relation != "owner"
             && self
-                .relations(Some(subject_id), Some(object_type), Some(object_id))?
+                .relations(Some(subject_id), Some(object_type), Some(&object_id))?
                 .iter()
-                .any(|relation| relation.relation == "owner")
+                .any(|existing| existing.relation == "owner")
         {
-            return Err("Transfer ownership instead of removing the owner".to_string());
+            return Err("Transfer ownership instead of removing or demoting the owner".to_string());
         }
         // Ownership is unique: moving it clears the previous owner before the
         // new owner tuple is written.
@@ -244,10 +270,20 @@ impl LocalDatabase {
                 .execute_with_params(
                     "DELETE FROM relations \
                      WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
-                    gluesql::params![object_type, object_id],
+                    gluesql::params![object_type, object_id.as_str()],
                 )
                 .map_err(|error| error.to_string())?;
         }
+        self.write_relation(subject_id, object_type, &object_id, relation)
+    }
+
+    fn write_relation(
+        &mut self,
+        subject_id: &str,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> Result<(), String> {
         let key = format!("{subject_id}|{object_type}|{object_id}");
         self.glue
             .execute_with_params(
@@ -283,26 +319,77 @@ impl LocalDatabase {
         &mut self,
         relations: Vec<RelationInput>,
     ) -> Result<(), String> {
-        self.glue
-            .execute("DELETE FROM relations")
-            .map_err(|error| error.to_string())?;
+        // Validate and normalize every snapshot row before wiping the table so
+        // an invalid input never leaves `relations` partially cleared.
+        let mut prepared = Vec::with_capacity(relations.len());
         for relation in relations {
+            // Preserve workspace system role grants across offline snapshots so
+            // local relation queries never demote workspace admins (FR-ACCESS-016).
+            if relation.object_type == "system" {
+                if relation.subject_id == "*"
+                    || !matches!(relation.relation.as_str(), "admin" | "member")
+                {
+                    return Err("Invalid relation".to_string());
+                }
+                prepared.push((
+                    relation.subject_id,
+                    relation.object_type,
+                    relation.object_id,
+                    relation.relation,
+                ));
+                continue;
+            }
+            if !matches!(relation.object_type.as_str(), "document" | "folder") {
+                return Err("Invalid object type".to_string());
+            }
             // A server snapshot may still contain a legacy public editor
             // grant. Import it as viewer instead of failing the whole sync;
             // the access model would cap it at read anyway.
             let relation_value = if relation.subject_id == "*"
                 && !matches!(relation.relation.as_str(), "" | "viewer")
             {
-                "viewer"
+                "viewer".to_string()
             } else {
-                relation.relation.as_str()
+                relation.relation
             };
-            self.set_relation(
-                &relation.subject_id,
-                &relation.object_type,
-                &relation.object_id,
+            if !matches!(relation_value.as_str(), "" | "viewer" | "editor" | "owner") {
+                return Err("Invalid relation".to_string());
+            }
+            if relation_value == "owner" && relation.object_type != "document" {
+                return Err("Only documents have owners".to_string());
+            }
+            // Normalize valid folder paths while keeping legacy server keys
+            // importable without breaking offline sync.
+            let object_id = if relation.object_type == "folder" {
+                normalize_folder_key(&relation.object_id).unwrap_or(relation.object_id)
+            } else {
+                relation.object_id
+            };
+            prepared.push((
+                relation.subject_id,
+                relation.object_type,
+                object_id,
                 relation_value,
-            )?;
+            ));
+        }
+
+        self.glue
+            .execute("DELETE FROM relations")
+            .map_err(|error| error.to_string())?;
+        // Bulk snapshot replacement intentionally allows later rows in the
+        // batch to supersede earlier duplicate tuples (for example stale cached
+        // owner rows followed by post-transfer `[userA:editor, userB:owner]`).
+        for (subject_id, object_type, object_id, relation_value) in prepared {
+            if relation_value == "owner" {
+                self.glue
+                    .execute_with_params(
+                        "DELETE FROM relations \
+                         WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
+                        gluesql::params![object_type.as_str(), object_id.as_str()],
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            self.write_relation(&subject_id, &object_type, &object_id, &relation_value)?;
         }
         Ok(())
     }

@@ -155,7 +155,10 @@ async function loadInheritedAccess(target: {
   } catch {
     relations = []
   }
-  const byFolder = new Map<string, AccessRelation[]>()
+  const byFolder = new Map<
+    string,
+    Extract<AccessRelation, { object_type: 'document' | 'folder' }>[]
+  >()
   for (const relation of relations) {
     if (relation.object_type !== 'folder') continue
     const key = relation.object_id

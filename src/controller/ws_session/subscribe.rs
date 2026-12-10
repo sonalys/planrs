@@ -255,32 +255,63 @@ impl WsSession<'_> {
                 );
                 false
             }
-            event => {
-                let key = match &event {
-                    HubEvent::Update {
-                        document_id, mode, ..
-                    }
-                    | HubEvent::Resync { document_id, mode } => Some((*document_id, mode.clone())),
-                    _ => None,
-                };
-                if let HubEvent::Update { event: update, .. } = &event
-                    && key
-                        .as_ref()
-                        .and_then(|key| self.subscriptions.get(key))
-                        .is_some_and(|subscription| subscription.already_holds(update.id))
-                {
+            HubEvent::Resync { document_id, mode } => {
+                let key = (document_id, mode.clone());
+                if !self.subscriptions.contains_key(&key) {
                     return true;
                 }
-                match deliver_hub_event(self.state, socket, event).await {
-                    Ok(resynced_through) => {
-                        if let (Some(event_id), Some(subscription)) = (
-                            resynced_through,
-                            key.and_then(|key| self.subscriptions.get_mut(&key)),
-                        ) {
+                // FR-ACCESS-006: revalidate read access before resyncing full
+                // document state after a lagged broadcast channel.
+                if let Err(error) = revalidate_document_access(
+                    self.state,
+                    socket,
+                    self.principal,
+                    self.subscriptions,
+                    document_id,
+                )
+                .await
+                {
+                    tracing::debug!(
+                        error = &error as &dyn std::error::Error,
+                        "Document access revalidation failed before resync"
+                    );
+                    return false;
+                }
+                self.release_if_left(document_id);
+                if !self.subscriptions.contains_key(&key) {
+                    return true;
+                }
+                match resync(self.state, socket, document_id, mode).await {
+                    Ok(event_id) => {
+                        if let Some(subscription) = self.subscriptions.get_mut(&key) {
                             subscription.holds_through(event_id);
                         }
                         true
                     }
+                    Err(error) => {
+                        tracing::debug!(
+                            error = &error as &dyn std::error::Error,
+                            "WebSocket resync failed"
+                        );
+                        false
+                    }
+                }
+            }
+            event => {
+                if let HubEvent::Update {
+                    document_id,
+                    mode,
+                    event: update,
+                } = &event
+                    && self
+                        .subscriptions
+                        .get(&(*document_id, mode.clone()))
+                        .is_some_and(|subscription| subscription.already_holds(update.id))
+                {
+                    return true;
+                }
+                match relay_hub_event(socket, event).await {
+                    Ok(()) => true,
                     Err(error) => {
                         tracing::debug!(
                             error = &error as &dyn std::error::Error,
@@ -474,6 +505,8 @@ async fn start_subscriptions(
         |request| !loaded.contains_key(&request.document_id),
         "Document not found",
     );
+    let checked = Instant::now();
+    let revision = super::next_meta_revision();
     for ((document_id, mode), (updates, awareness, access_events)) in listening {
         let (Some(document), Some(readable)) =
             (loaded.get(&document_id), readable.get(&document_id))
@@ -497,7 +530,9 @@ async fn start_subscriptions(
                 mode,
                 can_write: readable.can_write,
                 deleted: readable.deleted,
-                last_access_check: Instant::now(),
+                last_access_check: checked,
+                metas_updated_at: checked,
+                metas_revision: revision,
                 metas: readable.metas.clone(),
                 task,
                 state_through: document.last_event_id,
@@ -626,21 +661,6 @@ pub(in crate::controller) fn spawn_subscription_task(
             }
         }
     })
-}
-
-/// Sends an event to the client. For a resync, returns the newest update the
-/// state sent holds.
-async fn deliver_hub_event(
-    state: &AppState,
-    socket: &mut WebSocket,
-    event: HubEvent,
-) -> Result<Option<i64>, HandlerError> {
-    match event {
-        HubEvent::Resync { document_id, mode } => {
-            resync(state, socket, document_id, mode).await.map(Some)
-        }
-        event => relay_hub_event(socket, event).await.map(|()| None),
-    }
 }
 
 /// Sends the current state of a document to a subscription that fell behind,

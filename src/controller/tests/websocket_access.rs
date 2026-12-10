@@ -674,3 +674,325 @@ async fn websocket_public_grants_never_allow_unauthenticated_writes() {
         Some(json!("Original"))
     );
 }
+
+// FR-ACCESS-006: moving a parent document out of reach revokes live WebSocket
+// subscriptions on its descendants and on blobs referencing those descendants.
+#[tokio::test]
+async fn websocket_moving_parent_revokes_descendant_and_blob_subscriptions() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    server
+        .grant(&SubjectId::user(bob_id), "folder", PUBLIC_FOLDER, "editor")
+        .await;
+
+    let parent = server
+        .document(json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER,
+            "title": "Parent"
+        }))
+        .await;
+    let child = server
+        .document(json!({
+            "content_type": "page",
+            "parent": parent.id.to_string(),
+            "title": "Child"
+        }))
+        .await;
+    let grandchild = server
+        .document(json!({
+            "content_type": "page",
+            "parent": child.id.to_string(),
+            "title": "Grandchild"
+        }))
+        .await;
+    let blob = server
+        .document(json!({
+            "content_type": "blob",
+            "referrers": [grandchild.id.to_string()]
+        }))
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _ = subscribe_stream(&mut socket, grandchild.id).await;
+    let _ = subscribe_stream(&mut socket, blob.id).await;
+
+    let admin = admin_principal(admin_id);
+    update_document_properties_service(
+        &server.state,
+        &admin,
+        parent.id,
+        json!({ "folder": SECRET_FOLDER }),
+    )
+    .await
+    .unwrap();
+
+    let first = expect_error(&mut socket).await;
+    let second = expect_error(&mut socket).await;
+    let revoked_ids: std::collections::HashSet<String> = [first, second]
+        .into_iter()
+        .map(|error| {
+            assert_eq!(error["message"], json!("Document not found"));
+            error["document_id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(
+        revoked_ids,
+        std::collections::HashSet::from([grandchild.id.to_string(), blob.id.to_string()])
+    );
+
+    let denied_grandchild =
+        subscribe_outcome(&mut socket, grandchild.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied_grandchild["message"], json!("Document not found"));
+    let denied_blob = subscribe_outcome(&mut socket, blob.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied_blob["message"], json!("Document not found"));
+}
+
+// FR-ACCESS-006: `get_section`, periodic write revalidation, and lagged
+// `resync` all revalidate read access and evict revoked subscriptions even
+// when a hub revocation event was not delivered.
+#[tokio::test]
+async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subscriptions() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER,
+            "title": "Secret"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+
+    // 1. `get_section` revalidates read access and evicts when revoked.
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await;
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _ = subscribe_stream(&mut socket, page.id).await;
+    // Remove grant directly in storage without publishing to the hub.
+    server
+        .access
+        .delete_relation(&SubjectId::user(bob_id), "document", &page.id.to_string())
+        .await
+        .unwrap();
+    send_json(
+        &mut socket,
+        json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+    )
+    .await;
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["document_id"], json!(page.id));
+    assert_eq!(error["message"], json!("Document not found"));
+
+    // 2. Lagged `resync` revalidates read access before sending document state.
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await;
+    let _ = next_text_of_type(&mut socket, "access_changed").await;
+    let _ = subscribe_stream(&mut socket, page.id).await;
+    server
+        .access
+        .delete_relation(&SubjectId::user(bob_id), "document", &page.id.to_string())
+        .await
+        .unwrap();
+    // Overflow the 256-slot update broadcast channel to trigger `HubEvent::Resync`.
+    let now = chrono::Utc::now();
+    for id in 100..400_i64 {
+        crate::controller::events::publish_update(
+            &server.state,
+            page.id,
+            crate::ports::repository::DocumentUpdate {
+                id,
+                actor_id: UserId::new(),
+                created_at: now,
+                update: Vec::new(),
+                section_changes: Vec::new(),
+            },
+        );
+    }
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["document_id"], json!(page.id));
+    assert_eq!(error["message"], json!("Document not found"));
+
+    // 3. Write revalidation after the 2-second window evicts a revoked
+    // subscription instead of leaving a dead read-only subscription alive.
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let _ = next_text_of_type(&mut socket, "access_changed").await;
+    let _ = subscribe_stream(&mut socket, page.id).await;
+    server
+        .access
+        .delete_relation(&SubjectId::user(bob_id), "document", &page.id.to_string())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    let update = edit_update(&server.state, page.id, "title", json!("Stale")).await;
+    send_binary_frame(&mut socket, page.id, &update).await;
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["document_id"], json!(page.id));
+    assert_eq!(error["message"], json!("Document not found"));
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Forbidden"));
+    // A subsequent write sees the subscription was evicted.
+    send_binary_frame(&mut socket, page.id, &update).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("No writable subscription"));
+}
+
+// FR-ACCESS-006: `apply_access_relations` selects the freshest `DocumentMeta`
+// per document deterministically and evaluates via `document_access_by_id` so a
+// stale ancestor copy on another subscription never unions with a fresher move.
+#[tokio::test]
+async fn evaluate_access_relations_picks_freshest_meta_without_unioning_stale_snapshots() {
+    use crate::{
+        auth::{AccessRelation, DocumentMeta},
+        controller::{
+            ws_protocol::WsSubscriptionMode,
+            ws_session::{Subscription, evaluate_access_relations},
+        },
+    };
+    use std::{collections::HashMap, time::Instant};
+
+    let principal = member_principal(UserId::new());
+    let relations = vec![AccessRelation {
+        subject_id: principal.subject_id.clone(),
+        object_type: "folder".to_string(),
+        object_id: ObjectId::folder(PUBLIC_FOLDER),
+        relation: "editor".to_string(),
+    }];
+    let now = Instant::now();
+    let older = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
+
+    // Run multiple fresh UUID pairs so both HashMap bucket orders are exercised.
+    for _ in 0..32 {
+        let parent_id = DocumentId::new();
+        let child_id = DocumentId::new();
+        let stale_parent = DocumentMeta::from_properties(
+            parent_id,
+            &json!({ "content_type": "page", "folder": PUBLIC_FOLDER }),
+        );
+        let moved_parent = DocumentMeta::from_properties(
+            parent_id,
+            &json!({ "content_type": "page", "folder": SECRET_FOLDER }),
+        );
+        let child = DocumentMeta::from_properties(
+            child_id,
+            &json!({ "content_type": "checklist", "parent": parent_id.to_string() }),
+        );
+
+        let mut subscriptions = HashMap::new();
+        subscriptions.insert(
+            (parent_id, WsSubscriptionMode::Stream),
+            Subscription::with_metas_for_test(
+                parent_id,
+                WsSubscriptionMode::Stream,
+                true,
+                now,
+                vec![moved_parent],
+            ),
+        );
+        subscriptions.insert(
+            (child_id, WsSubscriptionMode::Stream),
+            Subscription::with_metas_for_test(
+                child_id,
+                WsSubscriptionMode::Stream,
+                true,
+                older,
+                vec![child, stale_parent],
+            ),
+        );
+
+        let revoked = evaluate_access_relations(&principal, &mut subscriptions, &relations);
+        let revoked_docs: std::collections::HashSet<DocumentId> =
+            revoked.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(
+            revoked_docs,
+            std::collections::HashSet::from([parent_id, child_id]),
+            "fresher moved parent must revoke both parent and child without unioning old folder"
+        );
+    }
+
+    // Even when `child` refreshed later than `parent` and an intermediate
+    // `evaluate_access_relations` ran while both were still readable, a second
+    // evaluation must still preserve `child`'s newer metadata timestamp/revision.
+    let parent_id = DocumentId::new();
+    let child_id = DocumentId::new();
+    let stale_parent = DocumentMeta::from_properties(
+        parent_id,
+        &json!({ "content_type": "page", "folder": PUBLIC_FOLDER }),
+    );
+    let moved_parent = DocumentMeta::from_properties(
+        parent_id,
+        &json!({ "content_type": "page", "folder": SECRET_FOLDER }),
+    );
+    let child = DocumentMeta::from_properties(
+        child_id,
+        &json!({ "content_type": "checklist", "parent": parent_id.to_string() }),
+    );
+    let mut subscriptions = HashMap::new();
+    subscriptions.insert(
+        (parent_id, WsSubscriptionMode::Stream),
+        Subscription::with_metas_for_test(
+            parent_id,
+            WsSubscriptionMode::Stream,
+            true,
+            older,
+            vec![stale_parent],
+        ),
+    );
+    subscriptions.insert(
+        (child_id, WsSubscriptionMode::Stream),
+        Subscription::with_metas_for_test(
+            child_id,
+            WsSubscriptionMode::Stream,
+            true,
+            now,
+            vec![child, moved_parent],
+        ),
+    );
+    let both_folders = vec![
+        AccessRelation {
+            subject_id: principal.subject_id.clone(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PUBLIC_FOLDER),
+            relation: "editor".to_string(),
+        },
+        AccessRelation {
+            subject_id: principal.subject_id.clone(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(SECRET_FOLDER),
+            relation: "viewer".to_string(),
+        },
+    ];
+    let first_revoked = evaluate_access_relations(&principal, &mut subscriptions, &both_folders);
+    assert!(first_revoked.is_empty());
+    // Dropping SECRET_FOLDER must revoke both because `child` held the newer
+    // `moved_parent` meta and `first_revoked` must not have overwritten meta age.
+    let second_revoked = evaluate_access_relations(&principal, &mut subscriptions, &relations);
+    let second_revoked_docs: std::collections::HashSet<DocumentId> =
+        second_revoked.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        second_revoked_docs,
+        std::collections::HashSet::from([parent_id, child_id])
+    );
+}

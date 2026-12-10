@@ -4,14 +4,17 @@
 use crate::{
     controller::{
         access::{
-            AccessPrincipal, can_manage_relations, can_manage_workspace, document_access_by_id,
-            effective_relations, filter_readable_documents, valid_folder_key, valid_object_type,
+            AccessPrincipal, can_manage_relations, can_manage_workspace, document_with_access,
+            effective_relations, filter_readable_documents_with_relations, normalize_folder_key,
+            valid_object_type,
         },
         error::{HandlerError, client_message},
         events::publish_subject_relations,
         router::AppState,
     },
-    ports::repository::{DocumentId, DocumentMention, DocumentSummary, UserId},
+    ports::repository::{
+        DeleteRelationOutcome, DocumentId, DocumentMention, DocumentSummary, SubjectId, UserId,
+    },
 };
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DeleteRelationInput,
@@ -181,286 +184,35 @@ pub(crate) struct ServerWorkspaceBackend<'a> {
     pub(crate) principal: &'a AccessPrincipal,
 }
 
-#[async_trait::async_trait]
-impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
-    async fn documents(
+impl ServerWorkspaceBackend<'_> {
+    /// Applies a `set_relation` edit without publishing live relation events,
+    /// returning the affected subjects so callers (such as
+    /// `applyRelationChanges`) can coalesce broadcasts.
+    pub(crate) async fn set_relation_quiet(
         &self,
-        query: DocumentsQuery,
-    ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
-        // FR-TRASH-005: unauthenticated public-link principals never list
-        // trashed documents.
-        if query.trashed && self.principal.role.is_public() {
-            return Ok(ApiPage {
-                items: Vec::new(),
-                next_cursor: None,
-            });
-        }
-        let before = query
-            .before
-            .as_deref()
-            .map(DocumentId::parse)
-            .transpose()
-            .map_err(|_| workspace_invalid("Invalid document cursor"))?;
-        let mut scan = PageScan::new(page_size(query.limit), before);
-        loop {
-            let rows = self
-                .state
-                .dependencies
-                .document_repository
-                .list_documents(scan.before(), scan.batch(), &query.filter.0, query.trashed)
-                .await
-                .map_err(workspace_backend_error)?;
-            let fetched = rows.len();
-            let scanned_to = rows.last().map(|document| document.id);
-            let readable = filter_readable_documents(self.state, self.principal, rows)
-                .await
-                .map_err(workspace_backend_error)?;
-            if scan.absorb(fetched, scanned_to, readable, |document| document.id) {
-                break;
-            }
-        }
-        let (documents, next) = scan.finish();
-        Ok(ApiPage {
-            items: documents.into_iter().map(api_document_summary).collect(),
-            next_cursor: next.map(|id| id.to_string()),
-        })
-    }
-
-    async fn document(&self, id: DocumentId) -> Result<Option<ApiDocumentSummary>, WorkspaceError> {
-        match document_access_by_id(self.state, self.principal, id)
-            .await
-            .map_err(workspace_backend_error)?
-        {
-            Some(access) if access.can_read() => {
-                let document = self
-                    .state
-                    .dependencies
-                    .document_repository
-                    .get_document_summary(id)
-                    .await
-                    .map_err(workspace_backend_error)?;
-                // FR-TRASH-005: a trashed document appears missing to the
-                // public principal.
-                if self.principal.role.is_public()
-                    && document
-                        .as_ref()
-                        .is_some_and(|summary| summary.deleted_at.is_some())
-                {
-                    return Ok(None);
-                }
-                Ok(document.map(api_document_summary))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    async fn relations(&self) -> Result<Vec<ApiAccessRelation>, WorkspaceError> {
-        let relations = effective_relations(self.state, self.principal)
-            .await
-            .map_err(workspace_backend_error)?;
-        Ok(relations.into_iter().map(api_relation).collect())
-    }
-
-    async fn object_relations(
-        &self,
-        object_type: &str,
-        object_id: &str,
-    ) -> Result<Vec<ApiAccessRelation>, WorkspaceError> {
-        if !valid_object_type(object_type) {
-            return Err(workspace_invalid("Invalid object type"));
-        }
-        if !can_manage_relations(self.state, self.principal, object_type, object_id)
-            .await
-            .map_err(workspace_backend_error)?
-        {
-            return Err(WorkspaceError::Unauthorized);
-        }
-        let relations = self
-            .state
-            .dependencies
-            .access_repository
-            .list_object_relations(object_type, object_id)
-            .await
-            .map_err(workspace_backend_error)?;
-        Ok(relations.into_iter().map(api_relation).collect())
-    }
-
-    async fn folder_relations(
-        &self,
-        keys: &[String],
-    ) -> Result<Vec<ApiAccessRelation>, WorkspaceError> {
-        if keys.is_empty() {
-            return Ok(Vec::new());
-        }
-        if keys.iter().any(|key| !valid_folder_key(key)) {
-            return Err(workspace_invalid("Invalid folder key"));
-        }
-        // Folder sharing is admin-only, so one capability check covers the
-        // whole ancestor chain.
-        if !can_manage_workspace(self.state, self.principal)
-            .await
-            .map_err(workspace_backend_error)?
-        {
-            return Err(WorkspaceError::Unauthorized);
-        }
-        let relations = self
-            .state
-            .dependencies
-            .access_repository
-            .list_object_relations_for("folder", keys)
-            .await
-            .map_err(workspace_backend_error)?;
-        Ok(relations.into_iter().map(api_relation).collect())
-    }
-
-    async fn user_activity(
-        &self,
-        query: UserPageQuery,
-    ) -> Result<ApiPage<ApiUserActivityEntry>, WorkspaceError> {
-        let before = query
-            .before
-            .as_deref()
-            .map(str::parse::<i64>)
-            .transpose()
-            .map_err(|_| workspace_invalid("Invalid activity cursor"))?;
-        let mut scan = PageScan::new(page_size(query.limit), before);
-        loop {
-            let mut rows = self
-                .state
-                .dependencies
-                .document_repository
-                .list_user_activity(query.user_id, scan.before(), scan.batch())
-                .await
-                .map_err(workspace_backend_error)?;
-            let fetched = rows.len();
-            let scanned_to = rows.last().map(|entry| entry.last_event_id);
-            let documents = rows.iter().map(|entry| entry.document.clone()).collect();
-            let readable = filter_readable_documents(self.state, self.principal, documents)
-                .await
-                .map_err(workspace_backend_error)?
-                .into_iter()
-                .map(|document| document.id)
-                .collect::<HashSet<_>>();
-            rows.retain(|entry| readable.contains(&entry.document.id));
-            if scan.absorb(fetched, scanned_to, rows, |entry| entry.last_event_id) {
-                break;
-            }
-        }
-        let (activity, next) = scan.finish();
-        Ok(ApiPage {
-            items: activity
-                .into_iter()
-                .map(|entry| ApiUserActivityEntry {
-                    document: api_document_summary(entry.document),
-                    last_activity_at: entry.last_activity_at.to_rfc3339(),
-                    activity_count: entry.activity_count,
-                })
-                .collect(),
-            next_cursor: next.map(|event_id| event_id.to_string()),
-        })
-    }
-
-    async fn user_documents(
-        &self,
-        query: UserPageQuery,
-    ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
-        let before = parse_document_time_cursor(query.before.as_deref())
-            .map_err(|()| workspace_invalid("Invalid document cursor"))?;
-        let mut scan = PageScan::new(page_size(query.limit), before);
-        loop {
-            let rows = self
-                .state
-                .dependencies
-                .document_repository
-                .list_documents_created_by(query.user_id, scan.before(), scan.batch())
-                .await
-                .map_err(workspace_backend_error)?;
-            let fetched = rows.len();
-            let position = |document: &DocumentSummary| (document.created_at, document.id);
-            let scanned_to = rows.last().map(position);
-            let readable = filter_readable_documents(self.state, self.principal, rows)
-                .await
-                .map_err(workspace_backend_error)?;
-            if scan.absorb(fetched, scanned_to, readable, position) {
-                break;
-            }
-        }
-        let (documents, next) = scan.finish();
-        Ok(ApiPage {
-            items: documents.into_iter().map(api_document_summary).collect(),
-            next_cursor: next.map(|(created_at, id)| format!("{}|{id}", created_at.to_rfc3339())),
-        })
-    }
-
-    async fn user_mentions(
-        &self,
-        query: UserPageQuery,
-    ) -> Result<ApiPage<ApiUserMentionEntry>, WorkspaceError> {
-        let before = parse_document_time_cursor(query.before.as_deref())
-            .map_err(|()| workspace_invalid("Invalid mention cursor"))?;
-        let mut scan = PageScan::new(page_size(query.limit), before);
-        loop {
-            let mut rows = self
-                .state
-                .dependencies
-                .document_repository
-                .list_documents_mentioning(query.user_id, scan.before(), scan.batch())
-                .await
-                .map_err(workspace_backend_error)?;
-            let fetched = rows.len();
-            let position = |entry: &DocumentMention| (entry.mentioned_at, entry.document.id);
-            let scanned_to = rows.last().map(position);
-            // FR-PROFILE-005: only what the caller may read is listed.
-            let documents = rows.iter().map(|entry| entry.document.clone()).collect();
-            let readable = filter_readable_documents(self.state, self.principal, documents)
-                .await
-                .map_err(workspace_backend_error)?
-                .into_iter()
-                .map(|document| document.id)
-                .collect::<HashSet<_>>();
-            rows.retain(|entry| readable.contains(&entry.document.id));
-            if scan.absorb(fetched, scanned_to, rows, position) {
-                break;
-            }
-        }
-        let (mentions, next) = scan.finish();
-        Ok(ApiPage {
-            items: mentions
-                .into_iter()
-                .map(|entry| ApiUserMentionEntry {
-                    document: api_document_summary(entry.document),
-                    mentioned_at: entry.mentioned_at.to_rfc3339(),
-                })
-                .collect(),
-            next_cursor: next
-                .map(|(mentioned_at, id)| format!("{}|{id}", mentioned_at.to_rfc3339())),
-        })
-    }
-
-    async fn set_relation(&self, input: SetRelationInput) -> Result<(), WorkspaceError> {
+        input: SetRelationInput,
+    ) -> Result<Vec<SubjectId>, WorkspaceError> {
         if !valid_object_type(&input.object_type) {
             return Err(workspace_invalid("Invalid object type"));
         }
         if input.object_id.as_str().trim().is_empty() {
             return Err(workspace_invalid("Invalid object id"));
         }
-        if input.object_type == "folder" && !valid_folder_key(input.object_id.as_str()) {
-            return Err(workspace_invalid("Invalid folder key"));
-        }
+        let object_id = if input.object_type == "folder" {
+            normalize_folder_key(input.object_id.as_str())
+                .ok_or_else(|| workspace_invalid("Invalid folder key"))?
+        } else {
+            input.object_id.as_str().to_string()
+        };
         if !matches!(input.relation.as_str(), "viewer" | "editor" | "owner") {
             return Err(workspace_invalid("Invalid relation"));
         }
         if input.subject_id.is_public() && input.relation != "viewer" {
             return Err(workspace_invalid("Public link access is read-only"));
         }
-        if !can_manage_relations(
-            self.state,
-            self.principal,
-            &input.object_type,
-            input.object_id.as_str(),
-        )
-        .await
-        .map_err(workspace_backend_error)?
+        if !can_manage_relations(self.state, self.principal, &input.object_type, &object_id)
+            .await
+            .map_err(workspace_backend_error)?
         {
             return Err(WorkspaceError::Unauthorized);
         }
@@ -468,7 +220,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         // documents cannot be shared again, and malformed ids would otherwise
         // leave an unreachable grant behind forever.
         if input.object_type == "document" {
-            let document_id = DocumentId::parse(input.object_id.as_str())
+            let document_id = DocumentId::parse(&object_id)
                 .map_err(|_| workspace_invalid("Invalid document id"))?;
             if self
                 .state
@@ -506,31 +258,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
                 .state
                 .dependencies
                 .access_repository
-                .list_object_relations(&input.object_type, input.object_id.as_str())
-                .await
-                .map_err(workspace_backend_error)?
-                .into_iter()
-                .filter(|relation| relation.relation == "owner")
-                .map(|relation| relation.subject_id)
-                .collect::<Vec<_>>();
-            self.state
-                .dependencies
-                .access_repository
-                .transfer_owner(
-                    &input.object_type,
-                    input.object_id.as_str(),
-                    &input.subject_id,
-                )
-                .await
-                .map_err(workspace_backend_error)?;
-            for previous in previous_owners {
-                if previous != input.subject_id {
-                    publish_subject_relations(self.state, &previous)
-                        .await
-                        .map_err(workspace_backend_error)?;
-                }
-            }
-            publish_subject_relations(self.state, &input.subject_id)
+                .transfer_owner(&input.object_type, &object_id, &input.subject_id)
                 .await
                 .map_err(workspace_backend_error)?;
             tracing::info!(
@@ -539,107 +267,400 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
                 actor_id = %self.principal.subject_id,
                 subject_id = %input.subject_id,
                 object_type = %input.object_type,
-                object_id = %input.object_id,
+                object_id = %object_id,
                 "Transferred document ownership"
             );
-            return Ok(());
+            let mut affected = Vec::with_capacity(previous_owners.len() + 1);
+            for previous in previous_owners {
+                if previous != input.subject_id {
+                    affected.push(previous);
+                }
+            }
+            affected.push(input.subject_id);
+            return Ok(affected);
         }
         // Ownership cannot be demoted to a regular grant; transfer it instead.
-        let existing = self
+        let updated = self
             .state
             .dependencies
             .access_repository
-            .get_relation(
+            .set_non_owner_relation(
                 &input.subject_id,
                 &input.object_type,
-                input.object_id.as_str(),
-            )
-            .await
-            .map_err(workspace_backend_error)?;
-        if existing.as_deref() == Some("owner") {
-            return Err(WorkspaceError::Unauthorized);
-        }
-        self.state
-            .dependencies
-            .access_repository
-            .set_relation(
-                &input.subject_id,
-                &input.object_type,
-                input.object_id.as_str(),
+                &object_id,
                 &input.relation,
             )
             .await
             .map_err(workspace_backend_error)?;
+        if !updated {
+            return Err(WorkspaceError::Unauthorized);
+        }
         tracing::info!(
             target: "audit",
             event = "access.relation_set",
             actor_id = %self.principal.subject_id,
             subject_id = %input.subject_id,
             object_type = %input.object_type,
-            object_id = %input.object_id,
+            object_id = %object_id,
             relation = %input.relation,
             "Set access relation"
         );
-        publish_subject_relations(self.state, &input.subject_id)
-            .await
-            .map_err(workspace_backend_error)?;
-        Ok(())
+        Ok(vec![input.subject_id])
     }
 
-    async fn delete_relation(&self, input: DeleteRelationInput) -> Result<(), WorkspaceError> {
+    /// Applies a `delete_relation` edit without publishing live relation
+    /// events, returning the affected subjects for broadcast coalescing.
+    pub(crate) async fn delete_relation_quiet(
+        &self,
+        input: DeleteRelationInput,
+    ) -> Result<Vec<SubjectId>, WorkspaceError> {
         if !valid_object_type(&input.object_type) {
             return Err(workspace_invalid("Invalid object type"));
         }
-        if !can_manage_relations(
-            self.state,
-            self.principal,
-            &input.object_type,
-            input.object_id.as_str(),
-        )
-        .await
-        .map_err(workspace_backend_error)?
+        if input.object_id.as_str().trim().is_empty() {
+            return Err(workspace_invalid("Invalid object id"));
+        }
+        let object_id = if input.object_type == "folder" {
+            normalize_folder_key(input.object_id.as_str())
+                .ok_or_else(|| workspace_invalid("Invalid folder key"))?
+        } else {
+            input.object_id.as_str().to_string()
+        };
+        if !can_manage_relations(self.state, self.principal, &input.object_type, &object_id)
+            .await
+            .map_err(workspace_backend_error)?
         {
             return Err(WorkspaceError::Unauthorized);
         }
         // Removing an owner would strand the document; transfer it instead.
-        let existing = self
+        let relation_existed = match self
             .state
             .dependencies
             .access_repository
-            .get_relation(
-                &input.subject_id,
-                &input.object_type,
-                input.object_id.as_str(),
-            )
+            .delete_non_owner_relation(&input.subject_id, &input.object_type, &object_id)
             .await
-            .map_err(workspace_backend_error)?;
-        if existing.as_deref() == Some("owner") {
-            return Err(WorkspaceError::Unauthorized);
-        }
-        let relation_existed = self
-            .state
-            .dependencies
-            .access_repository
-            .delete_relation(
-                &input.subject_id,
-                &input.object_type,
-                input.object_id.as_str(),
-            )
-            .await
-            .map_err(workspace_backend_error)?;
+            .map_err(workspace_backend_error)?
+        {
+            DeleteRelationOutcome::ProtectedOwner => return Err(WorkspaceError::Unauthorized),
+            DeleteRelationOutcome::Deleted => true,
+            DeleteRelationOutcome::NotFound => false,
+        };
         tracing::info!(
             target: "audit",
             event = "access.relation_deleted",
             actor_id = %self.principal.subject_id,
             subject_id = %input.subject_id,
             object_type = %input.object_type,
-            object_id = %input.object_id,
+            object_id = %object_id,
             relation_existed,
             "Deleted access relation"
         );
-        publish_subject_relations(self.state, &input.subject_id)
+        Ok(vec![input.subject_id])
+    }
+}
+
+#[async_trait::async_trait]
+impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
+    async fn documents(
+        &self,
+        query: DocumentsQuery,
+    ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
+        // FR-TRASH-005: unauthenticated public-link principals never list
+        // trashed documents.
+        if query.trashed && self.principal.role.is_public() {
+            return Ok(ApiPage {
+                items: Vec::new(),
+                next_cursor: None,
+            });
+        }
+        let before = query
+            .before
+            .as_deref()
+            .map(DocumentId::parse)
+            .transpose()
+            .map_err(|_| workspace_invalid("Invalid document cursor"))?;
+        let relations = effective_relations(self.state, self.principal)
             .await
             .map_err(workspace_backend_error)?;
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        loop {
+            let rows = self
+                .state
+                .dependencies
+                .document_repository
+                .list_documents(scan.before(), scan.batch(), &query.filter.0, query.trashed)
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let scanned_to = rows.last().map(|document| document.id);
+            let readable = filter_readable_documents_with_relations(
+                self.state,
+                self.principal,
+                &relations,
+                rows,
+            )
+            .await
+            .map_err(workspace_backend_error)?;
+            if scan.absorb(fetched, scanned_to, readable, |document| document.id) {
+                break;
+            }
+        }
+        let (documents, next) = scan.finish();
+        Ok(ApiPage {
+            items: documents.into_iter().map(api_document_summary).collect(),
+            next_cursor: next.map(|id| id.to_string()),
+        })
+    }
+
+    async fn document(&self, id: DocumentId) -> Result<Option<ApiDocumentSummary>, WorkspaceError> {
+        match document_with_access(self.state, self.principal, id)
+            .await
+            .map_err(workspace_backend_error)?
+        {
+            Some((document, access)) if access.can_read() => {
+                // FR-TRASH-005: a trashed document appears missing to the
+                // public principal.
+                if self.principal.role.is_public() && document.deleted_at.is_some() {
+                    return Ok(None);
+                }
+                Ok(Some(api_document_summary(document)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn relations(&self) -> Result<Vec<ApiAccessRelation>, WorkspaceError> {
+        let relations = effective_relations(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?;
+        Ok(relations.into_iter().map(api_relation).collect())
+    }
+
+    async fn object_relations(
+        &self,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Vec<ApiAccessRelation>, WorkspaceError> {
+        if !valid_object_type(object_type) {
+            return Err(workspace_invalid("Invalid object type"));
+        }
+        let object_id = if object_type == "folder" {
+            normalize_folder_key(object_id)
+                .ok_or_else(|| workspace_invalid("Invalid folder key"))?
+        } else {
+            object_id.to_string()
+        };
+        if !can_manage_relations(self.state, self.principal, object_type, &object_id)
+            .await
+            .map_err(workspace_backend_error)?
+        {
+            return Err(WorkspaceError::Unauthorized);
+        }
+        let relations = self
+            .state
+            .dependencies
+            .access_repository
+            .list_object_relations(object_type, &object_id)
+            .await
+            .map_err(workspace_backend_error)?;
+        Ok(relations.into_iter().map(api_relation).collect())
+    }
+
+    async fn folder_relations(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<ApiAccessRelation>, WorkspaceError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let normalized_keys = keys
+            .iter()
+            .map(|key| normalize_folder_key(key))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| workspace_invalid("Invalid folder key"))?;
+        // Folder sharing is admin-only, so one capability check covers the
+        // whole ancestor chain.
+        if !can_manage_workspace(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?
+        {
+            return Err(WorkspaceError::Unauthorized);
+        }
+        let relations = self
+            .state
+            .dependencies
+            .access_repository
+            .list_object_relations_for("folder", &normalized_keys)
+            .await
+            .map_err(workspace_backend_error)?;
+        Ok(relations.into_iter().map(api_relation).collect())
+    }
+
+    async fn user_activity(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<ApiPage<ApiUserActivityEntry>, WorkspaceError> {
+        let before = query
+            .before
+            .as_deref()
+            .map(str::parse::<i64>)
+            .transpose()
+            .map_err(|_| workspace_invalid("Invalid activity cursor"))?;
+        let relations = effective_relations(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?;
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        loop {
+            let mut rows = self
+                .state
+                .dependencies
+                .document_repository
+                .list_user_activity(query.user_id, scan.before(), scan.batch())
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let scanned_to = rows.last().map(|entry| entry.last_event_id);
+            let documents = rows.iter().map(|entry| entry.document.clone()).collect();
+            let readable = filter_readable_documents_with_relations(
+                self.state,
+                self.principal,
+                &relations,
+                documents,
+            )
+            .await
+            .map_err(workspace_backend_error)?
+            .into_iter()
+            .map(|document| document.id)
+            .collect::<HashSet<_>>();
+            rows.retain(|entry| readable.contains(&entry.document.id));
+            if scan.absorb(fetched, scanned_to, rows, |entry| entry.last_event_id) {
+                break;
+            }
+        }
+        let (activity, next) = scan.finish();
+        Ok(ApiPage {
+            items: activity
+                .into_iter()
+                .map(|entry| ApiUserActivityEntry {
+                    document: api_document_summary(entry.document),
+                    last_activity_at: entry.last_activity_at.to_rfc3339(),
+                    activity_count: entry.activity_count,
+                })
+                .collect(),
+            next_cursor: next.map(|event_id| event_id.to_string()),
+        })
+    }
+
+    async fn user_documents(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
+        let before = parse_document_time_cursor(query.before.as_deref())
+            .map_err(|()| workspace_invalid("Invalid document cursor"))?;
+        let relations = effective_relations(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?;
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        loop {
+            let rows = self
+                .state
+                .dependencies
+                .document_repository
+                .list_documents_created_by(query.user_id, scan.before(), scan.batch())
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let position = |document: &DocumentSummary| (document.created_at, document.id);
+            let scanned_to = rows.last().map(position);
+            let readable = filter_readable_documents_with_relations(
+                self.state,
+                self.principal,
+                &relations,
+                rows,
+            )
+            .await
+            .map_err(workspace_backend_error)?;
+            if scan.absorb(fetched, scanned_to, readable, position) {
+                break;
+            }
+        }
+        let (documents, next) = scan.finish();
+        Ok(ApiPage {
+            items: documents.into_iter().map(api_document_summary).collect(),
+            next_cursor: next.map(|(created_at, id)| format!("{}|{id}", created_at.to_rfc3339())),
+        })
+    }
+
+    async fn user_mentions(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<ApiPage<ApiUserMentionEntry>, WorkspaceError> {
+        let before = parse_document_time_cursor(query.before.as_deref())
+            .map_err(|()| workspace_invalid("Invalid mention cursor"))?;
+        let relations = effective_relations(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?;
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        loop {
+            let mut rows = self
+                .state
+                .dependencies
+                .document_repository
+                .list_documents_mentioning(query.user_id, scan.before(), scan.batch())
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let position = |entry: &DocumentMention| (entry.mentioned_at, entry.document.id);
+            let scanned_to = rows.last().map(position);
+            // FR-PROFILE-005: only what the caller may read is listed.
+            let documents = rows.iter().map(|entry| entry.document.clone()).collect();
+            let readable = filter_readable_documents_with_relations(
+                self.state,
+                self.principal,
+                &relations,
+                documents,
+            )
+            .await
+            .map_err(workspace_backend_error)?
+            .into_iter()
+            .map(|document| document.id)
+            .collect::<HashSet<_>>();
+            rows.retain(|entry| readable.contains(&entry.document.id));
+            if scan.absorb(fetched, scanned_to, rows, position) {
+                break;
+            }
+        }
+        let (mentions, next) = scan.finish();
+        Ok(ApiPage {
+            items: mentions
+                .into_iter()
+                .map(|entry| ApiUserMentionEntry {
+                    document: api_document_summary(entry.document),
+                    mentioned_at: entry.mentioned_at.to_rfc3339(),
+                })
+                .collect(),
+            next_cursor: next
+                .map(|(mentioned_at, id)| format!("{}|{id}", mentioned_at.to_rfc3339())),
+        })
+    }
+
+    async fn set_relation(&self, input: SetRelationInput) -> Result<(), WorkspaceError> {
+        let affected = self.set_relation_quiet(input).await?;
+        for subject in affected {
+            publish_subject_relations(self.state, &subject)
+                .await
+                .map_err(workspace_backend_error)?;
+        }
+        Ok(())
+    }
+
+    async fn delete_relation(&self, input: DeleteRelationInput) -> Result<(), WorkspaceError> {
+        let affected = self.delete_relation_quiet(input).await?;
+        for subject in affected {
+            publish_subject_relations(self.state, &subject)
+                .await
+                .map_err(workspace_backend_error)?;
+        }
         Ok(())
     }
 }

@@ -973,3 +973,97 @@ fn each_referrer_of_a_blob_is_resolved_on_its_own() {
     );
     assert_eq!(reader.document_access_by_id(blob_id), AccessLevel::Read);
 }
+
+fn nested_folder_path(segments: usize) -> String {
+    assert!(segments >= 1);
+    let mut parts = Vec::with_capacity(segments);
+    parts.push(ROOT_FOLDER.to_string());
+    for _ in 1..segments {
+        parts.push(DocumentId::new().to_string());
+    }
+    parts.join("/")
+}
+
+// FR-WORKSPACE-005, FR-WORKSPACE-007: deep folder paths up to MAX_ANCESTORS
+// segments evaluate in linear time without duplicating stored tuples into
+// contextual tuples, and deeper paths are rejected.
+#[test]
+fn deep_folder_checks_avoid_exponential_blowup_and_enforce_depth_cap() {
+    let deep_24 = nested_folder_path(24);
+    let doc = document(DocumentId::new(), "page", Some(&deep_24), None);
+
+    // Denied check traverses the full 24-segment chain for both write and read;
+    // with duplicated store+context tuples this triggered O(2^25) leaf calls.
+    let denied = member(vec![], vec![doc.clone()]);
+    let started = std::time::Instant::now();
+    assert_eq!(denied.document_access(&doc), AccessLevel::None);
+    assert!(!denied.can_read_document(&doc));
+    assert!(!denied.can_write_document(&doc));
+    assert_eq!(denied.folder_access(&deep_24), AccessLevel::None);
+    assert!(!denied.can_create_folder(&deep_24));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "24-segment folder check took {:?}",
+        started.elapsed()
+    );
+
+    // Root grant and workspace admin reach a 24-segment folder cleanly.
+    let root_viewer = member(
+        vec![relation("viewer", "folder", ROOT_FOLDER)],
+        vec![doc.clone()],
+    );
+    assert_eq!(root_viewer.document_access(&doc), AccessLevel::Read);
+    assert!(root_viewer.can_read_document(&doc));
+    assert!(!root_viewer.can_write_document(&doc));
+
+    let workspace_admin = admin(vec![doc.clone()]);
+    assert_eq!(workspace_admin.document_access(&doc), AccessLevel::Write);
+    assert_eq!(workspace_admin.folder_access(&deep_24), AccessLevel::Write);
+
+    // External (not preloaded) document in the same deep folder also avoids
+    // duplicating the already-stored folder chain.
+    let external = document(DocumentId::new(), "page", Some(&deep_24), None);
+    let started = std::time::Instant::now();
+    assert_eq!(denied.document_access(&external), AccessLevel::None);
+    assert_eq!(root_viewer.document_access(&external), AccessLevel::Read);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "external 24-segment folder check took {:?}",
+        started.elapsed()
+    );
+
+    // 25 segments (MAX_ANCESTORS) is the upper bound; 26 segments is rejected.
+    let deep_25 = nested_folder_path(planrs_auth::MAX_ANCESTORS);
+    let too_deep = nested_folder_path(planrs_auth::MAX_ANCESTORS + 1);
+    assert_eq!(
+        planrs_auth::valid_folder_key(&format!("/{deep_25}/")),
+        Some(deep_25.clone())
+    );
+    assert_eq!(planrs_auth::valid_folder_key(&too_deep), None);
+
+    let doc_25 = document(DocumentId::new(), "page", Some(&deep_25), None);
+    let doc_26 = document(DocumentId::new(), "page", Some(&too_deep), None);
+    let root_editor = member(
+        vec![relation("editor", "folder", ROOT_FOLDER)],
+        vec![doc_25.clone(), doc_26.clone()],
+    );
+    assert_eq!(root_editor.folder_access(&deep_25), AccessLevel::Write);
+    assert_eq!(root_editor.document_access(&doc_25), AccessLevel::Write);
+    assert_eq!(root_editor.folder_access(&too_deep), AccessLevel::None);
+    assert!(!root_editor.can_create_folder(&too_deep));
+    assert_eq!(root_editor.document_access(&doc_26), AccessLevel::None);
+}
+
+// FR-WORKSPACE-005: legacy non-UUID folder grants never authorize documents
+// either, matching folder_access.
+#[test]
+fn non_uuid_folder_grants_do_not_authorize_documents() {
+    let legacy_doc = document(DocumentId::new(), "page", Some("workspace/#notes*"), None);
+    let control = member(
+        vec![relation("editor", "folder", "workspace/#notes*")],
+        vec![legacy_doc.clone()],
+    );
+    assert_eq!(control.document_access(&legacy_doc), AccessLevel::None);
+    assert!(!control.can_read_document(&legacy_doc));
+    assert!(!control.can_write_document(&legacy_doc));
+}

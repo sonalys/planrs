@@ -4,6 +4,8 @@
 //! and hands them to this module. All methods are synchronous, so they can be
 //! called directly from an event handler.
 
+use std::sync::Arc;
+
 use wasm_bindgen::prelude::*;
 
 use crate::{Engine, MemoryStore, Model, Object, RelationshipTuple, Subject};
@@ -36,9 +38,8 @@ impl Authz {
 
     /// Replace the tuple snapshot.
     pub fn set_tuples(&mut self, tuples_json: &str) -> Result<(), JsValue> {
-        let model = self.engine.model().clone();
         let store = store_from_json(tuples_json)?;
-        self.engine = Engine::from_memory(model, store).map_err(to_js)?;
+        self.engine = Engine::with_compiled(Arc::clone(self.engine.compiled()), store);
         Ok(())
     }
 
