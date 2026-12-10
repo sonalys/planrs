@@ -26,6 +26,16 @@ pub(crate) struct Database {
     pub(crate) url: String,
 }
 
+/// Pool settings for parallel schema tests: keeps `min_connections` at 0 so
+/// dozens of concurrent test pools do not exhaust PostgreSQL's default
+/// connection limit.
+pub(crate) fn test_pool_config() -> PoolConfig {
+    PoolConfig {
+        min_connections: 0,
+        ..PoolConfig::default()
+    }
+}
+
 /// Runs `test` against a freshly migrated schema and drops the schema
 /// afterwards, also when the test panics.
 pub(crate) async fn with_database<Test, Running>(test: Test)
@@ -33,7 +43,7 @@ where
     Test: FnOnce(Database) -> Running,
     Running: Future<Output = ()> + Send + 'static,
 {
-    with_configured_database(PoolConfig::default(), test).await;
+    with_configured_database(test_pool_config(), test).await;
 }
 
 /// `with_database` with the repository's pool under `config`.
@@ -73,12 +83,19 @@ where
     // The migrator waits for one lock per database, which the other tests'
     // migrations hold in turn; that wait must not run into the short
     // timeouts some tests configure.
-    PostgresRepository::connect(&scoped)
-        .await
-        .expect("connect the migrating repository")
-        .migrate()
-        .await
-        .expect("run the migrations");
+    PostgresRepository::connect_with(
+        &scoped,
+        PoolConfig {
+            max_connections: 1,
+            min_connections: 0,
+            ..PoolConfig::default()
+        },
+    )
+    .await
+    .expect("connect the migrating repository")
+    .migrate()
+    .await
+    .expect("run the migrations");
     let repository = PostgresRepository::connect_with(&scoped, config)
         .await
         .expect("connect the repository");
@@ -211,7 +228,7 @@ impl Database {
     /// Another server on the same database, with nothing cached: what the
     /// server is after a restart.
     pub(crate) async fn restarted(&self) -> PostgresRepository {
-        PostgresRepository::connect(&self.url)
+        PostgresRepository::connect_with(&self.url, test_pool_config())
             .await
             .expect("connect a second repository")
     }

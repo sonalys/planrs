@@ -23,7 +23,7 @@ use sqlx::Row;
 
 use super::harness::{
     DATABASE_URL_VARIABLE, backend_pid, content_edit_of, edit_as, edit_of, first_update,
-    newest_event, with_configured_database, with_database,
+    newest_event, test_pool_config, with_configured_database, with_database,
 };
 
 // FR-COLLAB-024: who writes under a CRDT client is stored with the update
@@ -1260,7 +1260,7 @@ fn sqlstate(error: &RepositoryError) -> Option<String> {
 async fn a_lock_wait_ends_at_the_lock_timeout() {
     let config = PoolConfig {
         lock_timeout: Duration::from_millis(300),
-        ..PoolConfig::default()
+        ..test_pool_config()
     };
     with_configured_database(config, |database| async move {
         let actor = UserId::new();
@@ -1309,7 +1309,7 @@ async fn a_lock_wait_ends_at_the_lock_timeout() {
 async fn a_timed_out_write_back_keeps_the_document_for_the_next_flush() {
     let config = PoolConfig {
         lock_timeout: Duration::from_millis(300),
-        ..PoolConfig::default()
+        ..test_pool_config()
     };
     with_configured_database(config, |database| async move {
         let actor = UserId::new();
@@ -1372,7 +1372,7 @@ async fn a_timed_out_write_back_keeps_the_document_for_the_next_flush() {
 async fn maintenance_outlasts_the_request_statement_timeout() {
     let config = PoolConfig {
         statement_timeout: Duration::from_millis(300),
-        ..PoolConfig::default()
+        ..test_pool_config()
     };
     with_configured_database(config, |database| async move {
         let actor = UserId::new();

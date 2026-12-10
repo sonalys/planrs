@@ -50,9 +50,25 @@ async fn replayed_document_batch(
     operations: &[DocumentBatchOperation],
 ) -> Result<Vec<DocumentSummary>, ServiceError> {
     let ids: Vec<DocumentId> = operations.iter().map(|operation| operation.id).collect();
-    let relations = effective_relations(state, principal)
-        .await
-        .map_err(service_backend)?;
+    let has_clones = operations
+        .iter()
+        .any(|operation| operation.source_id.is_some());
+    let (relations, summaries) = tokio::try_join!(effective_relations(state, principal), async {
+        if has_clones {
+            state
+                .dependencies
+                .document_repository
+                .get_document_summaries_with_ancestors(&ids, MAX_ANCESTORS)
+                .await
+        } else {
+            state
+                .dependencies
+                .document_repository
+                .get_document_summaries(&ids)
+                .await
+        }
+    })
+    .map_err(service_backend)?;
     let owned_docs: HashSet<DocumentId> = relations
         .iter()
         .filter(|relation| {
@@ -62,24 +78,6 @@ async fn replayed_document_batch(
         })
         .filter_map(|relation| DocumentId::parse(relation.object_id.as_str()).ok())
         .collect();
-    let has_clones = operations
-        .iter()
-        .any(|operation| operation.source_id.is_some());
-    let summaries = if has_clones {
-        state
-            .dependencies
-            .document_repository
-            .get_document_summaries_with_ancestors(&ids, MAX_ANCESTORS)
-            .await
-            .map_err(service_backend)?
-    } else {
-        state
-            .dependencies
-            .document_repository
-            .get_document_summaries(&ids)
-            .await
-            .map_err(service_backend)?
-    };
     let cache = PlacementCache::new(principal, relations, summaries);
     let mut documents = Vec::with_capacity(operations.len());
     for operation in operations {
@@ -150,10 +148,7 @@ pub(crate) async fn apply_document_batch_service(
 
     // Prefetch the principal's effective relations, all referenced external
     // documents with their ancestor chains, and all external clone sources'
-    // direct relations in fixed queries instead of per operation.
-    let effective = effective_relations(state, principal)
-        .await
-        .map_err(service_backend)?;
+    // direct relations in parallel fixed queries instead of per operation.
     let mut seen_earlier = HashSet::with_capacity(operations.len());
     let mut external_ids = Vec::new();
     let mut seen_external = HashSet::new();
@@ -196,31 +191,39 @@ pub(crate) async fn apply_document_batch_service(
     }
     // `MAX_ANCESTORS + 1` covers both a clone source's own ancestor chain and
     // its inherited parent's full `MAX_ANCESTORS` chain in one recursive query.
-    let summaries = if external_ids.is_empty() {
-        Vec::new()
-    } else {
-        state
-            .dependencies
-            .document_repository
-            .get_document_summaries_with_ancestors(&external_ids, MAX_ANCESTORS + 1)
-            .await
-            .map_err(service_backend)?
-    };
-    let mut source_relations: HashMap<DocumentId, Vec<(SubjectId, String)>> = HashMap::new();
-    if !external_sources.is_empty() {
-        let direct_rows = state
-            .dependencies
-            .access_repository
-            .list_object_relations_for("document", &external_sources)
-            .await
-            .map_err(service_backend)?;
-        for relation in direct_rows {
-            if let Ok(document_id) = DocumentId::parse(relation.object_id.as_str()) {
-                source_relations
-                    .entry(document_id)
-                    .or_default()
-                    .push((relation.subject_id, relation.relation));
+    let (effective, summaries, direct_rows) = tokio::try_join!(
+        effective_relations(state, principal),
+        async {
+            if external_ids.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .dependencies
+                    .document_repository
+                    .get_document_summaries_with_ancestors(&external_ids, MAX_ANCESTORS + 1)
+                    .await
             }
+        },
+        async {
+            if external_sources.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .dependencies
+                    .access_repository
+                    .list_object_relations_for("document", &external_sources)
+                    .await
+            }
+        },
+    )
+    .map_err(service_backend)?;
+    let mut source_relations: HashMap<DocumentId, Vec<(SubjectId, String)>> = HashMap::new();
+    for relation in direct_rows {
+        if let Ok(document_id) = DocumentId::parse(relation.object_id.as_str()) {
+            source_relations
+                .entry(document_id)
+                .or_default()
+                .push((relation.subject_id, relation.relation));
         }
     }
     let cache = PlacementCache::new(principal, effective, summaries);
@@ -357,6 +360,7 @@ pub(crate) async fn apply_document_batch_service(
             ports::repository::DocumentBatchError::Storage(error) => service_backend(error),
         })?;
 
+    principal.invalidate_relations();
     // The batch is committed. A failed notification must not report it as
     // failed: the caller would retry something that is already stored.
     let mut notified = HashSet::new();

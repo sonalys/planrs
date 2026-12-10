@@ -16,7 +16,9 @@ use self::headers::{
     declared_length, declared_media_type, entity_tag, insert_header, matches_if_none_match,
     not_found, protect_blob_response, too_large, upload_response,
 };
-use super::access::{AccessPrincipal, document_access, document_access_by_id};
+use super::access::{
+    AccessPrincipal, document_access_by_id, document_access_with_relations, effective_relations,
+};
 use super::error::{ServiceError, service_backend};
 use super::events::{publish_document_access_change, publish_subject_relations};
 use super::router::AppState;
@@ -493,14 +495,15 @@ async fn readable_blob(
     let Ok(id) = DocumentId::parse(id) else {
         return Ok(None);
     };
-    let document = match state
-        .dependencies
-        .document_repository
-        .get_document_summary(id)
-        .await
-    {
-        Ok(Some(document)) => document,
-        Ok(None) => return Ok(None),
+    let (document, relations) = match tokio::try_join!(
+        state
+            .dependencies
+            .document_repository
+            .get_document_summary(id),
+        effective_relations(state, principal),
+    ) {
+        Ok((Some(document), relations)) => (document, relations),
+        Ok((None, _)) => return Ok(None),
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
@@ -517,7 +520,7 @@ async fn readable_blob(
     {
         return Ok(None);
     }
-    match document_access(state, principal, &document).await {
+    match document_access_with_relations(state, principal, &document, relations).await {
         Ok(access) if access.can_read() => Ok(Some(document)),
         Ok(_) => Ok(None),
         Err(error) => {

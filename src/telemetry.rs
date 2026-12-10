@@ -8,6 +8,7 @@ use std::{
     env,
     error::Error,
     fmt,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -37,11 +38,13 @@ use opentelemetry_sdk::{
     trace::{SdkTracer, SdkTracerProvider},
 };
 use tracing::{
-    Instrument, Subscriber, field,
+    Dispatch, Instrument, Subscriber,
+    dispatcher::WeakDispatch,
+    field,
     field::{Field, Visit},
     info_span,
 };
-use tracing_opentelemetry::OpenTelemetrySpanExt;
+use tracing_opentelemetry::{OpenTelemetrySpanExt, get_otel_context};
 use tracing_subscriber::{
     EnvFilter,
     fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
@@ -278,9 +281,11 @@ pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
     global::set_text_map_propagator(TraceContextPropagator::new());
 
     let tracer = tracer_provider.tracer("planrs");
-    let query_spans = SqlxQuerySpans::new(tracer.clone());
+    let dispatch = Arc::new(OnceLock::new());
+    let query_spans = SqlxQuerySpans::with_dispatch(tracer.clone(), Arc::clone(&dispatch));
     let telemetry = tracing_opentelemetry::layer().with_tracer(tracer);
-    let fmt_layer = tracing_subscriber::fmt::layer().event_format(TraceContextFormat::default());
+    let fmt_layer =
+        tracing_subscriber::fmt::layer().event_format(TraceContextFormat::with_dispatch(dispatch));
 
     if export_logs {
         let logs = OpenTelemetryTracingBridge::new(&logger_provider);
@@ -312,19 +317,39 @@ pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
 #[derive(Clone)]
 struct SqlxQuerySpans {
     tracer: SdkTracer,
+    dispatch: Arc<OnceLock<WeakDispatch>>,
 }
 
 impl SqlxQuerySpans {
-    fn new(tracer: SdkTracer) -> Self {
-        Self { tracer }
+    fn with_dispatch(tracer: SdkTracer, dispatch: Arc<OnceLock<WeakDispatch>>) -> Self {
+        Self { tracer, dispatch }
     }
+}
+
+/// Extracts the active OpenTelemetry [`Context`] for a registry span using a
+/// captured [`WeakDispatch`].
+///
+/// Inside [`Layer::on_event`] and [`FormatEvent::format_event`], `tracing`'s
+/// dispatcher re-entrancy guard makes `tracing::Span::current()` return
+/// `Span::none()`, so resolving via [`get_otel_context`] with the registered
+/// dispatch is required to propagate the active `trace_id` and `span_id`.
+fn otel_context_from_span_id(
+    span_id: &tracing::span::Id,
+    dispatch: &OnceLock<WeakDispatch>,
+) -> Option<Context> {
+    let dispatch = dispatch.get()?.upgrade()?;
+    get_otel_context(span_id, &dispatch)
 }
 
 impl<S> Layer<S> for SqlxQuerySpans
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    fn on_event(&self, event: &tracing::Event<'_>, _ctx: LayerContext<'_, S>) {
+    fn on_register_dispatch(&self, collector: &Dispatch) {
+        let _ = self.dispatch.set(collector.downgrade());
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: LayerContext<'_, S>) {
         if event.metadata().target() != "sqlx::query" {
             return;
         }
@@ -361,7 +386,12 @@ where
             .with_kind(SpanKind::Client)
             .with_start_time(start)
             .with_attributes(attributes);
-        let mut span = self.tracer.build_with_context(builder, &Context::current());
+        let parent = ctx
+            .event_span(event)
+            .map(|span| span.id())
+            .and_then(|id| otel_context_from_span_id(&id, &self.dispatch))
+            .unwrap_or_else(Context::current);
+        let mut span = self.tracer.build_with_context(builder, &parent);
         span.end_with_timestamp(end);
     }
 }
@@ -549,12 +579,23 @@ impl Extractor for HeaderExtractor<'_> {
 /// ids so plain-text logs can be correlated with exported traces.
 struct TraceContextFormat {
     inner: tracing_subscriber::fmt::format::Format,
+    dispatch: Option<Arc<OnceLock<WeakDispatch>>>,
 }
 
 impl Default for TraceContextFormat {
     fn default() -> Self {
         Self {
             inner: tracing_subscriber::fmt::format(),
+            dispatch: None,
+        }
+    }
+}
+
+impl TraceContextFormat {
+    fn with_dispatch(dispatch: Arc<OnceLock<WeakDispatch>>) -> Self {
+        Self {
+            inner: tracing_subscriber::fmt::format(),
+            dispatch: Some(dispatch),
         }
     }
 }
@@ -570,16 +611,20 @@ where
         mut writer: Writer<'_>,
         event: &tracing::Event<'_>,
     ) -> fmt::Result {
-        let context = tracing::Span::current().context();
-        let otel_span = context.span();
-        let span_context = otel_span.span_context();
-        if span_context.is_valid() {
-            write!(
-                &mut writer,
-                "trace_id={} span_id={} ",
-                span_context.trace_id(),
-                span_context.span_id()
-            )?;
+        if let Some(context) = self.dispatch.as_deref().and_then(|dispatch| {
+            let id = ctx.lookup_current()?.id();
+            otel_context_from_span_id(&id, dispatch)
+        }) {
+            let otel_span = context.span();
+            let span_context = otel_span.span_context();
+            if span_context.is_valid() {
+                write!(
+                    &mut writer,
+                    "trace_id={} span_id={} ",
+                    span_context.trace_id(),
+                    span_context.span_id()
+                )?;
+            }
         }
         self.inner.format_event(ctx, writer, event)
     }
@@ -751,5 +796,119 @@ mod tests {
         assert_eq!(parts[3].len(), 2);
 
         let _ = provider.shutdown();
+    }
+
+    #[test]
+    fn sqlx_query_spans_nest_under_the_active_tracing_span() {
+        use std::sync::{Arc, Mutex};
+
+        use opentelemetry::Context;
+        use opentelemetry_sdk::error::OTelSdkResult;
+        use opentelemetry_sdk::trace::{Span as SdkSpan, SpanData, SpanProcessor};
+
+        #[derive(Clone, Debug, Default)]
+        struct CollectingProcessor {
+            spans: Arc<Mutex<Vec<SpanData>>>,
+        }
+
+        impl SpanProcessor for CollectingProcessor {
+            fn on_start(&self, _span: &mut SdkSpan, _cx: &Context) {}
+
+            fn on_end(&self, span: SpanData) {
+                self.spans.lock().unwrap().push(span);
+            }
+
+            fn force_flush(&self) -> OTelSdkResult {
+                Ok(())
+            }
+
+            fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+                Ok(())
+            }
+        }
+
+        struct VecWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for VecWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let collector = CollectingProcessor::default();
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(collector.clone())
+            .build();
+        let tracer = provider.tracer("planrs-test");
+        let dispatch = Arc::new(OnceLock::new());
+        let logged = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let make_writer = {
+            let logged = Arc::clone(&logged);
+            move || -> VecWriter { VecWriter(Arc::clone(&logged)) }
+        };
+
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(tracer.clone()))
+            .with(SqlxQuerySpans::with_dispatch(tracer, Arc::clone(&dispatch)))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(make_writer)
+                    .event_format(TraceContextFormat::with_dispatch(dispatch)),
+            );
+
+        let _guard = tracing::subscriber::set_default(subscriber);
+        {
+            let root = info_span!("http.server.request");
+            let _root_entered = root.enter();
+            let parent = info_span!("list_subjects_relations");
+            let _entered = parent.enter();
+            tracing::event!(
+                target: "sqlx::query",
+                tracing::Level::DEBUG,
+                summary = "SELECT access_relations",
+                "db.statement" = "SELECT subject_id FROM access_relations",
+                elapsed_secs = 0.0015_f64,
+                rows_returned = 20_u64,
+            );
+        }
+        let _ = provider.shutdown();
+
+        let spans = collector.spans.lock().unwrap();
+        let root = spans
+            .iter()
+            .find(|span| span.name == "http.server.request")
+            .expect("root span exported");
+        let parent = spans
+            .iter()
+            .find(|span| span.name == "list_subjects_relations")
+            .expect("parent span exported");
+        let query = spans
+            .iter()
+            .find(|span| span.name == "db.query")
+            .expect("db.query span exported");
+        assert_eq!(
+            query.span_context.trace_id(),
+            root.span_context.trace_id(),
+            "db.query should share the active trace_id"
+        );
+        assert_eq!(
+            query.parent_span_id,
+            parent.span_context.span_id(),
+            "db.query should be a direct child of the active span"
+        );
+        let output = String::from_utf8(logged.lock().unwrap().clone()).unwrap();
+        let expected_prefix = format!(
+            "trace_id={} span_id={} ",
+            root.span_context.trace_id(),
+            parent.span_context.span_id()
+        );
+        assert!(
+            output.contains(&expected_prefix),
+            "formatted logs should include active trace/span ids, got: {output:?}"
+        );
     }
 }

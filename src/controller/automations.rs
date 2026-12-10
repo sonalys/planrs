@@ -205,11 +205,11 @@ async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResul
             "The member who saved this automation no longer has an account",
         ));
     };
-    let principal = AccessPrincipal {
-        subject_id: SubjectId::user(author.id),
-        role: Role::parse(&author.role),
-        role_name: author.role,
-    };
+    let principal = AccessPrincipal::new(
+        SubjectId::user(author.id),
+        Role::parse(&author.role),
+        author.role,
+    );
     Ok(
         match document_access_by_id(state, &principal, due.document_id).await? {
             None => AuthorAccess::DocumentGone,

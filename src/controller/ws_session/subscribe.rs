@@ -9,7 +9,8 @@ use crate::{
     auth::DocumentMeta,
     controller::{
         access::{
-            AccessPrincipal, document_access_contexts, effective_access, effective_relations_for,
+            AccessPrincipal, document_access_contexts_with_relations, effective_access,
+            effective_relations, effective_relations_for,
         },
         error::HandlerError,
         events::{
@@ -395,9 +396,11 @@ async fn start_subscriptions(
     if wanted.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut summaries: HashMap<DocumentId, DocumentSummary> = repository
-        .get_document_summaries(&wanted)
-        .await?
+    let (summary_rows, relations) = tokio::try_join!(
+        repository.get_document_summaries(&wanted),
+        effective_relations(state, principal),
+    )?;
+    let mut summaries: HashMap<DocumentId, DocumentSummary> = summary_rows
         .into_iter()
         .map(|summary| (summary.id, summary))
         .collect();
@@ -405,7 +408,8 @@ async fn start_subscriptions(
         .iter()
         .filter_map(|id| summaries.remove(id))
         .collect();
-    let (control, chains) = document_access_contexts(state, principal, &found).await?;
+    let (control, chains) =
+        document_access_contexts_with_relations(state, principal, &found, relations).await?;
     let mut readable = HashMap::with_capacity(found.len());
     for (summary, metas) in found.iter().zip(chains) {
         let deleted = summary.deleted_at.is_some();

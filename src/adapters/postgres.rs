@@ -47,6 +47,8 @@ const MAINTENANCE_STATEMENT_TIMEOUT: Duration = Duration::from_mins(15);
 /// forever.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolConfig {
+    /// Minimum connections kept pre-warmed (clamped to `max_connections`).
+    pub min_connections: u32,
     pub max_connections: u32,
     /// How long a caller waits for a free connection before failing.
     pub acquire_timeout: Duration,
@@ -60,12 +62,19 @@ pub struct PoolConfig {
 }
 
 impl PoolConfig {
+    pub const DEFAULT_MIN_CONNECTIONS: u32 = 10;
     pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
+
+    /// Effective lower bound passed to `SQLx`: never exceeds `max_connections`.
+    pub(crate) fn effective_min_connections(&self) -> u32 {
+        self.min_connections.min(self.max_connections)
+    }
 }
 
 impl Default for PoolConfig {
     fn default() -> Self {
         Self {
+            min_connections: Self::DEFAULT_MIN_CONNECTIONS,
             max_connections: Self::DEFAULT_MAX_CONNECTIONS,
             acquire_timeout: Duration::from_secs(5),
             statement_timeout: Duration::from_secs(30),
@@ -259,6 +268,7 @@ impl PostgresRepository {
             ),
         ]);
         let pool_options = PgPoolOptions::new()
+            .min_connections(config.effective_min_connections())
             .max_connections(config.max_connections)
             .acquire_timeout(config.acquire_timeout);
         let started = Instant::now();

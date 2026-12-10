@@ -169,6 +169,7 @@ pub(crate) async fn create_document_with_id_service(
         .into_iter()
         .next()
         .ok_or(ServiceError::Backend)?;
+    principal.invalidate_relations();
     publish_subject_relations(state, &principal.subject_id)
         .await
         .map_err(service_backend)?;
@@ -286,6 +287,9 @@ pub(crate) async fn clone_document_with_id_service(
         if notified.insert(relation.subject_id.clone()) {
             affected_subjects.push(relation.subject_id);
         }
+    }
+    if !affected_subjects.is_empty() {
+        principal.invalidate_relations();
     }
     for subject_id in affected_subjects {
         publish_subject_relations(state, &subject_id)

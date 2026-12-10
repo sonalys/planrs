@@ -396,19 +396,19 @@ impl TestServer {
 }
 
 fn member_principal(user_id: UserId) -> AccessPrincipal {
-    AccessPrincipal {
-        subject_id: SubjectId::user(user_id),
-        role: Role::Member,
-        role_name: Role::Member.as_str().to_string(),
-    }
+    AccessPrincipal::new(
+        SubjectId::user(user_id),
+        Role::Member,
+        Role::Member.as_str().to_string(),
+    )
 }
 
 fn admin_principal(user_id: UserId) -> AccessPrincipal {
-    AccessPrincipal {
-        subject_id: SubjectId::user(user_id),
-        role: Role::Admin,
-        role_name: Role::Admin.as_str().to_string(),
-    }
+    AccessPrincipal::new(
+        SubjectId::user(user_id),
+        Role::Admin,
+        Role::Admin.as_str().to_string(),
+    )
 }
 
 #[expect(

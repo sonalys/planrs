@@ -297,34 +297,23 @@ impl GraphqlQuery {
                 GraphqlErrorCode::Forbidden,
             ));
         }
-        let users = context
-            .state
-            .dependencies
-            .user_repository
-            .list_users()
-            .await
-            .map_err(graphql_repository_error)?;
-        let member_ids = context
-            .state
-            .dependencies
-            .access_repository
-            .list_workspace_member_ids(WORKSPACE_FOLDER)
-            .await
-            .map_err(graphql_repository_error)?
-            .into_iter()
-            .collect::<HashSet<_>>();
         // Every role at level `admin` reaches the workspace (FR-ACCESS-005).
-        let admin_roles = context
-            .state
-            .dependencies
-            .user_repository
-            .list_roles()
-            .await
-            .map_err(graphql_repository_error)?
+        let (users, member_ids, roles) = tokio::try_join!(
+            context.state.dependencies.user_repository.list_users(),
+            context
+                .state
+                .dependencies
+                .access_repository
+                .list_workspace_member_ids(WORKSPACE_FOLDER),
+            context.state.dependencies.user_repository.list_roles(),
+        )
+        .map_err(graphql_repository_error)?;
+        let member_ids: HashSet<_> = member_ids.into_iter().collect();
+        let admin_roles: HashSet<_> = roles
             .into_iter()
             .filter(|role| role.is_admin)
             .map(|role| role.name)
-            .collect::<HashSet<_>>();
+            .collect();
         Ok(users
             .into_iter()
             .filter(|user| admin_roles.contains(&user.role) || member_ids.contains(&user.id))
@@ -529,14 +518,17 @@ impl GraphqlQuery {
                 username: person.username,
             })
         };
+        let (author, last_editor, deleted_by) = tokio::join!(
+            resolve_activity_person(&context.state, activity.author_id),
+            resolve_activity_person(&context.state, activity.last_editor_id),
+            resolve_activity_person(&context.state, summary.deleted_by),
+        );
         Ok(GraphqlDocumentActivity {
-            author: person(resolve_activity_person(&context.state, activity.author_id).await),
+            author: person(author),
             author_at: activity.author_at.map(|value| value.to_rfc3339()),
-            last_editor: person(
-                resolve_activity_person(&context.state, activity.last_editor_id).await,
-            ),
+            last_editor: person(last_editor),
             last_editor_at: activity.last_editor_at.map(|value| value.to_rfc3339()),
-            deleted_by: person(resolve_activity_person(&context.state, summary.deleted_by).await),
+            deleted_by: person(deleted_by),
             deleted_at: summary.deleted_at.map(|value| value.to_rfc3339()),
         })
     }
@@ -953,7 +945,7 @@ pub(super) async fn execute_graphql(
     let operation_name = graphql_operation_name(request.operation_name.as_deref(), &request.query);
     span.record("graphql.operation.name", operation_name.as_str());
 
-    let principal = AccessPrincipal::from_extension(user.as_ref());
+    let principal = AccessPrincipal::from_extension(user.as_ref()).with_relations_memo();
     let user = user.map(|Extension(user)| user);
     let context = GraphqlContext {
         state,

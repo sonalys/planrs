@@ -506,11 +506,11 @@ async fn trashed_documents_are_read_only_but_visitable() {
         }))
         .await
         .unwrap();
-    let admin = AccessPrincipal {
-        subject_id: SubjectId::user(UserId::new()),
-        role: Role::Admin,
-        role_name: Role::Admin.as_str().to_string(),
-    };
+    let admin = AccessPrincipal::new(
+        SubjectId::user(UserId::new()),
+        Role::Admin,
+        Role::Admin.as_str().to_string(),
+    );
     grant_admin_relations(&state).await;
     assert_eq!(
         document_access(&state, &admin, &page).await.unwrap(),
@@ -606,11 +606,11 @@ async fn public_principals_never_list_or_read_trashed_documents() {
     let state = test_state();
     grant_admin_relations(&state).await;
     let admin = admin_principal(UserId::new());
-    let viewer = AccessPrincipal {
-        subject_id: SubjectId::user(UserId::new()),
-        role: Role::Member,
-        role_name: Role::Member.as_str().to_string(),
-    };
+    let viewer = AccessPrincipal::new(
+        SubjectId::user(UserId::new()),
+        Role::Member,
+        Role::Member.as_str().to_string(),
+    );
     let anonymous = AccessPrincipal::from_extension(None);
 
     let live_public = state
@@ -1503,11 +1503,11 @@ async fn trashed_parent_never_grants_public_read_to_live_child() {
         .set_relation(&member.subject_id, "folder", PUBLIC_FOLDER, "viewer")
         .await
         .unwrap();
-    let public = AccessPrincipal {
-        subject_id: SubjectId::public(),
-        role: Role::Public,
-        role_name: Role::Public.as_str().to_string(),
-    };
+    let public = AccessPrincipal::new(
+        SubjectId::public(),
+        Role::Public,
+        Role::Public.as_str().to_string(),
+    );
 
     assert_eq!(
         document_access(&state, &public, &child).await.unwrap(),
