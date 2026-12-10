@@ -3,8 +3,9 @@
   Floating Bottom Bar for `FlowCanvas`:
   - Canvas Controls Island (`Zoom out`, `Zoom % / Reset`, `Zoom in`, `Fit`,
     single `Tidy` layout button, and `Wire motion` play/pause)
-  - Block Add Bar (`1`–`8`: Trigger, Value, Condition, AND / OR, Transform,
-    Action, Loop, Plugin) with corner keycaps and `aria-disabled` reachability
+  - Concept-first Block Add Bar (`1`–`6`: Trigger, Value, Condition, AND / OR,
+    Transform, Action; `FR-AUTO-281`) with plugin triggers under `+ Trigger`,
+    plugin queries under `+ Value`, and plugin commands under `+ Action`
   - Follows the `toolbar` guidance: `role="toolbar"`, `focusgroup="toolbar wrap"`,
     `role="group"`, `role="separator"`, and roving-tabindex fallback only when
     native `focusgroup` is unsupported.
@@ -12,7 +13,17 @@
 <script module lang="ts">
   import type { FlowPaletteGroup } from '@/lib/models/automations/flowGraph'
 
-  export type ToolbarPaletteMode = 'transform' | 'action' | 'plugin'
+  export type ToolbarPaletteMode = 'trigger' | 'value' | 'transform' | 'action'
+
+  export const TRIGGER_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
+    'Triggers',
+    'Plugin Triggers',
+  ]
+
+  export const VALUE_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
+    'Values',
+    'Plugin Queries',
+  ]
 
   export const TRANSFORM_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
     'Lists & Tables',
@@ -26,39 +37,25 @@
     'Plugin Calls',
   ]
 
-  export const PLUGIN_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
-    'Plugin Queries',
-    'Plugin Calls',
-  ]
-
-  export const MAP_PLUGIN_PALETTE_GROUPS: readonly FlowPaletteGroup[] = [
-    'Plugin Queries',
-  ]
-
   export function toolbarPaletteGroupsFor(
     mode: ToolbarPaletteMode,
-    inMapScope: boolean,
   ): readonly FlowPaletteGroup[] {
+    if (mode === 'trigger') return TRIGGER_PALETTE_GROUPS
+    if (mode === 'value') return VALUE_PALETTE_GROUPS
     if (mode === 'transform') return TRANSFORM_PALETTE_GROUPS
-    if (mode === 'action') return ACTION_PALETTE_GROUPS
-    return inMapScope ? MAP_PLUGIN_PALETTE_GROUPS : PLUGIN_PALETTE_GROUPS
+    return ACTION_PALETTE_GROUPS
   }
 </script>
 
 <script lang="ts">
-  import type { PluginCatalog } from '@/lib/api/plugins'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     type AddableNodeKind,
-    canAddNodeKind,
-    type FlowGraph,
     MAX_FLOW_NODES,
   } from '@/lib/models/automations/flowGraph'
   import FlowIcon from './FlowIcon.svelte'
 
   interface Props {
-    graph: FlowGraph
-    catalog: PluginCatalog | null
     zoom: number
     canEdit: boolean
     isFormula: boolean
@@ -71,14 +68,11 @@
     onfit: () => void
     ontidy: () => void
     ontogglewiremotion: () => void
-    onaddtrigger: () => void
     onaddstep: (kind: AddableNodeKind) => void
     onopenfilteredpalette: (mode: ToolbarPaletteMode, anchor: HTMLElement) => void
   }
 
   let {
-    graph,
-    catalog,
     zoom,
     canEdit,
     isFormula,
@@ -91,7 +85,6 @@
     onfit,
     ontidy,
     ontogglewiremotion,
-    onaddtrigger,
     onaddstep,
     onopenfilteredpalette,
   }: Props = $props()
@@ -99,28 +92,14 @@
   let containerEl = $state<HTMLDivElement | null>(null)
   let toolbarEl = $state<HTMLDivElement | null>(null)
   let blockBarEl = $state<HTMLDivElement | null>(null)
+  let triggerBtnEl = $state<HTMLButtonElement | null>(null)
+  let valueBtnEl = $state<HTMLButtonElement | null>(null)
   let transformBtnEl = $state<HTMLButtonElement | null>(null)
   let actionBtnEl = $state<HTMLButtonElement | null>(null)
-  let pluginBtnEl = $state<HTMLButtonElement | null>(null)
 
-  const pluginBtnHardDisabled = $derived(isFormula || atNodeLimit)
   const triggerDisabled = $derived(isFormula || inMapScope || atNodeLimit)
   const logicDisabled = $derived((isFormula && !inMapScope) || atNodeLimit)
   const actionDisabled = $derived(inMapScope || atNodeLimit)
-  const pluginBtnReason = $derived.by((): string | null => {
-    if (isFormula) return 'Plugins require a scheduled flow (convert Formula to Flow first)'
-    if (atNodeLimit) return `Maximum of ${MAX_FLOW_NODES} blocks reached`
-    const queryCheck = canAddNodeKind(graph, 'plugin_query', { catalog })
-    const callCheck = inMapScope
-      ? { allowed: false as const, reason: 'Only pure plugin queries can run inside a Map List' }
-      : canAddNodeKind(graph, 'call', { catalog })
-    if (!queryCheck.allowed && !callCheck.allowed) {
-      const hasAnyPlugin = (catalog?.plugins ?? []).some((p) => p.functions.length > 0)
-      if (!hasAnyPlugin) return 'No plugins are installed yet — click to view details'
-      return queryCheck.reason
-    }
-    return null
-  })
 
   function wireToolbarRoving(bar: HTMLDivElement): () => void {
     const getItems = () =>
@@ -188,11 +167,12 @@
   }
 
   export function getButtonAnchor(
-    kind: 'transform' | 'action' | 'plugin',
+    kind: ToolbarPaletteMode,
   ): HTMLButtonElement | null {
+    if (kind === 'trigger') return triggerBtnEl
+    if (kind === 'value') return valueBtnEl
     if (kind === 'transform') return transformBtnEl
-    if (kind === 'action') return actionBtnEl
-    return pluginBtnEl
+    return actionBtnEl
   }
 </script>
 
@@ -290,6 +270,7 @@
         <button
           type="button"
           class="flow-tool-btn has-key"
+          bind:this={triggerBtnEl}
           aria-label="Add Trigger"
           title={inMapScope
             ? 'Triggers run on the outer flow (Each item anchors this Map List)'
@@ -297,10 +278,11 @@
               ? 'Convert Formula to Flow to add triggers'
               : atNodeLimit
                 ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-                : 'Add a Trigger block (1)'}
+                : 'Add a page, schedule, or plugin Trigger (1)'}
           aria-disabled={triggerDisabled ? 'true' : undefined}
-          onclick={() => {
-            if (!triggerDisabled) onaddtrigger()
+          onclick={(event) => {
+            if (triggerDisabled) return
+            onopenfilteredpalette('trigger', event.currentTarget)
           }}
         >
           <Icon name="plus" size={12} />
@@ -310,13 +292,15 @@
         <button
           type="button"
           class="flow-tool-btn has-key"
+          bind:this={valueBtnEl}
           aria-label="Add Value"
           title={atNodeLimit
             ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
-            : 'Add a typed Value block (2)'}
+            : 'Add a Value block, Text Template, or Plugin Query (2)'}
           aria-disabled={atNodeLimit ? 'true' : undefined}
-          onclick={() => {
-            if (!atNodeLimit) onaddstep('value_source')
+          onclick={(event) => {
+            if (atNodeLimit) return
+            onopenfilteredpalette('value', event.currentTarget)
           }}
         >
           <Icon name="plus" size={12} />
@@ -364,7 +348,7 @@
         </button>
       </div>
       <span class="flow-controls-separator" role="separator" aria-orientation="vertical"></span>
-      <div class="flow-controls-group" role="group" aria-label="Transforms, actions, and plugins">
+      <div class="flow-controls-group" role="group" aria-label="Transforms and actions">
         <button
           type="button"
           class="flow-tool-btn has-key"
@@ -402,25 +386,6 @@
           <Icon name="plus" size={12} />
           <span>Action</span>
           <span class="flow-tool-key" aria-hidden="true">6</span>
-        </button>
-        <button
-          type="button"
-          class="flow-tool-btn has-key"
-          bind:this={pluginBtnEl}
-          aria-label="Add Plugin"
-          title={pluginBtnReason ??
-            (inMapScope
-              ? 'Add a pure Plugin Query (7)'
-              : 'Add a Plugin Query or Plugin Call (7)')}
-          aria-disabled={pluginBtnHardDisabled ? 'true' : undefined}
-          onclick={(event) => {
-            if (pluginBtnHardDisabled) return
-            onopenfilteredpalette('plugin', event.currentTarget)
-          }}
-        >
-          <Icon name="plus" size={12} />
-          <span>Plugin</span>
-          <span class="flow-tool-key" aria-hidden="true">7</span>
         </button>
       </div>
     </div>

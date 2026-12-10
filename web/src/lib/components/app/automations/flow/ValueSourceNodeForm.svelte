@@ -279,6 +279,7 @@
 
   const literalTypeOptions = [
     { value: 'string', label: 'string' },
+    { value: 'url', label: 'url' },
     { value: 'integer', label: 'int' },
     { value: 'float', label: 'float' },
     { value: 'boolean', label: 'bool' },
@@ -608,6 +609,21 @@
             emitNode({
               ...node,
               value: { kind: 'literal', valueType: 'user', value: v },
+            })}
+        />
+      {:else if lit.valueType === 'url'}
+        <label for={`${uid}-lit-val`}>url value</label>
+        <input
+          id={`${uid}-lit-val`}
+          type="url"
+          inputmode="url"
+          {disabled}
+          placeholder="https://example.com"
+          value={String(lit.value)}
+          oninput={(e) =>
+            emitNode({
+              ...node,
+              value: { kind: 'literal', valueType: 'url', value: e.currentTarget.value },
             })}
         />
       {:else}

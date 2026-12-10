@@ -87,6 +87,60 @@ pub struct PluginFunction {
     pub fields: BTreeMap<String, String>,
 }
 
+/// One typed trigger event emitted by a plugin's persistent background
+/// activity (`DR-0093`, `FR-PLUGIN-090`, `FR-AUTO-275`, `FR-AUTO-280`):
+/// `<alias>.<name>` or `<alias>.<name>(<params>)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginTrigger {
+    /// Its name in automations, in `snake_case`: `health_changed`.
+    pub name: String,
+    /// Its name in the plugin's WIT, in `kebab-case`: `health-changed`.
+    pub wit_name: String,
+    /// One sentence on when it fires, from the plugin's WIT; may be empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// Typed input parameters accepted by this trigger (`FR-PLUGIN-090`, `FR-AUTO-280`).
+    pub params: Vec<PluginParam>,
+    /// The typed event payload (`Type::Record { fields }`; empty record for
+    /// 0-payload triggers).
+    pub payload: Type,
+    /// The docs of the payload record's fields, by `snake_case` path; may be empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
+}
+
+/// Canonical JSON encoding of trigger input parameters (sorted by parameter name,
+/// `FR-PLUGIN-099`, `FR-AUTO-280`).
+#[must_use]
+pub fn canonical_trigger_inputs(inputs: &BTreeMap<String, Value>) -> String {
+    serde_json::to_string(inputs).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Canonical projection entry stored in `document_automations.plugin_trigger_subscriptions`
+/// (`DR-0093`, `FR-PLUGIN-099`, `FR-AUTO-280`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PluginTriggerSubscriptionKey {
+    pub alias: String,
+    pub trigger: String,
+    /// Canonical JSON object string produced by [`canonical_trigger_inputs`].
+    pub inputs_json: String,
+}
+
+impl PluginTriggerSubscriptionKey {
+    /// Encodes this subscription key into a deterministic string for exact
+    /// GIN-indexed lookup and deduplication.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Parses an encoded subscription key back into its components.
+    #[must_use]
+    pub fn decode(raw: &str) -> Option<Self> {
+        serde_json::from_str(raw).ok()
+    }
+}
+
 /// One enabled installation of a plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogPlugin {
@@ -98,6 +152,10 @@ pub struct CatalogPlugin {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub summary: String,
     pub functions: Vec<PluginFunction>,
+    /// Typed triggers this installation's background activity can emit
+    /// (empty when the plugin has no triggers or background activity is not
+    /// allowed, `FR-PLUGIN-092`).
+    pub triggers: Vec<PluginTrigger>,
 }
 
 /// Every installation automations may call, by alias.
@@ -120,6 +178,15 @@ impl PluginCatalog {
             .functions
             .iter()
             .find(|function| function.name == name)
+    }
+
+    /// The trigger `alias.name` (`DR-0093`, `FR-AUTO-275`).
+    #[must_use]
+    pub fn trigger(&self, alias: &str, name: &str) -> Option<&PluginTrigger> {
+        self.plugin(alias)?
+            .triggers
+            .iter()
+            .find(|trigger| trigger.name == name)
     }
 
     /// Whether `name` is an installation's alias, which an expression may
@@ -435,7 +502,8 @@ pub(crate) fn fixture() -> PluginCatalog {
                 ],
                 "returns": { "type": "float" }
             }
-        ]
+        ],
+        "triggers": []
     });
     let notes = serde_json::json!({
         "alias": "notes",
@@ -445,7 +513,8 @@ pub(crate) fn fixture() -> PluginCatalog {
             "about": "Adds a note.",
             "params": [{ "name": "text", "type": { "type": "string" } }],
             "returns": { "type": "record", "fields": { "id": { "type": "integer" } } }
-        }]
+        }],
+        "triggers": []
     });
     PluginCatalog {
         plugins: vec![

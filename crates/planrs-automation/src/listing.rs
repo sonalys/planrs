@@ -374,6 +374,24 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
                 ),
                 Err(problem) => writeln!(out, "// WHEN a schedule that {problem}"),
             },
+            Trigger::Plugin {
+                alias,
+                trigger,
+                args,
+            } => {
+                if args.is_empty() {
+                    writeln!(
+                        out,
+                        "// WHEN plugin event {alias}.{trigger} (on the server)"
+                    )
+                } else {
+                    writeln!(
+                        out,
+                        "// WHEN plugin event {alias}.{trigger}({}) (on the server)",
+                        args.join(", ")
+                    )
+                }
+            }
         };
     }
     for (name, handle) in &automation.context {

@@ -79,9 +79,8 @@
   }
 </script>
 
-<section class="plugin-log" aria-labelledby={`${uid}-title`}>
+<section class="plugin-log" aria-label={`Logs of ${alias}`}>
   <div class="plugin-log-head">
-    <h4 id={`${uid}-title`}>Log of {alias}</h4>
     <div class="plugin-log-level-filter">
       <label for={`${uid}-level`}>Level</label>
       <Select
@@ -151,12 +150,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
-  }
-
-  .plugin-log-head h4 {
-    margin: 0;
-    margin-inline-end: auto;
+    justify-content: space-between;
+    gap: 0.5rem 0.85rem;
   }
 
   .plugin-log-level-filter {

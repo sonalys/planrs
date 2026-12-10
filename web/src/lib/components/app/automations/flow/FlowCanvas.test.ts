@@ -140,6 +140,18 @@ const CATALOG: PluginCatalog = {
           returns: { type: 'string' },
         },
       ],
+      triggers: [
+        {
+          name: 'message_received',
+          wit_name: 'message-received',
+          about: 'Fires when a Slack channel receives a message',
+          params: [{ name: 'channel', type: { type: 'string' } }],
+          payload: {
+            type: 'record',
+            fields: { text: { type: 'string' } },
+          },
+        },
+      ],
     },
   ],
 }
@@ -281,7 +293,6 @@ function defaultHandlers() {
   return {
     onselect: vi.fn(),
     onaddstep: vi.fn(),
-    onaddtrigger: vi.fn(),
     onspawnvalueforport: vi.fn(() => true),
     oninsertstep: vi.fn(),
     oncreatedropnode: vi.fn(),
@@ -493,21 +504,48 @@ describe('FlowCanvas', () => {
       expect(handlers.onselect).toHaveBeenCalledWith(movedCell.dataset.nodeId)
     }
 
-    // Floating Block Add Bar buttons + corner keycaps (1-7)
+    // Floating Block Add Bar buttons + corner keycaps (1-6, no standalone + Plugin per FR-AUTO-281)
     const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
     expect(
       within(blockBar).getByRole('button', { name: 'Add Trigger' }),
     ).toHaveTextContent('1')
     expect(
-      within(blockBar).getByRole('button', { name: 'Add Plugin' }),
-    ).toHaveTextContent('7')
+      within(blockBar).getByRole('button', { name: 'Add Value' }),
+    ).toHaveTextContent('2')
+    expect(
+      within(blockBar).getByRole('button', { name: 'Add Action' }),
+    ).toHaveTextContent('6')
+    expect(
+      within(blockBar).queryByRole('button', { name: 'Add Plugin' }),
+    ).toBeNull()
 
+    // + Trigger opens palette with `Triggers` + per-plugin section (`Slack`)
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Trigger' }),
     )
-    expect(handlers.onaddtrigger).toHaveBeenCalledOnce()
+    const triggerMenu = screen.getByRole('dialog', { name: 'Add step' })
+    expect(
+      within(triggerMenu)
+        .getAllByRole('group')
+        .map((el) => el.getAttribute('aria-label')),
+    ).toEqual(['Triggers', 'Slack'])
+    await fireEvent.click(
+      within(triggerMenu).getByRole('button', { name: /Watch a value/ }),
+    )
+    expect(handlers.onaddstep).toHaveBeenCalledWith({}, 'trigger')
+
+    // + Value opens palette with `Values` + per-plugin section (`Slack`)
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Value' }),
+    )
+    const valueMenu = screen.getByRole('dialog', { name: 'Add step' })
+    expect(
+      within(valueMenu)
+        .getAllByRole('group')
+        .map((el) => el.getAttribute('aria-label')),
+    ).toEqual(['Values', 'Slack'])
+    await fireEvent.click(
+      within(valueMenu).getByRole('button', { name: /Value Input/ }),
     )
     expect(handlers.onaddstep).toHaveBeenCalledWith({}, 'value_source')
     await fireEvent.click(
@@ -532,11 +570,15 @@ describe('FlowCanvas', () => {
     )
     expect(handlers.ontidy).toHaveBeenCalledOnce()
 
-    // Single-key Canvas shortcuts (`2` Value, `t` Tidy, `0` reset zoom 100%, `-` Zoom out)
+    // Single-key Canvas shortcuts (`2` Value palette, `t` Tidy, `0` reset zoom 100%, `-` Zoom out)
     handlers.onaddstep.mockClear()
     handlers.ontidy.mockClear()
     const surface = screen.getByRole('grid', { name: 'Automation flow canvas' })
     await fireEvent.keyDown(surface, { key: '2' })
+    const shortcutValueMenu = screen.getByRole('dialog', { name: 'Add step' })
+    await fireEvent.click(
+      within(shortcutValueMenu).getByRole('button', { name: /Value Input/ }),
+    )
     expect(handlers.onaddstep).toHaveBeenCalledWith({}, 'value_source')
     await fireEvent.keyDown(surface, { key: 't' })
     expect(handlers.ontidy).toHaveBeenCalledOnce()
@@ -1104,33 +1146,44 @@ describe('FlowCanvas', () => {
     expect(trigText).toContain('weekdays at 09:00')
     expect(trigText).toContain('0 9 * * 1-5')
 
-    // `+ Plugin` (7) on scheduled flow opens categorized palette with direct installed Plugin Queries & Plugin Calls!
+    // FR-AUTO-281: `+ Value` (2) exposes installed Plugin Queries under per-plugin section (`Slack`),
+    // and `+ Action` (6) exposes installed Plugin Calls under per-plugin section (`Slack`)!
     const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
-    const pluginBtn = within(blockBar).getByRole('button', {
-      name: 'Add Plugin',
+    expect(
+      within(blockBar).queryByRole('button', { name: 'Add Plugin' }),
+    ).toBeNull()
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Value' }),
+    )
+    const valueDialog = screen.getByRole('dialog', { name: 'Add step' })
+    expect(
+      within(valueDialog).getByRole('group', { name: 'Values' }),
+    ).toBeInTheDocument()
+    const slackQueryGroup = within(valueDialog).getByRole('group', {
+      name: 'Slack',
     })
-    expect(pluginBtn).not.toHaveAttribute('aria-disabled', 'true')
-    await fireEvent.click(pluginBtn)
-    const pluginDialog = screen.getByRole('dialog', { name: 'Add step' })
     expect(
-      within(pluginDialog).getByRole('group', { name: 'Plugin Queries' }),
-    ).toBeInTheDocument()
-    expect(
-      within(pluginDialog).getByRole('group', { name: 'Plugin Calls' }),
-    ).toBeInTheDocument()
-    expect(
-      within(pluginDialog).getByRole('button', { name: /slack\.status/ }),
-    ).not.toHaveAttribute('aria-disabled', 'true')
-    expect(
-      within(pluginDialog).getByRole('button', { name: /slack\.post/ }),
+      within(slackQueryGroup).getByRole('button', { name: /slack\.status/ }),
     ).not.toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(
-      within(pluginDialog).getByRole('button', { name: /slack\.status/ }),
+      within(slackQueryGroup).getByRole('button', { name: /slack\.status/ }),
     )
     expect(handlers.onaddstep).toHaveBeenCalledWith(
       { pluginAlias: 'slack', functionName: 'status' },
       'plugin_query',
     )
+
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Action' }),
+    )
+    const actionDialog = screen.getByRole('dialog', { name: 'Add step' })
+    const slackActionGroup = within(actionDialog).getByRole('group', {
+      name: 'Slack',
+    })
+    expect(
+      within(slackActionGroup).getByRole('button', { name: /slack\.post/ }),
+    ).not.toHaveAttribute('aria-disabled', 'true')
+    await fireEvent.keyDown(document, { key: 'Escape' })
 
     // Numeric #Confidence -> AND in:add highlights compatible, excludes is_empty, bridges on >=
     const confOut = container.querySelector<HTMLButtonElement>(
@@ -1213,7 +1266,6 @@ describe('FlowCanvas', () => {
           canEdit: true,
           onselect: vi.fn(),
           onaddstep: vi.fn(),
-          onaddtrigger: vi.fn(),
           oninsertstep: vi.fn(),
           onconnectports: vi.fn(),
           ondisconnectedge: vi.fn(),
@@ -1366,7 +1418,6 @@ describe('FlowCanvas', () => {
           canEdit: true,
           onselect: vi.fn(),
           onaddstep: vi.fn(),
-          onaddtrigger: vi.fn(),
           oninsertstep: vi.fn(),
           onconnectports: vi.fn(),
           ondisconnectedge: vi.fn(),
@@ -1421,6 +1472,7 @@ describe('FlowCanvas', () => {
               },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -1588,7 +1640,6 @@ describe('FlowCanvas', () => {
       canEdit: true,
       onselect: vi.fn(),
       onaddstep: vi.fn(),
-      onaddtrigger: vi.fn(),
       oninsertstep: vi.fn(),
       onconnectports: vi.fn(),
       ondisconnectedge: vi.fn(),
@@ -1751,7 +1802,6 @@ describe('FlowCanvas', () => {
       onclosemap,
       onjumptoscope,
       onaddstep: vi.fn(),
-      onaddtrigger: vi.fn(),
       oninsertstep: vi.fn(),
       onconnectports: vi.fn(),
       ondisconnectedge: vi.fn(),
@@ -1830,7 +1880,6 @@ describe('FlowCanvas', () => {
       onclosemap,
       onjumptoscope,
       onaddstep: vi.fn(),
-      onaddtrigger: vi.fn(),
       oninsertstep: vi.fn(),
       onconnectports: vi.fn(),
       ondisconnectedge: vi.fn(),
@@ -1983,7 +2032,6 @@ describe('FlowCanvas', () => {
       canEdit: true,
       onselect: vi.fn(),
       onaddstep: vi.fn(),
-      onaddtrigger: vi.fn(),
       oninsertstep: vi.fn(),
       onconnectports,
       ondisconnectedge: vi.fn(),
@@ -2122,7 +2170,6 @@ describe('FlowCanvas', () => {
       canEdit: true,
       onselect: vi.fn(),
       onaddstep: vi.fn(),
-      onaddtrigger: vi.fn(),
       oninsertstep: vi.fn(),
       onconnectports: vi.fn(),
       ondisconnectedge: vi.fn(),
@@ -2314,7 +2361,7 @@ describe('FlowCanvas', () => {
       'value_source',
     )
 
-    // 4. FR-AUTO-271: `+ Action` displays `Write Page Value` (sorted) + direct `Plugin Calls` (`slack.post`)
+    // 4. FR-AUTO-271, FR-AUTO-281: `+ Action` displays `Write Page Value` (sorted) + per-plugin `Slack` (`slack.post`)
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Action' }),
     )
@@ -2322,7 +2369,7 @@ describe('FlowCanvas', () => {
     const actionGroups = within(actionMenu)
       .getAllByRole('group')
       .map((el) => el.getAttribute('aria-label'))
-    expect(actionGroups).toEqual(['Write Page Value', 'Plugin Calls'])
+    expect(actionGroups).toEqual(['Write Page Value', 'Slack'])
     await fireEvent.click(
       within(actionMenu).getByRole('button', { name: /slack\.post/ }),
     )

@@ -6,7 +6,7 @@
    * clear update status & direct Review update action (FR-PLUGIN-087), version
    * picker via the shared Select component, and Install / Manage actions.
    */
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
   import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
   import PluginIcon from './PluginIcon.svelte'
   import type { AvailableUpdate, StorePlugin } from '@/lib/api/plugins'
@@ -54,6 +54,9 @@
         ? 'caution'
         : 'normal',
   )
+  const updateTone = $derived<ChipTone>(
+    updateRisk === 'blocked' ? 'bad' : updateRisk === 'caution' ? 'warn' : 'accent',
+  )
   const versionOptions = $derived<SelectOption[]>(
     plugin.versions.map((version) => ({
       value: version.version,
@@ -70,45 +73,35 @@
         <div class="store-card-name-row">
           <strong>{plugin.name}</strong>
           {#if isInstalled}
-            <span class="installed-pill">
-              <Icon name="check" size={12} />
-              <span>Installed as {plugin.installed.join(', ')}</span>
-            </span>
+            <Chip tone="good" icon="check">Installed as {plugin.installed.join(', ')}</Chip>
           {/if}
           {#if primaryUpdate}
-            <span class="update-pill" data-risk={updateRisk}>
-              <Icon
-                name={updateRisk === 'normal' ? 'arrow-up-circle' : 'alert-triangle'}
-                size={12}
-              />
-              <span>
-                {#if primaryUpdate.key_mismatch}
-                  Key mismatch
-                {:else if primaryUpdate.host_unsupported}
-                  Host unsupported
-                {:else if updates.length > 1}
-                  {updates.length} updates available
-                {:else if primaryUpdate.major_bump || primaryUpdate.host_changed}
-                  Major update v{primaryUpdate.current_version} → v{primaryUpdate.latest_version}
-                {:else}
-                  Update v{primaryUpdate.current_version} → v{primaryUpdate.latest_version}
-                {/if}
-              </span>
-            </span>
+            <Chip
+              tone={updateTone}
+              icon={updateRisk === 'normal' ? 'arrow-up-circle' : 'alert-triangle'}
+            >
+              {#if primaryUpdate.key_mismatch}
+                Key mismatch
+              {:else if primaryUpdate.host_unsupported}
+                Host unsupported
+              {:else if updates.length > 1}
+                {updates.length} updates available
+              {:else if primaryUpdate.major_bump || primaryUpdate.host_changed}
+                Major update v{primaryUpdate.current_version} → v{primaryUpdate.latest_version}
+              {:else}
+                Update v{primaryUpdate.current_version} → v{primaryUpdate.latest_version}
+              {/if}
+            </Chip>
           {:else if isInstalled && updateChecked}
-            <span class="current-pill">Up to date</span>
+            <Chip tone="good" icon="check">Latest</Chip>
           {/if}
         </div>
-        <div class="store-card-meta muted small">
-          {#if plugin.publisher}<span>by {plugin.publisher}</span>{/if}
-          {#if plugin.license}<span>{plugin.license}</span>{/if}
-          {#if plugin.public_key_fingerprint}
-            <span class="key-chip" title={plugin.public_key}>
-              <Icon name="shield" size={12} />
-              <span>{plugin.public_key_fingerprint}</span>
-            </span>
-          {/if}
-        </div>
+        {#if plugin.publisher || plugin.license}
+          <div class="store-card-meta muted small">
+            {#if plugin.publisher}<span>by {plugin.publisher}</span>{/if}
+            {#if plugin.license}<span>{plugin.license}</span>{/if}
+          </div>
+        {/if}
       </div>
     </div>
 
@@ -116,11 +109,12 @@
       <p class="small store-card-summary">{plugin.summary}</p>
     {/if}
 
-    <div class="store-card-caps">
-      {#each capabilities as cap (cap)}
-        <span class="cap-badge">{capabilityLabel(cap)}</span>
+    <p class="store-card-caps muted small">
+      {#each capabilities as cap, index (cap)}
+        {#if index > 0}<span aria-hidden="true"> · </span>{/if}
+        <span>{capabilityLabel(cap)}</span>
       {/each}
-    </div>
+    </p>
 
     <div class="store-card-footer">
       {#if !isInstalled && hasMultipleVersions}
@@ -190,10 +184,10 @@
     flex-direction: column;
     gap: 0.6rem;
     inline-size: 100%;
-    padding: 0.9rem 1rem;
+    padding: 0.95rem 1.05rem;
     border: 1px solid var(--border);
-    border-radius: var(--radius-lg, 10px);
-    background: var(--page);
+    border-radius: var(--radius-xl, 12px);
+    background: var(--surface);
   }
 
   .store-card[data-has-update='true'] {
@@ -221,60 +215,11 @@
     gap: 0.4rem;
   }
 
-  .installed-pill,
-  .update-pill,
-  .current-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.22rem;
-    padding: 0.08rem 0.45rem;
-    border-radius: 999px;
-    font-size: 0.72rem;
-    font-weight: 600;
-  }
-
-  .installed-pill {
-    background: color-mix(in oklab, var(--ok, #16794b) 12%, var(--page));
-    color: var(--ok, #16794b);
-  }
-
-  .current-pill {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    color: var(--muted);
-  }
-
-  .update-pill {
-    background: color-mix(in oklab, var(--accent) 14%, var(--page));
-    color: var(--accent);
-    border: 1px solid color-mix(in oklab, var(--accent) 32%, transparent);
-  }
-
-  .update-pill[data-risk='caution'] {
-    background: color-mix(in oklab, var(--warn, #b45309) 14%, var(--page));
-    color: var(--warn, #b45309);
-    border-color: color-mix(in oklab, var(--warn, #b45309) 35%, transparent);
-  }
-
-  .update-pill[data-risk='blocked'] {
-    background: color-mix(in oklab, var(--bad) 14%, var(--page));
-    color: var(--bad);
-    border-color: color-mix(in oklab, var(--bad) 35%, transparent);
-  }
-
   .store-card-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.45rem;
-  }
-
-  .key-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.2rem;
-    font-family: var(--mono);
-    font-size: 0.72rem;
   }
 
   .store-card-summary {
@@ -285,21 +230,8 @@
   }
 
   .store-card-caps {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem;
-  }
-
-  .cap-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.08rem 0.42rem;
-    border-radius: 999px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    background: color-mix(in oklab, var(--accent) 12%, var(--page));
-    color: var(--accent);
-    border: 1px solid color-mix(in oklab, var(--accent) 26%, transparent);
+    margin: 0;
+    line-height: 1.4;
   }
 
   .store-card-footer {

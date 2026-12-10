@@ -115,7 +115,7 @@ fn an_automation_that_calls_a_plugin_runs_on_the_server_on_a_schedule() {
         problems,
         [problem(
             Part::Trigger(1),
-            "calls notes.add: a plugin can only be used on a schedule"
+            "calls notes.add: a plugin can only be used on a schedule or plugin trigger"
         )]
     );
     // Read as stored, refused alike, whatever is installed.
@@ -337,4 +337,575 @@ fn a_call_is_given_its_arguments_as_json() {
             json!(NOON - 12 * 3_600_000)
         ]
     );
+}
+
+fn healthcheck_catalog() -> PluginCatalog {
+    use crate::dsl::Type;
+    use crate::plugins::{CatalogPlugin, PluginTrigger};
+
+    let mut catalog = fixture();
+    let payload = Type::Record {
+        fields: BTreeMap::from([
+            ("target".to_owned(), Type::String),
+            ("healthy".to_owned(), Type::Boolean),
+            ("status_code".to_owned(), Type::Integer),
+            ("checked_at".to_owned(), Type::Time),
+        ]),
+    };
+    let fields = BTreeMap::from([
+        ("target".to_owned(), "Monitored endpoint URL.".to_owned()),
+        (
+            "healthy".to_owned(),
+            "Whether the endpoint is healthy now.".to_owned(),
+        ),
+    ]);
+    catalog.plugins.push(CatalogPlugin {
+        alias: "healthcheck".to_owned(),
+        name: "Healthcheck Monitor".to_owned(),
+        summary: "Monitors HTTP endpoints.".to_owned(),
+        functions: Vec::new(),
+        triggers: vec![
+            PluginTrigger {
+                name: "health_changed".to_owned(),
+                wit_name: "health-changed".to_owned(),
+                about: "Fires when target health changes.".to_owned(),
+                params: Vec::new(),
+                payload: payload.clone(),
+                fields: fields.clone(),
+            },
+            PluginTrigger {
+                name: "became_unhealthy".to_owned(),
+                wit_name: "became-unhealthy".to_owned(),
+                about: "Fires when a target becomes unhealthy.".to_owned(),
+                params: Vec::new(),
+                payload,
+                fields,
+            },
+        ],
+    });
+    catalog
+}
+
+// FR-AUTO-133, FR-AUTO-275, FR-AUTO-276
+#[test]
+fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
+    use planrs_richtext::expression::{Expression, ValueAt, ValueNode, write as write_expr};
+
+    const PAGE: &str = "0190a000-0000-7000-8000-00000000aaaa";
+    const STATUS_PROP: &str = "0190a000-0000-7000-8000-00000000bbbb";
+
+    let catalog = healthcheck_catalog();
+    let status_node = ValueNode {
+        doc: PAGE.to_owned(),
+        at: ValueAt::Property {
+            property: STATUS_PROP.to_owned(),
+        },
+        of: None,
+    };
+    let xml = |rhai: &str| write_expr(&dsl::document::import(rhai, None).unwrap());
+
+    let def = json!({
+        "name": "Alert on outage",
+        "rules": [
+            {
+                "on": xml("healthcheck.health_changed"),
+                "if": [xml("!trigger.healthy && trigger.status_code >= 500")],
+                "then": [
+                    {
+                        "kind": "call",
+                        "value": xml("notes.add(trigger.target)"),
+                        "as": "note"
+                    },
+                    {
+                        "kind": "set",
+                        "target": {
+                            "value": { "doc": PAGE, "property": STATUS_PROP }
+                        },
+                        "value": xml("`down:${note.id}:${trigger.target}:${trigger.checked_at}`")
+                    }
+                ]
+            }
+        ]
+    });
+
+    let mut auto = parse(&def).unwrap();
+    resolve(&mut auto, PAGE, &|node| {
+        if node == &status_node {
+            Lookup::Found(Handle::Property {
+                name: "Status".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+                source: None,
+            })
+        } else {
+            Lookup::Gone
+        }
+    });
+
+    let analysis = analyze_with(&auto, &catalog).unwrap();
+    assert!(analysis.needs_server);
+    assert!(!analysis.runs_offline);
+    assert_eq!(
+        analysis.plugin_triggers,
+        [("healthcheck".to_owned(), "health_changed".to_owned())].into()
+    );
+    assert_eq!(
+        analysis.plugins,
+        [("notes".to_owned(), "add".to_owned())].into()
+    );
+
+    // Unknown payload field is caught statically.
+    let mut bad_field = auto.clone();
+    bad_field.rules[0].conditions =
+        vec![dsl::document::import("trigger.nonexistent == true", None).unwrap()];
+    let errs = analyze_with(&bad_field, &catalog).unwrap_err();
+    assert!(
+        errs.iter().any(|p| p.message.contains("nonexistent")),
+        "{errs:?}"
+    );
+
+    // Header and body completions offer `healthcheck.health_changed` and `trigger.target`.
+    let header_doc = dsl::document::import("healthcheck.", None).unwrap();
+    let header_comp = dsl::document::complete_header_document(
+        &header_doc,
+        "healthcheck.".len() + 1,
+        &dsl::Env::new(),
+        &catalog,
+        &BTreeMap::new(),
+    );
+    assert!(
+        header_comp
+            .completions
+            .iter()
+            .any(|c| c.label == "health_changed"),
+        "{header_comp:?}"
+    );
+    let parsed_header = dsl::header::check_header(
+        auto.rules[0].on.as_ref().unwrap(),
+        dsl::header::HeaderContext {
+            env: &dsl::Env::new(),
+            page: PAGE,
+            now: NOON,
+            plugins: Some(&catalog),
+            lenient_plugins: false,
+        },
+    )
+    .header
+    .unwrap();
+    let scope_rule = parsed_header.rule_in(&catalog);
+    let body_doc = Expression::Code(vec![planrs_richtext::expression::Piece::Text(
+        "trigger.".to_owned(),
+    )]);
+    let body_comp = dsl::document::complete_rule_document(
+        &body_doc,
+        None,
+        "trigger.".len() + 1,
+        &dsl::Env::new(),
+        None,
+        &catalog,
+        &scope_rule,
+    );
+    let target_offer = body_comp
+        .completions
+        .iter()
+        .find(|c| c.label == "target")
+        .expect("missing trigger.target completion");
+    assert_eq!(target_offer.info, "Monitored endpoint URL.");
+
+    // Runtime: multi-round execution binds typed payload (including `time`) to `trigger`.
+    let fired = Fired::Plugin {
+        alias: "healthcheck".to_owned(),
+        trigger: "health_changed".to_owned(),
+        inputs_json: "{}".to_owned(),
+        payload: json!({
+            "target": "https://api.example.com/health",
+            "healthy": false,
+            "status_code": 503,
+            "checked_at": NOON
+        }),
+    };
+    let stored = BTreeMap::new();
+    let mut answers = PluginAnswers::new();
+    let round1 = run_answered(
+        &auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &fired,
+        NOON,
+        Answers {
+            catalog: &catalog,
+            answers: &answers,
+        },
+    )
+    .unwrap();
+    let expected_call = call(
+        "notes",
+        "add",
+        vec![json!("https://api.example.com/health")],
+    );
+    assert_eq!(
+        round1,
+        Round::Needs {
+            call: expected_call.clone(),
+            part: Part::Action(0),
+        }
+    );
+    answers.insert(expected_call.clone(), Ok(json!({ "id": 42 })));
+    let round2 = run_answered(
+        &auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &fired,
+        NOON,
+        Answers {
+            catalog: &catalog,
+            answers: &answers,
+        },
+    )
+    .unwrap();
+    let Round::Done {
+        outcome: Outcome::Rules { writes, .. },
+        made,
+    } = round2
+    else {
+        panic!("expected rules outcome, got {round2:?}");
+    };
+    assert_eq!(made, vec![expected_call]);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].property, "Status");
+    assert_eq!(
+        writes[0].value,
+        Some(json!({
+            "type": "string",
+            "value": "down:42:https://api.example.com/health:2026-12-03T12:00:00Z"
+        }))
+    );
+
+    // Condition skips when healthy = true.
+    let healthy_fired = Fired::Plugin {
+        alias: "healthcheck".to_owned(),
+        trigger: "health_changed".to_owned(),
+        inputs_json: "{}".to_owned(),
+        payload: json!({
+            "target": "https://api.example.com/health",
+            "healthy": true,
+            "status_code": 200,
+            "checked_at": NOON
+        }),
+    };
+    let skipped = run_answered(
+        &auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &healthy_fired,
+        NOON,
+        Answers {
+            catalog: &catalog,
+            answers: &PluginAnswers::new(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        skipped,
+        Round::Done {
+            outcome: Outcome::Rules { rules, writes },
+            ..
+        } if writes.is_empty() && rules[0].skipped == Some(0)
+    ));
+}
+
+// FR-AUTO-280
+#[test]
+fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_routes_per_target() {
+    use planrs_richtext::expression::{Expression, Piece, ValueAt, ValueNode, write as write_expr};
+
+    const PAGE: &str = "0190a000-0000-7000-8000-00000000aaaa";
+    const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000ffff";
+    const URL_PROP: &str = "0190a000-0000-7000-8000-000000001111";
+    const STATUS_PROP: &str = "0190a000-0000-7000-8000-000000002222";
+    const BACKUP_STATUS_PROP: &str = "0190a000-0000-7000-8000-000000003333";
+
+    let mut catalog = healthcheck_catalog();
+    let hc = catalog
+        .plugins
+        .iter_mut()
+        .find(|p| p.alias == "healthcheck")
+        .unwrap();
+    for trig in &mut hc.triggers {
+        trig.params = vec![plugins::PluginParam {
+            name: "target".to_owned(),
+            ty: dsl::Type::Url,
+            about: "HTTP or HTTPS URL to monitor.".to_owned(),
+        }];
+    }
+
+    let url_node = ValueNode {
+        doc: PAGE.to_owned(),
+        at: ValueAt::Property {
+            property: URL_PROP.to_owned(),
+        },
+        of: None,
+    };
+    let status_node = ValueNode {
+        doc: PAGE.to_owned(),
+        at: ValueAt::Property {
+            property: STATUS_PROP.to_owned(),
+        },
+        of: None,
+    };
+    let backup_node = ValueNode {
+        doc: PAGE.to_owned(),
+        at: ValueAt::Property {
+            property: BACKUP_STATUS_PROP.to_owned(),
+        },
+        of: None,
+    };
+    let xml = |rhai: &str| write_expr(&dsl::document::import(rhai, None).unwrap());
+    let prop_header = write_expr(&Expression::Code(vec![
+        Piece::Text("healthcheck.health_changed(".to_owned()),
+        Piece::Value(url_node.clone()),
+        Piece::Text(")".to_owned()),
+    ]));
+
+    let def = json!({
+        "name": "Monitor primary and backup",
+        "rules": [
+            {
+                "on": prop_header,
+                "if": [xml("!trigger.healthy")],
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": STATUS_PROP } },
+                        "value": xml("`primary-down:${trigger.status_code}`")
+                    }
+                ]
+            },
+            {
+                "on": xml("healthcheck.health_changed(\"https://backup.example.com/health\")"),
+                "if": [xml("!trigger.healthy")],
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": BACKUP_STATUS_PROP } },
+                        "value": xml("`backup-down:${trigger.status_code}`")
+                    }
+                ]
+            }
+        ]
+    });
+
+    let lookup = |node: &ValueNode| -> Lookup {
+        if node == &url_node {
+            Lookup::Found(Handle::Property {
+                name: "Service URL".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(ValueType::Url),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+                source: None,
+            })
+        } else if node == &status_node {
+            Lookup::Found(Handle::Property {
+                name: "Status".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+                source: None,
+            })
+        } else if node == &backup_node {
+            Lookup::Found(Handle::Property {
+                name: "Backup Status".to_owned(),
+                document: None,
+                block: None,
+                value_type: Some(ValueType::String),
+                item_type: None,
+                path: Vec::new(),
+                typed: false,
+                source: None,
+            })
+        } else {
+            Lookup::Gone
+        }
+    };
+
+    let mut auto = parse(&def).unwrap();
+    resolve(&mut auto, PAGE, &lookup);
+
+    // Static analysis succeeds with both parameterized rules.
+    let analysis = analyze_with(&auto, &catalog).unwrap();
+    assert!(analysis.needs_server);
+    assert_eq!(
+        analysis.plugin_triggers,
+        [("healthcheck".to_owned(), "health_changed".to_owned())].into()
+    );
+
+    // Arity mismatch, wrong type, plugin call in trigger input, and cross-page ref are refused.
+    let mut missing_arg = auto.clone();
+    missing_arg.rules[0].on =
+        Some(dsl::document::import("healthcheck.health_changed", None).unwrap());
+    let errs = analyze_with(&missing_arg, &catalog).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|p| p.message.contains("expects 1 argument")),
+        "{errs:?}"
+    );
+
+    let mut wrong_type = auto.clone();
+    wrong_type.rules[0].on =
+        Some(dsl::document::import("healthcheck.health_changed(42)", None).unwrap());
+    let errs = analyze_with(&wrong_type, &catalog).unwrap_err();
+    assert!(!errs.is_empty());
+
+    let mut non_url_literal = auto.clone();
+    non_url_literal.rules[0].on =
+        Some(dsl::document::import("healthcheck.health_changed(\"not-a-url\")", None).unwrap());
+    let errs = analyze_with(&non_url_literal, &catalog).unwrap_err();
+    assert!(
+        !errs.is_empty(),
+        "non-URL string literal must not fit Type::Url"
+    );
+
+    let mut plugin_in_arg = auto.clone();
+    plugin_in_arg.rules[0].on = Some(
+        dsl::document::import(
+            "healthcheck.health_changed(weather.current(\"Paris\"))",
+            None,
+        )
+        .unwrap(),
+    );
+    let errs = analyze_with(&plugin_in_arg, &catalog).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|p| p.message.contains("cannot call a plugin")),
+        "{errs:?}"
+    );
+
+    let other_page_header = Expression::Code(vec![
+        Piece::Text("healthcheck.health_changed(".to_owned()),
+        Piece::Value(ValueNode {
+            doc: OTHER_PAGE.to_owned(),
+            at: ValueAt::Property {
+                property: URL_PROP.to_owned(),
+            },
+            of: None,
+        }),
+        Piece::Text(")".to_owned()),
+    ]);
+    let mut other_page = auto.clone();
+    other_page.rules[0].on = Some(other_page_header);
+    let errs = analyze_with(&other_page, &catalog).unwrap_err();
+    assert!(
+        errs.iter().any(|p| p.message.contains("another page")),
+        "{errs:?}"
+    );
+
+    // Subscription evaluation projects both the live page property and the literal target.
+    let stored = BTreeMap::from([(
+        Location::property(None, "Service URL".to_owned()),
+        json!({ "type": "string", "value": "https://api.example.com/health" }),
+    )]);
+    let subs = plugin_trigger_subscriptions(&auto, &stored, &Members::new(), &catalog);
+    assert_eq!(subs.len(), 2);
+    assert!(subs.iter().any(|s| {
+        s.alias == "healthcheck"
+            && s.trigger == "health_changed"
+            && s.inputs_json == r#"{"target":"https://api.example.com/health"}"#
+    }));
+    assert!(subs.iter().any(|s| {
+        s.alias == "healthcheck"
+            && s.trigger == "health_changed"
+            && s.inputs_json == r#"{"target":"https://backup.example.com/health"}"#
+    }));
+
+    // An event for the primary target ONLY executes rule 0, NOT rule 1.
+    let fired_primary = Fired::Plugin {
+        alias: "healthcheck".to_owned(),
+        trigger: "health_changed".to_owned(),
+        inputs_json: r#"{"target":"https://api.example.com/health"}"#.to_owned(),
+        payload: json!({
+            "target": "https://api.example.com/health",
+            "healthy": false,
+            "status_code": 502,
+            "checked_at": NOON
+        }),
+    };
+    let round = run_answered(
+        &auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &fired_primary,
+        NOON,
+        Answers {
+            catalog: &catalog,
+            answers: &PluginAnswers::new(),
+        },
+    )
+    .unwrap();
+    let Round::Done {
+        outcome: Outcome::Rules { rules, writes },
+        ..
+    } = round
+    else {
+        panic!("expected rules outcome, got {round:?}");
+    };
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].rule, 0);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].property, "Status");
+    assert_eq!(
+        writes[0].value,
+        Some(json!({ "type": "string", "value": "primary-down:502" }))
+    );
+
+    // An event for an unsubscribed target executes zero rules.
+    let fired_other = Fired::Plugin {
+        alias: "healthcheck".to_owned(),
+        trigger: "health_changed".to_owned(),
+        inputs_json: r#"{"target":"https://unrelated.example.com/health"}"#.to_owned(),
+        payload: json!({
+            "target": "https://unrelated.example.com/health",
+            "healthy": false,
+            "status_code": 500,
+            "checked_at": NOON
+        }),
+    };
+    let round_other = run_answered(
+        &auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &fired_other,
+        NOON,
+        Answers {
+            catalog: &catalog,
+            answers: &PluginAnswers::new(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        round_other,
+        Round::Done {
+            outcome: Outcome::Rules { rules, writes },
+            ..
+        } if rules.is_empty() && writes.is_empty()
+    ));
 }

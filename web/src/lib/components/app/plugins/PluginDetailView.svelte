@@ -1,22 +1,36 @@
 <script lang="ts">
   /*
-   * Dedicated detail page for an installed plugin (DR-0072, DR-0084,
-   * FR-PLUGIN-022, FR-PLUGIN-023, FR-PLUGIN-058, FR-PLUGIN-064, FR-PLUGIN-080,
-   * FR-PLUGIN-087): shows status, update state, pinned developer key,
-   * functions/capabilities, network grants & sandbox limits, storage usage,
-   * and a collapsed-by-default log viewer using the shared Select component.
+   * Dedicated detail page for an installed plugin (DR-0072, DR-0084, DR-0093,
+   * FR-PLUGIN-022, FR-PLUGIN-023, FR-PLUGIN-058, FR-PLUGIN-064, FR-PLUGIN-087,
+   * FR-PLUGIN-097):
+   * - Hero card with integrated inline expandable Settings (plugin config,
+   *   background budgets, expandable Network & sandbox, expandable Storage +
+   *   Empty storage) instead of a modal popup.
+   * - Unified Activity card combining persistent background activity status,
+   *   telemetry, restart control, and collapsed-by-default live logs.
+   * - Unified expandable, filterable, sortable Automation API explorer
+   *   (`PluginApiExplorer`) using flow-editor `{ field: type }` schemas
+   *   (`flowTypeLabel`, FR-AUTO-252).
    */
+  import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import PluginApiExplorer from './PluginApiExplorer.svelte'
   import PluginIcon from './PluginIcon.svelte'
+  import PluginInlineSandbox from './PluginInlineSandbox.svelte'
+  import PluginInlineSettings from './PluginInlineSettings.svelte'
   import PluginLogPanel from './PluginLogPanel.svelte'
-  import type { AvailableUpdate, Installation, StorePlugin } from '@/lib/api/plugins'
+  import type {
+    AvailableUpdate,
+    BackgroundStatus,
+    Installation,
+    PluginTrigger,
+    StorePlugin,
+  } from '@/lib/api/plugins'
   import {
+    backgroundStatusLabel,
     capabilityLabel,
-    grantLabel,
     installationStatus,
   } from '@/lib/app/plugins/plugins.svelte'
-  import { typeLabel } from '@/lib/models/automations/automations'
-  import { formatBytes } from '@/lib/utils/format'
 
   interface Props {
     installation: Installation
@@ -25,12 +39,20 @@
     updateChecked: boolean
     busy: boolean
     online: boolean
+    /** Whether secrets can be saved on this server (FR-PLUGIN-032). */
+    secretKey: boolean
+    /** Whether the inline Settings panel under the hero card is expanded. */
+    settingsOpen?: boolean
     /** Store entry for installing an optional extra alias with separate settings. */
     storeEntry: { indexId: string; plugin: StorePlugin; version: string } | null
+    /** Renders an inline back button only when no outer Settings back button is wired. */
+    showBackButton?: boolean
     onBack: () => void
     onToggle: (input: HTMLInputElement) => void
-    onEdit: () => void
+    onToggleSettings: (open: boolean) => void
+    onSavedSettings: (installation: Installation) => void
     onReviewUpdate: () => void
+    onRestartBackground: () => void
     onEmptyStorage: () => void
     onRemove: () => void
     onAddAlias: () => void
@@ -42,11 +64,16 @@
     updateChecked,
     busy,
     online,
+    secretKey,
+    settingsOpen = false,
     storeEntry,
+    showBackButton = true,
     onBack,
     onToggle,
-    onEdit,
+    onToggleSettings,
+    onSavedSettings,
     onReviewUpdate,
+    onRestartBackground,
     onEmptyStorage,
     onRemove,
     onAddAlias,
@@ -54,59 +81,107 @@
 
   const uid = $props.id()
   const statusId = `${uid}-status`
+  const settingsPanelId = `${uid}-settings-panel`
+  const settingsTitleId = `${uid}-settings-title`
+  const sandboxPanelId = `${uid}-sandbox-panel`
+  const sandboxTitleId = `${uid}-sandbox-title`
   const logId = `${uid}-log`
   const logsTitleId = `${uid}-logs-title`
 
-  /** Native `switch` attribute with graceful checkbox fallback (`switch` guide). */
+  /** Native `switch` attribute paired with accessible pill-switch styling (`switch` guide). */
   const switchAttribute: Record<string, string> = { switch: '' }
 
   /** FR-PLUGIN-064: collapsed by default on the extension's page. */
   let logOpen = $state(false)
-  let keyCopied = $state(false)
+  let sandboxOpen = $state(false)
+
+  const hasPluginSettings = $derived((installation.manifest.config ?? []).length > 0)
+  const updateTone = $derived<ChipTone>(
+    update?.key_mismatch || update?.host_unsupported
+      ? 'bad'
+      : update?.major_bump || update?.host_changed
+        ? 'warn'
+        : 'accent',
+  )
+
+  function backgroundTone(bgStatus: BackgroundStatus): ChipTone {
+    switch (bgStatus) {
+      case 'running':
+        return 'good'
+      case 'restarting':
+        return 'warn'
+      case 'failed':
+        return 'bad'
+      case 'not_granted':
+      case 'stopped':
+      case 'disabled':
+        return 'neutral'
+    }
+  }
 
   const status = $derived(installationStatus(installation))
-  const capabilities = $derived(
-    installation.capabilities && installation.capabilities.length > 0
-      ? installation.capabilities
-      : installation.manifest.plugin.capabilities &&
-          installation.manifest.plugin.capabilities.length > 0
-        ? installation.manifest.plugin.capabilities
-        : installation.functions.length > 0
-          ? ['automations']
-          : [],
+  const capabilities = $derived.by(() => {
+    if (installation.capabilities && installation.capabilities.length > 0) {
+      return installation.capabilities
+    }
+    if (
+      installation.manifest.plugin.capabilities &&
+      installation.manifest.plugin.capabilities.length > 0
+    ) {
+      return installation.manifest.plugin.capabilities
+    }
+    const inferred: string[] = []
+    if (installation.functions.length > 0 || installation.triggers.length > 0) {
+      inferred.push('automations')
+    }
+    if (installation.manifest.sandbox?.background) inferred.push('background')
+    if (installation.triggers.length > 0) inferred.push('triggers')
+    return inferred
+  })
+  const triggers = $derived<PluginTrigger[]>(installation.triggers)
+  const backgroundRequest = $derived(installation.manifest.sandbox?.background ?? null)
+  const background = $derived(installation.background)
+  const hasBackground = $derived(Boolean(background || backgroundRequest))
+  const canRestartBackground = $derived(
+    online && !busy && installation.enabled && installation.limits.background_allowed,
   )
+
+  function backgroundIcon(
+    bgStatus: BackgroundStatus,
+  ): 'bolt' | 'refresh' | 'clock' | 'alert-circle' | 'shield' {
+    switch (bgStatus) {
+      case 'running':
+        return 'bolt'
+      case 'restarting':
+        return 'refresh'
+      case 'failed':
+        return 'alert-circle'
+      case 'not_granted':
+        return 'shield'
+      case 'stopped':
+      case 'disabled':
+        return 'clock'
+    }
+  }
+
   const icon = $derived(installation.icon ?? installation.manifest.plugin.icon ?? null)
-  const storagePercent = $derived(
-    installation.storage.limit > 0
-      ? Math.min(100, Math.round((installation.storage.used / installation.storage.limit) * 100))
-      : 0,
-  )
 
   const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
   function timeText(at: string): string {
     const date = new Date(at)
     return Number.isNaN(date.getTime()) ? at : when.format(date)
   }
-
-  async function copyDeveloperKey(): Promise<void> {
-    if (!installation.public_key) return
-    try {
-      await navigator.clipboard?.writeText(installation.public_key)
-      keyCopied = true
-      setTimeout(() => (keyCopied = false), 2000)
-    } catch {
-      keyCopied = false
-    }
-  }
 </script>
 
 <div class="plugin-detail">
-  <div class="detail-nav">
-    <button type="button" class="secondary small back-btn" onclick={onBack}>
-      <Icon name="arrow-left" size={14} />
-      <span>Back to plugins</span>
-    </button>
-  </div>
+  {#if showBackButton}
+    <div class="detail-nav">
+      <button type="button" class="secondary small back-btn" onclick={onBack}>
+        <Icon name="arrow-left" size={14} />
+        <span>Back to plugins</span>
+      </button>
+    </div>
+  {/if}
 
   <section class="card detail-hero" data-status={status.kind} aria-label={installation.name}>
     <div class="detail-hero-top">
@@ -115,68 +190,66 @@
         <div class="detail-hero-copy">
           <div class="detail-title-row">
             <h4>{installation.name}</h4>
-            <code class="detail-alias">{installation.alias}</code>
-            <span class="detail-badge version-badge">v{installation.version}</span>
             {#if update}
-              <span
-                class="detail-badge update-badge"
-                data-risk={update.key_mismatch || update.host_unsupported
-                  ? 'blocked'
-                  : update.major_bump || update.host_changed
-                    ? 'caution'
-                    : 'normal'}
+              <Chip
+                tone={updateTone}
+                icon={update.key_mismatch || update.major_bump || update.host_changed
+                  ? 'alert-triangle'
+                  : 'arrow-up-circle'}
               >
-                <Icon
-                  name={update.key_mismatch || update.major_bump || update.host_changed
-                    ? 'alert-triangle'
-                    : 'arrow-up-circle'}
-                  size={12}
-                />
-                <span>
-                  {#if update.key_mismatch}
-                    Key mismatch
-                  {:else if update.host_unsupported}
-                    Host unsupported
-                  {:else if update.major_bump || update.host_changed}
-                    v{update.latest_version} major update
-                  {:else}
-                    v{update.latest_version} available
-                  {/if}
-                </span>
-              </span>
+                {#if update.key_mismatch}
+                  Key mismatch
+                {:else if update.host_unsupported}
+                  Host unsupported
+                {:else if update.major_bump || update.host_changed}
+                  v{update.latest_version} major update
+                {:else}
+                  v{update.latest_version} available
+                {/if}
+              </Chip>
             {:else if updateChecked}
-              <span class="detail-badge current-badge">
-                <Icon name="check" size={12} />
-                <span>Up to date</span>
-              </span>
+              <Chip tone="good" icon="check">Latest</Chip>
             {/if}
           </div>
 
+          <div class="detail-meta-line muted small">
+            <code class="detail-alias">{installation.alias}</code>
+            <span class="meta-dot" aria-hidden="true">·</span>
+            <span>v{installation.version}</span>
+            <span class="meta-dot" aria-hidden="true">·</span>
+            <code class="detail-plugin-id">{installation.plugin_id}</code>
+          </div>
+
           {#if installation.summary}
-            <p class="muted small detail-summary">{installation.summary}</p>
+            <p class="small detail-summary">{installation.summary}</p>
           {/if}
 
-          <div class="detail-badges-row">
-            {#each capabilities as cap (cap)}
-              <span class="detail-badge cap-badge">{capabilityLabel(cap)}</span>
-            {/each}
-            <span id={statusId} class="small detail-status" data-status={status.kind}>
-              {#if status.kind === 'on'}
-                <Icon name="check" size={13} />
-                <span>On</span>
-              {:else if status.kind === 'off'}
-                <span>Turned off by an administrator</span>
-              {:else}
-                <Icon name="alert-circle" size={13} />
-                <span>
-                  Failed to load ({status.step}): {status.message}
-                  {#if status.at}
-                    — <time datetime={status.at}>{timeText(status.at)}</time>
-                  {/if}
-                </span>
-              {/if}
-            </span>
-          </div>
+          {#if capabilities.length > 0}
+            <p class="muted small detail-caps-line">
+              {#each capabilities as cap, index (cap)}
+                {#if index > 0}<span class="meta-dot" aria-hidden="true"> · </span>{/if}
+                <span>{capabilityLabel(cap)}</span>
+              {/each}
+            </p>
+          {/if}
+
+          {#if status.kind === 'on'}
+            <span id={statusId} class="visually-hidden">On</span>
+          {:else if status.kind === 'off'}
+            <p id={statusId} class="small detail-status" data-status="off">
+              Turned off by an administrator
+            </p>
+          {:else}
+            <p id={statusId} class="small detail-status" data-status="failed" role="alert">
+              <Icon name="alert-circle" size={14} />
+              <span>
+                Failed to load ({status.step}): {status.message}
+                {#if status.at}
+                  — <time datetime={status.at}>{timeText(status.at)}</time>
+                {/if}
+              </span>
+            </p>
+          {/if}
         </div>
       </div>
 
@@ -195,9 +268,6 @@
             On<span class="visually-hidden">: {installation.alias}</span>
           </label>
         </div>
-        <button type="button" class="secondary small" onclick={onEdit}>
-          Settings{' '}<span class="visually-hidden">of {installation.alias}</span>
-        </button>
         <button type="button" class="secondary small danger-text" onclick={onRemove}>
           Remove{' '}<span class="visually-hidden">{installation.alias}</span>
         </button>
@@ -246,151 +316,201 @@
         </button>
       </div>
     {/if}
-  </section>
 
-  <div class="detail-grid">
-    <section class="card detail-card" aria-labelledby={`${uid}-trust-title`}>
-      <h5 id={`${uid}-trust-title`}>Developer signature & identity</h5>
-      <dl class="detail-dl">
-        <div>
-          <dt>Plugin ID</dt>
-          <dd><code>{installation.plugin_id}</code></dd>
-        </div>
-        <div>
-          <dt>Revision</dt>
-          <dd>#{installation.revision}</dd>
-        </div>
-        {#if installation.public_key_fingerprint}
-          <div>
-            <dt>Pinned developer key</dt>
-            <dd class="key-dd">
-              <span class="key-chip">
-                <Icon name="shield" size={13} />
-                <code>{installation.public_key_fingerprint}</code>
-              </span>
-              {#if installation.public_key}
-                <button
-                  type="button"
-                  class="secondary small copy-key-btn"
-                  onclick={() => void copyDeveloperKey()}
-                >
-                  <Icon name="copy" size={12} />
-                  <span>{keyCopied ? 'Copied' : 'Copy key'}</span>
-                </button>
-              {/if}
-            </dd>
-          </div>
-        {/if}
-      </dl>
-    </section>
-
-    <section class="card detail-card" aria-labelledby={`${uid}-storage-title`}>
-      <div class="detail-card-head">
-        <h5 id={`${uid}-storage-title`}>Storage</h5>
+    {#if hasPluginSettings}
+      <div class="card-disclosure-section has-divider">
         <button
           type="button"
-          class="secondary small"
-          disabled={installation.storage.used === 0}
-          onclick={onEmptyStorage}
+          class="card-disclosure-btn"
+          aria-expanded={settingsOpen}
+          aria-controls={settingsPanelId}
+          onclick={() => onToggleSettings(!settingsOpen)}
         >
-          Empty storage{' '}<span class="visually-hidden">of {installation.alias}</span>
+          <span class="card-disclosure-copy">
+            <Icon name={settingsOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+            <span id={settingsTitleId} class="card-disclosure-title">
+              Settings{' '}<span class="visually-hidden">of {installation.alias}</span>
+            </span>
+          </span>
         </button>
-      </div>
-      <p class="small">
-        Storage: {formatBytes(installation.storage.used)} of {formatBytes(
-          installation.storage.limit,
-        )}
-        {#if installation.storage.limit > 0}
-          ({storagePercent}%)
-        {/if}
-      </p>
-      <progress
-        class="storage-meter"
-        value={installation.storage.used}
-        max={Math.max(1, installation.storage.limit)}
-        aria-label={`Storage used by ${installation.alias}`}
-      ></progress>
-    </section>
-
-    <section class="card detail-card" aria-labelledby={`${uid}-sandbox-title`}>
-      <div class="detail-card-head">
-        <h5 id={`${uid}-sandbox-title`}>Network & sandbox</h5>
-        <button type="button" class="secondary small" onclick={onEdit}>Edit</button>
-      </div>
-      <dl class="detail-dl">
-        <div>
-          <dt>Network access</dt>
-          <dd>
-            {#if installation.grants.length === 0}
-              <span class="muted">None granted</span>
-            {:else}
-              <ul class="grant-pill-list">
-                {#each installation.grants as grant, idx (idx)}
-                  <li><code>{grantLabel(grant)}</code></li>
-                {/each}
-              </ul>
-            {/if}
-          </dd>
+        <div id={settingsPanelId} class="card-disclosure-body" hidden={!settingsOpen}>
+          {#if settingsOpen}
+            <PluginInlineSettings
+              {installation}
+              {secretKey}
+              {online}
+              onSaved={(updated) => {
+                onSavedSettings(updated)
+                onToggleSettings(false)
+              }}
+              onClose={() => onToggleSettings(false)}
+            />
+          {/if}
         </div>
-        <div>
-          <dt>Limits</dt>
-          <dd class="small">
-            {installation.limits.memory_mib} MiB · {Math.round(
-              installation.limits.call_timeout_ms / 1000,
-            )}s timeout · {installation.limits.requests_per_call} req/call
-          </dd>
-        </div>
-      </dl>
-    </section>
-
-    {#if installation.functions.length > 0}
-      <section class="card detail-card" aria-labelledby={`${uid}-functions-title`}>
-        <h5 id={`${uid}-functions-title`}>
-          Automation functions ({installation.functions.length})
-        </h5>
-        <ul class="fn-list">
-          {#each installation.functions as fn (fn.name)}
-            <li>
-              <div class="fn-sig">
-                <code>
-                  {installation.alias}.{fn.name}({fn.params
-                    .map((p) => `${p.name}: ${typeLabel(p.type)}`)
-                    .join(', ')}) → {typeLabel(fn.returns)}
-                </code>
-                <span class="detail-badge version-badge">{fn.kind}</span>
-              </div>
-              {#if fn.about}
-                <p class="muted small">{fn.about}</p>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      </section>
+      </div>
     {/if}
-  </div>
 
-  <!-- FR-PLUGIN-064: Logs live on the extension's page and start collapsed by default -->
-  <section class="card detail-card detail-logs-card" aria-labelledby={logsTitleId}>
-    <button
-      type="button"
-      class="logs-disclosure-btn"
-      aria-expanded={logOpen}
-      aria-controls={logId}
-      onclick={() => (logOpen = !logOpen)}
-    >
-      <span class="logs-disclosure-copy">
-        <Icon name={logOpen ? 'chevron-down' : 'chevron-right'} size={15} />
-        <span id={logsTitleId} class="logs-disclosure-title">Log of {installation.alias}</span>
-        <span class="muted small">Runtime calls, output, and server events</span>
-      </span>
-      <span class="muted small">{logOpen ? 'Hide' : 'Show'}</span>
-    </button>
-    <div id={logId} class="logs-disclosure-body" hidden={!logOpen}>
-      {#if logOpen}
-        <PluginLogPanel installationId={installation.id} alias={installation.alias} />
-      {/if}
+    <div class="card-disclosure-section has-divider">
+      <button
+        type="button"
+        class="card-disclosure-btn"
+        aria-expanded={sandboxOpen}
+        aria-controls={sandboxPanelId}
+        onclick={() => (sandboxOpen = !sandboxOpen)}
+      >
+        <span class="card-disclosure-copy">
+          <Icon name={sandboxOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+          <span id={sandboxTitleId} class="card-disclosure-title">
+            Sandbox{' '}<span class="visually-hidden">of {installation.alias}</span>
+          </span>
+        </span>
+      </button>
+      <div id={sandboxPanelId} class="card-disclosure-body" hidden={!sandboxOpen}>
+        {#if sandboxOpen}
+          <PluginInlineSandbox
+            {installation}
+            {online}
+            {onEmptyStorage}
+            onSaved={(updated) => {
+              onSavedSettings(updated)
+              sandboxOpen = false
+            }}
+            onClose={() => (sandboxOpen = false)}
+          />
+        {/if}
+      </div>
     </div>
   </section>
+
+  <!-- Unified Activity card: live persistent background activity (FR-PLUGIN-097) + collapsed-by-default logs (FR-PLUGIN-064) -->
+  <section
+    class="card detail-card activity-card"
+    data-bg-status={background?.status}
+    aria-labelledby={`${uid}-activity-title`}
+  >
+    <div class="detail-card-head">
+      <div class="detail-card-title-group">
+        <h5 id={`${uid}-activity-title`}>Activity</h5>
+        {#if background}
+          <Chip
+            tone={backgroundTone(background.status)}
+            icon={backgroundIcon(background.status)}
+            role={background.status === 'failed' ? 'alert' : 'status'}
+          >
+            {backgroundStatusLabel(background.status)}
+          </Chip>
+          {#if background.status === 'not_granted'}
+            <span class="muted small">Allow in Sandbox to start</span>
+          {:else if background.status === 'disabled'}
+            <span class="muted small">Plugin is turned off</span>
+          {/if}
+        {/if}
+      </div>
+      {#if hasBackground}
+        <button
+          type="button"
+          class="secondary small restart-bg-btn"
+          disabled={!canRestartBackground}
+          onclick={onRestartBackground}
+        >
+          <Icon name="refresh" size={13} />
+          <span>
+            Restart{' '}<span class="visually-hidden">background of {installation.alias}</span>
+          </span>
+        </button>
+      {/if}
+    </div>
+
+    {#if hasBackground}
+      {#if backgroundRequest?.summary}
+        <p class="muted small background-summary">{backgroundRequest.summary}</p>
+      {/if}
+
+      {#if background}
+        <dl class="detail-dl background-telemetry-dl">
+          <div>
+            <dt>Events emitted</dt>
+            <dd class="tabular-num">{background.events_emitted}</dd>
+          </div>
+          <div>
+            <dt>Restarts</dt>
+            <dd class="tabular-num">{background.restarts}</dd>
+          </div>
+          <div>
+            <dt>Rolling budgets</dt>
+            <dd class="small tabular-num">
+              {installation.limits.background_requests_per_minute} req/min ·
+              {installation.limits.background_events_per_minute} events/min
+            </dd>
+          </div>
+          {#if background.started_at}
+            <div>
+              <dt>Started</dt>
+              <dd>
+                <time datetime={background.started_at}>{timeText(background.started_at)}</time>
+              </dd>
+            </div>
+          {/if}
+          {#if background.last_heartbeat_at}
+            <div>
+              <dt>Last heartbeat</dt>
+              <dd>
+                <time datetime={background.last_heartbeat_at}>
+                  {timeText(background.last_heartbeat_at)}
+                </time>
+              </dd>
+            </div>
+          {/if}
+          {#if background.last_event_at}
+            <div>
+              <dt>Last event</dt>
+              <dd>
+                <time datetime={background.last_event_at}>
+                  {timeText(background.last_event_at)}
+                </time>
+              </dd>
+            </div>
+          {/if}
+        </dl>
+
+        {#if background.last_error}
+          <p class="error small background-last-error" role="alert">
+            Last error: {background.last_error}
+          </p>
+        {/if}
+      {/if}
+    {/if}
+
+    <!-- FR-PLUGIN-064: Logs start collapsed by default and poll live only while expanded -->
+    <div class="card-disclosure-section" class:has-divider={hasBackground}>
+      <button
+        type="button"
+        class="card-disclosure-btn"
+        aria-expanded={logOpen}
+        aria-controls={logId}
+        onclick={() => (logOpen = !logOpen)}
+      >
+        <span class="card-disclosure-copy">
+          <Icon name={logOpen ? 'chevron-down' : 'chevron-right'} size={15} />
+          <span id={logsTitleId} class="card-disclosure-title">
+            Logs{' '}<span class="visually-hidden">of {installation.alias}</span>
+          </span>
+        </span>
+      </button>
+      <div id={logId} class="card-disclosure-body" hidden={!logOpen}>
+        {#if logOpen}
+          <PluginLogPanel installationId={installation.id} alias={installation.alias} />
+        {/if}
+      </div>
+    </div>
+  </section>
+
+  <PluginApiExplorer
+    alias={installation.alias}
+    {triggers}
+    functions={installation.functions}
+    backgroundAllowed={installation.limits.background_allowed}
+  />
 
   {#if storeEntry}
     <section class="card detail-card detail-extra-instance">
@@ -400,7 +520,7 @@
           You can install another instance of {installation.name} under its own alias.
         </p>
       </div>
-      <button type="button" class="secondary small" disabled={!online} onclick={onAddAlias}>
+      <button type="button" class="secondary small nowrap-btn" disabled={!online} onclick={onAddAlias}>
         Add another alias
       </button>
     </section>
@@ -411,7 +531,7 @@
   .plugin-detail {
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
+    gap: 0.9rem;
   }
 
   .detail-nav {
@@ -429,8 +549,8 @@
     container-type: inline-size;
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
-    padding: 1rem 1.1rem;
+    gap: 0.9rem;
+    padding: 1.05rem 1.15rem;
   }
 
   .detail-hero[data-status='failed'] {
@@ -440,10 +560,10 @@
   .detail-hero-top {
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
+    gap: 0.9rem;
   }
 
-  @container (min-width: 34rem) {
+  @container (min-width: 36rem) {
     .detail-hero-top {
       flex-direction: row;
       justify-content: space-between;
@@ -454,14 +574,15 @@
   .detail-hero-identity {
     display: flex;
     align-items: flex-start;
-    gap: 0.85rem;
+    gap: 0.9rem;
     min-inline-size: 0;
+    flex: 1;
   }
 
   .detail-hero-copy {
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
+    gap: 0.3rem;
     min-inline-size: 0;
   }
 
@@ -469,87 +590,60 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.45rem;
+    gap: 0.5rem;
   }
 
   .detail-title-row h4 {
     margin: 0;
-    font-size: 1.05rem;
+    font-size: 1.08rem;
+    line-height: 1.25;
   }
 
-  .detail-alias {
-    font-size: 0.8rem;
-    padding: 0.08rem 0.38rem;
-    border-radius: 4px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-  }
-
-  .detail-summary {
-    margin: 0;
-  }
-
-  .detail-badges-row {
+  .detail-meta-line {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
-  }
-
-  .detail-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 0.08rem 0.45rem;
-    border-radius: 999px;
-    font-size: 0.72rem;
-    font-weight: 600;
+    gap: 0.35rem;
     line-height: 1.4;
   }
 
-  .version-badge {
-    background: var(--bg);
-    border: 1px solid var(--border);
+  .detail-alias {
+    font-size: 0.78rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .detail-plugin-id {
+    font-size: 0.76rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: var(--muted);
   }
 
-  .cap-badge {
-    background: color-mix(in oklab, var(--accent) 12%, var(--page));
-    color: var(--accent);
-    border: 1px solid color-mix(in oklab, var(--accent) 26%, transparent);
+  .meta-dot {
+    opacity: 0.55;
   }
 
-  .current-badge {
-    background: color-mix(in oklab, var(--ok, #16794b) 12%, var(--page));
-    color: var(--ok, #16794b);
+  .detail-caps-line {
+    margin: 0.1rem 0 0;
+    line-height: 1.4;
   }
 
-  .update-badge {
-    background: color-mix(in oklab, var(--accent) 14%, var(--page));
-    color: var(--accent);
-    border: 1px solid color-mix(in oklab, var(--accent) 32%, transparent);
-  }
-
-  .update-badge[data-risk='caution'] {
-    background: color-mix(in oklab, var(--warn, #b45309) 14%, var(--page));
-    color: var(--warn, #b45309);
-    border-color: color-mix(in oklab, var(--warn, #b45309) 35%, transparent);
-  }
-
-  .update-badge[data-risk='blocked'] {
-    background: color-mix(in oklab, var(--bad) 14%, var(--page));
-    color: var(--bad);
-    border-color: color-mix(in oklab, var(--bad) 35%, transparent);
+  .detail-summary {
+    margin: 0.15rem 0 0;
+    color: var(--text);
+    line-height: 1.48;
   }
 
   .detail-status {
     display: inline-flex;
     align-items: center;
-    gap: 0.3rem;
-  }
-
-  .detail-status[data-status='on'] {
-    color: var(--ok, #16794b);
+    gap: 0.35rem;
+    margin: 0.25rem 0 0;
   }
 
   .detail-status[data-status='off'] {
@@ -571,14 +665,54 @@
   .plugin-switch {
     display: inline-flex;
     align-items: center;
-    gap: 0.4rem;
-    padding-inline-end: 0.25rem;
+    gap: 0.45rem;
+    padding-inline-end: 0.35rem;
   }
 
   .plugin-switch input[type='checkbox'] {
-    accent-color: var(--accent);
-    cursor: pointer;
+    position: relative;
+    appearance: none;
+    inline-size: 34px;
+    block-size: 20px;
+    padding: 0;
     margin: 0;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid color-mix(in oklab, var(--muted) 55%, var(--border-strong));
+    background: var(--bg);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .plugin-switch input[type='checkbox']::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 2px;
+    inset-inline-start: 2px;
+    inline-size: 14px;
+    block-size: 14px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition:
+      transform 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .plugin-switch input[type='checkbox']:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .plugin-switch input[type='checkbox']:checked::before {
+    background: var(--on-accent);
+    transform: translateX(14px);
+  }
+
+  .plugin-switch input[type='checkbox']:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .plugin-switch input[type='checkbox']:focus-visible {
@@ -588,7 +722,37 @@
 
   .plugin-switch label {
     font-size: var(--text-sm, 0.875rem);
+    font-weight: 500;
+    color: var(--text);
     cursor: pointer;
+    user-select: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .plugin-switch input[type='checkbox'],
+    .plugin-switch input[type='checkbox']::before {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .plugin-switch input[type='checkbox'] {
+      border-color: ButtonText;
+      background: Canvas;
+    }
+
+    .plugin-switch input[type='checkbox']::before {
+      background: ButtonText;
+    }
+
+    .plugin-switch input[type='checkbox']:checked {
+      background: Highlight;
+      border-color: Highlight;
+    }
+
+    .plugin-switch input[type='checkbox']:checked::before {
+      background: HighlightText;
+    }
   }
 
   .update-callout {
@@ -604,13 +768,13 @@
   }
 
   .update-callout[data-risk='caution'] {
-    border-color: color-mix(in oklab, var(--warn, #b45309) 55%, var(--border));
-    background: color-mix(in oklab, var(--warn, #b45309) 10%, var(--page));
+    border-color: color-mix(in oklab, var(--warn) 50%, var(--border));
+    background: var(--warn-bg);
   }
 
   .update-callout[data-risk='blocked'] {
-    border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
-    background: color-mix(in oklab, var(--bad) 10%, var(--page));
+    border-color: color-mix(in oklab, var(--bad) 50%, var(--border));
+    background: var(--bad-bg);
   }
 
   .update-callout-text {
@@ -625,134 +789,111 @@
     margin: 0.15rem 0 0;
   }
 
-  .detail-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
-    gap: 0.75rem;
+  .tabular-num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .restart-bg-btn,
+  .nowrap-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .detail-card {
     display: flex;
     flex-direction: column;
-    gap: 0.55rem;
-    padding: 0.85rem 1rem;
+    gap: 0.65rem;
+    padding: 0.95rem 1.1rem;
   }
 
   .detail-card h5 {
     margin: 0;
-    font-size: 0.88rem;
+    font-size: 0.9rem;
+    line-height: 1.3;
   }
 
   .detail-card-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .detail-card-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 0.5rem;
+    min-inline-size: 0;
   }
 
   .detail-dl {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 0.6rem;
     margin: 0;
   }
 
   .detail-dl > div {
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
+    gap: 0.18rem;
   }
 
   .detail-dl dt {
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     color: var(--muted);
   }
 
   .detail-dl dd {
     margin: 0;
     font-size: 0.84rem;
+    color: var(--text);
     overflow-wrap: anywhere;
   }
 
-  .key-dd {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.45rem;
+  .activity-card[data-bg-status='failed'] {
+    border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
   }
 
-  .key-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    font-family: var(--mono);
-    font-size: 0.8rem;
-  }
-
-  .copy-key-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-  }
-
-  .storage-meter {
-    inline-size: 100%;
-    block-size: 0.45rem;
-    accent-color: var(--accent);
-  }
-
-  .grant-pill-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.3rem;
+  .background-summary,
+  .background-last-error {
     margin: 0;
-    padding: 0;
-    list-style: none;
+    line-height: 1.48;
   }
 
-  .grant-pill-list code {
-    font-size: 0.78rem;
-    padding: 0.1rem 0.35rem;
-    border-radius: 4px;
-    background: var(--bg);
-    border: 1px solid var(--border);
+  .background-telemetry-dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    gap: 0.75rem 1.25rem;
+    padding-block-start: 0.7rem;
+    border-block-start: 1px solid var(--border);
   }
 
-  .fn-list {
+  .card-disclosure-section {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    margin-inline: -0.35rem;
   }
 
-  .fn-list p {
-    margin: 0.15rem 0 0;
+  .card-disclosure-section.has-divider {
+    padding-block-start: 0.45rem;
+    border-block-start: 1px solid var(--border);
   }
 
-  .fn-sig {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.4rem;
-    font-size: 0.8rem;
-  }
-
-  .detail-logs-card {
-    padding: 0;
-    gap: 0;
-  }
-
-  .logs-disclosure-btn {
+  .card-disclosure-btn {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
     inline-size: 100%;
-    padding: 0.85rem 1rem;
+    padding: 0.5rem 0.35rem;
     border: 0;
-    border-radius: inherit;
+    border-radius: var(--radius-md, 6px);
     background: transparent;
     color: var(--text);
     text-align: start;
@@ -760,34 +901,34 @@
     font: inherit;
   }
 
-  .logs-disclosure-btn:hover {
-    background: var(--hover);
+  .card-disclosure-btn:hover {
+    background: transparent;
+    filter: none;
+    color: var(--accent);
   }
 
-  .logs-disclosure-btn:focus-visible {
+  .card-disclosure-btn:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
 
-  .logs-disclosure-copy {
+  .card-disclosure-copy {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.45rem;
   }
 
-  .logs-disclosure-title {
+  .card-disclosure-title {
     font-weight: 600;
-    font-size: 0.88rem;
+    font-size: 0.86rem;
   }
 
-  .logs-disclosure-body {
-    padding: 0 1rem 1rem;
-    border-block-start: 1px solid var(--border);
-    padding-block-start: 0.85rem;
+  .card-disclosure-body {
+    padding: 0.75rem 0.35rem 0.15rem;
   }
 
-  .logs-disclosure-body[hidden] {
+  .card-disclosure-body[hidden] {
     display: none;
   }
 

@@ -2297,14 +2297,13 @@ then they stand as written.
   navigation continues uninterrupted; and sequential `Tab` stops across card
   ports shall remain scoped to the active card (plus compatible target ports
   while a keyboard wire connection is in progress).
-- **FR-AUTO-271** (DR-0090) When an author opens a block-creation menu from the
-  flow canvas toolbar (`+ Transform`, `+ Action`, `+ Plugin`) or a node/wire `+`
+- **FR-AUTO-271** (DR-0090; amended by `FR-AUTO-281`, DR-0093) When an author opens a block-creation menu from the
+  flow canvas toolbar (`+ Trigger`, `+ Value`, `+ Transform`, `+ Action`) or a node/wire `+`
   trigger, the system shall present blocks sorted within clear categories
   (`Inputs & Logic`, `Lists & Tables`, `Objects & Composition`,
-  `Math & Branching`, `Text & Dates`, `Write Page Value`, `Plugin Queries`, and
-  `Plugin Calls`) and list installed plugin queries and commands directly so
-  selecting one adds a pre-configured `Plugin Query` or `Plugin Call` block
-  immediately.
+  `Math & Branching`, `Text & Dates`, `Write Page Value`, and per-plugin
+  sections) and list installed plugin triggers, queries, and commands directly
+  so selecting one adds a pre-configured block immediately.
 - **FR-AUTO-272** (DR-0091) On the visual flow canvas, `Map List` and
   `Filter List` cards shall display the target list label (or `Pick a list` when
   unwired) beneath the `Map List` / `Filter List` eyebrow without repeating the
@@ -2353,9 +2352,10 @@ by their installation's alias.
 - **FR-AUTO-132** (DR-0073) The system shall run a Call action's
   value once its turn comes and give the actions after it its answer under the
   action's `as` name, typed as the command's result.
-- **FR-AUTO-133** (DR-0073) The system shall mark an automation that
-  calls a plugin as needing the server, and refuse one that also has a change
-  trigger, saying a plugin can only be used on a schedule.
+- **FR-AUTO-133** (DR-0073; amended by DR-0093) The system shall mark an
+  automation that calls a plugin as needing the server, and refuse one that
+  also has a value-change trigger, allowing plugin calls on rules triggered by
+  a schedule or a plugin trigger.
 - **FR-AUTO-134** (DR-0073) The system shall give a device the current
   catalog when it loads, reconnects, opens a page's automations or an
   automation, and after an administrator changes a plugin in it, and keep the
@@ -2374,6 +2374,56 @@ by their installation's alias.
 - **FR-AUTO-138** (DR-0073) When a run made a command and a later
   round finds a condition no longer holds, the system shall skip the run and
   say in its result which commands were made.
+- **FR-AUTO-275** (DR-0093) The system shall accept `<alias>.<trigger>` in a
+  shape-2 rule header as a server-only plugin trigger (`Trigger::Plugin`),
+  checking `<alias>` and `<trigger>` against the active `PluginCatalog` when
+  editing (and accepting valid identifier pairs leniently when reading stored
+  automations so disabled plugins never corrupt stored definitions) and
+  enforcing own-page value restrictions (`FR-AUTO-042`).
+- **FR-AUTO-276** (DR-0093) Inside a rule or shared helper function triggered
+  by a plugin trigger, the system shall type the `trigger` variable as that
+  trigger's catalog payload record (or the common field intersection across
+  converging plugin triggers, and a dictionary in lenient mode), providing DSL
+  type checking, field completion, and typed Rhai runtime values for conditions
+  and actions.
+- **FR-AUTO-277** (DR-0093) The server shall project each enabled
+  plugin-triggered automation's `<alias>.<trigger>` keys into
+  `document_automations.plugin_triggers` alongside scheduled automations on
+  document writes and clones; when a plugin's background activity emits an
+  event, the server shall run every subscribed live document's automation with
+  `Fired::Plugin` through the author-access, `concurrency` policy
+  (`FR-AUTO-274`), multi-round plugin call (`FR-AUTO-135`), WebSocket relay,
+  and `last_run_at`/`last_result` recording pipeline.
+- **FR-AUTO-278** (DR-0093) On the visual flow canvas, the system shall
+  support plugin triggers on Trigger nodes (`plugin_trigger`, selectable from
+  the Trigger inspector and the Plugin toolbar/palette under `Plugin Triggers`),
+  exposing the trigger's typed payload output ports alongside `Then` so authors
+  can wire payload fields directly into Condition, Transform, Set Value, and
+  Plugin Call/Query blocks (`Healthiness change -> condition -> action`) with
+  lossless shape-2 compilation and decompilation.
+- **FR-AUTO-279** (DR-0093) On the visual flow canvas and automation checker,
+  branches triggered by a plugin trigger shall be treated as server-run
+  branches eligible to connect downstream `Plugin Query` and `Plugin Call`
+  nodes while refusing cross-page value references (`FR-AUTO-042`) and
+  restricting `trigger_payload` data wires to downstream nodes of that trigger.
+- **FR-AUTO-280** (DR-0093) When a plugin trigger declares typed input
+  parameters (`FR-PLUGIN-090`, `FR-PLUGIN-099`), the system shall accept
+  `<alias>.<trigger>(<arg>, …)` in shape-2 rule headers, type-checking each
+  argument as a pure own-page expression (allowing literals and own-page values,
+  and refusing `old`/`added`/`removed`/`edited`, `trigger`, other-page values,
+  and plugin calls), exposing typed left-hand data input ports (`arg:0..N`) on
+  the visual flow Trigger block so authors can wire literal or page Value
+  blocks directly into the trigger (`Value -> Trigger -> Condition -> Action`),
+  projecting evaluated canonical subscriptions into
+  `document_automations.plugin_trigger_subscriptions` whenever automations or
+  referenced page values change (preserving author and schedule metadata when
+  only page values change), and executing only rules whose live evaluated
+  trigger arguments match the emitted event's inputs.
+- **FR-AUTO-281** (DR-0093) In the visual flow editor toolbar and block
+  palettes, the system shall omit a standalone `+ Plugin` toolbar button and
+  integrate installed plugin blocks by concept—offering plugin triggers under
+  `+ Trigger`, plugin queries under `+ Value`, and plugin commands under
+  `+ Action`—each separated into dedicated per-plugin sections.
 
 ## Non-functional requirements
 
@@ -3368,6 +3418,15 @@ by their installation's alias.
   `single` FIFO queue, `parallel`, and `abort_previous`), and
   `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
   (editor control and round-trip persistence).
+- `FR-AUTO-275`–`FR-AUTO-281` (DR-0093) —
+  `crates/planrs-automation/src/tests/plugins.rs`,
+  `crates/planrs-crdt/src/tests/automations.rs`,
+  `src/controller/automations_tests.rs`,
+  `tests/postgres_repository/automations_mentions.rs`,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts`,
+  `web/src/lib/models/automations/flowGraph.test.ts`,
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`, and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/` (every time and duration

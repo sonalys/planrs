@@ -507,7 +507,6 @@ export interface FlowCanvasGestureHost {
   onMoveNodeStart?: (nodeId: string) => void
   onMoveNodeEnd?: (nodeId: string) => void
   onRemoveNode: (nodeId: string) => void
-  onAddTrigger: () => void
   onAddStep: (kind: AddableNodeKind) => void
   onFit: () => void
   onTidy: () => void
@@ -1519,20 +1518,20 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     if (event.key === '1') {
       if (!isFormula && !inMapScope && !atNodeLimit) {
         event.preventDefault()
-        host.onAddTrigger()
+        host.openFilteredPalette('trigger')
       }
     } else if (event.key === '2') {
       if (!atNodeLimit) {
         event.preventDefault()
-        host.onAddStep('value_source')
+        host.openFilteredPalette('value')
       }
     } else if (event.key === '3') {
-      if (!isFormula && !atNodeLimit) {
+      if (!(isFormula && !inMapScope) && !atNodeLimit) {
         event.preventDefault()
         host.onAddStep('condition')
       }
     } else if (event.key === '4') {
-      if (!isFormula && !atNodeLimit) {
+      if (!(isFormula && !inMapScope) && !atNodeLimit) {
         event.preventDefault()
         host.onAddStep('logic_gate')
       }
@@ -1545,11 +1544,6 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
       if (!inMapScope && !atNodeLimit) {
         event.preventDefault()
         host.openFilteredPalette('action')
-      }
-    } else if (event.key === '7') {
-      if (!isFormula && !atNodeLimit) {
-        event.preventDefault()
-        host.openFilteredPalette('plugin')
       }
     }
   }

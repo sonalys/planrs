@@ -911,6 +911,124 @@ impl CrdtDocument {
         ))
     }
 
+    /// Evaluates active plugin trigger subscriptions for `automation` against
+    /// this document's live properties and lists (`FR-PLUGIN-099`, `FR-AUTO-280`).
+    #[must_use]
+    pub fn plugin_trigger_subscriptions(
+        &self,
+        automation: &planrs_automation::Automation,
+        catalog: &planrs_automation::plugins::PluginCatalog,
+    ) -> Vec<planrs_automation::plugins::PluginTriggerSubscriptionKey> {
+        let shown_types = self.shown_block_types(&self.doc.transact());
+        let (members, _) = page_list_members(
+            automation,
+            &self.read_entries_view(),
+            &BTreeMap::new(),
+            &shown_types,
+        );
+        let Ok((stored, _)) =
+            self.automation_inputs(automation, &LocalChanges::default(), [&members, &members])
+        else {
+            return Vec::new();
+        };
+        planrs_automation::plugin_trigger_subscriptions(automation, &stored, &members, catalog)
+    }
+
+    /// Whether this document currently holds any enabled automation with
+    /// parameterized plugin triggers whose inputs may depend on page values
+    /// (`FR-AUTO-280`).
+    #[must_use]
+    pub fn has_parameterized_plugin_triggers(&self) -> bool {
+        self.automations()
+            .into_iter()
+            .take(MAX_AUTOMATIONS)
+            .any(|(_, def)| {
+                self.parse_automation(&def).is_ok_and(|auto| {
+                    auto.enabled
+                        && auto.when.iter().any(|t| {
+                            matches!(
+                                t,
+                                planrs_automation::Trigger::Plugin { args, .. }
+                                    if !args.is_empty()
+                            )
+                        })
+                })
+            })
+    }
+
+    /// Runs a server-only automation triggered by a plugin background event
+    /// (`DR-0093`, `FR-AUTO-275`, `FR-AUTO-276`, `FR-AUTO-280`), binding the
+    /// typed payload to `trigger` and allowing multi-round plugin calls.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_plugin_triggered_automation_with(
+        &mut self,
+        id: &str,
+        alias: &str,
+        trigger: &str,
+        inputs_json: &str,
+        payload: &Value,
+        now: i64,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> Result<AutomationRun, CrdtError> {
+        let value = self
+            .automations()
+            .into_iter()
+            .find_map(|(key, value)| (key == id).then_some(value))
+            .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
+        let automation = self
+            .parse_automation(&value)
+            .map_err(CrdtError::InvalidAutomation)?;
+        if !automation.enabled {
+            return Err(CrdtError::InvalidAutomation(format!(
+                "automation '{id}' is disabled"
+            )));
+        }
+        let listens = automation.when.iter().any(|t| {
+            matches!(
+                t,
+                planrs_automation::Trigger::Plugin {
+                    alias: a,
+                    trigger: tr,
+                    ..
+                } if a == alias && tr == trigger
+            )
+        });
+        if !listens {
+            return Err(CrdtError::InvalidAutomation(format!(
+                "automation '{id}' does not listen to plugin trigger '{alias}.{trigger}'"
+            )));
+        }
+        self.absorb_local_changes();
+        let shown_types = self.shown_block_types(&self.doc.transact());
+        let (members, _) = page_list_members(
+            &automation,
+            &self.read_entries_view(),
+            &BTreeMap::new(),
+            &shown_types,
+        );
+        let (stored, previous) =
+            self.automation_inputs(&automation, &LocalChanges::default(), [&members, &members])?;
+        let inputs = RunInputs {
+            stored,
+            previous,
+            before: members.clone(),
+            members,
+        };
+        Ok(self.run_automation(
+            id.to_owned(),
+            &automation,
+            &planrs_automation::Fired::Plugin {
+                alias: alias.to_owned(),
+                trigger: trigger.to_owned(),
+                inputs_json: inputs_json.to_owned(),
+                payload: payload.clone(),
+            },
+            &inputs,
+            now,
+            Some(plugins),
+        ))
+    }
+
     /// What a run reads (DR-0066): the document's properties, and the
     /// fields of every block the automation names and of every member its
     /// lists hold or held before the change (an entry moved to another
@@ -1466,7 +1584,7 @@ impl CrdtDocument {
                 AutomationResult::NeedsCall { call, part }
             }
             Ok(planrs_automation::Round::Needs { call, .. }) => failed(format!(
-                "{}: a plugin is called only by the server, on a schedule",
+                "{}: a plugin is called only by the server, on a schedule or plugin trigger",
                 call.name()
             )),
             Ok(planrs_automation::Round::Done {

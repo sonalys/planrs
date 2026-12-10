@@ -123,6 +123,7 @@ import {
 } from '@/lib/app/workspace/members.svelte'
 import {
   closeSettings,
+  getSettingsBreadcrumbs,
   openSettings,
   settingsState,
 } from '@/lib/app/workspace/settings.svelte'
@@ -168,7 +169,12 @@ export function registerAppLifecycle(): () => void {
     onSessionClear: () => clearTrashState(),
     isSettingsOpen: () => settingsState.settingsOpen,
     getSettingsTab: () => settingsState.settingsTab,
-    openSettings: (tab) => openSettings(tab),
+    getPluginsRoute: () =>
+      settingsState.settingsTab === 'plugins'
+        ? settingsState.pluginsRoute
+        : null,
+    getSettingsBreadcrumbs: () => getSettingsBreadcrumbs(),
+    openSettings: (tab, plugins) => openSettings(tab, plugins),
     closeSettings: () => {
       settingsState.settingsOpen = false
     },

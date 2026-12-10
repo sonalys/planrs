@@ -1751,6 +1751,8 @@ fn headers_and_rules_never_stop_the_checker() {
             env: &values,
             page: if rng.chance(80) { ID } else { "elsewhere" },
             now: *rng.pick(TIMES),
+            plugins: None,
+            lenient_plugins: false,
         };
         contained(
             &mut findings,

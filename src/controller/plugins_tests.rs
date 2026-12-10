@@ -13,7 +13,10 @@ use crate::{
     ports::repository::{SessionRepository, User, UserRepository},
     services::plugins::{
         CallContext, Plugins,
-        tests::{FIXTURE, FakeTransport, INDEX_URL, SECRET, index_bytes},
+        tests::{
+            FIXTURE, FIXTURE_BACKGROUND, FakeTransport, INDEX_URL, SECRET, background_index_bytes,
+            index_bytes,
+        },
     },
 };
 use axum::{
@@ -673,4 +676,200 @@ async fn inspect_update_and_upgrade_endpoints_enforce_breaking_change_acknowledg
         .await;
     assert_eq!(upgraded.status, StatusCode::OK, "{}", upgraded.text);
     assert_eq!(upgraded.json()["version"], "2.0.0");
+}
+
+// FR-PLUGIN-092, FR-PLUGIN-096, FR-PLUGIN-097: admin restart endpoint enforces
+// authorization & validation, and admin/member endpoints expose background
+// triggers and status transparently.
+#[tokio::test]
+async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_grants() {
+    let transport = Arc::new(FakeTransport::default());
+    transport.put(INDEX_URL, background_index_bytes());
+    transport.put(
+        "https://plugins.test/fixture-background.wasm",
+        FIXTURE_BACKGROUND,
+    );
+    let plugins = Arc::new(
+        Plugins::new(
+            Arc::new(InMemoryPluginRepository::new()),
+            transport,
+            Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
+            false,
+        )
+        .unwrap()
+        .publishing_catalog(false),
+    );
+    let users = Arc::new(InMemoryUserRepository::new());
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+    let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+    let state = Arc::new(AppState::new(Dependencies {
+        user_repository: users.clone(),
+        document_repository: documents.clone(),
+        session_repository: sessions.clone(),
+        access_repository: access.clone(),
+        onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users.clone())),
+        invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+        document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
+        oidc: None,
+        blob_store: super::tests::test_blob_store(),
+        link_previews: None,
+        plugins: Some(plugins),
+    }));
+    crate::services::seed::seed_roles(users.as_ref())
+        .await
+        .unwrap();
+    let admin_user = User::new("root".to_owned(), "x".to_owned()).with_role("admin");
+    let member_user = User::new("mia".to_owned(), "x".to_owned()).with_role("member");
+    users.create_user(&admin_user).await.unwrap();
+    users.create_user(&member_user).await.unwrap();
+    let admin = format!("root-{}", Uuid::now_v7());
+    let member = format!("mia-{}", Uuid::now_v7());
+    sessions
+        .create_session(
+            &hash_session_token(&admin),
+            admin_user.id,
+            &admin_user.password_hash,
+        )
+        .await
+        .unwrap();
+    sessions
+        .create_session(
+            &hash_session_token(&member),
+            member_user.id,
+            &member_user.password_hash,
+        )
+        .await
+        .unwrap();
+    let workspace = Workspace {
+        app: app_with_state(state.clone()),
+        state,
+        admin,
+        member,
+        bodies: Mutex::new(Vec::new()),
+    };
+
+    let idx = workspace
+        .admin(
+            Method::POST,
+            "/api/admin/plugins/indexes",
+            Some(json!({ "url": INDEX_URL })),
+        )
+        .await
+        .json();
+    let index_id = idx["id"].as_str().unwrap();
+
+    let inspect = workspace
+        .admin(
+            Method::POST,
+            "/api/admin/plugins/inspect",
+            Some(json!({
+                "index_id": index_id,
+                "plugin_id": "planrs-test.fixture-background",
+                "version": "0.1.0"
+            })),
+        )
+        .await;
+    assert_eq!(inspect.status, StatusCode::OK, "{}", inspect.text);
+    let inspected = inspect.json();
+    assert_eq!(inspected["triggers"].as_array().unwrap().len(), 2);
+    assert!(
+        inspected["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("background"))
+    );
+
+    let created = workspace
+        .admin(
+            Method::POST,
+            "/api/admin/plugins",
+            Some(json!({
+                "index_id": index_id,
+                "plugin_id": "planrs-test.fixture-background",
+                "version": "0.1.0",
+                "alias": "bg",
+                "settings": { "mode": "normal" }
+            })),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+    let inst = created.json();
+    let id = inst["id"].as_str().unwrap();
+    assert_eq!(inst["limits"]["background_allowed"], true);
+    assert_eq!(inst["triggers"].as_array().unwrap().len(), 2);
+    assert_eq!(inst["background"]["status"], "stopped");
+
+    // Member cannot call restart endpoint (403).
+    let forbidden = workspace
+        .send(
+            Method::POST,
+            &format!("/api/admin/plugins/{id}/background/restart"),
+            Some(&workspace.member),
+            None,
+        )
+        .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    // Admin can call restart endpoint (200) and revision bumps.
+    let restarted = workspace
+        .admin(
+            Method::POST,
+            &format!("/api/admin/plugins/{id}/background/restart"),
+            None,
+        )
+        .await;
+    assert_eq!(restarted.status, StatusCode::OK, "{}", restarted.text);
+    assert_eq!(restarted.json()["revision"], 2);
+
+    // Member catalog includes the plugin's triggers while background_allowed is true.
+    let catalog = workspace
+        .send(
+            Method::GET,
+            "/api/plugins/catalog",
+            Some(&workspace.member),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(
+        catalog["plugins"][0]["triggers"].as_array().unwrap().len(),
+        2
+    );
+
+    // Disabling background_allowed hides triggers from catalog and rejects restart with 422.
+    let patched = workspace
+        .admin(
+            Method::PATCH,
+            &format!("/api/admin/plugins/{id}"),
+            Some(json!({ "limits": { "background_allowed": false } })),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.text);
+    assert_eq!(patched.json()["background"]["status"], "not_granted");
+
+    let catalog_after = workspace
+        .send(
+            Method::GET,
+            "/api/plugins/catalog",
+            Some(&workspace.member),
+            None,
+        )
+        .await
+        .json();
+    assert!(
+        catalog_after["plugins"][0]
+            .get("triggers")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    );
+
+    let refused_restart = workspace
+        .admin(
+            Method::POST,
+            &format!("/api/admin/plugins/{id}/background/restart"),
+            None,
+        )
+        .await;
+    assert_eq!(refused_restart.status, StatusCode::UNPROCESSABLE_ENTITY);
 }

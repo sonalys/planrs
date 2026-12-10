@@ -150,6 +150,19 @@ pub(crate) fn read_rule(
     read_in(expression, env, expected, plugins, action, Some(rule), item).checked
 }
 
+/// [`read_rule`], returning plugin calls alongside diagnostics.
+pub(crate) fn read_rule_with_calls(
+    expression: &str,
+    env: &Env,
+    expected: Option<&Type>,
+    plugins: Plugins<'_>,
+    action: bool,
+    rule: &Rule,
+    item: Option<&str>,
+) -> Read {
+    read_in(expression, env, expected, plugins, action, Some(rule), item)
+}
+
 /// [`read`], in `rule` when given.
 fn read_in(
     expression: &str,

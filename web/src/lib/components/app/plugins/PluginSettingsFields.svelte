@@ -20,6 +20,12 @@
     problems?: Record<string, string>
     /** Whether the server can store secrets (FR-PLUGIN-032). */
     secretKey: boolean
+    /**
+     * Inline mode for rendering directly inside an already-collapsible Settings
+     * section: removes the outer bordered `<fieldset>` box and hides the
+     * redundant default "Settings" group heading.
+     */
+    inline?: boolean
   }
 
   let {
@@ -30,6 +36,7 @@
     errors = {},
     problems = {},
     secretKey,
+    inline = false,
   }: Props = $props()
 
   const uid = $props.id()
@@ -37,12 +44,22 @@
   let revealed = $state<Record<string, boolean>>({})
 
   const groups = $derived.by(() => {
-    const byGroup = new Map<string, PluginSetting[]>()
+    const byGroup = new Map<string, { custom: boolean; entries: PluginSetting[] }>()
     for (const setting of settings) {
-      const group = setting.group?.trim() || 'Settings'
-      byGroup.set(group, [...(byGroup.get(group) ?? []), setting])
+      const customName = setting.group?.trim() ?? ''
+      const group = customName || 'Settings'
+      const existing = byGroup.get(group)
+      if (existing) {
+        existing.entries.push(setting)
+      } else {
+        byGroup.set(group, { custom: customName !== '', entries: [setting] })
+      }
     }
-    return [...byGroup.entries()]
+    return [...byGroup.entries()].map(([name, info]) => ({
+      name,
+      custom: info.custom,
+      entries: info.entries,
+    }))
   })
 
   function nameOf(setting: PluginSetting): string {
@@ -115,179 +132,192 @@
   {/if}
 {/snippet}
 
-{#each groups as [group, entries] (group)}
-  <fieldset class="plugin-fieldset">
-    <legend>{group}</legend>
-    {#each entries as setting (setting.key)}
-      <div class="plugin-field" data-kind={setting.kind}>
-        {#if setting.kind === 'boolean'}
-          <div class="plugin-checkbox">
-            <input
-              id={idOf(setting)}
-              type="checkbox"
-              name={nameOf(setting)}
-              data-label={setting.label}
-              checked={values[setting.key] === true}
-              aria-describedby={describedBy(setting)}
-              aria-invalid={invalid(setting)}
-              onchange={(event) => (values[setting.key] = event.currentTarget.checked)}
-            />
-            <label for={idOf(setting)}>{setting.label}</label>
-          </div>
-          {@render help(setting)}
-        {:else}
-          {@render labelFor(setting)}
-          <!-- Hints above the control, so autofill popovers do not cover them. -->
-          {@render help(setting)}
-          {#if setting.kind === 'choice'}
-            <select
-              id={idOf(setting)}
-              name={nameOf(setting)}
-              data-label={setting.label}
-              required={setting.required}
-              value={values[setting.key] ?? ''}
-              aria-describedby={describedBy(setting)}
-              aria-invalid={invalid(setting)}
-              onchange={(event) => (values[setting.key] = event.currentTarget.value)}
-            >
-              {#if !setting.required || values[setting.key] === ''}
-                <option value="">{setting.required ? 'Choose an option' : 'None'}</option>
-              {/if}
-              {#each setting.options ?? [] as option (option.value)}
-                <option value={option.value}>{option.label}</option>
-              {/each}
-            </select>
-          {:else if setting.kind === 'integer' || setting.kind === 'number'}
-            <input
-              id={idOf(setting)}
-              type="number"
-              inputmode={setting.kind === 'integer' ? 'numeric' : 'decimal'}
-              step={setting.kind === 'integer' ? '1' : 'any'}
-              min={setting.min}
-              max={setting.max}
-              name={nameOf(setting)}
-              data-label={setting.label}
-              required={setting.required}
-              value={values[setting.key] ?? ''}
-              aria-describedby={describedBy(setting)}
-              aria-invalid={invalid(setting)}
-              oninput={(event) => numberInput(setting, event.currentTarget.value)}
-            />
-          {:else if setting.kind === 'texts'}
-            <span id={idOf(setting, '-lines')} class="muted small plugin-help">One per line.</span>
-            <textarea
-              id={idOf(setting)}
-              name={nameOf(setting)}
-              data-label={setting.label}
-              rows="3"
-              required={setting.required}
-              value={textsValue(setting)}
-              aria-describedby={[idOf(setting, '-lines'), describedBy(setting)]
-                .filter(Boolean)
-                .join(' ')}
-              aria-invalid={invalid(setting)}
-              oninput={(event) => (values[setting.key] = event.currentTarget.value.split('\n'))}
-            ></textarea>
-          {:else if setting.kind === 'secret'}
-            {@const state = secretState(setting)}
-            {#if state === 'set' || state === 'clear'}
-              <div class="plugin-secret-row">
-                <span id={idOf(setting, '-state')} class="plugin-secret-state">
-                  {state === 'set' ? 'Set' : 'Cleared when you save'}
-                </span>
-                {#if state === 'set'}
-                  <button
-                    type="button"
-                    class="secondary small"
-                    aria-describedby={idOf(setting, '-state')}
-                    disabled={!secretKey}
-                    onclick={() => (secretEdits[setting.key] = '')}
-                  >
-                    Replace {setting.label}
-                  </button>
-                  <button
-                    type="button"
-                    class="secondary small danger-text"
-                    onclick={() => (secretEdits[setting.key] = null)}
-                  >
-                    Clear {setting.label}
-                  </button>
-                {:else}
-                  <button type="button" class="secondary small" onclick={() => keepSecret(setting)}>
-                    Keep {setting.label}
-                  </button>
-                {/if}
-              </div>
-            {:else}
-              <span id={idOf(setting, '-state')} class="visually-hidden">
-                {state === 'replace' ? 'Replacing the saved value.' : 'Not set.'}
+{#snippet fieldEntries(entries: PluginSetting[])}
+  {#each entries as setting (setting.key)}
+    <div class="plugin-field" data-kind={setting.kind}>
+      {#if setting.kind === 'boolean'}
+        <div class="plugin-checkbox">
+          <input
+            id={idOf(setting)}
+            type="checkbox"
+            name={nameOf(setting)}
+            data-label={setting.label}
+            checked={values[setting.key] === true}
+            aria-describedby={describedBy(setting)}
+            aria-invalid={invalid(setting)}
+            onchange={(event) => (values[setting.key] = event.currentTarget.checked)}
+          />
+          <label for={idOf(setting)}>{setting.label}</label>
+        </div>
+        {@render help(setting)}
+      {:else}
+        {@render labelFor(setting)}
+        <!-- Hints above the control, so autofill popovers do not cover them. -->
+        {@render help(setting)}
+        {#if setting.kind === 'choice'}
+          <select
+            id={idOf(setting)}
+            name={nameOf(setting)}
+            data-label={setting.label}
+            required={setting.required}
+            value={values[setting.key] ?? ''}
+            aria-describedby={describedBy(setting)}
+            aria-invalid={invalid(setting)}
+            onchange={(event) => (values[setting.key] = event.currentTarget.value)}
+          >
+            {#if !setting.required || values[setting.key] === ''}
+              <option value="">{setting.required ? 'Choose an option' : 'None'}</option>
+            {/if}
+            {#each setting.options ?? [] as option (option.value)}
+              <option value={option.value}>{option.label}</option>
+            {/each}
+          </select>
+        {:else if setting.kind === 'integer' || setting.kind === 'number'}
+          <input
+            id={idOf(setting)}
+            type="number"
+            inputmode={setting.kind === 'integer' ? 'numeric' : 'decimal'}
+            step={setting.kind === 'integer' ? '1' : 'any'}
+            min={setting.min}
+            max={setting.max}
+            name={nameOf(setting)}
+            data-label={setting.label}
+            required={setting.required}
+            value={values[setting.key] ?? ''}
+            aria-describedby={describedBy(setting)}
+            aria-invalid={invalid(setting)}
+            oninput={(event) => numberInput(setting, event.currentTarget.value)}
+          />
+        {:else if setting.kind === 'texts'}
+          <span id={idOf(setting, '-lines')} class="muted small plugin-help">One per line.</span>
+          <textarea
+            id={idOf(setting)}
+            name={nameOf(setting)}
+            data-label={setting.label}
+            rows="3"
+            required={setting.required}
+            value={textsValue(setting)}
+            aria-describedby={[idOf(setting, '-lines'), describedBy(setting)]
+              .filter(Boolean)
+              .join(' ')}
+            aria-invalid={invalid(setting)}
+            oninput={(event) => (values[setting.key] = event.currentTarget.value.split('\n'))}
+          ></textarea>
+        {:else if setting.kind === 'secret'}
+          {@const state = secretState(setting)}
+          {#if state === 'set' || state === 'clear'}
+            <div class="plugin-secret-row">
+              <span id={idOf(setting, '-state')} class="plugin-secret-state">
+                {state === 'set' ? 'Set' : 'Cleared when you save'}
               </span>
-              <!-- forms: password managers ignore `off` on a password; `new-password`
-                   keeps them from offering the sign-in password. Paste stays allowed. -->
-              <div class="plugin-secret-row">
-                <input
-                  id={idOf(setting)}
-                  type={revealed[setting.key] ? 'text' : 'password'}
-                  name={nameOf(setting)}
-                  data-label={setting.label}
-                  autocomplete="new-password"
-                  autocapitalize="none"
-                  autocorrect="off"
-                  spellcheck="false"
-                  required={setting.required && !secretsSet[setting.key]}
-                  maxlength={setting.max_length}
-                  disabled={!secretKey}
-                  value={secretEdits[setting.key] ?? ''}
-                  aria-describedby={describedBy(setting)}
-                  aria-invalid={invalid(setting)}
-                  oninput={(event) => secretInput(setting, event.currentTarget.value)}
-                />
+              {#if state === 'set'}
                 <button
                   type="button"
                   class="secondary small"
-                  aria-pressed={revealed[setting.key] === true}
-                  aria-controls={idOf(setting)}
+                  aria-describedby={idOf(setting, '-state')}
                   disabled={!secretKey}
-                  onclick={() => (revealed[setting.key] = !revealed[setting.key])}
+                  onclick={() => (secretEdits[setting.key] = '')}
                 >
-                  Show{' '}<span class="visually-hidden">{setting.label}</span>
+                  Replace {setting.label}
                 </button>
-                {#if state === 'replace'}
-                  <button type="button" class="secondary small" onclick={() => keepSecret(setting)}>
-                    Keep the saved value
-                  </button>
-                {/if}
-              </div>
-              {#if !secretKey}
-                <p class="muted small">
-                  Secrets cannot be saved: the server has no secret key (PLANRS_SECRET_KEY).
-                </p>
+                <button
+                  type="button"
+                  class="secondary small danger-text"
+                  onclick={() => (secretEdits[setting.key] = null)}
+                >
+                  Clear {setting.label}
+                </button>
+              {:else}
+                <button type="button" class="secondary small" onclick={() => keepSecret(setting)}>
+                  Keep {setting.label}
+                </button>
               {/if}
-            {/if}
+            </div>
           {:else}
-            <input
-              id={idOf(setting)}
-              type={setting.kind === 'link' ? 'url' : 'text'}
-              name={nameOf(setting)}
-              data-label={setting.label}
-              data-hint={setting.pattern ? `${setting.label} must match ${setting.pattern}.` : undefined}
-              autocomplete="off"
-              autocapitalize={setting.kind === 'link' ? 'none' : undefined}
-              spellcheck={setting.kind === 'link' ? 'false' : undefined}
-              required={setting.required}
-              maxlength={setting.max_length}
-              pattern={setting.pattern}
-              value={values[setting.key] ?? ''}
-              aria-describedby={describedBy(setting)}
-              aria-invalid={invalid(setting)}
-              oninput={(event) => (values[setting.key] = event.currentTarget.value)}
-            />
+            <span id={idOf(setting, '-state')} class="visually-hidden">
+              {state === 'replace' ? 'Replacing the saved value.' : 'Not set.'}
+            </span>
+            <!-- forms: password managers ignore `off` on a password; `new-password`
+                 keeps them from offering the sign-in password. Paste stays allowed. -->
+            <div class="plugin-secret-row">
+              <input
+                id={idOf(setting)}
+                type={revealed[setting.key] ? 'text' : 'password'}
+                name={nameOf(setting)}
+                data-label={setting.label}
+                autocomplete="new-password"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                required={setting.required && !secretsSet[setting.key]}
+                maxlength={setting.max_length}
+                disabled={!secretKey}
+                value={secretEdits[setting.key] ?? ''}
+                aria-describedby={describedBy(setting)}
+                aria-invalid={invalid(setting)}
+                oninput={(event) => secretInput(setting, event.currentTarget.value)}
+              />
+              <button
+                type="button"
+                class="secondary small"
+                aria-pressed={revealed[setting.key] === true}
+                aria-controls={idOf(setting)}
+                disabled={!secretKey}
+                onclick={() => (revealed[setting.key] = !revealed[setting.key])}
+              >
+                Show{' '}<span class="visually-hidden">{setting.label}</span>
+              </button>
+              {#if state === 'replace'}
+                <button type="button" class="secondary small" onclick={() => keepSecret(setting)}>
+                  Keep the saved value
+                </button>
+              {/if}
+            </div>
+            {#if !secretKey}
+              <p class="muted small">
+                Secrets cannot be saved: the server has no secret key (PLANRS_SECRET_KEY).
+              </p>
+            {/if}
           {/if}
+        {:else}
+          <input
+            id={idOf(setting)}
+            type={setting.kind === 'link' ? 'url' : 'text'}
+            name={nameOf(setting)}
+            data-label={setting.label}
+            data-hint={setting.pattern ? `${setting.label} must match ${setting.pattern}.` : undefined}
+            autocomplete="off"
+            autocapitalize={setting.kind === 'link' ? 'none' : undefined}
+            spellcheck={setting.kind === 'link' ? 'false' : undefined}
+            required={setting.required}
+            maxlength={setting.max_length}
+            pattern={setting.pattern}
+            value={values[setting.key] ?? ''}
+            aria-describedby={describedBy(setting)}
+            aria-invalid={invalid(setting)}
+            oninput={(event) => (values[setting.key] = event.currentTarget.value)}
+          />
         {/if}
-        {@render error(setting)}
-      </div>
-    {/each}
-  </fieldset>
+      {/if}
+      {@render error(setting)}
+    </div>
+  {/each}
+{/snippet}
+
+{#each groups as group (group.name)}
+  {#if inline}
+    <div class="plugin-inline-fields">
+      {#if group.custom}
+        <h5 class="plugin-inline-group-title">{group.name}</h5>
+      {/if}
+      {@render fieldEntries(group.entries)}
+    </div>
+  {:else}
+    <fieldset class="plugin-fieldset">
+      <legend>{group.name}</legend>
+      {@render fieldEntries(group.entries)}
+    </fieldset>
+  {/if}
 {/each}
 
 <style>
@@ -300,6 +330,21 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-md, 6px);
     min-inline-size: 0;
+  }
+
+  .plugin-inline-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-inline-size: 0;
+  }
+
+  .plugin-inline-group-title {
+    margin: 0;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.3;
   }
 
   .plugin-field {

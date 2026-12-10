@@ -1,0 +1,50 @@
+/// Deterministic background test plugin of `crates/planrs-plugins` (DR-0093).
+package planrs-test:fixture-background@0.1.0;
+
+/// Triggers emitted by the fixture's background activity.
+interface triggers {
+    /// Typed ping payload.
+    record ping {
+        /// Monotonic sequence number.
+        seq: s64,
+        /// Human-readable note.
+        note: string,
+        /// Health flag.
+        healthy: bool,
+    }
+
+    /// Emits a typed ping event.
+    pinged: func(event: ping);
+
+    /// Emits a zero-parameter heartbeat trigger.
+    heartbeat: func();
+}
+
+/// Read-only queries, including trap probes verifying background/trigger calls
+/// are rejected outside background mode.
+interface queries {
+    /// Reads UTF-8 text stored under `key`.
+    stored: func(key: string) -> option<string>;
+
+    /// Attempts to call `background.sleep` from a query (must trap).
+    try-sleep: func() -> bool;
+
+    /// Attempts to emit a trigger from a query (must trap).
+    try-emit: func();
+
+    /// Attempts to read background subscriptions from a query (must trap).
+    try-subscriptions: func() -> u32;
+}
+
+/// Single persistent background activity.
+interface background {
+    /// Runs the configured test mode until stopped.
+    run: func() -> result<_, string>;
+}
+
+world plugin {
+    include planrs:plugin/background-imports@0.1.0;
+    import triggers;
+    export queries;
+    export background;
+}

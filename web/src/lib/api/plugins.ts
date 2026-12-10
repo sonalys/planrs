@@ -9,9 +9,10 @@ import { ApiError, NetworkError, UnexpectedResponseError } from './client'
 import type {
   PluginCatalog,
   PluginFunction,
+  PluginTrigger,
 } from '@/lib/models/automations/automations'
 
-export type { PluginCatalog, PluginFunction }
+export type { PluginCatalog, PluginFunction, PluginTrigger }
 
 // ---------------------------------------------------------------------------
 // The manifest (`crates/planrs-plugins/src/manifest.rs`)
@@ -49,12 +50,20 @@ interface NetworkRequest {
   from_config?: string
 }
 
+/** Singular persistent background activity declaration (`[sandbox.background]`, FR-PLUGIN-090). */
+interface BackgroundRequest {
+  summary: string
+  requests_per_minute?: number
+  events_per_minute?: number
+}
+
 export interface SandboxRequest {
   network?: NetworkRequest[]
   storage_bytes?: number
   memory_mib?: number
   call_timeout_ms?: number
   requests_per_call?: number
+  background?: BackgroundRequest | null
 }
 
 export interface PluginManifest {
@@ -93,14 +102,22 @@ export interface Limits {
   call_timeout_ms: number
   requests_per_call: number
   storage_bytes: number
+  background_allowed: boolean
+  background_requests_per_minute: number
+  background_events_per_minute: number
 }
 
-/** The servers' maxima (FR-PLUGIN-052–056). */
+export type NumericLimitKey = Exclude<keyof Limits, 'background_allowed'>
+
+/** The servers' maxima (FR-PLUGIN-052–056, FR-PLUGIN-092). */
 export const LIMIT_MAXIMA: Limits = {
   memory_mib: 64,
   call_timeout_ms: 30_000,
   requests_per_call: 16,
   storage_bytes: 1024 * 1024,
+  background_allowed: true,
+  background_requests_per_minute: 120,
+  background_events_per_minute: 120,
 }
 
 /** What a limit is when neither the plugin nor the administrator sets it. */
@@ -109,6 +126,28 @@ export const LIMIT_DEFAULTS: Limits = {
   call_timeout_ms: 10_000,
   requests_per_call: 4,
   storage_bytes: 64 * 1024,
+  background_allowed: false,
+  background_requests_per_minute: 30,
+  background_events_per_minute: 30,
+}
+
+/** Live operational state of an installation's persistent background activity (FR-PLUGIN-097). */
+export type BackgroundStatus =
+  | 'running'
+  | 'restarting'
+  | 'stopped'
+  | 'failed'
+  | 'disabled'
+  | 'not_granted'
+
+interface BackgroundStatusView {
+  status: BackgroundStatus
+  started_at: string | null
+  last_heartbeat_at: string | null
+  last_event_at: string | null
+  events_emitted: number
+  restarts: number
+  last_error: string | null
 }
 
 export type SettingValue = string | number | boolean | string[]
@@ -144,6 +183,8 @@ export interface Installation {
   storage: { used: number; limit: number }
   manifest: PluginManifest
   functions: PluginFunction[]
+  triggers: PluginTrigger[]
+  background: BackgroundStatusView | null
   created_at: string
   updated_at: string
 }
@@ -239,6 +280,7 @@ export interface Inspection {
   signature_verified: boolean
   manifest: PluginManifest | null
   functions: PluginFunction[]
+  triggers: PluginTrigger[]
   capabilities: string[]
   problems: string[]
 }
@@ -458,6 +500,7 @@ export const pluginsApi = {
       signature_verified: answer.signature_verified === true,
       manifest: answer.manifest ?? null,
       functions: Array.isArray(answer.functions) ? answer.functions : [],
+      triggers: Array.isArray(answer.triggers) ? answer.triggers : [],
       capabilities: Array.isArray(answer.capabilities) ? answer.capabilities : [],
       problems: Array.isArray(answer.problems) ? answer.problems : [],
     }
@@ -476,6 +519,7 @@ export const pluginsApi = {
       signature_verified: answer.signature_verified === true,
       manifest: answer.manifest ?? null,
       functions: Array.isArray(answer.functions) ? answer.functions : [],
+      triggers: Array.isArray(answer.triggers) ? answer.triggers : [],
       capabilities: Array.isArray(answer.capabilities) ? answer.capabilities : [],
       compatibility: answer.compatibility ?? null,
       problems: Array.isArray(answer.problems) ? answer.problems : [],
@@ -505,6 +549,11 @@ export const pluginsApi = {
   /** FR-PLUGIN-058. */
   async emptyStorage(id: string): Promise<void> {
     await request<null>(`${installationPath(id)}/storage`, json('DELETE'))
+  },
+
+  /** FR-PLUGIN-097: resets failure state and requests immediate restart of the background activity. */
+  async restartBackground(id: string): Promise<Installation> {
+    return request<Installation>(`${installationPath(id)}/background/restart`, json('POST'))
   },
 
   /** FR-PLUGIN-064: oldest first; without `after`, the newest page. */

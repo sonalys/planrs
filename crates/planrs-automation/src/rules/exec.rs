@@ -14,13 +14,13 @@ use crate::dsl::document::{Generated, RunError, column_name, generate, value_nam
 use crate::dsl::header::{HeaderContext, check_header};
 use crate::dsl::rewrite_in;
 use crate::dsl::scope::{Part as ScopePart, Rule as ScopeRule, origin_of};
-use crate::dsl::{Env, Type};
+use crate::dsl::{Env, Plugins, Type};
 use crate::engine::{self, Bindings, Item, change_name};
 use crate::model::{
     Automation, Handle, Location, MAX_ACTION_DEPTH, Members, Part, Rule, RuleAction, RuleFunction,
     Slot, Target, Trigger,
 };
-use crate::plugins::PluginCatalog;
+use crate::plugins::{PluginCatalog, PluginTriggerSubscriptionKey, canonical_trigger_inputs};
 use crate::run::{
     Combined, Failure, Fired, Outcome, Planned, PlannedTarget, RuleRun, Values, combine, gained,
     items_of,
@@ -745,7 +745,11 @@ fn exec_actions(
 }
 
 /// The rule a header's events start it in, or a formula's.
-fn scope_of(automation: &Automation, rule: &Rule, env: &Env) -> ScopeRule {
+fn scope_of(automation: &Automation, rule: &Rule, env: &Env, catalog: &PluginCatalog) -> ScopeRule {
+    let plugins = Plugins {
+        catalog,
+        lenient: true,
+    };
     rule.on.as_ref().map_or(crate::dsl::scope::FORMULA, |on| {
         check_header(
             on,
@@ -753,10 +757,12 @@ fn scope_of(automation: &Automation, rule: &Rule, env: &Env) -> ScopeRule {
                 env,
                 page: &automation.page,
                 now: 0,
+                plugins: Some(catalog),
+                lenient_plugins: true,
             },
         )
         .header
-        .map_or_else(ScopeRule::default, |header| header.rule())
+        .map_or_else(ScopeRule::default, |header| header.rule_with(plugins))
     })
 }
 
@@ -772,7 +778,7 @@ fn run_rule(
 ) -> Result<RuleRun, Failure> {
     let automation = inputs.automation;
     let rule = &automation.rules[index];
-    let scope = scope_of(automation, rule, base);
+    let scope = scope_of(automation, rule, base, inputs.catalog);
     let mut env = base.clone();
     if let Some(value) = &scope.scope
         && let Some(handle) = automation.context.get(value)
@@ -845,6 +851,100 @@ fn run_rule(
     })
 }
 
+/// Evaluates one `Trigger::Plugin`'s declared input expressions against
+/// `snapshot` and returns canonical `inputs_json` (or `None` when a
+/// parameterized trigger's input cannot be evaluated or yields `null`).
+fn evaluate_plugin_trigger_inputs(
+    trigger: &Trigger,
+    env: &Env,
+    snapshot: &[(String, Value, Type)],
+    catalog: &PluginCatalog,
+) -> Option<String> {
+    let Trigger::Plugin {
+        alias,
+        trigger: trigger_name,
+        args,
+    } = trigger
+    else {
+        return None;
+    };
+    if args.is_empty() {
+        return Some("{}".to_owned());
+    }
+    let found = catalog.trigger(alias, trigger_name)?;
+    if found.params.len() != args.len() {
+        return None;
+    }
+    let mut bindings = Bindings::values(
+        snapshot.to_vec(),
+        0,
+        &Value::Null,
+        (Value::Object(serde_json::Map::new()), Type::Dict),
+    )
+    .ok()?;
+    let scope = ScopeRule::default();
+    let mut evaluated = BTreeMap::new();
+    for (param, expr) in found.params.iter().zip(args.iter()) {
+        let ran = rewrite_in(expr, env, catalog, Some(&scope), None);
+        let ast = engine::compile_placed(&bindings, &ran.text).ok()?;
+        let val = engine::evaluate_placed(&mut bindings, &ast).ok()?;
+        if val.is_null() {
+            return None;
+        }
+        evaluated.insert(param.name.clone(), val);
+    }
+    Some(canonical_trigger_inputs(&evaluated))
+}
+
+/// Evaluates all enabled plugin trigger subscriptions of `automation` against
+/// the document's live values (`DR-0093`, `FR-PLUGIN-099`, `FR-AUTO-280`).
+#[must_use]
+pub fn plugin_trigger_subscriptions(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    members: &Members,
+    catalog: &PluginCatalog,
+) -> Vec<PluginTriggerSubscriptionKey> {
+    let previous = BTreeMap::new();
+    let values = Values {
+        stored,
+        previous: &previous,
+    };
+    let env = env_of(&automation.context);
+    let lists = (members, members);
+    let snapshot: Vec<(String, Value, Type)> = automation
+        .context
+        .iter()
+        .map(|(name, handle)| {
+            (
+                name.clone(),
+                variable(&values, lists, name, handle, false),
+                handle.ty(),
+            )
+        })
+        .collect();
+    let mut out = BTreeSet::new();
+    for trigger in &automation.when {
+        let Trigger::Plugin {
+            alias,
+            trigger: trigger_name,
+            ..
+        } = trigger
+        else {
+            continue;
+        };
+        if let Some(inputs_json) = evaluate_plugin_trigger_inputs(trigger, &env, &snapshot, catalog)
+        {
+            out.insert(PluginTriggerSubscriptionKey {
+                alias: alias.clone(),
+                trigger: trigger_name.clone(),
+                inputs_json,
+            });
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Runs the rules `fired` starts of an automation stored with rules
 /// (DR-0071 decision 5, DR-0078): each matching rule once, in order, on one
 /// snapshot of the values (`FR-AUTO-172`), its writes made on the earlier
@@ -863,6 +963,19 @@ pub(crate) fn run_rules(
     now: i64,
     catalog: &PluginCatalog,
 ) -> Result<Outcome, Failure> {
+    let values = Values { stored, previous };
+    let env = env_of(&automation.context);
+    let snapshot: Vec<(String, Value, Type)> = automation
+        .context
+        .iter()
+        .map(|(name, handle)| {
+            (
+                name.clone(),
+                variable(&values, lists, name, handle, false),
+                handle.ty(),
+            )
+        })
+        .collect();
     let matching: Vec<usize> = match fired {
         Fired::Rules { rules } => rules.clone(),
         // A minute due starts each rule whose header holds a schedule.
@@ -877,28 +990,69 @@ pub(crate) fn run_rules(
             })
             .map(|(index, _)| index)
             .collect(),
+        // FR-AUTO-275, FR-AUTO-276, FR-AUTO-280: a plugin trigger event starts
+        // each rule listening to that exact `(alias, trigger)` whose live
+        // evaluated input parameters match `inputs_json`.
+        Fired::Plugin {
+            alias,
+            trigger,
+            inputs_json,
+            ..
+        } => automation
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| {
+                rule.triggers.iter().any(|idx| {
+                    let Some(
+                        t @ Trigger::Plugin {
+                            alias: a,
+                            trigger: tr,
+                            ..
+                        },
+                    ) = automation.when.get(*idx)
+                    else {
+                        return false;
+                    };
+                    if a != alias || tr != trigger {
+                        return false;
+                    }
+                    evaluate_plugin_trigger_inputs(t, &env, &snapshot, catalog)
+                        .is_some_and(|evaluated| evaluated == *inputs_json)
+                })
+            })
+            .map(|(index, _)| index)
+            .collect(),
         _ => Vec::new(),
     };
-    let values = Values { stored, previous };
-    let env = env_of(&automation.context);
-    let snapshot: Vec<(String, Value, Type)> = automation
-        .context
-        .iter()
-        .map(|(name, handle)| {
-            (
-                name.clone(),
-                variable(&values, lists, name, handle, false),
-                handle.ty(),
+    let mut bindings = match fired {
+        Fired::Plugin {
+            alias,
+            trigger,
+            payload,
+            ..
+        } => {
+            let payload_ty = catalog
+                .trigger(alias, trigger)
+                .map_or(Type::Dict, |found| found.payload.clone());
+            let trigger_dynamic = crate::dsl::from_plugin(payload, &payload_ty)
+                .map_err(|error| Failure::one(Part::Definition, error))?;
+            Bindings::values_with_trigger(
+                snapshot,
+                now,
+                trigger_dynamic,
+                (Value::Object(serde_json::Map::new()), Type::Dict),
             )
-        })
-        .collect();
-    let mut bindings = Bindings::values(
-        snapshot,
-        now,
-        &fired.script_value(),
-        (Value::Object(serde_json::Map::new()), Type::Dict),
-    )
-    .map_err(|error| Failure::one(Part::Definition, error))?;
+            .map_err(|error| Failure::one(Part::Definition, error))?
+        }
+        _ => Bindings::values(
+            snapshot,
+            now,
+            &fired.script_value(),
+            (Value::Object(serde_json::Map::new()), Type::Dict),
+        )
+        .map_err(|error| Failure::one(Part::Definition, error))?,
+    };
     let mut fn_map: BTreeMap<&str, &RuleFunction> = BTreeMap::new();
     for func in &automation.functions {
         fn_map.entry(func.name.as_str()).or_insert(func);
@@ -906,7 +1060,7 @@ pub(crate) fn run_rules(
     let rule_scopes: Vec<Option<ScopeRule>> = automation
         .rules
         .iter()
-        .map(|rule| Some(scope_of(automation, rule, &env)))
+        .map(|rule| Some(scope_of(automation, rule, &env, catalog)))
         .collect();
     let fn_scopes = derive_function_scopes(automation, &rule_scopes);
     let inputs = RuleInputs {

@@ -414,6 +414,15 @@ export function collectDirectConsumedRefs(
     if (ref) out.push(ref)
   }
   switch (node.kind) {
+    case 'trigger':
+      if (node.events.length === 1 && node.events[0].kind === 'plugin_trigger') {
+        node.events[0].args?.forEach((arg, idx) => {
+          if (!incomingDataEdge(graph, node.id, `arg:${idx}`)) {
+            collectInlineSlotRefs(arg, out)
+          }
+        })
+      }
+      break
     case 'value_source':
       if (node.value) {
         if (node.value.kind === 'record') {
@@ -587,6 +596,77 @@ export function upstreamTriggerSpecificRefs(
   return found
 }
 
+/**
+ * Checks whether `fromNodeId` (or any of its upstream data dependencies) is
+ * disallowed as a parameterized plugin trigger input (`FR-AUTO-280`): only pure
+ * literals, own-page values, and pure transforms of them are allowed.
+ */
+export function invalidTriggerInputReason(
+  graph: FlowGraph,
+  fromNodeId: string,
+  visited: Set<string> = new Set(),
+): string | null {
+  if (visited.has(fromNodeId)) return null
+  visited.add(fromNodeId)
+  const node = graph.nodes[fromNodeId]
+  if (!node) return null
+  if (node.kind === 'trigger') {
+    return 'Trigger payload values cannot feed trigger inputs'
+  }
+  if (node.kind === 'call') {
+    return 'Plugin Call results cannot feed trigger inputs'
+  }
+  if (node.kind === 'transform' && node.config.kind === 'plugin_query') {
+    return 'Plugin queries cannot feed trigger inputs'
+  }
+  const checkRef = (ref: ValueRef): string | null => {
+    if (ref.kind === 'clock') {
+      return 'Clock values (now/today) cannot feed trigger inputs'
+    }
+    if (ref.kind === 'trigger_payload') {
+      return 'Trigger payload values cannot feed trigger inputs'
+    }
+    if (ref.kind === 'call_result') {
+      return 'Plugin Call results cannot feed trigger inputs'
+    }
+    if (isTriggerSpecificRef(ref)) {
+      return 'Trigger change values (old/added/removed/edited) cannot feed trigger inputs'
+    }
+    if (ref.kind === 'page_value' && ref.attrs.document) {
+      return 'Trigger inputs can only use values from this page'
+    }
+    if (ref.kind === 'transform_output') {
+      return invalidTriggerInputReason(graph, ref.nodeId, visited)
+    }
+    return null
+  }
+  if (node.kind === 'value_source' && !node.value) {
+    const r = checkRef(node.ref)
+    if (r) return r
+  }
+  for (const ref of collectDirectConsumedRefs(graph, node)) {
+    const r = checkRef(ref)
+    if (r) return r
+  }
+  if (isLoopContainerNode(node)) {
+    const endNode = findLoopEndNode(graph, node.id)
+    if (endNode) {
+      const r = invalidTriggerInputReason(graph, endNode.id, visited)
+      if (r) return r
+    }
+  }
+  for (const edge of graph.edges) {
+    if (edge.toNodeId !== fromNodeId) continue
+    if (edge.kind === 'bool') {
+      const src = graph.nodes[edge.fromNodeId]
+      if (src?.kind !== 'condition' && src?.kind !== 'logic_gate') continue
+    }
+    const r = invalidTriggerInputReason(graph, edge.fromNodeId, visited)
+    if (r) return r
+  }
+  return null
+}
+
 /** Refreshes derived `outputType` (and `object_transform.sourceIsList`) on all `TransformNode`s and `MapListNode`s without touching positions or edges. */
 
 export function refreshTransformTypes(
@@ -749,9 +829,10 @@ interface AddNodeOptions {
   recordType?: DslType
   /** When true alongside `afterNodeId`, auto-wires `When` into a writable reference block (`FR-AUTO-268`). */
   connectGate?: boolean
-  /** Optional initial plugin alias & function for pre-configured `plugin_query` or `call` blocks (`FR-AUTO-271`). */
+  /** Optional initial plugin alias & function/trigger for pre-configured plugin blocks (`FR-AUTO-271`, `FR-AUTO-278`). */
   pluginAlias?: string
   functionName?: string
+  triggerName?: string
   gateOp?: LogicGateOp
   row?: ConditionRow
   transformConfig?: TransformConfig
@@ -797,15 +878,41 @@ export function addNode(
 
   let created: FlowNode
   switch (kind) {
-    case 'trigger':
+    case 'trigger': {
+      let initialEvents: TriggerEvent[]
+      if (opts?.events) {
+        initialEvents = opts.events.slice(0, 1)
+      } else if (opts?.pluginAlias && opts?.triggerName) {
+        const triggerDef = opts.catalog?.plugins
+          .find((p) => p.alias === opts.pluginAlias)
+          ?.triggers.find((t) => t.name === opts.triggerName)
+        const paramCount = triggerDef?.params.length ?? 0
+        initialEvents = [
+          {
+            kind: 'plugin_trigger',
+            pluginAlias: opts.pluginAlias,
+            triggerName: opts.triggerName,
+            ...(paramCount > 0
+              ? {
+                  args: Array.from({ length: paramCount }, () => ({
+                    kind: 'empty' as const,
+                  })),
+                }
+              : {}),
+          },
+        ]
+      } else {
+        initialEvents = []
+      }
       created = {
         id: nodeId,
         category: 'trigger',
         kind: 'trigger',
         pos,
-        events: opts?.events ? opts.events.slice(0, 1) : [],
+        events: initialEvents,
       }
       break
+    }
     case 'value_source':
       created = {
         id: nodeId,
@@ -2017,6 +2124,29 @@ export function canConnectPorts(
     }
   }
 
+  // FR-AUTO-280: Parameterized plugin trigger inputs accept only pure literals and own-page values.
+  if (toNode.kind === 'trigger' && /^arg:\d+$/.test(toPortId)) {
+    const invalidReason = invalidTriggerInputReason(graph, fromNodeId)
+    if (invalidReason) {
+      return { ok: false, reason: invalidReason }
+    }
+  }
+
+  // FR-AUTO-279: Plugin trigger payload outputs can only wire to nodes downstream of that trigger.
+  if (fromNode.kind === 'trigger' && fromPortId !== 'out') {
+    const targetTriggers = upstreamTriggerIds(graph, toNodeId)
+    if (
+      targetTriggers.length > 0 &&
+      targetTriggers.some((tid) => tid !== fromNodeId)
+    ) {
+      return {
+        ok: false,
+        reason:
+          'Trigger payload outputs can only connect to steps downstream of this plugin trigger',
+      }
+    }
+  }
+
   // Type compatibility check
   if (values) {
     const fromType = resolvePortOutputType(
@@ -2421,8 +2551,10 @@ export function connectPorts(
     fromPort.kind === 'data' &&
     !fromNode.parentLoopId &&
     !toNode.parentLoopId &&
-    hasActiveCausalityOut(graph, fromNode, values)
+    (hasActiveCausalityOut(graph, fromNode, values) ||
+      fromNode.kind === 'trigger')
   ) {
+    const fromCtrlPort = fromNode.kind === 'trigger' ? 'out' : 'then'
     const updatedTo = intermediateGraph.nodes[toNodeId]
     const fromHasCtrlIn =
       fromNode.kind === 'trigger' ||
@@ -2447,7 +2579,7 @@ export function connectPorts(
       const gateCheck = canConnectPorts(
         intermediateGraph,
         fromNodeId,
-        'then',
+        fromCtrlPort,
         toNodeId,
         'gate',
         values,
@@ -2458,14 +2590,14 @@ export function connectPorts(
           id: makeEdgeId(
             'bool',
             fromNodeId,
-            'then',
+            fromCtrlPort,
             toNodeId,
             'gate',
             nextEdges,
           ),
           kind: 'bool',
           fromNodeId,
-          fromPortId: 'then',
+          fromPortId: fromCtrlPort,
           toNodeId,
           toPortId: 'gate',
         })

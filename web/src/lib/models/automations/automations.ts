@@ -62,6 +62,7 @@ export {
   type PageVariable,
   type PluginCatalog,
   type PluginFunction,
+  type PluginTrigger,
   parseAutomationRuns,
   parseAutomations,
   partLabel,

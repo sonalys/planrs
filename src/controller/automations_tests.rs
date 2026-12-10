@@ -14,8 +14,8 @@ use chrono::{DateTime, Duration, Timelike as _, Utc};
 use serde_json::{Value, json};
 
 use super::automations::{
-    ABORTED_BY_NEWER_RUN, PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked, list_automations,
-    run_due_automations, run_one, spawn_scheduler,
+    ABORTED_BY_NEWER_RUN, PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked, dispatch_plugin_trigger_now,
+    list_automations, run_due_automations, run_one, spawn_scheduler,
 };
 use super::events::subscribe_updates;
 use super::router::AppState;
@@ -650,7 +650,8 @@ async fn the_status_of_scheduled_automations_needs_read_access() {
             "schedule_error": null,
             "anchor_at": body[0]["anchor_at"],
             "last_run_at": null,
-            "last_result": null
+            "last_result": null,
+            "plugin_triggers": []
         }])
     );
 
@@ -1398,4 +1399,283 @@ async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_st
     // Verify the aborted constant is used (and release gate cleanly).
     gate.release.notify_waiters();
     assert!(!ABORTED_BY_NEWER_RUN.is_empty());
+}
+
+// FR-AUTO-275, FR-AUTO-276, FR-AUTO-277: full Healthiness change -> condition
+// -> action flow through projection, trigger dispatch, WS relay, and run record.
+#[tokio::test]
+async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
+    use planrs_automation::dsl::Type;
+    use planrs_automation::plugins::{CatalogPlugin, PluginTrigger};
+    use std::collections::BTreeMap;
+
+    let catalog = PluginCatalog {
+        plugins: vec![CatalogPlugin {
+            alias: "healthcheck".to_owned(),
+            name: "Healthcheck Monitor".to_owned(),
+            summary: "Monitors endpoints".to_owned(),
+            functions: Vec::new(),
+            triggers: vec![PluginTrigger {
+                name: "health_changed".to_owned(),
+                wit_name: "health-changed".to_owned(),
+                about: "Endpoint health changed".to_owned(),
+                params: vec![planrs_automation::plugins::PluginParam {
+                    name: "target".to_owned(),
+                    ty: Type::String,
+                    about: "Endpoint URL to monitor.".to_owned(),
+                }],
+                payload: Type::Record {
+                    fields: BTreeMap::from([
+                        ("target".to_owned(), Type::String),
+                        ("healthy".to_owned(), Type::Boolean),
+                        ("error".to_owned(), Type::String),
+                    ]),
+                },
+                fields: BTreeMap::new(),
+            }],
+        }],
+    };
+    planrs_automation::plugins::set_catalog(catalog.clone());
+
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let page = workspace.document.to_string();
+    let mut url_id = String::new();
+    let mut status_id = String::new();
+    let mut error_id = String::new();
+    workspace
+        .save(author, |doc| {
+            url_id = doc
+                .create_property(
+                    &page,
+                    "ServiceURL",
+                    &json!({ "type": "string", "value": "https://api.example.com/health" }),
+                    0,
+                )
+                .unwrap();
+            status_id = doc
+                .create_property(
+                    &page,
+                    "Status",
+                    &json!({ "type": "string", "value": "Healthy" }),
+                    1,
+                )
+                .unwrap();
+            error_id = doc
+                .create_property(
+                    &page,
+                    "LastError",
+                    &json!({ "type": "string", "value": "" }),
+                    2,
+                )
+                .unwrap();
+        })
+        .await;
+
+    let on_header = format!(
+        "<expression v=\"1\">healthcheck.health_changed(<value doc=\"{page}\" property=\"{url_id}\"/>)</expression>"
+    );
+    let down_definition = json!({
+        "name": "Mark Degraded",
+        "enabled": true,
+        "rules": [
+            {
+                "on": on_header,
+                "if": ["<expression v=\"1\">trigger.healthy == false</expression>"],
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": page, "property": status_id } },
+                        "value": "<expression v=\"1\">\"Degraded\"</expression>"
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": page, "property": error_id } },
+                        "value": "<expression v=\"1\">trigger.error</expression>"
+                    }
+                ]
+            }
+        ]
+    });
+    let up_definition = json!({
+        "name": "Mark Healthy",
+        "enabled": true,
+        "rules": [
+            {
+                "on": on_header,
+                "if": ["<expression v=\"1\">trigger.healthy == true</expression>"],
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": page, "property": status_id } },
+                        "value": "<expression v=\"1\">\"Healthy\"</expression>"
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": page, "property": error_id } },
+                        "value": "<expression v=\"1\">\"\"</expression>"
+                    }
+                ]
+            }
+        ]
+    });
+
+    workspace
+        .save_calling(author, "hc_down", &down_definition, &catalog)
+        .await;
+    workspace
+        .save_calling(author, "hc_up", &up_definition, &catalog)
+        .await;
+
+    // Projected into document_automations with plugin_triggers, dynamic subscription, and NO schedule_error.
+    let schedule = workspace.schedule("hc_down").await;
+    assert_eq!(schedule.plugin_triggers, vec!["healthcheck.health_changed"]);
+    assert_eq!(schedule.next_run_at, None);
+    assert_eq!(schedule.schedule_error, None);
+    let active_subs = workspace
+        .state
+        .dependencies
+        .document_repository
+        .list_plugin_trigger_subscriptions("healthcheck")
+        .await
+        .unwrap();
+    assert_eq!(
+        active_subs,
+        vec![planrs_plugins::TriggerSubscription {
+            trigger: "health_changed".to_owned(),
+            inputs_json: r#"{"target":"https://api.example.com/health"}"#.to_owned(),
+        }]
+    );
+
+    // Scheduled tick does NOT claim plugin-trigger-only automations.
+    let now = Utc::now();
+    let scheduled_tick = run_due_automations(&workspace.state, now).await;
+    assert_eq!(scheduled_tick.claimed, 0);
+
+    // Subscribe to WebSocket updates to confirm live broadcast on plugin trigger.
+    let mut updates = subscribe_updates(&workspace.state, workspace.document);
+
+    // 0. Unrelated target URL claims zero automations (FR-AUTO-280).
+    let unrelated = dispatch_plugin_trigger_now(
+        &workspace.state,
+        "healthcheck",
+        "health_changed",
+        r#"{"target":"https://other.example.com/health"}"#,
+        &json!({
+            "target": "https://other.example.com/health",
+            "healthy": false,
+            "error": "HTTP 503"
+        }),
+        now,
+    )
+    .await;
+    assert_eq!(unrelated.claimed, 0);
+
+    // 1. Endpoint becomes unhealthy -> hc_down fires and writes; hc_up condition is false.
+    let target_inputs = r#"{"target":"https://api.example.com/health"}"#;
+    let down = dispatch_plugin_trigger_now(
+        &workspace.state,
+        "healthcheck",
+        "health_changed",
+        target_inputs,
+        &json!({
+            "target": "https://api.example.com/health",
+            "healthy": false,
+            "error": "HTTP 503"
+        }),
+        now,
+    )
+    .await;
+    assert_eq!(down.claimed, 2);
+    assert_eq!(down.stored, 1);
+    assert_eq!(down.failed, 0);
+    assert_eq!(
+        workspace.property("Status").await.unwrap()["value"],
+        json!("Degraded")
+    );
+    assert_eq!(
+        workspace.property("LastError").await.unwrap()["value"],
+        json!("HTTP 503")
+    );
+    assert!(
+        updates.try_recv().is_ok(),
+        "update relayed to live subscribers"
+    );
+    let recorded = workspace.schedule("hc_down").await;
+    assert!(recorded.last_run_at.is_some());
+    assert_eq!(recorded.last_result.unwrap()["result"], json!("rules"));
+
+    // 2. Endpoint recovers -> hc_up fires and writes; hc_down condition is false.
+    let up = dispatch_plugin_trigger_now(
+        &workspace.state,
+        "healthcheck",
+        "health_changed",
+        target_inputs,
+        &json!({
+            "target": "https://api.example.com/health",
+            "healthy": true,
+            "error": ""
+        }),
+        now + Duration::seconds(30),
+    )
+    .await;
+    assert_eq!(up.claimed, 2);
+    assert_eq!(up.stored, 1);
+    assert_eq!(up.failed, 0);
+    assert_eq!(
+        workspace.property("Status").await.unwrap()["value"],
+        json!("Healthy")
+    );
+    assert_eq!(
+        workspace.property("LastError").await.unwrap()["value"],
+        json!("")
+    );
+
+    // 2b. Updating the page property ServiceURL dynamically updates active subscriptions (FR-AUTO-280).
+    workspace
+        .save(author, |doc| {
+            doc.set_property_value(
+                &url_id,
+                &json!({ "type": "string", "value": "https://v2.example.com/health" }),
+            )
+            .unwrap();
+        })
+        .await;
+    let updated_subs = workspace
+        .state
+        .dependencies
+        .document_repository
+        .list_plugin_trigger_subscriptions("healthcheck")
+        .await
+        .unwrap();
+    assert_eq!(
+        updated_subs,
+        vec![planrs_plugins::TriggerSubscription {
+            trigger: "health_changed".to_owned(),
+            inputs_json: r#"{"target":"https://v2.example.com/health"}"#.to_owned(),
+        }]
+    );
+
+    // 3. Revoking author write access prevents writes and records failure (FR-AUTO-277).
+    workspace.grant(author, "viewer").await;
+    let denied = dispatch_plugin_trigger_now(
+        &workspace.state,
+        "healthcheck",
+        "health_changed",
+        r#"{"target":"https://v2.example.com/health"}"#,
+        &json!({
+            "target": "https://v2.example.com/health",
+            "healthy": false,
+            "error": "timeout"
+        }),
+        now + Duration::seconds(60),
+    )
+    .await;
+    assert_eq!(denied.claimed, 2);
+    assert_eq!(denied.stored, 0);
+    assert_eq!(denied.failed, 2);
+    assert_eq!(
+        workspace.property("Status").await.unwrap()["value"],
+        json!("Healthy")
+    );
 }

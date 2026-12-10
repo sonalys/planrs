@@ -97,4 +97,21 @@ describe('app shell', () => {
     expect(scroller.width).toBeCloseTo(window.innerWidth, 0)
     expect(getComputedStyle(main).paddingTop).toBe('0px')
   })
+
+  // FR-NAV-005
+  it('contains position:absolute descendants inside tall scrolled content without growing window scroll', async () => {
+    await page.viewport(1280, 800)
+    const { main, content } = renderShell()
+    const srLive = document.createElement('p')
+    srLive.className = 'visually-hidden'
+    srLive.textContent = '1 new line'
+    const tail = document.createElement('div')
+    tail.style.display = 'flex'
+    tail.style.flexDirection = 'column'
+    tail.append(srLive)
+    content.append(tail)
+
+    expect(main.scrollHeight).toBeGreaterThan(main.clientHeight)
+    expect(document.documentElement.scrollHeight).toBeLessThanOrEqual(window.innerHeight)
+  })
 })

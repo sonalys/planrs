@@ -62,6 +62,75 @@ describe('settings routes', () => {
     expect(parseRoute('#/settings/members')?.settingsTab).toBe('users')
     expect(parseRoute('#/settings/unknown')).toBeNull()
   })
+
+  // FR-NAV-012
+  it('round-trips Plugins sub-tabs, installed plugin detail, inline settings, and rejects malformed subpaths', () => {
+    expect(settingsRouteHash('plugins', { tab: 'installed' })).toBe('#/settings/plugins')
+    expect(settingsRouteHash('plugins', { tab: 'store' })).toBe('#/settings/plugins/store')
+    expect(settingsRouteHash('plugins', { tab: 'sources' })).toBe('#/settings/plugins/sources')
+    expect(
+      settingsRouteHash('plugins', { tab: 'installed', alias: 'healthcheck' }),
+    ).toBe('#/settings/plugins/installed/healthcheck')
+    expect(
+      settingsRouteHash('plugins', {
+        tab: 'installed',
+        alias: 'healthcheck',
+        settings: true,
+      }),
+    ).toBe('#/settings/plugins/installed/healthcheck/settings')
+
+    expect(parseRoute('#/settings/plugins/installed')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: { tab: 'installed' },
+    })
+    expect(parseRoute('#/settings/plugins/store')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: { tab: 'store' },
+    })
+    expect(parseRoute('#/settings/plugins/sources')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: { tab: 'sources' },
+    })
+    expect(parseRoute('#/settings/plugins/installed/healthcheck')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: { tab: 'installed', alias: 'healthcheck' },
+    })
+    expect(
+      parseRoute('#/settings/plugins/installed/healthcheck/settings'),
+    ).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: { tab: 'installed', alias: 'healthcheck', settings: true },
+    })
+    // Encoded slashes stay inside the alias segment.
+    expect(parseRoute('#/settings/plugins/installed/a%2Fb')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'plugins',
+      plugins: { tab: 'installed', alias: 'a/b' },
+    })
+
+    expect(parseRoute('#/settings/plugins/unknown')).toBeNull()
+    expect(parseRoute('#/settings/plugins/store/extra')).toBeNull()
+    expect(parseRoute('#/settings/plugins/installed/')).toBeNull()
+    expect(parseRoute('#/settings/plugins/installed/healthcheck/other')).toBeNull()
+    expect(parseRoute('#/settings/user/extra')).toBeNull()
+  })
 })
 
 // FR-NAV-001

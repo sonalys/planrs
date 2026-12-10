@@ -2590,7 +2590,7 @@ fn a_list_above_the_cap_fails_without_comparing_members() {
             match &fired {
                 Fired::Added { items, .. } | Fired::Removed { items, .. } => items.is_empty(),
                 Fired::Changed { .. } => when == "changed",
-                Fired::Schedule | Fired::Rules { .. } => false,
+                Fired::Schedule | Fired::Rules { .. } | Fired::Plugin { .. } => false,
             },
             "{when}: {fired:?}"
         );

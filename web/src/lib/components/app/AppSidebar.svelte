@@ -1,9 +1,6 @@
 <script lang="ts">
   import Sidebar from '@/lib/components/navigation/Sidebar.svelte'
-  import {
-    canCreateFolderKey,
-    canWriteReference,
-  } from '@/lib/app/core/access.svelte'
+  import { canWriteReference } from '@/lib/app/core/access.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import {
     connectionState,
@@ -20,7 +17,6 @@
     moveSidebarResize,
     resetSidebarWidth,
   } from '@/lib/app/core/layout.svelte'
-  import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
   import { displayUsername } from '@/lib/app/page/pageDocument.svelte'
   import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
   import { openUserProfile, routingState } from '@/lib/app/core/routing.svelte'
@@ -79,7 +75,6 @@
   connectionLabel={connectionState.connectionLabel}
   connectionMenuOpen={connectionState.connectionMenuOpen}
   connectionOnline={connectionState.connectionOnline}
-  creatingPage={pageCreateState.creatingPage}
   dragging={sidebarDragState.dragging}
   dropTargetId={sidebarDragState.dropTargetId}
   dropPosition={sidebarDragState.dropPosition}
@@ -92,7 +87,6 @@
   renamingFolderId={workspaceTreeState.renamingFolderId}
   renamingPageId={workspaceTreeState.renamingPageId}
   searchActive={sidebarSelectionState.searchActive}
-  selectedFolder={workspaceTreeState.selectedFolder}
   selectedFolderId={routingState.selectedFolderId}
   selectedFolderIds={sidebarSelectionState.selectedFolderIds}
   selectedId={settingsState.settingsOpen ? null : routingState.selectedId}
@@ -120,7 +114,6 @@
   {beginSidebarResize}
   {cancelFolderEdit}
   {cancelPageRename}
-  {canCreateFolderKey}
   {canWriteReference}
   {clearDocumentSearch}
   {clearSelection}
@@ -142,7 +135,6 @@
   {handleSidebarResizeKeydown}
   {leavePublicMode}
   {moveSidebarResize}
-  {newPage}
   {openContextMenu}
   {openFolderContextMenu}
   {openFolderIconPicker}

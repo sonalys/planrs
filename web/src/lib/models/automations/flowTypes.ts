@@ -79,6 +79,13 @@ export type ValueRef =
       column?: string
     }
   | {
+      kind: 'trigger_payload'
+      /** TriggerNode ID owning this payload (or '' when unbound). */
+      nodeId: string
+      /** Optional record field on the trigger payload (`trigger.<field>`). */
+      field?: string
+    }
+  | {
       kind: 'clock'
       which: 'today' | 'now'
     }
@@ -107,6 +114,7 @@ export type TemplateSegment =
 /** Literal types supported directly by structured visual inputs. */
 export type LiteralValueType =
   | 'string'
+  | 'url'
   | 'integer'
   | 'float'
   | 'boolean'
@@ -273,6 +281,13 @@ export type TriggerEvent =
   | {
       kind: 'schedule'
       schedule: ScheduleBlock
+    }
+  | {
+      kind: 'plugin_trigger'
+      pluginAlias: string
+      triggerName: string
+      /** Optional inline fallback values for declared trigger input parameters (`arg:0..N`, FR-AUTO-280). */
+      args?: SlotValue[]
     }
   | {
       kind: 'expr'
@@ -974,6 +989,8 @@ export function valueRefCanonicalKey(ref: ValueRef): string {
         .join('|')
     case 'call_result':
       return `call:${ref.alias.trim()}${ref.field ? `.${ref.field}` : ''}`
+    case 'trigger_payload':
+      return `trig:${ref.nodeId}${ref.field ? `.${ref.field}` : ''}`
     case 'transform_output':
       return [
         `tx:${ref.nodeId}`,

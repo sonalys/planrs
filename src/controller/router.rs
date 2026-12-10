@@ -16,7 +16,7 @@ use super::oidc::{oidc_callback, oidc_login, sign_in_methods};
 use super::plugins::{
     add_plugin_index, clear_plugin_storage, inspect_plugin, inspect_plugin_update, install_plugin,
     list_plugin_indexes, list_plugins, plugin_catalog, plugin_logs, plugin_store, remove_plugin,
-    remove_plugin_index, update_plugin, upgrade_plugin,
+    remove_plugin_index, restart_plugin_background, update_plugin, upgrade_plugin,
 };
 use super::roles::{create_role, delete_role, list_roles, update_role};
 use super::session::{login, logout, recover_session};
@@ -180,6 +180,10 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
             post(inspect_plugin_update),
         )
         .route("/admin/plugins/{id}/upgrade", post(upgrade_plugin))
+        .route(
+            "/admin/plugins/{id}/background/restart",
+            post(restart_plugin_background),
+        )
         .route("/admin/plugins/{id}/storage", delete(clear_plugin_storage))
         .route("/admin/plugins/{id}/logs", get(plugin_logs))
         .route("/plugins/catalog", get(plugin_catalog))

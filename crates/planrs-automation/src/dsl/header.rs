@@ -32,17 +32,20 @@
 //! positions (DR-0074 decision 3), through the span map, after the limits
 //! and the two-way check.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use planrs_richtext::expression::{Expression, Piece};
 
-use super::check::is_chip;
+use super::check::{Plugins, is_chip};
 use super::document::{Generated, generate, within_limits};
 use super::parser::{Expr, Kind, parse};
 use super::scan::{column_chip, value_chip};
 use super::scope::{Parts, Rule};
 use super::times::parse_duration;
+use crate::analysis::is_identifier;
 use crate::dsl::{Diagnostic, Env, Severity, Type};
+use crate::plugins::PluginCatalog;
 use crate::schedule::{AT_FORMAT, MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 
 /// How many events a header holds at most, each counted once
@@ -70,18 +73,27 @@ pub enum Event {
     Removed { value: String },
     /// A schedule.
     Schedule(Timing),
+    /// A trigger emitted by a plugin's persistent background activity
+    /// (`DR-0093`, `FR-AUTO-275`, `FR-AUTO-280`).
+    Plugin {
+        alias: String,
+        trigger: String,
+        /// Generated Rhai expressions for each declared trigger input
+        /// parameter, in parameter order (`FR-AUTO-280`).
+        args: Vec<String>,
+    },
 }
 
 impl Event {
     /// The value (its generated name) an event of a value is on; none for
-    /// a schedule.
+    /// a schedule or a plugin trigger.
     #[must_use]
     pub fn value(&self) -> Option<&str> {
         match self {
             Self::Changed { value, .. } | Self::Added { value } | Self::Removed { value } => {
                 Some(value)
             }
-            Self::Schedule(_) => None,
+            Self::Schedule(_) | Self::Plugin { .. } => None,
         }
     }
 }
@@ -137,33 +149,116 @@ impl Header {
             .any(|event| matches!(event, Event::Schedule(_)))
     }
 
-    /// The rule its body is checked in (DR-0071 decision 4): its scope,
-    /// whether it holds a schedule, and whether one is in a zone other
-    /// than UTC.
+    /// Whether a plugin trigger is among its events (`FR-AUTO-275`).
     #[must_use]
-    pub fn rule(&self) -> Rule {
+    pub fn has_plugin_trigger(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event, Event::Plugin { .. }))
+    }
+
+    /// Whether a server-only event (schedule or plugin trigger) is among its
+    /// events (`FR-AUTO-275`).
+    #[must_use]
+    pub fn has_server_trigger(&self) -> bool {
+        self.has_schedule() || self.has_plugin_trigger()
+    }
+
+    /// Common payload type across plugin triggers in this header (`FR-AUTO-276`).
+    fn plugin_payload(&self, plugins: Plugins<'_>) -> Type {
+        let mut common: Option<BTreeMap<String, Type>> = None;
+        for event in &self.events {
+            let Event::Plugin { alias, trigger, .. } = event else {
+                return Type::Dict;
+            };
+            let Some(found) = plugins.catalog.trigger(alias, trigger) else {
+                return Type::Dict;
+            };
+            let Type::Record { fields } = &found.payload else {
+                return Type::Dict;
+            };
+            match &mut common {
+                None => common = Some(fields.clone()),
+                Some(shared) => {
+                    shared.retain(|key, ty| fields.get(key) == Some(ty));
+                }
+            }
+        }
+        common.map_or(Type::Dict, |fields| Type::Record { fields })
+    }
+
+    /// The rule its body is checked in (DR-0071 decision 4, DR-0093): its
+    /// scope, whether it holds a schedule or plugin trigger, whether one is
+    /// in a zone other than UTC, and its typed `trigger` payload when driven
+    /// by plugin triggers.
+    #[must_use]
+    pub(crate) fn rule_with(&self, plugins: Plugins<'_>) -> Rule {
+        let plugin_triggers: Vec<(String, String)> = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Plugin { alias, trigger, .. } => Some((alias.clone(), trigger.clone())),
+                _ => None,
+            })
+            .collect();
+        let all_plugin = !self.events.is_empty() && plugin_triggers.len() == self.events.len();
         Rule {
             scope: self.scope().map(str::to_owned),
             schedule: self.has_schedule(),
+            server: self.has_server_trigger(),
             zoned: self
                 .events
                 .iter()
                 .any(|event| matches!(event, Event::Schedule(timing) if timing.zoned())),
             item: None,
             formula: false,
+            trigger_payload: all_plugin.then(|| self.plugin_payload(plugins)),
+            plugin_triggers,
         }
+    }
+
+    /// The rule its body is checked in, resolving plugin trigger payload types
+    /// against `catalog`.
+    #[must_use]
+    pub fn rule_in(&self, catalog: &PluginCatalog) -> Rule {
+        self.rule_with(Plugins {
+            catalog,
+            lenient: false,
+        })
+    }
+
+    /// The rule its body is checked in (DR-0071 decision 4), using the global
+    /// plugin catalog (`crate::plugins::catalog()`).
+    #[must_use]
+    pub fn rule(&self) -> Rule {
+        let catalog = crate::plugins::catalog();
+        self.rule_with(Plugins {
+            catalog: &catalog,
+            lenient: true,
+        })
     }
 }
 
 /// What a header is read with: the values' types by their generated
-/// names, the automation's page, and the clock (ms since the epoch) an
-/// `at` is compared with (`FR-AUTO-180`).
+/// names, the automation's page, the clock (ms since the epoch) an
+/// `at` is compared with (`FR-AUTO-180`), and the plugin catalog for plugin
+/// triggers (`FR-AUTO-275`).
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderContext<'a> {
     pub env: &'a Env,
     /// The id of the automation's page, with its hyphens.
     pub page: &'a str,
     pub now: i64,
+    pub plugins: Option<&'a PluginCatalog>,
+    /// When true, `<alias>.<trigger>` is accepted even if the plugin is not
+    /// currently in `plugins` (for stored automations while a plugin is off).
+    pub lenient_plugins: bool,
+}
+
+impl<'a> HeaderContext<'a> {
+    fn plugin_lookup(self) -> Option<(&'a PluginCatalog, bool)> {
+        self.plugins.map(|catalog| (catalog, self.lenient_plugins))
+    }
 }
 
 /// What [`read_header`] and [`check_header`] find: the header when it is
@@ -174,11 +269,11 @@ pub struct HeaderCheck {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// The forms an event takes, for a refusal (`FR-AUTO-153`).
+/// The forms an event takes, for a refusal (`FR-AUTO-153`, `FR-AUTO-275`).
 const FORMS: &str = "an event is a value's .changed, .added, or .removed, a field's \
                      .changed (#Tasks.checked.changed), a dictionary's value by its keys \
-                     (#Meta.owner.changed), schedule(\"<pattern>\"), every(<interval>), or \
-                     at(\"<date> <time>\")";
+                     (#Meta.owner.changed), schedule(\"<pattern>\"), every(<interval>), \
+                     at(\"<date> <time>\"), or a plugin trigger (<plugin>.<trigger>)";
 
 /// Reads the header `rhai` (generated, or written), each problem in its
 /// UTF-16 units.
@@ -204,10 +299,11 @@ pub fn read_header(rhai: &str, context: HeaderContext<'_>) -> HeaderCheck {
         };
     }
     // The events are read as the items of a list, one unit to the right.
+    let wrapped = format!("[{rhai}]");
     let Some(Expr {
         kind: Kind::List(items),
         ..
-    }) = parse(&format!("[{rhai}]"))
+    }) = parse(&wrapped)
     else {
         diagnostics.push(refuse(
             0,
@@ -223,7 +319,7 @@ pub fn read_header(rhai: &str, context: HeaderContext<'_>) -> HeaderCheck {
     let mut sound = true;
     for item in &items {
         let at = item.from.saturating_sub(1)..item.to.saturating_sub(1);
-        match event(item, context) {
+        match event(item, &wrapped, context) {
             Ok((event, warning)) => {
                 if let Some(message) = warning {
                     diagnostics.push(Diagnostic {
@@ -390,11 +486,253 @@ pub(super) fn placed(
 /// A refusal of an event: where (the whole event when none), and why.
 type Refusal = (Option<Range<usize>>, String);
 
+/// Slices `text` by UTF-16 code-unit range `[range.start..range.end)`.
+fn slice_utf16(text: &str, range: Range<usize>) -> String {
+    let mut out = String::new();
+    let mut offset = 0usize;
+    for ch in text.chars() {
+        let next = offset + ch.len_utf16();
+        if offset >= range.start && next <= range.end {
+            out.push(ch);
+        }
+        offset = next;
+        if offset >= range.end {
+            break;
+        }
+    }
+    out
+}
+
+/// Validates that a trigger input expression reads only own-page values and
+/// does not depend on `now` or `today` (`FR-AUTO-280`).
+fn check_trigger_arg_expr(expr: &Expr, page: &str) -> Result<(), Refusal> {
+    match &expr.kind {
+        Kind::Name(ident) => {
+            if let Some(address) = value_chip(&ident.text)
+                && !page.is_empty()
+                && address.document != page
+            {
+                return Err((
+                    Some(ident.from..ident.to),
+                    "A trigger input only reads values of its own page: this value is another page's"
+                        .to_owned(),
+                ));
+            }
+            if matches!(ident.text.as_str(), "now" | "today") {
+                return Err((
+                    Some(ident.from..ident.to),
+                    format!("A trigger input cannot depend on ‘{}’", ident.text),
+                ));
+            }
+            Ok(())
+        }
+        Kind::Field { receiver, .. } => check_trigger_arg_expr(receiver, page),
+        Kind::Call { args, .. } | Kind::List(args) | Kind::Template(args) => {
+            for arg in args {
+                check_trigger_arg_expr(arg, page)?;
+            }
+            Ok(())
+        }
+        Kind::Map(entries) => {
+            for (_, val) in entries {
+                check_trigger_arg_expr(val, page)?;
+            }
+            Ok(())
+        }
+        Kind::Binary { left, right, .. } => {
+            check_trigger_arg_expr(left, page)?;
+            check_trigger_arg_expr(right, page)
+        }
+        Kind::Unary { operand, .. } => check_trigger_arg_expr(operand, page),
+        Kind::Lambda { body, .. } => check_trigger_arg_expr(body, page),
+        Kind::If {
+            condition,
+            then,
+            otherwise,
+        } => {
+            check_trigger_arg_expr(condition, page)?;
+            check_trigger_arg_expr(then, page)?;
+            if let Some(other) = otherwise {
+                check_trigger_arg_expr(other, page)?;
+            }
+            Ok(())
+        }
+        Kind::Int(_) | Kind::Float(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Unit => Ok(()),
+    }
+}
+
+/// Resolves `<alias>.<trigger>` or `<alias>.<trigger>(<arg>, …)` against the
+/// active `PluginCatalog` (`FR-AUTO-275`, `FR-AUTO-280`).
+fn plugin_trigger_event(
+    wrapped: &str,
+    alias: &super::parser::Ident,
+    trigger: &super::parser::Ident,
+    call_args: &[Expr],
+    has_parens: bool,
+    context: HeaderContext<'_>,
+) -> Option<Result<(Event, Option<String>), Refusal>> {
+    if value_chip(&alias.text).is_some()
+        || alias.text == "time"
+        || !is_identifier(&alias.text)
+        || !is_identifier(&trigger.text)
+    {
+        return None;
+    }
+    let global;
+    let (catalog, lenient) = if let Some((catalog, lenient)) = context.plugin_lookup() {
+        (catalog, lenient)
+    } else {
+        global = crate::plugins::catalog();
+        (global.as_ref(), context.lenient_plugins)
+    };
+    let raw_args = || -> Vec<String> {
+        call_args
+            .iter()
+            .map(|arg| slice_utf16(wrapped, arg.from..arg.to).trim().to_owned())
+            .collect()
+    };
+    if let Some(plugin) = catalog.plugin(&alias.text) {
+        if let Some(found) = plugin.triggers.iter().find(|t| t.name == trigger.text) {
+            if !lenient && call_args.len() != found.params.len() {
+                let message = if found.params.is_empty() {
+                    format!(
+                        "The trigger ‘{}.{}’ takes no arguments",
+                        alias.text, trigger.text
+                    )
+                } else {
+                    let sig = found
+                        .params
+                        .iter()
+                        .map(|p| format!("{}: {}", p.name, p.ty.name()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "The trigger ‘{}.{}’ expects {} argument(s) ({sig}), got {}",
+                        alias.text,
+                        trigger.text,
+                        found.params.len(),
+                        call_args.len()
+                    )
+                };
+                return Some(Err((Some(trigger.from..trigger.to), message)));
+            }
+            let mut arg_sources = Vec::with_capacity(call_args.len());
+            for (idx, arg_expr) in call_args.iter().enumerate() {
+                let arg_rhai = slice_utf16(wrapped, arg_expr.from..arg_expr.to)
+                    .trim()
+                    .to_owned();
+                if !lenient {
+                    if let Err(err) = check_trigger_arg_expr(arg_expr, context.page) {
+                        return Some(Err(err));
+                    }
+                    let expected = found.params.get(idx).map(|p| &p.ty);
+                    let read = crate::dsl::read_rule_with_calls(
+                        &arg_rhai,
+                        context.env,
+                        expected,
+                        Plugins {
+                            catalog,
+                            lenient: false,
+                        },
+                        false,
+                        &Rule::default(),
+                        None,
+                    );
+                    if !read.calls.is_empty() {
+                        return Some(Err((
+                            Some(arg_expr.from..arg_expr.to),
+                            "A trigger input cannot call a plugin; pass a literal or an own-page value"
+                                .to_owned(),
+                        )));
+                    }
+                    if let Some(diag) = read
+                        .checked
+                        .diagnostics
+                        .into_iter()
+                        .find(|d| d.severity == Severity::Error)
+                    {
+                        return Some(Err((
+                            Some(
+                                arg_expr.from.saturating_add(diag.from)
+                                    ..arg_expr.from.saturating_add(diag.to),
+                            ),
+                            diag.message,
+                        )));
+                    }
+                }
+                arg_sources.push(arg_rhai);
+            }
+            return Some(Ok((
+                Event::Plugin {
+                    alias: alias.text.clone(),
+                    trigger: trigger.text.clone(),
+                    args: arg_sources,
+                },
+                None,
+            )));
+        }
+        if !lenient {
+            let available: Vec<&str> = plugin.triggers.iter().map(|t| t.name.as_str()).collect();
+            let message = if available.is_empty() {
+                format!(
+                    "The plugin ‘{}’ has no triggers (only plugins with an allowed background activity emit triggers)",
+                    alias.text
+                )
+            } else {
+                format!(
+                    "The plugin ‘{}’ has no trigger ‘{}’; it has {}",
+                    alias.text,
+                    trigger.text,
+                    available.join(", ")
+                )
+            };
+            return Some(Err((Some(trigger.from..trigger.to), message)));
+        }
+        return Some(Ok((
+            Event::Plugin {
+                alias: alias.text.clone(),
+                trigger: trigger.text.clone(),
+                args: raw_args(),
+            },
+            None,
+        )));
+    }
+    if lenient && (has_parens || !matches!(trigger.text.as_str(), "changed" | "added" | "removed"))
+    {
+        return Some(Ok((
+            Event::Plugin {
+                alias: alias.text.clone(),
+                trigger: trigger.text.clone(),
+                args: raw_args(),
+            },
+            None,
+        )));
+    }
+    if has_parens || !matches!(trigger.text.as_str(), "changed" | "added" | "removed") {
+        return Some(Err((
+            Some(alias.from..alias.to),
+            format!("‘{}’ is not an installed plugin: {FORMS}", alias.text),
+        )));
+    }
+    None
+}
+
 /// One event of a header, with a warning when it has one.
-fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<String>), Refusal> {
+fn event(
+    item: &Expr,
+    wrapped: &str,
+    context: HeaderContext<'_>,
+) -> Result<(Event, Option<String>), Refusal> {
     let whole = || (None, format!("This is no event: {FORMS}"));
     match &item.kind {
         Kind::Field { receiver, field } => {
+            // FR-AUTO-275: `<alias>.<trigger>` for a plugin's background trigger.
+            if let Kind::Name(alias) = &receiver.kind
+                && let Some(resolved) =
+                    plugin_trigger_event(wrapped, alias, field, &[], false, context)
+            {
+                return resolved;
+            }
             let kind = field.text.as_str();
             if !matches!(kind, "changed" | "added" | "removed") {
                 return Err(whole());
@@ -553,6 +891,21 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
                     ),
                 )),
             }
+        }
+        Kind::Call {
+            function,
+            args,
+            method: true,
+        } => {
+            // FR-AUTO-280: `<alias>.<trigger>(<arg>, …)` for parameterized plugin triggers.
+            if let Some((receiver, call_args)) = args.split_first()
+                && let Kind::Name(alias) = &receiver.kind
+                && let Some(resolved) =
+                    plugin_trigger_event(wrapped, alias, function, call_args, true, context)
+            {
+                return resolved;
+            }
+            Err(whole())
         }
         Kind::Call {
             function,
@@ -754,6 +1107,8 @@ mod tests {
             env: &page.env,
             page: PAGE,
             now: NOON,
+            plugins: None,
+            lenient_plugins: false,
         }
     }
 

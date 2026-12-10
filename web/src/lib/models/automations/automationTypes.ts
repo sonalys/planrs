@@ -42,11 +42,24 @@ export interface PluginFunction {
   fields?: Record<string, string>
 }
 
+/** A typed trigger event emitted by a plugin's background activity (FR-PLUGIN-090, FR-PLUGIN-099, FR-AUTO-275). */
+export interface PluginTrigger {
+  name: string
+  wit_name: string
+  about?: string
+  /** Typed input parameters subscribed by automations (FR-PLUGIN-099). */
+  params: PluginParam[]
+  payload: DslType
+  fields?: Record<string, string>
+}
+
 interface CatalogPlugin {
   alias: string
   name: string
   summary?: string
   functions: PluginFunction[]
+  /** Typed triggers emitted by the installation's persistent background activity (FR-PLUGIN-092). */
+  triggers: PluginTrigger[]
 }
 
 /** What automations may call (FR-PLUGIN-070, FR-AUTO-130). */

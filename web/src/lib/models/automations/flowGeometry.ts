@@ -33,12 +33,14 @@ import {
   resolveLoopItemType,
   resolveMapInputType,
   resolveMapListOutputType,
+  resolvePluginTriggerPayload,
   resolvePortExpectedType,
   resolvePortOutputType,
   resolveSlotValueType,
   resolveTransformOutputType,
   targetExpectedType,
   transformFieldOutputs,
+  triggerPayloadFieldOutputs,
   valueSourceFieldKeys,
 } from './flowCatalog'
 
@@ -154,7 +156,6 @@ export function computeNodePorts(
   const showConditionGate = !node.parentLoopId && graph.mode !== 'formula'
 
   switch (node.kind) {
-    case 'trigger':
     case 'formula_source':
       return [
         {
@@ -166,6 +167,94 @@ export function computeNodePorts(
           offsetY: portRowCenter(0),
         },
       ]
+
+    case 'trigger': {
+      const leftPorts: NodePort[] = []
+      const rightPorts: NodePort[] = [
+        {
+          id: 'out',
+          side: 'out',
+          kind: 'bool',
+          label: 'When',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(0),
+        },
+      ]
+      if (
+        node.events.length === 1 &&
+        node.events[0].kind === 'plugin_trigger'
+      ) {
+        const ev = node.events[0]
+        const info = resolvePluginTriggerPayload(node, catalog)
+        // FR-AUTO-280: expose typed left-hand input ports (`arg:0..N`) for parameterized plugin triggers.
+        let maxWiredArg = -1
+        for (const e of graph.edges) {
+          if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+          const m = /^arg:(\d+)$/.exec(e.toPortId)
+          if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
+        }
+        const params = info?.trigger.params ?? []
+        const argCount = info
+          ? params.length
+          : Math.max(ev.args?.length ?? 0, maxWiredArg + 1)
+        for (let i = 0; i < argCount; i += 1) {
+          const param = params[i]
+          leftPorts.push({
+            id: `arg:${i}`,
+            side: 'in',
+            kind: 'data',
+            label: param?.name ?? `Arg ${i + 1}`,
+            valueType: param?.type ?? null,
+            offsetY: portRowCenter(leftPorts.length),
+          })
+        }
+
+        const payloadType = info?.trigger.payload ?? { type: 'any' as const }
+        const seenPortIds = new Set<string>(['out', 'payload'])
+        rightPorts.push({
+          id: 'payload',
+          side: 'out',
+          kind: 'data',
+          label: 'trigger',
+          valueType: payloadType,
+          offsetY: portRowCenter(rightPorts.length),
+        })
+        for (const fo of triggerPayloadFieldOutputs(node, catalog)) {
+          if (seenPortIds.has(fo.portId)) continue
+          seenPortIds.add(fo.portId)
+          rightPorts.push({
+            id: fo.portId,
+            side: 'out',
+            kind: 'data',
+            label: fo.label,
+            valueType: fo.type,
+            offsetY: portRowCenter(rightPorts.length),
+          })
+        }
+        // Preserve already-wired `field_out:*` ports while catalog is unavailable/offline.
+        if (!info) {
+          for (const e of graph.edges) {
+            if (e.kind !== 'data' || e.fromNodeId !== node.id) continue
+            if (
+              !e.fromPortId.startsWith('field_out:') ||
+              seenPortIds.has(e.fromPortId)
+            ) {
+              continue
+            }
+            seenPortIds.add(e.fromPortId)
+            rightPorts.push({
+              id: e.fromPortId,
+              side: 'out',
+              kind: 'data',
+              label: e.fromPortId.slice('field_out:'.length),
+              valueType: { type: 'any' },
+              offsetY: portRowCenter(rightPorts.length),
+            })
+          }
+        }
+      }
+      return [...leftPorts, ...rightPorts]
+    }
 
     case 'value_source': {
       const ty = resolvePortOutputType(node, 'out', graph, values, catalog)

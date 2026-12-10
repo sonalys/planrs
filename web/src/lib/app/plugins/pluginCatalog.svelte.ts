@@ -20,6 +20,11 @@ export function hasPluginCommands(): boolean {
   )
 }
 
+/** Whether any installation exposes a background trigger event (FR-AUTO-275). */
+export function hasPluginTriggers(): boolean {
+  return (pluginCatalogState.catalog?.plugins ?? []).some((plugin) => plugin.triggers.length > 0)
+}
+
 /** The local-storage key the account's last catalog is kept under. */
 export function catalogKey(userId: string): string {
   return `pluginCatalog:${userId}`

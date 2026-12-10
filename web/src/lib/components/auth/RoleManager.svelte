@@ -1,6 +1,15 @@
 <script lang="ts">
+  import Chip from '@/lib/components/common/Chip.svelte'
+  import SegmentedControl, {
+    type SegmentedOption,
+  } from '@/lib/components/forms/SegmentedControl.svelte'
   import type { RoleSummary } from '@/lib/models/types'
   import type { RoleAction } from '@/lib/models/workspace/users'
+
+  const ROLE_LEVEL_OPTIONS: readonly SegmentedOption<'admin' | 'member'>[] = [
+    { value: 'admin', label: 'Admin' },
+    { value: 'member', label: 'Member' },
+  ]
 
   /*
    * The settings members tab's role list (FR-MEMBER-011): each role's level
@@ -85,7 +94,7 @@
     <div>
       <h3 id={`${uid}-title`}>
         Roles
-        <span class="count-pill">{roles.length}</span>
+        <Chip size="sm" tabular>{roles.length}</Chip>
       </h3>
       <p class="muted small">
         A role's level decides whether its members administer the workspace.
@@ -121,32 +130,22 @@
           {/if}
         </div>
         {#if role.builtin}
-          <span class="role-badge" class:admin={role.is_admin}>
-            {role.is_admin ? 'Admin' : 'Member'}
-          </span>
-        {:else}
-          <div
-            class="role-level"
-            role="group"
-            aria-label={`Level of the ${role.name} role`}
+          <Chip
+            tone={role.is_admin ? 'accent' : 'neutral'}
+            size="sm"
+            uppercase
+            class={role.is_admin ? 'role-badge admin' : 'role-badge'}
           >
-            <button
-              type="button"
-              aria-pressed={role.is_admin}
-              disabled={disabled}
-              onclick={() => onSetLevel(role, true)}
-            >
-              Admin
-            </button>
-            <button
-              type="button"
-              aria-pressed={!role.is_admin}
-              disabled={disabled}
-              onclick={() => onSetLevel(role, false)}
-            >
-              Member
-            </button>
-          </div>
+            {role.is_admin ? 'Admin' : 'Member'}
+          </Chip>
+        {:else}
+          <SegmentedControl
+            value={role.is_admin ? 'admin' : 'member'}
+            options={ROLE_LEVEL_OPTIONS}
+            ariaLabel={`Level of the ${role.name} role`}
+            {disabled}
+            onchange={(next) => onSetLevel(role, next === 'admin')}
+          />
         {/if}
         <button
           type="button"
@@ -238,36 +237,6 @@
     font-weight: 700;
     letter-spacing: 0.03em;
     text-transform: uppercase;
-  }
-
-  .role-level {
-    display: inline-flex;
-    flex: none;
-    padding: 2px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--bg);
-  }
-
-  .role-level button {
-    height: 24px;
-    padding: 0 9px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
-  }
-
-  .role-level button[aria-pressed='true'] {
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
-
-  .role-level button:hover:not(:disabled):not([aria-pressed='true']) {
-    background: var(--hover);
-    color: var(--text);
   }
 
   .role-rule {

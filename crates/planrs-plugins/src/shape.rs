@@ -42,6 +42,8 @@ pub(crate) enum Shape {
     Time,
     /// `planrs:plugin/types.place`: `{ lat, lng }`.
     Place,
+    /// `planrs:plugin/types.url`: an `http://` or `https://` link.
+    Url,
 }
 
 /// One field of a record.
@@ -90,6 +92,34 @@ pub(crate) struct Signature {
     pub(crate) returns: Returns,
 }
 
+/// One typed trigger function imported by a plugin (`DR-0093`, `FR-PLUGIN-090`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TriggerSignature {
+    /// The imported interface's full name:
+    /// `planrs-examples:healthcheck/triggers@0.1.0`.
+    pub(crate) interface: String,
+    pub(crate) wit_name: String,
+    /// Its automation name, `snake_case`.
+    pub(crate) name: String,
+    /// Leading typed input parameters accepted by this trigger (`FR-PLUGIN-090`).
+    pub(crate) params: Vec<Param>,
+    /// `None` for unit-payload triggers (empty record `{}` payload);
+    /// `Some(Shape::Record(_))` for record-payload triggers.
+    pub(crate) payload: Option<Shape>,
+}
+
+impl TriggerSignature {
+    /// The automation language's type of the event payload (always a record).
+    pub(crate) fn dsl_type(&self) -> Type {
+        self.payload.as_ref().map_or_else(
+            || Type::Record {
+                fields: BTreeMap::new(),
+            },
+            Shape::dsl_type,
+        )
+    }
+}
+
 impl Shape {
     /// The automation language's type of a value of this shape.
     pub(crate) fn dsl_type(&self) -> Type {
@@ -118,6 +148,7 @@ impl Shape {
             Self::Json => Type::Any,
             Self::Time => Type::Time,
             Self::Place => Type::Coordinates,
+            Self::Url => Type::Url,
         }
     }
 }
@@ -244,8 +275,8 @@ fn typedef<'r>(resolve: &'r Resolve, ty: &WitType) -> Option<&'r TypeDef> {
     }
 }
 
-/// `json`, `time`, or `place` of `planrs:plugin/types@0.1.x`, which an
-/// alias or a `use` keeps by name through compiling.
+/// `json`, `time`, `place`, or `url` of `planrs:plugin/types@0.1.x`,
+/// which an alias or a `use` keeps by name through compiling.
 fn special(resolve: &Resolve, def: &TypeDef) -> Option<Shape> {
     let TypeOwner::Interface(interface) = def.owner else {
         return None;
@@ -268,6 +299,7 @@ fn special(resolve: &Resolve, def: &TypeDef) -> Option<Shape> {
         "json" => Some(Shape::Json),
         "time" => Some(Shape::Time),
         "place" => Some(Shape::Place),
+        "url" => Some(Shape::Url),
         _ => None,
     }
 }

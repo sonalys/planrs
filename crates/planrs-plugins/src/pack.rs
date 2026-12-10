@@ -15,7 +15,8 @@ use wit_parser::Resolve;
 
 use crate::inspect::inspect;
 use crate::manifest::{
-    Docs, FunctionDocs, Manifest, ManifestError, SECTION, manifest_section, read_manifest,
+    Docs, FunctionDocs, Manifest, ManifestError, SECTION, TriggerDocs, manifest_section,
+    read_manifest,
 };
 use crate::shape::{field_docs, one_paragraph};
 
@@ -86,8 +87,8 @@ fn leb128(out: &mut Vec<u8>, mut value: usize) {
     }
 }
 
-/// The docs of the `queries` and `commands` functions of the package in
-/// `dir` (and the docs of the record fields they give).
+/// The docs of the `queries`, `commands`, and `triggers` interfaces of the
+/// package in `dir` (and the docs of the record fields they give or emit).
 fn wit_docs(dir: &Path) -> Result<Docs, PackError> {
     let wit_error = |message: String| PackError::Wit {
         dir: dir.display().to_string(),
@@ -99,22 +100,40 @@ fn wit_docs(dir: &Path) -> Result<Docs, PackError> {
         .map_err(|error| wit_error(format!("{error:#}")))?;
     let mut docs = Docs::default();
     for (name, interface) in &resolve.packages[package].interfaces {
-        if !matches!(name.as_str(), "queries" | "commands") {
-            continue;
-        }
-        for function in resolve.interfaces[*interface].functions.values() {
-            let mut entry = FunctionDocs {
-                about: function
-                    .docs
-                    .contents
-                    .as_deref()
-                    .map_or_default(one_paragraph),
-                ..FunctionDocs::default()
-            };
-            if let Some(result) = &function.result {
-                field_docs(&resolve, result, "", &mut entry.fields, 0);
+        match name.as_str() {
+            "queries" | "commands" => {
+                for function in resolve.interfaces[*interface].functions.values() {
+                    let mut entry = FunctionDocs {
+                        about: function
+                            .docs
+                            .contents
+                            .as_deref()
+                            .map_or_default(one_paragraph),
+                        ..FunctionDocs::default()
+                    };
+                    if let Some(result) = &function.result {
+                        field_docs(&resolve, result, "", &mut entry.fields, 0);
+                    }
+                    docs.functions.insert(function.name.clone(), entry);
+                }
             }
-            docs.functions.insert(function.name.clone(), entry);
+            "triggers" => {
+                for function in resolve.interfaces[*interface].functions.values() {
+                    let mut entry = TriggerDocs {
+                        about: function
+                            .docs
+                            .contents
+                            .as_deref()
+                            .map_or_default(one_paragraph),
+                        ..TriggerDocs::default()
+                    };
+                    if let Some(payload_param) = function.params.last() {
+                        field_docs(&resolve, &payload_param.ty, "", &mut entry.fields, 0);
+                    }
+                    docs.triggers.insert(function.name.clone(), entry);
+                }
+            }
+            _ => {}
         }
     }
     Ok(docs)
@@ -124,6 +143,18 @@ fn wit_docs(dir: &Path) -> Result<Docs, PackError> {
 fn merge_docs(written: &mut Docs, from_wit: Docs) {
     for (name, wit) in from_wit.functions {
         let entry = written.functions.entry(name).or_default();
+        if entry.about.is_empty() {
+            entry.about = wit.about;
+        }
+        for (key, text) in wit.params {
+            entry.params.entry(key).or_insert(text);
+        }
+        for (key, text) in wit.fields {
+            entry.fields.entry(key).or_insert(text);
+        }
+    }
+    for (name, wit) in from_wit.triggers {
+        let entry = written.triggers.entry(name).or_default();
         if entry.about.is_empty() {
             entry.about = wit.about;
         }

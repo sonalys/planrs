@@ -13,6 +13,16 @@ use serde_json::Value;
 use super::{DocumentId, RepositoryResult, UserId};
 use crate::crdt::{AutomationRun, CrdtDocument, CrdtError, SectionType, SetSection};
 
+/// One emitted plugin trigger event dispatched to a document automation
+/// (`FR-AUTO-277`, `FR-AUTO-280`).
+#[derive(Debug, Clone, Copy)]
+pub struct PluginTriggerInvocation<'a> {
+    pub alias: &'a str,
+    pub trigger: &'a str,
+    pub inputs_json: &'a str,
+    pub payload: &'a Value,
+}
+
 #[async_trait::async_trait]
 pub trait DocumentRepository: Sync + Send {
     async fn create_document(&self, properties: &Value) -> RepositoryResult<DocumentSummary> {
@@ -360,6 +370,35 @@ pub trait DocumentRepository: Sync + Send {
         now: DateTime<Utc>,
         plugins: planrs_automation::Answers<'_>,
     ) -> RepositoryResult<Option<ScheduledRun>>;
+    /// Runs the document's automation `automation_id` because a plugin
+    /// background activity emitted `event`, as `actor_id`, appending what it
+    /// wrote to the log (`FR-AUTO-277`).
+    async fn run_plugin_triggered_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        event: PluginTriggerInvocation<'_>,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> RepositoryResult<Option<ScheduledRun>>;
+    /// Returns at most `limit` enabled automations of live (non-trashed)
+    /// documents subscribed to `(alias, trigger, inputs_json)`, ordered
+    /// deterministically (`FR-AUTO-277`, `FR-AUTO-280`).
+    async fn list_plugin_triggered_automations(
+        &self,
+        alias: &str,
+        trigger: &str,
+        inputs_json: &str,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DueAutomation>>;
+    /// Returns the deduplicated active trigger subscriptions across live
+    /// (non-trashed) documents for the plugin installation `alias`
+    /// (`FR-PLUGIN-099`, `FR-AUTO-280`).
+    async fn list_plugin_trigger_subscriptions(
+        &self,
+        alias: &str,
+    ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>>;
     /// Records what the server's run of a scheduled automation at `at` came
     /// to; nothing when the document no longer schedules it
     /// (`FR-AUTO-022`, `FR-AUTO-025`).
@@ -379,9 +418,9 @@ pub trait DocumentRepository: Sync + Send {
     ) -> RepositoryResult<Vec<AutomationSchedule>>;
 }
 
-/// A scheduled automation of a document, as the server projects it from the
-/// document's register (`FR-AUTO-021`): an enabled automation that can run
-/// and has a schedule.
+/// A server-run automation of a document, as the server projects it from the
+/// document's register (`FR-AUTO-021`, `FR-AUTO-277`): an enabled automation
+/// that can run and has a schedule or a plugin trigger.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduledAutomation {
     pub id: String,
@@ -390,6 +429,12 @@ pub struct ScheduledAutomation {
     /// Its shortest interval, when one of its schedules is an interval
     /// (DR-0064).
     pub every_minutes: Option<u32>,
+    /// The `"<alias>.<trigger>"` plugin triggers it subscribes to (`FR-AUTO-277`).
+    pub plugin_triggers: Vec<String>,
+    /// Canonical encoded [`planrs_automation::plugins::PluginTriggerSubscriptionKey`]
+    /// entries for exact per-input routing and `background.subscriptions()`
+    /// (`FR-PLUGIN-099`, `FR-AUTO-280`).
+    pub plugin_trigger_subscriptions: Vec<String>,
 }
 
 /// When a scheduled automation runs next, or why the server cannot run it.
@@ -445,6 +490,8 @@ pub struct AutomationSchedule {
     pub last_run_at: Option<DateTime<Utc>>,
     /// What that run came to, as [`AutomationRun`] reports it.
     pub last_result: Option<Value>,
+    /// The `"<alias>.<trigger>"` plugin triggers it subscribes to (`FR-AUTO-277`).
+    pub plugin_triggers: Vec<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]

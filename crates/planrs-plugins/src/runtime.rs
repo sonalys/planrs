@@ -1,71 +1,93 @@
-//! The sandbox (DR-0072, FR-PLUGIN-021, FR-PLUGIN-050–057, FR-PLUGIN-061,
-//! NFR-PLUGIN-001).
+//! The sandbox (DR-0072, DR-0093, FR-PLUGIN-021, FR-PLUGIN-050–057,
+//! FR-PLUGIN-061, FR-PLUGIN-090–095, NFR-PLUGIN-001, NFR-PLUGIN-003).
 //!
 //! One [`Runtime`] per server: a Wasmtime engine with epoch interruption,
-//! a thread that advances its epoch, the linker of what a plugin may import,
-//! and a limit on how many calls run at once. [`Runtime::load`] turns an
-//! installation into a [`Loaded`] plugin, step by step, naming the step that
-//! failed. [`Loaded::call`] runs one function in a new instance, with its
-//! memory, time, request, and storage limits, and gives back its answer, its
-//! log lines, and its new store. Nothing a plugin does fails more than its
-//! own call.
+//! a thread that advances its epoch, and a limit on how many on-demand calls
+//! run at once. [`Runtime::load`] turns an installation into a [`Loaded`]
+//! plugin, step by step, naming the step that failed. [`Loaded::call`] runs
+//! one function in a fresh instance, and [`Loaded::run_background`] runs the
+//! installation's single persistent `background.run` activity in a dedicated
+//! long-lived sandboxed instance. Nothing a plugin does fails more than its
+//! own call or background activity.
 
 mod host;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use wasmtime::component::{
     Component, ComponentExportIndex, HasSelf, InstancePre, Linker, ResourceTable, Val,
 };
 use wasmtime::{Config, Engine, Store, Trap, UpdateDeadline};
 use wasmtime_wasi::WasiCtx;
 
-use self::host::bindings::planrs::plugin::config::Value as ConfigValue;
 use self::host::{
-    CallRecord, CallState, Captured, ConfigValues, LogBook, MemoryLimiter, Network, SharedRecord,
-    Storage,
+    BackgroundRuntime, CallRecord, CallState, Captured, ConfigValue, ConfigValues, LogBook,
+    MemoryLimiter, Network, RollingWindow, SharedRecord, Storage, add_background_to_linker,
+    add_triggers_to_linker,
 };
 use crate::egress::Grant;
 use crate::inspect::{Inspected, inspect_steps, sha256_hex};
 use crate::manifest::{
-    Manifest, SandboxRequest, SettingKind, check_settings, settings_with_defaults,
+    Manifest, SandboxRequest, SettingKind, SettingProblem, check_settings, settings_with_defaults,
 };
 use crate::shape::Signature;
 use crate::transport::{NoNetwork, Transport};
 use crate::value;
 
-/// How often the engine's epoch advances; a call's time is checked this
-/// often while it runs.
+/// How often the engine's epoch advances; a call's or background turn's time
+/// is checked this often while it runs.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
-/// The most plugin calls run at once on a server (FR-PLUGIN-055).
+/// The most on-demand plugin calls run at once on a server (FR-PLUGIN-055).
 pub const MAX_CONCURRENT_CALLS: usize = 8;
+/// Maximum time a plugin's `validation.validate-settings` hook may take
+/// (`FR-PLUGIN-035`).
+pub const VALIDATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest loading an installation may take (FR-PLUGIN-021).
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// Why a load that panicked failed (FR-PLUGIN-021).
 pub const STOPPED_WHILE_LOADING: &str = "The plugin stopped unexpectedly while loading.";
 /// The most bytes a plugin may hand the server at once (NFR-PLUGIN-001):
 /// the arguments of one host call (`http.send`'s headers and body, a
-/// `storage.set`) or the answer of the function called. Wasmtime's
-/// "hostcall fuel": lifting a guest's strings and lists into host values
-/// spends it, and a call that would spend more traps instead of making the
-/// server allocate what the guest asks (Wasmtime's own default is 128 MiB).
+/// `storage.set`, or a trigger payload) or the answer of the function called.
 pub const HOSTCALL_FUEL: usize = 4 * 1024 * 1024;
+/// Default rolling HTTP request limit per minute for a background activity
+/// (`FR-PLUGIN-092`).
+pub const DEFAULT_BACKGROUND_REQUESTS_PER_MINUTE: u32 = 30;
+/// Default rolling trigger event limit per minute for a background activity
+/// (`FR-PLUGIN-092`).
+pub const DEFAULT_BACKGROUND_EVENTS_PER_MINUTE: u32 = 30;
+/// Maximum rolling HTTP request limit per minute for a background activity
+/// (`FR-PLUGIN-092`).
+pub const MAX_BACKGROUND_REQUESTS_PER_MINUTE: u32 = 120;
+/// Maximum rolling trigger event limit per minute for a background activity
+/// (`FR-PLUGIN-092`).
+pub const MAX_BACKGROUND_EVENTS_PER_MINUTE: u32 = 120;
+/// Default minimum cooperative sleep interval in production (`NFR-PLUGIN-003`).
+pub const DEFAULT_MIN_BACKGROUND_SLEEP: Duration = Duration::from_millis(100);
 
-/// A call's limits (FR-PLUGIN-052–056).
+/// An installation's sandbox limits (FR-PLUGIN-052–056, FR-PLUGIN-092).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub memory_mib: u32,
     pub call_timeout_ms: u64,
     pub requests_per_call: u32,
     pub storage_bytes: u64,
+    /// Whether the administrator allows this installation to run its declared
+    /// persistent background activity (`FR-PLUGIN-092`).
+    pub background_allowed: bool,
+    /// Rolling HTTP requests per minute allowed inside the background activity.
+    pub background_requests_per_minute: u32,
+    /// Rolling trigger events per minute allowed from the background activity.
+    pub background_events_per_minute: u32,
 }
 
 impl Default for Limits {
@@ -75,6 +97,9 @@ impl Default for Limits {
             call_timeout_ms: 10_000,
             requests_per_call: 4,
             storage_bytes: 64 * 1024,
+            background_allowed: false,
+            background_requests_per_minute: DEFAULT_BACKGROUND_REQUESTS_PER_MINUTE,
+            background_events_per_minute: DEFAULT_BACKGROUND_EVENTS_PER_MINUTE,
         }
     }
 }
@@ -86,6 +111,9 @@ impl Limits {
         call_timeout_ms: 30_000,
         requests_per_call: 16,
         storage_bytes: 1024 * 1024,
+        background_allowed: true,
+        background_requests_per_minute: MAX_BACKGROUND_REQUESTS_PER_MINUTE,
+        background_events_per_minute: MAX_BACKGROUND_EVENTS_PER_MINUTE,
     };
 
     /// Each limit within what the server allows: memory and time at least
@@ -97,6 +125,13 @@ impl Limits {
             call_timeout_ms: self.call_timeout_ms.clamp(1, Self::MAX.call_timeout_ms),
             requests_per_call: self.requests_per_call.min(Self::MAX.requests_per_call),
             storage_bytes: self.storage_bytes.min(Self::MAX.storage_bytes),
+            background_allowed: self.background_allowed,
+            background_requests_per_minute: self
+                .background_requests_per_minute
+                .min(Self::MAX.background_requests_per_minute),
+            background_events_per_minute: self
+                .background_events_per_minute
+                .min(Self::MAX.background_events_per_minute),
         }
     }
 
@@ -104,6 +139,7 @@ impl Limits {
     /// clamped.
     pub fn from_request(request: &SandboxRequest) -> Self {
         let defaults = Self::default();
+        let bg = request.background.as_ref();
         Self {
             memory_mib: request.memory_mib.unwrap_or(defaults.memory_mib),
             call_timeout_ms: request.call_timeout_ms.unwrap_or(defaults.call_timeout_ms),
@@ -111,6 +147,13 @@ impl Limits {
                 .requests_per_call
                 .unwrap_or(defaults.requests_per_call),
             storage_bytes: request.storage_bytes.unwrap_or(defaults.storage_bytes),
+            background_allowed: bg.is_some(),
+            background_requests_per_minute: bg
+                .and_then(|bg| bg.requests_per_minute)
+                .unwrap_or(defaults.background_requests_per_minute),
+            background_events_per_minute: bg
+                .and_then(|bg| bg.events_per_minute)
+                .unwrap_or(defaults.background_events_per_minute),
         }
         .clamped()
     }
@@ -128,7 +171,8 @@ pub enum LoadStep {
     File,
     /// The manifest is missing or unreadable, or needs another host.
     Manifest,
-    /// A function's types do not map, or the exports are not a plugin's.
+    /// A function's or trigger's types do not map, or the exports are not a
+    /// plugin's.
     Types,
     /// The settings do not fit the manifest.
     Settings,
@@ -254,10 +298,63 @@ pub struct CallOutcome {
     pub requests: u32,
 }
 
+/// One deduplicated active trigger subscription given to a plugin's persistent
+/// background activity via `planrs:plugin/background.subscriptions`
+/// (`DR-0093`, `FR-PLUGIN-099`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TriggerSubscription {
+    /// Automation trigger name (`snake_case`, e.g. `health_changed`).
+    pub trigger: String,
+    /// Canonical JSON object mapping each trigger input parameter (`snake_case`)
+    /// to its evaluated value (e.g. `{"target":"https://example.com"}`).
+    pub inputs_json: String,
+}
+
+/// One typed trigger event emitted by a plugin's persistent background
+/// activity (`DR-0093`, `FR-PLUGIN-090`, `FR-PLUGIN-095`, `FR-PLUGIN-099`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmittedTrigger {
+    /// Automation trigger name (`snake_case`, e.g. `health_changed`).
+    pub trigger: String,
+    /// Canonical JSON object of the trigger's declared input parameters
+    /// (`"{}"` for 0-input triggers).
+    pub inputs_json: String,
+    /// Typed record payload as JSON (`snake_case` keys).
+    pub payload: Value,
+}
+
+/// Live async host bridge given to a running persistent background activity
+/// (`FR-PLUGIN-095`, `FR-PLUGIN-099`).
+#[async_trait::async_trait]
+pub trait BackgroundHost: Send + Sync {
+    async fn storage_get(&self, key: &str) -> Option<Vec<u8>>;
+    async fn storage_set(&self, key: String, value: Vec<u8>, quota: u64) -> Result<(), (u64, u64)>;
+    async fn storage_remove(&self, key: &str);
+    async fn storage_keys(&self) -> Vec<String>;
+    async fn log_line(&self, line: LogLine);
+    async fn emit_trigger(&self, event: EmittedTrigger);
+    /// Returns the deduplicated active trigger subscriptions for this
+    /// installation across enabled automations (`FR-PLUGIN-099`).
+    async fn subscriptions(&self) -> Vec<TriggerSubscription> {
+        Vec::new()
+    }
+}
+
+/// How a persistent background activity run ended (`FR-PLUGIN-096`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackgroundExit {
+    /// Exited cleanly after the host requested shutdown.
+    Stopped,
+    /// Returned `Ok(())` on its own before shutdown was requested.
+    Completed,
+    /// Returned `Err(msg)` or trapped (memory, CPU turn timeout, panic);
+    /// secrets already redacted.
+    Failed(String),
+}
+
 /// The server's plugin runtime.
 pub struct Runtime {
     engine: Engine,
-    linker: Arc<Linker<CallState>>,
     permits: Arc<Semaphore>,
 }
 
@@ -289,29 +386,32 @@ impl Runtime {
                 }
             })?;
 
-        let mut linker = Linker::<CallState>::new(&engine);
-        wasmtime_wasi::p2::add_to_linker_async(&mut linker)
-            .map_err(|error| RuntimeError::Engine(error.to_string()))?;
-        host::bindings::Imports::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
-            .map_err(|error| RuntimeError::Engine(error.to_string()))?;
         Ok(Self {
             engine,
-            linker: Arc::new(linker),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
         })
+    }
+
+    fn build_linker(&self, inspected: &Inspected) -> Result<Linker<CallState>, LoadError> {
+        let fail = |error: wasmtime::Error| LoadError {
+            step: LoadStep::Link,
+            message: format!("{error:#}"),
+        };
+        let mut linker = Linker::<CallState>::new(&self.engine);
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(&fail)?;
+        host::bindings::Imports::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            .map_err(&fail)?;
+        add_background_to_linker(&mut linker).map_err(&fail)?;
+        add_triggers_to_linker(&mut linker, &inspected.trigger_signatures).map_err(fail)?;
+        Ok(linker)
     }
 
     /// Loads an installation (FR-PLUGIN-021): checks the file, reads its
     /// manifest and types, checks its settings and secrets, compiles,
     /// links, and instantiates it once without calling anything, all within
     /// [`LOAD_TIMEOUT`].
-    ///
-    /// A panic while loading (in the parsers or the compiler) fails this
-    /// load only: the step it happened at, with [`STOPPED_WHILE_LOADING`].
-    /// Hashing, reading the types, and compiling run on blocking threads.
     pub async fn load(&self, spec: LoadSpec) -> Result<Loaded, LoadError> {
         let secrets = secret_values(&spec.secrets);
-        // A panic not caught at its own step happened while instantiating.
         let steps = AssertUnwindSafe(self.load_steps(spec))
             .catch_unwind()
             .map(|ended| ended.unwrap_or_else(|_| Err(stopped(LoadStep::Start))));
@@ -364,9 +464,6 @@ impl Runtime {
         })?;
         let manifest = &inspected.manifest;
 
-        // Problems with secrets (a required one not set, one the manifest
-        // does not declare) are the `secrets` step's; the others are the
-        // `settings` step's.
         let secrets_set = spec.secrets.keys().cloned().collect::<BTreeSet<_>>();
         let (secret_problems, setting_problems): (Vec<_>, Vec<_>) =
             check_settings(manifest, &spec.settings, &secrets_set)
@@ -391,10 +488,10 @@ impl Runtime {
             .await
             .map_err(|_| stopped(LoadStep::Compile))?
             .map_err(|error| fail(LoadStep::Compile, format!("{error:#}")))?;
-        let pre =
-            std::panic::catch_unwind(AssertUnwindSafe(|| self.linker.instantiate_pre(&component)))
-                .map_err(|_| stopped(LoadStep::Link))?
-                .map_err(|error| fail(LoadStep::Link, format!("{error:#}")))?;
+        let linker = self.build_linker(&inspected)?;
+        let pre = std::panic::catch_unwind(AssertUnwindSafe(|| linker.instantiate_pre(&component)))
+            .map_err(|_| stopped(LoadStep::Link))?
+            .map_err(|error| fail(LoadStep::Link, format!("{error:#}")))?;
 
         let mut exports = BTreeMap::new();
         for signature in &inspected.signatures {
@@ -412,12 +509,52 @@ impl Runtime {
             exports.insert(signature.name.clone(), (signature.clone(), index));
         }
 
+        let background_export = match &inspected.background_interface {
+            Some(interface_name) => {
+                let index = component
+                    .get_export_index(None, interface_name)
+                    .and_then(|interface| component.get_export_index(Some(&interface), "run"))
+                    .ok_or_else(|| {
+                        fail(
+                            LoadStep::Link,
+                            format!(
+                                "The background entrypoint `run` on `{interface_name}` is not exported."
+                            ),
+                        )
+                    })?;
+                Some(index)
+            }
+            None => None,
+        };
+
+        let validation_export = match &inspected.validation_interface {
+            Some(interface_name) => {
+                let index = component
+                    .get_export_index(None, interface_name)
+                    .and_then(|interface| {
+                        component.get_export_index(Some(&interface), "validate-settings")
+                    })
+                    .ok_or_else(|| {
+                        fail(
+                            LoadStep::Link,
+                            format!(
+                                "The validation entrypoint `validate-settings` on `{interface_name}` is not exported."
+                            ),
+                        )
+                    })?;
+                Some(index)
+            }
+            None => None,
+        };
+
         let loaded = Loaded {
             installation_id: spec.installation_id,
             revision: spec.revision,
             inspected,
             pre,
             exports,
+            background_export,
+            validation_export,
             config,
             secrets: secret_values(&spec.secrets),
             grants: spec.grants.into(),
@@ -428,7 +565,81 @@ impl Runtime {
             .start()
             .await
             .map_err(|message| fail(LoadStep::Start, message))?;
+        if loaded.validation_export.is_some() {
+            let validation_problems = loaded
+                .validate_settings(&spec.settings, &spec.secrets)
+                .await
+                .map_err(|message| fail(LoadStep::Settings, message))?;
+            if !validation_problems.is_empty() {
+                return Err(fail(
+                    LoadStep::Settings,
+                    join_problems(&validation_problems),
+                ));
+            }
+        }
         Ok(loaded)
+    }
+
+    /// Validates candidate settings and secrets against a component's optional
+    /// `planrs:plugin/validation@0.1.0` export in a pure, offline, read-only
+    /// sandbox (`FR-PLUGIN-035`). Returns an empty list immediately without
+    /// compiling when the component does not export `validation`.
+    pub async fn validate_settings(
+        &self,
+        bytes: Vec<u8>,
+        settings: Map<String, Value>,
+        secrets: BTreeMap<String, String>,
+        limits: Limits,
+    ) -> Result<Vec<SettingProblem>, String> {
+        let secret_list = secret_values(&secrets);
+        let inspected = tokio::task::spawn_blocking(move || {
+            let inspected = inspect_steps(&bytes);
+            (inspected, bytes)
+        })
+        .await
+        .map_err(|_| STOPPED_WHILE_LOADING.to_owned())?;
+        let (inspected, bytes) = inspected;
+        let inspected = inspected.map_err(|problems| {
+            problems
+                .into_iter()
+                .map(|problem| problem.message)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })?;
+        let Some(interface_name) = inspected.validation_interface.clone() else {
+            return Ok(Vec::new());
+        };
+        let engine = self.engine.clone();
+        let component = tokio::task::spawn_blocking(move || Component::new(&engine, &bytes))
+            .await
+            .map_err(|_| STOPPED_WHILE_LOADING.to_owned())?
+            .map_err(|error| {
+                format!("The plugin could not be compiled for validation: {error:#}")
+            })?;
+        let linker = self
+            .build_linker(&inspected)
+            .map_err(|error| error.message)?;
+        let pre = std::panic::catch_unwind(AssertUnwindSafe(|| linker.instantiate_pre(&component)))
+            .map_err(|_| STOPPED_WHILE_LOADING.to_owned())?
+            .map_err(|error| format!("The plugin could not be linked for validation: {error:#}"))?;
+        let index = component
+            .get_export_index(None, &interface_name)
+            .and_then(|interface| component.get_export_index(Some(&interface), "validate-settings"))
+            .ok_or_else(|| {
+                format!(
+                    "The validation entrypoint `validate-settings` on `{interface_name}` is not exported."
+                )
+            })?;
+        let config = Arc::new(config_values(&inspected.manifest, &settings, &secrets));
+        run_validation_call(
+            &pre,
+            index,
+            config,
+            secret_list,
+            limits.clamped(),
+            &self.permits,
+        )
+        .await
     }
 }
 
@@ -440,10 +651,16 @@ fn stopped(step: LoadStep) -> LoadError {
     }
 }
 
-fn join_problems(problems: &[crate::manifest::SettingProblem]) -> String {
+fn join_problems(problems: &[SettingProblem]) -> String {
     problems
         .iter()
-        .map(|problem| format!("`{}`: {}", problem.key, problem.message))
+        .map(|problem| {
+            if problem.key.is_empty() {
+                problem.message.clone()
+            } else {
+                format!("`{}`: {}", problem.key, problem.message)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -498,7 +715,8 @@ fn config_values(
     values
 }
 
-/// An installation ready to be called.
+/// An installation ready to be called (and optionally run its single
+/// persistent background activity).
 pub struct Loaded {
     installation_id: String,
     revision: i64,
@@ -506,6 +724,11 @@ pub struct Loaded {
     pre: InstancePre<CallState>,
     /// The functions by automation name.
     exports: BTreeMap<String, (Signature, ComponentExportIndex)>,
+    /// The single exported `background.run` entrypoint, if declared.
+    background_export: Option<ComponentExportIndex>,
+    /// The optional exported `planrs:plugin/validation.validate-settings`
+    /// entrypoint (`FR-PLUGIN-035`).
+    validation_export: Option<ComponentExportIndex>,
     config: Arc<ConfigValues>,
     secrets: Arc<[String]>,
     grants: Arc<[Grant]>,
@@ -520,6 +743,7 @@ impl fmt::Debug for Loaded {
             .field("installation_id", &self.installation_id)
             .field("revision", &self.revision)
             .field("plugin", &self.inspected.manifest.plugin.id)
+            .field("has_background", &self.background_export.is_some())
             .field("limits", &self.limits)
             .finish_non_exhaustive()
     }
@@ -540,9 +764,43 @@ impl Loaded {
         self.revision
     }
 
-    /// The file's SHA-256, manifest, and typed functions.
+    /// The file's SHA-256, manifest, typed functions, and typed triggers.
     pub fn inspected(&self) -> &Inspected {
         &self.inspected
+    }
+
+    /// Whether this loaded plugin exports a persistent background activity.
+    pub const fn has_background(&self) -> bool {
+        self.background_export.is_some()
+    }
+
+    /// Whether this loaded plugin exports `planrs:plugin/validation@0.1.0`.
+    pub const fn has_validation(&self) -> bool {
+        self.validation_export.is_some()
+    }
+
+    /// Validates candidate settings and secrets using this installation's
+    /// already-compiled component in a pure, offline, read-only sandbox
+    /// (`FR-PLUGIN-035`).
+    pub async fn validate_settings(
+        &self,
+        settings: &Map<String, Value>,
+        secrets: &BTreeMap<String, String>,
+    ) -> Result<Vec<SettingProblem>, String> {
+        let Some(index) = self.validation_export else {
+            return Ok(Vec::new());
+        };
+        let config = Arc::new(config_values(&self.inspected.manifest, settings, secrets));
+        let secret_list = secret_values(secrets);
+        run_validation_call(
+            &self.pre,
+            index,
+            config,
+            secret_list,
+            self.limits,
+            &self.permits,
+        )
+        .await
     }
 
     pub fn limits(&self) -> Limits {
@@ -553,7 +811,7 @@ impl Loaded {
         &self.grants
     }
 
-    /// A store for one run, with the call's state.
+    /// A store for one ephemeral call.
     fn store(
         &self,
         storage: BTreeMap<String, Vec<u8>>,
@@ -563,16 +821,7 @@ impl Loaded {
         stdout: &Captured,
         stderr: &Captured,
     ) -> Store<CallState> {
-        // No arguments, environment, directory, or socket; standard input
-        // empty (FR-PLUGIN-051).
-        let wasi = WasiCtx::builder()
-            .stdout(stdout.clone())
-            .stderr(stderr.clone())
-            .allow_tcp(false)
-            .allow_udp(false)
-            .allow_ip_name_lookup(false)
-            .socket_addr_check(|_, _| Box::pin(async { false }))
-            .build();
+        let wasi = locked_wasi(stdout, stderr);
         let memory_bytes =
             usize::try_from(u64::from(self.limits.memory_mib) * 1024 * 1024).unwrap_or(usize::MAX);
         let state = CallState {
@@ -586,17 +835,89 @@ impl Loaded {
                 grants: self.grants.clone(),
                 requests_per_call: self.limits.requests_per_call,
                 deadline,
+                call_timeout: self.limits.call_timeout(),
             },
             record,
+            background: None,
         };
         let mut store = Store::new(self.pre.engine(), state);
         store.limiter(|state| &mut state.limiter);
         store.set_hostcall_fuel(HOSTCALL_FUEL);
-        // Checked at every epoch tick: past the deadline the call traps;
-        // before it, the call yields so a long one does not hold a thread
-        // (FR-PLUGIN-053).
         store.set_epoch_deadline(1);
         store.epoch_deadline_callback(move |_| {
+            if Instant::now() >= deadline {
+                Ok(UpdateDeadline::Interrupt)
+            } else {
+                Ok(UpdateDeadline::Yield(1))
+            }
+        });
+        store
+    }
+
+    /// A store for the single persistent background activity (`FR-PLUGIN-095`,
+    /// `NFR-PLUGIN-003`).
+    fn background_store(
+        &self,
+        transport: Arc<dyn Transport>,
+        host: Arc<dyn BackgroundHost>,
+        stop_rx: watch::Receiver<bool>,
+        stop_flag: Arc<AtomicBool>,
+        min_sleep: Duration,
+    ) -> Store<CallState> {
+        let (stdout, stderr) = (Captured::default(), Captured::default());
+        let wasi = locked_wasi(&stdout, &stderr);
+        let memory_bytes =
+            usize::try_from(u64::from(self.limits.memory_mib) * 1024 * 1024).unwrap_or(usize::MAX);
+        let call_timeout = self.limits.call_timeout();
+        let turn_deadline = Arc::new(Mutex::new(Instant::now() + call_timeout));
+        let deadline_for_epoch = Arc::clone(&turn_deadline);
+        let stop_for_epoch = Arc::clone(&stop_flag);
+        let record = Arc::new(Mutex::new(CallRecord {
+            logs: LogBook::new(self.secrets.clone()),
+            requests: 0,
+        }));
+        let state = CallState {
+            wasi,
+            table: ResourceTable::new(),
+            limiter: MemoryLimiter::new(memory_bytes),
+            config: self.config.clone(),
+            storage: Storage::new(BTreeMap::new(), self.limits.storage_bytes),
+            network: Network {
+                transport,
+                grants: self.grants.clone(),
+                requests_per_call: self.limits.requests_per_call,
+                deadline: Instant::now() + call_timeout,
+                call_timeout,
+            },
+            record,
+            background: Some(BackgroundRuntime {
+                host,
+                secrets: self.secrets.clone(),
+                stop_flag,
+                stop_rx,
+                turn_deadline,
+                call_timeout,
+                min_sleep,
+                http_window: RollingWindow::new(
+                    self.limits.background_requests_per_minute as usize,
+                ),
+                event_window: RollingWindow::new(self.limits.background_events_per_minute as usize),
+                log_window: RollingWindow::new(host::MAX_CALL_LINES),
+                stdout,
+                stderr,
+            }),
+        };
+        let mut store = Store::new(self.pre.engine(), state);
+        store.limiter(|state| &mut state.limiter);
+        store.set_hostcall_fuel(HOSTCALL_FUEL);
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_callback(move |_| {
+            if stop_for_epoch.load(Ordering::Relaxed) {
+                return Ok(UpdateDeadline::Interrupt);
+            }
+            let deadline = *deadline_for_epoch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if Instant::now() >= deadline {
                 Ok(UpdateDeadline::Interrupt)
             } else {
@@ -632,6 +953,123 @@ impl Loaded {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error)) => Err(self.failure(&error, store.data().limiter.exceeded)),
             Err(_) => Err(self.timed_out()),
+        }
+    }
+
+    /// Runs the plugin's single persistent background activity (`background.run`)
+    /// until `stop` becomes `true`, the plugin returns, or it traps
+    /// (`FR-PLUGIN-094`, `FR-PLUGIN-095`, `NFR-PLUGIN-001`, `NFR-PLUGIN-003`).
+    pub async fn run_background(
+        &self,
+        transport: Arc<dyn Transport>,
+        host: Arc<dyn BackgroundHost>,
+        stop: watch::Receiver<bool>,
+        min_sleep: Duration,
+    ) -> BackgroundExit {
+        let Some(index) = self.background_export else {
+            return BackgroundExit::Failed(
+                "This plugin does not export a background activity.".to_owned(),
+            );
+        };
+        let secrets = self.secrets.clone();
+        let outcome =
+            AssertUnwindSafe(self.run_background_inner(index, transport, host, stop, min_sleep))
+                .catch_unwind()
+                .await;
+        match outcome {
+            Ok(exit) => exit,
+            Err(_) => BackgroundExit::Failed(crate::secrets::redact(
+                "The plugin background activity stopped unexpectedly.",
+                &secrets,
+            )),
+        }
+    }
+
+    async fn run_background_inner(
+        &self,
+        index: ComponentExportIndex,
+        transport: Arc<dyn Transport>,
+        host: Arc<dyn BackgroundHost>,
+        stop: watch::Receiver<bool>,
+        min_sleep: Duration,
+    ) -> BackgroundExit {
+        if *stop.borrow() {
+            return BackgroundExit::Stopped;
+        }
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_flag_watch = Arc::clone(&stop_flag);
+        let mut stop_for_task = stop.clone();
+        let watcher = tokio::spawn(async move {
+            if *stop_for_task.borrow() {
+                stop_flag_watch.store(true, Ordering::Relaxed);
+                return;
+            }
+            while stop_for_task.changed().await.is_ok() {
+                if *stop_for_task.borrow() {
+                    stop_flag_watch.store(true, Ordering::Relaxed);
+                    return;
+                }
+            }
+            // Sender dropped: stop the activity cleanly.
+            stop_flag_watch.store(true, Ordering::Relaxed);
+        });
+
+        let mut store = self.background_store(
+            transport,
+            host,
+            stop.clone(),
+            Arc::clone(&stop_flag),
+            min_sleep,
+        );
+
+        let ended = match self.pre.instantiate_async(&mut store).await {
+            Ok(instance) => match instance.get_func(&mut store, index) {
+                Some(func) => {
+                    let mut results = vec![Val::Bool(false); func.ty(&store).results().len()];
+                    match func.call_async(&mut store, &[], &mut results).await {
+                        Ok(()) => Ended::Returned(results),
+                        Err(error) => Ended::Failed(error),
+                    }
+                }
+                None => Ended::Failed(wasmtime::Error::msg(
+                    "the background `run` entrypoint is not exported",
+                )),
+            },
+            Err(error) => Ended::Failed(error),
+        };
+        watcher.abort();
+
+        let mut state = store.into_data();
+        if let Some(bg) = state.background.as_mut() {
+            bg.drain_stdio().await;
+        }
+        let stopping = stop_flag.load(Ordering::Relaxed) || *stop.borrow();
+        let _ = stop.has_changed();
+        match ended {
+            Ended::Returned(results) => match value::background_result(&results) {
+                Ok(()) => {
+                    if stopping {
+                        BackgroundExit::Stopped
+                    } else {
+                        BackgroundExit::Completed
+                    }
+                }
+                Err(why) => {
+                    if stopping {
+                        BackgroundExit::Stopped
+                    } else {
+                        BackgroundExit::Failed(crate::secrets::redact(&why, &self.secrets))
+                    }
+                }
+            },
+            Ended::Failed(error) => {
+                if stopping && matches!(error.downcast_ref::<Trap>(), Some(Trap::Interrupt)) {
+                    BackgroundExit::Stopped
+                } else {
+                    let msg = self.background_failure(&error, state.limiter.exceeded);
+                    BackgroundExit::Failed(crate::secrets::redact(&msg, &self.secrets))
+                }
+            }
         }
     }
 
@@ -694,8 +1132,6 @@ impl Loaded {
             Ok(params) => params,
             Err(why) => return (Err(why), None),
         };
-        // Waiting for a turn counts against the call's own time
-        // (FR-PLUGIN-055).
         let tokio_deadline = tokio::time::Instant::from_std(deadline);
         let Ok(Ok(_permit)) =
             tokio::time::timeout_at(tokio_deadline, self.permits.clone().acquire_owned()).await
@@ -765,4 +1201,172 @@ impl Loaded {
             None => format!("The plugin failed: {error}."),
         }
     }
+
+    /// Why a background activity run failed.
+    fn background_failure(&self, error: &wasmtime::Error, memory_exceeded: bool) -> String {
+        if memory_exceeded {
+            return format!(
+                "The background activity used more memory than its limit of {} MiB.",
+                self.limits.memory_mib
+            );
+        }
+        match error.downcast_ref::<Trap>() {
+            Some(Trap::Interrupt) => format!(
+                "The background activity ran longer than {} ms without sleeping or yielding.",
+                self.limits.call_timeout_ms
+            ),
+            Some(Trap::HostcallFuelExhausted) => format!(
+                "The background activity handed the server more than {} MiB at once.",
+                HOSTCALL_FUEL / (1024 * 1024)
+            ),
+            Some(trap) => format!("The background activity failed: {trap}."),
+            None => format!("The background activity failed: {error}."),
+        }
+    }
+}
+
+/// Executes `planrs:plugin/validation.validate-settings` in an offline,
+/// read-only sandbox (`FR-PLUGIN-035`, `FR-PLUGIN-034`, `NFR-PLUGIN-001`):
+/// no network grants, no persisted storage writes, no background/trigger
+/// hostcalls, bounded memory and timeout, and secret-redacted messages.
+async fn run_validation_call(
+    pre: &InstancePre<CallState>,
+    index: ComponentExportIndex,
+    config: Arc<ConfigValues>,
+    secrets: Arc<[String]>,
+    limits: Limits,
+    permits: &Arc<Semaphore>,
+) -> Result<Vec<SettingProblem>, String> {
+    let timeout = limits.call_timeout().min(VALIDATION_TIMEOUT);
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let tokio_deadline = tokio::time::Instant::from_std(deadline);
+    let Ok(Ok(_permit)) =
+        tokio::time::timeout_at(tokio_deadline, permits.clone().acquire_owned()).await
+    else {
+        return Err(format!(
+            "Settings validation took longer than its limit of {} ms.",
+            timeout.as_millis()
+        ));
+    };
+
+    let secrets_for_panic = Arc::clone(&secrets);
+    let outcome = AssertUnwindSafe(async move {
+        let (stdout, stderr) = (Captured::default(), Captured::default());
+        let wasi = locked_wasi(&stdout, &stderr);
+        let memory_bytes =
+            usize::try_from(u64::from(limits.memory_mib) * 1024 * 1024).unwrap_or(usize::MAX);
+        let record = Arc::new(Mutex::new(CallRecord {
+            logs: LogBook::new(Arc::clone(&secrets)),
+            requests: 0,
+        }));
+        let state = CallState {
+            wasi,
+            table: ResourceTable::new(),
+            limiter: MemoryLimiter::new(memory_bytes),
+            config,
+            storage: Storage::new(BTreeMap::new(), limits.storage_bytes),
+            network: Network {
+                transport: Arc::new(NoNetwork),
+                grants: Arc::from([]),
+                requests_per_call: 0,
+                deadline,
+                call_timeout: timeout,
+            },
+            record,
+            background: None,
+        };
+        let mut store = Store::new(pre.engine(), state);
+        store.limiter(|state| &mut state.limiter);
+        store.set_hostcall_fuel(HOSTCALL_FUEL);
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_callback(move |_| {
+            if Instant::now() >= deadline {
+                Ok(UpdateDeadline::Interrupt)
+            } else {
+                Ok(UpdateDeadline::Yield(1))
+            }
+        });
+
+        let run = async {
+            let ended = match pre.instantiate_async(&mut store).await {
+                Ok(instance) => match instance.get_func(&mut store, index) {
+                    Some(func) => {
+                        let mut results = vec![Val::Bool(false); func.ty(&store).results().len()];
+                        match func.call_async(&mut store, &[], &mut results).await {
+                            Ok(()) => Ended::Returned(results),
+                            Err(error) => Ended::Failed(error),
+                        }
+                    }
+                    None => Ended::Failed(wasmtime::Error::msg(
+                        "the validation function `validate-settings` is not exported",
+                    )),
+                },
+                Err(error) => Ended::Failed(error),
+            };
+            (ended, store.into_data())
+        };
+        match tokio::time::timeout_at(tokio_deadline, run).await {
+            Err(_) => Err(format!(
+                "Settings validation took longer than its limit of {} ms.",
+                timeout.as_millis()
+            )),
+            Ok((Ended::Failed(error), state)) => {
+                let message = if state.limiter.exceeded {
+                    format!(
+                        "Settings validation used more memory than its limit of {} MiB.",
+                        limits.memory_mib
+                    )
+                } else {
+                    match error.downcast_ref::<Trap>() {
+                        Some(Trap::Interrupt) => format!(
+                            "Settings validation took longer than its limit of {} ms.",
+                            timeout.as_millis()
+                        ),
+                        Some(Trap::HostcallFuelExhausted) => format!(
+                            "Settings validation handed the server more than {} MiB at once.",
+                            HOSTCALL_FUEL / (1024 * 1024)
+                        ),
+                        Some(trap) => format!("Settings validation failed: {trap}."),
+                        None => format!("Settings validation failed: {error}."),
+                    }
+                };
+                Err(crate::secrets::redact(&message, &secrets))
+            }
+            Ok((Ended::Returned(results), _state)) => value::validation_result(&results)
+                .map(|problems| {
+                    problems
+                        .into_iter()
+                        .map(|problem| SettingProblem {
+                            key: problem.key,
+                            message: crate::secrets::redact(&problem.message, &secrets),
+                        })
+                        .collect()
+                })
+                .map_err(|why| crate::secrets::redact(&why, &secrets)),
+        }
+    })
+    .catch_unwind()
+    .await;
+
+    match outcome {
+        Ok(result) => result,
+        Err(_) => Err(crate::secrets::redact(
+            "Plugin settings validation stopped unexpectedly.",
+            &secrets_for_panic,
+        )),
+    }
+}
+
+/// Builds a locked-down WASI context (no args, env, directories, or sockets;
+/// empty stdin; stdout/stderr captured; `FR-PLUGIN-051`).
+fn locked_wasi(stdout: &Captured, stderr: &Captured) -> WasiCtx {
+    WasiCtx::builder()
+        .stdout(stdout.clone())
+        .stderr(stderr.clone())
+        .allow_tcp(false)
+        .allow_udp(false)
+        .allow_ip_name_lookup(false)
+        .socket_addr_check(|_, _| Box::pin(async { false }))
+        .build()
 }

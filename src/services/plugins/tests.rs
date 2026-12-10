@@ -25,6 +25,16 @@ pub(crate) const FIXTURE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/fixture/dist/fixture.wasm"
 ));
+/// The deterministic background test plugin, packed (`make plugins`).
+pub(crate) const FIXTURE_BACKGROUND: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/plugins/fixture-background/dist/fixture-background.wasm"
+));
+/// The example healthcheck monitor plugin, packed (`make plugins`).
+const HEALTHCHECK: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/plugins/index/healthcheck-0.1.0.wasm"
+));
 pub(crate) const INDEX_URL: &str = "https://plugins.test/index.json";
 const FIXTURE_URL: &str = "https://plugins.test/fixture.wasm";
 /// The example developer secret key committed for tests (`plugins/index/dev-signing-key.txt`).
@@ -1319,4 +1329,434 @@ required = true
         .await
         .unwrap();
     assert_eq!(next_count, json!(2));
+}
+
+#[derive(Default)]
+struct RecordingDispatcher {
+    events: Mutex<Vec<(String, planrs_plugins::EmittedTrigger)>>,
+    notify: tokio::sync::Notify,
+}
+
+impl RecordingDispatcher {
+    fn count(&self) -> usize {
+        self.events.lock().unwrap().len()
+    }
+
+    async fn wait_for(&self, min: usize, timeout: std::time::Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if self.count() >= min {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "timed out waiting for {min} dispatched triggers"
+            );
+            let _ = tokio::time::timeout(remaining, self.notify.notified()).await;
+        }
+    }
+}
+
+#[async_trait]
+impl TriggerDispatcher for RecordingDispatcher {
+    async fn dispatch(&self, alias: String, event: planrs_plugins::EmittedTrigger) {
+        self.events.lock().unwrap().push((alias, event));
+        self.notify.notify_waiters();
+    }
+}
+
+pub(crate) fn background_index_bytes() -> Vec<u8> {
+    let sha = sha256_hex(FIXTURE_BACKGROUND);
+    let sig = sign_artifact(FIXTURE_BACKGROUND, DEV_SIGNING_KEY).unwrap();
+    Index {
+        version: INDEX_VERSION,
+        name: "Background Test Index".to_owned(),
+        description: "Background fixture index".to_owned(),
+        plugins: vec![IndexPlugin {
+            id: "planrs-test.fixture-background".to_owned(),
+            name: "Background Fixture".to_owned(),
+            summary: "Deterministic background fixture".to_owned(),
+            publisher: "planrs tests".to_owned(),
+            homepage: String::new(),
+            license: "MIT".to_owned(),
+            public_key: EXAMPLE_KEY.to_owned(),
+            icon: None,
+            capabilities: vec![
+                "automations".to_owned(),
+                "background".to_owned(),
+                "triggers".to_owned(),
+            ],
+            versions: vec![IndexVersion {
+                version: "0.1.0".to_owned(),
+                url: "fixture-background.wasm".to_owned(),
+                sha256: sha,
+                size: FIXTURE_BACKGROUND.len() as u64,
+                host: "planrs:plugin@0.1.0".to_owned(),
+                signature: sig,
+            }],
+        }],
+    }
+    .to_json()
+}
+
+// FR-PLUGIN-092, FR-PLUGIN-094, FR-PLUGIN-096, FR-PLUGIN-097, NFR-PLUGIN-003
+#[tokio::test]
+async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_breaker_and_restart() {
+    use crate::ports::plugins::BackgroundStatus;
+    use std::time::Duration;
+
+    let repository = Arc::new(InMemoryPluginRepository::new());
+    let transport = Arc::new(FakeTransport::default());
+    transport.put(INDEX_URL, background_index_bytes());
+    transport.put(
+        "https://plugins.test/fixture-background.wasm",
+        FIXTURE_BACKGROUND,
+    );
+
+    let key = SecretKey::parse(&SecretKey::generate_base64()).unwrap();
+    let node_a = Arc::new(
+        Plugins::new(
+            repository.clone(),
+            transport.clone(),
+            Some(key.clone()),
+            false,
+        )
+        .unwrap()
+        .publishing_catalog(false),
+    );
+    let node_b = Arc::new(
+        Plugins::new(repository.clone(), transport, Some(key), false)
+            .unwrap()
+            .publishing_catalog(false),
+    );
+
+    let index = node_a
+        .add_index(
+            AddIndexRequest {
+                url: INDEX_URL.to_owned(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let installed = node_a
+        .install(
+            InstallRequest {
+                index_id: index.id,
+                plugin_id: "planrs-test.fixture-background".to_owned(),
+                version: "0.1.0".to_owned(),
+                alias: "bg".to_owned(),
+                expected_public_key: None,
+                settings: json!({ "mode": "normal", "sleep_ms": 20 })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                secrets: BTreeMap::new(),
+                grants: None,
+                limits: None,
+                enabled: true,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(installed.limits.background_allowed);
+    assert_eq!(installed.triggers.len(), 2);
+    assert!(installed.background.is_some());
+
+    // Member catalog exposes triggers while background_allowed is true (FR-PLUGIN-092, FR-PLUGIN-097).
+    let catalog = node_a.catalog_from_db().await.unwrap();
+    assert_eq!(catalog.plugins[0].triggers.len(), 2);
+
+    let fast_config = SupervisorConfig {
+        lease_ttl: Duration::from_secs(10),
+        heartbeat_interval: Duration::from_millis(100),
+        reconcile_interval: Duration::from_millis(40),
+        min_sleep: Duration::from_millis(10),
+        initial_backoff: Duration::from_millis(15),
+        max_backoff: Duration::from_millis(30),
+        healthy_reset_after: Duration::from_secs(60),
+        max_consecutive_failures: 5,
+        shutdown_wait: Duration::from_secs(2),
+    };
+
+    // Start two supervisors sharing the same DB: only one may claim the lease (FR-PLUGIN-094).
+    let disp_a = Arc::new(RecordingDispatcher::default());
+    let disp_b = Arc::new(RecordingDispatcher::default());
+    let sup_a = PluginBackgroundSupervisor::spawn(node_a.clone(), disp_a.clone(), fast_config);
+    disp_a.wait_for(2, Duration::from_secs(3)).await;
+
+    let sup_b = PluginBackgroundSupervisor::spawn(node_b.clone(), disp_b.clone(), fast_config);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        disp_b.count(),
+        0,
+        "second node must not run a duplicate background activity while node A holds the lease"
+    );
+
+    let view = node_a.installation(installed.id).await.unwrap();
+    let bg = view.background.unwrap();
+    assert_eq!(bg.status, BackgroundStatus::Running);
+    assert!(bg.events_emitted >= 2);
+    assert!(bg.last_event_at.is_some());
+
+    // Stop node A cleanly -> lease is released immediately and node B takes over (FR-PLUGIN-094).
+    sup_a.stop().await;
+    disp_b.wait_for(2, Duration::from_secs(3)).await;
+
+    // Revoking background_allowed omits triggers from catalog and stops activity (FR-PLUGIN-092).
+    let revoked = node_b
+        .update(
+            installed.id,
+            UpdateRequest {
+                limits: Some(LimitsRequest {
+                    background_allowed: Some(false),
+                    ..LimitsRequest::default()
+                }),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!revoked.limits.background_allowed);
+    assert_eq!(
+        revoked.background.unwrap().status,
+        BackgroundStatus::NotGranted
+    );
+    let catalog_revoked = node_b.catalog_from_db().await.unwrap();
+    assert!(catalog_revoked.plugins[0].triggers.is_empty());
+
+    // Re-allow with `mode = "crash"` -> trips 5-failure circuit breaker (`BackgroundStatus::Failed`, FR-PLUGIN-096).
+    node_b
+        .update(
+            installed.id,
+            UpdateRequest {
+                settings: Some(
+                    json!({ "mode": "crash", "sleep_ms": 10 })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                limits: Some(LimitsRequest {
+                    background_allowed: Some(true),
+                    ..LimitsRequest::default()
+                }),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let view = node_b.installation(installed.id).await.unwrap();
+        let bg = view.background.unwrap();
+        if bg.status == BackgroundStatus::Failed {
+            assert_eq!(bg.restarts, 5);
+            assert!(
+                bg.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("intentional crash")),
+                "{bg:?}"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for circuit breaker; state={bg:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Switch back to `mode = "normal"` and restart -> clears failure state and resumes running (FR-PLUGIN-096).
+    node_b
+        .update(
+            installed.id,
+            UpdateRequest {
+                settings: Some(
+                    json!({ "mode": "normal", "sleep_ms": 20 })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    let restarted = node_b.restart_background(installed.id).await.unwrap();
+    assert!(restarted.revision > installed.revision);
+
+    let before_restart_events = disp_b.count();
+    disp_b
+        .wait_for(before_restart_events + 2, Duration::from_secs(3))
+        .await;
+
+    let resumed = node_b.installation(installed.id).await.unwrap();
+    assert_eq!(
+        resumed.background.unwrap().status,
+        BackgroundStatus::Running
+    );
+
+    sup_b.stop().await;
+    let after_stop = node_b.installation(installed.id).await.unwrap();
+    assert_eq!(
+        after_stop.background.unwrap().status,
+        BackgroundStatus::Stopped
+    );
+}
+
+// FR-PLUGIN-035, FR-PLUGIN-098: plugin-defined `planrs:plugin/validation`
+// runs in an offline sandbox before saving on install and settings update,
+// surfacing field-scoped problems under `settings.<key>` without mutating state.
+#[tokio::test]
+async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() {
+    let world = World::new(true, false);
+    let hc_sha = sha256_hex(HEALTHCHECK);
+    let hc_sig = sign_artifact(HEALTHCHECK, DEV_SIGNING_KEY).unwrap();
+    world
+        .transport
+        .put("https://plugins.test/healthcheck-0.1.0.wasm", HEALTHCHECK);
+    world.serve_index(|idx| {
+        idx.plugins.push(IndexPlugin {
+            id: "planrs-examples.healthcheck".to_owned(),
+            name: "Healthcheck Monitor".to_owned(),
+            summary: "Healthcheck monitor".to_owned(),
+            publisher: "planrs examples".to_owned(),
+            homepage: String::new(),
+            license: "MIT".to_owned(),
+            public_key: EXAMPLE_KEY.to_owned(),
+            icon: None,
+            capabilities: vec![
+                "automations".to_owned(),
+                "background".to_owned(),
+                "triggers".to_owned(),
+            ],
+            versions: vec![IndexVersion {
+                version: "0.1.0".to_owned(),
+                url: "healthcheck-0.1.0.wasm".to_owned(),
+                sha256: hc_sha.clone(),
+                size: HEALTHCHECK.len() as u64,
+                host: "planrs:plugin@0.1.0".to_owned(),
+                signature: hc_sig.clone(),
+            }],
+        });
+    });
+    let index = world.add_index().await;
+
+    // Install with invalid comma-separated status codes is refused before saving.
+    let err = world
+        .plugins
+        .install(
+            InstallRequest {
+                index_id: index.id,
+                plugin_id: "planrs-examples.healthcheck".to_owned(),
+                version: "0.1.0".to_owned(),
+                alias: "healthcheck".to_owned(),
+                expected_public_key: None,
+                settings: json!({ "expected_status": "200, nope" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                secrets: BTreeMap::new(),
+                grants: None,
+                limits: None,
+                enabled: true,
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    match &err {
+        PluginError::Invalid(problems) => {
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert_eq!(problems[0].field, "settings.expected_status");
+            assert!(problems[0].message.contains("nope"), "{problems:?}");
+        }
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+    assert!(
+        world
+            .plugins
+            .installations()
+            .await
+            .unwrap()
+            .installations
+            .is_empty()
+    );
+
+    // Valid comma-separated status codes install cleanly.
+    let installed = world
+        .plugins
+        .install(
+            InstallRequest {
+                index_id: index.id,
+                plugin_id: "planrs-examples.healthcheck".to_owned(),
+                version: "0.1.0".to_owned(),
+                alias: "healthcheck".to_owned(),
+                expected_public_key: None,
+                settings: json!({ "expected_status": "200, 204" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                secrets: BTreeMap::new(),
+                grants: None,
+                limits: None,
+                enabled: true,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(installed.revision, 1);
+
+    // Updating to an invalid status list is refused without bumping revision.
+    let update_err = world
+        .plugins
+        .update(
+            installed.id,
+            UpdateRequest {
+                settings: Some(
+                    json!({ "expected_status": "200, 999" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(update_err), ["settings.expected_status"]);
+    assert_eq!(
+        world
+            .plugins
+            .installation(installed.id)
+            .await
+            .unwrap()
+            .revision,
+        1
+    );
+
+    // Updating to valid comma-separated status codes succeeds and bumps revision.
+    let updated = world
+        .plugins
+        .update(
+            installed.id,
+            UpdateRequest {
+                settings: Some(
+                    json!({ "expected_status": "200, 201, 204" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.revision, 2);
+    assert_eq!(updated.settings["expected_status"], json!("200, 201, 204"));
 }

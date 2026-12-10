@@ -543,3 +543,124 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
     })
     .await;
 }
+
+// FR-AUTO-277, FR-AUTO-280: plugin-triggered automations project
+// `plugin_triggers` and parameterized `plugin_trigger_subscriptions` into
+// `document_automations` (with NULL next_run_at/schedule_error), survive
+// cloning, and are found via the GIN-indexed lookup while excluding trashed docs.
+#[tokio::test]
+async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
+    struct ResetCatalog;
+    impl Drop for ResetCatalog {
+        fn drop(&mut self) {
+            planrs_automation::plugins::set_catalog(
+                planrs_automation::plugins::PluginCatalog::default(),
+            );
+        }
+    }
+
+    with_database(|database| async move {
+        let catalog: planrs_automation::plugins::PluginCatalog = serde_json::from_value(json!({
+            "plugins": [{
+                "alias": "healthcheck",
+                "name": "Healthcheck Monitor",
+                "functions": [],
+                "triggers": [{
+                    "name": "health_changed",
+                    "wit_name": "health-changed",
+                    "params": [{ "name": "target", "type": { "type": "url" } }],
+                    "payload": {
+                        "type": "record",
+                        "fields": {
+                            "target": { "type": "url" },
+                            "healthy": { "type": "boolean" }
+                        }
+                    }
+                }]
+            }]
+        }))
+        .unwrap();
+        let _reset = ResetCatalog;
+        planrs_automation::plugins::set_catalog(catalog.clone());
+
+        let repository = &database.repository;
+        let ann = UserId::new();
+        let doc = repository
+            .create_document(&json!({ "content_type": "page" }))
+            .await
+            .unwrap();
+        let page = doc.id.to_string();
+        let mut crdt = CrdtDocument::new();
+        crdt.declare_page(&page).unwrap();
+        let status_id = crdt
+            .create_property(
+                &page,
+                "Status",
+                &json!({ "type": "string", "value": "Healthy" }),
+                0,
+            )
+            .unwrap();
+        let definition = json!({
+            "name": "Health Monitor",
+            "enabled": true,
+            "rules": [{
+                "on": "<expression v=\"1\">healthcheck.health_changed(\"https://example.com\")</expression>",
+                "if": ["<expression v=\"1\">trigger.healthy == false</expression>"],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": page, "property": status_id } },
+                    "value": "<expression v=\"1\">\"Degraded\"</expression>"
+                }]
+            }]
+        });
+        crdt.set_automation_with("hc", &definition, &catalog).unwrap();
+        repository
+            .append_update(doc.id, ann, &crdt.encode_state())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let expected_inputs = r#"{"target":"https://example.com"}"#;
+        let listed = repository.list_document_automations(doc.id).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].plugin_triggers,
+            vec!["healthcheck.health_changed"]
+        );
+        assert_eq!(listed[0].next_run_at, None);
+        assert_eq!(listed[0].schedule_error, None);
+
+        // Clone copies plugin_triggers and plugin_trigger_subscriptions too.
+        let copy = repository
+            .clone_document(doc.id, &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let matches = repository
+            .list_plugin_triggered_automations("healthcheck", "health_changed", expected_inputs, 64)
+            .await
+            .unwrap();
+        assert_eq!(matches.len(), 2);
+        let subs = repository
+            .list_plugin_trigger_subscriptions("healthcheck")
+            .await
+            .unwrap();
+        assert_eq!(
+            subs,
+            vec![planrs_plugins::TriggerSubscription {
+                trigger: "health_changed".to_owned(),
+                inputs_json: expected_inputs.to_owned(),
+            }]
+        );
+
+        // Trashing the original excludes it from trigger dispatch lookup.
+        repository.delete_document(doc.id, ann).await.unwrap();
+        let live_matches = repository
+            .list_plugin_triggered_automations("healthcheck", "health_changed", expected_inputs, 64)
+            .await
+            .unwrap();
+        assert_eq!(live_matches.len(), 1);
+        assert_eq!(live_matches[0].document_id, copy.id);
+    })
+    .await;
+}

@@ -47,6 +47,7 @@ import {
   spawnConstantForPort,
   spawnValueForPort,
   tidyFlowLayout,
+  type TriggerEvent,
   updateNode,
   upstreamTriggerIds,
   type ValueRef,
@@ -369,6 +370,8 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       connectGate?: boolean
       pluginAlias?: string
       functionName?: string
+      triggerName?: string
+      events?: TriggerEvent[]
     },
     kind: AddableNodeKind,
   ): void {
@@ -384,6 +387,8 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       ...(target.connectGate ? { connectGate: true } : {}),
       ...(target.pluginAlias ? { pluginAlias: target.pluginAlias } : {}),
       ...(target.functionName ? { functionName: target.functionName } : {}),
+      ...(target.triggerName ? { triggerName: target.triggerName } : {}),
+      ...(target.events ? { events: target.events } : {}),
       ...(kind === 'value_source'
         ? {
             ref: target.ref ?? defaultValueSourceRef(graph, values),
@@ -394,19 +399,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     if (!res) return
     deps.history.commit(res.graph)
     deps.setSelectedNodeId(res.nodeId)
-    deps.announce('Block added')
-  }
-
-  function handleAddTrigger(): void {
-    if (!deps.canEdit()) return
-    const res = addNode(deps.getGraph(), 'trigger', {
-      values: deps.getValues(),
-      catalog: deps.getCatalog(),
-    })
-    if (!res) return
-    deps.history.commit(res.graph)
-    deps.setSelectedNodeId(res.nodeId)
-    deps.announce('Trigger added')
+    deps.announce(kind === 'trigger' ? 'Trigger added' : 'Block added')
   }
 
   function handleAddSharedTrigger(existingTriggerId: string): void {
@@ -889,7 +882,6 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     handleFlipFilterEndPort,
     handleUpdateNode,
     handleAddStep,
-    handleAddTrigger,
     handleAddSharedTrigger,
     handleSplitTrigger,
     handleCreateDropNode,

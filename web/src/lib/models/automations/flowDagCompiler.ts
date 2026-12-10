@@ -33,7 +33,6 @@ import {
   referenceWriteActionKind,
   serializeFlowGraph,
   type SlotValue,
-  type TriggerEvent,
   type TriggerNode,
   type ValueRef,
   valueRefToRuleTarget,
@@ -48,9 +47,9 @@ import {
 import {
   compileBoolNodeInner,
   type CompileCtx,
-  compileHeaderToXml,
   compileSlotInner,
   compileSlotToXml,
+  compileTriggersToHeaderXml,
   escapeXmlText,
   wrapCodeXml,
 } from './flowCompileCodec'
@@ -1651,12 +1650,7 @@ function compileRulesModeDag(
     const lowered = lowerIrActions(bodyIr, functionNodeMap)
     if (lowered.actions.length === 0) continue
 
-    const allEvents: TriggerEvent[] = []
-    for (const tid of group.triggerIds) {
-      const tn = graph.nodes[tid]
-      if (tn?.kind === 'trigger') allEvents.push(...tn.events)
-    }
-    const on = compileHeaderToXml(allEvents)
+    const on = compileTriggersToHeaderXml(group.triggerIds, ctx)
     const extraActive = [
       ...new Set([...liftedExtraActive, ...lowered.extraActiveIds]),
     ]
@@ -1676,7 +1670,7 @@ function compileRulesModeDag(
   if (rules.length === 0) {
     for (const trigger of triggers) {
       rules.push({
-        on: compileHeaderToXml(trigger.events),
+        on: compileTriggersToHeaderXml([trigger.id], ctx),
         if: [],
         actions: [],
       })

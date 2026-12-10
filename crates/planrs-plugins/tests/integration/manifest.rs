@@ -9,7 +9,7 @@ use planrs_plugins::{
 };
 use serde_json::{Map, Value, json};
 
-use super::common::{FIXTURE, MANIFEST, component, wit_dir};
+use super::common::{FIXTURE, MANIFEST, MANIFEST_BG, component, wit_dir, with_manifest};
 
 fn settings(value: &Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
@@ -163,6 +163,29 @@ network = [{{ url = "https://api.example.com/path" }}, {{ from_config = "name" }
         Manifest::from_toml(&unknown),
         Err(ManifestError::Unreadable(_))
     ));
+}
+
+// FR-PLUGIN-048
+#[test]
+fn manifest_network_accepts_wildcard_domain_and_subdomain_urls() {
+    let text = format!(
+        r#"{MANIFEST}
+[sandbox]
+network = [
+    {{ url = "https://*" }},
+    {{ url = "https://*.example.com" }},
+    {{ url = "http://*.internal.example:8080" }},
+]
+"#
+    );
+    let manifest = Manifest::from_toml(&text).expect("wildcard network URLs should be accepted");
+    let grants = planrs_plugins::requested_grants(&manifest.sandbox, &Map::new());
+    assert_eq!(grants.len(), 3);
+    assert_eq!(grants[0].scheme, "https");
+    assert_eq!(grants[0].host, "*");
+    assert_eq!(grants[1].host, "*.example.com");
+    assert_eq!(grants[2].host, "*.internal.example");
+    assert_eq!(grants[2].port, Some(8080));
 }
 
 // FR-PLUGIN-015
@@ -387,4 +410,125 @@ fn manifest_validates_bundled_icons_and_capabilities() {
         vec!["automations", "assistant"]
     );
     assert!(parsed.plugin.icon.is_some());
+}
+
+// FR-PLUGIN-090, FR-PLUGIN-091
+#[test]
+fn background_manifest_and_wit_transparency_are_enforced_and_docs_preserved() {
+    let world = "package planrs-test:monitor@0.1.0;
+
+        interface triggers {
+            use planrs:plugin/types@0.1.0.{time};
+
+            /// Health state transition.
+            record health-change {
+                /// Target URL.
+                target: string,
+                /// Whether healthy now.
+                healthy: bool,
+                /// When the check ran.
+                checked-at: time,
+            }
+
+            /// Fires whenever health changes.
+            health-changed: func(event: health-change);
+        }
+
+        interface background {
+            run: func() -> result<_, string>;
+        }
+
+        world plugin {
+            include planrs:plugin/background-imports@0.1.0;
+            import triggers;
+            export background;
+        }";
+    let comp = component(world, &[]);
+    let dir = wit_dir(world, &[]);
+    let packed = pack(&comp, MANIFEST_BG, &dir).unwrap();
+    let inspected = inspect(&packed).unwrap();
+    assert!(inspected.has_background);
+    assert_eq!(inspected.triggers.len(), 1);
+    let trigger = &inspected.triggers[0];
+    assert_eq!(trigger.name, "health_changed");
+    assert_eq!(trigger.about, "Fires whenever health changes.");
+    assert_eq!(trigger.fields["target"], "Target URL.");
+    assert_eq!(trigger.fields["healthy"], "Whether healthy now.");
+    assert_eq!(trigger.fields["checked_at"], "When the check ran.");
+    let caps = inspected.manifest.effective_capabilities_for(
+        !inspected.functions.is_empty(),
+        !inspected.triggers.is_empty(),
+    );
+    assert!(caps.contains(&"background".to_owned()), "{caps:?}");
+    assert!(caps.contains(&"triggers".to_owned()), "{caps:?}");
+
+    // Manifest omitting [sandbox.background] is refused when WIT exports background.
+    let no_bg_manifest = r#"
+[plugin]
+id = "planrs-test.no-bg"
+name = "No BG"
+version = "0.1.0"
+host = "planrs:plugin@0.1.0"
+"#;
+    let hidden_bg = with_manifest(comp, no_bg_manifest);
+    let errs = inspect(&hidden_bg).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.contains("[sandbox.background]")),
+        "{errs:?}"
+    );
+
+    // Manifest declaring [sandbox.background] without exporting background is refused.
+    let no_bg_world = "package planrs-test:plain@0.1.0;
+        interface queries { ping: func() -> bool; }
+        world plugin {
+            include planrs:plugin/imports@0.1.0;
+            export queries;
+        }";
+    let plain_comp = component(no_bg_world, &[]);
+    let unused_bg = with_manifest(plain_comp, MANIFEST_BG);
+    let errs = inspect(&unused_bg).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("exports no `background` interface")),
+        "{errs:?}"
+    );
+
+    // More than one background function is refused (only one background activity allowed).
+    let two_bg_world = "package planrs-test:twobg@0.1.0;
+        interface background {
+            run: func() -> result<_, string>;
+            run-two: func() -> result<_, string>;
+        }
+        world plugin {
+            include planrs:plugin/background-imports@0.1.0;
+            export background;
+        }";
+    let two_bg_comp = with_manifest(component(two_bg_world, &[]), MANIFEST_BG);
+    let errs = inspect(&two_bg_comp).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("at most one background activity is allowed")),
+        "{errs:?}"
+    );
+
+    // Blank summary or excessive rate limits are refused.
+    let bad_bg = r#"
+[plugin]
+id = "planrs-test.bad-bg"
+name = "Bad BG"
+version = "0.1.0"
+host = "planrs:plugin@0.1.0"
+
+[sandbox.background]
+summary = "   "
+requests_per_minute = 999
+events_per_minute = 0
+"#;
+    let Err(ManifestError::Invalid(bg_errs)) = Manifest::from_toml(bad_bg) else {
+        panic!("expected invalid background manifest");
+    };
+    let joined = bg_errs.join("\n");
+    assert!(joined.contains("non-empty `summary`"), "{joined}");
+    assert!(joined.contains("requests_per_minute"), "{joined}");
+    assert!(joined.contains("events_per_minute"), "{joined}");
 }

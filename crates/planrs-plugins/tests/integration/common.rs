@@ -30,7 +30,19 @@ pub(crate) const WEATHER: &[u8] = include_bytes!(concat!(
     "/../../plugins/index/weather-0.1.0.wasm"
 ));
 
-/// The host package.
+/// The example healthcheck monitor plugin, packed (`make plugins`).
+pub(crate) const HEALTHCHECK: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../plugins/index/healthcheck-0.1.0.wasm"
+));
+
+/// The deterministic background fixture plugin, packed (`make plugins`).
+pub(crate) const FIXTURE_BACKGROUND: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../plugins/fixture-background/dist/fixture-background.wasm"
+));
+
+/// The host package (`0.1.0`, including background activity support).
 pub(crate) const HOST_WIT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../wit/planrs-plugin/host.wit"
@@ -43,6 +55,20 @@ id = "planrs-test.inline"
 name = "Inline"
 version = "0.1.0"
 host = "planrs:plugin@0.1.0"
+"#;
+
+/// A manifest declaring a single persistent background activity.
+pub(crate) const MANIFEST_BG: &str = r#"
+[plugin]
+id = "planrs-test.inline-bg"
+name = "Inline Background"
+version = "0.1.0"
+host = "planrs:plugin@0.1.0"
+
+[sandbox.background]
+summary = "Polls an endpoint and emits status changes."
+requests_per_minute = 10
+events_per_minute = 5
 "#;
 
 /// A new, empty directory of this test run.

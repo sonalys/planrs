@@ -124,7 +124,9 @@ export function cardIcon(
     case 'trigger':
       return node.events.some((e) => e.kind === 'schedule')
         ? 'schedule'
-        : 'trigger'
+        : node.events.some((e) => e.kind === 'plugin_trigger')
+          ? 'plugin'
+          : 'trigger'
     case 'formula_source':
       return 'formula'
     case 'value_source':
@@ -262,6 +264,11 @@ export function nodeTitle(
         }
         if (ev.kind === 'value_change') {
           return `When ${nodeSummary(node, values, graph)}`
+        }
+        if (ev.kind === 'plugin_trigger') {
+          return ev.pluginAlias && ev.triggerName
+            ? `${ev.pluginAlias}.${ev.triggerName}`
+            : 'Plugin Trigger'
         }
         return 'Custom Trigger'
       }

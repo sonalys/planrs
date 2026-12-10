@@ -248,12 +248,12 @@ fn complete_in(
                 Some(plugin) => plugin_members(plugin),
                 None => members(
                     &type_of_in(&receiver, env, catalog, rule),
-                    &field_docs(&receiver, env, catalog),
+                    &field_docs(&receiver, env, catalog, rule),
                     labels,
                 ),
             }
         }
-        None => names(env, expected, changes, catalog),
+        None => names(env, expected, changes, catalog, rule),
     };
     place(offers)
 }
@@ -764,6 +764,7 @@ fn names(
     expected: Option<&Type>,
     changes: &[&str],
     catalog: &PluginCatalog,
+    rule: Option<&Rule>,
 ) -> Vec<Offer> {
     let mut offers: Vec<Offer> = env
         .iter()
@@ -788,10 +789,6 @@ fn names(
     for (name, info) in [
         (engine::TODAY, "Midnight UTC of the day this run started."),
         (engine::NOW, "The time this run started."),
-        (
-            engine::TRIGGER,
-            "What started this run: its kind, and the handle that changed.",
-        ),
     ] {
         let ty = builtin(name).unwrap_or(Type::Any);
         offers.push(Offer {
@@ -804,6 +801,25 @@ fn names(
             gives: ty,
         });
     }
+    let (trigger_ty, trigger_info) = match rule.and_then(|rule| rule.trigger_payload.as_ref()) {
+        Some(ty) => (
+            ty.clone(),
+            "The typed payload emitted by the plugin trigger that started this rule.",
+        ),
+        None => (
+            builtin(engine::TRIGGER).unwrap_or(Type::Any),
+            "What started this run: its kind, and the handle that changed.",
+        ),
+    };
+    offers.push(Offer {
+        label: engine::TRIGGER.to_owned(),
+        kind: CompletionKind::Value,
+        detail: trigger_ty.name(),
+        info: trigger_info.to_owned(),
+        insert: engine::TRIGGER.to_owned(),
+        from_dot: false,
+        gives: trigger_ty,
+    });
     for (word, info) in [("true", "Yes."), ("false", "No.")] {
         offers.push(Offer {
             label: word.to_owned(),
@@ -839,15 +855,20 @@ fn names(
         .iter()
         .filter(|plugin| !env.contains_key(&plugin.alias) && builtin(&plugin.alias).is_none())
     {
-        let functions: Vec<&str> = plugin
+        let members_summary: Vec<&str> = plugin
             .functions
             .iter()
             .map(|function| function.name.as_str())
+            .chain(plugin.triggers.iter().map(|trigger| trigger.name.as_str()))
             .collect();
         offers.push(Offer {
             label: plugin.alias.clone(),
             kind: CompletionKind::Keyword,
-            detail: format!("{}: {}", plugin.name, functions.join(", ")),
+            detail: if members_summary.is_empty() {
+                plugin.name.clone()
+            } else {
+                format!("{}: {}", plugin.name, members_summary.join(", "))
+            },
             info: if plugin.summary.is_empty() {
                 format!("The plugin {}.", plugin.name)
             } else {
@@ -963,9 +984,24 @@ fn brief(ty: &Type) -> String {
 }
 
 /// The docs of the fields of what `receiver` gives, by field, when it is a
-/// plugin's call or a field of one: the function's docs under the path to
-/// it (DR-0072).
-fn field_docs(receiver: &str, env: &Env, catalog: &PluginCatalog) -> BTreeMap<String, String> {
+/// plugin's call, a plugin trigger payload (`trigger`), or a nested field of
+/// one (DR-0072, DR-0093).
+fn field_docs(
+    receiver: &str,
+    env: &Env,
+    catalog: &PluginCatalog,
+    rule: Option<&Rule>,
+) -> BTreeMap<String, String> {
+    fn trigger_path(expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            Kind::Name(name) if name.text == engine::TRIGGER => Some(String::new()),
+            Kind::Field { receiver, field } => {
+                let prefix = trigger_path(receiver)?;
+                Some(format!("{prefix}{}.", field.text))
+            }
+            _ => None,
+        }
+    }
     fn path(expr: &Expr, env: &Env, catalog: &PluginCatalog) -> Option<(String, String, String)> {
         match &expr.kind {
             Kind::Field { receiver, field } => {
@@ -985,9 +1021,27 @@ fn field_docs(receiver: &str, env: &Env, catalog: &PluginCatalog) -> BTreeMap<St
             _ => None,
         }
     }
-    let Some((alias, function, prefix)) =
-        parse(receiver).and_then(|tree| path(&tree, env, catalog))
-    else {
+    let Some(tree) = parse(receiver) else {
+        return BTreeMap::new();
+    };
+    if let Some(prefix) = trigger_path(&tree)
+        && let Some(rule) = rule
+    {
+        let mut docs = BTreeMap::new();
+        for (alias, trigger) in &rule.plugin_triggers {
+            if let Some(found) = catalog.trigger(alias, trigger) {
+                for (field_path, doc) in &found.fields {
+                    if let Some(field) = field_path.strip_prefix(&prefix)
+                        && !field.contains('.')
+                    {
+                        docs.entry(field.to_owned()).or_insert_with(|| doc.clone());
+                    }
+                }
+            }
+        }
+        return docs;
+    }
+    let Some((alias, function, prefix)) = path(&tree, env, catalog) else {
         return BTreeMap::new();
     };
     catalog
@@ -1513,9 +1567,9 @@ mod tests {
                 .map(|offer| (offer.kind, offer.insert.clone()))
                 .collect()
         };
-        let on = names(&env, None, &[OLD_AT], &PluginCatalog::default());
+        let on = names(&env, None, &[OLD_AT], &PluginCatalog::default(), None);
         assert_eq!(olds(&on), [(CompletionKind::Function, "old(".to_owned())]);
-        let off = names(&env, None, &[], &PluginCatalog::default());
+        let off = names(&env, None, &[], &PluginCatalog::default(), None);
         assert_eq!(olds(&off), []);
         for offers in [&on, &off] {
             assert!(!offers.iter().any(|offer| offer.label == "value"));

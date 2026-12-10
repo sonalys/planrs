@@ -16,6 +16,9 @@
   import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SegmentedControl, {
+    type SegmentedOption,
+  } from '@/lib/components/forms/SegmentedControl.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import type { DslType } from '@/lib/models/automations/automations'
   import { compileSlotToXml } from '@/lib/models/automations/flowCompile'
@@ -198,34 +201,26 @@
     if (spec.rightKind === 'item' && leftType.type === 'list') return leftType.item ?? null
     return leftType.type === 'any' ? null : leftType
   }
+  const CONDITION_MODE_OPTIONS: readonly SegmentedOption<'compare' | 'expr'>[] = [
+    { value: 'compare', label: 'Builder' },
+    { value: 'expr', label: 'Expression' },
+  ]
 </script>
 
 <div class="flow-inspector-section">
   {#if !disabled}
-    <div class="flow-mode-tabs" role="group" aria-label="Condition mode">
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={row.kind === 'compare' ? 'true' : 'false'}
-        onclick={() => {
-          if (row.kind === 'expr') onchange(createEmptyConditionRow(0))
-        }}
-      >
-        Builder
-      </button>
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={row.kind === 'expr' ? 'true' : 'false'}
-        onclick={() => {
-          if (row.kind === 'compare') {
-            onchange({ kind: 'expr', id: row.id, xml: seedConditionRowXml(row) })
-          }
-        }}
-      >
-        Expression
-      </button>
-    </div>
+    <SegmentedControl
+      value={row.kind}
+      options={CONDITION_MODE_OPTIONS}
+      ariaLabel="Condition mode"
+      fullWidth
+      onchange={(next) => {
+        if (next === 'compare' && row.kind === 'expr') onchange(createEmptyConditionRow(0))
+        if (next === 'expr' && row.kind === 'compare') {
+          onchange({ kind: 'expr', id: row.id, xml: seedConditionRowXml(row) })
+        }
+      }}
+    />
   {/if}
 
   {#if row.kind === 'expr'}

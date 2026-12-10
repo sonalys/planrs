@@ -53,6 +53,8 @@ export interface ImportRuleCtx {
   transforms: TransformNode[]
   transformByKey: Map<string, string>
   callAliases: Set<string>
+  /** Plugin trigger node ID when this rule is triggered by a plugin trigger (`FR-AUTO-278`). */
+  triggerNodeId?: string
   itemName: string
   inLoop?: boolean
   lambdaItem?: string
@@ -226,6 +228,13 @@ function tryParseValueRef(
 
   const callHit =
     /^([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?$/.exec(s)
+  if (callHit && callHit[1] === 'trigger') {
+    return {
+      kind: 'trigger_payload',
+      nodeId: ctx.triggerNodeId ?? '',
+      ...(callHit[2] ? { field: callHit[2] } : {}),
+    }
+  }
   if (callHit && ctx.callAliases.has(callHit[1])) {
     return {
       kind: 'call_result',

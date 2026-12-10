@@ -179,6 +179,30 @@ export function nodeSummary(
       return node.events
         .map((e) => {
           if (e.kind === 'schedule') return scheduleDescription(e.schedule)
+          if (e.kind === 'plugin_trigger') {
+            if (!e.pluginAlias || !e.triggerName) return 'Pick a plugin trigger'
+            const base = `${e.pluginAlias}.${e.triggerName}`
+            const argSummaries: string[] = []
+            let maxArg = (e.args?.length ?? 0) - 1
+            if (graph) {
+              for (const edge of graph.edges) {
+                if (edge.kind !== 'data' || edge.toNodeId !== node.id) continue
+                const m = /^arg:(\d+)$/.exec(edge.toPortId)
+                if (m) maxArg = Math.max(maxArg, Number.parseInt(m[1], 10))
+              }
+            }
+            for (let i = 0; i <= maxArg; i += 1) {
+              const slot = graph
+                ? effectivePortSlot(graph, node.id, `arg:${i}`, e.args?.[i])
+                : (e.args?.[i] ?? { kind: 'empty' as const })
+              if (slot.kind !== 'empty') {
+                argSummaries.push(slotShortSummary(slot, values, graph))
+              }
+            }
+            return argSummaries.length > 0
+              ? `${base}(${argSummaries.join(', ')})`
+              : base
+          }
           if (e.kind === 'expr') return 'Custom trigger'
           const base = values
             ? `#${findVariableByAttrs(e.attrs, values)?.exprValue.name ?? 'Missing value'}`

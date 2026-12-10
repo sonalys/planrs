@@ -7,6 +7,8 @@
     reason = "test helpers fail the test on an unexpected value"
 )]
 
+#[path = "integration/background.rs"]
+mod background;
 #[path = "integration/common.rs"]
 mod common;
 #[path = "integration/compat.rs"]

@@ -22,8 +22,8 @@ pub use self::batch::{
 pub use self::documents::{
     AutomationSchedule, ClientOwners, DocumentActivity, DocumentCommand, DocumentMention,
     DocumentRepository, DocumentSectionChange, DocumentSummary, DocumentUpdate, DueAutomation,
-    LoadedDocument, MAX_DOCUMENT_STATE_BYTES, NextRun, ScheduledAutomation, ScheduledRun,
-    UpdateOutcome, UserDocumentActivity,
+    LoadedDocument, MAX_DOCUMENT_STATE_BYTES, NextRun, PluginTriggerInvocation,
+    ScheduledAutomation, ScheduledRun, UpdateOutcome, UserDocumentActivity,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

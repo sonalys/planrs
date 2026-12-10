@@ -22,7 +22,10 @@ use crate::{
     auth::Role,
     crdt::{AutomationResult, AutomationRun},
     ports::repository::{DocumentId, DueAutomation, RepositoryResult, ScheduledRun, SubjectId},
-    services::plugins::CallContext,
+    services::plugins::{
+        CallContext, PluginBackgroundHandle, PluginBackgroundSupervisor, SupervisorConfig,
+        TriggerDispatcher,
+    },
 };
 use axum::{
     Json,
@@ -31,9 +34,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use futures_util::FutureExt as _;
-#[cfg(test)]
-use futures_util::{StreamExt as _, stream};
+use futures_util::{FutureExt as _, StreamExt as _, stream};
 use planrs_automation::{
     Answers, ConcurrencyPolicy, Part,
     plugins::{
@@ -41,6 +42,8 @@ use planrs_automation::{
         catalog as global_catalog,
     },
 };
+use planrs_plugins::EmittedTrigger;
+use serde_json::Value;
 use std::{
     collections::HashMap,
     panic::AssertUnwindSafe,
@@ -50,12 +53,20 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch};
 use tracing::Instrument;
 
 /// How many due automations one tick claims at most (`NFR-AUTO-001`); the
 /// rest wait for the next tick.
 pub(super) const MAX_RUNS_PER_TICK: i64 = 64;
+
+/// How many subscribed automations one emitted plugin trigger dispatches at
+/// most (`FR-AUTO-277`).
+pub(super) const MAX_TRIGGERED_AUTOMATIONS: i64 = 256;
+
+/// Bounded buffer between plugin background trigger emissions and automation
+/// dispatch (`FR-AUTO-277`).
+const TRIGGER_QUEUE_CAPACITY: usize = 256;
 
 /// What a run that panicked is recorded as.
 pub(super) const STOPPED_UNEXPECTEDLY: &str = "The automation stopped unexpectedly";
@@ -221,6 +232,18 @@ async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResul
     )
 }
 
+/// Which server-side trigger initiated an automation execution.
+#[derive(Clone, Copy)]
+enum RunTrigger<'a> {
+    Schedule,
+    Plugin {
+        alias: &'a str,
+        trigger: &'a str,
+        inputs_json: &'a str,
+        payload: &'a Value,
+    },
+}
+
 /// Runs one claimed automation with its author's access, making the
 /// plugin calls it reaches by `catalog`, and relays what it stored. `None`
 /// when its document no longer exists: there is nothing to record.
@@ -232,12 +255,13 @@ pub(super) async fn run_one(
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
 ) -> Option<(AutomationRun, bool)> {
-    run_one_cancellable(state, due, now, catalog, None).await
+    run_one_cancellable(state, due, RunTrigger::Schedule, now, catalog, None).await
 }
 
 async fn run_one_cancellable(
     state: &AppState,
     due: &DueAutomation,
+    trigger: RunTrigger<'_>,
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
     mut cancel: Option<watch::Receiver<bool>>,
@@ -288,19 +312,51 @@ async fn run_one_cancellable(
             () = wait_cancelled(&mut cancel) => {
                 return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
             }
-            res = state
-                .dependencies
-                .document_repository
-                .run_scheduled_automation_with(
-                    due.document_id,
-                    &due.automation_id,
-                    due.author_id,
-                    now,
-                    Answers {
-                        catalog,
-                        answers: &answers,
-                    },
-                ) => res,
+            res = async {
+                let plugin_answers = Answers {
+                    catalog,
+                    answers: &answers,
+                };
+                match trigger {
+                    RunTrigger::Schedule => {
+                        state
+                            .dependencies
+                            .document_repository
+                            .run_scheduled_automation_with(
+                                due.document_id,
+                                &due.automation_id,
+                                due.author_id,
+                                now,
+                                plugin_answers,
+                            )
+                            .await
+                    }
+                    RunTrigger::Plugin {
+                        alias,
+                        trigger,
+                        inputs_json,
+                        payload,
+                    } => {
+                        state
+                            .dependencies
+                            .document_repository
+                            .run_plugin_triggered_automation_with(
+                                due.document_id,
+                                &due.automation_id,
+                                crate::ports::repository::PluginTriggerInvocation {
+                                    alias,
+                                    trigger,
+                                    inputs_json,
+                                    payload,
+                                },
+                                due.author_id,
+                                now,
+                                plugin_answers,
+                            )
+                            .await
+                    }
+                }
+            } => res,
         };
         let ScheduledRun { outcome, run } = match ran {
             Ok(Some(ran)) => ran,
@@ -382,6 +438,7 @@ async fn tick_catalog(state: &AppState) -> Arc<PluginCatalog> {
 async fn run_and_record(
     state: &AppState,
     due: DueAutomation,
+    trigger: RunTrigger<'_>,
     now: DateTime<Utc>,
     catalog: &PluginCatalog,
 ) -> Option<(bool, bool)> {
@@ -402,26 +459,28 @@ async fn run_and_record(
     // A run that panics is recorded as failed, and the tick goes on with
     // the others it claimed (`NFR-AUTO-001`): they were moved on already,
     // so dropping them would skip them a whole interval.
-    let ran = AssertUnwindSafe(run_one_cancellable(state, &due, now, catalog, cancel))
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|_| {
-            tracing::error!(
-                document_id = %due.document_id,
-                automation = %due.automation_id,
-                "A scheduled automation run panicked"
-            );
-            Some((
-                AutomationRun {
-                    automation: due.automation_id.clone(),
-                    name: due.name.clone(),
-                    result: AutomationResult::Failed {
-                        message: STOPPED_UNEXPECTEDLY.to_string(),
-                    },
+    let ran = AssertUnwindSafe(run_one_cancellable(
+        state, &due, trigger, now, catalog, cancel,
+    ))
+    .catch_unwind()
+    .await
+    .unwrap_or_else(|_| {
+        tracing::error!(
+            document_id = %due.document_id,
+            automation = %due.automation_id,
+            "An automation run panicked"
+        );
+        Some((
+            AutomationRun {
+                automation: due.automation_id.clone(),
+                name: due.name.clone(),
+                result: AutomationResult::Failed {
+                    message: STOPPED_UNEXPECTEDLY.to_string(),
                 },
-                false,
-            ))
-        });
+            },
+            false,
+        ))
+    });
     let (run, stored) = ran?;
     let failed = matches!(run.result, AutomationResult::Failed { .. });
     let result = match serde_json::to_value(&run) {
@@ -477,7 +536,7 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
     };
     let catalog = catalog.as_ref();
     let mut runs = stream::iter(due)
-        .map(|due| run_and_record(state, due, now, catalog))
+        .map(|due| run_and_record(state, due, RunTrigger::Schedule, now, catalog))
         .buffer_unordered(CONCURRENT_RUNS);
     while let Some(ran) = runs.next().await {
         if let Some((stored, failed)) = ran {
@@ -488,17 +547,198 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
     ticked
 }
 
-/// The scheduler of a running server (`NFR-AUTO-001`).
+/// Dispatches an emitted plugin trigger (`alias.trigger`) to every live
+/// document automation subscribed to `(alias, trigger, inputs_json)`
+/// (`FR-AUTO-277`, `FR-AUTO-280`).
+#[cfg(test)]
+pub(super) async fn dispatch_plugin_trigger_now(
+    state: &AppState,
+    alias: &str,
+    trigger: &str,
+    inputs_json: &str,
+    payload: &Value,
+    now: DateTime<Utc>,
+) -> Ticked {
+    let subscribed = match state
+        .dependencies
+        .document_repository
+        .list_plugin_triggered_automations(alias, trigger, inputs_json, MAX_TRIGGERED_AUTOMATIONS)
+        .await
+    {
+        Ok(list) => list,
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                plugin = %alias,
+                trigger = %trigger,
+                "Failed to list plugin-triggered automations"
+            );
+            return Ticked::default();
+        }
+    };
+    let mut ticked = Ticked {
+        claimed: subscribed.len(),
+        ..Ticked::default()
+    };
+    if subscribed.is_empty() {
+        return ticked;
+    }
+    let catalog = tick_catalog(state).await;
+    let catalog = catalog.as_ref();
+    let mut runs = stream::iter(subscribed)
+        .map(|item| {
+            run_and_record(
+                state,
+                item,
+                RunTrigger::Plugin {
+                    alias,
+                    trigger,
+                    inputs_json,
+                    payload,
+                },
+                now,
+                catalog,
+            )
+        })
+        .buffer_unordered(CONCURRENT_RUNS);
+    while let Some(ran) = runs.next().await {
+        if let Some((stored, failed)) = ran {
+            ticked.stored += usize::from(stored);
+            ticked.failed += usize::from(failed);
+        }
+    }
+    ticked
+}
+
+async fn dispatch_plugin_trigger(
+    state: Arc<AppState>,
+    alias: String,
+    event: EmittedTrigger,
+    semaphore: Arc<Semaphore>,
+) {
+    let subscribed = match state
+        .dependencies
+        .document_repository
+        .list_plugin_triggered_automations(
+            &alias,
+            &event.trigger,
+            &event.inputs_json,
+            MAX_TRIGGERED_AUTOMATIONS,
+        )
+        .await
+    {
+        Ok(list) => list,
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                plugin = %alias,
+                trigger = %event.trigger,
+                "Failed to list plugin-triggered automations"
+            );
+            return;
+        }
+    };
+    if subscribed.is_empty() {
+        return;
+    }
+    let now = Utc::now();
+    let catalog = tick_catalog(&state).await;
+    let payload = Arc::new(event.payload);
+    let inputs_json = Arc::new(event.inputs_json);
+    let trigger_name = Arc::new(event.trigger);
+    let alias = Arc::new(alias);
+    stream::iter(subscribed)
+        .for_each_concurrent(CONCURRENT_RUNS, |item| {
+            let state = Arc::clone(&state);
+            let catalog = Arc::clone(&catalog);
+            let semaphore = Arc::clone(&semaphore);
+            let alias = Arc::clone(&alias);
+            let trigger_name = Arc::clone(&trigger_name);
+            let inputs_json = Arc::clone(&inputs_json);
+            let payload = Arc::clone(&payload);
+            let span = tracing::debug_span!(
+                "automations.plugin_trigger_run",
+                document_id = %item.document_id,
+                automation = %item.automation_id,
+                plugin = %alias,
+                trigger = %trigger_name,
+            );
+            async move {
+                let Ok(_permit) = semaphore.acquire_owned().await else {
+                    return;
+                };
+                if let Some((_, true)) = run_and_record(
+                    &state,
+                    item,
+                    RunTrigger::Plugin {
+                        alias: alias.as_str(),
+                        trigger: trigger_name.as_str(),
+                        inputs_json: inputs_json.as_str(),
+                        payload: payload.as_ref(),
+                    },
+                    now,
+                    catalog.as_ref(),
+                )
+                .await
+                {
+                    tracing::warn!("A plugin-triggered automation run failed");
+                }
+            }
+            .instrument(span)
+        })
+        .await;
+}
+
+struct ChannelTriggerDispatcher {
+    tx: mpsc::Sender<(String, EmittedTrigger)>,
+    document_repository: Arc<dyn crate::ports::repository::DocumentRepository>,
+}
+
+#[async_trait::async_trait]
+impl TriggerDispatcher for ChannelTriggerDispatcher {
+    async fn dispatch(&self, alias: String, event: EmittedTrigger) {
+        if self.tx.send((alias, event)).await.is_err() {
+            tracing::debug!(
+                "Dropped plugin trigger event because the automation scheduler stopped"
+            );
+        }
+    }
+
+    async fn subscriptions(&self, alias: &str) -> Vec<planrs_plugins::TriggerSubscription> {
+        match self
+            .document_repository
+            .list_plugin_trigger_subscriptions(alias)
+            .await
+        {
+            Ok(list) => list,
+            Err(error) => {
+                tracing::warn!(
+                    error = &error as &dyn std::error::Error,
+                    plugin = alias,
+                    "Failed to list active plugin trigger subscriptions"
+                );
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// The scheduler and plugin background supervisor of a running server
+/// (`NFR-AUTO-001`, `FR-PLUGIN-094`, `NFR-PLUGIN-003`).
 pub struct AutomationScheduler {
+    background: Option<PluginBackgroundHandle>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl AutomationScheduler {
-    /// Starts no tick from now on and waits for the one running, if any, to
-    /// finish: on shutdown, before the cached documents are written back,
-    /// so a run is not cut off between its write and its record.
+    /// Stops all supervised plugin background activities (releasing database
+    /// leases first), stops starting new scheduled ticks, and waits for
+    /// in-flight runs to finish before cached documents are written back.
     pub async fn stop(self) {
+        if let Some(background) = self.background {
+            background.stop().await;
+        }
         // Sending fails only once the loop has ended.
         let _ = self.stop.send(true);
         if let Err(error) = self.task.await {
@@ -510,9 +750,23 @@ impl AutomationScheduler {
     }
 }
 
-/// Runs [`run_due_automations`] every `tick`, starting one tick from now,
-/// until [`AutomationScheduler::stop`] (`NFR-AUTO-001`).
+/// Runs scheduled automation ticks every `tick` and dispatches emitted plugin
+/// triggers from supervised background plugins until
+/// [`AutomationScheduler::stop`] (`NFR-AUTO-001`, `FR-PLUGIN-094`,
+/// `FR-AUTO-277`).
 pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> AutomationScheduler {
+    let (trigger_tx, mut trigger_rx) =
+        mpsc::channel::<(String, EmittedTrigger)>(TRIGGER_QUEUE_CAPACITY);
+    let background = state.dependencies.plugins.clone().map(|plugins| {
+        PluginBackgroundSupervisor::spawn(
+            plugins,
+            Arc::new(ChannelTriggerDispatcher {
+                tx: trigger_tx,
+                document_repository: Arc::clone(&state.dependencies.document_repository),
+            }),
+            SupervisorConfig::default(),
+        )
+    });
     let (stop, mut stopped) = watch::channel(false);
     let task = tokio::spawn(async move {
         // FR-AUTO-069: what an older version could not read, this one may.
@@ -538,59 +792,93 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let semaphore = Arc::new(Semaphore::new(CONCURRENT_RUNS));
         let mut active_runs: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+        let mut trigger_channel_open = true;
         loop {
             tokio::select! {
-                _ = ticks.tick() => {}
-                // Asked to stop, or the handle is gone: drain in-flight runs cleanly.
+                _ = ticks.tick() => {
+                    while active_runs.try_join_next().is_some() {}
+                    let now = Utc::now();
+                    let catalog = tick_catalog(&state).await;
+                    let due = match state
+                        .dependencies
+                        .document_repository
+                        .claim_due_automations(now, MAX_RUNS_PER_TICK)
+                        .await
+                    {
+                        Ok(due) => due,
+                        Err(error) => {
+                            tracing::error!(
+                                error = &error as &dyn std::error::Error,
+                                "Failed to claim due automations"
+                            );
+                            continue;
+                        }
+                    };
+                    for item in due {
+                        let state = Arc::clone(&state);
+                        let catalog = Arc::clone(&catalog);
+                        let semaphore = Arc::clone(&semaphore);
+                        let span = tracing::debug_span!(
+                            "automations.run",
+                            document_id = %item.document_id,
+                            automation = %item.automation_id,
+                        );
+                        active_runs.spawn(
+                            async move {
+                                let Ok(_permit) = semaphore.acquire_owned().await else {
+                                    return;
+                                };
+                                if let Some((_, true)) = run_and_record(
+                                    &state,
+                                    item,
+                                    RunTrigger::Schedule,
+                                    now,
+                                    catalog.as_ref(),
+                                )
+                                .await
+                                {
+                                    tracing::warn!("A scheduled automation run failed");
+                                }
+                            }
+                            .instrument(span),
+                        );
+                    }
+                }
+                received = trigger_rx.recv(), if trigger_channel_open => {
+                    while active_runs.try_join_next().is_some() {}
+                    match received {
+                        Some((alias, event)) => {
+                            let state = Arc::clone(&state);
+                            let semaphore = Arc::clone(&semaphore);
+                            active_runs.spawn(dispatch_plugin_trigger(
+                                state, alias, event, semaphore,
+                            ));
+                        }
+                        None => {
+                            trigger_channel_open = false;
+                        }
+                    }
+                }
+                // Asked to stop, or the handle is gone: drain queued triggers and in-flight runs cleanly.
                 _ = stopped.changed() => {
+                    while let Ok((alias, event)) = trigger_rx.try_recv() {
+                        let state = Arc::clone(&state);
+                        let semaphore = Arc::clone(&semaphore);
+                        active_runs.spawn(dispatch_plugin_trigger(
+                            state, alias, event, semaphore,
+                        ));
+                    }
                     while active_runs.join_next().await.is_some() {}
                     return;
                 }
             }
-            while active_runs.try_join_next().is_some() {}
-            let now = Utc::now();
-            let catalog = tick_catalog(&state).await;
-            let due = match state
-                .dependencies
-                .document_repository
-                .claim_due_automations(now, MAX_RUNS_PER_TICK)
-                .await
-            {
-                Ok(due) => due,
-                Err(error) => {
-                    tracing::error!(
-                        error = &error as &dyn std::error::Error,
-                        "Failed to claim due automations"
-                    );
-                    continue;
-                }
-            };
-            for item in due {
-                let state = Arc::clone(&state);
-                let catalog = Arc::clone(&catalog);
-                let semaphore = Arc::clone(&semaphore);
-                let span = tracing::debug_span!(
-                    "automations.run",
-                    document_id = %item.document_id,
-                    automation = %item.automation_id,
-                );
-                active_runs.spawn(
-                    async move {
-                        let Ok(_permit) = semaphore.acquire_owned().await else {
-                            return;
-                        };
-                        if let Some((_, true)) =
-                            run_and_record(&state, item, now, catalog.as_ref()).await
-                        {
-                            tracing::warn!("A scheduled automation run failed");
-                        }
-                    }
-                    .instrument(span),
-                );
-            }
         }
     });
-    AutomationScheduler { stop, task }
+    AutomationScheduler {
+        background,
+        stop,
+        task,
+    }
 }
 
 /// `GET /api/documents/{id}/automations`: the scheduled automations the

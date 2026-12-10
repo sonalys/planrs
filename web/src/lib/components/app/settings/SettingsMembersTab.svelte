@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import RoleManager from '@/lib/components/auth/RoleManager.svelte'
@@ -75,7 +76,7 @@
   <div class="settings-card-head">
     <h3>
       Members
-      <span class="count-pill">{managedUsers.length}</span>
+      <Chip size="sm" tabular>{managedUsers.length}</Chip>
     </h3>
     {#if usersLoading}
       <span class="muted small">Loading…</span>
@@ -112,14 +113,16 @@
                   {memberDisplayName(user)}
                 </button>
                 {#if isSelf}
-                  <span class="you-pill">You</span>
+                  <Chip size="sm" uppercase>You</Chip>
                 {/if}
-                <span
-                  class="role-badge"
-                  class:admin={adminRoles.has(user.role)}
+                <Chip
+                  tone={adminRoles.has(user.role) ? 'accent' : 'neutral'}
+                  size="sm"
+                  uppercase
+                  class={adminRoles.has(user.role) ? 'role-badge admin' : 'role-badge'}
                 >
                   {roleLabel(user.role)}
-                </span>
+                </Chip>
               </div>
               {#if hasFullName(user)}
                 <span class="muted small">@{user.username}</span>

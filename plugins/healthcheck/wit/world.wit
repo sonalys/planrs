@@ -1,0 +1,81 @@
+/// Example planrs plugin (DR-0093): HTTP healthcheck monitor with a single
+/// persistent background activity and typed healthiness change triggers.
+package planrs-examples:healthcheck@0.1.0;
+
+/// Typed triggers emitted by the background monitor whenever a monitored
+/// endpoint transitions between healthy and unhealthy.
+interface triggers {
+    use planrs:plugin/types@0.1.0.{time, url};
+
+    /// Payload emitted whenever an endpoint's healthiness changes.
+    record health-change {
+        /// The monitored URL whose healthiness changed.
+        target: url,
+        /// Whether the endpoint is now healthy (`true`) or unhealthy (`false`).
+        healthy: bool,
+        /// Whether the endpoint was healthy before this transition.
+        previous-healthy: bool,
+        /// HTTP status code from the check (`0` when the request failed before receiving a response).
+        status-code: s64,
+        /// Round-trip check latency in milliseconds.
+        latency-ms: s64,
+        /// Error details when unhealthy, or empty text when healthy.
+        error: string,
+        /// Number of consecutive failed checks observed at the transition.
+        consecutive-failures: s64,
+        /// When the transition was detected.
+        checked-at: time,
+    }
+
+    /// Fires whenever the monitored `target` endpoint becomes unhealthy or recovers.
+    health-changed: func(target: url, event: health-change);
+
+    /// Fires when the monitored `target` endpoint transitions from healthy to unhealthy.
+    became-unhealthy: func(target: url, event: health-change);
+
+    /// Fires when the monitored `target` endpoint recovers from unhealthy to healthy.
+    became-healthy: func(target: url, event: health-change);
+}
+
+/// Read-only queries for reading latest persisted endpoint health or probing a URL immediately.
+interface queries {
+    use planrs:plugin/types@0.1.0.{time, url};
+
+    /// Latest recorded health status of one monitored endpoint.
+    record target-status {
+        /// The monitored URL.
+        target: url,
+        /// Whether the endpoint is currently healthy.
+        healthy: bool,
+        /// Last HTTP status code (`0` on transport failure).
+        status-code: s64,
+        /// Round-trip latency in milliseconds.
+        latency-ms: s64,
+        /// Error description when unhealthy, or empty text when healthy.
+        error: string,
+        /// Consecutive failed checks observed so far.
+        consecutive-failures: s64,
+        /// When this endpoint was last checked.
+        checked-at: time,
+    }
+
+    /// Returns the latest persisted health status for every monitored endpoint.
+    latest: func() -> list<target-status>;
+
+    /// Sends an immediate HTTP GET health check to `target`.
+    check-now: func(target: url) -> result<target-status, string>;
+}
+
+/// Single persistent background monitor loop.
+interface background {
+    /// Periodically probes configured endpoints and emits healthiness transition triggers.
+    run: func() -> result<_, string>;
+}
+
+world plugin {
+    include planrs:plugin/background-imports@0.1.0;
+    import triggers;
+    export planrs:plugin/validation@0.1.0;
+    export queries;
+    export background;
+}

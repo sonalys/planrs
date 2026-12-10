@@ -4,5 +4,9 @@
  * header/slot XML codecs and DAG/branch-function compilation.
  */
 
-export { compileHeaderToXml, compileSlotToXml } from './flowCompileCodec'
+export {
+  compileHeaderToXml,
+  compileSlotToXml,
+  compileTriggersToHeaderXml,
+} from './flowCompileCodec'
 export { compileFlowToRules, compileFlowWithMap } from './flowDagCompiler'

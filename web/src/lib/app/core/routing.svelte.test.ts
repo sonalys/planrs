@@ -281,3 +281,57 @@ describe('automation flow and nested Map List topbar breadcrumbs (FR-NAV-011)', 
     }
   })
 })
+
+describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', () => {
+  // FR-NAV-012, FR-NAV-004
+  it('appends Plugins sub-tabs and open extension name to breadcrumbItems and document title', () => {
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      role: 'admin',
+    }
+    let crumbs = $state<Array<{ id: string; label: string }>>([
+      { id: 'settings:plugins', label: 'Plugins' },
+      { id: 'settings:plugins:store', label: 'Store' },
+    ])
+    const dispose = registerCoreLifecycle({
+      isSettingsOpen: () => true,
+      getSettingsTab: () => 'plugins',
+      getPluginsRoute: () => ({ tab: 'store' }),
+      getSettingsBreadcrumbs: () => crumbs,
+    })
+    try {
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([
+        { id: 'settings', label: 'Settings' },
+        { id: 'settings:plugins', label: 'Plugins' },
+        { id: 'settings:plugins:store', label: 'Store' },
+      ])
+      syncTabTitle()
+      expect(document.title).toBe('Store · planrs')
+
+      crumbs = [
+        { id: 'settings:plugins', label: 'Plugins' },
+        { id: 'settings:plugins:installed:healthcheck', label: 'Healthcheck Monitor' },
+      ]
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([
+        { id: 'settings', label: 'Settings' },
+        { id: 'settings:plugins', label: 'Plugins' },
+        { id: 'settings:plugins:installed:healthcheck', label: 'Healthcheck Monitor' },
+      ])
+      syncTabTitle()
+      expect(document.title).toBe('Healthcheck Monitor · planrs')
+    } finally {
+      dispose()
+    }
+  })
+})

@@ -1,9 +1,22 @@
-/// What planrs gives a plugin (DR-0072). A plugin is a WebAssembly component
-/// that imports this package and exports up to two interfaces of its own:
-/// `queries`, whose functions only read and may be used in an automation's
-/// conditions and values, and `commands`, whose functions act and may only
-/// be used in an automation's Call action. Every other import a component
-/// has is given nothing: no files, no environment, no sockets.
+/// What planrs gives a plugin (DR-0072, DR-0093).
+///
+/// A plugin is a WebAssembly component that imports this package and may
+/// export up to three interfaces of its own package plus the optional host
+/// `planrs:plugin/validation` interface:
+/// - `queries`, whose functions only read and may be used in an automation's
+///   conditions and values;
+/// - `commands`, whose functions act and may only be used in an automation's
+///   Call action;
+/// - `background`, an optional single persistent background activity
+///   (`run: func() -> result<_, string>`) declared transparently in the
+///   manifest under `[sandbox.background]`; and
+/// - `planrs:plugin/validation`, an optional settings validator called in a
+///   pure, offline sandbox before saving installation settings (`FR-PLUGIN-035`).
+///
+/// A plugin with a background activity may also import at most one own-package
+/// `triggers` interface whose functions emit typed automation trigger events.
+/// Every other import a component has is given nothing: no files, no
+/// environment, no sockets.
 package planrs:plugin@0.1.0;
 
 /// Types a plugin uses to give automations more than text and numbers.
@@ -21,6 +34,10 @@ interface types {
         lat: f64,
         lng: f64,
     }
+
+    /// A web link (`http://` or `https://` URL), as a page's link property
+    /// holds it.
+    type url = string;
 }
 
 /// The settings an administrator entered for this installation, each under
@@ -40,9 +57,10 @@ interface config {
     get: func(key: string) -> option<value>;
 }
 
-/// A small store of bytes kept for this installation between calls. A call
-/// reads what was stored when it started; what it writes is kept only when
-/// the call succeeds.
+/// A small store of bytes kept for this installation between calls and across
+/// restarts. For on-demand calls, writes commit atomically when the call
+/// succeeds; inside a persistent background activity, writes commit
+/// immediately while enforcing the installation's storage quota.
 interface storage {
     /// The store would hold more than the administrator allows.
     record quota-exceeded {
@@ -113,7 +131,7 @@ interface http {
         timeout,
         /// The response is larger than a plugin may read.
         too-large,
-        /// The call has sent as many requests as it may.
+        /// The call or background activity has reached its request rate limit.
         too-many-requests,
         /// The connection or the protocol failed.
         failed(string),
@@ -123,11 +141,69 @@ interface http {
     send: func(request: request) -> result<response, error>;
 }
 
-/// Everything a plugin may import from planrs.
+/// Cooperation with the server's persistent background activity supervisor
+/// (DR-0093, FR-PLUGIN-090, FR-PLUGIN-095). Callable only inside the plugin's
+/// exported `background.run` activity; traps if called from a query or command.
+interface background {
+    /// One deduplicated trigger subscription active across enabled automations
+    /// (DR-0093, FR-PLUGIN-099). Contains only the trigger name and evaluated
+    /// input parameters—never document IDs, page names, or member identities.
+    record subscription {
+        /// Trigger name in snake_case (e.g. `health_changed`).
+        trigger: string,
+        /// Canonical JSON object mapping each trigger input parameter (in
+        /// snake_case) to its evaluated JSON value
+        /// (e.g. `{"target":"https://example.com"}`).
+        inputs-json: string,
+    }
+
+    /// Cooperatively sleeps for `duration-ms` milliseconds (clamped to the
+    /// host's minimum sleep floor) or wakes immediately when the server asks
+    /// the background activity to stop. Returns `true` when the sleep elapsed
+    /// normally and the activity may continue, or `false` when stopping.
+    sleep: func(duration-ms: u64) -> bool;
+
+    /// Whether the server has asked this background activity to stop.
+    is-stopping: func() -> bool;
+
+    /// Returns the deduplicated active trigger subscriptions for this
+    /// installation across enabled automations.
+    subscriptions: func() -> list<subscription>;
+}
+
+/// Optional settings validation exported by a plugin (`FR-PLUGIN-035`).
+///
+/// Called by planrs in a pure, offline sandbox before saving settings on
+/// install, update, or upgrade (and during load). Candidate settings (with
+/// manifest defaults applied) and secrets are readable via
+/// `planrs:plugin/config.get`.
+interface validation {
+    /// One problem with a candidate setting value.
+    record setting-problem {
+        /// Manifest setting key (`[[config]].key`), or empty string for a
+        /// general / cross-field settings problem.
+        key: string,
+        /// Human-readable reason shown next to the setting in the admin UI.
+        message: string,
+    }
+
+    /// Validates the candidate settings and returns every problem found
+    /// (an empty list means the settings are valid).
+    validate-settings: func() -> list<setting-problem>;
+}
+
+/// Everything a request-response plugin may import from planrs.
 world imports {
     import types;
     import config;
     import storage;
     import log;
     import http;
+}
+
+/// Everything a plugin with a persistent background activity may import from
+/// planrs.
+world background-imports {
+    include imports;
+    import background;
 }

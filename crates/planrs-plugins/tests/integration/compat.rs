@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use planrs_automation::dsl::Type;
-use planrs_automation::plugins::{PluginFunction, PluginFunctionKind, PluginParam};
+use planrs_automation::plugins::{PluginFunction, PluginFunctionKind, PluginParam, PluginTrigger};
 use planrs_plugins::{
     CandidateSnapshot, ChangeCategory, ChangeSeverity, Grant, InstalledSnapshot, Limits, Manifest,
     diff_installation,
@@ -78,6 +78,7 @@ fn additive_minor_update_has_no_breaking_changes() {
         InstalledSnapshot {
             manifest: &cur,
             functions: &old_fns,
+            triggers: &[],
             settings: &settings,
             secret_keys: &secrets,
             grants: &[],
@@ -86,6 +87,7 @@ fn additive_minor_update_has_no_breaking_changes() {
         CandidateSnapshot {
             manifest: &next,
             functions: &next_fns,
+            triggers: &[],
         },
     );
     assert!(!report.has_breaking, "{report:?}");
@@ -177,6 +179,7 @@ memory_mib = 48
         InstalledSnapshot {
             manifest: &cur,
             functions: &old_fns,
+            triggers: &[],
             settings: &settings,
             secret_keys: &secrets,
             grants: &grants,
@@ -185,6 +188,7 @@ memory_mib = 48
         CandidateSnapshot {
             manifest: &next,
             functions: &next_fns,
+            triggers: &[],
         },
     );
     assert!(report.has_breaking);
@@ -214,4 +218,203 @@ memory_mib = 48
             && c.severity == ChangeSeverity::Warning
             && c.code == "network_grant_requested"
     }));
+}
+
+// FR-PLUGIN-098
+#[test]
+fn detects_background_activity_and_trigger_compatibility_changes() {
+    let cur = base_manifest("");
+    let next_with_bg = Manifest::from_toml(
+        r#"
+[plugin]
+id = "acme.demo"
+name = "Demo"
+version = "1.1.0"
+host = "planrs:plugin@0.1.0"
+
+[sandbox.background]
+summary = "Polls target health."
+requests_per_minute = 60
+events_per_minute = 40
+"#,
+    )
+    .unwrap();
+
+    let added_trigger = PluginTrigger {
+        name: "health_changed".to_owned(),
+        wit_name: "health-changed".to_owned(),
+        about: "Fires on state change.".to_owned(),
+        params: Vec::new(),
+        payload: Type::Record {
+            fields: BTreeMap::from([
+                ("target".to_owned(), Type::String),
+                ("healthy".to_owned(), Type::Boolean),
+            ]),
+        },
+        fields: BTreeMap::new(),
+    };
+    let settings = Map::new();
+    let secrets = BTreeSet::new();
+
+    // Adding background activity is breaking (requires explicit admin approval).
+    let report = diff_installation(
+        InstalledSnapshot {
+            manifest: &cur,
+            functions: &[],
+            triggers: &[],
+            settings: &settings,
+            secret_keys: &secrets,
+            grants: &[],
+            limits: Limits::default(),
+        },
+        CandidateSnapshot {
+            manifest: &next_with_bg,
+            functions: &[],
+            triggers: std::slice::from_ref(&added_trigger),
+        },
+    );
+    assert!(report.has_breaking, "{report:?}");
+    let codes: BTreeSet<&str> = report.changes.iter().map(|c| c.code.as_str()).collect();
+    assert!(codes.contains("background_added"), "{codes:?}");
+    assert!(codes.contains("trigger_added"), "{codes:?}");
+
+    // Removing a trigger or narrowing a payload field is breaking; raising background limits is a warning.
+    let mut narrowed_trigger = added_trigger.clone();
+    narrowed_trigger.payload = Type::Record {
+        fields: BTreeMap::from([
+            ("target".to_owned(), Type::Integer),
+            ("status_code".to_owned(), Type::Integer),
+        ]),
+    };
+    let higher_bg = Manifest::from_toml(
+        r#"
+[plugin]
+id = "acme.demo"
+name = "Demo"
+version = "1.2.0"
+host = "planrs:plugin@0.1.0"
+
+[sandbox.background]
+summary = "Polls target health faster."
+requests_per_minute = 90
+events_per_minute = 80
+"#,
+    )
+    .unwrap();
+    let granted = Limits {
+        background_allowed: true,
+        background_requests_per_minute: 60,
+        background_events_per_minute: 40,
+        ..Limits::default()
+    };
+
+    let report2 = diff_installation(
+        InstalledSnapshot {
+            manifest: &next_with_bg,
+            functions: &[],
+            triggers: std::slice::from_ref(&added_trigger),
+            settings: &settings,
+            secret_keys: &secrets,
+            grants: &[],
+            limits: granted,
+        },
+        CandidateSnapshot {
+            manifest: &higher_bg,
+            functions: &[],
+            triggers: &[narrowed_trigger],
+        },
+    );
+    assert!(report2.has_breaking, "{report2:?}");
+    let codes2: BTreeSet<&str> = report2.changes.iter().map(|c| c.code.as_str()).collect();
+    for expected in [
+        "trigger_field_removed",
+        "trigger_type_changed",
+        "trigger_field_added",
+        "limit_increase_requested",
+    ] {
+        assert!(
+            codes2.contains(expected),
+            "missing `{expected}` in {codes2:?}"
+        );
+    }
+
+    // Removing the background activity and trigger altogether is breaking.
+    let report3 = diff_installation(
+        InstalledSnapshot {
+            manifest: &next_with_bg,
+            functions: &[],
+            triggers: std::slice::from_ref(&added_trigger),
+            settings: &settings,
+            secret_keys: &secrets,
+            grants: &[],
+            limits: granted,
+        },
+        CandidateSnapshot {
+            manifest: &cur,
+            functions: &[],
+            triggers: &[],
+        },
+    );
+    assert!(report3.has_breaking, "{report3:?}");
+    let codes3: BTreeSet<&str> = report3.changes.iter().map(|c| c.code.as_str()).collect();
+    assert!(codes3.contains("background_removed"), "{codes3:?}");
+    assert!(codes3.contains("trigger_removed"), "{codes3:?}");
+
+    // FR-PLUGIN-093, FR-PLUGIN-099: adding, removing, or retyping trigger input params is breaking.
+    let mut param_trigger = added_trigger.clone();
+    param_trigger.params = vec![PluginParam {
+        name: "target".to_owned(),
+        ty: Type::String,
+        about: String::new(),
+    }];
+    let report4 = diff_installation(
+        InstalledSnapshot {
+            manifest: &next_with_bg,
+            functions: &[],
+            triggers: std::slice::from_ref(&added_trigger),
+            settings: &settings,
+            secret_keys: &secrets,
+            grants: &[],
+            limits: granted,
+        },
+        CandidateSnapshot {
+            manifest: &next_with_bg,
+            functions: &[],
+            triggers: std::slice::from_ref(&param_trigger),
+        },
+    );
+    assert!(report4.has_breaking, "{report4:?}");
+    assert!(
+        report4
+            .changes
+            .iter()
+            .any(|c| c.code == "trigger_param_added"),
+        "{report4:?}"
+    );
+    let mut retyped_param = param_trigger.clone();
+    retyped_param.params[0].ty = Type::Integer;
+    let report5 = diff_installation(
+        InstalledSnapshot {
+            manifest: &next_with_bg,
+            functions: &[],
+            triggers: std::slice::from_ref(&param_trigger),
+            settings: &settings,
+            secret_keys: &secrets,
+            grants: &[],
+            limits: granted,
+        },
+        CandidateSnapshot {
+            manifest: &next_with_bg,
+            functions: &[],
+            triggers: std::slice::from_ref(&retyped_param),
+        },
+    );
+    assert!(report5.has_breaking, "{report5:?}");
+    assert!(
+        report5
+            .changes
+            .iter()
+            .any(|c| c.code == "trigger_param_type_changed"),
+        "{report5:?}"
+    );
 }

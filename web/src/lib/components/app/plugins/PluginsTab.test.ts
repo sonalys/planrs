@@ -14,6 +14,7 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
       addIndex: vi.fn(),
       inspectUpdate: vi.fn(),
       upgrade: vi.fn(),
+      restartBackground: vi.fn(),
     },
   }
 })
@@ -68,10 +69,20 @@ function installation(overrides: Partial<Installation>): Installation {
     settings: {},
     secrets: {},
     grants: [],
-    limits: { memory_mib: 16, call_timeout_ms: 10000, requests_per_call: 2, storage_bytes: 16384 },
+    limits: {
+      memory_mib: 16,
+      call_timeout_ms: 10000,
+      requests_per_call: 2,
+      storage_bytes: 16384,
+      background_allowed: false,
+      background_requests_per_minute: 30,
+      background_events_per_minute: 30,
+    },
     storage: { used: 2048, limit: 16384 },
     manifest: { plugin: { id: 'x', name: 'Weather', version: '0.1.0', host: 'h' } },
     functions: [],
+    triggers: [],
+    background: null,
     created_at: '2026-12-04T10:00:00Z',
     updated_at: '2026-12-04T10:00:00Z',
     ...overrides,
@@ -123,6 +134,7 @@ describe('the Plugins tab', () => {
     vi.mocked(pluginsApi.logs).mockReset()
     vi.mocked(pluginsApi.store).mockReset()
     vi.mocked(pluginsApi.addIndex).mockReset()
+    vi.mocked(pluginsApi.restartBackground).mockReset()
     vi.mocked(pluginsApi.store).mockResolvedValue({ indexes: [], updates: [] })
   })
 
@@ -201,14 +213,14 @@ describe('the Plugins tab', () => {
     render(PluginsTab, {})
 
     // Logs are not shown inline on the Installed list.
-    expect(within(row('weather')).queryByRole('button', { name: /Log of weather/ })).toBeNull()
+    expect(within(row('weather')).queryByRole('button', { name: /Logs of weather/ })).toBeNull()
 
     // Open Weather's extension detail page.
     await user.click(within(row('weather')).getByRole('button', { name: 'Manage weather' }))
     expect(screen.getByRole('button', { name: /Back to plugins/ })).toBeInTheDocument()
 
     // Log disclosure starts collapsed and does not poll until expanded.
-    const toggle = screen.getByRole('button', { name: /Log of weather/ })
+    const toggle = screen.getByRole('button', { name: /Logs of weather/ })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(pluginsApi.logs).not.toHaveBeenCalled()
 
@@ -372,14 +384,15 @@ describe('the Plugins tab', () => {
     await user.click(screen.getByRole('button', { name: 'All capabilities' }))
     await user.click(screen.getByRole('button', { name: /Manage Weather/ }))
     expect(screen.getByRole('button', { name: /Back to plugins/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Log of weather/ })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /Logs of weather/ })).toHaveAttribute(
       'aria-expanded',
       'false',
     )
   })
 
-  // FR-PLUGIN-087: clearly reports when all installed plugins are up to date.
-  it('shows an explicit up-to-date status once store indexes are checked with zero updates', async () => {
+  // FR-PLUGIN-087: shows Latest chips without a redundant all-up-to-date banner.
+  it('shows Latest chips without an all-up-to-date banner once store indexes are checked with zero updates', async () => {
+    const user = userEvent.setup()
     pluginsState.indexes = [
       { id: 'idx', url: 'https://plugins.example.com/index.json', name: 'Examples', last_error: null },
     ]
@@ -396,8 +409,19 @@ describe('the Plugins tab', () => {
       updates: [],
     })
     render(PluginsTab, {})
-    expect(await screen.findByText(/All installed plugins are up to date/)).toBeInTheDocument()
-    expect(within(row('weather')).getByText('Up to date')).toBeInTheDocument()
+    const weatherRow = row('weather')
+    expect(await within(weatherRow).findByText('Latest')).toBeInTheDocument()
+    expect(screen.queryByText(/All installed plugins are up to date/)).toBeNull()
+    // When enabled, the pill switch itself indicates On without a duplicate visible On status line.
+    expect(within(weatherRow).queryByText('Turned off by an administrator')).toBeNull()
+
+    await user.click(within(weatherRow).getByRole('button', { name: 'Manage weather' }))
+    const hero = screen.getByRole('region', { name: 'Weather' })
+    expect(within(hero).getByText('Latest')).toBeInTheDocument()
+    expect(within(hero).getByText('planrs-examples.weather')).toBeInTheDocument()
+    // Healthy developer keys and internal revision counters stay out of everyday cards and detail views.
+    expect(within(hero).queryByText('93e4:015a:ae89:02ad')).toBeNull()
+    expect(within(hero).queryByText(/Revision/i)).toBeNull()
   })
 
   // FR-PLUGIN-002: adding an index takes URL only (no public key field).
@@ -440,5 +464,280 @@ describe('the Plugins tab', () => {
     render(PluginsTab, {})
     expect(screen.getByText(/Plugins are turned off on this server/)).toBeInTheDocument()
     expect(screen.queryByRole('tablist')).toBeNull()
+  })
+
+  // FR-PLUGIN-090, FR-PLUGIN-092, FR-PLUGIN-097
+  it('displays live background activity status, triggers, telemetry, and restarts a failed worker', async () => {
+    const user = userEvent.setup()
+    const failedHealthcheck = installation({
+      id: 'hc-1',
+      alias: 'healthcheck',
+      plugin_id: 'planrs-examples.healthcheck',
+      name: 'Healthcheck Monitor',
+      capabilities: ['automations', 'background', 'triggers'],
+      limits: {
+        memory_mib: 16,
+        call_timeout_ms: 10_000,
+        requests_per_call: 4,
+        storage_bytes: 65_536,
+        background_allowed: true,
+        background_requests_per_minute: 20,
+        background_events_per_minute: 10,
+      },
+      manifest: {
+        plugin: {
+          id: 'planrs-examples.healthcheck',
+          name: 'Healthcheck Monitor',
+          version: '0.1.0',
+          host: 'planrs:plugin@0.1.0',
+          capabilities: ['automations', 'background', 'triggers'],
+        },
+        config: [
+          {
+            key: 'expected_status',
+            kind: 'text',
+            label: 'Expected HTTP status codes',
+            default: '200',
+            required: false,
+            help: 'Comma-separated HTTP status codes considered healthy.',
+          },
+        ],
+        sandbox: {
+          background: {
+            summary: 'Polls HTTP endpoints and emits healthiness transition triggers.',
+            requests_per_minute: 20,
+            events_per_minute: 10,
+          },
+        },
+      },
+      triggers: [
+        {
+          name: 'health_changed',
+          wit_name: 'health-changed',
+          about: 'Emitted when an endpoint changes health status.',
+          params: [
+            { name: 'target', type: { type: 'url' }, about: 'Endpoint URL to monitor.' },
+          ],
+          payload: {
+            type: 'record',
+            fields: {
+              target: { type: 'url' },
+              healthy: { type: 'boolean' },
+            },
+          },
+          fields: {
+            healthy: 'True when the endpoint responded 2xx.',
+          },
+        },
+      ],
+      functions: [
+        {
+          name: 'check_now',
+          wit_name: 'check-now',
+          kind: 'query',
+          about: 'Sends an immediate HTTP GET health check.',
+          params: [{ name: 'target', type: { type: 'url' } }],
+          returns: {
+            type: 'record',
+            fields: {
+              healthy: { type: 'boolean' },
+              latency_ms: { type: 'integer' },
+            },
+          },
+        },
+        {
+          name: 'acknowledge',
+          wit_name: 'acknowledge',
+          kind: 'command',
+          about: 'Clears the active alert for an endpoint.',
+          params: [{ name: 'target', type: { type: 'url' } }],
+          returns: { type: 'boolean' },
+        },
+      ],
+      background: {
+        status: 'failed',
+        started_at: '2026-12-10T08:00:00Z',
+        last_heartbeat_at: '2026-12-10T08:04:00Z',
+        last_event_at: '2026-12-10T08:03:00Z',
+        events_emitted: 7,
+        restarts: 5,
+        last_error: 'background activity panicked',
+      },
+    })
+    pluginsState.installations = [failedHealthcheck]
+    render(PluginsTab, {})
+
+    const hcRow = row('healthcheck')
+    expect(within(hcRow).getByText('Background: Failed')).toBeInTheDocument()
+    expect(within(hcRow).getByText('Background activity')).toBeInTheDocument()
+    expect(within(hcRow).getByText('Triggers')).toBeInTheDocument()
+
+    await user.click(within(hcRow).getByRole('button', { name: 'Manage healthcheck' }))
+    expect(screen.getByRole('heading', { name: 'Activity' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Polls HTTP endpoints and emits healthiness transition triggers.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Last error: background activity panicked/)).toBeInTheDocument()
+
+    // Unified Automation API explorer: triggers, queries, and actions in one sortable/filterable expandable card list.
+    const apiList = screen.getByRole('list', { name: 'Plugin automation API items' })
+    const apiCardHeadings = () =>
+      within(apiList)
+        .getAllByRole('button')
+        .map((button) => button.querySelector('code')?.textContent?.trim())
+
+    // Default sort is "By type" (Triggers → Queries → Actions).
+    expect(apiCardHeadings()).toEqual([
+      'healthcheck.health_changed(target: url)',
+      'healthcheck.check_now(target: url)',
+      'healthcheck.acknowledge(target: url)',
+    ])
+
+    // Expand the trigger card to reveal Inputs and pretty-formatted schema with comments above fields.
+    const triggerCardBtn = within(apiList).getByRole('button', {
+      name: /healthcheck\.health_changed/,
+    })
+    expect(triggerCardBtn).toHaveAttribute('aria-expanded', 'false')
+    await user.click(triggerCardBtn)
+    expect(triggerCardBtn).toHaveAttribute('aria-expanded', 'true')
+    const outputsSchema = screen.getByLabelText('Outputs schema of health_changed')
+    expect(outputsSchema.textContent).toBe(
+      '{\n  target: url,\n  // True when the endpoint responded 2xx.\n  healthy: bool\n}',
+    )
+
+    // Filter by kind (Triggers / Queries / Actions / All).
+    const kindGroup = screen.getByRole('group', { name: 'Filter API by kind' })
+    await user.click(within(kindGroup).getByRole('button', { name: /Queries/ }))
+    expect(apiCardHeadings()).toEqual(['healthcheck.check_now(target: url)'])
+    const queryCardBtn = within(apiList).getByRole('button', { name: /healthcheck\.check_now/ })
+    await user.click(queryCardBtn)
+    expect(screen.getByLabelText('Outputs schema of check_now').textContent).toBe(
+      '{\n  healthy: bool,\n  latency_ms: int\n}',
+    )
+    await user.click(within(kindGroup).getByRole('button', { name: /Actions/ }))
+    expect(apiCardHeadings()).toEqual(['healthcheck.acknowledge(target: url)'])
+    await user.click(within(kindGroup).getByRole('button', { name: /^All/ }))
+
+    // Sort by name A–Z and Z–A across all types in the unified list.
+    const sortSelect = screen.getByRole('combobox', { name: 'Sort automation API' })
+    await user.selectOptions(sortSelect, 'name-asc')
+    expect(apiCardHeadings()).toEqual([
+      'healthcheck.acknowledge(target: url)',
+      'healthcheck.check_now(target: url)',
+      'healthcheck.health_changed(target: url)',
+    ])
+    await user.selectOptions(sortSelect, 'name-desc')
+    expect(apiCardHeadings()).toEqual([
+      'healthcheck.health_changed(target: url)',
+      'healthcheck.check_now(target: url)',
+      'healthcheck.acknowledge(target: url)',
+    ])
+
+    // Filter by field name across payload/return schemas.
+    const apiSearch = screen.getByRole('searchbox', { name: /Filter triggers, queries, and actions/ })
+    await user.type(apiSearch, 'latency_ms')
+    expect(apiCardHeadings()).toEqual(['healthcheck.check_now(target: url)'])
+    await user.clear(apiSearch)
+
+    // Separate collapsible Settings (plugin config) and Sandbox (background, network, limits, storage) sections.
+    const settingsBtn = screen.getByRole('button', { name: /Settings of healthcheck/ })
+    expect(settingsBtn).toHaveAttribute('aria-expanded', 'false')
+    await user.click(settingsBtn)
+    expect(settingsBtn).toHaveAttribute('aria-expanded', 'true')
+    const settingsForm = screen.getByRole('form', { name: 'Settings of healthcheck' })
+    expect(within(settingsForm).getByLabelText('Expected HTTP status codes')).toBeInTheDocument()
+    expect(within(settingsForm).queryByText('Network & limits')).toBeNull()
+    expect(within(settingsForm).queryByText('Storage')).toBeNull()
+    expect(within(settingsForm).getByRole('button', { name: 'Save settings' })).toBeInTheDocument()
+
+    const sandboxBtn = screen.getByRole('button', { name: /Sandbox of healthcheck/ })
+    expect(sandboxBtn).toHaveAttribute('aria-expanded', 'false')
+    await user.click(sandboxBtn)
+    expect(sandboxBtn).toHaveAttribute('aria-expanded', 'true')
+    const sandboxForm = screen.getByRole('form', { name: 'Sandbox of healthcheck' })
+    expect(within(sandboxForm).getByText('Background activity')).toBeInTheDocument()
+    expect(within(sandboxForm).getByText('Network & limits')).toBeInTheDocument()
+    expect(within(sandboxForm).getByText('Storage')).toBeInTheDocument()
+    expect(within(sandboxForm).getByRole('button', { name: 'Save sandbox' })).toBeInTheDocument()
+
+    const failedBg = failedHealthcheck.background
+    if (!failedBg) throw new Error('expected background state')
+    vi.mocked(pluginsApi.restartBackground).mockResolvedValueOnce({
+      ...failedHealthcheck,
+      background: {
+        ...failedBg,
+        status: 'running',
+        restarts: 0,
+        last_error: null,
+      },
+    })
+    await user.click(screen.getByRole('button', { name: /Restart background of healthcheck/ }))
+    expect(pluginsApi.restartBackground).toHaveBeenCalledWith('hc-1')
+    expect(await screen.findByText('Running')).toBeInTheDocument()
+    expect(screen.queryByText(/Last error:/)).toBeNull()
+  })
+
+  // FR-NAV-012: deep-path route synchronization and unknown-alias canonical fallback.
+  it('syncs controlled Plugins deep-path routes and canonicalizes unknown aliases once loaded', async () => {
+    const user = userEvent.setup()
+    pluginsState.loaded = true
+    const onSelectPluginsRoute = vi.fn()
+    const { rerender } = render(PluginsTab, {
+      pluginsRoute: { tab: 'installed', alias: 'missing-alias' },
+      onSelectPluginsRoute,
+    })
+
+    await waitFor(() => {
+      expect(onSelectPluginsRoute).toHaveBeenCalledWith(
+        { tab: 'installed' },
+        { replace: true },
+      )
+    })
+
+    onSelectPluginsRoute.mockClear()
+    await rerender({
+      pluginsRoute: { tab: 'installed' },
+      onSelectPluginsRoute,
+    })
+    await user.click(screen.getByRole('tab', { name: /Store/ }))
+    expect(onSelectPluginsRoute).toHaveBeenCalledWith({ tab: 'store' }, undefined)
+
+    // Installed cards expose a single Manage entry point without a redundant Settings button.
+    expect(within(row('weather')).queryByRole('button', { name: 'Settings of weather' })).toBeNull()
+    await user.click(within(row('weather')).getByRole('button', { name: 'Manage weather' }))
+    expect(onSelectPluginsRoute).toHaveBeenCalledWith(
+      { tab: 'installed', alias: 'weather' },
+      undefined,
+    )
+
+    // Deep-path settings route toggles cleanly from inside the detail view when a plugin has config.
+    pluginsState.installations = [
+      installation({
+        id: 'a',
+        alias: 'weather',
+        manifest: {
+          plugin: { id: 'x', name: 'Weather', version: '0.1.0', host: 'h' },
+          config: [
+            {
+              key: 'unit',
+              kind: 'text',
+              label: 'Temperature unit',
+              default: 'C',
+              required: false,
+            },
+          ],
+        },
+      }),
+    ]
+    await rerender({
+      pluginsRoute: { tab: 'installed', alias: 'weather' },
+      onSelectPluginsRoute,
+    })
+    onSelectPluginsRoute.mockClear()
+    await user.click(screen.getByRole('button', { name: /Settings of weather/ }))
+    expect(onSelectPluginsRoute).toHaveBeenCalledWith(
+      { tab: 'installed', alias: 'weather', settings: true },
+      undefined,
+    )
   })
 })

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { formatTime } from '@/lib/utils/format'
   import type { InvitationSummary } from '@/lib/models/types'
@@ -13,6 +14,10 @@
   }
 
   let { invitation, status, archiving, onCancel, onArchive }: Props = $props()
+
+  const statusTone = $derived<ChipTone>(
+    status === 'Active' ? 'good' : status === 'Cancelled' ? 'bad' : 'neutral',
+  )
 </script>
 
 <li class="invitation-row">
@@ -22,15 +27,9 @@
   <div class="invitation-info">
     <div class="invitation-title">
       <strong>{roleLabel(invitation.role)} invitation</strong>
-      <span
-        class="invitation-status"
-        class:active={status === 'Active'}
-        class:used={status === 'Used'}
-        class:cancelled={status === 'Cancelled'}
-        class:expired={status === 'Expired'}
-      >
+      <Chip tone={statusTone} size="sm" uppercase>
         {status}
-      </span>
+      </Chip>
     </div>
     <div class="invitation-meta">
       {#if invitation.username}

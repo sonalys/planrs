@@ -67,6 +67,9 @@ class RoutingState {
         label: 'Settings',
         icon: '⚙️',
       })
+      for (const crumb of coreLifecycle.getSettingsBreadcrumbs()) {
+        items.push(crumb)
+      }
       return items
     }
     if (this.profileUserId) {
@@ -188,8 +191,12 @@ function findFolderByRouteKey(key: string): ResolvedFolder | null {
 }
 
 export function currentRouteHash(): string {
-  if (coreLifecycle.isSettingsOpen())
-    return settingsRouteHash(coreLifecycle.getSettingsTab())
+  if (coreLifecycle.isSettingsOpen()) {
+    return settingsRouteHash(
+      coreLifecycle.getSettingsTab(),
+      coreLifecycle.getPluginsRoute(),
+    )
+  }
   if (routingState.profileUserId)
     return profileRouteHash(routingState.profileUserId)
   const folder = findFolderById(
@@ -261,7 +268,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   coreLifecycle.onRouteApplyStart()
   if (route.settingsTab) {
     if (!authState.session) return false
-    coreLifecycle.openSettings(route.settingsTab)
+    coreLifecycle.openSettings(route.settingsTab, route.plugins ?? null)
     return true
   }
   coreLifecycle.closeSettings()

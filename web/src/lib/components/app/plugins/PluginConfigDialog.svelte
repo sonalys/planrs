@@ -17,6 +17,7 @@
    * limits in a native modal <dialog>.
    */
   import { onMount, tick, untrack } from 'svelte'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select, { type SelectOption } from '@/lib/components/forms/Select.svelte'
   import PluginIcon from './PluginIcon.svelte'
@@ -29,7 +30,9 @@
     type Inspection,
     LIMIT_MAXIMA,
     type Limits,
+    type NumericLimitKey,
     type PluginFunction,
+    type PluginTrigger,
     type SettingValue,
     type UpdateInspection,
   } from '@/lib/api/plugins'
@@ -38,11 +41,13 @@
     type SaveOutcome,
     aliasFor,
     capabilityLabel,
+    grantFromUrl,
     grantLabel,
     initialSettingValue,
     inspectUpdateVersion,
     inspectVersion,
     installPlugin,
+    isBroadWildcardGrant,
     requestedDestinations,
     requestedLimits,
     sameGrant,
@@ -50,7 +55,7 @@
     settingsPayload,
     upgradePlugin,
   } from '@/lib/app/plugins/plugins.svelte'
-  import { typeLabel } from '@/lib/models/automations/automations'
+  import { flowTypeLabel } from '@/lib/models/automations/flowTypes'
 
   const SCHEME_OPTIONS: SelectOption[] = [
     { value: 'https', label: 'https' },
@@ -98,6 +103,10 @@
   const functions = $derived<PluginFunction[]>(
     target.kind === 'edit' ? target.installation.functions : (activeInspection?.functions ?? []),
   )
+  const triggers = $derived<PluginTrigger[]>(
+    target.kind === 'edit' ? target.installation.triggers : (activeInspection?.triggers ?? []),
+  )
+  const backgroundRequest = $derived(manifest?.sandbox?.background ?? null)
   const settings = $derived(manifest?.config ?? [])
   const capabilities = $derived.by(() => {
     if (target.kind === 'edit') {
@@ -109,7 +118,11 @@
     if (manifest?.plugin.capabilities && manifest.plugin.capabilities.length > 0) {
       return manifest.plugin.capabilities
     }
-    return functions.length > 0 ? ['automations'] : []
+    const inferred: string[] = []
+    if (functions.length > 0 || triggers.length > 0) inferred.push('automations')
+    if (backgroundRequest) inferred.push('background')
+    if (triggers.length > 0) inferred.push('triggers')
+    return inferred
   })
   const icon = $derived(
     manifest?.plugin.icon ??
@@ -164,11 +177,17 @@
     allow_private: boolean
   }
   let extras = $state<ExtraGrant[]>([])
-  let limits = $state<Record<keyof Limits, number | ''>>({
+  /** Native `switch` attribute with graceful checkbox fallback (`switch` guide). */
+  const switchAttribute: Record<string, string> = { switch: '' }
+
+  let backgroundAllowed = $state(false)
+  let limits = $state<Record<NumericLimitKey, number | ''>>({
     memory_mib: '',
     call_timeout_ms: '',
     requests_per_call: '',
     storage_bytes: '',
+    background_requests_per_minute: '',
+    background_events_per_minute: '',
   })
 
   const fieldErrors = new FieldErrors()
@@ -196,6 +215,7 @@
       secretEdits,
       granted,
       extras,
+      backgroundAllowed,
       limits,
     })
   }
@@ -214,19 +234,44 @@
       values[setting.key] = initialSettingValue(setting, current?.settings[setting.key])
     }
     const asked = requestedDestinations(manifest, values)
+    const askedLimits = requestedLimits(manifest?.sandbox)
     if (current) {
+      const hadBackground = Boolean(current.manifest.sandbox?.background)
+      const hasBackground = Boolean(manifest?.sandbox?.background)
       granted = asked.map(({ grant }) =>
         grant ? current.grants.some((entry) => sameGrant(entry, grant)) : false,
       )
       extras = current.grants
         .filter((entry) => !asked.some(({ grant }) => grant && sameGrant(entry, grant)))
         .map((entry) => ({ ...entry, port: entry.port ?? '' }))
-      limits = { ...current.limits }
+      backgroundAllowed = hasBackground ? current.limits.background_allowed : false
+      limits = {
+        memory_mib: current.limits.memory_mib,
+        call_timeout_ms: current.limits.call_timeout_ms,
+        requests_per_call: current.limits.requests_per_call,
+        storage_bytes: current.limits.storage_bytes,
+        background_requests_per_minute:
+          !hadBackground && hasBackground
+            ? askedLimits.background_requests_per_minute
+            : current.limits.background_requests_per_minute,
+        background_events_per_minute:
+          !hadBackground && hasBackground
+            ? askedLimits.background_events_per_minute
+            : current.limits.background_events_per_minute,
+      }
       alias = current.alias
       enabled = current.enabled
     } else {
       granted = asked.map(() => true)
-      limits = { ...requestedLimits(manifest?.sandbox) }
+      backgroundAllowed = askedLimits.background_allowed
+      limits = {
+        memory_mib: askedLimits.memory_mib,
+        call_timeout_ms: askedLimits.call_timeout_ms,
+        requests_per_call: askedLimits.requests_per_call,
+        storage_bytes: askedLimits.storage_bytes,
+        background_requests_per_minute: askedLimits.background_requests_per_minute,
+        background_events_per_minute: askedLimits.background_events_per_minute,
+      }
       alias = target.kind === 'install' ? aliasFor(target.plugin.id, takenAliases) : ''
     }
     acknowledgeBreaking = false
@@ -384,17 +429,36 @@
     }
   }
 
+  function normalizeExtraHostInput(extra: ExtraGrant): void {
+    const trimmed = extra.host.trim()
+    if (!/^https?:\/\//i.test(trimmed)) return
+    const parsed = grantFromUrl(trimmed)
+    if (!parsed) return
+    extra.scheme = parsed.scheme
+    extra.host = parsed.host
+    extra.port = parsed.port === null ? '' : parsed.port
+  }
+
   function grants(): Grant[] {
     const chosen: Grant[] = []
     destinations.forEach(({ grant }, index) => {
       if (grant && granted[index]) chosen.push(grant)
     })
     for (const extra of extras) {
-      const host = extra.host.trim()
-      if (host === '') continue
+      const raw = extra.host.trim()
+      if (raw === '') continue
+      const fromUrl = /^https?:\/\//i.test(raw) ? grantFromUrl(raw) : null
+      if (fromUrl) {
+        chosen.push({
+          ...fromUrl,
+          port: extra.port === '' ? fromUrl.port : Number(extra.port),
+          allow_private: extra.allow_private,
+        })
+        continue
+      }
       chosen.push({
         scheme: extra.scheme,
-        host,
+        host: raw.toLowerCase(),
         port: extra.port === '' ? null : Number(extra.port),
         allow_private: extra.allow_private,
       })
@@ -406,12 +470,19 @@
 
   function limitsPayload(): Limits {
     const fallback = requestedLimits(manifest?.sandbox)
-    const payload = { ...fallback }
-    for (const key of Object.keys(payload) as Array<keyof Limits>) {
+    const pick = (key: NumericLimitKey): number => {
       const value = limits[key]
-      if (value !== '') payload[key] = Math.min(Number(value), LIMIT_MAXIMA[key])
+      return value === '' ? fallback[key] : Math.min(Number(value), LIMIT_MAXIMA[key])
     }
-    return payload
+    return {
+      memory_mib: pick('memory_mib'),
+      call_timeout_ms: pick('call_timeout_ms'),
+      requests_per_call: pick('requests_per_call'),
+      storage_bytes: pick('storage_bytes'),
+      background_allowed: backgroundRequest ? backgroundAllowed : false,
+      background_requests_per_minute: pick('background_requests_per_minute'),
+      background_events_per_minute: pick('background_events_per_minute'),
+    }
   }
 
   function secretsPayload(): Record<string, string | null> {
@@ -493,8 +564,21 @@
   }
 
   function signature(fn: PluginFunction): string {
-    const params = fn.params.map((param) => `${param.name}: ${typeLabel(param.type)}`).join(', ')
-    return `${fn.name}(${params}) → ${typeLabel(fn.returns)}`
+    const params = fn.params
+      .map((param) => `${param.name}: ${flowTypeLabel(param.type)}`)
+      .join(', ')
+    return `${fn.name}(${params}) → ${flowTypeLabel(fn.returns)}`
+  }
+
+  function triggerFields(
+    trigger: PluginTrigger,
+  ): Array<{ name: string; type: string; about?: string }> {
+    if (trigger.payload.type !== 'record') return []
+    return Object.entries(trigger.payload.fields).map(([name, fieldType]) => ({
+      name,
+      type: flowTypeLabel(fieldType),
+      about: trigger.fields?.[name],
+    }))
   }
 
   function categoryBadge(category: CompatibilityChange['category']): string {
@@ -514,14 +598,34 @@
     }
   }
 
-  const LIMIT_FIELDS: Array<{ key: keyof Limits; label: string; min: number; hint: string }> = [
+  const LIMIT_FIELDS: Array<{ key: NumericLimitKey; label: string; min: number; hint: string }> = [
     { key: 'memory_mib', label: 'Memory per call (MiB)', min: 1, hint: 'At most 64 MiB.' },
     { key: 'call_timeout_ms', label: 'Time per call (milliseconds)', min: 1, hint: 'At most 30,000 ms.' },
     { key: 'requests_per_call', label: 'Web requests per call', min: 0, hint: 'At most 16.' },
     { key: 'storage_bytes', label: 'Storage (bytes)', min: 0, hint: 'At most 1 MiB (1,048,576 bytes).' },
   ]
 
-  function limitInvalid(key: keyof Limits): 'true' | 'false' {
+  const BACKGROUND_LIMIT_FIELDS: Array<{
+    key: 'background_requests_per_minute' | 'background_events_per_minute'
+    label: string
+    min: number
+    hint: string
+  }> = [
+    {
+      key: 'background_requests_per_minute',
+      label: 'Background web requests per minute',
+      min: 0,
+      hint: 'Rolling 60-second budget for background HTTP requests. At most 120.',
+    },
+    {
+      key: 'background_events_per_minute',
+      label: 'Background trigger events per minute',
+      min: 0,
+      hint: 'Rolling 60-second budget for emitted automation triggers. At most 120.',
+    },
+  ]
+
+  function limitInvalid(key: NumericLimitKey): 'true' | 'false' {
     return fieldErrors.shown[`limit:${key}`] || problemsByField.others[`limits.${key}`]
       ? 'true'
       : 'false'
@@ -690,6 +794,42 @@
       {/if}
     {/if}
 
+    <!-- FR-PLUGIN-090, FR-PLUGIN-092: Transparent disclosure of single persistent background activity & triggers -->
+    {#if backgroundRequest}
+      <section class="background-disclosure" aria-label="Persistent background activity disclosure">
+        <div class="background-disclosure-head">
+          <Icon name="bolt" size={16} />
+          <strong>Runs one persistent background activity on the server</strong>
+        </div>
+        <p class="small background-disclosure-summary">{backgroundRequest.summary}</p>
+        {#if triggers.length > 0}
+          <details class="plugin-triggers" open={installing || updating}>
+            <summary>Automation triggers it can emit ({triggers.length})</summary>
+            <ul>
+              {#each triggers as trigger (trigger.name)}
+                {@const fields = triggerFields(trigger)}
+                <li>
+                  <div class="trigger-sig-row">
+                    <code>
+                      {alias || 'alias'}.{trigger.name}{#if trigger.params && trigger.params.length > 0}({trigger.params
+                          .map((p) => `${p.name}: ${flowTypeLabel(p.type)}`)
+                          .join(', ')}){/if}
+                    </code>
+                    {#if trigger.about}
+                      <span class="muted small">{trigger.about}</span>
+                    {/if}
+                  </div>
+                  {#if fields.length > 0}
+                    <pre class="trigger-fields-schema"><code><span class="schema-brace">{'{\n'}</span>{#each fields as field, index (field.name)}{#if field.about}<span class="schema-doc">  // {field.about}{'\n'}</span>{/if}  <span class="schema-key">{field.name}</span><span class="schema-brace">: </span><span class="schema-type">{field.type}</span>{#if index < fields.length - 1}<span class="schema-brace">,</span>{/if}{'\n'}{/each}<span class="schema-brace">{'}'}</span></code></pre>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          </details>
+        {/if}
+      </section>
+    {/if}
+
     {#if functions.length > 0}
       <details class="plugin-functions" open={installing}>
         <summary>What automations can call ({functions.length})</summary>
@@ -818,17 +958,26 @@
             <label for={`${uid}-dest-${index}`}>
               {destination.grant ? grantLabel(destination.grant) : destination.source}
               {#if isNewDestination(destination.grant)}
-                <span class="new-dest-pill">New</span>
+                <Chip tone="warn" size="sm">New</Chip>
               {/if}
               {#if !destination.grant}<span class="muted small">(set it first)</span>{/if}
             </label>
           </div>
+          {#if isBroadWildcardGrant(destination.grant)}
+            <p class="muted small wildcard-grant-note">
+              Matches any public domain and subdomain over {destination.grant?.scheme}. Private,
+              loopback, link-local, and cloud metadata addresses stay refused. You can uncheck this
+              and add narrower grants (such as <code>*.example.com</code>) below.
+            </p>
+          {/if}
         {/each}
         {#if extras.length > 0}
           <!-- Above the rows, so autofill popovers do not cover it. -->
           <p id={grantHelpId} class="muted small plugin-grant-help">
-            A host is written in lower case: a name such as api.example.com, or *. and a domain.
-            Without a port, the scheme's default is used: 443 for https, 80 for http.
+            Enter a lower-case host such as <code>api.example.com</code>, <code>*.example.com</code>
+            (matches the domain and all its subdomains), or <code>*</code> (any domain), or paste a
+            full <code>http(s)://</code> URL. Without a port, the scheme's default is used: 443 for
+            https, 80 for http.
           </p>
         {/if}
         {#each extras as extra, index (index)}
@@ -847,15 +996,16 @@
               id={`${uid}-grant-${index}-host`}
               name={`grant:${index}:host`}
               data-label="the host"
-              data-hint="Enter the host in lower case: a name such as api.example.com, or *. and a domain."
+              data-hint="Enter a lower-case host (api.example.com), a domain wildcard (*.example.com), * for any domain, or paste an http(s):// URL."
               required
-              pattern={'(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?'}
+              pattern={'(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?|https?:\\/\\/(\\*|(\\*\\.)?[a-z0-9]([a-z0-9.\\-]*[a-z0-9])?)(:\\d{1,5})?\\/?)'}
               autocomplete="off"
               autocapitalize="none"
               autocorrect="off"
               spellcheck="false"
-              placeholder="api.example.com"
+              placeholder="api.example.com, *.example.com, or *"
               bind:value={extra.host}
+              onblur={() => normalizeExtraHostInput(extra)}
               aria-invalid={fieldErrors.shown[`grant:${index}:host`] ? 'true' : 'false'}
               aria-describedby={[
                 grantHelpId,
@@ -911,6 +1061,62 @@
           Add a destination
         </button>
       </fieldset>
+
+      {#if backgroundRequest}
+        <!-- FR-PLUGIN-092: Explicit administrator permission and rolling rate limits for persistent background activity -->
+        <fieldset class="plugin-fieldset">
+          <legend>Persistent background activity</legend>
+          <div class="plugin-field">
+            <div class="plugin-switch-row">
+              <input
+                id={`${uid}-bg-allowed`}
+                name="limit:background_allowed"
+                type="checkbox"
+                {...switchAttribute}
+                bind:checked={backgroundAllowed}
+                aria-describedby={`${uid}-bg-allowed-help`}
+              />
+              <label for={`${uid}-bg-allowed`}>Allow persistent background activity</label>
+            </div>
+            <span id={`${uid}-bg-allowed-help`} class="muted small">
+              Runs at most one supervised background worker on the server. Turning this off stops
+              background execution and hides this plugin's triggers from automations while keeping
+              on-demand functions available.
+            </span>
+          </div>
+          {#each BACKGROUND_LIMIT_FIELDS as field (field.key)}
+            {@const name = `limit:${field.key}`}
+            <div class="plugin-field">
+              <label for={`${uid}-${field.key}`}>{field.label}</label>
+              <span id={`${uid}-${field.key}-help`} class="muted small">{field.hint}</span>
+              <input
+                id={`${uid}-${field.key}`}
+                {name}
+                data-label={field.label.toLowerCase()}
+                type="number"
+                inputmode="numeric"
+                step="1"
+                min={field.min}
+                max={LIMIT_MAXIMA[field.key]}
+                required
+                bind:value={limits[field.key]}
+                aria-invalid={limitInvalid(field.key)}
+                aria-describedby={[
+                  `${uid}-${field.key}-help`,
+                  limitInvalid(field.key) === 'true' ? `${uid}-${field.key}-error` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              />
+              {@render fieldError(
+                name,
+                `${uid}-${field.key}-error`,
+                problemsByField.others[`limits.${field.key}`],
+              )}
+            </div>
+          {/each}
+        </fieldset>
+      {/if}
 
       <fieldset class="plugin-fieldset">
         <legend>Limits</legend>
@@ -1144,7 +1350,7 @@
     align-items: center;
     gap: 0.4rem;
     font-size: 0.85rem;
-    color: var(--ok, #16794b);
+    color: var(--good);
   }
 
   .signature-fp {
@@ -1192,14 +1398,14 @@
   }
 
   .compat-warning {
-    border-color: color-mix(in oklab, var(--warn, #b45309) 55%, var(--border));
-    background: color-mix(in oklab, var(--warn, #b45309) 9%, var(--page));
+    border-color: color-mix(in oklab, var(--warn) 50%, var(--border));
+    background: var(--warn-bg);
   }
 
   .compat-ok {
-    border-color: color-mix(in oklab, var(--ok, #16794b) 40%, var(--border));
-    background: color-mix(in oklab, var(--ok, #16794b) 8%, var(--page));
-    color: var(--ok, #16794b);
+    border-color: color-mix(in oklab, var(--good) 40%, var(--border));
+    background: var(--good-bg);
+    color: var(--good);
   }
 
   .compat-head {
@@ -1256,18 +1462,7 @@
     align-items: center;
     gap: 0.3rem;
     margin: 0;
-    color: var(--ok, #16794b);
-  }
-
-  .new-dest-pill {
-    display: inline-block;
-    margin-inline-start: 0.35rem;
-    padding: 0.05rem 0.35rem;
-    border-radius: 999px;
-    font-size: 0.7rem;
-    font-weight: 600;
-    background: color-mix(in oklab, var(--warn, #b45309) 15%, var(--page));
-    color: var(--warn, #b45309);
+    color: var(--good);
   }
 
   .plugin-config-form {
@@ -1341,6 +1536,171 @@
   .plugin-kind {
     font-size: 0.8rem;
     font-weight: 600;
+  }
+
+  .background-disclosure {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.7rem 0.85rem;
+    margin-block-end: 0.75rem;
+    border-radius: var(--radius-md, 7px);
+    border: 1px solid color-mix(in oklab, var(--accent) 45%, var(--border));
+    background: color-mix(in oklab, var(--accent) 7%, var(--page));
+  }
+
+  .background-disclosure-head {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.88rem;
+    color: var(--accent);
+  }
+
+  .background-disclosure-summary {
+    margin: 0;
+  }
+
+  .plugin-triggers ul {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin: 0.4rem 0 0;
+    padding-inline-start: 1.2rem;
+  }
+
+  .trigger-sig-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem;
+  }
+
+  .trigger-fields-schema {
+    margin: 0.3rem 0 0;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-sm, 4px);
+    background: var(--page);
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    line-height: 1.48;
+    white-space: pre;
+    overflow-x: auto;
+  }
+
+  .trigger-fields-schema code {
+    padding: 0;
+    background: transparent;
+    font-size: inherit;
+    overflow-wrap: normal;
+  }
+
+  .schema-brace {
+    color: var(--muted);
+  }
+
+  .schema-key {
+    color: var(--text);
+  }
+
+  .schema-type {
+    color: var(--accent);
+  }
+
+  .schema-doc {
+    color: var(--muted);
+    opacity: 0.8;
+  }
+
+  .plugin-switch-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-block-size: 24px;
+  }
+
+  .plugin-switch-row input[type='checkbox'] {
+    position: relative;
+    appearance: none;
+    inline-size: 34px;
+    block-size: 20px;
+    padding: 0;
+    margin: 0;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid color-mix(in oklab, var(--muted) 55%, var(--border-strong));
+    background: var(--bg);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .plugin-switch-row input[type='checkbox']::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 2px;
+    inset-inline-start: 2px;
+    inline-size: 14px;
+    block-size: 14px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition:
+      transform 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .plugin-switch-row input[type='checkbox']:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .plugin-switch-row input[type='checkbox']:checked::before {
+    background: var(--on-accent);
+    transform: translateX(14px);
+  }
+
+  .plugin-switch-row input[type='checkbox']:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .plugin-switch-row input[type='checkbox'],
+    .plugin-switch-row input[type='checkbox']::before {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .plugin-switch-row input[type='checkbox'] {
+      border-color: ButtonText;
+      background: Canvas;
+    }
+
+    .plugin-switch-row input[type='checkbox']::before {
+      background: ButtonText;
+    }
+
+    .plugin-switch-row input[type='checkbox']:checked {
+      background: Highlight;
+      border-color: Highlight;
+    }
+
+    .plugin-switch-row input[type='checkbox']:checked::before {
+      background: HighlightText;
+    }
+  }
+
+  .plugin-switch-row label {
+    font-weight: 500;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .wildcard-grant-note {
+    margin: -0.1rem 0 0.25rem 1.55rem;
   }
 
   .plugin-field-error,

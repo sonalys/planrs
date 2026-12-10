@@ -10,6 +10,7 @@ mod rewrite;
 
 pub use check::MAX_RULES;
 pub(crate) use check::{check_rules, trigger_problem};
+pub use exec::plugin_trigger_subscriptions;
 pub(crate) use exec::run_rules;
 pub use rewrite::{labels_of, rewrite_ids};
 
@@ -368,6 +369,15 @@ pub(super) fn trigger(event: &Event) -> Trigger {
             handle: value.clone(),
         },
         Event::Schedule(timing) => Trigger::Schedule(schedule(timing)),
+        Event::Plugin {
+            alias,
+            trigger,
+            args,
+        } => Trigger::Plugin {
+            alias: alias.clone(),
+            trigger: trigger.clone(),
+            args: args.clone(),
+        },
     }
 }
 
@@ -486,6 +496,8 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
         env: &env,
         page,
         now: 0,
+        plugins: None,
+        lenient_plugins: true,
     };
     let mut when: Vec<Trigger> = Vec::new();
     for rule in &mut automation.rules {

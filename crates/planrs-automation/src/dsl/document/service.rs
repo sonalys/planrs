@@ -364,6 +364,37 @@ pub fn complete_header_document(
     // column field rather than a top-level value chip).
     let last_start = head.trim_end_matches(is_name).len();
     let (rest, last) = head.split_at(last_start);
+    // FR-AUTO-275: after `<alias>.`, offer that plugin's declared triggers.
+    if value_chip(last).is_none()
+        && !rest.ends_with('.')
+        && let Some(plugin) = catalog.plugin(last)
+    {
+        let word_units = word.encode_utf16().count();
+        let from = position.saturating_sub(word_units);
+        let word_lower = word.to_lowercase();
+        let completions = plugin
+            .triggers
+            .iter()
+            .filter(|trigger| trigger.name.to_lowercase().starts_with(&word_lower))
+            .map(|trigger| Completion {
+                label: trigger.name.clone(),
+                kind: CompletionKind::Field,
+                detail: "plugin trigger".to_owned(),
+                info: if trigger.about.is_empty() {
+                    format!("A trigger emitted by {}.", plugin.name)
+                } else {
+                    trigger.about.clone()
+                },
+                insert: trigger.name.clone(),
+                from,
+                to: position,
+            })
+            .collect();
+        return DocumentCompletions {
+            place: CaretPlace::Code,
+            completions,
+        };
+    }
     let (base, field) = if value_chip(last).is_some() {
         (last, None)
     } else if let Some(rest) = rest.strip_suffix('.') {

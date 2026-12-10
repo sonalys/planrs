@@ -15,6 +15,7 @@ import { ApiError, api } from '@/lib/api/client'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import { membersState } from '@/lib/app/workspace/members.svelte'
+import { pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
 import { userId } from '@/lib/models/ids'
 import type { UserSummary } from '@/lib/models/types'
@@ -419,6 +420,76 @@ describe('SettingsPage', () => {
     } finally {
       window.matchMedia = originalMatchMedia
       syncThemeFromStorage()
+    }
+  })
+
+  // FR-PLUGIN-064: single top-right Back button navigates out of plugin detail view instead of duplicating Back buttons
+  it('uses the single top-right Back button to leave a plugin detail view', async () => {
+    const user = userEvent.setup()
+    pluginsState.off = false
+    pluginsState.loading = false
+    pluginsState.storeLoading = false
+    pluginsState.store = []
+    pluginsState.indexes = []
+    pluginsState.updates = []
+    pluginsState.installations = [
+      {
+        id: 'inst-1',
+        alias: 'healthcheck',
+        plugin_id: 'planrs-examples.healthcheck',
+        name: 'Healthcheck Monitor',
+        summary: 'Monitors HTTP endpoints.',
+        version: '0.1.0',
+        sha256: 'abc',
+        public_key: 'pub',
+        public_key_fingerprint: '93e4:015a:ae89:02ad',
+        icon: null,
+        capabilities: ['automations'],
+        enabled: true,
+        disabled_reason: null,
+        load_error: null,
+        revision: 1,
+        settings: {},
+        secrets: {},
+        grants: [],
+        limits: {
+          memory_mib: 16,
+          call_timeout_ms: 10000,
+          requests_per_call: 2,
+          storage_bytes: 16384,
+          background_allowed: false,
+          background_requests_per_minute: 30,
+          background_events_per_minute: 30,
+        },
+        storage: { used: 0, limit: 16384 },
+        manifest: {
+          plugin: { id: 'planrs-examples.healthcheck', name: 'Healthcheck Monitor', version: '0.1.0', host: 'planrs:plugin@0.1.0' },
+        },
+        functions: [],
+        triggers: [],
+        background: null,
+        created_at: '2026-12-04T10:00:00Z',
+        updated_at: '2026-12-04T10:00:00Z',
+      },
+    ]
+
+    try {
+      const { onClose } = setup({ isAdmin: true, settingsTab: 'plugins' })
+      expect(screen.getAllByRole('button', { name: /Back/ })).toHaveLength(1)
+
+      await user.click(screen.getByRole('button', { name: 'Manage healthcheck' }))
+      const backButtons = screen.getAllByRole('button', { name: /Back/ })
+      expect(backButtons).toHaveLength(1)
+      expect(backButtons[0]).toHaveTextContent('Back')
+      expect(backButtons[0]).toHaveAttribute('title', 'Back to plugins')
+
+      await user.click(backButtons[0])
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Manage healthcheck' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+    } finally {
+      pluginsState.installations = []
+      pluginsState.store = null
     }
   })
 })

@@ -10,7 +10,11 @@ import type {
 } from '@/lib/models/types'
 import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import type { IndexTree } from '@/lib/models/workspace/indexTree'
-import type { AutomationsRoute, SettingsTab } from '@/lib/navigation/router'
+import type {
+  AutomationsRoute,
+  PluginsRoute,
+  SettingsTab,
+} from '@/lib/navigation/router'
 
 /**
  * Reactive page inputs consumed by `core/offline.svelte.ts` to track
@@ -54,7 +58,9 @@ export interface CoreLifecycleHooks {
   onSessionClear: () => void
   isSettingsOpen: () => boolean
   getSettingsTab: () => SettingsTab
-  openSettings: (tab: SettingsTab) => void
+  getPluginsRoute: () => PluginsRoute | null
+  getSettingsBreadcrumbs: () => ReadonlyArray<{ id: string; label: string }>
+  openSettings: (tab: SettingsTab, plugins?: PluginsRoute | null) => void
   closeSettings: () => void
   getUserDirectory: () => UserDirectoryEntry[]
   mergeKnownActivityPeople: (
@@ -111,6 +117,8 @@ const DEFAULT_CORE_LIFECYCLE: CoreLifecycleHooks = {
   onSessionClear: () => {},
   isSettingsOpen: () => false,
   getSettingsTab: () => 'user',
+  getPluginsRoute: () => null,
+  getSettingsBreadcrumbs: () => [],
   openSettings: () => {},
   closeSettings: () => {},
   getUserDirectory: () => [],

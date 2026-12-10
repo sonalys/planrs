@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use planrs_automation::dsl::Type;
-use planrs_automation::plugins::{PluginFunction, PluginFunctionKind};
+use planrs_automation::plugins::{PluginFunction, PluginFunctionKind, PluginTrigger};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -66,6 +66,7 @@ pub struct CompatibilityReport {
 pub struct InstalledSnapshot<'a> {
     pub manifest: &'a Manifest,
     pub functions: &'a [PluginFunction],
+    pub triggers: &'a [PluginTrigger],
     pub settings: &'a Map<String, Value>,
     pub secret_keys: &'a BTreeSet<String>,
     pub grants: &'a [Grant],
@@ -77,11 +78,12 @@ pub struct InstalledSnapshot<'a> {
 pub struct CandidateSnapshot<'a> {
     pub manifest: &'a Manifest,
     pub functions: &'a [PluginFunction],
+    pub triggers: &'a [PluginTrigger],
 }
 
 /// Compares an existing installation against a candidate version's manifest
 /// and exported API, classifying breaking changes, warnings, and additive
-/// changes (`FR-PLUGIN-083`, `FR-PLUGIN-085`).
+/// changes (`FR-PLUGIN-083`, `FR-PLUGIN-085`, `FR-PLUGIN-093`).
 #[must_use]
 pub fn diff_installation(
     current: InstalledSnapshot<'_>,
@@ -95,6 +97,7 @@ pub fn diff_installation(
     check_host(current.manifest, next.manifest, &mut changes);
     check_capabilities(current, next, &mut changes);
     check_functions(current.functions, next.functions, &mut changes);
+    check_triggers(current.triggers, next.triggers, &mut changes);
     check_config(current, next.manifest, &mut changes);
     check_sandbox(current, next.manifest, &mut changes);
 
@@ -187,12 +190,12 @@ fn check_capabilities(
 ) {
     let cur_caps: BTreeSet<String> = current
         .manifest
-        .effective_capabilities(!current.functions.is_empty())
+        .effective_capabilities_for(!current.functions.is_empty(), !current.triggers.is_empty())
         .into_iter()
         .collect();
     let next_caps: BTreeSet<String> = next
         .manifest
-        .effective_capabilities(!next.functions.is_empty())
+        .effective_capabilities_for(!next.functions.is_empty(), !next.triggers.is_empty())
         .into_iter()
         .collect();
     for removed in cur_caps.difference(&next_caps) {
@@ -314,6 +317,200 @@ fn check_functions(
                 "function_added",
                 Some(next_fn.name.clone()),
                 format!("Added function `{}`.", next_fn.name),
+            );
+        }
+    }
+}
+
+fn check_triggers(
+    current: &[PluginTrigger],
+    next: &[PluginTrigger],
+    out: &mut Vec<CompatibilityChange>,
+) {
+    let next_by_name: BTreeMap<&str, &PluginTrigger> = next
+        .iter()
+        .map(|trigger| (trigger.name.as_str(), trigger))
+        .collect();
+    let cur_by_name: BTreeMap<&str, &PluginTrigger> = current
+        .iter()
+        .map(|trigger| (trigger.name.as_str(), trigger))
+        .collect();
+
+    for cur_trigger in current {
+        let Some(next_trigger) = next_by_name.get(cur_trigger.name.as_str()).copied() else {
+            push(
+                out,
+                ChangeSeverity::Breaking,
+                ChangeCategory::Api,
+                "trigger_removed",
+                Some(cur_trigger.name.clone()),
+                format!(
+                    "Removed trigger `{}`. Automations listening to it will stop firing.",
+                    cur_trigger.name
+                ),
+            );
+            continue;
+        };
+        // Input parameters of a trigger are part of every subscribed automation
+        // header (`FR-PLUGIN-093`, `FR-PLUGIN-099`), so changing arity or
+        // narrowing/replacing a parameter type breaks existing automations.
+        let cur_len = cur_trigger.params.len();
+        let next_len = next_trigger.params.len();
+        if next_len > cur_len {
+            for added in &next_trigger.params[cur_len..] {
+                push(
+                    out,
+                    ChangeSeverity::Breaking,
+                    ChangeCategory::Api,
+                    "trigger_param_added",
+                    Some(format!("{}.{}", cur_trigger.name, added.name)),
+                    format!(
+                        "Trigger `{}` added required input parameter `{}` ({}).",
+                        cur_trigger.name,
+                        added.name,
+                        added.ty.name()
+                    ),
+                );
+            }
+        } else if next_len < cur_len {
+            for removed in &cur_trigger.params[next_len..] {
+                push(
+                    out,
+                    ChangeSeverity::Breaking,
+                    ChangeCategory::Api,
+                    "trigger_param_removed",
+                    Some(format!("{}.{}", cur_trigger.name, removed.name)),
+                    format!(
+                        "Trigger `{}` removed input parameter `{}`.",
+                        cur_trigger.name, removed.name
+                    ),
+                );
+            }
+        }
+        for (old_param, new_param) in cur_trigger.params.iter().zip(&next_trigger.params) {
+            if !param_type_compatible(&old_param.ty, &new_param.ty) {
+                push(
+                    out,
+                    ChangeSeverity::Breaking,
+                    ChangeCategory::Api,
+                    "trigger_param_type_changed",
+                    Some(format!("{}.{}", cur_trigger.name, old_param.name)),
+                    format!(
+                        "Input parameter `{}` of trigger `{}` changed from {} to {}.",
+                        old_param.name,
+                        cur_trigger.name,
+                        old_param.ty.name(),
+                        new_param.ty.name()
+                    ),
+                );
+            }
+        }
+        diff_trigger_payload(
+            &cur_trigger.name,
+            "",
+            &cur_trigger.payload,
+            &next_trigger.payload,
+            out,
+        );
+    }
+
+    for next_trigger in next {
+        if !cur_by_name.contains_key(next_trigger.name.as_str()) {
+            push(
+                out,
+                ChangeSeverity::Info,
+                ChangeCategory::Api,
+                "trigger_added",
+                Some(next_trigger.name.clone()),
+                format!("Added trigger `{}`.", next_trigger.name),
+            );
+        }
+    }
+}
+
+/// Compares a trigger payload type covariantly (`FR-PLUGIN-093`): removing or
+/// incompatibly changing a field breaks automations reading `trigger.<field>`.
+fn diff_trigger_payload(
+    trigger: &str,
+    path: &str,
+    old: &Type,
+    new: &Type,
+    out: &mut Vec<CompatibilityChange>,
+) {
+    if old == new {
+        return;
+    }
+    match (old, new) {
+        (Type::Record { fields: old_fields }, Type::Record { fields: new_fields }) => {
+            for (field, old_ty) in old_fields {
+                let field_path = if path.is_empty() {
+                    field.clone()
+                } else {
+                    format!("{path}.{field}")
+                };
+                match new_fields.get(field) {
+                    None => push(
+                        out,
+                        ChangeSeverity::Breaking,
+                        ChangeCategory::Api,
+                        "trigger_field_removed",
+                        Some(format!("{trigger}.{field_path}")),
+                        format!("Trigger `{trigger}` removed payload field `{field_path}`."),
+                    ),
+                    Some(new_ty) => {
+                        diff_trigger_payload(trigger, &field_path, old_ty, new_ty, out);
+                    }
+                }
+            }
+            for (field, new_ty) in new_fields {
+                if !old_fields.contains_key(field) {
+                    let field_path = if path.is_empty() {
+                        field.clone()
+                    } else {
+                        format!("{path}.{field}")
+                    };
+                    push(
+                        out,
+                        ChangeSeverity::Info,
+                        ChangeCategory::Api,
+                        "trigger_field_added",
+                        Some(format!("{trigger}.{field_path}")),
+                        format!(
+                            "Trigger `{trigger}` added payload field `{field_path}` ({}).",
+                            new_ty.name()
+                        ),
+                    );
+                }
+            }
+        }
+        (
+            Type::List {
+                item: Some(old_item),
+            },
+            Type::List {
+                item: Some(new_item),
+            },
+        ) => {
+            diff_trigger_payload(trigger, path, old_item, new_item, out);
+        }
+        _ => {
+            let subject = if path.is_empty() {
+                trigger.to_owned()
+            } else {
+                format!("{trigger}.{path}")
+            };
+            let target = if path.is_empty() {
+                format!("Payload of trigger `{trigger}`")
+            } else {
+                format!("Payload field `{path}` of trigger `{trigger}`")
+            };
+            push(
+                out,
+                ChangeSeverity::Breaking,
+                ChangeCategory::Api,
+                "trigger_type_changed",
+                Some(subject),
+                format!("{target} changed from {} to {}.", old.name(), new.name()),
             );
         }
     }
@@ -664,5 +861,64 @@ fn check_sandbox(
                 next_limits.storage_bytes, current.limits.storage_bytes
             ),
         );
+    }
+    match (
+        &current.manifest.sandbox.background,
+        &next.sandbox.background,
+    ) {
+        (None, Some(bg)) => push(
+            out,
+            ChangeSeverity::Breaking,
+            ChangeCategory::Sandbox,
+            "background_added",
+            Some("background".to_owned()),
+            format!(
+                "Adds a persistent server-side background activity: {}",
+                bg.summary.trim()
+            ),
+        ),
+        (Some(_), None) => push(
+            out,
+            ChangeSeverity::Breaking,
+            ChangeCategory::Sandbox,
+            "background_removed",
+            Some("background".to_owned()),
+            "Removes its persistent background activity.".to_owned(),
+        ),
+        (Some(_), Some(_)) => {
+            if next_limits.background_requests_per_minute
+                > current.limits.background_requests_per_minute
+            {
+                push(
+                    out,
+                    ChangeSeverity::Warning,
+                    ChangeCategory::Sandbox,
+                    "limit_increase_requested",
+                    Some("background_requests_per_minute".to_owned()),
+                    format!(
+                        "Requests more background web requests per minute ({} vs current {}).",
+                        next_limits.background_requests_per_minute,
+                        current.limits.background_requests_per_minute
+                    ),
+                );
+            }
+            if next_limits.background_events_per_minute
+                > current.limits.background_events_per_minute
+            {
+                push(
+                    out,
+                    ChangeSeverity::Warning,
+                    ChangeCategory::Sandbox,
+                    "limit_increase_requested",
+                    Some("background_events_per_minute".to_owned()),
+                    format!(
+                        "Requests more background trigger events per minute ({} vs current {}).",
+                        next_limits.background_events_per_minute,
+                        current.limits.background_events_per_minute
+                    ),
+                );
+            }
+        }
+        (None, None) => {}
     }
 }

@@ -415,6 +415,7 @@ const SAMPLE_CATALOG: PluginCatalog = {
           returns: { type: 'nothing' },
         },
       ],
+      triggers: [],
     },
     {
       alias: 'weather',
@@ -435,6 +436,7 @@ const SAMPLE_CATALOG: PluginCatalog = {
           },
         },
       ],
+      triggers: [],
     },
   ],
 }
@@ -2121,6 +2123,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
               returns: { type: 'boolean' },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -3311,6 +3314,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
               returns: { type: 'boolean' },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -4842,6 +4846,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
             },
           },
         ],
+        triggers: [],
       },
     ],
   }
@@ -5873,6 +5878,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
               },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -7076,5 +7082,428 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       compileFlowWithMap({ ...g, concurrency: 'abort_previous' }, values).draft
         .concurrency,
     ).toBe('abort_previous')
+  })
+
+  // FR-AUTO-278, FR-AUTO-279, FR-AUTO-133 (DR-0093): Plugin trigger ports,
+  // payload pills, downstream-only scoping, and server-branch plugin call allowance.
+  it('exposes typed plugin trigger payload ports, scopes payload wires downstream only, and permits plugin calls on plugin-triggered branches', () => {
+    const values = sampleValues()
+    const hcCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'healthcheck',
+          name: 'Healthcheck Monitor',
+          functions: [
+            {
+              name: 'latest',
+              wit_name: 'latest',
+              kind: 'query',
+              params: [{ name: 'target', type: { type: 'string' } }],
+              returns: { type: 'boolean' },
+            },
+          ],
+          triggers: [
+            {
+              name: 'health_changed',
+              wit_name: 'health-changed',
+              about: 'Fires when an endpoint changes health status.',
+              params: [],
+              payload: {
+                type: 'record',
+                fields: {
+                  target: { type: 'string' },
+                  healthy: { type: 'boolean' },
+                },
+              },
+            },
+          ],
+        },
+        {
+          alias: 'slack',
+          name: 'Slack',
+          functions: [
+            {
+              name: 'post',
+              wit_name: 'post',
+              kind: 'command',
+              params: [{ name: 'text', type: { type: 'string' } }],
+              returns: { type: 'string' },
+            },
+          ],
+          triggers: [],
+        },
+      ],
+    }
+
+    let g = createEmptyFlowGraph('plugin-trig-ports', 'rules')
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'plugin_trigger',
+                  pluginAlias: 'healthcheck',
+                  triggerName: 'health_changed',
+                },
+              ],
+            }
+          : n,
+      values,
+      hcCatalog,
+    )
+
+    // 1. Trigger node exposes `When` (`bool`) + `trigger` payload + typed record field ports
+    const trigPorts = computeNodePorts(g.nodes.n1, g, values, hcCatalog)
+    expect(trigPorts.map((p) => `${p.id}:${p.kind}:${p.label}`)).toEqual([
+      'out:bool:When',
+      'payload:data:trigger',
+      'field_out:target:data:target',
+      'field_out:healthy:data:healthy',
+    ])
+
+    // 2. Plugin Calls & Queries are allowed on a plugin-triggered branch (FR-AUTO-133)
+    expect(
+      canAddNodeKind(g, 'call', { afterNodeId: 'n1', catalog: hcCatalog }).allowed,
+    ).toBe(true)
+    expect(
+      canAddNodeKind(g, 'plugin_query', { afterNodeId: 'n1', catalog: hcCatalog })
+        .allowed,
+    ).toBe(true)
+
+    // 3. Wiring `field_out:healthy` -> Condition `left` auto-wires `n1:out -> cond:gate`
+    const cond1 = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
+    g = connectPorts(
+      cond1.graph,
+      'n1',
+      'field_out:healthy',
+      cond1.nodeId,
+      'left',
+      values,
+      hcCatalog,
+    )
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === 'n1' &&
+          e.fromPortId === 'out' &&
+          e.toNodeId === cond1.nodeId &&
+          e.toPortId === 'gate',
+      ),
+    ).toBe(true)
+
+    // Data pills downstream of `n1` include `trigger`, `trigger.target`, `trigger.healthy`
+    const downstreamPills = availableDataPills(g, cond1.nodeId, values, hcCatalog)
+    expect(downstreamPills.map((p) => p.label)).toEqual(
+      expect.arrayContaining(['trigger', 'trigger.target', 'trigger.healthy']),
+    )
+
+    // 4. FR-AUTO-279: Another trigger's branch CANNOT wire `n1`'s payload ports
+    const otherTrig = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_STATUS },
+            event: 'changed',
+          },
+        ],
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    const otherCond = must(
+      addNode(otherTrig.graph, 'condition', {
+        afterNodeId: otherTrig.nodeId,
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    const crossCheck = canConnectPorts(
+      otherCond.graph,
+      'n1',
+      'field_out:healthy',
+      otherCond.nodeId,
+      'left',
+      values,
+      hcCatalog,
+    )
+    expect(crossCheck.ok).toBe(false)
+    if (!crossCheck.ok) {
+      expect(crossCheck.reason).toMatch(/downstream of this plugin trigger/i)
+    }
+
+    // Data pills on the other trigger's branch do NOT expose `n1`'s trigger payload
+    const otherPills = availableDataPills(
+      otherCond.graph,
+      otherCond.nodeId,
+      values,
+      hcCatalog,
+    )
+    expect(otherPills.some((p) => p.ref.kind === 'trigger_payload')).toBe(false)
+  })
+
+  // FR-AUTO-280: Parameterized plugin triggers expose left-hand `arg:0..N` input
+  // ports, enforce pure literal/own-page input constraints, offer wire-drop
+  // creation under the plugin's section, and tidy cleanly left-to-right.
+  it('exposes arg input ports, enforces input restrictions, supports wire-drop, and tidies parameterized plugin triggers (FR-AUTO-280)', () => {
+    const values = sampleValues()
+    const hcCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'healthcheck',
+          name: 'Healthcheck Monitor',
+          functions: [
+            {
+              name: 'check_now',
+              wit_name: 'check-now',
+              kind: 'query',
+              about: 'Probe a URL immediately',
+              params: [{ name: 'target', type: { type: 'url' } }],
+              returns: { type: 'string' },
+            },
+          ],
+          triggers: [
+            {
+              name: 'health_changed',
+              wit_name: 'health-changed',
+              about: 'Fires when a monitored endpoint changes health.',
+              params: [
+                {
+                  name: 'target',
+                  type: { type: 'url' },
+                  about: 'Endpoint URL to monitor.',
+                },
+              ],
+              payload: {
+                type: 'record',
+                fields: {
+                  target: { type: 'url' },
+                  healthy: { type: 'boolean' },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    // 1. Adding a parameterized plugin trigger pre-seeds `args` and exposes `arg:0` input port
+    let g = createEmptyFlowGraph('param-trig', 'rules')
+    const addedTrig = must(
+      addNode(g, 'trigger', {
+        pluginAlias: 'healthcheck',
+        triggerName: 'health_changed',
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    g = addedTrig.graph
+    const trigId = addedTrig.nodeId
+    const trigNode = g.nodes[trigId]
+    expect(trigNode.kind === 'trigger' && trigNode.events[0]).toEqual({
+      kind: 'plugin_trigger',
+      pluginAlias: 'healthcheck',
+      triggerName: 'health_changed',
+      args: [{ kind: 'empty' }],
+    })
+
+    const ports = computeNodePorts(trigNode, g, values, hcCatalog)
+    expect(ports.map((p) => `${p.id}:${p.side}:${p.kind}:${p.label}`)).toEqual([
+      'arg:0:in:data:target',
+      'out:out:bool:When',
+      'payload:out:data:trigger',
+      'field_out:target:out:data:target',
+      'field_out:healthy:out:data:healthy',
+    ])
+
+    // 2. Empty required input is flagged by live diagnostics
+    const emptyProbs = graphProblems(g, values, hcCatalog).filter(
+      (p) => p.nodeId === trigId,
+    )
+    expect(emptyProbs.some((p) => /target/i.test(p.message))).toBe(true)
+
+    // 3. Forbidden upstream sources (clock, plugin_query, wrong type, other-page ref) are refused
+    const clockRes = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'clock', which: 'now' },
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    const clockCheck = canConnectPorts(
+      clockRes.graph,
+      clockRes.nodeId,
+      'out',
+      trigId,
+      'arg:0',
+      values,
+      hcCatalog,
+    )
+    expect(clockCheck.ok).toBe(false)
+
+    const pqRes = must(
+      addNode(clockRes.graph, 'plugin_query', {
+        pluginAlias: 'healthcheck',
+        functionName: 'check_now',
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    const pqCheck = canConnectPorts(
+      pqRes.graph,
+      pqRes.nodeId,
+      'out',
+      trigId,
+      'arg:0',
+      values,
+      hcCatalog,
+    )
+    expect(pqCheck.ok).toBe(false)
+
+    const numRes = must(
+      addNode(pqRes.graph, 'value_source', {
+        value: { kind: 'literal', valueType: 'integer', value: 42 },
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    const numCheck = canConnectPorts(
+      numRes.graph,
+      numRes.nodeId,
+      'out',
+      trigId,
+      'arg:0',
+      values,
+      hcCatalog,
+    )
+    expect(numCheck.ok).toBe(false)
+
+    // Plain `string` literal is refused for `url`-typed trigger input
+    const plainStrRes = must(
+      addNode(g, 'value_source', {
+        value: { kind: 'literal', valueType: 'string', value: 'hello' },
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    expect(
+      canConnectPorts(
+        plainStrRes.graph,
+        plainStrRes.nodeId,
+        'out',
+        trigId,
+        'arg:0',
+        values,
+        hcCatalog,
+      ).ok,
+    ).toBe(false)
+
+    // 4. Compatible `url` literal Value connects cleanly and clears the missing-arg diagnostic
+    const createOpts = valueCreateOptionsForPort(
+      g,
+      trigId,
+      'arg:0',
+      values,
+      hcCatalog,
+    )
+    expect(createOpts.map((o) => o.title)).toEqual(['New url value'])
+    const urlRes = must(
+      addNode(g, 'value_source', {
+        value: {
+          kind: 'literal',
+          valueType: 'url',
+          value: 'https://example.com/health',
+        },
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    expect(
+      canConnectPorts(
+        urlRes.graph,
+        urlRes.nodeId,
+        'out',
+        trigId,
+        'arg:0',
+        values,
+        hcCatalog,
+      ).ok,
+    ).toBe(true)
+    g = connectPorts(
+      urlRes.graph,
+      urlRes.nodeId,
+      'out',
+      trigId,
+      'arg:0',
+      values,
+      hcCatalog,
+    )
+    expect(
+      graphProblems(g, values, hcCatalog).filter((p) => p.nodeId === trigId),
+    ).toEqual([])
+
+    // 5. Wire-drop from a string Value offers `healthcheck.health_changed(target)` under `Healthcheck Monitor` section
+    const dropSteps = droppableStepsForPort(
+      urlRes.graph,
+      urlRes.nodeId,
+      'out',
+      'out',
+      values,
+      hcCatalog,
+    )
+    const trigDrop = dropSteps.find(
+      (s) =>
+        s.kind === 'trigger' &&
+        s.pluginAlias === 'healthcheck' &&
+        s.triggerName === 'health_changed',
+    )
+    expect(trigDrop).toBeDefined()
+    expect(trigDrop?.section).toBe('Healthcheck Monitor')
+    const created = must(
+      createNodeFromWireDrop(
+        urlRes.graph,
+        urlRes.nodeId,
+        'out',
+        'out',
+        must(trigDrop),
+        { x: 400, y: 120 },
+        values,
+        hcCatalog,
+      ),
+    )
+    expect(
+      created.graph.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === urlRes.nodeId &&
+          e.fromPortId === 'out' &&
+          e.toNodeId === created.nodeId &&
+          e.toPortId === 'arg:0',
+      ),
+    ).toBe(true)
+
+    // 6. Tidy layout places upstream Value to the left of the parameterized Trigger
+    const cond = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
+    g = connectPorts(
+      cond.graph,
+      trigId,
+      'field_out:healthy',
+      cond.nodeId,
+      'left',
+      values,
+      hcCatalog,
+    )
+    const tidied = tidyFlowLayout(g, values, hcCatalog)
+    expect(tidied.nodes[urlRes.nodeId].pos.x).toBeLessThan(
+      tidied.nodes[trigId].pos.x,
+    )
+    expect(tidied.nodes[trigId].pos.x).toBeLessThan(
+      tidied.nodes[cond.nodeId].pos.x,
+    )
   })
 })

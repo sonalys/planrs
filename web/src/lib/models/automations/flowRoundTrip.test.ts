@@ -1601,6 +1601,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
               },
             },
           ],
+          triggers: [],
         },
         {
           alias: 'slack',
@@ -1621,6 +1622,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
               },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -3630,6 +3632,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
               },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -4623,6 +4626,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
               },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -5566,6 +5570,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
               },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -6330,5 +6335,569 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       propertiesById(page).map((p) => [p.name, p.value]),
     )
     expect(afterAllProps.OpenCount).toEqual({ type: 'integer', value: 2 })
+  })
+
+  // FR-AUTO-275, FR-AUTO-278, FR-AUTO-279, FR-AUTO-133 (DR-0093):
+  // Visual plugin trigger (`healthcheck.health_changed -> condition -> action + plugin call`)
+  // compiles cleanly, passes WASM `analyzeAutomation`, and round-trips losslessly
+  // both via `draft.flow` and via legacy shape-2 rules hydration!
+  it('compiles, validates in WASM, and round-trips a healthcheck plugin trigger flow (Healthiness change -> condition -> action)', () => {
+    const page = new WasmCrdtDocument()
+    const DOC = '0190a000-0000-7000-8000-00000000f092'
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Run', { type: 'string', value: 'ok' })
+    const props = Object.fromEntries(
+      propertiesById(page).map((p) => [p.name, p.id]),
+    )
+    const values: ExpressionValues = {
+      variables: [
+        {
+          key: 'v_run',
+          label: 'Run',
+          description: 'Run',
+          path: ['Properties'],
+          name: 'Run',
+          handle: { kind: 'property', name: 'Run', type: 'string' },
+        },
+      ],
+      values: [
+        {
+          node: 'value',
+          name: 'Run',
+          path: ['Properties', 'Run'],
+          type: 'string',
+          key: 'v_run',
+          attrs: { doc: DOC, property: props.Run },
+        },
+      ],
+      columns: [],
+    }
+    const hcCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'healthcheck',
+          name: 'Healthcheck Monitor',
+          summary: 'Monitors HTTP endpoints',
+          functions: [
+            {
+              name: 'latest',
+              wit_name: 'latest',
+              kind: 'query',
+              params: [{ name: 'target', type: { type: 'string' } }],
+              returns: { type: 'boolean' },
+            },
+          ],
+          triggers: [
+            {
+              name: 'health_changed',
+              wit_name: 'health-changed',
+              about: 'Fires when an endpoint changes health status.',
+              params: [],
+              payload: {
+                type: 'record',
+                fields: {
+                  target: { type: 'string' },
+                  healthy: { type: 'boolean' },
+                  status_code: { type: 'integer' },
+                  error: { type: 'string' },
+                },
+              },
+              fields: {
+                target: 'Monitored endpoint URL',
+                healthy: 'Whether the endpoint is now healthy',
+              },
+            },
+          ],
+        },
+        {
+          alias: 'slack',
+          name: 'Slack',
+          functions: [
+            {
+              name: 'post',
+              wit_name: 'post',
+              kind: 'command',
+              params: [{ name: 'text', type: { type: 'string' } }],
+              returns: { type: 'string' },
+            },
+          ],
+          triggers: [],
+        },
+      ],
+    }
+
+    setPluginCatalog(JSON.stringify(hcCatalog))
+    try {
+      let g = createEmptyFlowGraph('hc-trigger-flow', 'rules')
+      g = { ...g, name: 'Health Alert' }
+      g = updateNode(
+        g,
+        'n1',
+        (n) =>
+          n.kind === 'trigger'
+            ? {
+                ...n,
+                events: [
+                  {
+                    kind: 'plugin_trigger',
+                    pluginAlias: 'healthcheck',
+                    triggerName: 'health_changed',
+                  },
+                ],
+              }
+            : n,
+        values,
+        hcCatalog,
+      )
+
+      // Condition: trigger.healthy == false
+      const condAdded = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
+      // Wiring `field_out:healthy -> left` automatically connects `n1:out -> cond:gate`!
+      g = connectPorts(
+        condAdded.graph,
+        'n1',
+        'field_out:healthy',
+        condAdded.nodeId,
+        'left',
+        values,
+        hcCatalog,
+      )
+      g = updateNode(
+        g,
+        condAdded.nodeId,
+        (n) =>
+          n.kind === 'condition' && n.row.kind === 'compare'
+            ? {
+                ...n,
+                row: {
+                  ...n.row,
+                  operator: 'eq',
+                  right: { kind: 'literal', valueType: 'boolean', value: false },
+                },
+              }
+            : n,
+        values,
+        hcCatalog,
+      )
+
+      // Action 1: Set #Status = trigger.target
+      const setStatus = must(
+        addNode(g, 'value_source', {
+          ref: { kind: 'page_value', attrs: { doc: DOC, property: props.Run } },
+          values,
+          catalog: hcCatalog,
+        }),
+      )
+      g = connectPorts(
+        setStatus.graph,
+        condAdded.nodeId,
+        'out',
+        setStatus.nodeId,
+        'gate',
+        values,
+        hcCatalog,
+      )
+      g = connectPorts(
+        g,
+        'n1',
+        'field_out:target',
+        setStatus.nodeId,
+        'set',
+        values,
+        hcCatalog,
+      )
+
+      // Action 2: Plugin Call `slack.post(trigger.target)` allowed on plugin-triggered branch (FR-AUTO-133)
+      const callAdded = must(
+        addNode(g, 'call', {
+          afterNodeId: setStatus.nodeId,
+          pluginAlias: 'slack',
+          functionName: 'post',
+          values,
+          catalog: hcCatalog,
+        }),
+      )
+      g = connectPorts(
+        callAdded.graph,
+        'n1',
+        'field_out:target',
+        callAdded.nodeId,
+        'arg:0',
+        values,
+        hcCatalog,
+      )
+
+      expect(graphProblems(g, values, hcCatalog)).toEqual([])
+
+      const compiled = compileFlowToRules(g, values, hcCatalog)
+      expect(compiled.rules).toHaveLength(1)
+      expect(compiled.rules[0]?.on).toBe(
+        '<expression v="1">healthcheck.health_changed</expression>',
+      )
+      expect(compiled.rules[0]?.if).toEqual([
+        '<expression v="1">trigger.healthy == false</expression>',
+      ])
+      expect(compiled.rules[0]?.actions).toHaveLength(2)
+
+      // Rust WASM `analyzeAutomation` accepts the compiled automation with 0 problems
+      const stored = automationFromRulesDraft(compiled)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(stored), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      const report = JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(stored),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(automationLabels(handles)),
+          '[]',
+        ),
+      ) as AutomationReport
+      expect(report.problems).toEqual([])
+      expect(report.analysis?.needs_server).toBe(true)
+
+      // Lossless hydration via `draft.flow` AND legacy shape-2 hydration (without `draft.flow`)
+      const fromFlow = hydrateFlowGraph(compiled, values, [], hcCatalog)
+      expect(compileFlowToRules(fromFlow, values, hcCatalog).rules).toEqual(
+        compiled.rules,
+      )
+
+      const fromRules = hydrateFlowGraph(
+        { ...compiled, flow: undefined },
+        values,
+        [],
+        hcCatalog,
+      )
+      const hydratedTrig = must(
+        Object.values(fromRules.nodes).find((n) => n.kind === 'trigger'),
+      )
+      expect(
+        hydratedTrig.kind === 'trigger' ? hydratedTrig.events : [],
+      ).toEqual([
+        {
+          kind: 'plugin_trigger',
+          pluginAlias: 'healthcheck',
+          triggerName: 'health_changed',
+        },
+      ])
+      expect(
+        fromRules.edges.some(
+          (e) =>
+            e.kind === 'data' &&
+            e.fromNodeId === hydratedTrig.id &&
+            e.fromPortId === 'field_out:healthy',
+        ),
+      ).toBe(true)
+      expect(compileFlowToRules(fromRules, values, hcCatalog).rules).toEqual(
+        compiled.rules,
+      )
+    } finally {
+      setPluginCatalog('{"plugins":[]}')
+    }
+  })
+
+  // FR-AUTO-280: Parameterized plugin triggers compile both wired Value blocks
+  // (literal URL or own-page property) and inline args into `<alias>.<trigger>(...)`,
+  // pass real Rust WASM analysis, and round-trip losslessly.
+  it('compiles, WASM-analyzes, and round-trips parameterized plugin triggers with wired and inline target inputs (FR-AUTO-280)', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'ServiceURL', {
+      type: 'url',
+      value: { href: 'https://api.example.com/health' },
+    })
+    writePageProperty(page, DOC, 'Run', { type: 'string', value: '' })
+    const props = Object.fromEntries(
+      propertiesById(page).map((p) => [p.name, p.id]),
+    )
+
+    const values: ExpressionValues = {
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: props.ServiceURL },
+          name: 'ServiceURL',
+          path: ['Properties'],
+          type: 'url',
+          key: 'prop:service_url',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: props.Run },
+          name: 'Run',
+          path: ['Properties'],
+          type: 'string',
+          key: 'prop:run',
+        },
+      ],
+      columns: [],
+      variables: [
+        {
+          key: 'prop:service_url',
+          label: 'ServiceURL',
+          description: 'ServiceURL',
+          path: ['Properties'],
+          name: 'ServiceURL',
+          handle: { kind: 'property', name: 'ServiceURL', type: 'url' },
+        },
+        {
+          key: 'prop:run',
+          label: 'Run',
+          description: 'Run',
+          path: ['Properties'],
+          name: 'Run',
+          handle: { kind: 'property', name: 'Run', type: 'string' },
+        },
+      ],
+    }
+
+    const hcCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'healthcheck',
+          name: 'Healthcheck Monitor',
+          summary: 'Monitors HTTP endpoints',
+          functions: [],
+          triggers: [
+            {
+              name: 'health_changed',
+              wit_name: 'health-changed',
+              about: 'Fires when a monitored endpoint changes health status.',
+              params: [
+                {
+                  name: 'target',
+                  type: { type: 'url' },
+                  about: 'Endpoint URL to monitor.',
+                },
+              ],
+              payload: {
+                type: 'record',
+                fields: {
+                  target: { type: 'url' },
+                  healthy: { type: 'boolean' },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    setPluginCatalog(JSON.stringify(hcCatalog))
+    try {
+      // Case A: Wired own-page property `#ServiceURL` -> `healthcheck.health_changed(target)`
+      let g = createEmptyFlowGraph('hc-param-flow', 'rules')
+      g = { ...g, name: 'Healthcheck Parameterized' }
+      g = updateNode(
+        g,
+        'n1',
+        (n) =>
+          n.kind === 'trigger'
+            ? {
+                ...n,
+                events: [
+                  {
+                    kind: 'plugin_trigger',
+                    pluginAlias: 'healthcheck',
+                    triggerName: 'health_changed',
+                    args: [{ kind: 'empty' }],
+                  },
+                ],
+              }
+            : n,
+        values,
+        hcCatalog,
+      )
+      const urlNode = must(
+        addNode(g, 'value_source', {
+          ref: { kind: 'page_value', attrs: { doc: DOC, property: props.ServiceURL } },
+          values,
+          catalog: hcCatalog,
+        }),
+      )
+      g = connectPorts(
+        urlNode.graph,
+        urlNode.nodeId,
+        'out',
+        'n1',
+        'arg:0',
+        values,
+        hcCatalog,
+      )
+
+      const cond = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
+      g = connectPorts(
+        cond.graph,
+        'n1',
+        'field_out:healthy',
+        cond.nodeId,
+        'left',
+        values,
+        hcCatalog,
+      )
+      g = updateNode(
+        g,
+        cond.nodeId,
+        (n) =>
+          n.kind === 'condition' && n.row.kind === 'compare'
+            ? {
+                ...n,
+                row: {
+                  ...n.row,
+                  operator: 'eq',
+                  right: { kind: 'literal', valueType: 'boolean', value: false },
+                },
+              }
+            : n,
+        values,
+        hcCatalog,
+      )
+
+      const setUrl = must(
+        addNode(g, 'value_source', {
+          ref: { kind: 'page_value', attrs: { doc: DOC, property: props.ServiceURL } },
+          values,
+          catalog: hcCatalog,
+        }),
+      )
+      g = connectPorts(
+        setUrl.graph,
+        cond.nodeId,
+        'out',
+        setUrl.nodeId,
+        'gate',
+        values,
+        hcCatalog,
+      )
+      g = connectPorts(
+        g,
+        'n1',
+        'field_out:target',
+        setUrl.nodeId,
+        'set',
+        values,
+        hcCatalog,
+      )
+
+      expect(graphProblems(g, values, hcCatalog)).toEqual([])
+
+      const compiled = compileFlowToRules(g, values, hcCatalog)
+      expect(compiled.rules).toHaveLength(1)
+      expect(compiled.rules[0]?.on).toBe(
+        `<expression v="1">healthcheck.health_changed(<value doc="${DOC}" property="${props.ServiceURL}"/>)</expression>`,
+      )
+
+      const stored = automationFromRulesDraft(compiled)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(stored), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      const report = JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(stored),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(automationLabels(handles)),
+          '[]',
+        ),
+      ) as AutomationReport
+      expect(report.problems).toEqual([])
+      expect(report.analysis?.needs_server).toBe(true)
+
+      // Lossless hydration via `draft.flow` AND shape-2 rules hydration (without `draft.flow`)
+      const fromFlow = hydrateFlowGraph(compiled, values, [], hcCatalog)
+      expect(compileFlowToRules(fromFlow, values, hcCatalog).rules).toEqual(
+        compiled.rules,
+      )
+
+      const fromRules = hydrateFlowGraph(
+        { ...compiled, flow: undefined },
+        values,
+        [],
+        hcCatalog,
+      )
+      const hydratedTrig = must(
+        Object.values(fromRules.nodes).find((n) => n.kind === 'trigger'),
+      )
+      expect(
+        fromRules.edges.some(
+          (e) =>
+            e.kind === 'data' &&
+            e.toNodeId === hydratedTrig.id &&
+            e.toPortId === 'arg:0',
+        ),
+      ).toBe(true)
+      expect(compileFlowToRules(fromRules, values, hcCatalog).rules).toEqual(
+        compiled.rules,
+      )
+
+      // Case B: Inline literal URL arg compiles to `healthcheck.health_changed("https://example.com")`
+      let gInline = createEmptyFlowGraph('hc-inline-arg', 'rules')
+      gInline = updateNode(
+        gInline,
+        'n1',
+        (n) =>
+          n.kind === 'trigger'
+            ? {
+                ...n,
+                events: [
+                  {
+                    kind: 'plugin_trigger',
+                    pluginAlias: 'healthcheck',
+                    triggerName: 'health_changed',
+                    args: [
+                      {
+                        kind: 'literal',
+                        valueType: 'url',
+                        value: 'https://example.com',
+                      },
+                    ],
+                  },
+                ],
+              }
+            : n,
+        values,
+        hcCatalog,
+      )
+      const setInline = must(
+        addNode(gInline, 'value_source', {
+          ref: { kind: 'page_value', attrs: { doc: DOC, property: props.Run } },
+          values,
+          catalog: hcCatalog,
+        }),
+      )
+      gInline = connectPorts(
+        setInline.graph,
+        'n1',
+        'out',
+        setInline.nodeId,
+        'gate',
+        values,
+        hcCatalog,
+      )
+      gInline = connectPorts(
+        gInline,
+        'n1',
+        'field_out:target',
+        setInline.nodeId,
+        'set',
+        values,
+        hcCatalog,
+      )
+      const compiledInline = compileFlowToRules(gInline, values, hcCatalog)
+      expect(compiledInline.rules[0]?.on).toBe(
+        '<expression v="1">healthcheck.health_changed(&quot;https://example.com&quot;)</expression>',
+      )
+      const hydratedInline = hydrateFlowGraph(
+        { ...compiledInline, flow: undefined },
+        values,
+        [],
+        hcCatalog,
+      )
+      expect(
+        compileFlowToRules(hydratedInline, values, hcCatalog).rules,
+      ).toEqual(compiledInline.rules)
+    } finally {
+      setPluginCatalog('{"plugins":[]}')
+    }
   })
 })

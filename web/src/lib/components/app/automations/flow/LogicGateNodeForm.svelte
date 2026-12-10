@@ -7,6 +7,9 @@
 <script lang="ts">
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SegmentedControl, {
+    type SegmentedOption,
+  } from '@/lib/components/forms/SegmentedControl.svelte'
   import {
     type FlowGraph,
     incomingBoolEdges,
@@ -39,38 +42,22 @@
   }: Props = $props()
 
   const incomingEdges = $derived(incomingBoolEdges(graph, node.id))
+  const LOGIC_OP_OPTIONS: readonly SegmentedOption<LogicGateOp>[] = [
+    { value: 'and', label: 'Match All (AND)' },
+    { value: 'or', label: 'Match Any (OR)' },
+    { value: 'not', label: 'NOT' },
+  ]
 </script>
 
 <div class="flow-inspector-section">
-  <div class="flow-mode-tabs" role="group" aria-label="Logic gate operator">
-    <button
-      type="button"
-      class="flow-mode-tab"
-      aria-pressed={node.op === 'and' ? 'true' : 'false'}
-      {disabled}
-      onclick={() => onsetop('and')}
-    >
-      Match All (AND)
-    </button>
-    <button
-      type="button"
-      class="flow-mode-tab"
-      aria-pressed={node.op === 'or' ? 'true' : 'false'}
-      {disabled}
-      onclick={() => onsetop('or')}
-    >
-      Match Any (OR)
-    </button>
-    <button
-      type="button"
-      class="flow-mode-tab"
-      aria-pressed={node.op === 'not' ? 'true' : 'false'}
-      {disabled}
-      onclick={() => onsetop('not')}
-    >
-      NOT
-    </button>
-  </div>
+  <SegmentedControl
+    value={node.op}
+    options={LOGIC_OP_OPTIONS}
+    ariaLabel="Logic gate operator"
+    {disabled}
+    fullWidth
+    onchange={onsetop}
+  />
 
   {#if incomingEdges.length > 0}
     <div class="flow-field">

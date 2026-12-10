@@ -507,7 +507,7 @@ fn is_color(text: &str) -> bool {
         })
 }
 
-fn is_link(text: &str) -> bool {
+pub(crate) fn is_link(text: &str) -> bool {
     text.starts_with("https://") || text.starts_with("http://")
 }
 

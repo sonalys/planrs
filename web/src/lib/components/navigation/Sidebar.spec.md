@@ -191,6 +191,9 @@ for the folder dialog actions.
 - **FR-SIDEBAR-086** The sidebar trash toggle, user row avatar, and footer
   menu actions shall share a uniform leading icon slot so the avatar center,
   menu icon centers, and row labels align vertically.
+- **FR-SIDEBAR-087** The sidebar shall not render a standalone "New page"
+  action button above the search bar; page creation remains available from the
+  folder landing and context menus.
 
 ### Sync indicator
 
@@ -314,6 +317,8 @@ the server has not stored yet.
   app's styles and measures that the trash icon, user avatar, and footer action
   icons share the same horizontal center and that their labels align on the
   same left edge for both signed-in and guest views.
+- `FR-SIDEBAR-087` — `Sidebar.test.ts` asserts that the sidebar renders no
+  standalone "New page" button.
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

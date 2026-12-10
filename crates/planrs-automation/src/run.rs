@@ -31,18 +31,33 @@ pub enum Fired {
     /// The rules of an automation stored with rules a change starts, by
     /// their index, in order (DR-0071 decision 5, `FR-AUTO-171`).
     Rules { rules: Vec<usize> },
+    /// A plugin's persistent background activity emitted a typed trigger event
+    /// (`FR-AUTO-275`, `FR-AUTO-276`, `FR-AUTO-280`, DR-0093).
+    Plugin {
+        alias: String,
+        trigger: String,
+        /// Canonical JSON object of the emitted trigger's input parameters
+        /// (`"{}"` for 0-input triggers).
+        inputs_json: String,
+        payload: Value,
+    },
 }
 
 impl Fired {
     /// What expressions read as `trigger`: its kind, the path that fired,
-    /// and what was added and removed (empty for other kinds).
+    /// and what was added and removed (empty for other kinds), or the plugin
+    /// trigger's typed payload object.
     pub(crate) fn script_value(&self) -> Value {
+        if let Self::Plugin { payload, .. } = self {
+            return payload.clone();
+        }
         let (kind, handle, added, removed): (&str, &str, &[Value], &[Value]) = match self {
             Self::Changed { handle } => ("changed", handle, &[], &[]),
             Self::Added { handle, items } => ("added", handle, items, &[]),
             Self::Removed { handle, items } => ("removed", handle, &[], items),
             Self::Schedule => ("schedule", "", &[], &[]),
             Self::Rules { .. } => ("rules", "", &[], &[]),
+            Self::Plugin { .. } => unreachable!(),
         };
         json!({ "kind": kind, "handle": handle, "added": added, "removed": removed })
     }
@@ -355,7 +370,7 @@ pub fn fired_in(
                     }
                 })
             }
-            Trigger::Schedule(_) => None,
+            Trigger::Schedule(_) | Trigger::Plugin { .. } => None,
         }
     };
     if automation.rules.is_empty() {
@@ -608,7 +623,7 @@ pub fn run_in(
         Round::Needs { call, part } => Err(Failure::one(
             part,
             format!(
-                "{}: a plugin is called only by the server, on a schedule",
+                "{}: a plugin is called only by the server, on a schedule or plugin trigger",
                 call.name()
             ),
         )),

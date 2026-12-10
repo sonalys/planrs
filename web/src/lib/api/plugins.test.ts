@@ -151,4 +151,38 @@ describe('plugins API client', () => {
       acknowledge_breaking: true,
     })
   })
+
+  // FR-PLUGIN-090, FR-PLUGIN-097
+  it('reads declared triggers on inspect and posts background restart', async () => {
+    const trigger = {
+      name: 'health_changed',
+      wit_name: 'health-changed',
+      about: 'Fires on healthiness change',
+      payload: { type: 'record', fields: { healthy: { type: 'boolean' } } },
+    }
+    const fetch = vi.fn(async (path: string, _init?: RequestInit) => {
+      if (path.endsWith('/inspect')) {
+        return answer(200, {
+          sha256: 'abc',
+          public_key: 'pub',
+          public_key_fingerprint: '1122:3344',
+          signature_verified: true,
+          manifest: null,
+          functions: [],
+          triggers: [trigger],
+          capabilities: ['automations', 'background', 'triggers'],
+          problems: [],
+        })
+      }
+      return answer(200, { id: 'inst-1', background: { status: 'stopped' } })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const inspected = await pluginsApi.inspect('idx-1', 'planrs-examples.healthcheck', '0.1.0')
+    expect(inspected.triggers).toEqual([trigger])
+
+    await pluginsApi.restartBackground('inst-1')
+    expect(fetch.mock.calls[1][0]).toBe('/api/admin/plugins/inst-1/background/restart')
+    expect(fetch.mock.calls[1][1]?.method).toBe('POST')
+  })
 })

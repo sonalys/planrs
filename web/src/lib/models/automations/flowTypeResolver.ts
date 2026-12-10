@@ -10,6 +10,7 @@ import {
   handleType,
   type PageVariable,
   type PluginCatalog,
+  type PluginTrigger,
 } from './automations'
 import type { ExpressionValue, ExpressionValues } from './expressionValues'
 import { aggregateOpSpec, operatorSpec, stringOpSpec } from './flowOperators'
@@ -1380,6 +1381,18 @@ export function edgeSourceValueRef(
   ) {
     return { kind: 'call_result', alias: fromNode.as.trim() }
   }
+  if (fromNode.kind === 'trigger') {
+    if (edge.fromPortId === 'payload') {
+      return { kind: 'trigger_payload', nodeId: fromNode.id }
+    }
+    if (edge.fromPortId.startsWith('field_out:')) {
+      return {
+        kind: 'trigger_payload',
+        nodeId: fromNode.id,
+        field: edge.fromPortId.slice('field_out:'.length),
+      }
+    }
+  }
   return null
 }
 
@@ -1533,6 +1546,23 @@ export function resolveValueRefType(
         return fn.returns.fields[ref.field] ?? { type: 'any' }
       }
       return fn.returns
+    }
+    case 'trigger_payload': {
+      const trigNode = ref.nodeId ? graph.nodes[ref.nodeId] : undefined
+      const info =
+        trigNode?.kind === 'trigger'
+          ? resolvePluginTriggerPayload(trigNode, catalog)
+          : null
+      if (!info) return { type: 'any' }
+      if (ref.field) {
+        return fieldTypeOnListOrRecord(
+          info.trigger.payload,
+          values,
+          undefined,
+          ref.field,
+        )
+      }
+      return info.trigger.payload
     }
     case 'transform_output': {
       if (visited.has(ref.nodeId)) return { type: 'any' }
@@ -2009,8 +2039,30 @@ export function resolvePortOutputType(
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
 ): DslType | null {
-  if (node.kind === 'trigger' || node.kind === 'formula_source') {
+  if (node.kind === 'formula_source') {
     return portId === 'out' ? { type: 'boolean' } : null
+  }
+  if (node.kind === 'trigger') {
+    if (portId === 'out') return { type: 'boolean' }
+    if (portId === 'payload') {
+      return (
+        resolvePluginTriggerPayload(node, catalog)?.trigger.payload ?? {
+          type: 'any',
+        }
+      )
+    }
+    if (portId.startsWith('field_out:')) {
+      const field = portId.slice('field_out:'.length)
+      const payload = resolvePluginTriggerPayload(node, catalog)?.trigger.payload
+      if (!payload) return { type: 'any' }
+      return fieldTypeOnListOrRecord(
+        payload,
+        values ?? EMPTY_EXPRESSION_VALUES,
+        undefined,
+        field,
+      )
+    }
+    return null
   }
   if (portId === 'then' && hasThenPort(node)) {
     return { type: 'boolean' }
@@ -2139,6 +2191,12 @@ export function resolvePortExpectedType(
   catalog?: PluginCatalog | null,
 ): DslType | null {
   switch (node.kind) {
+    case 'trigger': {
+      const m = /^arg:(\d+)$/.exec(portId)
+      if (!m || !catalog) return null
+      const info = resolvePluginTriggerPayload(node, catalog)
+      return info?.trigger.params[Number.parseInt(m[1], 10)]?.type ?? null
+    }
     case 'value_source': {
       if (portId === 'set' || portId === 'append') {
         if (!values) return null
@@ -2450,6 +2508,36 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
     }
   }
   return [...found].sort(compareNodeIds)
+}
+
+/** Resolves the catalog `PluginTrigger` for a single plugin-trigger `TriggerNode` (`FR-AUTO-278`). */
+export function resolvePluginTriggerPayload(
+  node: TriggerNode,
+  catalog?: PluginCatalog | null,
+): { pluginAlias: string; trigger: PluginTrigger } | null {
+  if (node.events.length !== 1) return null
+  const ev = node.events[0]
+  if (ev.kind !== 'plugin_trigger') return null
+  const alias = ev.pluginAlias.trim()
+  const name = ev.triggerName.trim()
+  if (!alias || !name || !catalog) return null
+  const plugin = catalog.plugins.find((p) => p.alias === alias)
+  const trigger = plugin?.triggers.find((t) => t.name === name)
+  return trigger ? { pluginAlias: alias, trigger } : null
+}
+
+/** Returns typed `field_out:<field>` ports for a plugin-trigger `TriggerNode`'s record payload (`FR-AUTO-278`). */
+export function triggerPayloadFieldOutputs(
+  node: TriggerNode,
+  catalog?: PluginCatalog | null,
+): Array<{ portId: string; label: string; type: DslType }> {
+  const info = resolvePluginTriggerPayload(node, catalog)
+  if (info?.trigger.payload.type !== 'record') return []
+  return Object.entries(info.trigger.payload.fields).map(([field, type]) => ({
+    portId: `field_out:${field}`,
+    label: field,
+    type,
+  }))
 }
 
 /** Returns all `TriggerNode` blocks reaching `nodeId`. */
@@ -2860,6 +2948,8 @@ export function valueRefLabel(
     }
     case 'call_result':
       return ref.field ? `${ref.alias}.${ref.field}` : ref.alias
+    case 'trigger_payload':
+      return ref.field ? `trigger.${ref.field}` : 'trigger'
     case 'map_input': {
       const mapNode = graph?.nodes[ref.mapNodeId]
       const pass = isLoopContainerNode(mapNode)
@@ -3076,7 +3166,7 @@ export function slotShortSummary(
     case 'clear':
       return 'empty (clear)'
     case 'literal':
-      return slot.valueType === 'string'
+      return slot.valueType === 'string' || slot.valueType === 'url'
         ? `"${String(slot.value)}"`
         : String(slot.value)
     case 'ref':

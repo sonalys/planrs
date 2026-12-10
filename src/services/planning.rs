@@ -92,10 +92,23 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
                 return None;
             }
             let every_minutes = analysis.every_minutes;
+            let plugin_triggers = analysis
+                .plugin_triggers
+                .into_iter()
+                .map(|(alias, trigger)| format!("{alias}.{trigger}"))
+                .collect();
+            let catalog = planrs_automation::plugins::catalog();
+            let plugin_trigger_subscriptions = document
+                .plugin_trigger_subscriptions(&automation, &catalog)
+                .into_iter()
+                .map(|sub| sub.encode())
+                .collect();
             Some(ScheduledAutomation {
                 id,
                 definition,
                 every_minutes,
+                plugin_triggers,
+                plugin_trigger_subscriptions,
             })
         })
         .collect()
@@ -103,17 +116,35 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
 
 /// When a schedule the server learns at `now` runs first: its intervals
 /// count from `now`. One with no time left already (a date that has passed)
-/// is not run, and says so (`FR-AUTO-066`).
+/// is not run, and says so (`FR-AUTO-066`). A plugin-trigger-only automation
+/// (with no schedule triggers) has neither a next run nor a schedule error
+/// (`FR-AUTO-277`).
 #[must_use]
 pub fn learnt_schedule(definition: &Value, now: DateTime<Utc>) -> NextRun {
     let next = next_scheduled_run(definition, Some(now), None, now);
     if next.at.is_none() && next.error.is_none() {
+        if !has_schedule_trigger(definition) {
+            return NextRun {
+                at: None,
+                error: None,
+            };
+        }
         return NextRun {
             at: None,
             error: Some(no_time_left(definition)),
         };
     }
     next
+}
+
+/// Whether `definition` declares at least one schedule trigger.
+fn has_schedule_trigger(definition: &Value) -> bool {
+    planrs_automation::parse(definition).is_ok_and(|automation| {
+        automation
+            .when
+            .iter()
+            .any(|trigger| matches!(trigger, planrs_automation::Trigger::Schedule(_)))
+    })
 }
 
 /// Why a schedule with no time left does not run: a date that had passed
@@ -155,6 +186,10 @@ pub fn reread_schedule(
             error: None,
         }),
         (None, Some(_)) => None,
+        (None, None) if !has_schedule_trigger(definition) => Some(NextRun {
+            at: None,
+            error: None,
+        }),
         (None, None) => Some(NextRun {
             at: None,
             error: Some(no_time_left(definition)),
