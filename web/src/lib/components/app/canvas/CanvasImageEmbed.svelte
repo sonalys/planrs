@@ -1,12 +1,16 @@
 <script lang="ts">
   import {
+    cacheBlobData,
     queuedImageStatus,
     readQueuedImage,
+    restoreMissingBlob,
     watchBlobQueue,
   } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
   import { setCanvasImageFit } from '@/lib/app/canvas/canvasMediaObjects'
-  import { connectionState } from '@/lib/app/core/connection.svelte'
+  import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
+  import { shownImage } from '@/lib/editor/shownImages'
+  import type { DocumentId } from '@/lib/models/ids'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ImageBlock from '@/lib/components/media/ImageBlock.svelte'
   import {
@@ -60,11 +64,22 @@
   <ImageBlock
     {image}
     eager
+    {canWrite}
     networkOnline={connectionState.networkOnline}
     {blobUrl}
     {readQueuedImage}
     {queuedImageStatus}
     {watchBlobQueue}
+    onBlobDownloaded={(id: DocumentId, data: Blob) => {
+      void cacheBlobData(id, data, { owner: workspace.deviceOwner() })
+    }}
+    restoreMissingBlob={(id: DocumentId) =>
+      restoreMissingBlob(
+        id,
+        ctx.objectId,
+        workspace.deviceOwner(),
+        shownImage,
+      )}
   />
   {#if canWrite && image}
     <!-- FR-CANVAS-196: the fit, chosen on the image as a link object's

@@ -61,6 +61,10 @@
     watchBlobQueue?: (
       listener: (blob: DocumentId, event: BlobQueueEvent) => void,
     ) => () => void
+    /** FR-IMAGE-061: persist a downloaded blob locally for offline resync. */
+    onBlobDownloaded?: (id: DocumentId, data: Blob) => void
+    /** FR-IMAGE-065: attempt to restore a server-cleaned blob from local cache. */
+    restoreMissingBlob?: (id: DocumentId) => Promise<boolean>
   }
 
   let {
@@ -73,6 +77,8 @@
     readQueuedImage,
     queuedImageStatus,
     watchBlobQueue,
+    onBlobDownloaded,
+    restoreMissingBlob,
   }: Props = $props()
 
   const uid = $props.id()
@@ -136,6 +142,8 @@
     blobUrl: (id) => blobUrl(id),
     readQueuedImage: () => readQueuedImage,
     queuedImageStatus: () => queuedImageStatus,
+    onBlobDownloaded: () => onBlobDownloaded,
+    restoreMissingBlob: () => (canWrite ? restoreMissingBlob : undefined),
     rememberShownImage,
     getView: () => view,
     setView: (next) => {

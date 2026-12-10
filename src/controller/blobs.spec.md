@@ -1,6 +1,6 @@
 # Blob Storage Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-10)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
@@ -25,7 +25,8 @@ Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 [`ImageBlock.spec.md`](../../web/src/lib/components/media/ImageBlock.spec.md)
 (`FR-IMAGE`, the first client),
 [`link_previews.spec.md`](link_previews.spec.md) (`FR-UNFURL`, link preview
-thumbnails), DR-0042, and DR-0045 (offline uploads).
+thumbnails), DR-0042, DR-0045 (offline uploads), and DR-0092 (re-syncing
+cleaned-up blobs).
 
 ## Context
 
@@ -215,6 +216,13 @@ access rule are built this way is recorded in DR-0042.
 - **FR-BLOB-032** The background maintenance job shall permanently delete
   pending blob documents more than 30 days old, whose upload never
   arrived.
+- **FR-BLOB-033** When maintenance permanently deletes an unreferenced or
+  stale pending blob document (`FR-BLOB-031`, `FR-BLOB-032`), a subsequent
+  upload naming that deleted blob document's UUIDv7 id (`FR-BLOB-018`) for a
+  writable document shall recreate the blob document under that id with the
+  uploader as owner and that document as its first referrer, and store (or
+  deduplicate by SHA-256, `FR-BLOB-009`) its bytes, regardless of who
+  previously owned the deleted blob document.
 
 ### Configuration
 
@@ -248,7 +256,7 @@ access rule are built this way is recorded in DR-0042.
 ## Acceptance criteria
 
 - `FR-BLOB-001`–`FR-BLOB-019`, `FR-BLOB-020`–`FR-BLOB-022`,
-  `FR-BLOB-024`, `FR-BLOB-030`–`FR-BLOB-032` — `src/controller/blobs_tests.rs` drives
+  `FR-BLOB-024`, `FR-BLOB-030`–`FR-BLOB-033` — `src/controller/blobs_tests.rs` drives
   the routes through the full HTTP stack against the in-memory repositories
   and a temporary filesystem store.
 - `FR-BLOB-022`, `FR-BLOB-023`, `FR-BLOB-020` (access level) —

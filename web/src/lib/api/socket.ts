@@ -10,6 +10,7 @@ export {
   DOCUMENT_UNAVAILABLE,
   isDocumentRefused,
   onDocumentRolledBack,
+  onDocumentUpdatesSynced,
   onUpdatesRefused,
   refusalClaimed,
   setReplayEnabled,

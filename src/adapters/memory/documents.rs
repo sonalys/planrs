@@ -1463,12 +1463,19 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         .collect(),
                 },
             );
+            // Match PostgreSQL's `documents_remove_access_relations` trigger: a
+            // previously hard-deleted document id recreated later starts with
+            // no stale access relations from its prior life (`FR-BLOB-033`).
+            let entry_id = entry.id.to_string();
+            relations.retain(|(_, object_type, object_id), _| {
+                !(object_type == "document" && object_id == &entry_id)
+            });
             for (subject_id, relation) in &entry.relations {
                 relations.insert(
                     (
                         subject_id.to_string(),
                         "document".to_string(),
-                        entry.id.to_string(),
+                        entry_id.clone(),
                     ),
                     relation.clone(),
                 );

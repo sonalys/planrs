@@ -10,7 +10,7 @@ import {
  * unsent-change broadcast, and device-data reset lifecycle for offline storage.
  */
 const DB_NAME = 'planrs-offline'
-const DB_VERSION = 6
+const DB_VERSION = 7
 export const DOCUMENTS = 'documents'
 /**
  * FR-SYNC-044, DR-0061: the members each stored copy tags (version 6), one
@@ -28,6 +28,16 @@ export const BLOBS = 'blobs'
  * upload is queued is answered from the index, without reading its bytes.
  */
 export const BLOBS_BY_KIND = 'kindBlob'
+/**
+ * DR-0092 (version 7): metadata for locally cached blobs keyed by blob
+ * document id, pointing to deduplicated bytes in `BLOB_CONTENTS`. Not counted
+ * as unsent changes.
+ */
+export const BLOB_ENTRIES = 'blobEntries'
+const BLOB_ENTRIES_BY_SHA256 = 'sha256'
+const BLOB_ENTRIES_BY_ACCESSED = 'accessedAt'
+/** DR-0092 (version 7): immutable cached blob bytes deduplicated by SHA-256. */
+export const BLOB_CONTENTS = 'blobContents'
 
 let database: Promise<IDBDatabase> | null = null
 let keySequence = 0
@@ -172,6 +182,31 @@ export function openDatabase(): Promise<IDBDatabase> {
           unique: false,
           multiEntry: true,
         })
+      }
+      // Version 7 (DR-0092) adds the SHA-256 deduplicated local blob cache so
+      // cleaned-up blobs can be re-synced when a document referencing them
+      // comes back online.
+      const blobEntries = db.objectStoreNames.contains(BLOB_ENTRIES)
+        ? request.transaction?.objectStore(BLOB_ENTRIES)
+        : db.createObjectStore(BLOB_ENTRIES, { keyPath: 'blob' })
+      if (
+        blobEntries &&
+        !blobEntries.indexNames.contains(BLOB_ENTRIES_BY_SHA256)
+      ) {
+        blobEntries.createIndex(BLOB_ENTRIES_BY_SHA256, 'sha256', {
+          unique: false,
+        })
+      }
+      if (
+        blobEntries &&
+        !blobEntries.indexNames.contains(BLOB_ENTRIES_BY_ACCESSED)
+      ) {
+        blobEntries.createIndex(BLOB_ENTRIES_BY_ACCESSED, 'accessedAt', {
+          unique: false,
+        })
+      }
+      if (!db.objectStoreNames.contains(BLOB_CONTENTS)) {
+        db.createObjectStore(BLOB_CONTENTS, { keyPath: 'sha256' })
       }
       if (db.objectStoreNames.contains('localGraphql')) {
         db.deleteObjectStore('localGraphql')

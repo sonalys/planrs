@@ -173,6 +173,10 @@
     watchBlobQueue?: (
       listener: (blob: DocumentId, event: BlobQueueEvent) => void,
     ) => () => void
+    /** FR-IMAGE-061: persist a downloaded blob locally for offline resync. */
+    onBlobDownloaded?: (id: DocumentId, data: Blob) => void
+    /** FR-IMAGE-065: attempt to restore a server-cleaned blob from local cache. */
+    restoreMissingBlob?: (id: DocumentId) => Promise<boolean>
     /** Surface an editor error notice to the host shell. */
     onError?: (message: string) => void
     /** FR-LINK-022: ask again for the preview of a link block. */
@@ -425,6 +429,8 @@
     readQueuedImage,
     queuedImageStatus,
     watchBlobQueue,
+    onBlobDownloaded,
+    restoreMissingBlob,
     onError,
     requestLinkBlockPreview,
     showLinkBlockAsLink,
@@ -1003,6 +1009,8 @@
     {readQueuedImage}
     {queuedImageStatus}
     {watchBlobQueue}
+    {onBlobDownloaded}
+    {restoreMissingBlob}
     {setImageLayout}
     {linkBlockEditor}
     {linkPreviewPending}

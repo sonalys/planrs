@@ -15,10 +15,12 @@ import { setCreationFlush } from '@/lib/api/replicas'
 import {
   markTransportOffline,
   markTransportOnline,
+  onDocumentUpdatesSynced,
   onUpdatesRefused,
   refusalClaimed,
   type SocketStatus,
 } from '@/lib/api/socket'
+import { shownImage } from '@/lib/editor/shownImages'
 import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { errorText } from '@/lib/api/wasm'
@@ -183,8 +185,16 @@ export const workspace = new WorkspaceClient({
   },
   // FR-IMAGE-034: queued images and references belong to the device owner.
   deviceOwner: () => readDeviceOwner()?.user_id ?? null,
+  // FR-IMAGE-062, FR-IMAGE-063: fallback to bytes currently shown in memory.
+  fallbackBlob: shownImage,
   // FR-IMAGE-032, FR-IMAGE-033
   onBlobsRejected: (rejected) => coreLifecycle.reportRejectedImages(rejected),
+})
+
+// FR-IMAGE-063: once a document's offline CRDT updates finish syncing to the
+// server, verify and re-sync any cleaned-up blobs this device still holds.
+onDocumentUpdatesSynced((id) => {
+  void workspace.reconcileDocumentBlobs(id)
 })
 
 // DR-0051: a document made through a replica is sent at once when online.

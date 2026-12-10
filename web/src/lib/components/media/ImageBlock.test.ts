@@ -831,3 +831,77 @@ describe('object URLs and requests', () => {
     expect(signal?.aborted).toBe(true)
   })
 })
+
+describe('re-syncing cleaned-up blobs', () => {
+  // FR-IMAGE-061: downloaded bytes are passed to onBlobDownloaded for local caching.
+  it('notifies onBlobDownloaded once an image finishes downloading', async () => {
+    const onBlobDownloaded = vi.fn()
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+      onBlobDownloaded,
+    })
+    await until(() => expect(stateOf(container)).toBe('shown'))
+    expect(onBlobDownloaded).toHaveBeenCalledTimes(1)
+    expect(onBlobDownloaded.mock.calls[0]?.[0]).toBe(blob)
+    expect(onBlobDownloaded.mock.calls[0]?.[1]).toBeInstanceOf(Blob)
+  })
+
+  // FR-IMAGE-065: a redacted block reloads immediately when blob queue emits `sent`.
+  it('reloads a redacted block immediately when its blob is restored via the queue', async () => {
+    const listeners = new Set<
+      (id: typeof blob, event: 'uploading' | 'waiting' | 'sent' | 'dropped') => void
+    >()
+    let calls = 0
+    fetchMock.mockImplementation(async () => {
+      calls += 1
+      return calls === 1 ? bytes(404) : bytes(200)
+    })
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+      watchBlobQueue: (fn) => {
+        listeners.add(fn)
+        return () => {
+          listeners.delete(fn)
+        }
+      },
+    })
+    await until(() => expect(stateOf(container)).toBe('redacted'))
+    for (const fn of listeners) fn(blob, 'sent')
+    await until(() => expect(stateOf(container)).toBe('shown'))
+    expect(calls).toBe(2)
+  })
+
+  // FR-IMAGE-065: a writable online block getting 404 attempts restoreMissingBlob
+  // and shows the image immediately when restored; read-only blocks do not.
+  it('restores a missing blob on 404 for writable blocks only', async () => {
+    const restoreReader = vi.fn(async () => true)
+    fetchMock.mockImplementation(async () => bytes(404))
+    const reader = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+      canWrite: false,
+      restoreMissingBlob: restoreReader,
+    })
+    await until(() => expect(stateOf(reader.container)).toBe('redacted'))
+    expect(restoreReader).not.toHaveBeenCalled()
+    reader.unmount()
+
+    let restored = false
+    const restoreWriter = vi.fn(async () => {
+      restored = true
+      return true
+    })
+    fetchMock.mockImplementation(async () => (restored ? bytes(200) : bytes(404)))
+    const writer = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+      canWrite: true,
+      restoreMissingBlob: restoreWriter,
+    })
+    await until(() => expect(stateOf(writer.container)).toBe('shown'))
+    expect(restoreWriter).toHaveBeenCalledTimes(1)
+    expect(restoreWriter).toHaveBeenCalledWith(blob)
+  })
+})

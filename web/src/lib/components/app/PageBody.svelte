@@ -11,11 +11,15 @@
   import PageViewTableCell from './PageViewTableCell.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import {
+    cacheBlobData,
     queuedImageStatus,
     readQueuedImage,
+    restoreMissingBlob as restoreMissingBlobForDocument,
     watchBlobQueue,
   } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
+  import { shownImage } from '@/lib/editor/shownImages'
+  import type { DocumentId } from '@/lib/models/ids'
   import { showError } from '@/lib/app/core/notices.svelte'
   import type {
     PageSectionEntry,
@@ -62,7 +66,7 @@
     imageUploadState,
     pasteImageFiles,
   } from '@/lib/app/page/imageUpload.svelte'
-  import { connectionState } from '@/lib/app/core/connection.svelte'
+  import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
   import {
     linkBlockAdded,
     requestLinkBlockPreview,
@@ -104,6 +108,7 @@
   import {
     openDocumentReference,
     openUserProfile,
+    routingState,
   } from '@/lib/app/core/routing.svelte'
   import {
     applyTextSectionCommand,
@@ -249,6 +254,20 @@
   {readQueuedImage}
   {queuedImageStatus}
   {watchBlobQueue}
+  onBlobDownloaded={(id: DocumentId, data: Blob) => {
+    void cacheBlobData(id, data, { owner: workspace.deviceOwner() })
+  }}
+  restoreMissingBlob={(id: DocumentId) => {
+    const page = routingState.selectedId
+    return page
+      ? restoreMissingBlobForDocument(
+          id,
+          page,
+          workspace.deviceOwner(),
+          shownImage,
+        )
+      : Promise.resolve(false)
+  }}
   onError={showError}
   {requestLinkBlockPreview}
   {showLinkBlockAsLink}
