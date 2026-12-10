@@ -2,12 +2,12 @@ mod credentials;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use authz::{
-    Engine, MemoryStore, Model, Object as AuthzObject, RelationshipTuple, Subject as AuthzSubject,
-    Tuple as AuthzTuple,
+    CompiledModel, Engine, MemoryStore, Object as AuthzObject, RelationshipTuple,
+    Subject as AuthzSubject, Tuple as AuthzTuple,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -166,11 +166,13 @@ const LEGACY: &str = "legacy";
     clippy::expect_used,
     reason = "the model is a compile-time constant covered by tests"
 )]
-fn authz_model() -> &'static Model {
-    static MODEL: OnceLock<Model> = OnceLock::new();
-    MODEL.get_or_init(|| {
-        Model::parse(AUTH_MODEL).expect("the embedded authorization model is valid")
-    })
+fn compiled_model() -> Arc<CompiledModel> {
+    static MODEL: OnceLock<Arc<CompiledModel>> = OnceLock::new();
+    Arc::clone(MODEL.get_or_init(|| {
+        Arc::new(
+            CompiledModel::parse(AUTH_MODEL).expect("the embedded authorization model is valid"),
+        )
+    }))
 }
 
 fn principal() -> AuthzSubject {
@@ -859,10 +861,6 @@ fn referrers_in<'a>(
         )
     )
 )]
-#[expect(
-    clippy::expect_used,
-    reason = "the model is a compile-time constant covered by tests"
-)]
 fn build_engine(
     role: Role,
     relations: Vec<AccessRelation>,
@@ -989,7 +987,23 @@ fn build_engine(
         }
     }
 
-    let engine = Engine::with_store(authz_model().clone(), store.shared())
-        .expect("the embedded authorization snapshot is valid");
+    let engine = Engine::with_compiled(compiled_model(), store);
     (engine, stored_folders)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{AccessControl, Role};
+
+    #[test]
+    fn access_control_instances_share_one_compiled_model() {
+        let first = AccessControl::new(Role::Member, Vec::new(), Vec::new());
+        let second = AccessControl::new(Role::Admin, Vec::new(), Vec::new());
+        assert!(Arc::ptr_eq(
+            first.engine.compiled(),
+            second.engine.compiled()
+        ));
+    }
 }
