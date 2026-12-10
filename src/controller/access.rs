@@ -525,9 +525,10 @@ pub(crate) async fn document_access_by_id(
 }
 
 /// Filters documents the principal is allowed to read using preloaded
-/// effective relations, prefetching missing parent ancestors in one bounded
-/// query so parent-inherited documents are never dropped across pages
-/// (`FR-DOC-014`).
+/// effective relations, prefetching missing parent ancestors and blob
+/// referrers in one bounded query so parent-inherited documents and
+/// referrer-readable blobs are never dropped across pages (`FR-DOC-014`,
+/// `FR-BLOB-022`).
 #[tracing::instrument(name = "access.filter_documents", skip_all)]
 pub(crate) async fn filter_readable_documents_with_relations(
     state: &AppState,
@@ -553,21 +554,26 @@ pub(crate) async fn filter_readable_documents_with_relations(
         .map(|document| DocumentMeta::from_properties(document.id, &document.properties))
         .collect();
     let present: HashSet<DocumentId> = metas.iter().map(|meta| meta.id).collect();
-    let mut missing_parents = Vec::new();
+    let mut missing_roots = Vec::new();
     let mut seen_missing = HashSet::new();
     for meta in &metas {
         if let Some(parent) = parent_id(meta)
             && !present.contains(&parent)
             && seen_missing.insert(parent)
         {
-            missing_parents.push(parent);
+            missing_roots.push(parent);
+        }
+        for &referrer in meta.blob_referrers() {
+            if !present.contains(&referrer) && seen_missing.insert(referrer) {
+                missing_roots.push(referrer);
+            }
         }
     }
-    if !missing_parents.is_empty() {
+    if !missing_roots.is_empty() {
         let ancestors = state
             .dependencies
             .document_repository
-            .get_document_summaries_with_ancestors(&missing_parents, crate::auth::MAX_ANCESTORS)
+            .get_document_summaries_with_ancestors(&missing_roots, crate::auth::MAX_ANCESTORS)
             .await?;
         for summary in ancestors {
             if public && summary.deleted_at.is_some() {

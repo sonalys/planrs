@@ -16,7 +16,7 @@ use crate::{
         self,
         repository::{DocumentId, DocumentSummary, SubjectId},
     },
-    services::planning::clone_properties,
+    services::planning::{clone_properties, normalize_folder_property},
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -317,17 +317,20 @@ pub(crate) async fn apply_document_batch_service(
             }
             Some((parent, direct, _)) => (parent, direct),
         };
-        stored_properties.insert(operation.id, properties);
+        let entry_properties = if operation.source_id.is_none() {
+            let stored = stored_creation_properties(operation.properties);
+            stored_properties.insert(operation.id, stored.clone());
+            stored
+        } else {
+            stored_properties.insert(operation.id, properties);
+            normalize_folder_property(operation.properties)
+        };
         pending.insert(operation.id, parent);
         relations.insert(operation.id, direct.clone());
         entries.push(ports::repository::DocumentBatchEntry {
             id: operation.id,
             source: operation.source_id,
-            properties: if operation.source_id.is_none() {
-                stored_creation_properties(operation.properties)
-            } else {
-                operation.properties
-            },
+            properties: entry_properties,
             // Applied whether or not the caller can write the copy: a copy
             // refers to the copies of its parts only once its references are
             // rewritten. Placing the document already took create access,

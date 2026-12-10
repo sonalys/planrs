@@ -162,6 +162,22 @@ pub fn reread_schedule(
     }
 }
 
+/// Normalizes a valid `"folder"` property to its canonical slash-free UUID path
+/// (`FR-WORKSPACE-007`), leaving missing or invalid values unchanged so
+/// placement validation still rejects malformed inputs.
+#[must_use]
+pub(crate) fn normalize_folder_property(mut properties: Value) -> Value {
+    if let Some(object) = properties.as_object_mut()
+        && let Some(normalized) = object
+            .get("folder")
+            .and_then(Value::as_str)
+            .and_then(crate::auth::valid_folder_key)
+    {
+        object.insert("folder".to_string(), Value::from(normalized));
+    }
+    properties
+}
+
 /// Properties of a clone: the source's, with the requested keys on top.
 /// Placement is either folder-based or parent-based, so a requested `folder`
 /// or `parent` replaces both of the source's placement keys.
@@ -180,7 +196,7 @@ pub fn clone_properties(source: &Value, requested: &Value) -> Value {
             }
         }
     }
-    merged
+    normalize_folder_property(merged)
 }
 
 /// Resolve one batch entry to the document it stores: an empty document or a

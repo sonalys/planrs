@@ -197,17 +197,9 @@ async fn validate_pending_blob(
 /// What a creation stores: the requested properties, and for a pending blob
 /// document the normalized ones with `state: "pending"`, which only the
 /// server sets (`FR-BLOB-019`). Call after the properties were validated.
-pub(super) fn stored_creation_properties(mut properties: Value) -> Value {
+pub(super) fn stored_creation_properties(properties: Value) -> Value {
     if properties.get("content_type").and_then(Value::as_str) != Some(BLOB_CONTENT_TYPE) {
-        if let Some(object) = properties.as_object_mut()
-            && let Some(normalized) = object
-                .get("folder")
-                .and_then(Value::as_str)
-                .and_then(normalize_folder_key)
-        {
-            object.insert("folder".to_string(), Value::from(normalized));
-        }
-        return properties;
+        return crate::services::planning::normalize_folder_property(properties);
     }
     let mut stored = serde_json::Map::new();
     stored.insert("content_type".to_string(), Value::from(BLOB_CONTENT_TYPE));

@@ -858,3 +858,141 @@ async fn websocket_get_section_write_revalidation_and_resync_evict_revoked_subsc
     let rejected = expect_update_rejected(&mut socket).await;
     assert_eq!(rejected["message"], json!("No writable subscription"));
 }
+
+// FR-ACCESS-006: `apply_access_relations` selects the freshest `DocumentMeta`
+// per document deterministically and evaluates via `document_access_by_id` so a
+// stale ancestor copy on another subscription never unions with a fresher move.
+#[tokio::test]
+async fn evaluate_access_relations_picks_freshest_meta_without_unioning_stale_snapshots() {
+    use crate::{
+        auth::{AccessRelation, DocumentMeta},
+        controller::{
+            ws_protocol::WsSubscriptionMode,
+            ws_session::{Subscription, evaluate_access_relations},
+        },
+    };
+    use std::{collections::HashMap, time::Instant};
+
+    let principal = member_principal(UserId::new());
+    let relations = vec![AccessRelation {
+        subject_id: principal.subject_id.clone(),
+        object_type: "folder".to_string(),
+        object_id: ObjectId::folder(PUBLIC_FOLDER),
+        relation: "editor".to_string(),
+    }];
+    let now = Instant::now();
+    let older = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
+
+    // Run multiple fresh UUID pairs so both HashMap bucket orders are exercised.
+    for _ in 0..32 {
+        let parent_id = DocumentId::new();
+        let child_id = DocumentId::new();
+        let stale_parent = DocumentMeta::from_properties(
+            parent_id,
+            &json!({ "content_type": "page", "folder": PUBLIC_FOLDER }),
+        );
+        let moved_parent = DocumentMeta::from_properties(
+            parent_id,
+            &json!({ "content_type": "page", "folder": SECRET_FOLDER }),
+        );
+        let child = DocumentMeta::from_properties(
+            child_id,
+            &json!({ "content_type": "checklist", "parent": parent_id.to_string() }),
+        );
+
+        let mut subscriptions = HashMap::new();
+        subscriptions.insert(
+            (parent_id, WsSubscriptionMode::Stream),
+            Subscription::with_metas_for_test(
+                parent_id,
+                WsSubscriptionMode::Stream,
+                true,
+                now,
+                vec![moved_parent],
+            ),
+        );
+        subscriptions.insert(
+            (child_id, WsSubscriptionMode::Stream),
+            Subscription::with_metas_for_test(
+                child_id,
+                WsSubscriptionMode::Stream,
+                true,
+                older,
+                vec![child, stale_parent],
+            ),
+        );
+
+        let revoked = evaluate_access_relations(&principal, &mut subscriptions, &relations);
+        let revoked_docs: std::collections::HashSet<DocumentId> =
+            revoked.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(
+            revoked_docs,
+            std::collections::HashSet::from([parent_id, child_id]),
+            "fresher moved parent must revoke both parent and child without unioning old folder"
+        );
+    }
+
+    // Even when `child` refreshed later than `parent` and an intermediate
+    // `evaluate_access_relations` ran while both were still readable, a second
+    // evaluation must still preserve `child`'s newer metadata timestamp/revision.
+    let parent_id = DocumentId::new();
+    let child_id = DocumentId::new();
+    let stale_parent = DocumentMeta::from_properties(
+        parent_id,
+        &json!({ "content_type": "page", "folder": PUBLIC_FOLDER }),
+    );
+    let moved_parent = DocumentMeta::from_properties(
+        parent_id,
+        &json!({ "content_type": "page", "folder": SECRET_FOLDER }),
+    );
+    let child = DocumentMeta::from_properties(
+        child_id,
+        &json!({ "content_type": "checklist", "parent": parent_id.to_string() }),
+    );
+    let mut subscriptions = HashMap::new();
+    subscriptions.insert(
+        (parent_id, WsSubscriptionMode::Stream),
+        Subscription::with_metas_for_test(
+            parent_id,
+            WsSubscriptionMode::Stream,
+            true,
+            older,
+            vec![stale_parent],
+        ),
+    );
+    subscriptions.insert(
+        (child_id, WsSubscriptionMode::Stream),
+        Subscription::with_metas_for_test(
+            child_id,
+            WsSubscriptionMode::Stream,
+            true,
+            now,
+            vec![child, moved_parent],
+        ),
+    );
+    let both_folders = vec![
+        AccessRelation {
+            subject_id: principal.subject_id.clone(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PUBLIC_FOLDER),
+            relation: "editor".to_string(),
+        },
+        AccessRelation {
+            subject_id: principal.subject_id.clone(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(SECRET_FOLDER),
+            relation: "viewer".to_string(),
+        },
+    ];
+    let first_revoked = evaluate_access_relations(&principal, &mut subscriptions, &both_folders);
+    assert!(first_revoked.is_empty());
+    // Dropping SECRET_FOLDER must revoke both because `child` held the newer
+    // `moved_parent` meta and `first_revoked` must not have overwritten meta age.
+    let second_revoked = evaluate_access_relations(&principal, &mut subscriptions, &relations);
+    let second_revoked_docs: std::collections::HashSet<DocumentId> =
+        second_revoked.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        second_revoked_docs,
+        std::collections::HashSet::from([parent_id, child_id])
+    );
+}

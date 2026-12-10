@@ -1744,3 +1744,362 @@ async fn folder_property_validation_and_trashed_property_update_guard() {
             .is_none()
     );
 }
+
+// FR-WORKSPACE-007: cloning a document (via service or batch) normalizes both
+// requested and inherited slashed folder keys before persistence so exact
+// folder filters keep matching.
+#[tokio::test]
+async fn cloned_documents_normalize_folder_keys_across_service_and_batch() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let slashed = format!("/{PROJECTS_FOLDER}/");
+
+    // 1. Direct clone with slashed requested folder.
+    let source = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": PRIVATE_FOLDER, "title": "Source" }),
+    )
+    .await
+    .unwrap();
+    let cloned = clone_document_with_id_service(
+        &state,
+        &admin,
+        source.id,
+        json!({ "folder": slashed }),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cloned.properties["folder"], json!(PROJECTS_FOLDER));
+
+    // 2. Direct clone inheriting a legacy slashed folder stored on the source.
+    let legacy_source = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": slashed,
+            "title": "Legacy"
+        }))
+        .await
+        .unwrap();
+    let inherited_clone = clone_document_with_id_service(
+        &state,
+        &admin,
+        legacy_source.id,
+        json!({ "title": "Inherited" }),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(inherited_clone.properties["folder"], json!(PROJECTS_FOLDER));
+
+    // 3. Batch clone with slashed override, batch clone of legacy slashed
+    // source, and batch create+clone within the same batch.
+    let batch_override_id = DocumentId::new();
+    let batch_inherited_id = DocumentId::new();
+    let batch_created_id = DocumentId::new();
+    let batch_chained_id = DocumentId::new();
+    let batch_docs = apply_document_batch_service(
+        &state,
+        &admin,
+        vec![
+            batch_clone(batch_override_id, source.id, json!({ "folder": slashed })),
+            batch_clone(
+                batch_inherited_id,
+                legacy_source.id,
+                json!({ "title": "Batch inherited" }),
+            ),
+            crate::services::documents::DocumentBatchOperation {
+                id: batch_created_id,
+                source_id: None,
+                properties: json!({
+                    "content_type": "page",
+                    "folder": slashed,
+                    "title": "Batch created"
+                }),
+                update: None,
+            },
+            batch_clone(
+                batch_chained_id,
+                batch_created_id,
+                json!({ "title": "Batch chained" }),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    for doc in &batch_docs {
+        assert_eq!(doc.properties["folder"], json!(PROJECTS_FOLDER));
+    }
+
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    let listed = backend
+        .documents(DocumentsQuery {
+            filter: DocumentFilter(BTreeMap::from([(
+                "folder".to_string(),
+                PROJECTS_FOLDER.to_string(),
+            )])),
+            limit: Some(50),
+            before: None,
+            trashed: false,
+        })
+        .await
+        .unwrap();
+    let listed_ids: std::collections::HashSet<DocumentId> =
+        listed.items.into_iter().map(|doc| doc.id).collect();
+    for expected in [
+        cloned.id,
+        inherited_clone.id,
+        batch_override_id,
+        batch_inherited_id,
+        batch_created_id,
+        batch_chained_id,
+    ] {
+        assert!(listed_ids.contains(&expected));
+    }
+}
+
+// FR-TRASH-005, FR-DOC-006: restoring a trashed public document as a public
+// visitor must return NotFound (not Forbidden) so trashed documents are
+// indistinguishable from missing or private ones.
+#[tokio::test]
+async fn restore_document_hides_trashed_public_documents_from_public_callers() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let viewer = member_principal(UserId::new());
+    let editor = member_principal(UserId::new());
+    let public = AccessPrincipal::from_extension(None);
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::public(), "folder", PROJECTS_FOLDER, "viewer")
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&viewer.subject_id, "folder", PROJECTS_FOLDER, "viewer")
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&editor.subject_id, "folder", PROJECTS_FOLDER, "editor")
+        .await
+        .unwrap();
+
+    let page = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Public" }),
+    )
+    .await
+    .unwrap();
+
+    // While live, public can read it, so restoring is Forbidden.
+    assert!(matches!(
+        restore_document_service(&state, &public, page.id).await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    delete_document_service(&state, &admin, page.id)
+        .await
+        .unwrap();
+
+    // Once trashed, public must see NotFound — matching a missing document.
+    assert!(matches!(
+        restore_document_service(&state, &public, page.id).await,
+        Err(ServiceError::NotFound)
+    ));
+    assert!(matches!(
+        restore_document_service(&state, &public, DocumentId::new()).await,
+        Err(ServiceError::NotFound)
+    ));
+
+    let response = execute_graphql(
+        State(state.clone()),
+        None,
+        Json(GraphqlRequest {
+            query: format!(
+                r#"mutation {{ restoreDocument(id: "{}") {{ id }} }}"#,
+                page.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        payload["errors"][0]["extensions"]["code"],
+        json!("NOT_FOUND")
+    );
+
+    // Authenticated viewer still observes read-only trash -> Forbidden; editor restores.
+    assert!(matches!(
+        restore_document_service(&state, &viewer, page.id).await,
+        Err(ServiceError::Forbidden)
+    ));
+    let restored = restore_document_service(&state, &editor, page.id)
+        .await
+        .unwrap();
+    assert!(restored.deleted_at.is_none());
+}
+
+// FR-DOC-014, FR-BLOB-022, FR-TRASH-005: `filter_readable_documents` prefetches
+// off-page blob referrers (and their ancestor chains) so non-owner readers see
+// blobs consistently across pages while public visitors never inherit access
+// from trashed referrers or trashed referrer ancestors.
+#[tokio::test]
+async fn filter_readable_documents_prefetches_blob_referrers_and_respects_public_trash() {
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let state = test_state_with(documents);
+    let member = member_principal(UserId::new());
+    let public = AccessPrincipal::from_extension(None);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&member.subject_id, "folder", PROJECTS_FOLDER, "viewer")
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::public(), "folder", PROJECTS_FOLDER, "viewer")
+        .await
+        .unwrap();
+
+    let parent_page = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER
+        }))
+        .await
+        .unwrap();
+    let child_page = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "parent": parent_page.id.to_string()
+        }))
+        .await
+        .unwrap();
+    let hidden_page = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER
+        }))
+        .await
+        .unwrap();
+
+    let readable_blob = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "blob",
+            "state": "stored",
+            "referrers": [child_page.id.to_string()]
+        }))
+        .await
+        .unwrap();
+    let hidden_blob = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "blob",
+            "state": "stored",
+            "referrers": [hidden_page.id.to_string()]
+        }))
+        .await
+        .unwrap();
+
+    // Neither `child_page` nor `parent_page` is in the input slice.
+    let member_filtered = crate::controller::access::filter_readable_documents(
+        &state,
+        &member,
+        vec![readable_blob.clone(), hidden_blob.clone()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        member_filtered.iter().map(|doc| doc.id).collect::<Vec<_>>(),
+        vec![readable_blob.id]
+    );
+
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &member,
+    };
+    let blob_page = backend
+        .documents(DocumentsQuery {
+            filter: DocumentFilter(BTreeMap::from([(
+                "content_type".to_string(),
+                "blob".to_string(),
+            )])),
+            limit: Some(50),
+            before: None,
+            trashed: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        blob_page.items.iter().map(|doc| doc.id).collect::<Vec<_>>(),
+        vec![readable_blob.id]
+    );
+
+    // Public sees the blob while its off-page referrer chain is live.
+    let public_live = crate::controller::access::filter_readable_documents(
+        &state,
+        &public,
+        vec![readable_blob.clone(), hidden_blob.clone()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        public_live.iter().map(|doc| doc.id).collect::<Vec<_>>(),
+        vec![readable_blob.id]
+    );
+
+    // Trashing the referrer's ancestor blocks public listing of the live blob
+    // (FR-TRASH-005), while authenticated members retain read access (FR-TRASH-001).
+    state
+        .dependencies
+        .document_repository
+        .delete_document(parent_page.id, UserId::new())
+        .await
+        .unwrap();
+    let public_trashed = crate::controller::access::filter_readable_documents(
+        &state,
+        &public,
+        vec![readable_blob.clone(), hidden_blob.clone()],
+    )
+    .await
+    .unwrap();
+    assert!(public_trashed.is_empty());
+
+    let member_trashed = crate::controller::access::filter_readable_documents(
+        &state,
+        &member,
+        vec![readable_blob.clone(), hidden_blob.clone()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        member_trashed.iter().map(|doc| doc.id).collect::<Vec<_>>(),
+        vec![readable_blob.id]
+    );
+}

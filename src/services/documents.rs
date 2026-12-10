@@ -14,7 +14,7 @@ use self::placement::{
     refuse_blob_source, stored_creation_properties, validate_document_placement,
     validate_requested_document_id, validate_structural_update,
 };
-use super::planning::clone_properties;
+use super::planning::{clone_properties, normalize_folder_property};
 use crate::{
     auth::DocumentMeta,
     controller::{
@@ -250,12 +250,9 @@ pub(crate) async fn clone_document_with_id_service(
     // The copy is stored with the source's properties under the requested
     // ones, so that is what is placed: a content type or placement the
     // request leaves out comes from the source.
-    validate_document_placement(
-        state,
-        principal,
-        &clone_properties(&source.properties, &properties),
-    )
-    .await?;
+    let merged = clone_properties(&source.properties, &properties);
+    validate_document_placement(state, principal, &merged).await?;
+    let properties = normalize_folder_property(properties);
     let clone = state
         .dependencies
         .document_repository
@@ -455,6 +452,11 @@ pub(crate) async fn restore_document_service(
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
+    // FR-TRASH-005 / FR-DOC-006: public visitors cannot observe trashed
+    // documents, so restoring one must return NotFound rather than Forbidden.
+    if principal.role.is_public() && document.deleted_at.is_some() {
+        return Err(ServiceError::NotFound);
+    }
     let control = document_access_control(state, principal, &document)
         .await
         .map_err(service_backend)?;

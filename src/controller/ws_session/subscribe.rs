@@ -505,6 +505,8 @@ async fn start_subscriptions(
         |request| !loaded.contains_key(&request.document_id),
         "Document not found",
     );
+    let checked = Instant::now();
+    let revision = super::next_meta_revision();
     for ((document_id, mode), (updates, awareness, access_events)) in listening {
         let (Some(document), Some(readable)) =
             (loaded.get(&document_id), readable.get(&document_id))
@@ -528,7 +530,9 @@ async fn start_subscriptions(
                 mode,
                 can_write: readable.can_write,
                 deleted: readable.deleted,
-                last_access_check: Instant::now(),
+                last_access_check: checked,
+                metas_updated_at: checked,
+                metas_revision: revision,
                 metas: readable.metas.clone(),
                 task,
                 state_through: document.last_event_id,

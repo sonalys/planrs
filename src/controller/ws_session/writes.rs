@@ -210,6 +210,7 @@ async fn revalidate_write_access(
         }
     }
     let checked = Instant::now();
+    let revision = super::next_meta_revision();
     let mut revoked_keys = Vec::new();
     for (key, subscription) in subscriptions.iter_mut() {
         if !due_set.contains(&subscription.document_id) {
@@ -220,6 +221,8 @@ async fn revalidate_write_access(
             subscription.deleted = *deleted;
             subscription.metas.clone_from(metas);
             subscription.last_access_check = checked;
+            subscription.metas_updated_at = checked;
+            subscription.metas_revision = revision;
         } else {
             revoked_keys.push(key.clone());
         }
@@ -290,6 +293,86 @@ pub(in crate::controller) fn write_check_batch(
         .collect()
 }
 
+/// Selects the freshest cached `DocumentMeta` per document across all active
+/// subscriptions deterministically so `apply_access_relations` never depends on
+/// `HashMap` iteration order or unions divergent snapshots of the same document.
+fn freshest_subscription_metas(
+    subscriptions: &HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+) -> Vec<DocumentMeta> {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct MetaRank {
+        updated_at: Instant,
+        revision: u64,
+        is_root: bool,
+        subscription_doc: uuid::Uuid,
+    }
+
+    let mut all_metas: HashMap<DocumentId, (MetaRank, DocumentMeta)> = HashMap::new();
+    for subscription in subscriptions.values() {
+        for (index, meta) in subscription.metas.iter().enumerate() {
+            let rank = MetaRank {
+                updated_at: subscription.metas_updated_at,
+                revision: subscription.metas_revision,
+                is_root: index == 0,
+                subscription_doc: subscription.document_id.as_uuid(),
+            };
+            match all_metas.entry(meta.id) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert((rank, meta.clone()));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if rank > slot.get().0 {
+                        slot.insert((rank, meta.clone()));
+                    }
+                }
+            }
+        }
+    }
+    all_metas.into_values().map(|(_, meta)| meta).collect()
+}
+
+/// Re-evaluates all open subscriptions in memory against a fresh relation
+/// snapshot using one shared `AccessControl` (`O(S + R)`). Returns the keys
+/// whose read access was revoked.
+pub(in crate::controller) fn evaluate_access_relations(
+    principal: &AccessPrincipal,
+    subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    relations: &[AccessRelation],
+) -> Vec<(DocumentId, WsSubscriptionMode)> {
+    let mut revoked = Vec::new();
+    if subscriptions.is_empty() {
+        return revoked;
+    }
+    // Build one `AccessControl` over the freshest cached metadata per document
+    // and evaluate via `document_access_by_id` so `document_context` never
+    // unions a newer snapshot with an older cached copy in `MemoryStore`.
+    let control = AccessControl::new(
+        principal.role,
+        relations.to_vec(),
+        freshest_subscription_metas(subscriptions),
+    );
+    let checked = Instant::now();
+    for (key, subscription) in subscriptions.iter_mut() {
+        let access = subscription
+            .metas
+            .first()
+            .map_or(AccessLevel::None, |meta| {
+                effective_access(
+                    principal,
+                    control.document_access_by_id(meta.id),
+                    subscription.deleted,
+                )
+            });
+        if access.can_read() {
+            subscription.can_write = access.can_write();
+            subscription.last_access_check = checked;
+        } else {
+            revoked.push(key.clone());
+        }
+    }
+    revoked
+}
+
 /// Applies a fresh relation snapshot to every open subscription on this
 /// connection. The metadata captured at subscribe time makes this an in-memory
 /// decision, so a grant/revoke costs no database queries per socket.
@@ -299,38 +382,7 @@ pub(super) async fn apply_access_relations(
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     relations: Vec<AccessRelation>,
 ) -> Result<(), String> {
-    let mut revoked = Vec::new();
-    if !subscriptions.is_empty() {
-        // Build one `AccessControl` over all subscribed document chains rather
-        // than rebuilding an engine per subscription (`O(S + R)` vs `O(S * R)`).
-        let mut all_metas: HashMap<DocumentId, DocumentMeta> = HashMap::new();
-        for subscription in subscriptions.values() {
-            for meta in &subscription.metas {
-                all_metas.entry(meta.id).or_insert_with(|| meta.clone());
-            }
-        }
-        let control =
-            AccessControl::new(principal.role, relations.clone(), all_metas.into_values());
-        let checked = Instant::now();
-        for (key, subscription) in subscriptions.iter_mut() {
-            let access = subscription
-                .metas
-                .first()
-                .map_or(AccessLevel::None, |meta| {
-                    effective_access(
-                        principal,
-                        control.document_access(meta),
-                        subscription.deleted,
-                    )
-                });
-            if access.can_read() {
-                subscription.can_write = access.can_write();
-                subscription.last_access_check = checked;
-            } else {
-                revoked.push(key.clone());
-            }
-        }
-    }
+    let revoked = evaluate_access_relations(principal, subscriptions, &relations);
     let mut writer = FrameWriter::new();
     for key in revoked {
         if let Some(subscription) = subscriptions.remove(&key) {
@@ -388,12 +440,16 @@ pub(super) async fn revalidate_document_access(
         send_error(socket, Some(document_id), "Document not found".to_string()).await?;
         return Ok(());
     }
+    let checked = Instant::now();
+    let revision = super::next_meta_revision();
     for key in keys {
         if let Some(subscription) = subscriptions.get_mut(&key) {
             subscription.metas.clone_from(&metas);
             subscription.can_write = access.can_write();
             subscription.deleted = deleted;
-            subscription.last_access_check = Instant::now();
+            subscription.last_access_check = checked;
+            subscription.metas_updated_at = checked;
+            subscription.metas_revision = revision;
         }
     }
     Ok(())
