@@ -42,10 +42,7 @@ help = "Only for a commercial Open-Meteo plan. Without one, the free API is used
 
 [sandbox]
 network = [
-    { url = "https://api.open-meteo.com" },
-    { url = "https://customer-api.open-meteo.com" },
-    { url = "https://geocoding-api.open-meteo.com" },
-    { url = "https://customer-geocoding-api.open-meteo.com" },
+    { url = "https://*.open-meteo.com" },
 ]
 storage_bytes = 16384
 memory_mib = 16

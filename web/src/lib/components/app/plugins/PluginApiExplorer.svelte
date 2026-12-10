@@ -204,7 +204,7 @@
         type: flowTypeLabel(p.type),
         about: p.about,
       }))
-      const schemaLines = prettySchemaLines(fn.returns)
+      const schemaLines = prettySchemaLines(fn.returns, fn.fields)
       const inlineReturn = schemaLines.length > 0 ? null : flowTypeLabel(fn.returns)
       const paramSig = params.map((p) => `${p.name}: ${p.type}`).join(', ')
       const signature = `${alias}.${fn.name}(${paramSig})`
@@ -319,33 +319,24 @@
     </div>
 
     <search class="api-toolbar" aria-label="Filter and sort automation API">
-      <div class="api-search-wrap">
-        <Icon name="search" size={14} />
-        <label for={`${uid}-api-search`} class="visually-hidden">
-          Filter triggers, queries, and actions
-        </label>
-        <input
-          id={`${uid}-api-search`}
-          type="search"
-          name="api_q"
-          placeholder="Filter by name, description, or field"
-          autocomplete="off"
-          autocapitalize="none"
-          autocorrect="off"
-          spellcheck="false"
-          bind:value={query}
-        />
-      </div>
-
-      <div class="api-toolbar-controls">
-        {#if availableKinds.length > 1}
-          <SegmentedControl
-            value={kindFilter}
-            options={kindFilterOptions}
-            ariaLabel="Filter API by kind"
-            onchange={(next) => (kindFilter = next)}
+      <div class="api-search-row">
+        <div class="api-search-wrap">
+          <Icon name="search" size={14} />
+          <label for={`${uid}-api-search`} class="visually-hidden">
+            Filter triggers, queries, and actions
+          </label>
+          <input
+            id={`${uid}-api-search`}
+            type="search"
+            name="api_q"
+            placeholder="Filter by name, description, or field"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            bind:value={query}
           />
-        {/if}
+        </div>
 
         <div class="api-sort-control">
           <label for={`${uid}-api-sort`} class="visually-hidden">Sort automation API</label>
@@ -358,6 +349,17 @@
           />
         </div>
       </div>
+
+      {#if availableKinds.length > 1}
+        <div class="api-toolbar-controls">
+          <SegmentedControl
+            value={kindFilter}
+            options={kindFilterOptions}
+            ariaLabel="Filter API by kind"
+            onchange={(next) => (kindFilter = next)}
+          />
+        </div>
+      {/if}
     </search>
 
     {#if !backgroundAllowed && triggers.length > 0 && (kindFilter === 'all' || kindFilter === 'trigger')}
@@ -492,11 +494,21 @@
     gap: 0.5rem;
   }
 
+  .api-search-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+
   .api-search-wrap {
+    flex: 1 1 14rem;
+    min-inline-size: 0;
     display: flex;
     align-items: center;
     gap: 0.45rem;
-    padding: 0.05rem 0.65rem;
+    min-block-size: 35px;
+    padding: 0 0.65rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-md, 6px);
     background: var(--page);
@@ -517,6 +529,7 @@
   .api-search-wrap input[type='search'] {
     flex: 1;
     min-inline-size: 0;
+    height: auto;
     border: 0;
     background: transparent;
     padding: 0.42rem 0;
@@ -533,14 +546,13 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
     gap: 0.5rem 0.75rem;
   }
 
   .api-sort-control {
     display: flex;
-    justify-content: flex-end;
-    margin-inline-start: auto;
+    align-items: stretch;
+    flex-shrink: 0;
   }
 
   .api-sort-control :global(.select-control) {
@@ -548,8 +560,10 @@
   }
 
   .api-sort-control :global(.select-control select) {
-    font-size: 0.78rem;
-    padding: 0.34rem 2rem 0.34rem 0.6rem;
+    block-size: 100%;
+    min-block-size: 35px;
+    font-size: 0.82rem;
+    padding: 0.34rem 2rem 0.34rem 0.65rem;
     border-color: var(--border);
     border-radius: var(--radius-md, 6px);
     transition: border-color 120ms ease;

@@ -21,8 +21,8 @@
   import SegmentedControl, {
     type SegmentedOption,
   } from '@/lib/components/forms/SegmentedControl.svelte'
-  import PluginConfigDialog, { type ConfigTarget } from './PluginConfigDialog.svelte'
   import PluginDetailView from './PluginDetailView.svelte'
+  import PluginInstallView, { type PluginInstallTarget } from './PluginInstallView.svelte'
   import PluginInstalledCard from './PluginInstalledCard.svelte'
   import PluginStoreCard from './PluginStoreCard.svelte'
   import { FieldErrors } from './fieldErrors.svelte'
@@ -72,6 +72,14 @@
   const detailSettingsOpen = $derived<boolean>(
     currentRoute.tab === 'installed' ? Boolean(currentRoute.settings) : false,
   )
+  const updatingAlias = $derived<boolean>(
+    currentRoute.tab === 'installed' &&
+      Boolean(currentRoute.alias) &&
+      Boolean(currentRoute.update),
+  )
+  const installRoute = $derived(
+    currentRoute.tab === 'store' ? (currentRoute.install ?? null) : null,
+  )
 
   function navigatePlugins(route: PluginsRoute, options?: { replace?: boolean }): void {
     if (onSelectPluginsRoute) {
@@ -82,7 +90,8 @@
   }
 
   let tabList = $state<ReturnType<typeof TabList<SubTab>> | null>(null)
-  let configTarget = $state<ConfigTarget | null>(null)
+  let installView = $state<ReturnType<typeof PluginInstallView> | null>(null)
+  let returnAfterInstall = $state<PluginsRoute | null>(null)
   /** The version chosen to install, by `<index id>/<plugin id>`. */
   let chosenVersion = $state<Record<string, string>>({})
 
@@ -111,6 +120,36 @@
       : null,
   )
 
+  const updatesByInstallation = $derived.by(() => {
+    const map = new Map<string, AvailableUpdate>()
+    for (const update of pluginsState.updates) map.set(update.installation_id, update)
+    return map
+  })
+
+  const installTarget = $derived.by<PluginInstallTarget | null>(() => {
+    if (installRoute && pluginsState.store) {
+      const index = pluginsState.store.find((entry) => entry.id === installRoute.indexId)
+      const plugin = index?.plugins.find((entry) => entry.id === installRoute.pluginId)
+      const hasVersion = plugin?.versions.some((ver) => ver.version === installRoute.version)
+      if (index && plugin && hasVersion) {
+        return {
+          kind: 'install',
+          indexId: index.id,
+          plugin,
+          version: installRoute.version,
+        }
+      }
+      return null
+    }
+    if (updatingAlias && selectedInstallation) {
+      const update = updatesByInstallation.get(selectedInstallation.id)
+      if (update) {
+        return { kind: 'update', installation: selectedInstallation, update }
+      }
+    }
+    return null
+  })
+
   // FR-NAV-012: canonicalize an unknown or removed deep-linked alias back to `#/settings/plugins`.
   $effect(() => {
     if (
@@ -123,9 +162,55 @@
     }
   })
 
+  // FR-NAV-013: canonicalize an unavailable update target back to the installation detail view.
+  $effect(() => {
+    if (
+      updatingAlias &&
+      selectedInstallation &&
+      pluginsState.store !== null &&
+      !pluginsState.storeLoading &&
+      !updatesByInstallation.has(selectedInstallation.id)
+    ) {
+      navigatePlugins({ tab: 'installed', alias: selectedInstallation.alias }, { replace: true })
+    }
+  })
+
+  // FR-NAV-013: canonicalize an unavailable store install target back to `#/settings/plugins/store`.
+  $effect(() => {
+    if (
+      installRoute !== null &&
+      !pluginsState.storeLoading &&
+      (pluginsState.store !== null || Boolean(pluginsState.storeError)) &&
+      !installTarget
+    ) {
+      navigatePlugins({ tab: 'store' }, { replace: true })
+    }
+  })
+
   $effect(() => {
     if (!onDetailBack) return
-    if (selectedAlias) {
+    if (installRoute) {
+      const label =
+        returnAfterInstall?.tab === 'installed' && returnAfterInstall.alias
+          ? `Back to ${returnAfterInstall.alias}`
+          : 'Back to store'
+      onDetailBack({
+        label,
+        action: () => {
+          if (installView) void installView.requestClose()
+          else leaveInstallView()
+        },
+      })
+    } else if (updatingAlias && selectedInstallation) {
+      const inst = selectedInstallation
+      onDetailBack({
+        label: `Back to ${inst.name}`,
+        action: () => {
+          if (installView) void installView.requestClose()
+          else navigatePlugins({ tab: 'installed', alias: inst.alias })
+        },
+      })
+    } else if (selectedAlias) {
       onDetailBack({
         label: 'Back to plugins',
         action: () => navigatePlugins({ tab: 'installed' }),
@@ -134,12 +219,6 @@
       onDetailBack(null)
     }
     return () => onDetailBack(null)
-  })
-
-  const updatesByInstallation = $derived.by(() => {
-    const map = new Map<string, AvailableUpdate>()
-    for (const update of pluginsState.updates) map.set(update.installation_id, update)
-    return map
   })
 
   const sourceErrorCount = $derived(
@@ -469,12 +548,25 @@
     selectTab('installed', true)
   }
 
+  function openInstall(
+    indexId: string,
+    plugin: StorePlugin,
+    version: string,
+    returnTo: PluginsRoute = { tab: 'store' },
+  ): void {
+    returnAfterInstall = returnTo
+    navigatePlugins({
+      tab: 'store',
+      install: { indexId, pluginId: plugin.id, version },
+    })
+  }
+
   function openUpdateByInfo(update: AvailableUpdate): void {
     const installation = pluginsState.installations.find(
       (entry) => entry.id === update.installation_id,
     )
     if (installation) {
-      configTarget = { kind: 'update', installation, update }
+      openUpdate(installation)
     }
   }
 
@@ -507,20 +599,29 @@
     input.checked = current?.enabled ?? installation.enabled
   }
 
-  function openUpdate(installation: Installation, update: AvailableUpdate): void {
-    configTarget = { kind: 'update', installation, update }
+  function openUpdate(installation: Installation): void {
+    navigatePlugins({ tab: 'installed', alias: installation.alias, update: true })
   }
 
-  function done(installation: Installation): void {
+  function leaveInstallView(): void {
+    if (updatingAlias && selectedAlias) {
+      navigatePlugins({ tab: 'installed', alias: selectedAlias })
+      return
+    }
+    const target = returnAfterInstall ?? { tab: 'store' }
+    returnAfterInstall = null
+    navigatePlugins(target)
+  }
+
+  function done(installation: Installation, kind: 'install' | 'update'): void {
     pluginsState.notice =
-      configTarget?.kind === 'install'
+      kind === 'install'
         ? installation.enabled
           ? `Installed ${installation.name} as ${installation.alias}.`
           : `Installed ${installation.name} as ${installation.alias}; it is off.`
-        : configTarget?.kind === 'update'
-          ? `Updated ${installation.alias} to v${installation.version}.`
-          : `Saved ${installation.alias}'s settings.`
-    configTarget = null
+        : `Updated ${installation.alias} to v${installation.version}.`
+    returnAfterInstall = null
+    navigatePlugins({ tab: 'installed', alias: installation.alias })
   }
 </script>
 
@@ -561,7 +662,49 @@
     {/if}
     <p class="muted small plugins-notice" role="status">{pluginsState.notice}</p>
 
-    {#if selectedInstallation}
+    {#if installTarget}
+      {@const installKey =
+        installTarget.kind === 'install'
+          ? `install:${installTarget.indexId}:${installTarget.plugin.id}:${installTarget.version}`
+          : `update:${installTarget.installation.id}:${installTarget.update.latest_version}`}
+      {#key installKey}
+        <PluginInstallView
+          bind:this={installView}
+          target={installTarget}
+          {online}
+          secretKey={pluginsState.secretKey}
+          takenAliases={installTarget.kind === 'update'
+            ? takenAliases.filter((a) => a !== installTarget.installation.alias)
+            : takenAliases}
+          showBackButton={!onDetailBack}
+          backLabel={installTarget.kind === 'update'
+            ? `Back to ${installTarget.installation.name}`
+            : returnAfterInstall?.tab === 'installed' && returnAfterInstall.alias
+              ? `Back to ${returnAfterInstall.alias}`
+              : 'Back to store'}
+          onSelectVersion={installTarget.kind === 'install'
+            ? (nextVersion) =>
+                navigatePlugins(
+                  {
+                    tab: 'store',
+                    install: {
+                      indexId: installTarget.indexId,
+                      pluginId: installTarget.plugin.id,
+                      version: nextVersion,
+                    },
+                  },
+                  { replace: true },
+                )
+            : undefined}
+          oncancel={leaveInstallView}
+          ondone={(installation) => done(installation, installTarget.kind)}
+        />
+      {/key}
+    {:else if installRoute && (pluginsState.storeLoading || pluginsState.store === null)}
+      <p class="muted small" role="status">Loading plugin</p>
+    {:else if updatingAlias && (pluginsState.loading || !pluginsState.loaded || pluginsState.storeLoading || pluginsState.store === null)}
+      <p class="muted small" role="status">Loading plugin update</p>
+    {:else if selectedInstallation}
       {@const detailUpdate = updatesByInstallation.get(selectedInstallation.id) ?? null}
       <PluginDetailView
         installation={selectedInstallation}
@@ -580,19 +723,19 @@
           pluginsState.notice = `Saved ${updated.alias}'s settings.`
         }}
         onReviewUpdate={() => {
-          if (detailUpdate) openUpdate(selectedInstallation, detailUpdate)
+          if (detailUpdate) openUpdate(selectedInstallation)
         }}
         onRestartBackground={() => void restartBackground(selectedInstallation)}
         onEmptyStorage={() => emptyStorage(selectedInstallation)}
         onRemove={() => removeInstallation(selectedInstallation)}
         onAddAlias={() => {
           if (selectedStoreEntry) {
-            configTarget = {
-              kind: 'install',
-              indexId: selectedStoreEntry.indexId,
-              plugin: selectedStoreEntry.plugin,
-              version: selectedStoreEntry.version,
-            }
+            openInstall(
+              selectedStoreEntry.indexId,
+              selectedStoreEntry.plugin,
+              selectedStoreEntry.version,
+              { tab: 'installed', alias: selectedInstallation.alias },
+            )
           }
         }}
       />
@@ -815,7 +958,7 @@
                       onOpenDetail={() => openInstallationDetail(installation.alias)}
                       onToggle={(input) => void toggle(installation, input)}
                       onReviewUpdate={() => {
-                        if (update) openUpdate(installation, update)
+                        if (update) openUpdate(installation)
                       }}
                       onRemove={() => removeInstallation(installation)}
                     />
@@ -942,13 +1085,7 @@
                           updateChecked={updateCheckedCleanly}
                           {online}
                           onSelectVersion={(ver) => (chosenVersion[key] = ver)}
-                          onInstall={() =>
-                            (configTarget = {
-                              kind: 'install',
-                              indexId: index.id,
-                              plugin,
-                              version: versionOf(index, plugin),
-                            })}
+                          onInstall={() => openInstall(index.id, plugin, versionOf(index, plugin))}
                           onManage={() => manageFromStore(plugin)}
                           onReviewUpdate={(update) => openUpdateByInfo(update)}
                         />
@@ -1064,22 +1201,6 @@
       </div>
     {/if}
   </div>
-{/if}
-
-{#if configTarget}
-  <PluginConfigDialog
-    target={configTarget}
-    secretKey={pluginsState.secretKey}
-    takenAliases={configTarget.kind === 'edit' || configTarget.kind === 'update'
-      ? takenAliases.filter(
-          (alias) =>
-            (configTarget?.kind === 'edit' || configTarget?.kind === 'update') &&
-            alias !== configTarget.installation.alias,
-        )
-      : takenAliases}
-    onclose={() => (configTarget = null)}
-    ondone={done}
-  />
 {/if}
 
 <style>

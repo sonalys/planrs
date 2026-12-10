@@ -12,6 +12,8 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
       logs: vi.fn(),
       store: vi.fn(),
       addIndex: vi.fn(),
+      inspect: vi.fn(),
+      install: vi.fn(),
       inspectUpdate: vi.fn(),
       upgrade: vi.fn(),
       restartBackground: vi.fn(),
@@ -132,8 +134,13 @@ describe('the Plugins tab', () => {
     ]
     vi.mocked(pluginsApi.update).mockReset()
     vi.mocked(pluginsApi.logs).mockReset()
+    vi.mocked(pluginsApi.logs).mockResolvedValue([])
     vi.mocked(pluginsApi.store).mockReset()
     vi.mocked(pluginsApi.addIndex).mockReset()
+    vi.mocked(pluginsApi.inspect).mockReset()
+    vi.mocked(pluginsApi.install).mockReset()
+    vi.mocked(pluginsApi.inspectUpdate).mockReset()
+    vi.mocked(pluginsApi.upgrade).mockReset()
     vi.mocked(pluginsApi.restartBackground).mockReset()
     vi.mocked(pluginsApi.store).mockResolvedValue({ indexes: [], updates: [] })
   })
@@ -197,8 +204,9 @@ describe('the Plugins tab', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Chat could not be turned on')
   })
 
-  // FR-PLUGIN-064: logs live only on the extension's page, collapsed by default, using shared Select.
-  it('keeps logs collapsed on the extension page until expanded, uses shared Select, and polls live', async () => {
+  // FR-PLUGIN-064: when Activity only contains logs, show them directly with shared Select and live polling;
+  // when a persistent background activity is present, keep Logs collapsed by default until expanded.
+  it('shows logs directly when Activity has no background section, uses shared Select, and polls live', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     vi.mocked(pluginsApi.logs)
@@ -215,17 +223,11 @@ describe('the Plugins tab', () => {
     // Logs are not shown inline on the Installed list.
     expect(within(row('weather')).queryByRole('button', { name: /Logs of weather/ })).toBeNull()
 
-    // Open Weather's extension detail page.
+    // Open Weather's extension detail page (no background activity -> logs shown straight away).
     await user.click(within(row('weather')).getByRole('button', { name: 'Manage weather' }))
     expect(screen.getByRole('button', { name: /Back to plugins/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Logs of weather/ })).toBeNull()
 
-    // Log disclosure starts collapsed and does not poll until expanded.
-    const toggle = screen.getByRole('button', { name: /Logs of weather/ })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(pluginsApi.logs).not.toHaveBeenCalled()
-
-    await user.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const log = await screen.findByRole('region', { name: "Lines of weather's log" })
     expect(await within(log).findByText('boom')).toBeInTheDocument()
 
@@ -247,7 +249,8 @@ describe('the Plugins tab', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(screen.getByText('1 new line')).toHaveAttribute('role', 'status')
 
-    await user.click(toggle)
+    // Leaving the detail page stops polling.
+    await user.click(screen.getByRole('button', { name: /Back to plugins/ }))
     const calls = vi.mocked(pluginsApi.logs).mock.calls.length
     await vi.advanceTimersByTimeAsync(LOG_POLL_MS * 3)
     expect(vi.mocked(pluginsApi.logs).mock.calls.length).toBe(calls)
@@ -380,14 +383,14 @@ describe('the Plugins tab', () => {
     expect(screen.getByText('Grammar Helper', { selector: 'strong' })).toBeInTheDocument()
     expect(screen.queryByText('Forecasts from Open-Meteo.')).toBeNull()
 
-    // Manage button on an installed Store card opens its dedicated extension page.
+    // Manage button on an installed Store card opens its dedicated extension page with direct logs.
     await user.click(screen.getByRole('button', { name: 'All capabilities' }))
     await user.click(screen.getByRole('button', { name: /Manage Weather/ }))
     expect(screen.getByRole('button', { name: /Back to plugins/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Logs of weather/ })).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    )
+    expect(screen.queryByRole('button', { name: /Logs of weather/ })).toBeNull()
+    expect(
+      await screen.findByRole('region', { name: "Lines of weather's log" }),
+    ).toBeInTheDocument()
   })
 
   // FR-PLUGIN-087: shows Latest chips without a redundant all-up-to-date banner.
@@ -540,9 +543,13 @@ describe('the Plugins tab', () => {
           returns: {
             type: 'record',
             fields: {
+              target: { type: 'url' },
               healthy: { type: 'boolean' },
               latency_ms: { type: 'integer' },
             },
+          },
+          fields: {
+            target: 'The monitored URL.',
           },
         },
         {
@@ -574,6 +581,17 @@ describe('the Plugins tab', () => {
 
     await user.click(within(hcRow).getByRole('button', { name: 'Manage healthcheck' }))
     expect(screen.getByRole('heading', { name: 'Activity' })).toBeInTheDocument()
+    // FR-PLUGIN-064: When a persistent background activity is present, Logs stay collapsed by default until expanded.
+    const logsToggle = screen.getByRole('button', { name: /Logs of healthcheck/ })
+    expect(logsToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(pluginsApi.logs).not.toHaveBeenCalled()
+    await user.click(logsToggle)
+    expect(logsToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      await screen.findByRole('region', { name: "Lines of healthcheck's log" }),
+    ).toBeInTheDocument()
+    await user.click(logsToggle)
+    expect(logsToggle).toHaveAttribute('aria-expanded', 'false')
     expect(
       screen.getByText('Polls HTTP endpoints and emits healthiness transition triggers.'),
     ).toBeInTheDocument()
@@ -612,7 +630,7 @@ describe('the Plugins tab', () => {
     const queryCardBtn = within(apiList).getByRole('button', { name: /healthcheck\.check_now/ })
     await user.click(queryCardBtn)
     expect(screen.getByLabelText('Outputs schema of check_now').textContent).toBe(
-      '{\n  healthy: bool,\n  latency_ms: int\n}',
+      '{\n  // The monitored URL.\n  target: url,\n  healthy: bool,\n  latency_ms: int\n}',
     )
     await user.click(within(kindGroup).getByRole('button', { name: /Actions/ }))
     expect(apiCardHeadings()).toEqual(['healthcheck.acknowledge(target: url)'])
@@ -739,5 +757,140 @@ describe('the Plugins tab', () => {
       { tab: 'installed', alias: 'weather', settings: true },
       undefined,
     )
+  })
+
+  // FR-PLUGIN-100, FR-NAV-013: full-page install & update screens, route sync, detail navigation on completion, and canonical fallback.
+  it('opens install and update review as full-page screens, navigates to detail on install, and canonicalizes unavailable targets', async () => {
+    const user = userEvent.setup()
+    pluginsState.loaded = true
+    pluginsState.indexes = [
+      { id: 'idx', url: 'https://plugins.example.com/index.json', name: 'Examples', last_error: null },
+    ]
+    const storeResponse = {
+      indexes: [
+        {
+          id: 'idx',
+          url: 'https://plugins.example.com/index.json',
+          name: 'Examples',
+          error: null,
+          plugins: [
+            {
+              id: 'acme.grammar',
+              name: 'Grammar Helper',
+              summary: 'Check spelling and tone.',
+              publisher: 'Acme',
+              public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
+              public_key_fingerprint: '93e4:015a:ae89:02ad',
+              icon: null,
+              capabilities: ['grammar'],
+              versions: [{ version: '1.0.0', sha256: 'c', size: 1500, host: 'h' }],
+              installed: [],
+            },
+          ],
+        },
+      ],
+      updates: [],
+    }
+    vi.mocked(pluginsApi.store).mockResolvedValue(storeResponse)
+    vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
+      sha256: 'c',
+      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
+      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      signature_verified: true,
+      capabilities: ['grammar'],
+      manifest: {
+        plugin: {
+          id: 'acme.grammar',
+          name: 'Grammar Helper',
+          version: '1.0.0',
+          summary: 'Check spelling and tone.',
+          host: 'planrs:plugin@0.1.0',
+          capabilities: ['grammar'],
+        },
+      },
+      functions: [],
+      triggers: [],
+      problems: [],
+    })
+    const installedGrammar = installation({
+      id: 'g-1',
+      alias: 'grammar',
+      plugin_id: 'acme.grammar',
+      name: 'Grammar Helper',
+      version: '1.0.0',
+      capabilities: ['grammar'],
+      manifest: {
+        plugin: {
+          id: 'acme.grammar',
+          name: 'Grammar Helper',
+          version: '1.0.0',
+          host: 'planrs:plugin@0.1.0',
+        },
+      },
+    })
+    vi.mocked(pluginsApi.install).mockResolvedValueOnce(installedGrammar)
+
+    render(PluginsTab, {})
+    await waitFor(() => expect(pluginsApi.store).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('tab', { name: /Store/ }))
+    await user.click(screen.getByRole('button', { name: /Install Grammar Helper/ }))
+
+    // Full-page install screen replaces tabs inline with no floating <dialog>.
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Install Grammar Helper' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to store' })).toBeInTheDocument()
+
+    // Completing installation navigates directly to the new installation's detail page.
+    const installBtn = await screen.findByRole('button', { name: 'Install' })
+    await user.click(installBtn)
+    expect(await screen.findByRole('heading', { name: 'Grammar Helper' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Logs of grammar/ })).toBeNull()
+    expect(
+      await screen.findByRole('region', { name: "Lines of grammar's log" }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Installed Grammar Helper as grammar.')).toHaveAttribute(
+      'role',
+      'status',
+    )
+  })
+
+  // FR-NAV-013: canonical fallback when deep-linked install or update target is unavailable.
+  it('canonicalizes missing install and update deep-path routes once store data has loaded', async () => {
+    pluginsState.loaded = true
+    pluginsState.store = [
+      {
+        id: 'idx',
+        url: 'https://plugins.example.com/index.json',
+        name: 'Examples',
+        error: null,
+        plugins: [],
+      },
+    ]
+    pluginsState.updates = []
+    const onSelectPluginsRoute = vi.fn()
+    const { rerender } = render(PluginsTab, {
+      pluginsRoute: {
+        tab: 'store',
+        install: { indexId: 'idx', pluginId: 'missing.plugin', version: '1.0.0' },
+      },
+      onSelectPluginsRoute,
+    })
+    await waitFor(() => {
+      expect(onSelectPluginsRoute).toHaveBeenCalledWith({ tab: 'store' }, { replace: true })
+    })
+
+    onSelectPluginsRoute.mockClear()
+    await rerender({
+      pluginsRoute: { tab: 'installed', alias: 'weather', update: true },
+      onSelectPluginsRoute,
+    })
+    await waitFor(() => {
+      expect(onSelectPluginsRoute).toHaveBeenCalledWith(
+        { tab: 'installed', alias: 'weather' },
+        { replace: true },
+      )
+    })
   })
 })

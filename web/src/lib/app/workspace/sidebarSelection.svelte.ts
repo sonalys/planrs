@@ -254,6 +254,19 @@ export function navigateBreadcrumb(item: { id: string }): void {
     setPluginsRoute({ tab: 'installed' })
     return
   }
+  if (item.id === 'settings:plugins:store') {
+    setPluginsRoute({ tab: 'store' })
+    return
+  }
+  if (item.id === 'settings:plugins:sources') {
+    setPluginsRoute({ tab: 'sources' })
+    return
+  }
+  if (item.id.startsWith('settings:plugins:installed:')) {
+    const alias = item.id.slice('settings:plugins:installed:'.length)
+    if (alias) setPluginsRoute({ tab: 'installed', alias })
+    return
+  }
   if (item.id === 'workspace') {
     const folder = workspaceIndexState.pageTree[0] ?? null
     if (folder) openFolder(folder)

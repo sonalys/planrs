@@ -207,6 +207,19 @@ export const navigationIcons = {
       },
     ],
   },
+  'shield-filled': {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    fill: 'currentColor',
+    stroke: 'none',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M12 3 5 6v5.5c0 4.2 2.9 7.9 7 9.5 4.1-1.6 7-5.3 7-9.5V6l-7-3Z',
+      },
+    ],
+  },
   eye: {
     viewBox: '0 0 24 24',
     width: 16,

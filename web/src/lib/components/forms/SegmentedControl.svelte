@@ -137,6 +137,7 @@
 
   .segmented-count {
     font-size: 0.7rem;
+    line-height: 1;
     font-variant-numeric: tabular-nums;
     opacity: 0.75;
   }

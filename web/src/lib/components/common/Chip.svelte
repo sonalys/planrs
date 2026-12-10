@@ -59,9 +59,10 @@
 <style>
   .chip {
     display: inline-flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: center;
-    gap: 0.25rem;
+    vertical-align: middle;
+    gap: 0.125rem;
     border-radius: var(--radius-pill, 999px);
     border: 1px solid var(--border);
     background: var(--sidebar);
@@ -71,17 +72,22 @@
     flex-shrink: 0;
   }
 
+  .chip :global(svg) {
+    flex-shrink: 0;
+    transform: translateY(0.12em);
+  }
+
   .chip[data-size='md'] {
-    padding: 0.08rem 0.48rem;
+    padding: 0.16rem 0.5rem;
     font-size: 0.72rem;
-    line-height: 1.4;
+    line-height: 1.15;
   }
 
   .chip[data-size='sm'] {
     min-inline-size: 1.15rem;
-    padding: 0.03rem 0.4rem;
+    padding: 0.14rem 0.42rem;
     font-size: var(--text-2xs, 0.6875rem);
-    line-height: 1.4;
+    line-height: 1.1;
   }
 
   .chip[data-uppercase='true'] {

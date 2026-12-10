@@ -74,7 +74,7 @@ export function setPluginsRoute(
 
 /**
  * Topbar breadcrumb segments below `Settings` for Plugins deep paths
- * (FR-NAV-012, FR-NAV-004).
+ * (FR-NAV-012, FR-NAV-013, FR-NAV-004).
  */
 export function getSettingsBreadcrumbs(): ReadonlyArray<{
   id: string
@@ -87,16 +87,35 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<{
   const route = settingsState.pluginsRoute
   if (route.tab === 'store') {
     crumbs.push({ id: 'settings:plugins:store', label: 'Store' })
+    if (route.install) {
+      const storeIndex = pluginsState.store?.find(
+        (entry) => entry.id === route.install?.indexId,
+      )
+      const storePlugin = storeIndex?.plugins.find(
+        (entry) => entry.id === route.install?.pluginId,
+      )
+      crumbs.push({
+        id: 'settings:plugins:store:install',
+        label: `Install ${storePlugin?.name ?? route.install.pluginId}`,
+      })
+    }
   } else if (route.tab === 'sources') {
     crumbs.push({ id: 'settings:plugins:sources', label: 'Sources' })
   } else if (route.alias) {
     const match = pluginsState.installations.find(
       (entry) => entry.alias === route.alias,
     )
+    const pluginLabel = match?.name ?? route.alias
     crumbs.push({
       id: `settings:plugins:installed:${route.alias}`,
-      label: match?.name ?? route.alias,
+      label: pluginLabel,
     })
+    if (route.update) {
+      crumbs.push({
+        id: 'settings:plugins:update',
+        label: `Update ${pluginLabel}`,
+      })
+    }
   }
   return crumbs
 }

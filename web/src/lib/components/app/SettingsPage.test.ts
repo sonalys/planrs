@@ -302,12 +302,12 @@ describe('SettingsPage', () => {
     })
 
     const roles = screen.getByRole('list', { name: 'Roles' })
-    expect(within(roles).getAllByText('1 member')).toHaveLength(3)
-    expect(within(roles).getByText('0 members')).toBeVisible()
+    expect(within(roles).getAllByText('1 user')).toHaveLength(3)
+    expect(within(roles).getByText('0 users')).toBeVisible()
     expect(
       screen.getByRole('button', { name: 'Delete the editors role' }),
     ).toHaveAccessibleDescription(
-      'Held by 1 member; move them to another role first.',
+      'Held by 1 user; move them to another role first.',
     )
     expect(
       screen.getByRole('button', { name: 'Delete the guests role' }),
@@ -490,6 +490,56 @@ describe('SettingsPage', () => {
     } finally {
       pluginsState.installations = []
       pluginsState.store = null
+    }
+  })
+
+  // FR-PLUGIN-100, FR-NAV-013: single top-right Back button leaves the full-page install screen back to Store.
+  it('uses the single top-right Back button to leave the plugin install screen', async () => {
+    const user = userEvent.setup()
+    pluginsState.off = false
+    pluginsState.loading = false
+    pluginsState.loaded = true
+    pluginsState.storeLoading = false
+    pluginsState.indexes = []
+    pluginsState.updates = []
+    pluginsState.installations = []
+    pluginsState.store = [
+      {
+        id: 'idx',
+        url: 'https://plugins.example.com/index.json',
+        name: 'Examples',
+        error: null,
+        plugins: [
+          {
+            id: 'planrs-examples.weather',
+            name: 'Weather',
+            summary: 'Forecasts from Open-Meteo.',
+            versions: [{ version: '0.1.0', sha256: 'abc', size: 1000, host: 'planrs:plugin@0.1.0' }],
+            installed: [],
+          },
+        ],
+      },
+    ]
+
+    try {
+      const { onClose } = setup({
+        isAdmin: true,
+        settingsTab: 'plugins',
+      })
+      await user.click(screen.getByRole('tab', { name: /Store/ }))
+      await user.click(screen.getByRole('button', { name: /Install Weather/ }))
+
+      expect(screen.queryByRole('dialog')).toBeNull()
+      const backButtons = screen.getAllByRole('button', { name: /Back/ })
+      expect(backButtons).toHaveLength(1)
+      expect(backButtons[0]).toHaveAttribute('title', 'Back to store')
+
+      await user.click(backButtons[0])
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: /Install Weather/ })).toBeInTheDocument()
+    } finally {
+      pluginsState.store = null
+      pluginsState.loaded = false
     }
   })
 })

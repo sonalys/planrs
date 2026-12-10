@@ -11,10 +11,16 @@
   interface Props {
     value: string
     options: SelectOption[]
-    ariaLabel: string
+    /** Accessible label when no `<label for={id}>` names the control. */
+    ariaLabel?: string
     /** For a `<label for>` that shows the control's name. */
     id?: string
+    name?: string
+    required?: boolean
     disabled?: boolean
+    dataLabel?: string
+    ariaDescribedby?: string
+    ariaInvalid?: 'true' | 'false'
     variant?: 'default' | 'inline'
     onchange: (value: string) => void
   }
@@ -24,7 +30,12 @@
     options,
     ariaLabel,
     id,
+    name,
+    required = false,
     disabled = false,
+    dataLabel,
+    ariaDescribedby,
+    ariaInvalid,
     variant = 'default',
     onchange,
   }: Props = $props()
@@ -56,9 +67,14 @@
 <div class="select-control" class:disabled class:inline={variant === 'inline'}>
   <select
     {id}
+    {name}
     {value}
     {disabled}
+    {required}
+    data-label={dataLabel}
     aria-label={ariaLabel}
+    aria-describedby={ariaDescribedby}
+    aria-invalid={ariaInvalid}
     {@attach keepOpenEscape}
     onchange={(event) => onchange(event.currentTarget.value)}
   >

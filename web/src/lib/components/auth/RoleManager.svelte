@@ -60,7 +60,7 @@
   )
 
   function memberCountLabel(count: number): string {
-    return count === 1 ? '1 member' : `${count} members`
+    return count === 1 ? '1 user' : `${count} users`
   }
 
   /** Why a role cannot be deleted, or `null` when it can. */

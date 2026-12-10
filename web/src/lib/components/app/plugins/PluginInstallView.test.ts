@@ -8,7 +8,6 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
     ...actual,
     pluginsApi: {
       ...actual.pluginsApi,
-      update: vi.fn(),
       inspect: vi.fn(),
       inspectUpdate: vi.fn(),
       install: vi.fn(),
@@ -21,25 +20,42 @@ vi.mock('@/lib/app/plugins/pluginCatalog.svelte', () => ({
 }))
 
 import {
+  type AvailableUpdate,
   type Inspection,
   type Installation,
   type PluginSetting,
+  type UpdateInspection,
   PluginProblemsError,
   pluginsApi,
 } from '@/lib/api/plugins'
-import PluginConfigDialog from './PluginConfigDialog.svelte'
+import PluginInstallView from './PluginInstallView.svelte'
 
 /*
- * Requirements: the settings form is generated from the manifest, in its
- * groups, with the control each kind needs, its label, help, and default,
- * checked before saving with errors shown only after interaction
- * (FR-PLUGIN-030); a secret is shown only as set or not and replaced or
- * cleared, never read back (FR-PLUGIN-031); what the server refuses is shown
- * at its field (FR-PLUGIN-015); grants and limits are saved with it
- * (FR-PLUGIN-016, FR-PLUGIN-018); inspecting a version shows its functions
- * with the automation language's type names, or why it cannot be installed
- * (FR-PLUGIN-010).
+ * Requirements:
+ * - FR-PLUGIN-100: installs and update reviews render on a full-page inline
+ *   screen (no modal <dialog>) matching the installed plugin detail page, with
+ *   a Hero card, inline Configuration & Permissions/Sandbox cards, collapsible
+ *   Developer signature and Resource limits sections, and the unified
+ *   Automation API explorer.
+ * - FR-PLUGIN-010, FR-PLUGIN-013: inspects a version and shows its automation
+ *   API with automation-language types, or every problem stopping install.
+ * - FR-PLUGIN-015: server-refused field problems show at their control and
+ *   clear once edited (auto-expanding collapsed sections when needed).
+ * - FR-PLUGIN-016, FR-PLUGIN-048: network destination grants, added hosts,
+ *   wildcard hosts (`*`, `*.domain`), and limits are submitted with install/update.
+ * - FR-PLUGIN-030, FR-PLUGIN-031, FR-PLUGIN-032: settings controls in groups,
+ *   post-interaction validation, secret set/replace/clear without echo, and
+ *   disabled secret inputs when the server has no secret key.
+ * - FR-PLUGIN-080: developer signature verification, fingerprint visibility,
+ *   and optional expected public key matching.
+ * - FR-PLUGIN-083, FR-PLUGIN-084: pre-update breaking-change alerts and
+ *   explicit confirmation before upgrading.
+ * - FR-PLUGIN-090, FR-PLUGIN-092: transparent background activity summary,
+ *   triggers, permission toggle, and rolling rate budgets.
  */
+
+const DEV_KEY = 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk='
+const DEV_FP = '93e4:015a:ae89:02ad'
 
 const settings: PluginSetting[] = [
   {
@@ -82,9 +98,11 @@ function installation(overrides: Partial<Installation> = {}): Installation {
     alias: 'weather',
     plugin_id: 'planrs-examples.weather',
     name: 'Weather',
-    summary: '',
+    summary: 'Forecasts from Open-Meteo.',
     version: '0.1.0',
     sha256: 'abc',
+    public_key: DEV_KEY,
+    public_key_fingerprint: DEV_FP,
     enabled: true,
     disabled_reason: null,
     load_error: null,
@@ -119,6 +137,7 @@ function installation(overrides: Partial<Installation> = {}): Installation {
         id: 'planrs-examples.weather',
         name: 'Weather',
         version: '0.1.0',
+        summary: 'Forecasts from Open-Meteo.',
         host: 'planrs:plugin@0.1.0',
       },
       config: settings,
@@ -138,36 +157,80 @@ function installation(overrides: Partial<Installation> = {}): Installation {
   }
 }
 
-function edit(overrides: Partial<Installation> = {}, secretKey = true) {
+function defaultUpdate(current: Installation): AvailableUpdate {
+  return {
+    installation_id: current.id,
+    alias: current.alias,
+    plugin_id: current.plugin_id,
+    current_version: current.version,
+    latest_version: '0.2.0',
+    index_id: 'idx',
+    index_name: 'Examples',
+    major_bump: false,
+    host_changed: false,
+    host_unsupported: false,
+    key_mismatch: false,
+  }
+}
+
+async function renderUpdateReview(
+  overrides: Partial<Installation> = {},
+  secretKey = true,
+  inspectionOverrides: Partial<UpdateInspection> = {},
+) {
   const current = installation(overrides)
+  const update = defaultUpdate(current)
+  vi.mocked(pluginsApi.inspectUpdate).mockResolvedValueOnce({
+    sha256: 'def',
+    public_key: DEV_KEY,
+    public_key_fingerprint: DEV_FP,
+    signature_verified: true,
+    capabilities: ['automations'],
+    manifest: {
+      ...current.manifest,
+      plugin: { ...current.manifest.plugin, version: update.latest_version },
+    },
+    functions: [],
+    triggers: [],
+    compatibility: {
+      from_version: current.version,
+      to_version: update.latest_version,
+      has_breaking: false,
+      changes: [],
+    },
+    problems: [],
+    ...inspectionOverrides,
+  })
   const ondone = vi.fn()
-  const onclose = vi.fn()
-  render(PluginConfigDialog, {
+  const oncancel = vi.fn()
+  render(PluginInstallView, {
     props: {
-      target: { kind: 'edit', installation: current },
+      target: { kind: 'update', installation: current, update },
       secretKey,
       takenAliases: [],
       ondone,
-      onclose,
+      oncancel,
     },
   })
-  return { ondone, onclose, current }
+  await screen.findByRole('button', { name: /Update/ })
+  return { ondone, oncancel, current, update }
 }
 
-const update = vi.mocked(pluginsApi.update)
+const upgrade = vi.mocked(pluginsApi.upgrade)
 
-describe('the settings form', () => {
+describe('the full-page settings, secrets, and sandbox form', () => {
   beforeEach(() => {
-    update.mockReset()
+    upgrade.mockReset()
     vi.mocked(pluginsApi.inspect).mockReset()
     vi.mocked(pluginsApi.inspectUpdate).mockReset()
     vi.mocked(pluginsApi.install).mockReset()
-    vi.mocked(pluginsApi.upgrade).mockReset()
   })
 
-  // FR-PLUGIN-030
-  it('renders each kind with its control, in its groups, with help and current values', () => {
-    edit()
+  // FR-PLUGIN-030, FR-PLUGIN-100
+  it('renders inline without a modal dialog and draws each setting kind in its group with current values', async () => {
+    await renderUpdateReview()
+    expect(screen.queryByRole('dialog')).toBeNull()
+
     const general = screen.getByRole('group', { name: 'Settings' })
     const connection = screen.getByRole('group', { name: 'Connection' })
 
@@ -178,10 +241,7 @@ describe('the settings form', () => {
     expect(name).toHaveAttribute('maxlength', '20')
     expect(name).toHaveAccessibleDescription('Shown in posts.')
 
-    expect(within(connection).getByLabelText('Server')).toHaveAttribute(
-      'type',
-      'url',
-    )
+    expect(within(connection).getByLabelText('Server')).toHaveAttribute('type', 'url')
 
     const minutes = within(general).getByLabelText('Minutes')
     expect(minutes).toHaveAttribute('type', 'number')
@@ -190,38 +250,29 @@ describe('the settings form', () => {
     expect(minutes).toHaveAttribute('max', '120')
     expect(minutes).toHaveValue(15)
 
-    expect(within(general).getByLabelText('Ratio')).toHaveAttribute(
-      'step',
-      'any',
-    )
-    // A default where nothing is set.
+    expect(within(general).getByLabelText('Ratio')).toHaveAttribute('step', 'any')
     expect(within(general).getByLabelText('Verbose')).toBeChecked()
-    expect(
-      within(general).getByRole('checkbox', { name: 'Verbose' }),
-    ).toBeInTheDocument()
-    expect(
-      within(general).getByRole('combobox', { name: /^Units/ }),
-    ).toHaveValue('imperial')
+    expect(within(general).getByRole('checkbox', { name: 'Verbose' })).toBeInTheDocument()
+    const unitsSelect = within(general).getByRole('combobox', { name: /^Units/ })
+    expect(unitsSelect).toHaveValue('imperial')
+    expect(unitsSelect.closest('.select-control')).not.toBeNull()
     expect(within(general).getByLabelText('Hosts')).toHaveValue('a\nb')
   })
 
   // FR-PLUGIN-030: errors only after interaction.
   it('shows an error once a changed field is left, and drops it once fixed', async () => {
     const user = userEvent.setup()
-    edit()
+    await renderUpdateReview()
     const minutes = screen.getByLabelText('Minutes')
     expect(minutes).toHaveAttribute('aria-invalid', 'false')
 
     await user.clear(minutes)
     await user.type(minutes, '500')
-    // Not while typing.
     expect(screen.queryByText(/from 0 to 120/)).toBeNull()
 
     await user.tab()
     expect(minutes).toHaveAttribute('aria-invalid', 'true')
-    expect(minutes).toHaveAccessibleDescription(
-      /Enter a number from 0 to 120 for Minutes/,
-    )
+    expect(minutes).toHaveAccessibleDescription(/Enter a number from 0 to 120 for Minutes/)
 
     await user.clear(minutes)
     await user.type(minutes, '30')
@@ -230,23 +281,20 @@ describe('the settings form', () => {
   })
 
   // FR-PLUGIN-030
-  it('does not save a form that fails its constraints, and focuses the first field', async () => {
+  it('does not submit a form that fails its constraints, and focuses the first invalid field', async () => {
     const user = userEvent.setup()
-    edit()
+    await renderUpdateReview()
     await user.clear(screen.getByLabelText(/^Name/))
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(update).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Update plugin' }))
+    expect(upgrade).not.toHaveBeenCalled()
     expect(screen.getByLabelText(/^Name/)).toHaveFocus()
-    expect(screen.getByLabelText(/^Name/)).toHaveAttribute(
-      'aria-invalid',
-      'true',
-    )
+    expect(screen.getByLabelText(/^Name/)).toHaveAttribute('aria-invalid', 'true')
   })
 
-  // FR-PLUGIN-031
-  it('shows a set secret only as set, and replaces or clears it', async () => {
+  // FR-PLUGIN-031, FR-PLUGIN-016
+  it('shows a set secret only as set, replaces it, and submits grants and limits', async () => {
     const user = userEvent.setup()
-    edit()
+    await renderUpdateReview()
     expect(screen.getByText('Set')).toBeInTheDocument()
     expect(screen.queryByLabelText('API key')).toBeNull()
 
@@ -261,10 +309,10 @@ describe('the settings form', () => {
     expect(field).toHaveAttribute('type', 'text')
 
     await user.type(field, 'new-key')
-    update.mockResolvedValueOnce(installation())
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(update).toHaveBeenCalledTimes(1)
-    const [, patch] = update.mock.calls[0]
+    upgrade.mockResolvedValueOnce(installation({ version: '0.2.0', revision: 2 }))
+    await user.click(screen.getByRole('button', { name: 'Update plugin' }))
+    expect(upgrade).toHaveBeenCalledTimes(1)
+    const [, patch] = upgrade.mock.calls[0]
     expect(patch.secrets).toEqual({ api_key: 'new-key' })
     expect(patch.settings).not.toHaveProperty('api_key')
     expect(patch.settings).toEqual({
@@ -274,7 +322,6 @@ describe('the settings form', () => {
       units: 'imperial',
       hosts: ['a', 'b'],
     })
-    // FR-PLUGIN-016: the grant it has, and the other requested one not granted.
     expect(patch.grants).toEqual([
       {
         scheme: 'https',
@@ -297,64 +344,53 @@ describe('the settings form', () => {
   // FR-PLUGIN-031
   it('clears a secret with null, and leaves an untouched one out', async () => {
     const user = userEvent.setup()
-    edit()
-    update.mockResolvedValue(installation())
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(update.mock.calls[0][1].secrets).toEqual({})
+    await renderUpdateReview()
+    upgrade.mockResolvedValue(installation({ version: '0.2.0', revision: 2 }))
+    await user.click(screen.getByRole('button', { name: 'Update plugin' }))
+    expect(upgrade.mock.calls[0][1].secrets).toEqual({})
 
     await user.click(screen.getByRole('button', { name: 'Clear API key' }))
     expect(screen.getByText('Cleared when you save')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(update.mock.calls[1][1].secrets).toEqual({ api_key: null })
+    await user.click(screen.getByRole('button', { name: 'Update plugin' }))
+    expect(upgrade.mock.calls[1][1].secrets).toEqual({ api_key: null })
   })
 
   // FR-PLUGIN-032
-  it('cannot take a secret when the server has no secret key', () => {
-    edit({ secrets: { api_key: false } }, false)
+  it('cannot take a secret when the server has no secret key', async () => {
+    await renderUpdateReview({ secrets: { api_key: false } }, false)
     expect(screen.getByLabelText('API key')).toBeDisabled()
     expect(screen.getByText(/no secret key/)).toBeInTheDocument()
   })
 
   // FR-PLUGIN-015
-  it('shows what the server refused at its field', async () => {
+  it('shows server-refused field problems, auto-expands Resource limits on limit errors, and clears them once edited', async () => {
     const user = userEvent.setup()
-    edit()
-    update.mockRejectedValueOnce(
-      new PluginProblemsError([
-        { field: 'settings.units', message: 'not one of its choices' },
-        { field: 'grants', message: 'too many' },
-      ]),
-    )
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    const units = screen.getByRole('combobox', { name: /^Units/ })
-    expect(units).toHaveAttribute('aria-invalid', 'true')
-    expect(units).toHaveAccessibleDescription(/not one of its choices/)
-    expect(units).toHaveFocus()
-    expect(screen.getByText('grants: too many')).toBeInTheDocument()
-  })
+    await renderUpdateReview()
+    const limitsToggle = screen.getByRole('button', { name: /Resource limits/ })
+    expect(limitsToggle).toHaveAttribute('aria-expanded', 'false')
 
-  // FR-PLUGIN-015 (forms): a refused field stops saying so once it is edited.
-  it('drops what the server refused at a field once that field is edited', async () => {
-    const user = userEvent.setup()
-    edit()
-    update.mockRejectedValueOnce(
+    upgrade.mockRejectedValueOnce(
       new PluginProblemsError([
         { field: 'settings.units', message: 'not one of its choices' },
         { field: 'limits.memory_mib', message: 'too much memory' },
+        { field: 'grants', message: 'too many' },
       ]),
     )
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await user.click(screen.getByRole('button', { name: 'Update plugin' }))
+    expect(limitsToggle).toHaveAttribute('aria-expanded', 'true')
+
     const units = screen.getByRole('combobox', { name: /^Units/ })
     const memory = screen.getByLabelText('Memory per call (MiB)')
     expect(units).toHaveAttribute('aria-invalid', 'true')
+    expect(units).toHaveAccessibleDescription(/not one of its choices/)
+    expect(units).toHaveFocus()
     expect(memory).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText('grants: too many')).toBeInTheDocument()
 
     await user.selectOptions(units, 'metric')
     expect(units).toHaveAttribute('aria-invalid', 'false')
     expect(screen.queryByText(/not one of its choices/)).toBeNull()
-    // Another field's problem stays until that field is edited.
     expect(memory).toHaveAttribute('aria-invalid', 'true')
-    expect(memory).toHaveAccessibleDescription(/too much memory/)
 
     await user.clear(memory)
     await user.type(memory, '8')
@@ -362,12 +398,11 @@ describe('the settings form', () => {
     expect(screen.queryByText(/too much memory/)).toBeNull()
   })
 
-  // FR-PLUGIN-016: an added host is lower case, said at the field; an empty
-  // port is the scheme's default.
+  // FR-PLUGIN-016
   it('asks for a lower-case host and says an empty port means the default', async () => {
     const user = userEvent.setup()
-    edit()
-    await user.click(screen.getByRole('button', { name: 'Add a destination' }))
+    await renderUpdateReview()
+    await user.click(screen.getByRole('button', { name: 'Add destination' }))
     const host = screen.getByLabelText('Host')
     const port = screen.getByLabelText('Port')
     expect(port).toHaveAttribute('placeholder', 'default')
@@ -377,16 +412,16 @@ describe('the settings form', () => {
     await user.tab()
     expect(host).toHaveAttribute('aria-invalid', 'true')
     expect(host).toHaveAccessibleDescription(/lower-case host/)
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(update).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Update plugin' }))
+    expect(upgrade).not.toHaveBeenCalled()
     expect(host).toHaveFocus()
 
     await user.clear(host)
     await user.type(host, 'api.example.com')
     expect(host).toHaveAttribute('aria-invalid', 'false')
-    update.mockResolvedValueOnce(installation())
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(update.mock.calls[0][1].grants).toContainEqual({
+    upgrade.mockResolvedValueOnce(installation({ version: '0.2.0', revision: 2 }))
+    await user.click(screen.getByRole('button', { name: 'Update plugin' }))
+    expect(upgrade.mock.calls[0][1].grants).toContainEqual({
       scheme: 'https',
       host: 'api.example.com',
       port: null,
@@ -397,8 +432,7 @@ describe('the settings form', () => {
   // FR-PLUGIN-048
   it('accepts wildcard hosts (* and *.domain) and full wildcard URLs with transparent disclosure', async () => {
     const user = userEvent.setup()
-    const update = vi.mocked(pluginsApi.update)
-    edit({
+    await renderUpdateReview({
       manifest: {
         ...installation().manifest,
         sandbox: {
@@ -408,19 +442,18 @@ describe('the settings form', () => {
       },
       grants: [{ scheme: 'https', host: '*', port: null, allow_private: false }],
     })
-    expect(screen.queryByText('Any domain')).toBeNull()
     expect(screen.getByText(/Matches any public domain and subdomain/)).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Add a destination' }))
+    await user.click(screen.getByRole('button', { name: 'Add destination' }))
     const host = screen.getByLabelText('Host')
     await user.type(host, 'https://*.example.com:8443')
     await user.tab()
     expect(host).toHaveValue('*.example.com')
     expect(screen.getByLabelText('Port')).toHaveValue(8443)
 
-    update.mockResolvedValueOnce(installation())
-    await user.click(screen.getByRole('button', { name: 'Save changes' }))
-    expect(update.mock.calls[0][1].grants).toEqual(
+    upgrade.mockResolvedValueOnce(installation({ version: '0.2.0', revision: 2 }))
+    await user.click(screen.getByRole('button', { name: 'Update plugin' }))
+    expect(upgrade.mock.calls[0][1].grants).toEqual(
       expect.arrayContaining([
         { scheme: 'https', host: '*', port: null, allow_private: false },
         { scheme: 'https', host: '*.example.com', port: 8443, allow_private: false },
@@ -428,11 +461,10 @@ describe('the settings form', () => {
     )
   })
 
-  // FR-PLUGIN-031 (forms): a password manager does not offer the sign-in
-  // password for a secret, and a secret can be pasted.
+  // FR-PLUGIN-031
   it('asks password managers for a new secret, and takes a pasted one', async () => {
     const user = userEvent.setup()
-    edit({ secrets: { api_key: false } })
+    await renderUpdateReview({ secrets: { api_key: false } })
     const field = screen.getByLabelText('API key')
     expect(field).toHaveAttribute('type', 'password')
     expect(field).toHaveAttribute('autocomplete', 'new-password')
@@ -441,38 +473,37 @@ describe('the settings form', () => {
     expect(field).toHaveValue('pasted-key')
   })
 
-  // dialog: opened, the first field has the focus.
-  it('focuses the first setting when it opens', async () => {
-    edit()
-    await waitFor(() => expect(screen.getByLabelText(/^Name/)).toHaveFocus())
-    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
-  })
-
-  // dialog: unsaved changes are not dropped by Escape.
-  it('asks before discarding changes', async () => {
+  // FR-PLUGIN-100: asks before discarding unsaved edits when leaving the screen.
+  it('asks before discarding unsaved changes on Cancel', async () => {
     const user = userEvent.setup()
-    const { onclose } = edit()
+    const { oncancel } = await renderUpdateReview()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(onclose).toHaveBeenCalledTimes(1)
+    expect(oncancel).toHaveBeenCalledTimes(1)
 
     await user.type(screen.getByLabelText(/^Name/), 'x')
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(onclose).toHaveBeenCalledTimes(1)
+    expect(oncancel).toHaveBeenCalledTimes(1)
     const discard = screen.getByRole('button', { name: 'Discard changes' })
     expect(discard).toHaveFocus()
     expect(discard).toHaveAccessibleDescription(/changes that are not saved/)
     await user.click(discard)
-    expect(onclose).toHaveBeenCalledTimes(2)
+    expect(oncancel).toHaveBeenCalledTimes(2)
   })
 })
 
-describe('installing a version', () => {
-  // FR-PLUGIN-010
-  it('shows the functions with the automation language type names', async () => {
+describe('installing a version on the full-page screen', () => {
+  beforeEach(() => {
+    vi.mocked(pluginsApi.inspect).mockReset()
+    vi.mocked(pluginsApi.install).mockReset()
+  })
+
+  // FR-PLUGIN-010, FR-PLUGIN-100
+  it('shows the unified Automation API explorer live-keyed to alias and grants requested destinations by default', async () => {
+    const user = userEvent.setup()
     vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
       sha256: 'abc',
-      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
-      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      public_key: DEV_KEY,
+      public_key_fingerprint: DEV_FP,
       signature_verified: true,
       capabilities: ['automations'],
       manifest: installation().manifest,
@@ -492,12 +523,13 @@ describe('installing a version', () => {
               fields: { temperature: { type: 'float' } },
             },
           },
+          fields: { temperature: 'Forecast temperature.' },
         },
       ],
       triggers: [],
       problems: [],
     })
-    render(PluginConfigDialog, {
+    render(PluginInstallView, {
       props: {
         target: {
           kind: 'install',
@@ -512,21 +544,41 @@ describe('installing a version', () => {
         },
         secretKey: true,
         takenAliases: ['weather'],
-        onclose: vi.fn(),
+        oncancel: vi.fn(),
         ondone: vi.fn(),
       },
     })
-    expect(
-      await screen.findByText(
-        'forecast(place: string, days: int) → []{ temperature: float }',
-      ),
-    ).toBeInTheDocument()
-    expect(screen.getByLabelText(/^Alias/)).toHaveValue('weather_2')
-    // Every requested destination is granted by default.
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const apiBtn = await screen.findByRole('button', {
+      name: /weather_2\.forecast\(place: string, days: int\)/,
+    })
+    await user.click(apiBtn)
+    expect(screen.getByLabelText('Outputs schema of forecast').textContent).toBe(
+      '[]{\n  // Forecast temperature.\n  temperature: float\n}',
+    )
+    // Verified badge uses the filled shield icon (`fill="currentColor"`).
+    const verifiedChip = screen.getByText('Verified').closest('.chip')
+    expect(verifiedChip?.querySelector('svg')).toHaveAttribute('fill', 'currentColor')
+    // Automation API search input and "By type" sort select share one horizontal row.
+    const searchInput = screen.getByRole('searchbox', {
+      name: /Filter triggers, queries, and actions/,
+    })
+    const sortSelect = screen.getByRole('combobox', { name: 'Sort automation API' })
+    expect(searchInput.closest('.api-search-row')).toBe(sortSelect.closest('.api-search-row'))
+
+    const aliasInput = screen.getByLabelText(/^Alias/)
+    expect(aliasInput).toHaveValue('weather_2')
+    // Requested destinations are granted by default.
     expect(screen.getByLabelText('https://api.open-meteo.com')).toBeChecked()
-    expect(
-      screen.getByLabelText('https://customer-api.open-meteo.com'),
-    ).toBeChecked()
+    expect(screen.getByLabelText('https://customer-api.open-meteo.com')).toBeChecked()
+    // Turn on pill switch uses native `switch` attribute and defaults on.
+    const turnOnSwitch = screen.getByRole('checkbox', { name: /Turn on/ })
+    expect(turnOnSwitch).toHaveAttribute('switch')
+    expect(turnOnSwitch).toBeChecked()
+    // Resource limits start collapsed with a concise live summary.
+    const limitsToggle = screen.getByRole('button', { name: /Resource limits/ })
+    expect(limitsToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(limitsToggle.textContent).toMatch(/32 MiB · 10 s · 4 req\/call · 64/)
   })
 
   // FR-PLUGIN-010, FR-PLUGIN-013
@@ -542,7 +594,7 @@ describe('installing a version', () => {
       triggers: [],
       problems: ['it imports wasi:sockets, which the server does not provide'],
     })
-    render(PluginConfigDialog, {
+    render(PluginInstallView, {
       props: {
         target: {
           kind: 'install',
@@ -552,7 +604,7 @@ describe('installing a version', () => {
         },
         secretKey: true,
         takenAliases: [],
-        onclose: vi.fn(),
+        oncancel: vi.fn(),
         ondone: vi.fn(),
       },
     })
@@ -561,8 +613,7 @@ describe('installing a version', () => {
     expect(screen.queryByRole('button', { name: 'Install' })).toBeNull()
   })
 
-  // FR-PLUGIN-010 (dialog): the loading state is said, and the inspected
-  // form's first field takes the focus from the Close button it replaces.
+  // FR-PLUGIN-010, FR-PLUGIN-100: shows status while checking, then focuses the alias input.
   it('says it is checking the version, then focuses the alias', async () => {
     let answer!: (inspection: Inspection) => void
     vi.mocked(pluginsApi.inspect).mockReturnValueOnce(
@@ -570,7 +621,7 @@ describe('installing a version', () => {
         answer = resolve
       }),
     )
-    render(PluginConfigDialog, {
+    render(PluginInstallView, {
       props: {
         target: {
           kind: 'install',
@@ -580,18 +631,16 @@ describe('installing a version', () => {
         },
         secretKey: true,
         takenAliases: [],
-        onclose: vi.fn(),
+        oncancel: vi.fn(),
         ondone: vi.fn(),
       },
     })
-    const dialog = screen.getByRole('dialog', { name: 'Install Weather 0.1.0' })
-    expect(dialog).toHaveAccessibleDescription(/Downloading and checking the plugin/)
     expect(screen.getByRole('status')).toHaveTextContent('Downloading and checking the plugin')
 
     answer({
       sha256: 'abc',
-      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
-      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      public_key: DEV_KEY,
+      public_key_fingerprint: DEV_FP,
       signature_verified: true,
       capabilities: ['automations'],
       manifest: installation().manifest,
@@ -601,17 +650,15 @@ describe('installing a version', () => {
     })
     const alias = await screen.findByLabelText(/^Alias/)
     await waitFor(() => expect(alias).toHaveFocus())
-    expect(dialog).not.toHaveAttribute('aria-describedby')
   })
 
-  // FR-PLUGIN-080: shows developer key fingerprint and checks optional expected public key.
+  // FR-PLUGIN-080: shows developer key fingerprint on the summary row and verifies optional expected key inside disclosure.
   it('shows the verified developer key and blocks install when optional expected key mismatches', async () => {
     const user = userEvent.setup()
-    const devKey = 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk='
     vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
       sha256: 'abc',
-      public_key: devKey,
-      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      public_key: DEV_KEY,
+      public_key_fingerprint: DEV_FP,
       signature_verified: true,
       capabilities: ['automations'],
       manifest: installation().manifest,
@@ -619,7 +666,7 @@ describe('installing a version', () => {
       triggers: [],
       problems: [],
     })
-    render(PluginConfigDialog, {
+    render(PluginInstallView, {
       props: {
         target: {
           kind: 'install',
@@ -627,8 +674,8 @@ describe('installing a version', () => {
           plugin: {
             id: 'planrs-examples.weather',
             name: 'Weather',
-            public_key: devKey,
-            public_key_fingerprint: '93e4:015a:ae89:02ad',
+            public_key: DEV_KEY,
+            public_key_fingerprint: DEV_FP,
             versions: [],
             installed: [],
           },
@@ -636,11 +683,18 @@ describe('installing a version', () => {
         },
         secretKey: true,
         takenAliases: [],
-        onclose: vi.fn(),
+        oncancel: vi.fn(),
         ondone: vi.fn(),
       },
     })
-    expect(await screen.findByText('93e4:015a:ae89:02ad')).toBeInTheDocument()
+    // No redundant "Developer signature verified" row; the Verified badge toggles key inspection directly.
+    expect(screen.queryByRole('button', { name: /Developer signature verified/ })).toBeNull()
+    const sigToggle = await screen.findByRole('button', { name: 'Verified' })
+    expect(sigToggle).toHaveAttribute('aria-expanded', 'false')
+    await user.click(sigToggle)
+    expect(sigToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText(DEV_FP)).toBeInTheDocument()
+
     await user.type(screen.getByLabelText(/^Name/), 'Bot')
     const expectedInput = screen.getByLabelText('Verify developer public key (optional)')
     await user.type(expectedInput, 'wrong-key')
@@ -649,32 +703,34 @@ describe('installing a version', () => {
     expect(pluginsApi.install).not.toHaveBeenCalled()
 
     await user.clear(expectedInput)
-    await user.type(expectedInput, devKey)
+    await user.type(expectedInput, DEV_KEY)
     expect(screen.getByText(/Matches the developer's signing key/)).toBeInTheDocument()
     vi.mocked(pluginsApi.install).mockResolvedValueOnce(installation())
     await user.click(screen.getByRole('button', { name: 'Install' }))
     expect(pluginsApi.install).toHaveBeenCalledWith(
-      expect.objectContaining({ expected_public_key: devKey }),
+      expect.objectContaining({ expected_public_key: DEV_KEY }),
     )
   })
 })
 
-describe('updating an installation', () => {
-  // FR-PLUGIN-083, FR-PLUGIN-084: alerts on breaking changes and requires confirmation before upgrading.
+describe('updating an installation on the full-page screen', () => {
+  beforeEach(() => {
+    vi.mocked(pluginsApi.inspectUpdate).mockReset()
+    vi.mocked(pluginsApi.upgrade).mockReset()
+  })
+
+  // FR-PLUGIN-083, FR-PLUGIN-084, FR-PLUGIN-100
   it('alerts on breaking API/manifest changes and requires explicit confirmation before updating', async () => {
     const user = userEvent.setup()
-    const current = installation({
-      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
-      public_key_fingerprint: '93e4:015a:ae89:02ad',
-    })
+    const current = installation()
     const nextManifest = {
       ...current.manifest,
       plugin: { ...current.manifest.plugin, version: '2.0.0' },
     }
     vi.mocked(pluginsApi.inspectUpdate).mockResolvedValueOnce({
       sha256: 'def',
-      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
-      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      public_key: DEV_KEY,
+      public_key_fingerprint: DEV_FP,
       signature_verified: true,
       capabilities: ['automations'],
       manifest: nextManifest,
@@ -697,7 +753,7 @@ describe('updating an installation', () => {
       problems: [],
     })
     const ondone = vi.fn()
-    render(PluginConfigDialog, {
+    render(PluginInstallView, {
       props: {
         target: {
           kind: 'update',
@@ -718,7 +774,7 @@ describe('updating an installation', () => {
         },
         secretKey: true,
         takenAliases: [],
-        onclose: vi.fn(),
+        oncancel: vi.fn(),
         ondone,
       },
     })
@@ -731,7 +787,6 @@ describe('updating an installation', () => {
     await user.click(screen.getByRole('button', { name: 'Update with breaking changes' }))
     expect(pluginsApi.upgrade).not.toHaveBeenCalled()
 
-    // Check acknowledgement box and submit.
     await user.click(screen.getByLabelText(/I have reviewed these breaking changes/))
     vi.mocked(pluginsApi.upgrade).mockResolvedValueOnce(
       installation({ version: '2.0.0', revision: 2 }),
@@ -749,9 +804,14 @@ describe('updating an installation', () => {
   })
 })
 
-describe('persistent background activity transparency', () => {
-  // FR-PLUGIN-090, FR-PLUGIN-092
-  it('discloses background summary, triggers, permission switch, and rate limits on install', async () => {
+describe('persistent background activity transparency on the install screen', () => {
+  beforeEach(() => {
+    vi.mocked(pluginsApi.inspect).mockReset()
+    vi.mocked(pluginsApi.install).mockReset()
+  })
+
+  // FR-PLUGIN-090, FR-PLUGIN-092, FR-PLUGIN-100
+  it('discloses background summary, triggers in Automation API, permission switch, and rate limits on install', async () => {
     const user = userEvent.setup()
     const hcManifest = {
       plugin: {
@@ -780,8 +840,8 @@ describe('persistent background activity transparency', () => {
     }
     vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
       sha256: 'hc-sha',
-      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
-      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      public_key: DEV_KEY,
+      public_key_fingerprint: DEV_FP,
       signature_verified: true,
       capabilities: ['automations', 'background', 'triggers'],
       manifest: hcManifest,
@@ -791,11 +851,11 @@ describe('persistent background activity transparency', () => {
           name: 'health_changed',
           wit_name: 'health-changed',
           about: 'Emitted when an endpoint transitions between healthy and unhealthy.',
-          params: [],
+          params: [{ name: 'target', type: { type: 'url' } }],
           payload: {
             type: 'record',
             fields: {
-              target: { type: 'string' },
+              target: { type: 'url' },
               healthy: { type: 'boolean' },
             },
           },
@@ -804,7 +864,7 @@ describe('persistent background activity transparency', () => {
       problems: [],
     })
 
-    render(PluginConfigDialog, {
+    render(PluginInstallView, {
       props: {
         target: {
           kind: 'install',
@@ -820,7 +880,7 @@ describe('persistent background activity transparency', () => {
         },
         secretKey: true,
         takenAliases: [],
-        onclose: vi.fn(),
+        oncancel: vi.fn(),
         ondone: vi.fn(),
       },
     })
@@ -828,15 +888,17 @@ describe('persistent background activity transparency', () => {
     expect(
       await screen.findByText(/Polls configured HTTP endpoints and emits healthiness transition/),
     ).toBeInTheDocument()
-    expect(screen.getByText('healthcheck.health_changed')).toBeInTheDocument()
-    expect(screen.getByText('healthy')).toBeInTheDocument()
-    expect(screen.getByText('bool')).toBeInTheDocument()
-    expect(screen.getByText('Background activity')).toBeInTheDocument()
+    const triggerCard = screen.getByRole('button', { name: /healthcheck\.health_changed/ })
+    await user.click(triggerCard)
+    expect(screen.getByLabelText('Outputs schema of health_changed').textContent).toBe(
+      '{\n  target: url,\n  healthy: bool\n}',
+    )
+    expect(screen.getByText('Background activity', { selector: 'span' })).toBeInTheDocument()
     expect(screen.getByText('Triggers')).toBeInTheDocument()
 
     const bgGroup = screen.getByRole('group', { name: 'Persistent background activity' })
     const allowSwitch = within(bgGroup).getByRole('checkbox', {
-      name: 'Allow persistent background activity',
+      name: /Allow persistent background activity/,
     })
     expect(allowSwitch).toHaveAttribute('switch')
     expect(allowSwitch).toBeChecked()

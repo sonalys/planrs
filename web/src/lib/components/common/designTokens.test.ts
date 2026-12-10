@@ -25,9 +25,13 @@ const fieldDropdown = readFileSync(
 )
 const pluginFiles = [
   'src/lib/components/app/plugins/PluginsTab.svelte',
+  'src/lib/components/app/plugins/PluginDetailView.svelte',
+  'src/lib/components/app/plugins/PluginInstallView.svelte',
+  'src/lib/components/app/plugins/PluginInlineSandbox.svelte',
+  'src/lib/components/app/plugins/PluginInlineSettings.svelte',
+  'src/lib/components/app/plugins/PluginApiExplorer.svelte',
   'src/lib/components/app/plugins/PluginSettingsFields.svelte',
   'src/lib/components/app/plugins/PluginLogPanel.svelte',
-  'src/lib/components/app/plugins/PluginConfigDialog.svelte',
 ].map((path) => ({ path, source: readFileSync(resolve(path), 'utf8') }))
 
 function expandHex(raw: string): string {

@@ -128,6 +128,12 @@ without holding the document, is
 - **FR-PLUGIN-018** When an administrator changes an installation's settings,
   secrets, grants, or limits, the system shall raise its revision and use the
   change from the next call on.
+- **FR-PLUGIN-100** When an administrator installs a plugin from a store index
+  or reviews an available update, the system shall present the inspection,
+  developer signature verification, settings, sandbox permissions, and
+  automation API preview on a dedicated full-page screen matching the installed
+  plugin detail page rather than in a modal dialog, and navigate to the
+  installation's detail page once installed or updated.
 
 ### Loading and state
 
@@ -243,9 +249,11 @@ without holding the document, is
 - **FR-PLUGIN-063** The system shall show an installation's log only to
   administrators, answering anyone else with 403.
 - **FR-PLUGIN-064** The system shall show an administrator an installation's
-  log on that installation's detail page—collapsed by default—newest last,
-  filtered by level, with earlier lines on request, and add new lines while
-  it is expanded.
+  log on that installation's detail page—directly inside the Activity card when
+  logs are the card's only content, or collapsed by default behind a `Logs`
+  disclosure when the installation declares a persistent background
+  activity—newest last, filtered by level, with earlier lines on request, and
+  add new lines while visible.
 
 ### The catalog
 
@@ -312,10 +320,11 @@ without holding the document, is
 - **FR-PLUGIN-088** (DR-0091) The example Weather plugin
   (`planrs-examples.weather`) shall expose a typed
   `location(name: string) -> place` query backed by Open-Meteo's geocoding API
-  (declaring Open-Meteo's geocoding hosts in `[sandbox].network`, honoring the
-  installation's `cache_minutes` cache and optional `api_key`, and reporting
-  clear errors for blank or unmatched names) so automations can resolve a place
-  name directly into a `place` value for `current` and `forecast`.
+  (declaring `https://*.open-meteo.com` in `[sandbox].network` per
+  `FR-PLUGIN-048`, honoring the installation's `cache_minutes` cache and
+  optional `api_key`, and reporting clear errors for blank or unmatched names)
+  so automations can resolve a place name directly into a `place` value for
+  `current` and `forecast`.
 
 ### Persistent background activity and triggers (DR-0093)
 
@@ -454,7 +463,7 @@ without holding the document, is
   example Weather plugin `plugins/weather/` (`current`, `forecast`, and
   `location` geocoding); wildcard domain/subdomain grants (`FR-PLUGIN-048`)
   also verified in `web/src/lib/app/plugins/plugins.svelte.test.ts` and
-  `web/src/lib/components/app/plugins/PluginConfigDialog.test.ts`.
+  `web/src/lib/components/app/plugins/PluginInstallView.test.ts`.
 - `FR-PLUGIN-090`–`099`, `NFR-PLUGIN-003` (DR-0093) —
   `crates/planrs-plugins/tests/integration/background.rs` and
   `crates/planrs-plugins/tests/integration/{manifest,compat,index}.rs` (WIT
@@ -471,14 +480,16 @@ without holding the document, is
   `plugin_background_state` leases), and
   `web/src/lib/components/app/plugins/*.test.ts` (transparent background
   manifest/sandbox/status UI and wildcard grant disclosure).
-- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097` —
+- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100` —
   `web/src/lib/components/app/plugins/*.test.ts`,
   `web/src/lib/app/plugins/plugins.svelte.test.ts`,
   `web/src/lib/api/plugins.test.ts`; running-app check: add the example index
   by URL only, verify auto-loaded store with bundled Weather icon and generic
-  default icon, inspect developer key fingerprint, install, filter installed
-  and store views, verify update status and extension detail page (with logs
-  collapsed by default using the shared Select component), and verify
+  default icon, inspect developer key fingerprint and install on the dedicated
+  full-page install screen, filter installed and store views, verify update
+  status and extension detail page (with logs shown directly when Activity has
+  only logs or collapsed by default when a persistent background activity is
+  present, using the shared Select component), and verify full-page
   breaking-change update alerts.
 
 ## Implementation notes

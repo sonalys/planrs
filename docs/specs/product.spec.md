@@ -195,9 +195,9 @@ members or public links.
   deleted accounts and past invitations that named it shall name `member`
   instead.
 - **FR-MEMBER-011** The settings members tab shall list the roles with their
-  level and how many members hold each, and let an administrator create a
-  role, change a role's level, and delete a role, saying why a built-in role
-  or a role in use cannot be deleted.
+  level and how many users hold each (labelled as `user` / `users`), and let
+  an administrator create a role, change a role's level, and delete a role,
+  saying why a built-in role or a role in use cannot be deleted.
 
 ## Documents and workspace structure
 
