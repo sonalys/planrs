@@ -248,7 +248,9 @@ fn only_an_unreachable_or_starting_server_is_worth_a_retry() {
 #[test]
 fn pool_defaults_and_setting_values() {
     let config = PoolConfig::default();
+    assert_eq!(config.min_connections, 10);
     assert_eq!(config.max_connections, 10);
+    assert_eq!(config.effective_min_connections(), 10);
     assert_eq!(config.acquire_timeout, Duration::from_secs(5));
     assert_eq!(setting_milliseconds(config.statement_timeout), "30000ms");
     assert_eq!(setting_milliseconds(config.lock_timeout), "10000ms");
@@ -256,6 +258,18 @@ fn pool_defaults_and_setting_values() {
         setting_milliseconds(config.idle_in_transaction_timeout),
         "60000ms"
     );
+
+    let smaller = PoolConfig {
+        max_connections: 4,
+        ..PoolConfig::default()
+    };
+    assert_eq!(smaller.effective_min_connections(), 4);
+
+    let larger = PoolConfig {
+        max_connections: 25,
+        ..PoolConfig::default()
+    };
+    assert_eq!(larger.effective_min_connections(), 10);
 }
 
 #[test]

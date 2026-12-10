@@ -74,11 +74,7 @@ struct Member {
 
 impl Member {
     fn principal(&self, role: Role) -> AccessPrincipal {
-        AccessPrincipal {
-            subject_id: SubjectId::user(self.id),
-            role,
-            role_name: role.as_str().to_string(),
-        }
+        AccessPrincipal::new(SubjectId::user(self.id), role, role.as_str().to_string())
     }
 }
 

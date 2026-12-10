@@ -5,7 +5,8 @@ use crate::{
     auth::{AccessControl, AccessLevel, AccessRelation, DocumentMeta},
     controller::{
         access::{
-            AccessPrincipal, document_access_context, document_access_contexts, effective_access,
+            AccessPrincipal, document_access_context, document_access_contexts_with_relations,
+            effective_access, effective_relations,
         },
         error::HandlerError,
         events::{
@@ -194,12 +195,15 @@ async fn revalidate_write_access(
     // per document.
     let due = write_check_batch(subscriptions, document_id, now);
     let due_set: HashSet<DocumentId> = due.iter().copied().collect();
-    let summaries = state
-        .dependencies
-        .document_repository
-        .get_document_summaries(&due)
-        .await?;
-    let (control, chains) = document_access_contexts(state, principal, &summaries).await?;
+    let (summaries, relations) = tokio::try_join!(
+        state
+            .dependencies
+            .document_repository
+            .get_document_summaries(&due),
+        effective_relations(state, principal),
+    )?;
+    let (control, chains) =
+        document_access_contexts_with_relations(state, principal, &summaries, relations).await?;
     let mut alive: HashMap<DocumentId, (bool, bool, Vec<DocumentMeta>)> =
         HashMap::with_capacity(summaries.len());
     for (summary, chain) in summaries.iter().zip(chains) {

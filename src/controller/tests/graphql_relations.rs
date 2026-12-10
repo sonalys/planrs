@@ -287,16 +287,16 @@ async fn rebac_relations_are_inherited_and_combined() {
         }))
         .await
         .unwrap();
-    let member = AccessPrincipal {
-        subject_id: SubjectId::user(UserId::new()),
-        role: Role::Member,
-        role_name: Role::Member.as_str().to_string(),
-    };
-    let admin = AccessPrincipal {
-        subject_id: SubjectId::user(UserId::new()),
-        role: Role::Admin,
-        role_name: Role::Admin.as_str().to_string(),
-    };
+    let member = AccessPrincipal::new(
+        SubjectId::user(UserId::new()),
+        Role::Member,
+        Role::Member.as_str().to_string(),
+    );
+    let admin = AccessPrincipal::new(
+        SubjectId::user(UserId::new()),
+        Role::Admin,
+        Role::Admin.as_str().to_string(),
+    );
     grant_admin_relations(&state).await;
 
     assert_eq!(
@@ -343,11 +343,11 @@ async fn dynamic_role_relations_apply() {
         }))
         .await
         .unwrap();
-    let member = AccessPrincipal {
-        subject_id: SubjectId::user(UserId::new()),
-        role: Role::Member,
-        role_name: "auditor".to_string(),
-    };
+    let member = AccessPrincipal::new(
+        SubjectId::user(UserId::new()),
+        Role::Member,
+        "auditor".to_string(),
+    );
 
     assert_eq!(
         document_access(&state, &member, &page).await.unwrap(),
@@ -1521,4 +1521,117 @@ async fn atomic_owner_protection_blocks_demotion_and_deletion() {
             .unwrap(),
         crate::ports::repository::DeleteRelationOutcome::NotFound
     );
+}
+
+#[tokio::test]
+async fn graphql_memoizes_effective_relations_per_request_and_invalidates_on_mutation() {
+    let server = TestServer::start().await;
+    let (bob_id, _) = server.session("bob", "member").await;
+    let doc1 = server
+        .document(json!({ "content_type": "page", "folder": PROJECTS_FOLDER }))
+        .await;
+    let doc2 = server
+        .document(json!({ "content_type": "page", "folder": PROJECTS_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &doc1.id.to_string(),
+            "viewer",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &doc2.id.to_string(),
+            "owner",
+        )
+        .await;
+
+    let bob_caller = Some(Extension(AuthenticatedUser {
+        user_id: bob_id,
+        username: "bob".to_string(),
+        role: "member".to_string(),
+    }));
+
+    // Multi-field GraphQL query sharing one request principal coalesces
+    // `effective_relations` into a single `list_subjects_relations` read.
+    let before = server.access.subject_reads();
+    let response = graphql_call(
+        &server.state,
+        bob_caller.clone(),
+        format!(
+            "query {{ \
+                documents {{ items {{ id }} }} \
+                relations {{ objectId relation }} \
+                d1: document(id: \"{}\") {{ id }} \
+                d2: document(id: \"{}\") {{ id }} \
+            }}",
+            doc1.id, doc2.id
+        ),
+    )
+    .await;
+    assert_eq!(response["errors"], json!([]));
+    assert_eq!(
+        response["data"]["documents"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(response["data"]["relations"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        server.access.subject_reads() - before,
+        1,
+        "all four query fields should share one memoized relation load"
+    );
+
+    // A principal with per-request memoization drops cached relations after a
+    // mutation, so subsequent reads observe newly created or revoked grants.
+    let principal = member_principal(bob_id).with_relations_memo();
+    let before_memo = server.access.subject_reads();
+    let first = crate::controller::access::effective_relations(&server.state, &principal)
+        .await
+        .unwrap();
+    let second = crate::controller::access::effective_relations(&server.state, &principal)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(second.len(), 2);
+    assert_eq!(server.access.subject_reads() - before_memo, 1);
+
+    let backend = ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &principal,
+    };
+    backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: doc2.id.to_string().into(),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap_err();
+    // Creating a new document writes an owner relation and invalidates the memo.
+    let created = crate::services::documents::create_document_with_id_service(
+        &server.state,
+        &principal,
+        json!({ "content_type": "page", "parent": doc2.id.to_string() }),
+        None,
+    )
+    .await
+    .unwrap();
+    let after_create = crate::controller::access::effective_relations(&server.state, &principal)
+        .await
+        .unwrap();
+    assert!(
+        after_create
+            .iter()
+            .any(|relation| relation.object_id.as_str() == created.id.to_string()),
+        "invalidated memo should reflect newly created owner grant"
+    );
+    assert_eq!(server.access.subject_reads() - before_memo, 2);
 }

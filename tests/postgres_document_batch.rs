@@ -21,7 +21,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use planrs::{
-    adapters::postgres::PostgresRepository,
+    adapters::postgres::{PoolConfig, PostgresRepository},
     crdt::CrdtDocument,
     ports::repository::{
         AccessRepository, DocumentBatchEntry, DocumentBatchError, DocumentBatchWriter, DocumentId,
@@ -77,9 +77,15 @@ where
     // schema, and the repository only takes a URL.
     let separator = if url.contains('?') { '&' } else { '?' };
     let scoped = format!("{url}{separator}options=-c%20search_path%3D{schema}");
-    let repository = PostgresRepository::connect(&scoped)
-        .await
-        .expect("connect the repository");
+    let repository = PostgresRepository::connect_with(
+        &scoped,
+        PoolConfig {
+            min_connections: 0,
+            ..PoolConfig::default()
+        },
+    )
+    .await
+    .expect("connect the repository");
     repository.migrate().await.expect("run the migrations");
     let pool = PgPoolOptions::new()
         .max_connections(2)

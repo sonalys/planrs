@@ -14,33 +14,107 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, PoisonError},
+};
+use tokio::sync::OnceCell;
+
+/// Per-request memoized effective relations for one principal.
+///
+/// Concurrent resolvers within one request share a single `OnceCell` load so
+/// multi-field queries read `access_relations` at most once. Any mutation that
+/// may change grants calls [`Self::invalidate`] to swap in a fresh cell so
+/// later reads never observe stale grants.
+#[derive(Default)]
+pub(crate) struct RelationsMemo {
+    cell: Mutex<Arc<OnceCell<Vec<crate::auth::AccessRelation>>>>,
+}
+
+impl RelationsMemo {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    async fn get_or_load(
+        &self,
+        state: &AppState,
+        principal: &AccessPrincipal,
+    ) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
+        let cell = {
+            let guard = self.cell.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(&guard)
+        };
+        let relations = cell
+            .get_or_try_init(|| {
+                effective_relations_for(
+                    state,
+                    &principal.subject_id,
+                    principal.role,
+                    &principal.role_name,
+                )
+            })
+            .await?;
+        Ok(relations.clone())
+    }
+
+    pub(crate) fn invalidate(&self) {
+        let mut guard = self.cell.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Arc::new(OnceCell::new());
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct AccessPrincipal {
     pub(crate) subject_id: SubjectId,
     pub(crate) role: Role,
     pub(crate) role_name: String,
+    relations_memo: Option<Arc<RelationsMemo>>,
 }
 
 impl AccessPrincipal {
+    pub(crate) fn new(subject_id: SubjectId, role: Role, role_name: String) -> Self {
+        Self {
+            subject_id,
+            role,
+            role_name,
+            relations_memo: None,
+        }
+    }
+
+    /// Enables per-request memoization of [`effective_relations`] on this
+    /// principal (and clones that share the same request context).
+    #[must_use]
+    pub(crate) fn with_relations_memo(mut self) -> Self {
+        self.relations_memo = Some(Arc::new(RelationsMemo::new()));
+        self
+    }
+
+    /// Drops any memoized effective relations so subsequent reads query
+    /// storage again after a grant or ownership change.
+    pub(crate) fn invalidate_relations(&self) {
+        if let Some(memo) = &self.relations_memo {
+            memo.invalidate();
+        }
+    }
+
     pub(super) fn from_extension(user: Option<&Extension<AuthenticatedUser>>) -> Self {
         match user {
             Some(Extension(user)) => Self::from_user(user),
-            None => Self {
-                subject_id: SubjectId::public(),
-                role: Role::Public,
-                role_name: Role::Public.as_str().to_string(),
-            },
+            None => Self::new(
+                SubjectId::public(),
+                Role::Public,
+                Role::Public.as_str().to_string(),
+            ),
         }
     }
 
     pub(super) fn from_user(user: &AuthenticatedUser) -> Self {
-        Self {
-            subject_id: SubjectId::user(user.user_id),
-            role: Role::parse(&user.role),
-            role_name: user.role.clone(),
-        }
+        Self::new(
+            SubjectId::user(user.user_id),
+            Role::parse(&user.role),
+            user.role.clone(),
+        )
     }
 }
 
@@ -123,18 +197,18 @@ pub(crate) async fn can_manage_relations(
     if principal.role.is_public() {
         return Ok(false);
     }
-    if can_manage_workspace(state, principal).await? {
-        return Ok(true);
-    }
     if object_type != "document" {
-        return Ok(false);
+        return can_manage_workspace(state, principal).await;
     }
-    let relation = state
-        .dependencies
-        .access_repository
-        .get_relation(&principal.subject_id, object_type, object_id)
-        .await?;
-    Ok(relation.as_deref() == Some("owner"))
+    let (is_admin, direct) = tokio::try_join!(
+        can_manage_workspace(state, principal),
+        state.dependencies.access_repository.get_relation(
+            &principal.subject_id,
+            object_type,
+            object_id,
+        ),
+    )?;
+    Ok(is_admin || direct.as_deref() == Some("owner"))
 }
 
 /// User-specific grants plus grants addressed to the user's workspace role,
@@ -157,6 +231,9 @@ pub(crate) async fn effective_relations(
     state: &AppState,
     principal: &AccessPrincipal,
 ) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
+    if let Some(memo) = &principal.relations_memo {
+        return memo.get_or_load(state, principal).await;
+    }
     effective_relations_for(
         state,
         &principal.subject_id,
@@ -202,28 +279,13 @@ pub(super) async fn document_access_context(
 /// documents times the grants. The engine stops after `MAX_ANCESTORS`
 /// parent hops whatever it holds, so documents of other chains change no
 /// decision.
-#[tracing::instrument(
-    name = "access.document_contexts",
-    skip_all,
-    fields(documents = documents.len())
-)]
-pub(super) async fn document_access_contexts(
-    state: &AppState,
+fn build_access_contexts(
     principal: &AccessPrincipal,
     documents: &[DocumentSummary],
-) -> RepositoryResult<(AccessControl, Vec<Vec<DocumentMeta>>)> {
-    if documents.is_empty() {
-        return Ok((
-            AccessControl::new(principal.role, Vec::new(), []),
-            Vec::new(),
-        ));
-    }
-    let relations = effective_relations(state, principal).await?;
-    let metas: Vec<DocumentMeta> = documents
-        .iter()
-        .map(|document| DocumentMeta::from_properties(document.id, &document.properties))
-        .collect();
-    let known = KnownDocuments::prefetch(state, principal, documents, &metas).await?;
+    metas: Vec<DocumentMeta>,
+    known: &KnownDocuments,
+    relations: Vec<crate::auth::AccessRelation>,
+) -> (AccessControl, Vec<Vec<DocumentMeta>>) {
     let mut chains = Vec::with_capacity(metas.len());
     let mut held = HashMap::new();
     for (summary, meta) in documents.iter().zip(metas) {
@@ -242,7 +304,65 @@ pub(super) async fn document_access_contexts(
         chains.push(chain);
     }
     let control = AccessControl::new(principal.role, relations, held.into_values());
-    Ok((control, chains))
+    (control, chains)
+}
+
+/// [`document_access_contexts`] using effective `relations` already loaded by
+/// the caller (for example, fetched in parallel with document summaries).
+#[tracing::instrument(
+    name = "access.document_contexts",
+    skip_all,
+    fields(documents = documents.len())
+)]
+pub(super) async fn document_access_contexts_with_relations(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    documents: &[DocumentSummary],
+    relations: Vec<crate::auth::AccessRelation>,
+) -> RepositoryResult<(AccessControl, Vec<Vec<DocumentMeta>>)> {
+    if documents.is_empty() {
+        return Ok((
+            AccessControl::new(principal.role, Vec::new(), []),
+            Vec::new(),
+        ));
+    }
+    let metas: Vec<DocumentMeta> = documents
+        .iter()
+        .map(|document| DocumentMeta::from_properties(document.id, &document.properties))
+        .collect();
+    let known = KnownDocuments::prefetch(state, principal, documents, &metas).await?;
+    Ok(build_access_contexts(
+        principal, documents, metas, &known, relations,
+    ))
+}
+
+#[tracing::instrument(
+    name = "access.document_contexts",
+    skip_all,
+    fields(documents = documents.len())
+)]
+pub(super) async fn document_access_contexts(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    documents: &[DocumentSummary],
+) -> RepositoryResult<(AccessControl, Vec<Vec<DocumentMeta>>)> {
+    if documents.is_empty() {
+        return Ok((
+            AccessControl::new(principal.role, Vec::new(), []),
+            Vec::new(),
+        ));
+    }
+    let metas: Vec<DocumentMeta> = documents
+        .iter()
+        .map(|document| DocumentMeta::from_properties(document.id, &document.properties))
+        .collect();
+    let (relations, known) = tokio::try_join!(
+        effective_relations(state, principal),
+        KnownDocuments::prefetch(state, principal, documents, &metas),
+    )?;
+    Ok(build_access_contexts(
+        principal, documents, metas, &known, relations,
+    ))
 }
 
 /// The parent a document names, if it is a document id.
@@ -400,12 +520,12 @@ pub(crate) async fn document_access_control(
 ///
 /// For public principals, trashed referrers and trashed ancestors are excluded
 /// so a trashed page never leaks anonymous blob downloads (`FR-TRASH-005`).
-async fn blob_access(
+async fn blob_access_with_relations(
     state: &AppState,
     principal: &AccessPrincipal,
     blob: DocumentMeta,
+    relations: Vec<crate::auth::AccessRelation>,
 ) -> RepositoryResult<AccessLevel> {
-    let relations = effective_relations(state, principal).await?;
     let own = AccessControl::new(principal.role, relations.clone(), vec![blob.clone()]);
     if own.can_read_document(&blob) {
         return Ok(AccessLevel::Read);
@@ -443,6 +563,43 @@ async fn blob_access(
     } else {
         Ok(AccessLevel::None)
     }
+}
+
+async fn blob_access(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    blob: DocumentMeta,
+) -> RepositoryResult<AccessLevel> {
+    let relations = effective_relations(state, principal).await?;
+    blob_access_with_relations(state, principal, blob, relations).await
+}
+
+#[tracing::instrument(name = "access.document", skip_all)]
+pub(super) async fn document_access_with_relations(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document: &DocumentSummary,
+    relations: Vec<crate::auth::AccessRelation>,
+) -> RepositoryResult<AccessLevel> {
+    let meta = DocumentMeta::from_properties(document.id, &document.properties);
+    let access = if meta.content_type == crate::auth::BLOB_CONTENT_TYPE {
+        blob_access_with_relations(state, principal, meta, relations).await?
+    } else {
+        document_access_contexts_with_relations(
+            state,
+            principal,
+            std::slice::from_ref(document),
+            relations,
+        )
+        .await?
+        .0
+        .document_access(&meta)
+    };
+    Ok(effective_access(
+        principal,
+        access,
+        document.deleted_at.is_some(),
+    ))
 }
 
 #[tracing::instrument(name = "access.document", skip_all)]
@@ -497,15 +654,17 @@ pub(crate) async fn document_with_access(
     principal: &AccessPrincipal,
     document_id: DocumentId,
 ) -> RepositoryResult<Option<(DocumentSummary, AccessLevel)>> {
-    let Some(document) = state
-        .dependencies
-        .document_repository
-        .get_document_summary(document_id)
-        .await?
-    else {
+    let (document, relations) = tokio::try_join!(
+        state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id),
+        effective_relations(state, principal),
+    )?;
+    let Some(document) = document else {
         return Ok(None);
     };
-    let access = document_access(state, principal, &document).await?;
+    let access = document_access_with_relations(state, principal, &document, relations).await?;
     Ok(Some((document, access)))
 }
 
@@ -778,11 +937,11 @@ mod tests {
             .await,
         );
 
-        let principal = AccessPrincipal {
-            subject_id: SubjectId::user(UserId::new()),
-            role: Role::Member,
-            role_name: Role::Member.as_str().to_string(),
-        };
+        let principal = AccessPrincipal::new(
+            SubjectId::user(UserId::new()),
+            Role::Member,
+            Role::Member.as_str().to_string(),
+        );
         // Grants along the chains, so the decisions below differ.
         for (object, relation) in [(p2, "editor"), (deep[8], "viewer"), (x, "viewer")] {
             state

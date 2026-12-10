@@ -219,37 +219,30 @@ impl ServerWorkspaceBackend<'_> {
         // Never create a relation for a document that does not exist. Purged
         // documents cannot be shared again, and malformed ids would otherwise
         // leave an unreachable grant behind forever.
-        if input.object_type == "document" {
-            let document_id = DocumentId::parse(&object_id)
-                .map_err(|_| workspace_invalid("Invalid document id"))?;
-            if self
-                .state
-                .dependencies
-                .document_repository
-                .get_document_summary(document_id)
-                .await
-                .map_err(workspace_backend_error)?
-                .is_none()
-            {
-                return Err(workspace_invalid("Document not found"));
-            }
-        }
         if input.relation == "owner" {
             if input.object_type != "document" {
                 return Err(workspace_invalid("Only documents have owners"));
             }
+            let document_id = DocumentId::parse(&object_id)
+                .map_err(|_| workspace_invalid("Invalid document id"))?;
             let Some(owner_id) = input.subject_id.user_id() else {
                 return Err(workspace_invalid("A document owner must be a user"));
             };
-            if self
-                .state
-                .dependencies
-                .user_repository
-                .get_user_by_id(owner_id)
-                .await
-                .map_err(workspace_backend_error)?
-                .is_none()
-            {
+            let (document, owner) = tokio::try_join!(
+                self.state
+                    .dependencies
+                    .document_repository
+                    .get_document_summary(document_id),
+                self.state
+                    .dependencies
+                    .user_repository
+                    .get_user_by_id(owner_id),
+            )
+            .map_err(workspace_backend_error)?;
+            if document.is_none() {
+                return Err(workspace_invalid("Document not found"));
+            }
+            if owner.is_none() {
                 return Err(workspace_invalid(
                     "A document owner must be an existing user",
                 ));
@@ -261,6 +254,7 @@ impl ServerWorkspaceBackend<'_> {
                 .transfer_owner(&input.object_type, &object_id, &input.subject_id)
                 .await
                 .map_err(workspace_backend_error)?;
+            self.principal.invalidate_relations();
             tracing::info!(
                 target: "audit",
                 event = "access.owner_transferred",
@@ -279,6 +273,21 @@ impl ServerWorkspaceBackend<'_> {
             affected.push(input.subject_id);
             return Ok(affected);
         }
+        if input.object_type == "document" {
+            let document_id = DocumentId::parse(&object_id)
+                .map_err(|_| workspace_invalid("Invalid document id"))?;
+            if self
+                .state
+                .dependencies
+                .document_repository
+                .get_document_summary(document_id)
+                .await
+                .map_err(workspace_backend_error)?
+                .is_none()
+            {
+                return Err(workspace_invalid("Document not found"));
+            }
+        }
         // Ownership cannot be demoted to a regular grant; transfer it instead.
         let updated = self
             .state
@@ -295,6 +304,7 @@ impl ServerWorkspaceBackend<'_> {
         if !updated {
             return Err(WorkspaceError::Unauthorized);
         }
+        self.principal.invalidate_relations();
         tracing::info!(
             target: "audit",
             event = "access.relation_set",
@@ -345,6 +355,9 @@ impl ServerWorkspaceBackend<'_> {
             DeleteRelationOutcome::Deleted => true,
             DeleteRelationOutcome::NotFound => false,
         };
+        if relation_existed {
+            self.principal.invalidate_relations();
+        }
         tracing::info!(
             target: "audit",
             event = "access.relation_deleted",
@@ -379,18 +392,29 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             .map(DocumentId::parse)
             .transpose()
             .map_err(|_| workspace_invalid("Invalid document cursor"))?;
-        let relations = effective_relations(self.state, self.principal)
-            .await
-            .map_err(workspace_backend_error)?;
         let mut scan = PageScan::new(page_size(query.limit), before);
+        let (relations, first_rows) = tokio::try_join!(
+            effective_relations(self.state, self.principal),
+            self.state.dependencies.document_repository.list_documents(
+                scan.before(),
+                scan.batch(),
+                &query.filter.0,
+                query.trashed,
+            ),
+        )
+        .map_err(workspace_backend_error)?;
+        let mut prefetched = Some(first_rows);
         loop {
-            let rows = self
-                .state
-                .dependencies
-                .document_repository
-                .list_documents(scan.before(), scan.batch(), &query.filter.0, query.trashed)
-                .await
-                .map_err(workspace_backend_error)?;
+            let rows = match prefetched.take() {
+                Some(rows) => rows,
+                None => self
+                    .state
+                    .dependencies
+                    .document_repository
+                    .list_documents(scan.before(), scan.batch(), &query.filter.0, query.trashed)
+                    .await
+                    .map_err(workspace_backend_error)?,
+            };
             let fetched = rows.len();
             let scanned_to = rows.last().map(|document| document.id);
             let readable = filter_readable_documents_with_relations(
@@ -506,18 +530,27 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             .map(str::parse::<i64>)
             .transpose()
             .map_err(|_| workspace_invalid("Invalid activity cursor"))?;
-        let relations = effective_relations(self.state, self.principal)
-            .await
-            .map_err(workspace_backend_error)?;
         let mut scan = PageScan::new(page_size(query.limit), before);
-        loop {
-            let mut rows = self
-                .state
+        let (relations, first_rows) = tokio::try_join!(
+            effective_relations(self.state, self.principal),
+            self.state
                 .dependencies
                 .document_repository
-                .list_user_activity(query.user_id, scan.before(), scan.batch())
-                .await
-                .map_err(workspace_backend_error)?;
+                .list_user_activity(query.user_id, scan.before(), scan.batch()),
+        )
+        .map_err(workspace_backend_error)?;
+        let mut prefetched = Some(first_rows);
+        loop {
+            let mut rows = match prefetched.take() {
+                Some(rows) => rows,
+                None => self
+                    .state
+                    .dependencies
+                    .document_repository
+                    .list_user_activity(query.user_id, scan.before(), scan.batch())
+                    .await
+                    .map_err(workspace_backend_error)?,
+            };
             let fetched = rows.len();
             let scanned_to = rows.last().map(|entry| entry.last_event_id);
             let documents = rows.iter().map(|entry| entry.document.clone()).collect();
@@ -557,18 +590,27 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
     ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
         let before = parse_document_time_cursor(query.before.as_deref())
             .map_err(|()| workspace_invalid("Invalid document cursor"))?;
-        let relations = effective_relations(self.state, self.principal)
-            .await
-            .map_err(workspace_backend_error)?;
         let mut scan = PageScan::new(page_size(query.limit), before);
-        loop {
-            let rows = self
-                .state
+        let (relations, first_rows) = tokio::try_join!(
+            effective_relations(self.state, self.principal),
+            self.state
                 .dependencies
                 .document_repository
-                .list_documents_created_by(query.user_id, scan.before(), scan.batch())
-                .await
-                .map_err(workspace_backend_error)?;
+                .list_documents_created_by(query.user_id, scan.before(), scan.batch()),
+        )
+        .map_err(workspace_backend_error)?;
+        let mut prefetched = Some(first_rows);
+        loop {
+            let rows = match prefetched.take() {
+                Some(rows) => rows,
+                None => self
+                    .state
+                    .dependencies
+                    .document_repository
+                    .list_documents_created_by(query.user_id, scan.before(), scan.batch())
+                    .await
+                    .map_err(workspace_backend_error)?,
+            };
             let fetched = rows.len();
             let position = |document: &DocumentSummary| (document.created_at, document.id);
             let scanned_to = rows.last().map(position);
@@ -597,18 +639,27 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
     ) -> Result<ApiPage<ApiUserMentionEntry>, WorkspaceError> {
         let before = parse_document_time_cursor(query.before.as_deref())
             .map_err(|()| workspace_invalid("Invalid mention cursor"))?;
-        let relations = effective_relations(self.state, self.principal)
-            .await
-            .map_err(workspace_backend_error)?;
         let mut scan = PageScan::new(page_size(query.limit), before);
-        loop {
-            let mut rows = self
-                .state
+        let (relations, first_rows) = tokio::try_join!(
+            effective_relations(self.state, self.principal),
+            self.state
                 .dependencies
                 .document_repository
-                .list_documents_mentioning(query.user_id, scan.before(), scan.batch())
-                .await
-                .map_err(workspace_backend_error)?;
+                .list_documents_mentioning(query.user_id, scan.before(), scan.batch()),
+        )
+        .map_err(workspace_backend_error)?;
+        let mut prefetched = Some(first_rows);
+        loop {
+            let mut rows = match prefetched.take() {
+                Some(rows) => rows,
+                None => self
+                    .state
+                    .dependencies
+                    .document_repository
+                    .list_documents_mentioning(query.user_id, scan.before(), scan.batch())
+                    .await
+                    .map_err(workspace_backend_error)?,
+            };
             let fetched = rows.len();
             let position = |entry: &DocumentMention| (entry.mentioned_at, entry.document.id);
             let scanned_to = rows.last().map(position);
