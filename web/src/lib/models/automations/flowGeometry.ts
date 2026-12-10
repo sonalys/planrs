@@ -839,7 +839,9 @@ export function computeNodePorts(
           },
         )
       } else if (cfg.kind === 'plugin_query') {
-        const plugin = catalog?.plugins.find((p) => p.alias === cfg.pluginAlias)
+        const plugin = catalog?.plugins.find(
+          (p) => p.id === cfg.pluginInstallationId,
+        )
         const fn = plugin?.functions.find(
           (f) => f.name === cfg.functionName && f.kind === 'query',
         )
@@ -972,7 +974,9 @@ export function computeNodePorts(
           offsetY: portRowCenter(0),
         },
       ]
-      const plugin = catalog?.plugins.find((p) => p.alias === node.pluginAlias)
+      const plugin = catalog?.plugins.find(
+        (p) => p.id === node.pluginInstallationId,
+      )
       const fn = plugin?.functions.find((f) => f.name === node.functionName)
       let maxWiredArg = -1
       for (const e of graph.edges) {

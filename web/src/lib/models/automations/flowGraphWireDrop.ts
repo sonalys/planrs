@@ -65,7 +65,7 @@ export interface DroppableStep {
   objectTransformMode?: 'object' | 'merge' | 'list' | 'extract'
   valueMode?: 'template'
   ref?: ValueRef
-  pluginAlias?: string
+  pluginInstallationId?: string
   functionName?: string
   triggerName?: string
   /** Optional per-plugin section heading when grouping plugin blocks by plugin (`FR-AUTO-281`). */
@@ -87,12 +87,12 @@ export interface DroppableStep {
 }
 
 function pluginSectionLabel(
-  plugin: { alias: string; name: string },
+  plugin: { id: string; name: string },
   catalog: PluginCatalog | null | undefined,
 ): string {
   const dup =
     (catalog?.plugins.filter((p) => p.name === plugin.name).length ?? 0) > 1
-  return dup ? `${plugin.name} (${plugin.alias})` : plugin.name
+  return dup ? `${plugin.name} (${plugin.id.slice(0, 8)})` : plugin.name
 }
 
 interface WritablePageRefEntry {
@@ -429,21 +429,21 @@ export function droppableStepsForPort(
             )
             .sort((a, b) =>
               a.plugin.name.localeCompare(b.plugin.name) ||
-              a.plugin.alias.localeCompare(b.plugin.alias) ||
+              a.plugin.id.localeCompare(b.plugin.id) ||
               a.fn.name.localeCompare(b.fn.name),
             )
           for (const { plugin, fn } of queries) {
             addKindOption(
               {
-                id: `drop:pq:${plugin.alias}.${fn.name}:gate`,
+                id: `drop:pq:${plugin.id}.${fn.name}:gate`,
                 kind: 'plugin_query',
-                pluginAlias: plugin.alias,
+                pluginInstallationId: plugin.id,
                 functionName: fn.name,
                 section: pluginSectionLabel(plugin, catalog),
                 connectPortId: 'gate',
                 group: 'Plugin Queries',
                 category: 'plugin',
-                title: `${plugin.alias}.${fn.name}`,
+                title: `${plugin.name}.${fn.name}`,
                 description:
                   fn.about ||
                   `Query ${plugin.name} (${compactTypeLabel(fn.returns)}).`,
@@ -459,21 +459,21 @@ export function droppableStepsForPort(
             )
             .sort((a, b) =>
               a.plugin.name.localeCompare(b.plugin.name) ||
-              a.plugin.alias.localeCompare(b.plugin.alias) ||
+              a.plugin.id.localeCompare(b.plugin.id) ||
               a.fn.name.localeCompare(b.fn.name),
             )
           for (const { plugin, fn } of commands) {
             addKindOption(
               {
-                id: `drop:call:${plugin.alias}.${fn.name}:gate`,
+                id: `drop:call:${plugin.id}.${fn.name}:gate`,
                 kind: 'call',
-                pluginAlias: plugin.alias,
+                pluginInstallationId: plugin.id,
                 functionName: fn.name,
                 section: pluginSectionLabel(plugin, catalog),
                 connectPortId: 'gate',
                 group: 'Plugin Calls',
                 category: 'plugin',
-                title: `${plugin.alias}.${fn.name}`,
+                title: `${plugin.name}.${fn.name}`,
                 description:
                   fn.about || `Run ${plugin.name} command (scheduled flows).`,
               },
@@ -773,15 +773,15 @@ export function droppableStepsForPort(
             const p0 = params[0]
             if (!isAny && !isTypeCompatible(outType, p0.type)) continue
             pluginTriggers.push({
-              id: `drop:trig:${plugin.alias}.${trigger.name}`,
+              id: `drop:trig:${plugin.id}.${trigger.name}`,
               kind: 'trigger',
-              pluginAlias: plugin.alias,
+              pluginInstallationId: plugin.id,
               triggerName: trigger.name,
               section,
               connectPortId: 'arg:0',
               group: 'Plugin Triggers',
               category: 'trigger',
-              title: `${plugin.alias}.${trigger.name}(${p0.name})`,
+              title: `${plugin.name}.${trigger.name}(${p0.name})`,
               description:
                 trigger.about ||
                 `Trigger when ${plugin.name} emits ${trigger.name}.`,
@@ -795,15 +795,15 @@ export function droppableStepsForPort(
           if (!isAny && !isTypeCompatible(outType, p0.type)) continue
           if (fn.kind === 'query') {
             pluginQueries.push({
-              id: `drop:pq:${plugin.alias}.${fn.name}`,
+              id: `drop:pq:${plugin.id}.${fn.name}`,
               kind: 'plugin_query',
-              pluginAlias: plugin.alias,
+              pluginInstallationId: plugin.id,
               functionName: fn.name,
               section,
               connectPortId: 'arg:0',
               group: 'Plugin Queries',
               category: 'plugin',
-              title: `${plugin.alias}.${fn.name}(${p0.name})`,
+              title: `${plugin.name}.${fn.name}(${p0.name})`,
               description:
                 fn.about ||
                 `Query ${plugin.name} and use its ${compactTypeLabel(fn.returns)} result.`,
@@ -811,15 +811,15 @@ export function droppableStepsForPort(
             })
           } else if (fn.kind === 'command' && !parentLoopId) {
             pluginCalls.push({
-              id: `drop:call:${plugin.alias}.${fn.name}`,
+              id: `drop:call:${plugin.id}.${fn.name}`,
               kind: 'call',
-              pluginAlias: plugin.alias,
+              pluginInstallationId: plugin.id,
               functionName: fn.name,
               section,
               connectPortId: 'arg:0',
               group: 'Plugin Calls',
               category: 'plugin',
-              title: `${plugin.alias}.${fn.name}(${p0.name})`,
+              title: `${plugin.name}.${fn.name}(${p0.name})`,
               description:
                 fn.about || `Run ${plugin.name} command (scheduled flows).`,
               disabledReason: callCheck.allowed ? null : callCheck.reason,
@@ -954,20 +954,20 @@ export function droppableStepsForPort(
           )
           .sort((a, b) =>
             a.plugin.name.localeCompare(b.plugin.name) ||
-            a.plugin.alias.localeCompare(b.plugin.alias) ||
+            a.plugin.id.localeCompare(b.plugin.id) ||
             a.fn.name.localeCompare(b.fn.name),
           )
         for (const { plugin, fn } of queries) {
           addKindOption({
-            id: `drop:in:pq:${plugin.alias}.${fn.name}`,
+            id: `drop:in:pq:${plugin.id}.${fn.name}`,
             kind: 'plugin_query',
-            pluginAlias: plugin.alias,
+            pluginInstallationId: plugin.id,
             functionName: fn.name,
             section: pluginSectionLabel(plugin, catalog),
             connectPortId: 'then',
             group: 'Plugin Queries',
             category: 'plugin',
-            title: `${plugin.alias}.${fn.name}`,
+            title: `${plugin.name}.${fn.name}`,
             description:
               fn.about || `Run ${plugin.name} query right before this block.`,
           })
@@ -980,20 +980,20 @@ export function droppableStepsForPort(
           )
           .sort((a, b) =>
             a.plugin.name.localeCompare(b.plugin.name) ||
-            a.plugin.alias.localeCompare(b.plugin.alias) ||
+            a.plugin.id.localeCompare(b.plugin.id) ||
             a.fn.name.localeCompare(b.fn.name),
           )
         for (const { plugin, fn } of commands) {
           addKindOption({
-            id: `drop:in:call:${plugin.alias}.${fn.name}`,
+            id: `drop:in:call:${plugin.id}.${fn.name}`,
             kind: 'call',
-            pluginAlias: plugin.alias,
+            pluginInstallationId: plugin.id,
             functionName: fn.name,
             section: pluginSectionLabel(plugin, catalog),
             connectPortId: 'then',
             group: 'Plugin Calls',
             category: 'plugin',
-            title: `${plugin.alias}.${fn.name}`,
+            title: `${plugin.name}.${fn.name}`,
             description:
               fn.about || `Run ${plugin.name} command right before this block.`,
           })
@@ -1058,17 +1058,17 @@ export function createNodeFromWireDrop(
     }
   } else if (
     step.kind === 'plugin_query' &&
-    step.pluginAlias &&
+    step.pluginInstallationId &&
     step.functionName
   ) {
     const fn = catalog?.plugins
-      .find((p) => p.alias === step.pluginAlias)
+      .find((p) => p.id === step.pluginInstallationId)
       ?.functions.find(
         (f) => f.name === step.functionName && f.kind === 'query',
       )
     transformConfig = {
       kind: 'plugin_query',
-      pluginAlias: step.pluginAlias,
+      pluginInstallationId: step.pluginInstallationId,
       functionName: step.functionName,
       args: Array.from({ length: fn?.params.length ?? 1 }, () => ({
         kind: 'empty' as const,
@@ -1080,7 +1080,7 @@ export function createNodeFromWireDrop(
     pos: preferredPos,
     gateOp: step.gateOp,
     ref: step.ref,
-    pluginAlias: step.pluginAlias,
+    pluginInstallationId: step.pluginInstallationId,
     functionName: step.functionName,
     triggerName: step.triggerName,
     parentLoopId: anchorNode.parentLoopId,
@@ -1119,9 +1119,9 @@ export function createNodeFromWireDrop(
       catalog,
     )
   }
-  if (step.kind === 'call' && step.pluginAlias && step.functionName) {
+  if (step.kind === 'call' && step.pluginInstallationId && step.functionName) {
     const fn = catalog?.plugins
-      .find((p) => p.alias === step.pluginAlias)
+      .find((p) => p.id === step.pluginInstallationId)
       ?.functions.find((f) => f.name === step.functionName)
     next = updateNode(
       next,
@@ -1130,7 +1130,7 @@ export function createNodeFromWireDrop(
         n.kind === 'call'
           ? {
               ...n,
-              pluginAlias: step.pluginAlias ?? '',
+              pluginInstallationId: step.pluginInstallationId ?? '',
               functionName: step.functionName ?? '',
               args: Array.from({ length: fn?.params.length ?? 1 }, () => ({
                 kind: 'empty' as const,

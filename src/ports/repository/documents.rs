@@ -14,10 +14,10 @@ use super::{DocumentId, RepositoryResult, UserId};
 use crate::crdt::{AutomationRun, CrdtDocument, CrdtError, SectionType, SetSection};
 
 /// One emitted plugin trigger event dispatched to a document automation
-/// (`FR-AUTO-277`, `FR-AUTO-280`).
+/// (`FR-AUTO-277`, `FR-AUTO-280`, `DR-0095`).
 #[derive(Debug, Clone, Copy)]
 pub struct PluginTriggerInvocation<'a> {
-    pub alias: &'a str,
+    pub installation_id: &'a str,
     pub trigger: &'a str,
     pub inputs_json: &'a str,
     pub payload: &'a Value,
@@ -383,21 +383,21 @@ pub trait DocumentRepository: Sync + Send {
         plugins: planrs_automation::Answers<'_>,
     ) -> RepositoryResult<Option<ScheduledRun>>;
     /// Returns at most `limit` enabled automations of live (non-trashed)
-    /// documents subscribed to `(alias, trigger, inputs_json)`, ordered
-    /// deterministically (`FR-AUTO-277`, `FR-AUTO-280`).
+    /// documents subscribed to `(installation_id, trigger, inputs_json)`,
+    /// ordered deterministically (`FR-AUTO-277`, `FR-AUTO-280`, `DR-0095`).
     async fn list_plugin_triggered_automations(
         &self,
-        alias: &str,
+        installation_id: &str,
         trigger: &str,
         inputs_json: &str,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>>;
     /// Returns the deduplicated active trigger subscriptions across live
-    /// (non-trashed) documents for the plugin installation `alias`
-    /// (`FR-PLUGIN-099`, `FR-AUTO-280`).
+    /// (non-trashed) documents for the plugin installation `installation_id`
+    /// (`FR-PLUGIN-099`, `FR-AUTO-280`, `DR-0095`).
     async fn list_plugin_trigger_subscriptions(
         &self,
-        alias: &str,
+        installation_id: &str,
     ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>>;
     /// Records what the server's run of a scheduled automation at `at` came
     /// to; nothing when the document no longer schedules it
@@ -429,7 +429,7 @@ pub struct ScheduledAutomation {
     /// Its shortest interval, when one of its schedules is an interval
     /// (DR-0064).
     pub every_minutes: Option<u32>,
-    /// The `"<alias>.<trigger>"` plugin triggers it subscribes to (`FR-AUTO-277`).
+    /// The `"<installation_id>.<trigger>"` plugin triggers it subscribes to (`FR-AUTO-277`, `DR-0095`).
     pub plugin_triggers: Vec<String>,
     /// Canonical encoded [`planrs_automation::plugins::PluginTriggerSubscriptionKey`]
     /// entries for exact per-input routing and `background.subscriptions()`
@@ -490,7 +490,7 @@ pub struct AutomationSchedule {
     pub last_run_at: Option<DateTime<Utc>>,
     /// What that run came to, as [`AutomationRun`] reports it.
     pub last_result: Option<Value>,
-    /// The `"<alias>.<trigger>"` plugin triggers it subscribes to (`FR-AUTO-277`).
+    /// The `"<installation_id>.<trigger>"` plugin triggers it subscribes to (`FR-AUTO-277`, `DR-0095`).
     pub plugin_triggers: Vec<String>,
 }
 

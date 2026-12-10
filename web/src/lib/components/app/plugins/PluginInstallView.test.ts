@@ -95,8 +95,8 @@ const settings: PluginSetting[] = [
 function installation(overrides: Partial<Installation> = {}): Installation {
   return {
     id: 'inst-1',
-    alias: 'weather',
     plugin_id: 'planrs-examples.weather',
+    plugin_name: 'Weather',
     name: 'Weather',
     summary: 'Forecasts from Open-Meteo.',
     version: '0.1.0',
@@ -160,7 +160,7 @@ function installation(overrides: Partial<Installation> = {}): Installation {
 function defaultUpdate(current: Installation): AvailableUpdate {
   return {
     installation_id: current.id,
-    alias: current.alias,
+    name: current.name,
     plugin_id: current.plugin_id,
     current_version: current.version,
     latest_version: '0.2.0',
@@ -207,7 +207,6 @@ async function renderUpdateReview(
     props: {
       target: { kind: 'update', installation: current, update },
       secretKey,
-      takenAliases: [],
       ondone,
       oncancel,
     },
@@ -497,8 +496,8 @@ describe('installing a version on the full-page screen', () => {
     vi.mocked(pluginsApi.install).mockReset()
   })
 
-  // FR-PLUGIN-010, FR-PLUGIN-100
-  it('shows the unified Automation API explorer live-keyed to alias and grants requested destinations by default', async () => {
+  // FR-PLUGIN-010, FR-PLUGIN-100, FR-PLUGIN-101
+  it('shows the unified Automation API explorer live-keyed to display name and grants requested destinations by default', async () => {
     const user = userEvent.setup()
     vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
       sha256: 'abc',
@@ -543,14 +542,13 @@ describe('installing a version on the full-page screen', () => {
           version: '0.1.0',
         },
         secretKey: true,
-        takenAliases: ['weather'],
         oncancel: vi.fn(),
         ondone: vi.fn(),
       },
     })
     expect(screen.queryByRole('dialog')).toBeNull()
     const apiBtn = await screen.findByRole('button', {
-      name: /weather_2\.forecast\(place: string, days: int\)/,
+      name: /Weather\.forecast\(place: string, days: int\)/,
     })
     await user.click(apiBtn)
     expect(screen.getByLabelText('Outputs schema of forecast').textContent).toBe(
@@ -566,8 +564,14 @@ describe('installing a version on the full-page screen', () => {
     const sortSelect = screen.getByRole('combobox', { name: 'Sort automation API' })
     expect(searchInput.closest('.api-search-row')).toBe(sortSelect.closest('.api-search-row'))
 
-    const aliasInput = screen.getByLabelText(/^Alias/)
-    expect(aliasInput).toHaveValue('weather_2')
+    const nameInput = screen.getByLabelText(/^Display name/)
+    expect(nameInput).toHaveValue('Weather')
+    // Updating Display name updates the Automation API preview live and allows spaces/punctuation.
+    await user.clear(nameInput)
+    await user.type(nameInput, 'Office Weather (HQ)')
+    expect(
+      screen.getByRole('button', { name: /Office Weather \(HQ\)\.forecast\(place: string, days: int\)/ }),
+    ).toBeInTheDocument()
     // Requested destinations are granted by default.
     expect(screen.getByLabelText('https://api.open-meteo.com')).toBeChecked()
     expect(screen.getByLabelText('https://customer-api.open-meteo.com')).toBeChecked()
@@ -603,7 +607,6 @@ describe('installing a version on the full-page screen', () => {
           version: '1.0.0',
         },
         secretKey: true,
-        takenAliases: [],
         oncancel: vi.fn(),
         ondone: vi.fn(),
       },
@@ -613,8 +616,8 @@ describe('installing a version on the full-page screen', () => {
     expect(screen.queryByRole('button', { name: 'Install' })).toBeNull()
   })
 
-  // FR-PLUGIN-010, FR-PLUGIN-100: shows status while checking, then focuses the alias input.
-  it('says it is checking the version, then focuses the alias', async () => {
+  // FR-PLUGIN-010, FR-PLUGIN-100, FR-PLUGIN-101: shows status while checking, then focuses the Display name input.
+  it('says it is checking the version, then focuses the display name', async () => {
     let answer!: (inspection: Inspection) => void
     vi.mocked(pluginsApi.inspect).mockReturnValueOnce(
       new Promise<Inspection>((resolve) => {
@@ -630,7 +633,6 @@ describe('installing a version on the full-page screen', () => {
           version: '0.1.0',
         },
         secretKey: true,
-        takenAliases: [],
         oncancel: vi.fn(),
         ondone: vi.fn(),
       },
@@ -648,8 +650,8 @@ describe('installing a version on the full-page screen', () => {
       triggers: [],
       problems: [],
     })
-    const alias = await screen.findByLabelText(/^Alias/)
-    await waitFor(() => expect(alias).toHaveFocus())
+    const displayName = await screen.findByLabelText(/^Display name/)
+    await waitFor(() => expect(displayName).toHaveFocus())
   })
 
   // FR-PLUGIN-080: shows developer key fingerprint in an anchored floating popover and verifies optional expected key without shifting layout.
@@ -682,7 +684,6 @@ describe('installing a version on the full-page screen', () => {
           version: '0.1.0',
         },
         secretKey: true,
-        takenAliases: [],
         oncancel: vi.fn(),
         ondone: vi.fn(),
       },
@@ -835,7 +836,6 @@ describe('installing a version on the full-page screen', () => {
             version: '0.1.0',
           },
           secretKey: true,
-          takenAliases: [],
           oncancel: vi.fn(),
           ondone: vi.fn(),
         },
@@ -933,7 +933,7 @@ describe('updating an installation on the full-page screen', () => {
           installation: current,
           update: {
             installation_id: current.id,
-            alias: current.alias,
+            name: current.name,
             plugin_id: current.plugin_id,
             current_version: '0.1.0',
             latest_version: '2.0.0',
@@ -946,7 +946,6 @@ describe('updating an installation on the full-page screen', () => {
           },
         },
         secretKey: true,
-        takenAliases: [],
         oncancel: vi.fn(),
         ondone,
       },
@@ -1052,7 +1051,6 @@ describe('persistent background activity transparency on the install screen', ()
           version: '0.1.0',
         },
         secretKey: true,
-        takenAliases: [],
         oncancel: vi.fn(),
         ondone: vi.fn(),
       },
@@ -1061,7 +1059,9 @@ describe('persistent background activity transparency on the install screen', ()
     expect(
       await screen.findByText(/Polls configured HTTP endpoints and emits healthiness transition/),
     ).toBeInTheDocument()
-    const triggerCard = screen.getByRole('button', { name: /healthcheck\.health_changed/ })
+    const triggerCard = screen.getByRole('button', {
+      name: /Healthcheck Monitor\.health_changed/,
+    })
     await user.click(triggerCard)
     expect(screen.getByLabelText('Outputs schema of health_changed').textContent).toBe(
       '{\n  target: url,\n  healthy: bool\n}',
@@ -1088,11 +1088,13 @@ describe('persistent background activity transparency on the install screen', ()
     await user.type(reqBudget, '10')
     await user.type(screen.getByLabelText(/^Target URL/), 'https://status.example.com/health')
 
-    vi.mocked(pluginsApi.install).mockResolvedValueOnce(installation({ alias: 'healthcheck' }))
+    vi.mocked(pluginsApi.install).mockResolvedValueOnce(
+      installation({ name: 'Healthcheck Monitor', plugin_name: 'Healthcheck Monitor' }),
+    )
     await user.click(screen.getByRole('button', { name: 'Install' }))
     expect(pluginsApi.install).toHaveBeenCalledWith(
       expect.objectContaining({
-        alias: 'healthcheck',
+        name: 'Healthcheck Monitor',
         limits: expect.objectContaining({
           background_allowed: false,
           background_requests_per_minute: 10,

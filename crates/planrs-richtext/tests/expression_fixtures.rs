@@ -74,6 +74,7 @@ const TASKS: &str = "0190a000-0000-7000-8000-0000000b10c1";
 const ROW: &str = "0190a000-0000-7000-8000-000000000a01";
 const COLUMN: &str = "0190a000-0000-7000-8000-00000000c011";
 const ANA: &str = "0190a000-0000-7000-8000-0000000000a1";
+const PLUGIN: &str = "0190a000-0000-7000-8000-00000000f001";
 
 /// The fixtures directory of version 1.
 fn dir() -> PathBuf {
@@ -157,6 +158,10 @@ fn user(id: &str) -> String {
     format!("<user id=\"{id}\"/>")
 }
 
+fn plugin(id: &str) -> String {
+    format!("<plugin id=\"{id}\"/>")
+}
+
 fn column(id: &str) -> String {
     format!("<column id=\"{id}\"/>")
 }
@@ -227,6 +232,10 @@ fn definitions() -> Vec<Fixture> {
                 property(ASSIGNEES, None),
                 user(ANA)
             )),
+        ),
+        fixture(
+            "plugin",
+            doc(&format!("{}.current(&quot;London&quot;)", plugin(PLUGIN))),
         ),
         fixture(
             "item-each-field",
@@ -394,6 +403,10 @@ fn definitions() -> Vec<Fixture> {
             "damaged-user-in-a-template",
             doc(&format!("<template>{}</template>", user(ANA))),
         ),
+        fixture(
+            "damaged-plugin-in-a-template",
+            doc(&format!("<template>{}</template>", plugin(PLUGIN))),
+        ),
         fixture("damaged-nested-root", doc("<expression v=\"1\"/>")),
         fixture(
             "damaged-leaf-holding-text",
@@ -471,6 +484,11 @@ fn definitions() -> Vec<Fixture> {
             )),
         ),
         fixture("damaged-user-without-id", doc("<user/>")),
+        fixture("damaged-plugin-without-id", doc("<plugin/>")),
+        fixture(
+            "damaged-plugin-id-not-an-id",
+            doc("<plugin id=\"weather\"/>"),
+        ),
         fixture(
             "damaged-column-id-not-an-id",
             doc("<column id=\"status\"/>"),

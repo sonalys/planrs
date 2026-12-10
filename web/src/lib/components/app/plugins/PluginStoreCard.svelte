@@ -2,7 +2,7 @@
   /*
    * Discoverable plugin card in the Store tab (DR-0084): displays bundled or
    * generic icon (FR-PLUGIN-081), publisher, capabilities (FR-PLUGIN-085),
-   * developer key fingerprint (FR-PLUGIN-080), installed aliases (FR-PLUGIN-004),
+   * developer key fingerprint (FR-PLUGIN-080), installed instances (FR-PLUGIN-004),
    * clear update status & direct Review update action (FR-PLUGIN-087), version
    * picker via the shared Select component, and Install / Manage actions.
    */
@@ -73,7 +73,9 @@
         <div class="store-card-name-row">
           <strong>{plugin.name}</strong>
           {#if isInstalled}
-            <Chip tone="good" icon="check">Installed as {plugin.installed.join(', ')}</Chip>
+            <Chip tone="good" icon="check">
+              Installed as {plugin.installed.map((entry) => entry.name).join(', ')}
+            </Chip>
           {/if}
           {#if primaryUpdate}
             <Chip

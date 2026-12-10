@@ -10,10 +10,12 @@ use super::super::check::{Plugins, Rewrite, check_with, read_rule, rewrite};
 use super::super::complete::{complete_rule_with_labels, complete_with_labels};
 use super::super::header::placed;
 use super::super::places::rhai_index;
-use super::super::scan::{Place, column_chip, place, value_chip};
+use super::super::scan::{Place, column_chip, place, plugin_chip, value_chip};
 use super::super::scope::{Parts, Rule, called, unread};
 use super::super::tokens::Chars;
-use super::{Generated, Labels, generate, labelled, labelled_diagnostics, within_limits};
+use super::{
+    Generated, Labels, generate, labelled, labelled_diagnostics, with_catalog_labels, within_limits,
+};
 use crate::dsl::{Completion, CompletionKind, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings, Placed};
 use crate::plugins::PluginCatalog;
@@ -149,8 +151,9 @@ pub fn check_rule_document_with(
     labels: &Labels,
 ) -> DocumentCheck {
     let checked = check_rule_document(document, item, env, expected, catalog, rule);
+    let labels = with_catalog_labels(labels, catalog);
     DocumentCheck {
-        diagnostics: labelled_diagnostics(checked.diagnostics, labels),
+        diagnostics: labelled_diagnostics(checked.diagnostics, &labels),
         ..checked
     }
 }
@@ -170,8 +173,9 @@ pub fn check_rule_call_document_with(
         lenient: false,
     };
     let checked = check_in(document, item, env, None, plugins, true, Some(rule));
+    let labels = with_catalog_labels(labels, catalog);
     DocumentCheck {
-        diagnostics: labelled_diagnostics(checked.diagnostics, labels),
+        diagnostics: labelled_diagnostics(checked.diagnostics, &labels),
         ..checked
     }
 }
@@ -364,10 +368,11 @@ pub fn complete_header_document(
     // column field rather than a top-level value chip).
     let last_start = head.trim_end_matches(is_name).len();
     let (rest, last) = head.split_at(last_start);
-    // FR-AUTO-275: after `<alias>.`, offer that plugin's declared triggers.
-    if value_chip(last).is_none()
-        && !rest.ends_with('.')
-        && let Some(plugin) = catalog.plugin(last)
+    // FR-AUTO-275 (DR-0095): after `<plugin id="..."/>.`, offer that plugin's
+    // declared triggers.
+    if !rest.ends_with('.')
+        && let Some(installation_id) = plugin_chip(last)
+        && let Some(plugin) = catalog.plugin(&installation_id)
     {
         let word_units = word.encode_utf16().count();
         let from = position.saturating_sub(word_units);

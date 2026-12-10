@@ -1319,7 +1319,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
             crdt.run_plugin_triggered_automation_with(
                 automation_id,
-                event.alias,
+                event.installation_id,
                 event.trigger,
                 event.inputs_json,
                 event.payload,
@@ -1353,13 +1353,13 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn list_plugin_triggered_automations(
         &self,
-        alias: &str,
+        installation_id: &str,
         trigger: &str,
         inputs_json: &str,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>> {
         let subscription_key = planrs_automation::plugins::PluginTriggerSubscriptionKey {
-            alias: alias.to_owned(),
+            installation_id: installation_id.to_owned(),
             trigger: trigger.to_owned(),
             inputs_json: inputs_json.to_owned(),
         }
@@ -1404,7 +1404,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn list_plugin_trigger_subscriptions(
         &self,
-        alias: &str,
+        installation_id: &str,
     ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>> {
         let documents = self.documents.lock().await;
         let mut dedup = std::collections::BTreeSet::new();
@@ -1416,7 +1416,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 for raw in &automation.plugin_trigger_subscriptions {
                     if let Some(key) =
                         planrs_automation::plugins::PluginTriggerSubscriptionKey::decode(raw)
-                        && key.alias == alias
+                        && key.installation_id == installation_id
                     {
                         dedup.insert(planrs_plugins::TriggerSubscription {
                             trigger: key.trigger,

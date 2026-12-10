@@ -90,6 +90,10 @@ pub enum What {
     Column {
         column: String,
     },
+    /// A plugin installation, by its immutable UUID (`DR-0095`).
+    Plugin {
+        plugin: String,
+    },
     /// A call of `old`; `chip` when it is written exactly
     /// `old(<value chip>)` (FR-AUTO-113).
     Old {
@@ -127,7 +131,7 @@ impl What {
             Self::Removed { .. } => Some("removed"),
             Self::Edited { .. } => Some("edited"),
             Self::User { .. } => Some("user"),
-            Self::Value(_) | Self::Column { .. } => None,
+            Self::Value(_) | Self::Column { .. } | Self::Plugin { .. } => None,
         }
     }
 
@@ -220,6 +224,14 @@ pub fn value_chip(name: &str) -> Option<Address> {
 pub fn column_chip(name: &str) -> Option<String> {
     let (column, rest) = uuid(name.strip_prefix("v_col_")?)?;
     rest.is_empty().then_some(column)
+}
+
+/// The plugin installation UUID a plugin chip's `name` names, if it is one
+/// (`DR-0095`).
+#[must_use]
+pub fn plugin_chip(name: &str) -> Option<String> {
+    let (plugin, rest) = uuid(name.strip_prefix("v_plugin_")?)?;
+    rest.is_empty().then_some(plugin)
 }
 
 /// Where the end of a text is, as [`scan`] reads its code.
@@ -533,6 +545,8 @@ fn walk(
                             }
                         } else if let Some(address) = value_chip(&name) {
                             found(What::Value(address), start, index);
+                        } else if let Some(plugin) = plugin_chip(&name) {
+                            found(What::Plugin { plugin }, start, index);
                         } else if let Some(column) = column_chip(&name) {
                             // FR-AUTO-264: allow `<column/>` as an object literal key
                             // (`#{ <column id="…"/>: value }`) when building/merging table rows.

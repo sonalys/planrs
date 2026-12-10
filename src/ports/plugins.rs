@@ -70,11 +70,12 @@ pub struct StoredLoadError {
     pub at: DateTime<Utc>,
 }
 
-/// One installation of one plugin version under an alias.
+/// One installation of one plugin version, identified by immutable UUID `id`
+/// with an editable human-readable display `name` (`DR-0095`, `FR-PLUGIN-101`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Installation {
     pub id: Uuid,
-    pub alias: String,
+    pub name: String,
     /// The index it was installed from; `None` once the index is removed
     /// (`FR-PLUGIN-005`).
     pub index_id: Option<Uuid>,
@@ -166,11 +167,12 @@ pub struct BackgroundStateRecord {
     pub updated_at: DateTime<Utc>,
 }
 
-/// The revision and the state a server reads before a call
-/// (`FR-PLUGIN-024`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The revision, display name, and state a server reads before a call
+/// (`FR-PLUGIN-024`, `DR-0095`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallationState {
     pub id: Uuid,
+    pub name: String,
     pub revision: i64,
     pub enabled: bool,
 }
@@ -331,35 +333,35 @@ pub trait PluginRepository: Send + Sync {
     /// Removes the files no installation uses; how many.
     async fn delete_unreferenced_artifacts(&self) -> RepositoryResult<u64>;
 
-    // Installations (FR-PLUGIN-014–024).
+    // Installations (FR-PLUGIN-010–024, FR-PLUGIN-101–102).
 
     async fn list_installations(&self) -> RepositoryResult<Vec<Installation>>;
     async fn get_installation(&self, id: Uuid) -> RepositoryResult<Option<Installation>>;
-    async fn get_installation_by_alias(
-        &self,
-        alias: &str,
-    ) -> RepositoryResult<Option<Installation>>;
-    /// Adds an installation and its secrets;
-    /// [`RepositoryError::PluginAliasTaken`] when another has its alias.
-    ///
-    /// [`RepositoryError::PluginAliasTaken`]: super::error::RepositoryError::PluginAliasTaken
+    /// Adds an installation and its secrets (`FR-PLUGIN-101`).
     async fn create_installation(
         &self,
         installation: &Installation,
         secrets: &[(String, Sealed)],
     ) -> RepositoryResult<()>;
-    /// Saves an installation's settings, grants, limits, and state, and the
-    /// secret changes, raising its revision; the installation as saved, or
-    /// `None` when there is none.
+    /// Saves an installation's display name, settings, grants, limits, and
+    /// state, and the secret changes, raising its revision; the installation as
+    /// saved, or `None` when there is none.
     async fn update_installation(
         &self,
         installation: &Installation,
         secrets: &[SecretChange],
     ) -> RepositoryResult<Option<Installation>>;
+    /// Renames an installation's display `name` in place without bumping its
+    /// runtime revision (`FR-PLUGIN-102`, `DR-0095`).
+    async fn rename_installation(
+        &self,
+        id: Uuid,
+        name: &str,
+    ) -> RepositoryResult<Option<Installation>>;
     /// Upgrades an installation in place to a new verified artifact, manifest,
     /// functions, settings, grants, limits, and state, raising its revision
-    /// while preserving id, alias, storage, logs, and pinned developer key
-    /// (`FR-PLUGIN-084`).
+    /// while preserving id, display name, storage, logs, and pinned developer
+    /// key (`FR-PLUGIN-084`).
     async fn upgrade_installation(
         &self,
         installation: &Installation,
@@ -384,9 +386,9 @@ pub trait PluginRepository: Send + Sync {
     /// Turns an installation on, clearing why it was off, and raises its
     /// revision.
     async fn turn_on(&self, id: Uuid) -> RepositoryResult<()>;
-    /// The revision and the state of the installation `alias`
-    /// (`FR-PLUGIN-024`).
-    async fn revision_and_state(&self, alias: &str) -> RepositoryResult<Option<InstallationState>>;
+    /// The revision, display name, and state of the installation `id`
+    /// (`FR-PLUGIN-024`, `DR-0095`).
+    async fn revision_and_state(&self, id: Uuid) -> RepositoryResult<Option<InstallationState>>;
     /// Raises an installation's revision without modifying settings or state
     /// (used when an administrator restarts a background activity so every
     /// server converges cleanly, `FR-PLUGIN-096`). Returns `false` when the

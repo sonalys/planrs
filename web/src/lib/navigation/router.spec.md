@@ -68,28 +68,32 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   per `FR-NAV-004`), and activating any ancestor crumb (`<Page>`, `Automations`,
   `<Automation Name>`, or an ancestor `Map List`) shall navigate directly to
   that level.
-- **FR-NAV-012** When an administrator navigates within Settings → Plugins, the
-  system shall encode the active sub-tab and open installed plugin detail view
-  in the hash route (`#/settings/plugins` for Installed, `#/settings/plugins/store`,
-  `#/settings/plugins/sources`, `#/settings/plugins/installed/<alias>`, and
-  `#/settings/plugins/installed/<alias>/settings`),
-  push a history entry on in-app tab or plugin navigation, restore that sub-tab
-  or detail view on direct open, reload, and browser Back/Forward without
-  pushing duplicate entries, fall back to `#/settings/plugins` (replacing the
-  hash) when a deep-linked alias does not exist once installations have loaded,
-  refuse malformed subpaths, and reflect the active Plugins sub-tab or open
-  plugin in the topbar breadcrumb trail and browser tab title (`FR-NAV-004`).
-- **FR-NAV-013** When an administrator opens a plugin's install or update review
-  screen in Settings → Plugins, the system shall encode it in the hash route
+- **FR-NAV-012** (amended by DR-0095) When an administrator navigates within
+  Settings → Plugins, the system shall encode the active sub-tab and open
+  installed plugin detail view in the hash route (`#/settings/plugins` for
+  Installed, `#/settings/plugins/store`, `#/settings/plugins/sources`,
+  `#/settings/plugins/installed/<id>`, and
+  `#/settings/plugins/installed/<id>/settings`, where `<id>` is the
+  installation's immutable UUID), push a history entry on in-app tab or plugin
+  navigation, restore that sub-tab or detail view on direct open, reload, and
+  browser Back/Forward without pushing duplicate entries, fall back to
+  `#/settings/plugins` (replacing the hash) when a deep-linked installation id
+  does not exist once installations have loaded, refuse malformed subpaths, and
+  reflect the active Plugins sub-tab or open plugin's live display name in the
+  topbar breadcrumb trail and browser tab title (`FR-NAV-004`) while keeping
+  the hash URL unchanged when the installation is renamed.
+- **FR-NAV-013** (amended by DR-0095) When an administrator opens a plugin's
+  install or update review screen in Settings → Plugins, the system shall
+  encode it in the hash route
   (`#/settings/plugins/store/install/<index-id>/<plugin-id>/<version>` and
-  `#/settings/plugins/installed/<alias>/update`), push a history entry on in-app
-  navigation, restore the screen on direct open, reload, and browser Back/Forward
-  without pushing duplicate entries, canonicalize missing or unavailable
-  install/update targets back to `#/settings/plugins/store` or
-  `#/settings/plugins/installed/<alias>` (or `#/settings/plugins` when the alias
-  does not exist), reflect the active screen in the topbar breadcrumb trail and
-  browser tab title (`FR-NAV-004`), and wire the single top-right Settings Back
-  button to return to the parent view.
+  `#/settings/plugins/installed/<id>/update`), push a history entry on in-app
+  navigation, restore the screen on direct open, reload, and browser
+  Back/Forward without pushing duplicate entries, canonicalize missing or
+  unavailable install/update targets back to `#/settings/plugins/store` or
+  `#/settings/plugins/installed/<id>` (or `#/settings/plugins` when the
+  installation id does not exist), reflect the active screen in the topbar
+  breadcrumb trail and browser tab title (`FR-NAV-004`), and wire the single
+  top-right Settings Back button to return to the parent view.
 
 ## Focus and the URL
 

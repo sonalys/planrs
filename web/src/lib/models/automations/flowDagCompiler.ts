@@ -51,6 +51,7 @@ import {
   compileSlotToXml,
   compileTriggersToHeaderXml,
   escapeXmlText,
+  pluginTag,
   wrapCodeXml,
 } from './flowCompileCodec'
 
@@ -90,10 +91,11 @@ function compileActionNode(
       if (call.rawXml !== undefined) {
         return { kind: 'call', value: call.rawXml, as: call.as }
       }
-      if (!call.pluginAlias || !call.functionName) {
+      const id = call.pluginInstallationId.trim()
+      if (!id || !call.functionName) {
         return { kind: 'call', value: '', as: call.as }
       }
-      const plugin = catalog?.plugins.find((p) => p.alias === call.pluginAlias)
+      const plugin = catalog?.plugins.find((p) => p.id === id)
       const fn = plugin?.functions.find((f) => f.name === call.functionName)
       let maxWiredArg = -1
       for (const e of graph.edges) {
@@ -115,7 +117,7 @@ function compileActionNode(
         renderedArgs.push(compiled)
       }
       const xml = wrapCodeXml(
-        `${escapeXmlText(call.pluginAlias)}.${escapeXmlText(call.functionName)}(${renderedArgs.join(', ')})`,
+        `${pluginTag(id)}.${escapeXmlText(call.functionName)}(${renderedArgs.join(', ')})`,
       )
       return { kind: 'call', value: xml, as: call.as }
     }

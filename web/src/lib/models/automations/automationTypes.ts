@@ -54,7 +54,7 @@ export interface PluginTrigger {
 }
 
 interface CatalogPlugin {
-  alias: string
+  id: string
   name: string
   summary?: string
   functions: PluginFunction[]
@@ -187,9 +187,9 @@ interface AutomationForEach {
 }
 
 /**
- * Calls a plugin's command (DR-0073, FR-AUTO-131, FR-AUTO-132): `value` is
- * one call `alias.function(…)`; the actions after it read its answer by
- * `as`, typed as the command's result.
+ * Calls a plugin's command (DR-0073, DR-0095, FR-AUTO-131, FR-AUTO-132):
+ * `value` is one call referencing the installation by UUID; the actions after
+ * it read its answer by `as`, typed as the command's result.
  */
 interface AutomationCall {
   kind: 'call'

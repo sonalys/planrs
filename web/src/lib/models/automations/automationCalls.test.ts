@@ -2,7 +2,9 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import {
   analyzeAutomation,
   checkExpression,
+  checkExpressionDoc,
   completeExpression,
+  expressionPmFromXml,
   initWasm,
   setPluginCatalog,
 } from '@/lib/api/wasm'
@@ -27,10 +29,15 @@ import {
  * module, so these run apart from the other automation tests.
  */
 
+const WEATHER_ID = '0190f5c2-0000-7000-8000-000000000011'
+const CHAT_ID = '0190f5c2-0000-7000-8000-000000000022'
+const WEATHER_VAR = `v_plugin_${WEATHER_ID.replaceAll('-', '_')}`
+const CHAT_VAR = `v_plugin_${CHAT_ID.replaceAll('-', '_')}`
+
 const catalog: PluginCatalog = {
   plugins: [
     {
-      alias: 'weather',
+      id: WEATHER_ID,
       name: 'Weather',
       functions: [
         {
@@ -44,7 +51,7 @@ const catalog: PluginCatalog = {
       triggers: [],
     },
     {
-      alias: 'chat',
+      id: CHAT_ID,
       name: 'Chat',
       functions: [
         {
@@ -107,23 +114,64 @@ describe('Call actions in the model', () => {
 })
 
 describe('plugin calls in the core', () => {
-  // FR-AUTO-130
-  it('types a query by the catalog and completes an alias', () => {
-    const checked = check('weather.current("Lisbon").temperature')
+  // FR-AUTO-130, FR-AUTO-282
+  it('types a query by UUID installation reference and completes members on it', () => {
+    const checked = check(`${WEATHER_VAR}.current("Lisbon").temperature`)
     expect(checked.diagnostics).toEqual([])
     expect(checked.type).toEqual({ type: 'float' })
     const completions = JSON.parse(
-      completeExpression('weather.', 8, '{}', 'null'),
+      completeExpression(`${WEATHER_VAR}.`, WEATHER_VAR.length + 1, '{}', 'null'),
     ) as Completion[]
     expect(completions.map((entry) => entry.label)).toContain('current')
+
+    // FR-AUTO-282: renaming the plugin display name keeps <plugin id="..."/> valid.
+    setPluginCatalog(
+      JSON.stringify({
+        plugins: catalog.plugins.map((p) =>
+          p.id === WEATHER_ID ? { ...p, name: 'Office Weather' } : p,
+        ),
+      }),
+    )
+    const pm = expressionPmFromXml(`<expression v="1"><plugin id="${WEATHER_ID}"/>.current("Lisbon").temperature</expression>`)
+    if (!('doc' in pm)) throw new Error('expected valid PM doc')
+    const afterRename = checkExpressionDoc(pm.doc, {
+      env: {},
+      expected: null,
+      item: '',
+      labels: {},
+      rule: null,
+    })
+    if ('error' in afterRename) throw new Error(afterRename.error)
+    expect(afterRename.diagnostics).toEqual([])
+    expect(afterRename.type).toEqual({ type: 'float' })
+
+    // FR-AUTO-283: an uninstalled plugin UUID gives a clear diagnostic without leaking internal names.
+    const missingPm = expressionPmFromXml(
+      '<expression v="1"><plugin id="0190f5c2-0000-7000-8000-000000000099"/>.current("Lisbon")</expression>',
+    )
+    if (!('doc' in missingPm)) throw new Error('expected valid PM doc')
+    const missing = checkExpressionDoc(missingPm.doc, {
+      env: {},
+      expected: null,
+      item: '',
+      labels: {},
+      rule: null,
+    })
+    if ('error' in missing) throw new Error(missing.error)
+    expect(missing.diagnostics.length).toBeGreaterThan(0)
+    expect(missing.diagnostics[0].message).toContain('not installed')
+    expect(missing.diagnostics[0].message).not.toContain('v_plugin_')
+
+    // Restore original catalog for subsequent tests.
+    setPluginCatalog(JSON.stringify(catalog))
   })
 
   // FR-AUTO-131, FR-AUTO-132
   it('takes a command only as a Call value, typed as its result', () => {
-    const asCall = check('chat.post("hi")', true)
+    const asCall = check(`${CHAT_VAR}.post("hi")`, true)
     expect(asCall.diagnostics).toEqual([])
     expect(asCall.type).toEqual({ type: 'string' })
-    expect(check('chat.post("hi")').diagnostics.length).toBeGreaterThan(0)
+    expect(check(`${CHAT_VAR}.post("hi")`).diagnostics.length).toBeGreaterThan(0)
   })
 
   // FR-AUTO-133
@@ -137,7 +185,7 @@ describe('plugin calls in the core', () => {
           when: [{ kind: 'schedule', every_minutes: 60 }],
           if: [],
           // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062).
-          then: [{ kind: 'call', value: 'chat.post("hi")' }],
+          then: [{ kind: 'call', value: `${CHAT_VAR}.post("hi")` }],
         }), '', '{}', '{}',
       ),
     ) as { analysis: { needs_server: boolean } | null; problems: unknown[] }

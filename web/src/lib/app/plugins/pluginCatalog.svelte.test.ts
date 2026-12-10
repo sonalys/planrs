@@ -33,7 +33,7 @@ import {
 const catalog: PluginCatalog = {
   plugins: [
     {
-      alias: 'weather',
+      id: '0190f5c2-0000-7000-8000-0000000000aa',
       name: 'Weather',
       functions: [
         {

@@ -13,6 +13,7 @@ import {
   loopContainerItemName,
   mapListDefaultLabel,
   type ObjectTransformField,
+  pluginDisplayName,
   resolvePortOutputType,
   resolveSlotValueType,
   resolveValueRefType,
@@ -73,7 +74,8 @@ export function resolveWiredTransformPort(
     label = valueSourceDisplayLabel(fromNode, values, graph)
   } else if (fromNode.kind === 'transform') {
     label =
-      fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+      fromNode.label?.trim() ||
+      transformDefaultLabel(fromNode, values, graph, undefined, catalog)
   } else if (isLoopContainerNode(fromNode)) {
     label = mapListDefaultLabel(fromNode, values, graph)
   } else if (fromNode.kind === 'map_input') {
@@ -93,7 +95,8 @@ export function resolveWiredTransformPort(
         : itemName
   } else if (fromNode.kind === 'call') {
     label =
-      fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`
+      fromNode.as.trim() ||
+      `${pluginDisplayName(fromNode.pluginInstallationId, catalog)}.${fromNode.functionName}`
   } else if (slot) {
     label = slotShortSummary(slot, values, graph)
   } else {

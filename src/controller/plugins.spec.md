@@ -69,9 +69,9 @@ without holding the document, is
 - **Manifest** — the plugin's id, name, version, developer public key,
   optional bundled icon, declared capabilities, host version, settings,
   sandbox request, and docs.
-- **Installation** — one use of one plugin version under an **alias**, with
-  its pinned developer public key, settings, secrets, grants, limits, state,
-  and revision.
+- **Installation** — one use of one plugin version identified by an immutable
+  UUID `id`, with an editable human-readable display **name**, pinned developer
+  public key, settings, secrets, grants, limits, state, and revision.
 - **Grant** — a destination an installation may send web requests to: a
   scheme, a host (or `*.` and a domain), an optional port, and whether
   private addresses are allowed.
@@ -92,9 +92,9 @@ without holding the document, is
   `PLANRS_PLUGIN_FILE_INDEXES` is `on`, and refuse one otherwise.
 - **FR-PLUGIN-004** When an administrator opens the plugins page, the system
   shall automatically fetch every index, list each plugin with its icon,
-  capabilities, developer key, versions, and which aliases already install it,
-  check every installation for newer versions, and report why any index could
-  not be read.
+  capabilities, developer key, versions, and which installations (`id`, `name`)
+  already install it, check every installation for newer versions, and report
+  why any index could not be read.
 - **FR-PLUGIN-005** When an administrator removes an index, the system shall
   keep the installations made from it.
 
@@ -113,9 +113,10 @@ without holding the document, is
   manifest, a host version it does not support, a function whose types do not
   map to the automation language's (naming the function and the type), or an
   import it does not provide.
-- **FR-PLUGIN-014** The system shall refuse an alias that is not a lower-case
-  identifier of at most 32 characters, that another installation has, or that
-  the automation language reserves.
+- **FR-PLUGIN-014** Withdrawn (2026-12-10, DR-0095): plugin installations are
+  referenced by immutable UUID `id` rather than a unique lower-case `alias`
+  identifier, and display names are governed by `FR-PLUGIN-101`. The ID is
+  retired and is not reused.
 - **FR-PLUGIN-015** The system shall refuse settings that do not fit the
   manifest (a required one missing, a value of the wrong kind, out of range,
   too long, not matching its pattern, or not one of its choices), naming
@@ -134,6 +135,18 @@ without holding the document, is
   automation API preview on a dedicated full-page screen matching the installed
   plugin detail page rather than in a modal dialog, and navigate to the
   installation's detail page once installed or updated.
+- **FR-PLUGIN-101** (DR-0095) Every plugin installation shall be identified
+  canonically by an immutable UUID `id` and carry a human-readable display
+  `name` (defaulting to the plugin manifest's `plugin.name` when omitted on
+  install, trimmed non-empty, at most 80 characters, and containing no control
+  characters); multiple installations of the same plugin shall be allowed with
+  any valid display names without uniqueness or identifier-syntax restrictions.
+- **FR-PLUGIN-102** (DR-0095) When an administrator renames an installation via
+  `PATCH /api/admin/plugins/{id}` (`{ name }`) or its detail page, the system
+  shall validate and persist the new display `name`, record a host log entry,
+  refresh the live catalog immediately, and leave existing automations, trigger
+  subscriptions, running background activities, and installation URLs working
+  uninterrupted without requiring a runtime reload.
 
 ### Loading and state
 
@@ -257,10 +270,11 @@ without holding the document, is
 
 ### The catalog
 
-- **FR-PLUGIN-070** The system shall give every signed-in member the catalog:
-  for each enabled, loaded installation its alias, name, summary, and
-  functions, each query or command with its parameters' and result's types
-  and docs, and nothing of its settings, grants, or state.
+- **FR-PLUGIN-070** (amended by DR-0095) The system shall give every signed-in
+  member the catalog: for each enabled, loaded installation its immutable UUID
+  `id`, editable display `name`, summary, functions, and triggers (each query,
+  command, or trigger with its parameters' and result's types and docs), and
+  nothing of its settings, grants, or state.
 - **FR-PLUGIN-071** The system shall type a plugin's function in the
   automation language's types as DR-0072's table says (including
   `planrs:plugin/types.url` mapped to `link` / `Type::Url` alongside `json`,
@@ -296,12 +310,12 @@ without holding the document, is
   record fields, host version, capabilities, settings, and sandbox requests),
   alert the administrator to every breaking change, and require explicit
   acknowledgement on both UI and server before applying a breaking update.
-- **FR-PLUGIN-084** When an administrator confirms an update to an
-  installation, the system shall update it in place—preserving its id, alias,
-  storage, logs, and pinned developer public key—apply any updated settings,
-  secrets, grants, and limits, raise its revision, reload it when enabled
-  (turning it off with why on failure), refresh the catalog, and remove
-  unreferenced artifacts.
+- **FR-PLUGIN-084** (amended by DR-0095) When an administrator confirms an
+  update to an installation, the system shall update it in place—preserving its
+  id, display name, storage, logs, and pinned developer public key—apply any
+  updated settings, secrets, grants, and limits, raise its revision, reload it
+  when enabled (turning it off with why on failure), refresh the catalog, and
+  remove unreferenced artifacts.
 - **FR-PLUGIN-085** When a plugin declares integration `capabilities` (or
   defaults to `["automations"]` from automation exports), the system shall
   validate capability identifiers, preserve unknown future capabilities when
@@ -443,17 +457,18 @@ without holding the document, is
 
 ## Acceptance criteria
 
-- `FR-PLUGIN-002`–`005`, `010`–`018`, `020`–`024`, `030`–`034`, `058`,
-  `060`–`064`, `070`, `080`–`085`, `NFR-PLUGIN-002` — `src/services/plugins/tests.rs` (the
+- `FR-PLUGIN-002`–`005`, `010`–`013`, `015`–`018`, `020`–`024`, `030`–`034`, `058`,
+  `060`–`064`, `070`, `080`–`085`, `101`–`102`, `NFR-PLUGIN-002` — `src/services/plugins/tests.rs` (the
   service: URL-only format-v2 indexes, per-plugin developer signatures and key
   pinning, bundled icons, update detection, breaking-change inspection and
-  mandatory acknowledgement, in-place upgrades, digests, aliases and settings,
+  mandatory acknowledgement, in-place upgrades, digests, UUID identity,
+  display names and renaming without restarting background activities, settings,
   state, revisions, secrets, calls with storage and logs, the catalog),
   `src/controller/plugins_tests.rs` (the endpoints: 404 while off,
   administrators only, URL-only add index, inspect-update and upgrade
-  endpoints, problems by field, secrets never answered, log paging),
+  endpoints, rename via PATCH, problems by field, secrets never answered, log paging),
   `tests/postgres_repository.rs` (`tests/postgres_repository/plugins.rs`:
-  index v2, pinned `public_key`, in-place upgrade, storage quota, log
+  index v2, pinned `public_key`, display name & rename, in-place upgrade, storage quota, log
   trimming; PostgreSQL only), `src/main.rs` (the switches and the secret key).
 - `FR-PLUGIN-011`, `013`, `015`, `034`, `035`, `040`–`057`, `061`, `071`, `080`,
   `081`, `083`, `085`, `088`, `NFR-PLUGIN-001` —
@@ -481,13 +496,15 @@ without holding the document, is
   `plugin_background_state` leases), and
   `web/src/lib/components/app/plugins/*.test.ts` (transparent background
   manifest/sandbox/status UI and wildcard grant disclosure).
-- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100` —
+- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`102` —
   `web/src/lib/components/app/plugins/*.test.ts`,
   `web/src/lib/app/plugins/plugins.svelte.test.ts`,
   `web/src/lib/api/plugins.test.ts`; running-app check: add the example index
   by URL only, verify auto-loaded store with bundled Weather icon and generic
   default icon, inspect developer key fingerprint and install on the dedicated
-  full-page install screen, filter installed and store views, verify update
+  full-page install screen with an editable display name, rename the installed
+  plugin on its detail page and verify automations referencing it immediately
+  display the new name without breaking, filter installed and store views, verify update
   status and extension detail page (with logs shown directly when Activity has
   only logs or collapsed by default when a persistent background activity is
   present, using the shared Select component), and verify full-page
@@ -498,8 +515,8 @@ without holding the document, is
 - **Endpoints** (JSON; administrator endpoints answer 401 signed out, 403 to
   a member, 404 when `PLANRS_PLUGINS` is off):
   - `GET /api/admin/plugins` → `{ secret_key: bool, installations:
-    [Installation] }`. An installation is `{ id, alias, index_id, plugin_id,
-    name, summary, version, sha256, public_key, public_key_fingerprint, icon,
+    [Installation] }`. An installation is `{ id, name, plugin_name, index_id,
+    plugin_id, summary, version, sha256, public_key, public_key_fingerprint, icon,
     capabilities, enabled, disabled_reason: null | "admin" | "load_failed",
     load_error: null | { step, message, at }, revision, settings: { key: value
     }, secrets: { key: bool }, grants: [Grant], limits: Limits, storage: {
@@ -512,15 +529,15 @@ without holding the document, is
   - `GET /api/admin/plugins/store` → `{ indexes: [{ id, url, name,
     description, error, plugins: [{ id, name, summary, publisher, homepage,
     license, public_key, public_key_fingerprint, icon, capabilities, versions:
-    [{ version, sha256, size, host, signature }], installed: [alias] }] }],
-    updates: [{ installation_id, alias, plugin_id, current_version,
+    [{ version, sha256, size, host, signature }], installed: [{ id, name }] }] }],
+    updates: [{ installation_id, name, plugin_id, current_version,
     latest_version, index_id, index_name, major_bump, host_changed,
     host_unsupported, key_mismatch }] }`.
   - `POST /api/admin/plugins/inspect` (`{ index_id, plugin_id, version,
     expected_public_key? }`) → `{ sha256, public_key, public_key_fingerprint,
     signature_verified, manifest, functions, capabilities, problems: [string]
     }`.
-  - `POST /api/admin/plugins` (`{ index_id, plugin_id, version, alias,
+  - `POST /api/admin/plugins` (`{ index_id, plugin_id, version, name?,
     expected_public_key?, settings, secrets: { key: text }, grants, limits,
     enabled }`) → 201 and the installation (off with its load error when it
     failed to load), or 422 `{ problems: [{ field, message }] }`.
@@ -532,7 +549,7 @@ without holding the document, is
   - `POST /api/admin/plugins/{id}/upgrade` (`{ index_id, version, settings?,
     secrets?, grants?, limits?, acknowledge_breaking }`) → 200 and the
     updated installation, or 422 `{ problems: [{ field, message }] }`.
-  - `PATCH /api/admin/plugins/{id}` (`{ settings?, secrets?: { key: text |
+  - `PATCH /api/admin/plugins/{id}` (`{ name?, settings?, secrets?: { key: text |
     null }, grants?, limits?, enabled? }`), `DELETE /api/admin/plugins/{id}`,
     `DELETE /api/admin/plugins/{id}/storage`.
   - `GET /api/admin/plugins/{id}/logs?after=&before=&level=&limit=` →
@@ -541,11 +558,12 @@ without holding the document, is
     without `after`, the newest page.
   - `GET /api/plugins/catalog` (any signed-in member) → the
     `PluginCatalog` JSON.
-- **Tables** (`migrations/202612050001_plugins.sql`): `plugin_indexes`
+- **Tables** (`migrations/202612050001_plugins.sql`, amended by
+  `migrations/202612100002_plugin_uuid_references.sql`): `plugin_indexes`
   (URL-only), `plugin_artifacts` (`sha256` key, `bytes`),
-  `plugin_installations` (includes pinned `public_key`), `plugin_secrets`
-  (nonce and ciphertext per key), `plugin_storage`, `plugin_logs`
-  (`bigserial` id).
+  `plugin_installations` (`id` UUID primary key, editable display `name`,
+  pinned `public_key`), `plugin_secrets` (nonce and ciphertext per key),
+  `plugin_storage`, `plugin_logs` (`bigserial` id).
 - The example weather plugin (`plugins/index/weather-0.1.0.wasm` and its
   `.sig`) carries a bundled SVG icon and its developer public key in its
   manifest, signed with the example key in `plugins/index/dev-signing-key.txt`
@@ -556,6 +574,26 @@ without holding the document, is
   published plugin with the maintainer's key outside the repository.
   `crates/planrs-plugins/tests/integration/index.rs` verifies both indexes and
   the weather artifact's developer signature.
+
+## Running-app check (2026-12-10, DR-0095)
+
+With `PLANRS_PLUGINS=on`, `PLANRS_PLUGIN_FILE_INDEXES=on`, and a
+`PLANRS_SECRET_KEY`, an administrator opened Settings → Plugins → Sources, added
+`file://<checkout>/plugins/index/index.json`, opened `Weather` from Store,
+verified the install screen defaulted `Display name` to `Weather` (no `Alias`
+input) while the `Verified` developer-key popover opened and light-dismissed on
+Escape cleanly, and installed it onto its immutable UUID URL
+`#/settings/plugins/installed/<uuid>`. In `Project hub → Automations`, the
+administrator created and saved `Daily Office Weather` wiring a Schedule trigger
+through `Weather.location("Lisbon")` and `Weather.current(…).summary` into
+`Write #Status` with zero diagnostics. Returning to
+`#/settings/plugins/installed/<uuid>`, the administrator clicked `Rename`,
+changed the display name to `Office Weather`, and confirmed the URL UUID stayed
+unchanged, the hero heading, breadcrumb, and Automation API explorer
+immediately updated to `Office Weather`, and the saved automation immediately
+displayed `Office Weather.location` and `Office Weather.current` on the flow
+canvas and inspector with `✓ Valid`, zero error badges, zero console errors or
+Svelte warnings, and `agent-env.sh inspect errors`: `none`.
 
 ## Running-app check (2026-12-09)
 

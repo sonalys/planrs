@@ -438,7 +438,13 @@ function fragmentKind(html: string): 'paragraph' | 'template' | null {
   if (outer?.tagName === 'P') return 'paragraph'
   if (outer?.getAttribute('data-expression') === 'template') return 'template'
   if (body.querySelector('[data-expression="code"]')) return 'template'
-  if (body.querySelector('[data-expression="column"], [data-expression="user"]')) return 'paragraph'
+  if (
+    body.querySelector(
+      '[data-expression="column"], [data-expression="user"], [data-expression="plugin"]',
+    )
+  ) {
+    return 'paragraph'
+  }
   return null
 }
 

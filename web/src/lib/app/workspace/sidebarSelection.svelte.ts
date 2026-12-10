@@ -263,8 +263,8 @@ export function navigateBreadcrumb(item: { id: string }): void {
     return
   }
   if (item.id.startsWith('settings:plugins:installed:')) {
-    const alias = item.id.slice('settings:plugins:installed:'.length)
-    if (alias) setPluginsRoute({ tab: 'installed', alias })
+    const id = item.id.slice('settings:plugins:installed:'.length)
+    if (id) setPluginsRoute({ tab: 'installed', id })
     return
   }
   if (item.id === 'workspace') {

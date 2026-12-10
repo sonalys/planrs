@@ -3,7 +3,11 @@
  */
 
 import type { ExpressionValues } from './expressionValues'
-import { type DslType, scheduleDescription } from './automations'
+import {
+  type DslType,
+  type PluginCatalog,
+  scheduleDescription,
+} from './automations'
 import {
   type ConditionOperator,
   effectiveActionTarget,
@@ -20,6 +24,7 @@ import {
   type LoopContainerNode,
   loopContainerItemName,
   operatorSpec,
+  pluginDisplayName,
   resolveSlotValueType,
   slotShortSummary,
   targetDisplayName,
@@ -172,6 +177,7 @@ export function nodeSummary(
   node: FlowNode,
   values?: ExpressionValues,
   graph?: FlowGraph,
+  catalog?: PluginCatalog | null,
 ): string {
   switch (node.kind) {
     case 'trigger': {
@@ -180,8 +186,10 @@ export function nodeSummary(
         .map((e) => {
           if (e.kind === 'schedule') return scheduleDescription(e.schedule)
           if (e.kind === 'plugin_trigger') {
-            if (!e.pluginAlias || !e.triggerName) return 'Pick a plugin trigger'
-            const base = `${e.pluginAlias}.${e.triggerName}`
+            if (!e.pluginInstallationId || !e.triggerName) {
+              return 'Pick a plugin trigger'
+            }
+            const base = `${pluginDisplayName(e.pluginInstallationId, catalog)}.${e.triggerName}`
             const argSummaries: string[] = []
             let maxArg = (e.args?.length ?? 0) - 1
             if (graph) {
@@ -260,7 +268,10 @@ export function nodeSummary(
       if (node.op === 'or') return 'Match Any (OR)'
       return 'NOT'
     case 'transform':
-      return node.label?.trim() || transformDefaultLabel(node, values, graph)
+      return (
+        node.label?.trim() ||
+        transformDefaultLabel(node, values, graph, undefined, catalog)
+      )
     case 'map_list':
     case 'filter_list': {
       return summarizeMapListChain(node, graph, values)
@@ -334,9 +345,9 @@ export function nodeSummary(
       return `Add ${slotShortSummary(valSlot, values, graph)} to ${targetDisplayName(target, values, 'item')}`
     }
     case 'call':
-      if (!node.pluginAlias || !node.functionName) {
+      if (!node.pluginInstallationId || !node.functionName) {
         return 'Pick a plugin command'
       }
-      return `${node.pluginAlias}.${node.functionName}(…)${node.as ? ` → ${node.as}` : ''}`
+      return `${pluginDisplayName(node.pluginInstallationId, catalog)}.${node.functionName}(…)${node.as ? ` → ${node.as}` : ''}`
   }
 }

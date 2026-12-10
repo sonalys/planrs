@@ -1,5 +1,5 @@
-//! The expression format's tree (DR-0074 decision 1): code, or one
-//! template; Rhai text beside `value`, `column`, `user`, and `item` nodes.
+//! The expression format's tree (DR-0074 decision 1, DR-0095): code, or one
+//! template; Rhai text beside `value`, `column`, `user`, `plugin`, and `item` nodes.
 
 use crate::xml_layer::without_forbidden;
 
@@ -98,6 +98,8 @@ pub enum Piece {
     Column(String),
     /// A user, by their id.
     User(String),
+    /// A plugin installation, by its immutable UUID (DR-0095).
+    Plugin(String),
     Item(ItemNode),
 }
 
@@ -288,8 +290,8 @@ impl Expression {
         }
     }
 
-    /// The nodes the document holds (DR-0074 decision 5): each `value`,
-    /// `column`, `user`, `item`, and `code`.
+    /// The nodes the document holds (DR-0074 decision 5, DR-0095): each `value`,
+    /// `column`, `user`, `plugin`, `item`, and `code`.
     #[must_use]
     pub fn nodes(&self) -> usize {
         let pieces = |pieces: &[Piece]| {
@@ -363,7 +365,7 @@ pub(crate) fn listed_attrs(element: &str) -> Option<&'static [&'static str]> {
         "expression" => &["v"],
         "template" | "code" => &[],
         "value" => &["block", "column", "doc", "field", "of", "property", "row"],
-        "column" | "user" => &["id"],
+        "column" | "user" | "plugin" => &["id"],
         "item" => &["column", "field", "of"],
         _ => return None,
     })
@@ -419,7 +421,7 @@ pub(crate) fn value_node(attrs: &[(&str, &str)]) -> Result<ValueNode, Bad> {
     Ok(ValueNode { doc, at, of })
 }
 
-/// A `column`'s or a `user`'s id, of its attributes.
+/// A `column`'s, `user`'s, or `plugin`'s id, of its attributes.
 pub(crate) fn id_node(element: &str, attrs: &[(&str, &str)]) -> Result<String, Bad> {
     if !all_listed(element, attrs) {
         return Err(Bad::Unlisted);

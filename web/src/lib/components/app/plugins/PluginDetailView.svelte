@@ -12,6 +12,7 @@
    *   (`PluginApiExplorer`) using flow-editor `{ field: type }` schemas
    *   (`flowTypeLabel`, FR-AUTO-252).
    */
+  import { tick } from 'svelte'
   import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PluginApiExplorer from './PluginApiExplorer.svelte'
@@ -19,6 +20,7 @@
   import PluginInlineSandbox from './PluginInlineSandbox.svelte'
   import PluginInlineSettings from './PluginInlineSettings.svelte'
   import PluginLogPanel from './PluginLogPanel.svelte'
+  import { FieldErrors } from './fieldErrors.svelte'
   import type {
     AvailableUpdate,
     BackgroundStatus,
@@ -27,9 +29,12 @@
     StorePlugin,
   } from '@/lib/api/plugins'
   import {
+    MAX_PLUGIN_NAME_CHARS,
+    type SaveOutcome,
     backgroundStatusLabel,
     capabilityLabel,
     installationStatus,
+    validatePluginName,
   } from '@/lib/app/plugins/plugins.svelte'
 
   interface Props {
@@ -43,11 +48,12 @@
     secretKey: boolean
     /** Whether the inline Settings panel under the hero card is expanded. */
     settingsOpen?: boolean
-    /** Store entry for installing an optional extra alias with separate settings. */
+    /** Store entry for installing an optional extra instance with separate settings. */
     storeEntry: { indexId: string; plugin: StorePlugin; version: string } | null
     /** Renders an inline back button only when no outer Settings back button is wired. */
     showBackButton?: boolean
     onBack: () => void
+    onRename: (name: string) => Promise<SaveOutcome>
     onToggle: (input: HTMLInputElement) => void
     onToggleSettings: (open: boolean) => void
     onSavedSettings: (installation: Installation) => void
@@ -55,7 +61,7 @@
     onRestartBackground: () => void
     onEmptyStorage: () => void
     onRemove: () => void
-    onAddAlias: () => void
+    onInstallAnother: () => void
   }
 
   let {
@@ -69,6 +75,7 @@
     storeEntry,
     showBackButton = true,
     onBack,
+    onRename,
     onToggle,
     onToggleSettings,
     onSavedSettings,
@@ -76,7 +83,7 @@
     onRestartBackground,
     onEmptyStorage,
     onRemove,
-    onAddAlias,
+    onInstallAnother,
   }: Props = $props()
 
   const uid = $props.id()
@@ -94,6 +101,84 @@
   /** FR-PLUGIN-064: collapsed by default on the extension's page. */
   let logOpen = $state(false)
   let sandboxOpen = $state(false)
+
+  // FR-PLUGIN-102, DR-0095: inline rename in hero header without disturbing settings or background tasks.
+  let renaming = $state(false)
+  let renameDraft = $state('')
+  let renamingBusy = $state(false)
+  let renameServerError = $state('')
+  let renameFormEl = $state<HTMLFormElement | null>(null)
+  let renameInputEl = $state<HTMLInputElement | null>(null)
+  let renameTriggerEl = $state<HTMLButtonElement | null>(null)
+  const renameErrors = new FieldErrors()
+  const renameErrorText = $derived(renameErrors.shown.name ?? renameServerError)
+  const renameInvalid = $derived(Boolean(renameErrorText))
+
+  let lastInstallationId = ''
+  $effect(() => {
+    if (installation.id !== lastInstallationId) {
+      lastInstallationId = installation.id
+      renaming = false
+      renameDraft = installation.name
+      renameServerError = ''
+      renameErrors.clear()
+    }
+  })
+
+  function syncRenameValidity(input?: HTMLInputElement | null): void {
+    const targetInput = input ?? renameInputEl
+    if (!targetInput) return
+    targetInput.setCustomValidity(validatePluginName(renameDraft) ?? '')
+  }
+
+  async function openRename(): Promise<void> {
+    if (!online || busy) return
+    renameDraft = installation.name
+    renameServerError = ''
+    renameErrors.clear()
+    renaming = true
+    await tick()
+    syncRenameValidity()
+    renameInputEl?.focus()
+    renameInputEl?.select()
+  }
+
+  async function cancelRename(): Promise<void> {
+    if (renamingBusy) return
+    renaming = false
+    renameServerError = ''
+    renameErrors.clear()
+    await tick()
+    renameTriggerEl?.focus()
+  }
+
+  async function submitRename(event: SubmitEvent): Promise<void> {
+    event.preventDefault()
+    if (!renameFormEl || renamingBusy || !online) return
+    renameServerError = ''
+    syncRenameValidity()
+    if (!renameErrors.check(renameFormEl)) return
+    const trimmed = renameDraft.trim()
+    if (trimmed === installation.name) {
+      await cancelRename()
+      return
+    }
+    renamingBusy = true
+    const outcome = await onRename(trimmed)
+    renamingBusy = false
+    if (outcome.ok) {
+      renaming = false
+      renameServerError = ''
+      renameErrors.clear()
+      await tick()
+      renameTriggerEl?.focus()
+      return
+    }
+    renameServerError =
+      outcome.problems.find((p) => p.field === 'name')?.message ?? outcome.message
+    await tick()
+    renameInputEl?.focus()
+  }
 
   const hasPluginSettings = $derived((installation.manifest.config ?? []).length > 0)
   const updateTone = $derived<ChipTone>(
@@ -189,7 +274,72 @@
         <PluginIcon {icon} size="lg" />
         <div class="detail-hero-copy">
           <div class="detail-title-row">
-            <h4>{installation.name}</h4>
+            {#if renaming}
+              <form
+                bind:this={renameFormEl}
+                class="detail-rename-form"
+                aria-label={`Rename ${installation.name}`}
+                novalidate
+                onsubmit={(event) => void submitRename(event)}
+                {@attach renameErrors.attach}
+              >
+                <div class="detail-rename-controls">
+                  <label for={`${uid}-rename-name`} class="visually-hidden">Display name</label>
+                  <input
+                    bind:this={renameInputEl}
+                    id={`${uid}-rename-name`}
+                    name="name"
+                    data-label="the display name"
+                    required
+                    maxlength={MAX_PLUGIN_NAME_CHARS}
+                    autocomplete="off"
+                    disabled={renamingBusy}
+                    bind:value={renameDraft}
+                    oninput={(event) => {
+                      renameServerError = ''
+                      syncRenameValidity(event.currentTarget)
+                    }}
+                    onkeydown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault()
+                        void cancelRename()
+                      }
+                    }}
+                    aria-invalid={renameInvalid ? 'true' : 'false'}
+                    aria-describedby={renameInvalid ? `${uid}-rename-error` : undefined}
+                  />
+                  <button type="submit" class="small" disabled={renamingBusy || !online}>
+                    {renamingBusy ? 'Saving' : 'Save name'}
+                  </button>
+                  <button
+                    type="button"
+                    class="secondary small"
+                    disabled={renamingBusy}
+                    onclick={() => void cancelRename()}
+                  >
+                    Cancel
+                  </button>
+                </div>
+                {#if renameInvalid}
+                  <p id={`${uid}-rename-error`} class="error small detail-rename-error">
+                    <span class="visually-hidden">Error:</span>{' '}{renameErrorText}
+                  </p>
+                {/if}
+                <p class="visually-hidden" aria-live="polite">{renameErrors.announcement}</p>
+              </form>
+            {:else}
+              <h4>{installation.name}</h4>
+              <button
+                bind:this={renameTriggerEl}
+                type="button"
+                class="secondary small rename-btn"
+                disabled={busy || !online}
+                onclick={() => void openRename()}
+              >
+                <Icon name="pencil" size={12} />
+                <span>Rename{' '}<span class="visually-hidden">{installation.name}</span></span>
+              </button>
+            {/if}
             {#if update}
               <Chip
                 tone={updateTone}
@@ -213,8 +363,10 @@
           </div>
 
           <div class="detail-meta-line muted small">
-            <code class="detail-alias">{installation.alias}</code>
-            <span class="meta-dot" aria-hidden="true">·</span>
+            {#if installation.name !== installation.plugin_name}
+              <span>{installation.plugin_name}</span>
+              <span class="meta-dot" aria-hidden="true">·</span>
+            {/if}
             <span>v{installation.version}</span>
             <span class="meta-dot" aria-hidden="true">·</span>
             <code class="detail-plugin-id">{installation.plugin_id}</code>
@@ -264,11 +416,11 @@
             onchange={(event) => onToggle(event.currentTarget)}
           />
           <label for={`${uid}-on`}>
-            On<span class="visually-hidden">: {installation.alias}</span>
+            On<span class="visually-hidden">: {installation.name}</span>
           </label>
         </div>
         <button type="button" class="secondary small danger-text" onclick={onRemove}>
-          Remove{' '}<span class="visually-hidden">{installation.alias}</span>
+          Remove{' '}<span class="visually-hidden">{installation.name}</span>
         </button>
       </div>
     </div>
@@ -311,7 +463,7 @@
           </div>
         </div>
         <button type="button" class="small" disabled={!online} onclick={onReviewUpdate}>
-          Review update{' '}<span class="visually-hidden">for {installation.alias}</span>
+          Review update{' '}<span class="visually-hidden">for {installation.name}</span>
         </button>
       </div>
     {/if}
@@ -328,7 +480,7 @@
           <span class="card-disclosure-copy">
             <Icon name={settingsOpen ? 'chevron-down' : 'chevron-right'} size={15} />
             <span id={settingsTitleId} class="card-disclosure-title">
-              Settings{' '}<span class="visually-hidden">of {installation.alias}</span>
+              Settings{' '}<span class="visually-hidden">of {installation.name}</span>
             </span>
           </span>
         </button>
@@ -360,7 +512,7 @@
         <span class="card-disclosure-copy">
           <Icon name={sandboxOpen ? 'chevron-down' : 'chevron-right'} size={15} />
           <span id={sandboxTitleId} class="card-disclosure-title">
-            Sandbox{' '}<span class="visually-hidden">of {installation.alias}</span>
+            Sandbox{' '}<span class="visually-hidden">of {installation.name}</span>
           </span>
         </span>
       </button>
@@ -414,7 +566,7 @@
         >
           <Icon name="refresh" size={13} />
           <span>
-            Restart{' '}<span class="visually-hidden">background of {installation.alias}</span>
+            Restart{' '}<span class="visually-hidden">background of {installation.name}</span>
           </span>
         </button>
       {/if}
@@ -493,23 +645,23 @@
           <span class="card-disclosure-copy">
             <Icon name={logOpen ? 'chevron-down' : 'chevron-right'} size={15} />
             <span id={logsTitleId} class="card-disclosure-title">
-              Logs{' '}<span class="visually-hidden">of {installation.alias}</span>
+              Logs{' '}<span class="visually-hidden">of {installation.name}</span>
             </span>
           </span>
         </button>
         <div id={logId} class="card-disclosure-body" hidden={!logOpen}>
           {#if logOpen}
-            <PluginLogPanel installationId={installation.id} alias={installation.alias} />
+            <PluginLogPanel installationId={installation.id} pluginName={installation.name} />
           {/if}
         </div>
       </div>
     {:else}
-      <PluginLogPanel installationId={installation.id} alias={installation.alias} />
+      <PluginLogPanel installationId={installation.id} pluginName={installation.name} />
     {/if}
   </section>
 
   <PluginApiExplorer
-    alias={installation.alias}
+    pluginName={installation.name}
     {triggers}
     functions={installation.functions}
     backgroundAllowed={installation.limits.background_allowed}
@@ -520,11 +672,17 @@
       <div class="detail-extra-copy">
         <strong class="small">Need separate credentials or settings?</strong>
         <p class="muted small">
-          You can install another instance of {installation.name} under its own alias.
+          You can install another instance of {installation.plugin_name} with its own name and
+          settings.
         </p>
       </div>
-      <button type="button" class="secondary small nowrap-btn" disabled={!online} onclick={onAddAlias}>
-        Add another alias
+      <button
+        type="button"
+        class="secondary small nowrap-btn"
+        disabled={!online}
+        onclick={onInstallAnother}
+      >
+        Install another instance
       </button>
     </section>
   {/if}
@@ -602,21 +760,48 @@
     line-height: 1.25;
   }
 
+  .rename-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  .detail-rename-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-inline-size: 0;
+  }
+
+  .detail-rename-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .detail-rename-controls input {
+    min-inline-size: 12rem;
+    max-inline-size: 20rem;
+    padding: 0.32rem 0.55rem;
+    font-size: 0.92rem;
+  }
+
+  .detail-rename-controls input:user-invalid,
+  .detail-rename-controls input[aria-invalid='true'] {
+    border-color: var(--bad);
+  }
+
+  .detail-rename-error {
+    margin: 0;
+  }
+
   .detail-meta-line {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.35rem;
     line-height: 1.4;
-  }
-
-  .detail-alias {
-    font-size: 0.78rem;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
   }
 
   .detail-plugin-id {

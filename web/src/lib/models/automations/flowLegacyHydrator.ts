@@ -740,7 +740,7 @@ export function hydrateFlowGraph(
             const ev = node.events[0]
             const triggerParams =
               catalog?.plugins
-                .find((p) => p.alias === ev.pluginAlias)
+                .find((p) => p.id === ev.pluginInstallationId)
                 ?.triggers.find((t) => t.name === ev.triggerName)?.params ?? []
             const wiredArgs = (ev.args ?? []).map((arg, idx) => {
               const typedArg: SlotValue =

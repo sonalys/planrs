@@ -160,10 +160,12 @@ interface LoadError {
 
 export interface Installation {
   id: string
-  alias: string
   index_id?: string | null
   plugin_id: string
+  /** Editable human-readable display name for this installation (FR-PLUGIN-101, FR-PLUGIN-102). */
   name: string
+  /** Original plugin name declared in the manifest (FR-PLUGIN-101). */
+  plugin_name: string
   summary: string
   version: string
   sha256: string
@@ -207,6 +209,12 @@ interface StoreVersion {
   signature?: string
 }
 
+/** One installed instance listed on a store plugin card (FR-PLUGIN-004, DR-0095). */
+interface StoreInstalledPlugin {
+  id: string
+  name: string
+}
+
 export interface StorePlugin {
   id: string
   name: string
@@ -219,8 +227,8 @@ export interface StorePlugin {
   icon?: string | null
   capabilities?: string[]
   versions: StoreVersion[]
-  /** The aliases that install it already (FR-PLUGIN-004). */
-  installed: string[]
+  /** The installations of this plugin already present in the workspace (FR-PLUGIN-004, DR-0095). */
+  installed: StoreInstalledPlugin[]
 }
 
 /** One index in the store (`StoreIndexView`, FR-PLUGIN-004). */
@@ -234,10 +242,10 @@ export interface StoreIndex {
   plugins: StorePlugin[]
 }
 
-/** An available update detected for an installed plugin (FR-PLUGIN-082). */
+/** An available update detected for an installed plugin (FR-PLUGIN-082, DR-0095). */
 export interface AvailableUpdate {
   installation_id: string
-  alias: string
+  name: string
   plugin_id: string
   current_version: string
   latest_version: string
@@ -294,7 +302,8 @@ export interface InstallRequest {
   index_id: string
   plugin_id: string
   version: string
-  alias: string
+  /** Optional custom display name; defaults to the manifest's plugin name (FR-PLUGIN-101). */
+  name?: string
   expected_public_key?: string
   settings: Record<string, SettingValue>
   secrets: Record<string, string>
@@ -303,8 +312,9 @@ export interface InstallRequest {
   enabled: boolean
 }
 
-/** A secret's `null` clears it; one left out stays (FR-PLUGIN-031). */
+/** A secret's `null` clears it; one left out stays (FR-PLUGIN-031, FR-PLUGIN-102). */
 export interface InstallationPatch {
+  name?: string
   settings?: Record<string, SettingValue>
   secrets?: Record<string, string | null>
   grants?: Grant[]

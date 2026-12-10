@@ -122,7 +122,7 @@
 
 <form
   class="inline-settings-form"
-  aria-label={`Settings of ${installation.alias}`}
+  aria-label={`Settings of ${installation.name}`}
   novalidate
   bind:this={form}
   onsubmit={(event) => void submit(event)}

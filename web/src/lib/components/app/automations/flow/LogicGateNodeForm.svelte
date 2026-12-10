@@ -5,6 +5,7 @@
   list with Disconnect, and "+ Add new condition" action.
 -->
 <script lang="ts">
+  import type { PluginCatalog } from '@/lib/api/plugins'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import SegmentedControl, {
@@ -23,6 +24,7 @@
     node: LogicGateNode
     graph: FlowGraph
     values: ExpressionValues
+    catalog?: PluginCatalog | null
     disabled?: boolean
     onsetop: (op: LogicGateOp) => void
     ondisconnect: (edgeId: string) => void
@@ -34,6 +36,7 @@
     node,
     graph,
     values,
+    catalog = null,
     disabled = false,
     onsetop,
     ondisconnect,
@@ -73,13 +76,13 @@
               class="flow-wire-target-btn"
               onclick={() => onselectnode?.(edge.fromNodeId)}
             >
-              <FlowRefText text={source ? nodeSummary(source, values, graph) : edge.fromNodeId} />
+              <FlowRefText text={source ? nodeSummary(source, values, graph, catalog) : edge.fromNodeId} />
             </button>
             {#if !disabled}
               <button
                 type="button"
                 class="flow-node-action-btn danger"
-                aria-label={`Disconnect input ${idx + 1}: ${source ? nodeSummary(source, values, graph) : edge.fromNodeId}`}
+                aria-label={`Disconnect input ${idx + 1}: ${source ? nodeSummary(source, values, graph, catalog) : edge.fromNodeId}`}
                 title="Disconnect input"
                 onclick={() => ondisconnect(edge.id)}
               >

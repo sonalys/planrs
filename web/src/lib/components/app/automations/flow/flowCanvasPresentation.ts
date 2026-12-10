@@ -20,6 +20,7 @@ import {
   loopContainerItemName,
   mapListDefaultLabel,
   nodeSummary,
+  pluginDisplayName,
   referenceWriteActionKind,
   resolveMapInputType,
   resolveValueSourceType,
@@ -252,6 +253,7 @@ export function nodeTitle(
   graph: FlowGraph,
   values: ExpressionValues,
   node: FlowNode,
+  catalog?: PluginCatalog | null,
 ): string {
   switch (node.kind) {
     case 'trigger': {
@@ -263,11 +265,11 @@ export function nodeTitle(
           return scheduleDescription(ev.schedule)
         }
         if (ev.kind === 'value_change') {
-          return `When ${nodeSummary(node, values, graph)}`
+          return `When ${nodeSummary(node, values, graph, catalog)}`
         }
         if (ev.kind === 'plugin_trigger') {
-          return ev.pluginAlias && ev.triggerName
-            ? `${ev.pluginAlias}.${ev.triggerName}`
+          return ev.pluginInstallationId && ev.triggerName
+            ? `${pluginDisplayName(ev.pluginInstallationId, catalog)}.${ev.triggerName}`
             : 'Plugin Trigger'
         }
         return 'Custom Trigger'
@@ -297,8 +299,8 @@ export function nodeTitle(
       if (node.config.kind === 'plugin_query') {
         return (
           node.label?.trim() ||
-          (node.config.pluginAlias && node.config.functionName
-            ? `${node.config.pluginAlias}.${node.config.functionName}`
+          (node.config.pluginInstallationId && node.config.functionName
+            ? `${pluginDisplayName(node.config.pluginInstallationId, catalog)}.${node.config.functionName}`
             : 'Plugin Query')
         )
       }
@@ -317,8 +319,8 @@ export function nodeTitle(
     case 'append':
       return 'Add to List'
     case 'call':
-      return node.pluginAlias && node.functionName
-        ? `${node.pluginAlias}.${node.functionName}`
+      return node.pluginInstallationId && node.functionName
+        ? `${pluginDisplayName(node.pluginInstallationId, catalog)}.${node.functionName}`
         : 'Plugin Call'
   }
 }
@@ -327,6 +329,7 @@ export function edgeEndLabel(
   graph: FlowGraph,
   values: ExpressionValues,
   node: FlowNode | undefined,
+  catalog?: PluginCatalog | null,
 ): string {
   if (!node) return 'block'
   if (node.kind === 'value_source')
@@ -341,18 +344,20 @@ export function edgeEndLabel(
   if (isLoopContainerNode(node)) {
     return node.label?.trim() || mapListDefaultLabel(node, values, graph)
   }
-  return nodeTitle(graph, values, node)
+  return nodeTitle(graph, values, node, catalog)
 }
 
 export function cardSummary(
   graph: FlowGraph,
   values: ExpressionValues,
   node: FlowNode,
+  catalog?: PluginCatalog | null,
 ): string {
   if (node.kind === 'trigger') {
     if (node.events.length === 0) return 'Pick a trigger to start'
-    const title = nodeTitle(graph, values, node)
-    const raw = title === 'Trigger' ? nodeSummary(node, values, graph) : title
+    const title = nodeTitle(graph, values, node, catalog)
+    const raw =
+      title === 'Trigger' ? nodeSummary(node, values, graph, catalog) : title
     return raw.replace(/^When\s+/, '')
   }
   if (isLoopContainerNode(node)) {
@@ -366,11 +371,11 @@ export function cardSummary(
     return `Each ${itemName}`
   }
   if (node.kind === 'map_input') {
-    return nodeTitle(graph, values, node)
+    return nodeTitle(graph, values, node, catalog)
   }
   if (node.kind === 'loop_end') {
     if (graph.nodes[node.parentLoopId]?.kind === 'filter_list') {
-      return nodeSummary(node, values, graph)
+      return nodeSummary(node, values, graph, catalog)
     }
     return 'Mapped item'
   }
@@ -389,11 +394,11 @@ export function cardSummary(
           ? 'Pick list'
           : 'Pick target'
     }
-    const raw = nodeSummary(node, values, graph)
+    const raw = nodeSummary(node, values, graph, catalog)
     if (node.kind === 'set') return raw.replace(/^Set\s+/, '')
     return raw.replace(/^Add\s+to\s+/, '')
   }
-  return nodeSummary(node, values, graph)
+  return nodeSummary(node, values, graph, catalog)
 }
 
 export function cardOutputTypeLabel(

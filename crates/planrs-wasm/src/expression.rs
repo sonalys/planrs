@@ -155,14 +155,9 @@ pub fn check(
         Err(error) => return Ok(error),
     };
     let (env, expected) = types(env_json, expected_json)?;
-    let labels = labels(labels_json)?;
-    let mut checked = document::check_document(
-        &document,
-        item,
-        &env,
-        expected.as_ref(),
-        &planrs_automation::plugins::catalog(),
-    );
+    let catalog = planrs_automation::plugins::catalog();
+    let labels = document::with_catalog_labels(&labels(labels_json)?, &catalog);
+    let mut checked = document::check_document(&document, item, &env, expected.as_ref(), &catalog);
     for diagnostic in &mut checked.diagnostics {
         diagnostic.message = labelled(&diagnostic.message, &labels);
     }
@@ -209,14 +204,15 @@ pub fn complete(
         return Ok(json!({ "place": "text", "completions": [], "canonical": canonical }));
     }
     let (env, expected) = types(env_json, expected_json)?;
-    let labels = labels(labels_json)?;
+    let catalog = planrs_automation::plugins::catalog();
+    let labels = document::with_catalog_labels(&labels(labels_json)?, &catalog);
     let mut completed = document::complete_document_with(
         &document,
         item,
         position,
         &env,
         expected.as_ref(),
-        &planrs_automation::plugins::catalog(),
+        &catalog,
         &labels,
     );
     for completion in &mut completed.completions {
@@ -446,9 +442,9 @@ pub fn complete_rule(
         return Ok(json!({ "place": "text", "completions": [], "canonical": canonical }));
     }
     let (env, expected) = types(env_json, expected_json)?;
-    let labels = labels(labels_json)?;
     let role = rule_role(rule_json)?;
     let catalog = planrs_automation::plugins::catalog();
+    let labels = document::with_catalog_labels(&labels(labels_json)?, &catalog);
     let mut completed = if role.header {
         // A header's `.` offers the events its value has (P3).
         document::complete_header_document(&document, position, &env, &catalog, &labels)

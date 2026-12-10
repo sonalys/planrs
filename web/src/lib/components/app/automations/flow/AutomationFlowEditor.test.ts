@@ -463,10 +463,11 @@ describe('AutomationFlowEditor', () => {
   // FR-AUTO-227, FR-AUTO-229, FR-AUTO-230, FR-AUTO-233: Stage 3 Column Aggregate
   // transform + scheduled Plugin Call structured parameter form.
   it('builds a Column Aggregate transform and a scheduled Plugin Call with typed params', async () => {
+    const slackId = '0190f5c2-0000-7000-8000-000000000301'
     pluginCatalogState.catalog = {
       plugins: [
         {
-          alias: 'slack',
+          id: slackId,
           name: 'Slack',
           functions: [
             {
@@ -537,11 +538,11 @@ describe('AutomationFlowEditor', () => {
     })
     expect(within(txInspector).getByLabelText('Operation')).toHaveValue('sum')
 
-    // Add a Plugin Call step directly via `+ Action` -> Slack section (`slack.post`) and connect scheduled Trigger `When` -> Plugin Call `When`
+    // Add a Plugin Call step directly via `+ Action` -> Slack section (`Slack.post`) and connect scheduled Trigger `When` -> Plugin Call `When`
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     const palette2 = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
-      within(palette2).getByRole('button', { name: /slack\.post/ }),
+      within(palette2).getByRole('button', { name: /Slack\.post/ }),
     )
     const callCard = container.querySelector<HTMLElement>(
       '[data-category="plugin"]',
@@ -561,7 +562,7 @@ describe('AutomationFlowEditor', () => {
     const callInspector = screen.getByRole('complementary', {
       name: /Inspector: Plugin Call/,
     })
-    expect(within(callInspector).getByLabelText('Plugin')).toHaveValue('slack')
+    expect(within(callInspector).getByLabelText('Plugin')).toHaveValue(slackId)
     expect(within(callInspector).getByLabelText('Command')).toHaveValue('post')
     await fireEvent.input(within(callInspector).getByLabelText('message'), {
       target: { value: 'Daily total ready' },
@@ -591,7 +592,7 @@ describe('AutomationFlowEditor', () => {
       as: 'posted',
     })
     if (afterToggle?.rules[0].actions[0]?.kind === 'call') {
-      expect(afterToggle.rules[0].actions[0].value).toContain('slack.post(')
+      expect(afterToggle.rules[0].actions[0].value).toContain(`<plugin id="${slackId}"/>.post(`)
     }
 
     pluginCatalogState.catalog = null
@@ -1549,10 +1550,11 @@ describe('AutomationFlowEditor', () => {
 
   // DR-0073, DR-0077: First-class Plugin Query (with record field selector + fn.about) + Plugin Call
   it('builds a first-class Plugin Query with record field extraction and wires it into a scheduled flow', async () => {
+    const weatherId = '0190f5c2-0000-7000-8000-000000000302'
     pluginCatalogState.catalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: weatherId,
           name: 'Weather',
           functions: [
             {
@@ -1626,11 +1628,11 @@ describe('AutomationFlowEditor', () => {
         within(pal).getByRole('group', { name: 'Weather' }),
       ).toBeInTheDocument()
       await fireEvent.click(
-        within(pal).getByRole('button', { name: /weather\.current/ }),
+        within(pal).getByRole('button', { name: /Weather\.current/ }),
       )
 
       const pqInspector = screen.getByRole('complementary', {
-        name: /Inspector: weather\.current/,
+        name: /Inspector: Weather\.current/,
       })
       expect(
         within(pqInspector).getByText('Look up current weather for a city'),
@@ -1675,12 +1677,12 @@ describe('AutomationFlowEditor', () => {
       await fireEvent.click(pqOut)
       await fireEvent.click(setVal)
 
-      // Compiled action contains weather.current("Lisbon").summary!
+      // Compiled action contains <plugin id="..."/>.current("Lisbon").summary!
       const latest = onchange.mock.calls.at(-1)?.[0]
       expect(latest?.rules[0].actions[0]?.kind).toBe('set')
       if (latest?.rules[0].actions[0]?.kind === 'set') {
         expect(latest.rules[0].actions[0].value).toContain(
-          'weather.current(&quot;Lisbon&quot;).summary',
+          `<plugin id="${weatherId}"/>.current(&quot;Lisbon&quot;).summary`,
         )
       }
     } finally {
@@ -2802,7 +2804,7 @@ describe('AutomationFlowEditor', () => {
     pluginCatalogState.catalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: '0190f5c2-0000-7000-8000-000000000303',
           name: 'Weather',
           functions: [
             {
@@ -2857,7 +2859,7 @@ describe('AutomationFlowEditor', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
       const valueMenu = screen.getByRole('dialog', { name: 'Add step' })
       await fireEvent.click(
-        within(valueMenu).getByRole('button', { name: /weather\.current/ }),
+        within(valueMenu).getByRole('button', { name: /Weather\.current/ }),
       )
       const pqCard = container.querySelector<HTMLElement>(
         '[data-category="plugin"]',
@@ -3805,10 +3807,12 @@ describe('AutomationFlowEditor', () => {
   // palettes separated by plugin section (with no standalone `+ Plugin` button).
   it('lets authors configure parameterized plugin triggers and browses plugin triggers/queries/commands under Trigger/Value/Action sections', async () => {
     const prevCatalog = pluginCatalogState.catalog
+    const hcId = '0190f5c2-0000-7000-8000-000000000304'
+    const slackId = '0190f5c2-0000-7000-8000-000000000305'
     pluginCatalogState.catalog = {
       plugins: [
         {
-          alias: 'healthcheck',
+          id: hcId,
           name: 'Healthcheck Monitor',
           functions: [
             {
@@ -3843,7 +3847,7 @@ describe('AutomationFlowEditor', () => {
           ],
         },
         {
-          alias: 'slack',
+          id: slackId,
           name: 'Slack',
           functions: [
             {
@@ -3889,7 +3893,7 @@ describe('AutomationFlowEditor', () => {
       await fireEvent.click(pluginTrigBtn)
 
       const select = screen.getByRole('combobox', { name: 'Plugin trigger' }) as HTMLSelectElement
-      expect(select.value).toBe('healthcheck.health_changed')
+      expect(select.value).toBe(`${hcId}.health_changed`)
       expect(
         screen.getByText('Emitted when an endpoint changes health status.'),
       ).toBeInTheDocument()
@@ -3901,7 +3905,7 @@ describe('AutomationFlowEditor', () => {
       expect(
         trigCard.querySelector('[data-port-side="in"][data-port-id="arg:0"]'),
       ).not.toBeNull()
-      expect(trigCard.textContent).toContain('healthcheck.health_changed')
+      expect(trigCard.textContent).toContain('Healthcheck Monitor.health_changed')
       expect(trigCard.textContent).toContain('healthy')
       expect(trigCard.textContent).toContain('target')
 
@@ -3915,7 +3919,7 @@ describe('AutomationFlowEditor', () => {
       ).toEqual(['Triggers', 'Healthcheck Monitor'])
       expect(
         within(trigDialog).getByRole('button', {
-          name: /healthcheck\.health_changed\(target\)/,
+          name: /Healthcheck Monitor\.health_changed\(target\)/,
         }),
       ).toBeInTheDocument()
       await fireEvent.keyDown(document, { key: 'Escape' })
@@ -3929,7 +3933,7 @@ describe('AutomationFlowEditor', () => {
           .map((el) => el.getAttribute('aria-label')),
       ).toEqual(['Values', 'Healthcheck Monitor'])
       expect(
-        within(valDialog).getByRole('button', { name: /healthcheck\.check_now/ }),
+        within(valDialog).getByRole('button', { name: /Healthcheck Monitor\.check_now/ }),
       ).toBeInTheDocument()
       await fireEvent.keyDown(document, { key: 'Escape' })
 
@@ -3942,8 +3946,19 @@ describe('AutomationFlowEditor', () => {
           .map((el) => el.getAttribute('aria-label')),
       ).toEqual(['Write Page Value', 'Slack'])
       expect(
-        within(actDialog).getByRole('button', { name: /slack\.post/ }),
+        within(actDialog).getByRole('button', { name: /Slack\.post/ }),
       ).toBeInTheDocument()
+      await fireEvent.keyDown(document, { key: 'Escape' })
+
+      // FR-AUTO-282: Renaming the plugin in the catalog updates card titles live without breaking the trigger.
+      pluginCatalogState.catalog = {
+        plugins: pluginCatalogState.catalog.plugins.map((p) =>
+          p.id === hcId ? { ...p, name: 'Uptime Watcher' } : p,
+        ),
+      }
+      await waitFor(() => {
+        expect(trigCard.textContent).toContain('Uptime Watcher.health_changed')
+      })
     } finally {
       pluginCatalogState.catalog = prevCatalog
     }

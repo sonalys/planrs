@@ -42,6 +42,7 @@
     isTypeCompatible,
     operatorSpec,
     operatorsForType,
+    pluginDisplayName,
     resolvePortOutputType,
     resolveSlotValueType,
     resolveValueRefType,
@@ -106,9 +107,11 @@
       fromNode.kind === 'value_source'
         ? valueSourceDisplayLabel(fromNode, values, graph)
         : fromNode.kind === 'transform'
-          ? fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+          ? fromNode.label?.trim() ||
+            transformDefaultLabel(fromNode, values, graph, undefined, catalog)
           : fromNode.kind === 'call'
-            ? fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`
+            ? fromNode.as.trim() ||
+              `${pluginDisplayName(fromNode.pluginInstallationId, catalog)}.${fromNode.functionName}`
             : slot
               ? slotShortSummary(slot, values, graph)
               : edge.fromNodeId

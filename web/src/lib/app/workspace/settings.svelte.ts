@@ -51,7 +51,7 @@ export function setSettingsTab(
 
 /**
  * Updates the active Plugins sub-route and syncs the browser hash (FR-NAV-012).
- * Pass `{ replace: true }` when canonicalizing an invalid or removed alias.
+ * Pass `{ replace: true }` when canonicalizing an invalid or removed installation ID.
  */
 export function setPluginsRoute(
   route: PluginsRoute,
@@ -101,13 +101,13 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<{
     }
   } else if (route.tab === 'sources') {
     crumbs.push({ id: 'settings:plugins:sources', label: 'Sources' })
-  } else if (route.alias) {
+  } else if (route.id) {
     const match = pluginsState.installations.find(
-      (entry) => entry.alias === route.alias,
+      (entry) => entry.id === route.id,
     )
-    const pluginLabel = match?.name ?? route.alias
+    const pluginLabel = match?.name ?? route.id
     crumbs.push({
-      id: `settings:plugins:installed:${route.alias}`,
+      id: `settings:plugins:installed:${route.id}`,
       label: pluginLabel,
     })
     if (route.update) {

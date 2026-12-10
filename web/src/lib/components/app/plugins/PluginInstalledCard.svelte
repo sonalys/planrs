@@ -160,8 +160,10 @@
           </div>
 
           <div class="installed-meta-line muted small">
-            <code class="installed-alias">{installation.alias}</code>
-            <span class="meta-dot" aria-hidden="true">·</span>
+            {#if installation.name !== installation.plugin_name}
+              <span>{installation.plugin_name}</span>
+              <span class="meta-dot" aria-hidden="true">·</span>
+            {/if}
             <span>v{installation.version}</span>
             {#if capabilities.length > 0}
               <span class="meta-dot" aria-hidden="true">·</span>
@@ -191,7 +193,7 @@
           onchange={(event) => onToggle(event.currentTarget)}
         />
         <label for={`${uid}-on`}>
-          On<span class="visually-hidden">: {installation.alias}</span>
+          On<span class="visually-hidden">: {installation.name}</span>
         </label>
       </div>
     </div>
@@ -251,7 +253,7 @@
           </div>
         </div>
         <button type="button" class="small" disabled={!online} onclick={onReviewUpdate}>
-          Review update{' '}<span class="visually-hidden">for {installation.alias}</span>
+          Review update{' '}<span class="visually-hidden">for {installation.name}</span>
         </button>
       </div>
     {/if}
@@ -278,10 +280,10 @@
 
       <div class="installed-actions">
         <button type="button" class="secondary small" onclick={onOpenDetail}>
-          Manage{' '}<span class="visually-hidden">{installation.alias}</span>
+          Manage{' '}<span class="visually-hidden">{installation.name}</span>
         </button>
         <button type="button" class="secondary small danger-text" onclick={onRemove}>
-          Remove{' '}<span class="visually-hidden">{installation.alias}</span>
+          Remove{' '}<span class="visually-hidden">{installation.name}</span>
         </button>
       </div>
     </footer>
@@ -380,15 +382,6 @@
     align-items: center;
     gap: 0.35rem;
     line-height: 1.35;
-  }
-
-  .installed-alias {
-    font-size: 0.76rem;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
   }
 
   .meta-dot {

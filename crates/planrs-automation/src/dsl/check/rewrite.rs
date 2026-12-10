@@ -167,7 +167,7 @@ pub(crate) fn rewrite_in(
             format!(
                 "{}({:?}, {:?}, [",
                 crate::plugins::CALL,
-                call.alias,
+                call.installation_id,
                 call.function
             ),
             paren + 1,

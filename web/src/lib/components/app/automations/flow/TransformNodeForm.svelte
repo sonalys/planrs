@@ -135,7 +135,7 @@
       const firstQuery = firstPlugin?.queries[0]
       setConfig({
         kind: 'plugin_query',
-        pluginAlias: firstPlugin?.alias ?? '',
+        pluginInstallationId: firstPlugin?.id ?? '',
         functionName: firstQuery?.name ?? '',
         args: (firstQuery?.params ?? []).map(() => ({ kind: 'empty' as const })),
       })
@@ -315,7 +315,7 @@
           id={`${uid}-tx-label`}
           type="text"
           {disabled}
-          placeholder={transformDefaultLabel(node, values, graph)}
+          placeholder={transformDefaultLabel(node, values, graph, undefined, catalog)}
           value={node.label ?? ''}
           oninput={(e) => onchange({ ...node, label: e.currentTarget.value || undefined })}
         />

@@ -8,7 +8,8 @@ use planrs_richtext::expression::{Expression, ItemField, ItemNode, Part, Piece, 
 use super::super::scan::{Edge, EdgeAt, Name, What, scan_with_names, value_chip};
 use super::super::tokens::Chars;
 use super::{
-    CodeAt, Expect, Generated, NodeAt, NodeKind, Span, column_name, is_item_name, value_name,
+    CodeAt, Expect, Generated, NodeAt, NodeKind, Span, column_name, is_item_name, plugin_name,
+    value_name,
 };
 
 /// A `value`'s Rhai: its name, or the change's call around it.
@@ -144,6 +145,9 @@ impl Writer<'_> {
                 }
                 Piece::User(id) => {
                     self.node(("", &user_rhai(id), ""), NodeKind::User, Expect::User);
+                }
+                Piece::Plugin(id) => {
+                    self.node(("", &plugin_name(id), ""), NodeKind::Plugin, Expect::Plugin);
                 }
                 Piece::Item(item) => self.item(item, ("", "")),
             }
@@ -403,6 +407,8 @@ pub enum Spelled {
     Column,
     /// `user("<id>")`.
     User,
+    /// A plugin installation's generated id (`v_plugin_<uuid>`).
+    Plugin,
     /// Another call of `old`, `added`, `removed`, `edited`, or `user`.
     Call(&'static str),
 }
@@ -440,6 +446,9 @@ impl ProblemKind {
             }
             Self::Spelled(Spelled::User | Spelled::Call("user")) => {
                 "pick the user instead of writing user(…)".to_owned()
+            }
+            Self::Spelled(Spelled::Plugin) => {
+                "pick the plugin instead of writing its id".to_owned()
             }
             Self::Spelled(Spelled::Call(call)) => {
                 format!("pick the value's {call} value instead of writing {call}(…)")
@@ -498,6 +507,7 @@ fn units(found: &[super::super::scan::Found]) -> Vec<Unit> {
         units.push(match &each.what {
             What::Value(_) => unit(each.from..each.to, Spelled::Value, false),
             What::Column { .. } => unit(each.from..each.to, Spelled::Column, false),
+            What::Plugin { .. } => unit(each.from..each.to, Spelled::Plugin, false),
             // `user("` 36 characters `")`.
             What::User { user: Some(_) } => unit(each.from..each.from + 44, Spelled::User, false),
             what => unit(
@@ -605,6 +615,9 @@ impl Generated {
                         .filter(|(_, found)| *found == range)
                         .map(|(index, _)| vec![index]),
                     Expect::User => unit(range.start, Spelled::User)
+                        .filter(|(_, found)| *found == range)
+                        .map(|(index, _)| vec![index]),
+                    Expect::Plugin => unit(range.start, Spelled::Plugin)
                         .filter(|(_, found)| *found == range)
                         .map(|(index, _)| vec![index]),
                     Expect::Item { name, field, old } => {

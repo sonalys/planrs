@@ -195,7 +195,7 @@ export async function restartBackground(installation: Installation): Promise<voi
   try {
     const next = await pluginsApi.restartBackground(installation.id)
     replace(next)
-    pluginsState.notice = `Restarted background activity for ${next.alias}.`
+    pluginsState.notice = `Restarted background activity for ${next.name}.`
   } catch (error) {
     failed(error)
   } finally {
@@ -207,13 +207,13 @@ export async function restartBackground(installation: Installation): Promise<voi
 export function emptyStorage(installation: Installation): void {
   requestConfirm({
     title: `Empty ${installation.name}'s storage?`,
-    message: `Everything ${installation.alias} stored is deleted. It cannot be undone.`,
+    message: `Everything ${installation.name} stored is deleted. It cannot be undone.`,
     confirmLabel: 'Empty storage',
     action: async () => {
       try {
         await pluginsApi.emptyStorage(installation.id)
         replace({ ...installation, storage: { ...installation.storage, used: 0 } })
-        pluginsState.notice = `Emptied ${installation.alias}'s storage.`
+        pluginsState.notice = `Emptied ${installation.name}'s storage.`
       } catch (error) {
         failed(error)
       }
@@ -225,7 +225,7 @@ export function emptyStorage(installation: Installation): void {
 export function removeInstallation(installation: Installation): void {
   requestConfirm({
     title: `Remove ${installation.name}?`,
-    message: `Its settings, secrets, storage, and log are deleted. Automations that call ${installation.alias} stop working.`,
+    message: `Its settings, secrets, storage, and log are deleted. Automations that call ${installation.name} stop working.`,
     confirmLabel: 'Remove plugin',
     action: async () => {
       try {
@@ -236,7 +236,7 @@ export function removeInstallation(installation: Installation): void {
         pluginsState.updates = pluginsState.updates.filter(
           (entry) => entry.installation_id !== installation.id,
         )
-        pluginsState.notice = `Removed ${installation.alias}.`
+        pluginsState.notice = `Removed ${installation.name}.`
         void refreshPluginCatalog()
         if (pluginsState.store) void loadStore()
       } catch (error) {
@@ -288,6 +288,30 @@ export function upgradePlugin(id: string, request: UpgradeRequest): Promise<Save
 /** FR-PLUGIN-018. */
 export function saveInstallation(id: string, patch: InstallationPatch): Promise<SaveOutcome> {
   return saving(() => pluginsApi.update(id, patch))
+}
+
+/** FR-PLUGIN-102, DR-0095: renames an installation without changing its UUID or restarting it. */
+export async function renameInstallation(id: string, name: string): Promise<SaveOutcome> {
+  const outcome = await saving(() => pluginsApi.update(id, { name: name.trim() }))
+  if (outcome.ok) {
+    const nextName = outcome.installation.name
+    pluginsState.updates = pluginsState.updates.map((entry) =>
+      entry.installation_id === id ? { ...entry, name: nextName } : entry,
+    )
+    if (pluginsState.store) {
+      pluginsState.store = pluginsState.store.map((index) => ({
+        ...index,
+        plugins: index.plugins.map((plugin) => ({
+          ...plugin,
+          installed: plugin.installed.map((entry) =>
+            entry.id === id ? { ...entry, name: nextName } : entry,
+          ),
+        })),
+      }))
+    }
+    pluginsState.notice = `Renamed plugin to ${nextName}.`
+  }
+  return outcome
 }
 
 export function inspectVersion(
@@ -584,24 +608,25 @@ export function requestedLimits(sandbox: SandboxRequest | undefined): Limits {
   }
 }
 
-/** FR-PLUGIN-014: a lower-case identifier of at most 32 characters. */
-export const ALIAS_PATTERN = '[a-z][a-z0-9_]{0,31}'
+/** FR-PLUGIN-101, FR-PLUGIN-102: maximum display name length for a plugin installation. */
+export const MAX_PLUGIN_NAME_CHARS = 80
 
-/** An alias for a plugin id that no installation has yet. */
-export function aliasFor(pluginId: string, taken: readonly string[]): string {
-  const last = pluginId.split('.').pop() ?? pluginId
-  let base = last
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/^[^a-z]+/, '')
-    .replace(/_+$/, '')
-    .slice(0, 32)
-  if (base === '') base = 'plugin'
-  if (!taken.includes(base)) return base
-  for (let suffix = 2; ; suffix += 1) {
-    const candidate = `${base.slice(0, 32 - String(suffix).length - 1)}_${suffix}`
-    if (!taken.includes(candidate)) return candidate
+/** Validates an editable human-readable installation display name; returns an error message or null. */
+export function validatePluginName(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    return 'Enter a display name for this plugin installation.'
   }
+  if ([...trimmed].length > MAX_PLUGIN_NAME_CHARS) {
+    return `A display name is at most ${MAX_PLUGIN_NAME_CHARS} characters.`
+  }
+  for (const ch of trimmed) {
+    const cp = ch.codePointAt(0) ?? 0
+    if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
+      return 'A display name cannot contain control characters.'
+    }
+  }
+  return null
 }
 
 // ---------------------------------------------------------------------------

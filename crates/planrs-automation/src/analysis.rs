@@ -184,10 +184,10 @@ fn holds_nul(automation: &Automation) -> bool {
             | Trigger::Removed { handle } => nul(handle),
             Trigger::Schedule(_) => false,
             Trigger::Plugin {
-                alias,
+                installation_id,
                 trigger,
                 args,
-            } => nul(alias) || nul(trigger) || args.iter().any(|arg| nul(arg)),
+            } => nul(installation_id) || nul(trigger) || args.iter().any(|arg| nul(arg)),
         })
         || automation.conditions.iter().any(|condition| nul(condition))
         || automation
@@ -723,12 +723,6 @@ pub(crate) fn analyze_in(
             || !engine::usable_name(name)
         {
             problems.push(Problem::new(part, format!("'{name}' is a reserved word")));
-        } else if !plugins.lenient && plugins.catalog.is_alias(name) {
-            // DR-0073: a plugin's alias is no value's name.
-            problems.push(Problem::new(
-                part,
-                format!("'{name}' is the name of a plugin: call the value something else"),
-            ));
         }
         // A list: its block, and each field's property, or a block's field,
         // in a member.
@@ -938,21 +932,25 @@ pub(crate) fn analyze_in(
                     Ok(_) => {}
                 }
             }
-            Trigger::Plugin { alias, trigger, .. } => {
+            Trigger::Plugin {
+                installation_id,
+                trigger,
+                ..
+            } => {
                 analysis.needs_server = true;
                 analysis
                     .plugin_triggers
-                    .insert((alias.clone(), trigger.clone()));
+                    .insert((installation_id.clone(), trigger.clone()));
                 if !rules && !plugins.lenient {
-                    match plugins.catalog.plugin(alias) {
+                    match plugins.catalog.plugin(installation_id) {
                         None => problems.push(Problem::new(
                             part,
-                            format!("‘{alias}’ is not an installed plugin"),
+                            "This plugin is not installed or is turned off",
                         )),
                         Some(plugin) if plugin.triggers.iter().all(|t| t.name != *trigger) => {
                             problems.push(Problem::new(
                                 part,
-                                format!("plugin ‘{alias}’ has no trigger ‘{trigger}’"),
+                                format!("plugin ‘{}’ has no trigger ‘{trigger}’", plugin.name),
                             ));
                         }
                         Some(_) => {}
@@ -1082,24 +1080,28 @@ pub(crate) fn analyze_in(
         analysis.writes.insert(slot.location());
     }
 
-    // FR-AUTO-133 (DR-0073, DR-0093): an automation that calls a plugin runs on
-    // the server, on a schedule or plugin trigger only, so no device meets a
-    // plugin call.
+    // FR-AUTO-133 (DR-0073, DR-0093, DR-0095): an automation that calls a
+    // plugin runs on the server, on a schedule or plugin trigger only, so no
+    // device meets a plugin call.
     analysis.plugins.extend(
         reading
             .calls
             .iter()
-            .map(|call| (call.alias.clone(), call.function.clone())),
+            .map(|call| (call.installation_id.clone(), call.function.clone())),
     );
-    if let Some((alias, function)) = analysis.plugins.first() {
+    if let Some((installation_id, function)) = analysis.plugins.first() {
         analysis.needs_server = true;
         analysis.runs_offline = false;
+        let plugin_label = plugins
+            .catalog
+            .plugin(installation_id)
+            .map_or("a missing plugin", |plugin| plugin.name.as_str());
         for (index, trigger) in automation.when.iter().enumerate() {
             if trigger.runs_on_device() {
                 problems.push(Problem::new(
                     Part::Trigger(index),
                     format!(
-                        "calls {alias}.{function}: a plugin can only be used on a schedule or plugin trigger"
+                        "calls {plugin_label}.{function}: a plugin can only be used on a schedule or plugin trigger"
                     ),
                 ));
             }
@@ -1122,7 +1124,7 @@ pub(crate) fn analyze_in(
 pub(crate) fn answer_name_problem(
     name: &str,
     env: &crate::dsl::Env,
-    plugins: Plugins<'_>,
+    _plugins: Plugins<'_>,
 ) -> Option<String> {
     if !is_identifier(name) {
         Some(format!(
@@ -1134,10 +1136,6 @@ pub(crate) fn answer_name_problem(
     } else if env.contains_key(name) {
         Some(format!(
             "'{name}' is a name this automation has; call the answer something else"
-        ))
-    } else if plugins.catalog.is_alias(name) {
-        Some(format!(
-            "'{name}' is the name of a plugin; call the answer something else"
         ))
     } else {
         None

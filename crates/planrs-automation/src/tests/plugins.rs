@@ -1,15 +1,17 @@
-//! Automations that call plugins (DR-0073), with the catalog given, never
-//! the one set last.
+//! Automations that call plugins (DR-0073, DR-0093, DR-0095), with the catalog
+//! given, never the one set last.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::plugins::{PluginAnswers, PluginCall, PluginCatalog, fixture};
+use crate::dsl::document::plugin_name;
+use crate::plugins::{NOTES_ID, PluginAnswers, PluginCall, PluginCatalog, WEATHER_ID, fixture};
 use crate::*;
 
 /// 2026-12-03 12:00 UTC.
 const NOON: i64 = 1_796_299_200_000;
+const HEALTHCHECK_ID: &str = "0190a000-0000-7000-8000-00000000f003";
 
 fn automation(value: Value) -> Automation {
     serde_json::from_value(value).unwrap()
@@ -18,6 +20,8 @@ fn automation(value: Value) -> Automation {
 /// Every hour, when it is warm at home: add a note, and write what the
 /// note and the weather say.
 fn warm() -> Automation {
+    let weather = plugin_name(WEATHER_ID);
+    let notes = plugin_name(NOTES_ID);
     automation(json!({
         "name": "Warm",
         "context": {
@@ -25,13 +29,13 @@ fn warm() -> Automation {
             "report": { "kind": "property", "name": "Report", "type": "string" }
         },
         "when": [{ "kind": "schedule", "every_minutes": 60 }],
-        "if": ["weather.current(home).temperature > 20"],
+        "if": [format!("{weather}.current(home).temperature > 20")],
         "then": [
-            { "kind": "call", "value": "notes.add(weather.current(home).summary)", "as": "note" },
+            { "kind": "call", "value": format!("{notes}.add({weather}.current(home).summary)"), "as": "note" },
             {
                 "kind": "set",
                 "handle": "report",
-                "value": "`${note.id} ${weather.current(home).summary} ${weather.current(home).observed_at}`"
+                "value": format!("`${{note.id}} ${{{weather}.current(home).summary}} ${{{weather}.current(home).observed_at}}`")
             }
         ]
     }))
@@ -58,9 +62,9 @@ fn round(
     )
 }
 
-fn call(alias: &str, function: &str, args: Vec<Value>) -> PluginCall {
+fn call(installation_id: &str, function: &str, args: Vec<Value>) -> PluginCall {
     PluginCall {
-        alias: alias.to_owned(),
+        installation_id: installation_id.to_owned(),
         function: function.to_owned(),
         args,
     }
@@ -68,14 +72,14 @@ fn call(alias: &str, function: &str, args: Vec<Value>) -> PluginCall {
 
 fn current() -> PluginCall {
     call(
-        "weather",
+        WEATHER_ID,
         "current",
         vec![json!({ "lat": 1.5, "lng": 2.5 })],
     )
 }
 
 fn add() -> PluginCall {
-    call("notes", "add", vec![json!("Sunny")])
+    call(NOTES_ID, "add", vec![json!("Sunny")])
 }
 
 fn weather(temperature: f64) -> Value {
@@ -101,8 +105,8 @@ fn an_automation_that_calls_a_plugin_runs_on_the_server_on_a_schedule() {
     assert_eq!(
         analysis.plugins,
         [
-            ("notes".to_owned(), "add".to_owned()),
-            ("weather".to_owned(), "current".to_owned())
+            (WEATHER_ID.to_owned(), "current".to_owned()),
+            (NOTES_ID.to_owned(), "add".to_owned()),
         ]
         .into()
     );
@@ -115,21 +119,28 @@ fn an_automation_that_calls_a_plugin_runs_on_the_server_on_a_schedule() {
         problems,
         [problem(
             Part::Trigger(1),
-            "calls notes.add: a plugin can only be used on a schedule or plugin trigger"
+            "calls Weather.current: a plugin can only be used on a schedule or plugin trigger"
         )]
     );
-    // Read as stored, refused alike, whatever is installed.
-    assert_eq!(analyze_stored(&changed).unwrap_err(), problems);
+    // Read as stored, refused alike, even when catalog is empty.
+    let stored_problems = analyze_stored(&changed).unwrap_err();
+    assert_eq!(
+        stored_problems,
+        [problem(
+            Part::Trigger(1),
+            "calls a missing plugin.current: a plugin can only be used on a schedule or plugin trigger"
+        )]
+    );
 }
 
-// FR-AUTO-130, FR-AUTO-021, FR-AUTO-137
+// FR-AUTO-130, FR-AUTO-021, FR-AUTO-137, FR-AUTO-283
 #[test]
 fn a_plugin_not_installed_is_a_problem_to_the_writer_and_fails_the_run_at_the_call() {
     let problems = analyze_with(&warm(), &PluginCatalog::default()).unwrap_err();
     assert!(
-        problems.iter().any(|found| found
-            .message
-            .contains("no plugin is installed as ‘weather’")),
+        problems
+            .iter()
+            .any(|found| found.message.contains("not installed or is turned off")),
         "{problems:?}"
     );
     // The server keeps it scheduled while the plugin is off.
@@ -139,7 +150,7 @@ fn a_plugin_not_installed_is_a_problem_to_the_writer_and_fails_the_run_at_the_ca
         failure.problems,
         [problem(
             Part::Condition(0),
-            "weather.current: weather is not installed or is off"
+            "a missing plugin.current: this plugin is not installed or is off"
         )]
     );
 }
@@ -147,6 +158,8 @@ fn a_plugin_not_installed_is_a_problem_to_the_writer_and_fails_the_run_at_the_ca
 // FR-AUTO-131, FR-AUTO-132
 #[test]
 fn a_command_is_made_by_a_call_action_whose_answer_the_next_actions_read() {
+    let weather = plugin_name(WEATHER_ID);
+    let notes = plugin_name(NOTES_ID);
     let refused = |automation: &Automation, part: Part, message: &str| {
         let problems = analyze_with(automation, &fixture()).unwrap_err();
         assert!(
@@ -157,30 +170,26 @@ fn a_command_is_made_by_a_call_action_whose_answer_the_next_actions_read() {
         );
     };
     let mut acting = warm();
-    acting.conditions = vec!["notes.add(\"x\").id > 0".into()];
+    acting.conditions = vec![format!("{notes}.add(\"x\").id > 0")];
     refused(
         &acting,
         Part::Condition(0),
-        "‘notes.add’ acts: use it as a Call action",
+        "‘Notes.add’ acts: use it as a Call action",
     );
     let mut reading = warm();
     reading.then[0] = Action::Call {
-        value: "weather.current(home)".into(),
+        value: format!("{weather}.current(home)"),
         name: Some("note".into()),
     };
     refused(
         &reading,
         Part::Action(0),
-        "‘weather.current’ only reads: a Call action makes a command; read it in a value instead",
+        "‘Weather.current’ only reads: a Call action makes a command; read it in a value instead",
     );
     for (name, message) in [
         (
             "home",
             "'home' is a name this automation has; call the answer something else",
-        ),
-        (
-            "weather",
-            "'weather' is the name of a plugin; call the answer something else",
         ),
         (
             "1x",
@@ -190,7 +199,7 @@ fn a_command_is_made_by_a_call_action_whose_answer_the_next_actions_read() {
     ] {
         let mut named = warm();
         named.then[0] = Action::Call {
-            value: "notes.add(\"x\")".into(),
+            value: format!("{notes}.add(\"x\")"),
             name: Some(name.into()),
         };
         refused(&named, Part::Action(0), message);
@@ -209,11 +218,11 @@ fn a_command_is_made_by_a_call_action_whose_answer_the_next_actions_read() {
     // Stored and listed as written.
     assert_eq!(
         serde_json::to_value(&warm().then[0]).unwrap(),
-        json!({ "kind": "call", "value": "notes.add(weather.current(home).summary)", "as": "note" })
+        json!({ "kind": "call", "value": format!("{notes}.add({weather}.current(home).summary)"), "as": "note" })
     );
-    assert!(
-        listing(&warm()).contains("    let note = notes.add(weather.current(home).summary);\n")
-    );
+    assert!(listing(&warm()).contains(&format!(
+        "    let note = {notes}.add({weather}.current(home).summary);\n"
+    )));
 }
 
 // FR-AUTO-135, FR-AUTO-136, FR-AUTO-138
@@ -275,7 +284,7 @@ fn a_run_skipped_after_a_command_was_made_names_it() {
     );
 }
 
-// FR-AUTO-137
+// FR-AUTO-137, FR-AUTO-282
 #[test]
 fn a_failed_call_fails_the_run_naming_the_function() {
     let mut answers = PluginAnswers::new();
@@ -285,7 +294,19 @@ fn a_failed_call_fails_the_run_naming_the_function() {
         failure.problems,
         [problem(
             Part::Condition(0),
-            "weather.current: the service is down"
+            "Weather.current: the service is down"
+        )]
+    );
+    // FR-AUTO-282: renaming the plugin immediately updates runtime error messages
+    // without touching the automation.
+    let mut renamed = fixture();
+    renamed.plugins[0].name = "Office Weather".to_owned();
+    let failure = round(&warm(), &renamed, &answers).unwrap_err();
+    assert_eq!(
+        failure.problems,
+        [problem(
+            Part::Condition(0),
+            "Office Weather.current: the service is down"
         )]
     );
 }
@@ -293,9 +314,10 @@ fn a_failed_call_fails_the_run_naming_the_function() {
 // FR-AUTO-136
 #[test]
 fn a_run_makes_at_most_eight_distinct_calls() {
+    let weather = plugin_name(WEATHER_ID);
     let mut many = warm();
     let sum = (1..=9)
-        .map(|days| format!("weather.forecast(home, {days}).len()"))
+        .map(|days| format!("{weather}.forecast(home, {days}).len()"))
         .collect::<Vec<_>>()
         .join(" + ");
     many.conditions = vec![format!("{sum} >= 0")];
@@ -303,7 +325,7 @@ fn a_run_makes_at_most_eight_distinct_calls() {
     for days in 1..=8 {
         answers.insert(
             call(
-                "weather",
+                WEATHER_ID,
                 "forecast",
                 vec![json!({ "lat": 1.5, "lng": 2.5 }), json!(days)],
             ),
@@ -324,8 +346,9 @@ fn a_run_makes_at_most_eight_distinct_calls() {
 // place as its lat and lng.
 #[test]
 fn a_call_is_given_its_arguments_as_json() {
+    let weather = plugin_name(WEATHER_ID);
     let mut since = warm();
-    since.conditions = vec!["weather.since(home, today) > 0".into()];
+    since.conditions = vec![format!("{weather}.since(home, today) > 0")];
     let Round::Needs { call, .. } = round(&since, &fixture(), &PluginAnswers::new()).unwrap()
     else {
         panic!("needs a call");
@@ -360,7 +383,7 @@ fn healthcheck_catalog() -> PluginCatalog {
         ),
     ]);
     catalog.plugins.push(CatalogPlugin {
-        alias: "healthcheck".to_owned(),
+        id: HEALTHCHECK_ID.to_owned(),
         name: "Healthcheck Monitor".to_owned(),
         summary: "Monitors HTTP endpoints.".to_owned(),
         functions: Vec::new(),
@@ -386,15 +409,17 @@ fn healthcheck_catalog() -> PluginCatalog {
     catalog
 }
 
-// FR-AUTO-133, FR-AUTO-275, FR-AUTO-276
+// FR-AUTO-133, FR-AUTO-275, FR-AUTO-276, FR-AUTO-282
 #[test]
 fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
-    use planrs_richtext::expression::{Expression, ValueAt, ValueNode, write as write_expr};
+    use planrs_richtext::expression::{Expression, Piece, ValueAt, ValueNode, write as write_expr};
 
     const PAGE: &str = "0190a000-0000-7000-8000-00000000aaaa";
     const STATUS_PROP: &str = "0190a000-0000-7000-8000-00000000bbbb";
 
     let catalog = healthcheck_catalog();
+    let healthcheck = plugin_name(HEALTHCHECK_ID);
+    let notes = plugin_name(NOTES_ID);
     let status_node = ValueNode {
         doc: PAGE.to_owned(),
         at: ValueAt::Property {
@@ -408,12 +433,12 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
         "name": "Alert on outage",
         "rules": [
             {
-                "on": xml("healthcheck.health_changed"),
+                "on": xml(&format!("{healthcheck}.health_changed")),
                 "if": [xml("!trigger.healthy && trigger.status_code >= 500")],
                 "then": [
                     {
                         "kind": "call",
-                        "value": xml("notes.add(trigger.target)"),
+                        "value": xml(&format!("{notes}.add(trigger.target)")),
                         "as": "note"
                     },
                     {
@@ -451,11 +476,11 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
     assert!(!analysis.runs_offline);
     assert_eq!(
         analysis.plugin_triggers,
-        [("healthcheck".to_owned(), "health_changed".to_owned())].into()
+        [(HEALTHCHECK_ID.to_owned(), "health_changed".to_owned())].into()
     );
     assert_eq!(
         analysis.plugins,
-        [("notes".to_owned(), "add".to_owned())].into()
+        [(NOTES_ID.to_owned(), "add".to_owned())].into()
     );
 
     // Unknown payload field is caught statically.
@@ -468,11 +493,14 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
         "{errs:?}"
     );
 
-    // Header and body completions offer `healthcheck.health_changed` and `trigger.target`.
-    let header_doc = dsl::document::import("healthcheck.", None).unwrap();
+    // Header and body completions offer `<plugin>.health_changed` and `trigger.target`.
+    let header_doc = Expression::Code(vec![
+        Piece::Plugin(HEALTHCHECK_ID.to_owned()),
+        Piece::Text(".".to_owned()),
+    ]);
     let header_comp = dsl::document::complete_header_document(
         &header_doc,
-        "healthcheck.".len() + 1,
+        3,
         &dsl::Env::new(),
         &catalog,
         &BTreeMap::new(),
@@ -497,9 +525,7 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
     .header
     .unwrap();
     let scope_rule = parsed_header.rule_in(&catalog);
-    let body_doc = Expression::Code(vec![planrs_richtext::expression::Piece::Text(
-        "trigger.".to_owned(),
-    )]);
+    let body_doc = Expression::Code(vec![Piece::Text("trigger.".to_owned())]);
     let body_comp = dsl::document::complete_rule_document(
         &body_doc,
         None,
@@ -516,9 +542,26 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
         .expect("missing trigger.target completion");
     assert_eq!(target_offer.info, "Monitored endpoint URL.");
 
+    // FR-AUTO-282: renaming the plugin updates listing immediately and execution
+    // continues identically with zero edits to the automation.
+    let mut renamed_catalog = catalog;
+    renamed_catalog
+        .plugins
+        .iter_mut()
+        .find(|p| p.id == HEALTHCHECK_ID)
+        .unwrap()
+        .name = "Prod Uptime".to_owned();
+    let renamed_labels = dsl::document::catalog_labels(&renamed_catalog);
+    let rendered_listing = listing_with(&auto, &renamed_labels);
+    assert!(
+        rendered_listing.contains("on Prod Uptime.health_changed {"),
+        "{rendered_listing}"
+    );
+    assert!(analyze_with(&auto, &renamed_catalog).is_ok());
+
     // Runtime: multi-round execution binds typed payload (including `time`) to `trigger`.
     let fired = Fired::Plugin {
-        alias: "healthcheck".to_owned(),
+        installation_id: HEALTHCHECK_ID.to_owned(),
         trigger: "health_changed".to_owned(),
         inputs_json: "{}".to_owned(),
         payload: json!({
@@ -539,13 +582,13 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
         &fired,
         NOON,
         Answers {
-            catalog: &catalog,
+            catalog: &renamed_catalog,
             answers: &answers,
         },
     )
     .unwrap();
     let expected_call = call(
-        "notes",
+        NOTES_ID,
         "add",
         vec![json!("https://api.example.com/health")],
     );
@@ -566,7 +609,7 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
         &fired,
         NOON,
         Answers {
-            catalog: &catalog,
+            catalog: &renamed_catalog,
             answers: &answers,
         },
     )
@@ -591,7 +634,7 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
 
     // Condition skips when healthy = true.
     let healthy_fired = Fired::Plugin {
-        alias: "healthcheck".to_owned(),
+        installation_id: HEALTHCHECK_ID.to_owned(),
         trigger: "health_changed".to_owned(),
         inputs_json: "{}".to_owned(),
         payload: json!({
@@ -610,7 +653,7 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
         &healthy_fired,
         NOON,
         Answers {
-            catalog: &catalog,
+            catalog: &renamed_catalog,
             answers: &PluginAnswers::new(),
         },
     )
@@ -624,7 +667,7 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
     ));
 }
 
-// FR-AUTO-280
+// FR-AUTO-280, FR-AUTO-282
 #[test]
 fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_routes_per_target() {
     use planrs_richtext::expression::{Expression, Piece, ValueAt, ValueNode, write as write_expr};
@@ -635,11 +678,13 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
     const STATUS_PROP: &str = "0190a000-0000-7000-8000-000000002222";
     const BACKUP_STATUS_PROP: &str = "0190a000-0000-7000-8000-000000003333";
 
+    let healthcheck = plugin_name(HEALTHCHECK_ID);
+    let weather = plugin_name(WEATHER_ID);
     let mut catalog = healthcheck_catalog();
     let hc = catalog
         .plugins
         .iter_mut()
-        .find(|p| p.alias == "healthcheck")
+        .find(|p| p.id == HEALTHCHECK_ID)
         .unwrap();
     for trig in &mut hc.triggers {
         trig.params = vec![plugins::PluginParam {
@@ -672,7 +717,8 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
     };
     let xml = |rhai: &str| write_expr(&dsl::document::import(rhai, None).unwrap());
     let prop_header = write_expr(&Expression::Code(vec![
-        Piece::Text("healthcheck.health_changed(".to_owned()),
+        Piece::Plugin(HEALTHCHECK_ID.to_owned()),
+        Piece::Text(".health_changed(".to_owned()),
         Piece::Value(url_node.clone()),
         Piece::Text(")".to_owned()),
     ]));
@@ -692,7 +738,7 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
                 ]
             },
             {
-                "on": xml("healthcheck.health_changed(\"https://backup.example.com/health\")"),
+                "on": xml(&format!("{healthcheck}.health_changed(\"https://backup.example.com/health\")")),
                 "if": [xml("!trigger.healthy")],
                 "then": [
                     {
@@ -752,13 +798,13 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
     assert!(analysis.needs_server);
     assert_eq!(
         analysis.plugin_triggers,
-        [("healthcheck".to_owned(), "health_changed".to_owned())].into()
+        [(HEALTHCHECK_ID.to_owned(), "health_changed".to_owned())].into()
     );
 
     // Arity mismatch, wrong type, plugin call in trigger input, and cross-page ref are refused.
     let mut missing_arg = auto.clone();
     missing_arg.rules[0].on =
-        Some(dsl::document::import("healthcheck.health_changed", None).unwrap());
+        Some(dsl::document::import(&format!("{healthcheck}.health_changed"), None).unwrap());
     let errs = analyze_with(&missing_arg, &catalog).unwrap_err();
     assert!(
         errs.iter()
@@ -768,13 +814,18 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
 
     let mut wrong_type = auto.clone();
     wrong_type.rules[0].on =
-        Some(dsl::document::import("healthcheck.health_changed(42)", None).unwrap());
+        Some(dsl::document::import(&format!("{healthcheck}.health_changed(42)"), None).unwrap());
     let errs = analyze_with(&wrong_type, &catalog).unwrap_err();
     assert!(!errs.is_empty());
 
     let mut non_url_literal = auto.clone();
-    non_url_literal.rules[0].on =
-        Some(dsl::document::import("healthcheck.health_changed(\"not-a-url\")", None).unwrap());
+    non_url_literal.rules[0].on = Some(
+        dsl::document::import(
+            &format!("{healthcheck}.health_changed(\"not-a-url\")"),
+            None,
+        )
+        .unwrap(),
+    );
     let errs = analyze_with(&non_url_literal, &catalog).unwrap_err();
     assert!(
         !errs.is_empty(),
@@ -784,7 +835,7 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
     let mut plugin_in_arg = auto.clone();
     plugin_in_arg.rules[0].on = Some(
         dsl::document::import(
-            "healthcheck.health_changed(weather.current(\"Paris\"))",
+            &format!("{healthcheck}.health_changed({weather}.current(\"Paris\"))"),
             None,
         )
         .unwrap(),
@@ -797,7 +848,8 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
     );
 
     let other_page_header = Expression::Code(vec![
-        Piece::Text("healthcheck.health_changed(".to_owned()),
+        Piece::Plugin(HEALTHCHECK_ID.to_owned()),
+        Piece::Text(".health_changed(".to_owned()),
         Piece::Value(ValueNode {
             doc: OTHER_PAGE.to_owned(),
             at: ValueAt::Property {
@@ -823,19 +875,19 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
     let subs = plugin_trigger_subscriptions(&auto, &stored, &Members::new(), &catalog);
     assert_eq!(subs.len(), 2);
     assert!(subs.iter().any(|s| {
-        s.alias == "healthcheck"
+        s.installation_id == HEALTHCHECK_ID
             && s.trigger == "health_changed"
             && s.inputs_json == r#"{"target":"https://api.example.com/health"}"#
     }));
     assert!(subs.iter().any(|s| {
-        s.alias == "healthcheck"
+        s.installation_id == HEALTHCHECK_ID
             && s.trigger == "health_changed"
             && s.inputs_json == r#"{"target":"https://backup.example.com/health"}"#
     }));
 
     // An event for the primary target ONLY executes rule 0, NOT rule 1.
     let fired_primary = Fired::Plugin {
-        alias: "healthcheck".to_owned(),
+        installation_id: HEALTHCHECK_ID.to_owned(),
         trigger: "health_changed".to_owned(),
         inputs_json: r#"{"target":"https://api.example.com/health"}"#.to_owned(),
         payload: json!({
@@ -877,7 +929,7 @@ fn parameterized_plugin_trigger_validates_inputs_projects_subscriptions_and_rout
 
     // An event for an unsubscribed target executes zero rules.
     let fired_other = Fired::Plugin {
-        alias: "healthcheck".to_owned(),
+        installation_id: HEALTHCHECK_ID.to_owned(),
         trigger: "health_changed".to_owned(),
         inputs_json: r#"{"target":"https://unrelated.example.com/health"}"#.to_owned(),
         payload: json!({

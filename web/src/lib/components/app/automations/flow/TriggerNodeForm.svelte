@@ -34,6 +34,7 @@
     isTriggerSpecificRef,
     isTypeCompatible,
     MAX_EVENTS,
+    pluginDisplayName,
     type SlotValue,
     type TriggerEvent,
     type TriggerNode,
@@ -102,22 +103,23 @@
   const activeKind = $derived(activeEvent?.kind ?? null)
   const availablePluginTriggers = $derived.by(
     (): Array<{
-      pluginAlias: string
+      pluginInstallationId: string
       pluginName: string
       trigger: PluginTrigger
     }> =>
       (catalog?.plugins ?? [])
         .flatMap((plugin) =>
-        plugin.triggers.map((trigger) => ({
-            pluginAlias: plugin.alias,
+          plugin.triggers.map((trigger) => ({
+            pluginInstallationId: plugin.id,
             pluginName: plugin.name,
             trigger,
           })),
         )
-        .sort((a, b) =>
-          `${a.pluginAlias}.${a.trigger.name}`.localeCompare(
-            `${b.pluginAlias}.${b.trigger.name}`,
-          ),
+        .sort(
+          (a, b) =>
+            a.pluginName.localeCompare(b.pluginName) ||
+            a.pluginInstallationId.localeCompare(b.pluginInstallationId) ||
+            a.trigger.name.localeCompare(b.trigger.name),
         ),
   )
   const showPluginTriggerButton = $derived(
@@ -171,7 +173,7 @@
     const paramCount = first?.trigger.params.length ?? 0
     setSingleEvent({
       kind: 'plugin_trigger',
-      pluginAlias: first?.pluginAlias ?? '',
+      pluginInstallationId: first?.pluginInstallationId ?? '',
       triggerName: first?.trigger.name ?? '',
       ...(paramCount > 0
         ? {
@@ -403,26 +405,39 @@
       </fieldset>
     {:else if event.kind === 'plugin_trigger'}
       {@const currentValue =
-        event.pluginAlias && event.triggerName
-          ? `${event.pluginAlias}.${event.triggerName}`
+        event.pluginInstallationId && event.triggerName
+          ? `${event.pluginInstallationId}.${event.triggerName}`
           : ''}
       {@const matchedEntry = availablePluginTriggers.find(
         (entry) =>
-          entry.pluginAlias === event.pluginAlias &&
+          entry.pluginInstallationId === event.pluginInstallationId &&
           entry.trigger.name === event.triggerName,
       )}
+      {@const pluginNameCounts = (catalog?.plugins ?? []).reduce((map, plugin) => {
+        map.set(plugin.name, (map.get(plugin.name) ?? 0) + 1)
+        return map
+      }, new Map<string, number>())}
       {@const triggerOptions = [
         ...(currentValue && !matchedEntry
-          ? [{ value: currentValue, label: `${currentValue} (unavailable)` }]
+          ? [
+              {
+                value: currentValue,
+                label: `${pluginDisplayName(event.pluginInstallationId, catalog)}.${event.triggerName} (unavailable)`,
+              },
+            ]
           : []),
         ...availablePluginTriggers.map((entry) => {
           const pNames = entry.trigger.params.map((p) => p.name).join(', ')
+          const ownerLabel =
+            (pluginNameCounts.get(entry.pluginName) ?? 0) > 1
+              ? `${entry.pluginName} (${entry.pluginInstallationId.slice(0, 8)})`
+              : entry.pluginName
           const sig = pNames
-            ? `${entry.pluginAlias}.${entry.trigger.name}(${pNames})`
-            : `${entry.pluginAlias}.${entry.trigger.name}`
+            ? `${ownerLabel}.${entry.trigger.name}(${pNames})`
+            : `${ownerLabel}.${entry.trigger.name}`
           return {
-            value: `${entry.pluginAlias}.${entry.trigger.name}`,
-            label: `${sig} — ${entry.pluginName}`,
+            value: `${entry.pluginInstallationId}.${entry.trigger.name}`,
+            label: sig,
           }
         }),
       ]}
@@ -440,16 +455,17 @@
             onchange={(selected) => {
               const dot = selected.indexOf('.')
               if (dot <= 0) return
-              const nextAlias = selected.slice(0, dot)
+              const nextInstallationId = selected.slice(0, dot)
               const nextName = selected.slice(dot + 1)
               const nextEntry = availablePluginTriggers.find(
                 (entry) =>
-                  entry.pluginAlias === nextAlias && entry.trigger.name === nextName,
+                  entry.pluginInstallationId === nextInstallationId &&
+                  entry.trigger.name === nextName,
               )
               const nextParamCount = nextEntry?.trigger.params.length ?? 0
               patchEvent({
                 kind: 'plugin_trigger',
-                pluginAlias: nextAlias,
+                pluginInstallationId: nextInstallationId,
                 triggerName: nextName,
                 ...(nextParamCount > 0
                   ? {
@@ -471,8 +487,7 @@
         <p class="muted small" style="margin: 0;">{matchedEntry.trigger.about}</p>
       {:else if currentValue && !matchedEntry}
         <p class="muted small" style="margin: 0;">
-          This trigger is not in the active catalog (the plugin may be off or background activity
-          not granted).
+          This plugin is not installed or is turned off (or background activity is not granted).
         </p>
       {/if}
       {#if triggerParams.length > 0}

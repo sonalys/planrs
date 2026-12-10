@@ -8,8 +8,20 @@ use std::fmt::Write as _;
 
 use planrs_richtext::expression::{Expression, ItemField, ItemNode, Part, Piece, ValueNode};
 
-use crate::dsl::document::{column_name, value_name};
+use crate::dsl::document::{column_name, plugin_name, value_name};
 use crate::model::{Action, Automation, Rule, RuleAction, RuleFunction, Target, Trigger};
+
+/// A plugin installation's current display name (DR-0095), falling back to the
+/// global catalog or `(a missing plugin)`.
+fn plugin_label(id: &str, labels: &BTreeMap<String, String>) -> String {
+    if let Some(label) = labels.get(&plugin_name(id)) {
+        return label.clone();
+    }
+    if let Some(plugin) = crate::plugins::catalog().plugin(id).cloned() {
+        return plugin.name;
+    }
+    "(a missing plugin)".to_owned()
+}
 
 /// A value's or a column's current name, `#` before it.
 fn chip(name: &str, labels: &BTreeMap<String, String>) -> String {
@@ -46,6 +58,7 @@ fn pieces_text(pieces: &[Piece], item: &str, labels: &BTreeMap<String, String>) 
             Piece::Value(value) => value_text(value, labels),
             Piece::Column(column) => chip(&column_name(column), labels),
             Piece::User(id) => format!("@{}", labels.get(id).map_or("(a user)", String::as_str)),
+            Piece::Plugin(id) => plugin_label(id, labels),
             Piece::Item(node) => item_text(item, node, labels),
         })
         .collect()
@@ -375,19 +388,17 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
                 Err(problem) => writeln!(out, "// WHEN a schedule that {problem}"),
             },
             Trigger::Plugin {
-                alias,
+                installation_id,
                 trigger,
                 args,
             } => {
+                let name = plugin_label(installation_id, labels);
                 if args.is_empty() {
-                    writeln!(
-                        out,
-                        "// WHEN plugin event {alias}.{trigger} (on the server)"
-                    )
+                    writeln!(out, "// WHEN plugin event {name}.{trigger} (on the server)")
                 } else {
                     writeln!(
                         out,
-                        "// WHEN plugin event {alias}.{trigger}({}) (on the server)",
+                        "// WHEN plugin event {name}.{trigger}({}) (on the server)",
                         args.join(", ")
                     )
                 }

@@ -44,6 +44,7 @@ import './automationRunner'
 import { automationValuesFor, tellAutomationValues } from './automationHandles'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import { noticesState } from '@/lib/app/core/notices.svelte'
+import { pluginCatalogState } from '@/lib/app/plugins/pluginCatalog.svelte'
 import {
   pageDocumentState,
   refreshSnapshot,
@@ -260,8 +261,9 @@ export function reportFor(automation: Automation): AutomationReport {
  * the page's snapshot is, which follows every change the page merges.
  */
 export function pageAutomations(): PageAutomation[] {
-  // Tracked so the list follows the page.
+  // Tracked so the list follows the page and live plugin catalog updates.
   void pageDocumentState.snapshot
+  void pluginCatalogState.catalog
   const crdt = pageDocumentState.crdt
   if (!crdt) return []
   const held = parseAutomations(crdt.automations())

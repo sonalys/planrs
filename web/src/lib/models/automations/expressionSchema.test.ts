@@ -129,11 +129,15 @@ describe('the expression field’s schema (DR-0074 decision 7)', () => {
     ).toThrow()
   })
 
-  it('draws each node with its current name, never an id', () => {
+  // FR-AUTO-282, FR-AUTO-283
+  it('draws each node with its current name, never an id, including live plugin display names', () => {
+    let weatherName = 'Weather'
+    const weatherId = '0190f5c2-0000-7000-8000-000000000011'
     const names: ExpressionNames = {
       value: (attrs) => (attrs.property === 'p' ? 'Status' : null),
       column: (id) => (id === 'c' ? 'Due' : null),
       user: (id) => (id === 'u' ? 'ana' : null),
+      plugin: (id) => (id === weatherId ? weatherName : null),
       item: () => 't',
     }
     expect(atomLabel('value', { doc: 'd', property: 'p', of: null }, names)).toBe('#Status')
@@ -142,7 +146,19 @@ describe('the expression field’s schema (DR-0074 decision 7)', () => {
     expect(atomLabel('column', { id: 'c' }, names)).toBe('#Due')
     expect(atomLabel('user', { id: 'u' }, names)).toBe('@ana')
     expect(atomLabel('user', { id: 'v' }, names)).toBe('@unknown user')
+    expect(atomLabel('plugin', { id: weatherId }, names)).toBe('Weather')
+    weatherName = 'Office Weather'
+    expect(atomLabel('plugin', { id: weatherId }, names)).toBe('Office Weather')
+    expect(atomLabel('plugin', { id: '0190f5c2-0000-7000-8000-000000000099' }, names)).toBe(
+      'Missing plugin',
+    )
     expect(atomLabel('item', { field: 'checked' }, names)).toBe('t.checked')
     expect(atomLabel('item', { column: 'c', of: 'old' }, names)).toBe('old(t.#Due)')
+
+    // Round-trip <plugin id="..."/> through ProseMirror JSON and back to canonical XML.
+    const xml = `<expression v="1"><plugin id="${weatherId}"/>.current(&quot;Lisbon&quot;)</expression>`
+    const { pm, doc } = load(xml)
+    expect(doc.toJSON()).toEqual(pm)
+    expect(expressionXmlFromPm(doc.toJSON())).toEqual({ xml, canonical: null })
   })
 })

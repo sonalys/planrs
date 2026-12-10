@@ -8,6 +8,7 @@ import type {
   AutomationProblem,
   ConcurrencyPolicy,
   DslType,
+  PluginCatalog,
   ScheduleBlock,
   ValueType,
 } from './automations'
@@ -284,7 +285,8 @@ export type TriggerEvent =
     }
   | {
       kind: 'plugin_trigger'
-      pluginAlias: string
+      /** Immutable plugin installation UUID (DR-0095). */
+      pluginInstallationId: string
       triggerName: string
       /** Optional inline fallback values for declared trigger input parameters (`arg:0..N`, FR-AUTO-280). */
       args?: SlotValue[]
@@ -507,10 +509,11 @@ export type TransformConfig =
     }
   | {
       kind: 'plugin_query'
-      pluginAlias: string
+      /** Immutable plugin installation UUID (DR-0095). */
+      pluginInstallationId: string
       functionName: string
       args: SlotValue[]
-      /** Optional field extracted from a record-typed plugin query result (e.g. `weather.current(place).temperature`). */
+      /** Optional field extracted from a record-typed plugin query result (e.g. `Weather.current(place).temperature`). */
       field?: string
     }
   | {
@@ -738,12 +741,27 @@ export type AppendNode = FlowNodeBase & {
 
 export type CallNode = FlowNodeBase & {
   kind: 'call'
-  pluginAlias: string
+  /** Immutable plugin installation UUID (DR-0095). */
+  pluginInstallationId: string
   functionName: string
   args: SlotValue[]
   as: string
   /** Raw `<expression v="1">` fallback when the call does not match a catalog entry. */
   rawXml?: string
+}
+
+/**
+ * Resolves a plugin installation UUID to its live display name from `catalog`,
+ * falling back to `'Missing plugin'` when uninstalled or turned off
+ * (`FR-AUTO-282`, `FR-AUTO-283`, `DR-0095`).
+ */
+export function pluginDisplayName(
+  installationId: string,
+  catalog?: PluginCatalog | null,
+): string {
+  const id = installationId.trim()
+  if (!id) return 'Missing plugin'
+  return catalog?.plugins.find((p) => p.id === id)?.name ?? 'Missing plugin'
 }
 
 export type FlowNode =
@@ -852,7 +870,7 @@ export interface InsertableStep {
     mathOp?: MathOp
     dateOp?: DateOp
     stringOp?: StringOp
-    pluginAlias?: string
+    pluginInstallationId?: string
     functionName?: string
     ref?: ValueRef
     writeOp?: 'set' | 'append'

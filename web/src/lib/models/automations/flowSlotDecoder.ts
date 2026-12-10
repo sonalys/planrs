@@ -657,7 +657,7 @@ function tryParseValueRef(
     }
   }
 
-  // Plugin query: `alias.fn(arg0, arg1)` or `alias.fn(arg0, arg1).field`
+  // Plugin query: `<plugin id="..."/>.fn(arg0, arg1)` or `<plugin id="..."/>.fn(arg0, arg1).field`
   const pqDot = lastTopLevelDot(s)
   let pqCallText = s
   let pqField: string | undefined
@@ -670,46 +670,37 @@ function tryParseValueRef(
     }
   }
   const pqSplit = splitTrailingMethodCall(pqCallText)
-  if (
-    pqSplit &&
-    /^[A-Za-z_][A-Za-z0-9_]*$/.test(pqSplit.receiver) &&
-    !/^__NODE_\d+__$/.test(pqSplit.receiver) &&
-    pqSplit.receiver !== 'time' &&
-    pqSplit.receiver !== 'math' &&
-    pqSplit.receiver !== 'list' &&
-    pqSplit.receiver !== 'text' &&
-    pqSplit.receiver !== 'date' &&
-    pqSplit.receiver !== ctx.lambdaItem &&
-    pqSplit.receiver !== ctx.itemName &&
-    !ctx.callAliases.has(pqSplit.receiver)
-  ) {
-    const pluginAlias = pqSplit.receiver
-    const functionName = pqSplit.method
-    const catalogMatches = ctx.catalog
-      ? ctx.catalog.plugins.some(
-          (p) =>
-            p.alias === pluginAlias &&
-            p.functions.some(
-              (f) => f.name === functionName && f.kind === 'query',
-            ),
-        )
-      : true
-    if (catalogMatches) {
-      const argTexts =
-        pqSplit.argsText.trim() === ''
-          ? []
-          : splitTopLevel(pqSplit.argsText, ',')
-      return registerTransform(
-        {
-          kind: 'plugin_query',
-          pluginAlias,
-          functionName,
-          args: argTexts.map((a) => parseSlotMasked(a, nodes, ctx)),
-          ...(pqField ? { field: pqField } : {}),
-        },
-        `pq:${s}`,
-        ctx,
+  if (pqSplit) {
+    const pluginNode = singleNode(pqSplit.receiver, nodes)
+    if (pluginNode?.kind === 'plugin') {
+      const pluginInstallationId = pluginNode.id
+      const functionName = pqSplit.method
+      const pluginInCatalog = ctx.catalog?.plugins.find(
+        (p) => p.id === pluginInstallationId,
       )
+      // Preserve query nodes even when the plugin is currently uninstalled/off (FR-AUTO-283).
+      const catalogMatches = pluginInCatalog
+        ? pluginInCatalog.functions.some(
+            (f) => f.name === functionName && f.kind === 'query',
+          )
+        : true
+      if (catalogMatches) {
+        const argTexts =
+          pqSplit.argsText.trim() === ''
+            ? []
+            : splitTopLevel(pqSplit.argsText, ',')
+        return registerTransform(
+          {
+            kind: 'plugin_query',
+            pluginInstallationId,
+            functionName,
+            args: argTexts.map((a) => parseSlotMasked(a, nodes, ctx)),
+            ...(pqField ? { field: pqField } : {}),
+          },
+          `pq:${s}`,
+          ctx,
+        )
+      }
     }
   }
 
@@ -1416,21 +1407,25 @@ export function importCallAction(
   if (parsed.kind === 'code') {
     const masked = maskPieces(parsed.pieces)
     const call =
-      /^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\(([\s\S]*)\)$/.exec(
+      /^(\uE000\d+\uE001)\.([A-Za-z_][A-Za-z0-9_]*)\(([\s\S]*)\)$/.exec(
         masked.text,
       )
     if (call) {
-      const argTexts = call[3].trim() === '' ? [] : splitTopLevel(call[3], ',')
-      return {
-        id,
-        category: 'plugin',
-        pos: { x: 0, y: 0 },
-        ...(parentLoopId ? { parentLoopId } : {}),
-        kind: 'call',
-        pluginAlias: call[1],
-        functionName: call[2],
-        args: argTexts.map((a) => parseSlotMasked(a, masked.nodes, ctx)),
-        as: action.as,
+      const pluginNode = singleNode(call[1], masked.nodes)
+      if (pluginNode?.kind === 'plugin') {
+        const argTexts =
+          call[3].trim() === '' ? [] : splitTopLevel(call[3], ',')
+        return {
+          id,
+          category: 'plugin',
+          pos: { x: 0, y: 0 },
+          ...(parentLoopId ? { parentLoopId } : {}),
+          kind: 'call',
+          pluginInstallationId: pluginNode.id,
+          functionName: call[2],
+          args: argTexts.map((a) => parseSlotMasked(a, masked.nodes, ctx)),
+          as: action.as,
+        }
       }
     }
   }
@@ -1440,7 +1435,7 @@ export function importCallAction(
     pos: { x: 0, y: 0 },
     ...(parentLoopId ? { parentLoopId } : {}),
     kind: 'call',
-    pluginAlias: '',
+    pluginInstallationId: '',
     functionName: '',
     args: [],
     as: action.as,

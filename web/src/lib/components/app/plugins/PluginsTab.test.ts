@@ -54,8 +54,8 @@ const SAMPLE_SVG_ICON =
 function installation(overrides: Partial<Installation>): Installation {
   return {
     id: 'inst',
-    alias: 'weather',
     plugin_id: 'planrs-examples.weather',
+    plugin_name: 'Weather',
     name: 'Weather',
     summary: '',
     version: '0.1.0',
@@ -91,12 +91,12 @@ function installation(overrides: Partial<Installation>): Installation {
   }
 }
 
-function row(alias: string): HTMLElement {
+function row(name: string): HTMLElement {
   const list = screen.getByRole('list', { name: 'Installed plugins' })
   const item = within(list)
     .getAllByRole('listitem')
-    .find((entry) => within(entry).queryByText(alias, { selector: 'code' }))
-  if (!item) throw new Error(`No row for ${alias}`)
+    .find((entry) => within(entry).queryByText(name, { selector: 'strong' }))
+  if (!item) throw new Error(`No row for ${name}`)
   return item
 }
 
@@ -113,19 +113,19 @@ describe('the Plugins tab', () => {
     pluginsState.store = null
     pluginsState.updates = []
     pluginsState.installations = [
-      installation({ id: 'a', alias: 'weather', icon: SAMPLE_SVG_ICON }),
+      installation({ id: 'a', plugin_name: 'Weather', name: 'Weather', icon: SAMPLE_SVG_ICON }),
       installation({
         id: 'b',
-        alias: 'chat',
         plugin_id: 'acme.chat',
+        plugin_name: 'Chat',
         name: 'Chat',
         enabled: false,
         disabled_reason: 'admin',
       }),
       installation({
         id: 'c',
-        alias: 'broken',
         plugin_id: 'acme.broken',
+        plugin_name: 'Broken',
         name: 'Broken',
         enabled: false,
         disabled_reason: 'load_failed',
@@ -152,7 +152,7 @@ describe('the Plugins tab', () => {
   // FR-PLUGIN-023, FR-PLUGIN-081
   it('shows each installation with bundled or default icon and on/off/failed state', () => {
     render(PluginsTab, {})
-    const weatherRow = row('weather')
+    const weatherRow = row('Weather')
     const on = within(weatherRow).getByRole('checkbox', { name: /^On/ })
     expect(on).toBeChecked()
     expect(on).toHaveAccessibleDescription('On')
@@ -162,13 +162,13 @@ describe('the Plugins tab', () => {
     expect(img).toHaveAttribute('src', SAMPLE_SVG_ICON)
 
     // Chat has no icon and falls back to the default generic plugin icon SVG.
-    const chatRow = row('chat')
+    const chatRow = row('Chat')
     expect(chatRow.querySelector('img')).toBeNull()
     expect(chatRow.querySelector('[data-fallback="true"] svg')).not.toBeNull()
     expect(within(chatRow).getByRole('checkbox', { name: /^On/ })).not.toBeChecked()
     expect(within(chatRow).getByText('Turned off by an administrator')).toBeInTheDocument()
 
-    const failed = within(row('broken'))
+    const failed = within(row('Broken'))
     expect(failed.getByText(/Failed to load \(compile\): not a component/)).toBeInTheDocument()
     expect(failed.getByText((_, element) => element?.tagName === 'TIME')).toHaveAttribute(
       'datetime',
@@ -179,7 +179,7 @@ describe('the Plugins tab', () => {
   // FR-PLUGIN-058
   it('shows how many bytes each stores of its limit', () => {
     render(PluginsTab, {})
-    expect(within(row('weather')).getByText(/Storage: 2(\.0)? KB of 16(\.0)? KB/i)).toBeInTheDocument()
+    expect(within(row('Weather')).getByText(/Storage: 2(\.0)? KB of 16(\.0)? KB/i)).toBeInTheDocument()
   })
 
   // FR-PLUGIN-022
@@ -188,8 +188,8 @@ describe('the Plugins tab', () => {
     vi.mocked(pluginsApi.update).mockResolvedValueOnce(
       installation({
         id: 'b',
-        alias: 'chat',
         plugin_id: 'acme.chat',
+        plugin_name: 'Chat',
         name: 'Chat',
         enabled: false,
         disabled_reason: 'load_failed',
@@ -197,10 +197,10 @@ describe('the Plugins tab', () => {
       }),
     )
     render(PluginsTab, {})
-    await user.click(within(row('chat')).getByRole('checkbox', { name: /^On/ }))
+    await user.click(within(row('Chat')).getByRole('checkbox', { name: /^On/ }))
     expect(pluginsApi.update).toHaveBeenCalledWith('b', { enabled: true })
-    expect(await within(row('chat')).findByText(/Failed to load \(link\): missing import/)).toBeInTheDocument()
-    expect(within(row('chat')).getByRole('checkbox', { name: /^On/ })).not.toBeChecked()
+    expect(await within(row('Chat')).findByText(/Failed to load \(link\): missing import/)).toBeInTheDocument()
+    expect(within(row('Chat')).getByRole('checkbox', { name: /^On/ })).not.toBeChecked()
     expect(screen.getByRole('status')).toHaveTextContent('Chat could not be turned on')
   })
 
@@ -221,14 +221,14 @@ describe('the Plugins tab', () => {
     render(PluginsTab, {})
 
     // Logs are not shown inline on the Installed list.
-    expect(within(row('weather')).queryByRole('button', { name: /Logs of weather/ })).toBeNull()
+    expect(within(row('Weather')).queryByRole('button', { name: /Logs of Weather/ })).toBeNull()
 
     // Open Weather's extension detail page (no background activity -> logs shown straight away).
-    await user.click(within(row('weather')).getByRole('button', { name: 'Manage weather' }))
+    await user.click(within(row('Weather')).getByRole('button', { name: 'Manage Weather' }))
     expect(screen.getByRole('button', { name: /Back to plugins/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Logs of weather/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Logs of Weather/ })).toBeNull()
 
-    const log = await screen.findByRole('region', { name: "Lines of weather's log" })
+    const log = await screen.findByRole('region', { name: "Lines of Weather's log" })
     expect(await within(log).findByText('boom')).toBeInTheDocument()
 
     // Shared Select component wraps the Level dropdown in `.select-control`.
@@ -283,7 +283,7 @@ describe('the Plugins tab', () => {
                 { version: '0.1.0', sha256: 'a', size: 1000, host: 'h' },
                 { version: '2.0.0', sha256: 'b', size: 2000, host: 'h' },
               ],
-              installed: ['weather'],
+              installed: [{ id: 'a', name: 'Weather' }],
             },
             {
               id: 'acme.grammar',
@@ -312,7 +312,7 @@ describe('the Plugins tab', () => {
       updates: [
         {
           installation_id: 'a',
-          alias: 'weather',
+          name: 'Weather',
           plugin_id: 'planrs-examples.weather',
           current_version: '0.1.0',
           latest_version: '2.0.0',
@@ -331,10 +331,10 @@ describe('the Plugins tab', () => {
     await waitFor(() => expect(pluginsApi.store).toHaveBeenCalledTimes(1))
     expect(await screen.findByText(/1 plugin update available/)).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /Installed.*1 update/ })).toBeInTheDocument()
-    expect(within(row('weather')).getByText(/Update available: v0\.1\.0 → v2\.0\.0/)).toBeInTheDocument()
-    expect(within(row('weather')).getByText(/v2\.0\.0 major update/)).toBeInTheDocument()
+    expect(within(row('Weather')).getByText(/Update available: v0\.1\.0 → v2\.0\.0/)).toBeInTheDocument()
+    expect(within(row('Weather')).getByText(/v2\.0\.0 major update/)).toBeInTheDocument()
     expect(
-      within(row('weather')).getByRole('button', { name: /Review update/ }),
+      within(row('Weather')).getByRole('button', { name: /Review update/ }),
     ).toBeEnabled()
 
     // Installed tab filter isolates plugins with updates available (FR-PLUGIN-086).
@@ -343,16 +343,16 @@ describe('the Plugins tab', () => {
     })
     await user.click(within(installedFilterGroup).getByRole('button', { name: /Updates available/ }))
     const installedList = screen.getByRole('list', { name: 'Installed plugins' })
-    expect(within(installedList).getByText('weather', { selector: 'code' })).toBeInTheDocument()
-    expect(within(installedList).queryByText('chat', { selector: 'code' })).toBeNull()
+    expect(within(installedList).getByText('Weather', { selector: 'strong' })).toBeInTheDocument()
+    expect(within(installedList).queryByText('Chat', { selector: 'strong' })).toBeNull()
     await user.click(within(installedFilterGroup).getByRole('button', { name: /Failed/ }))
-    expect(within(installedList).getByText('broken', { selector: 'code' })).toBeInTheDocument()
-    expect(within(installedList).queryByText('weather', { selector: 'code' })).toBeNull()
+    expect(within(installedList).getByText('Broken', { selector: 'strong' })).toBeInTheDocument()
+    expect(within(installedList).queryByText('Weather', { selector: 'strong' })).toBeNull()
     await user.click(within(installedFilterGroup).getByRole('button', { name: /^All/ }))
 
     // Switch to Store tab.
     await user.click(screen.getByRole('tab', { name: /Store/ }))
-    expect(await screen.findByText('Installed as weather')).toBeInTheDocument()
+    expect(await screen.findByText('Installed as Weather')).toBeInTheDocument()
     // Store card clearly flags the update and offers Review update + Manage instead of Install another.
     expect(screen.getByText(/Major update v0\.1\.0 → v2\.0\.0/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Install another/ })).toBeNull()
@@ -387,9 +387,9 @@ describe('the Plugins tab', () => {
     await user.click(screen.getByRole('button', { name: 'All capabilities' }))
     await user.click(screen.getByRole('button', { name: /Manage Weather/ }))
     expect(screen.getByRole('button', { name: /Back to plugins/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Logs of weather/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Logs of Weather/ })).toBeNull()
     expect(
-      await screen.findByRole('region', { name: "Lines of weather's log" }),
+      await screen.findByRole('region', { name: "Lines of Weather's log" }),
     ).toBeInTheDocument()
   })
 
@@ -412,13 +412,13 @@ describe('the Plugins tab', () => {
       updates: [],
     })
     render(PluginsTab, {})
-    const weatherRow = row('weather')
+    const weatherRow = row('Weather')
     expect(await within(weatherRow).findByText('Latest')).toBeInTheDocument()
     expect(screen.queryByText(/All installed plugins are up to date/)).toBeNull()
     // When enabled, the pill switch itself indicates On without a duplicate visible On status line.
     expect(within(weatherRow).queryByText('Turned off by an administrator')).toBeNull()
 
-    await user.click(within(weatherRow).getByRole('button', { name: 'Manage weather' }))
+    await user.click(within(weatherRow).getByRole('button', { name: 'Manage Weather' }))
     const hero = screen.getByRole('region', { name: 'Weather' })
     expect(within(hero).getByText('Latest')).toBeInTheDocument()
     expect(within(hero).getByText('planrs-examples.weather')).toBeInTheDocument()
@@ -474,8 +474,8 @@ describe('the Plugins tab', () => {
     const user = userEvent.setup()
     const failedHealthcheck = installation({
       id: 'hc-1',
-      alias: 'healthcheck',
       plugin_id: 'planrs-examples.healthcheck',
+      plugin_name: 'Healthcheck Monitor',
       name: 'Healthcheck Monitor',
       capabilities: ['automations', 'background', 'triggers'],
       limits: {
@@ -574,21 +574,21 @@ describe('the Plugins tab', () => {
     pluginsState.installations = [failedHealthcheck]
     render(PluginsTab, {})
 
-    const hcRow = row('healthcheck')
+    const hcRow = row('Healthcheck Monitor')
     expect(within(hcRow).getByText('Background: Failed')).toBeInTheDocument()
     expect(within(hcRow).getByText('Background activity')).toBeInTheDocument()
     expect(within(hcRow).getByText('Triggers')).toBeInTheDocument()
 
-    await user.click(within(hcRow).getByRole('button', { name: 'Manage healthcheck' }))
+    await user.click(within(hcRow).getByRole('button', { name: 'Manage Healthcheck Monitor' }))
     expect(screen.getByRole('heading', { name: 'Activity' })).toBeInTheDocument()
     // FR-PLUGIN-064: When a persistent background activity is present, Logs stay collapsed by default until expanded.
-    const logsToggle = screen.getByRole('button', { name: /Logs of healthcheck/ })
+    const logsToggle = screen.getByRole('button', { name: /Logs of Healthcheck Monitor/ })
     expect(logsToggle).toHaveAttribute('aria-expanded', 'false')
     expect(pluginsApi.logs).not.toHaveBeenCalled()
     await user.click(logsToggle)
     expect(logsToggle).toHaveAttribute('aria-expanded', 'true')
     expect(
-      await screen.findByRole('region', { name: "Lines of healthcheck's log" }),
+      await screen.findByRole('region', { name: "Lines of Healthcheck Monitor's log" }),
     ).toBeInTheDocument()
     await user.click(logsToggle)
     expect(logsToggle).toHaveAttribute('aria-expanded', 'false')
@@ -606,14 +606,14 @@ describe('the Plugins tab', () => {
 
     // Default sort is "By type" (Triggers → Queries → Actions).
     expect(apiCardHeadings()).toEqual([
-      'healthcheck.health_changed(target: url)',
-      'healthcheck.check_now(target: url)',
-      'healthcheck.acknowledge(target: url)',
+      'Healthcheck Monitor.health_changed(target: url)',
+      'Healthcheck Monitor.check_now(target: url)',
+      'Healthcheck Monitor.acknowledge(target: url)',
     ])
 
     // Expand the trigger card to reveal Inputs and pretty-formatted schema with comments above fields.
     const triggerCardBtn = within(apiList).getByRole('button', {
-      name: /healthcheck\.health_changed/,
+      name: /Healthcheck Monitor\.health_changed/,
     })
     expect(triggerCardBtn).toHaveAttribute('aria-expanded', 'false')
     await user.click(triggerCardBtn)
@@ -626,53 +626,55 @@ describe('the Plugins tab', () => {
     // Filter by kind (Triggers / Queries / Actions / All).
     const kindGroup = screen.getByRole('group', { name: 'Filter API by kind' })
     await user.click(within(kindGroup).getByRole('button', { name: /Queries/ }))
-    expect(apiCardHeadings()).toEqual(['healthcheck.check_now(target: url)'])
-    const queryCardBtn = within(apiList).getByRole('button', { name: /healthcheck\.check_now/ })
+    expect(apiCardHeadings()).toEqual(['Healthcheck Monitor.check_now(target: url)'])
+    const queryCardBtn = within(apiList).getByRole('button', {
+      name: /Healthcheck Monitor\.check_now/,
+    })
     await user.click(queryCardBtn)
     expect(screen.getByLabelText('Outputs schema of check_now').textContent).toBe(
       '{\n  // The monitored URL.\n  target: url,\n  healthy: bool,\n  latency_ms: int\n}',
     )
     await user.click(within(kindGroup).getByRole('button', { name: /Actions/ }))
-    expect(apiCardHeadings()).toEqual(['healthcheck.acknowledge(target: url)'])
+    expect(apiCardHeadings()).toEqual(['Healthcheck Monitor.acknowledge(target: url)'])
     await user.click(within(kindGroup).getByRole('button', { name: /^All/ }))
 
     // Sort by name A–Z and Z–A across all types in the unified list.
     const sortSelect = screen.getByRole('combobox', { name: 'Sort automation API' })
     await user.selectOptions(sortSelect, 'name-asc')
     expect(apiCardHeadings()).toEqual([
-      'healthcheck.acknowledge(target: url)',
-      'healthcheck.check_now(target: url)',
-      'healthcheck.health_changed(target: url)',
+      'Healthcheck Monitor.acknowledge(target: url)',
+      'Healthcheck Monitor.check_now(target: url)',
+      'Healthcheck Monitor.health_changed(target: url)',
     ])
     await user.selectOptions(sortSelect, 'name-desc')
     expect(apiCardHeadings()).toEqual([
-      'healthcheck.health_changed(target: url)',
-      'healthcheck.check_now(target: url)',
-      'healthcheck.acknowledge(target: url)',
+      'Healthcheck Monitor.health_changed(target: url)',
+      'Healthcheck Monitor.check_now(target: url)',
+      'Healthcheck Monitor.acknowledge(target: url)',
     ])
 
     // Filter by field name across payload/return schemas.
     const apiSearch = screen.getByRole('searchbox', { name: /Filter triggers, queries, and actions/ })
     await user.type(apiSearch, 'latency_ms')
-    expect(apiCardHeadings()).toEqual(['healthcheck.check_now(target: url)'])
+    expect(apiCardHeadings()).toEqual(['Healthcheck Monitor.check_now(target: url)'])
     await user.clear(apiSearch)
 
     // Separate collapsible Settings (plugin config) and Sandbox (background, network, limits, storage) sections.
-    const settingsBtn = screen.getByRole('button', { name: /Settings of healthcheck/ })
+    const settingsBtn = screen.getByRole('button', { name: /Settings of Healthcheck Monitor/ })
     expect(settingsBtn).toHaveAttribute('aria-expanded', 'false')
     await user.click(settingsBtn)
     expect(settingsBtn).toHaveAttribute('aria-expanded', 'true')
-    const settingsForm = screen.getByRole('form', { name: 'Settings of healthcheck' })
+    const settingsForm = screen.getByRole('form', { name: 'Settings of Healthcheck Monitor' })
     expect(within(settingsForm).getByLabelText('Expected HTTP status codes')).toBeInTheDocument()
     expect(within(settingsForm).queryByText('Network & limits')).toBeNull()
     expect(within(settingsForm).queryByText('Storage')).toBeNull()
     expect(within(settingsForm).getByRole('button', { name: 'Save settings' })).toBeInTheDocument()
 
-    const sandboxBtn = screen.getByRole('button', { name: /Sandbox of healthcheck/ })
+    const sandboxBtn = screen.getByRole('button', { name: /Sandbox of Healthcheck Monitor/ })
     expect(sandboxBtn).toHaveAttribute('aria-expanded', 'false')
     await user.click(sandboxBtn)
     expect(sandboxBtn).toHaveAttribute('aria-expanded', 'true')
-    const sandboxForm = screen.getByRole('form', { name: 'Sandbox of healthcheck' })
+    const sandboxForm = screen.getByRole('form', { name: 'Sandbox of Healthcheck Monitor' })
     expect(within(sandboxForm).getByText('Background activity')).toBeInTheDocument()
     expect(within(sandboxForm).getByText('Network & limits')).toBeInTheDocument()
     expect(within(sandboxForm).getByText('Storage')).toBeInTheDocument()
@@ -689,19 +691,84 @@ describe('the Plugins tab', () => {
         last_error: null,
       },
     })
-    await user.click(screen.getByRole('button', { name: /Restart background of healthcheck/ }))
+    await user.click(
+      screen.getByRole('button', { name: /Restart background of Healthcheck Monitor/ }),
+    )
     expect(pluginsApi.restartBackground).toHaveBeenCalledWith('hc-1')
     expect(await screen.findByText('Running')).toBeInTheDocument()
     expect(screen.queryByText(/Last error:/)).toBeNull()
   })
 
-  // FR-NAV-012: deep-path route synchronization and unknown-alias canonical fallback.
-  it('syncs controlled Plugins deep-path routes and canonicalizes unknown aliases once loaded', async () => {
+  // FR-PLUGIN-102, DR-0095: inline rename updates display name live while keeping the installation UUID route intact.
+  it('renames an installed plugin inline on its detail page and updates hero, API explorer, and logs live', async () => {
+    const user = userEvent.setup()
+    const weatherWithApi = installation({
+      id: '0190f5c2-0000-7000-8000-0000000000aa',
+      plugin_id: 'planrs-examples.weather',
+      plugin_name: 'Weather',
+      name: 'Weather',
+      functions: [
+        {
+          name: 'current',
+          wit_name: 'current',
+          kind: 'query',
+          params: [{ name: 'place', type: { type: 'string' } }],
+          returns: { type: 'float' },
+        },
+      ],
+    })
+    pluginsState.installations = [weatherWithApi]
+    pluginsState.loaded = true
+    const onSelectPluginsRoute = vi.fn()
+    render(PluginsTab, {
+      pluginsRoute: { tab: 'installed', id: weatherWithApi.id },
+      onSelectPluginsRoute,
+    })
+
+    expect(screen.getByRole('heading', { name: 'Weather' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Weather\.current\(place: string\)/ }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Rename Weather/ }))
+    const input = screen.getByLabelText('Display name')
+    expect(input).toHaveValue('Weather')
+    expect(input).toHaveFocus()
+
+    // Blank names are refused inline without hitting the API.
+    await user.clear(input)
+    await user.type(input, '   ')
+    await user.click(screen.getByRole('button', { name: 'Save name' }))
+    expect(pluginsApi.update).not.toHaveBeenCalled()
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+
+    await user.clear(input)
+    await user.type(input, 'Office Weather')
+    vi.mocked(pluginsApi.update).mockResolvedValueOnce({
+      ...weatherWithApi,
+      name: 'Office Weather',
+    })
+    await user.click(screen.getByRole('button', { name: 'Save name' }))
+
+    expect(pluginsApi.update).toHaveBeenCalledWith(weatherWithApi.id, { name: 'Office Weather' })
+    expect(await screen.findByRole('heading', { name: 'Office Weather' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Office Weather\.current\(place: string\)/ }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('region', { name: "Lines of Office Weather's log" }),
+    ).toBeInTheDocument()
+    // Route stays on the immutable UUID without redirecting.
+    expect(onSelectPluginsRoute).not.toHaveBeenCalled()
+  })
+
+  // FR-NAV-012: deep-path route synchronization and unknown-id canonical fallback.
+  it('syncs controlled Plugins deep-path routes and canonicalizes unknown installation ids once loaded', async () => {
     const user = userEvent.setup()
     pluginsState.loaded = true
     const onSelectPluginsRoute = vi.fn()
     const { rerender } = render(PluginsTab, {
-      pluginsRoute: { tab: 'installed', alias: 'missing-alias' },
+      pluginsRoute: { tab: 'installed', id: 'missing-id' },
       onSelectPluginsRoute,
     })
 
@@ -721,10 +788,10 @@ describe('the Plugins tab', () => {
     expect(onSelectPluginsRoute).toHaveBeenCalledWith({ tab: 'store' }, undefined)
 
     // Installed cards expose a single Manage entry point without a redundant Settings button.
-    expect(within(row('weather')).queryByRole('button', { name: 'Settings of weather' })).toBeNull()
-    await user.click(within(row('weather')).getByRole('button', { name: 'Manage weather' }))
+    expect(within(row('Weather')).queryByRole('button', { name: 'Settings of Weather' })).toBeNull()
+    await user.click(within(row('Weather')).getByRole('button', { name: 'Manage Weather' }))
     expect(onSelectPluginsRoute).toHaveBeenCalledWith(
-      { tab: 'installed', alias: 'weather' },
+      { tab: 'installed', id: 'a' },
       undefined,
     )
 
@@ -732,7 +799,8 @@ describe('the Plugins tab', () => {
     pluginsState.installations = [
       installation({
         id: 'a',
-        alias: 'weather',
+        plugin_name: 'Weather',
+        name: 'Weather',
         manifest: {
           plugin: { id: 'x', name: 'Weather', version: '0.1.0', host: 'h' },
           config: [
@@ -748,13 +816,13 @@ describe('the Plugins tab', () => {
       }),
     ]
     await rerender({
-      pluginsRoute: { tab: 'installed', alias: 'weather' },
+      pluginsRoute: { tab: 'installed', id: 'a' },
       onSelectPluginsRoute,
     })
     onSelectPluginsRoute.mockClear()
-    await user.click(screen.getByRole('button', { name: /Settings of weather/ }))
+    await user.click(screen.getByRole('button', { name: /Settings of Weather/ }))
     expect(onSelectPluginsRoute).toHaveBeenCalledWith(
-      { tab: 'installed', alias: 'weather', settings: true },
+      { tab: 'installed', id: 'a', settings: true },
       undefined,
     )
   })
@@ -814,8 +882,8 @@ describe('the Plugins tab', () => {
     })
     const installedGrammar = installation({
       id: 'g-1',
-      alias: 'grammar',
       plugin_id: 'acme.grammar',
+      plugin_name: 'Grammar Helper',
       name: 'Grammar Helper',
       version: '1.0.0',
       capabilities: ['grammar'],
@@ -846,11 +914,11 @@ describe('the Plugins tab', () => {
     const installBtn = await screen.findByRole('button', { name: 'Install' })
     await user.click(installBtn)
     expect(await screen.findByRole('heading', { name: 'Grammar Helper' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Logs of grammar/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Logs of Grammar Helper/ })).toBeNull()
     expect(
-      await screen.findByRole('region', { name: "Lines of grammar's log" }),
+      await screen.findByRole('region', { name: "Lines of Grammar Helper's log" }),
     ).toBeInTheDocument()
-    expect(screen.getByText('Installed Grammar Helper as grammar.')).toHaveAttribute(
+    expect(screen.getByText('Installed Grammar Helper.')).toHaveAttribute(
       'role',
       'status',
     )
@@ -883,12 +951,12 @@ describe('the Plugins tab', () => {
 
     onSelectPluginsRoute.mockClear()
     await rerender({
-      pluginsRoute: { tab: 'installed', alias: 'weather', update: true },
+      pluginsRoute: { tab: 'installed', id: 'a', update: true },
       onSelectPluginsRoute,
     })
     await waitFor(() => {
       expect(onSelectPluginsRoute).toHaveBeenCalledWith(
-        { tab: 'installed', alias: 'weather' },
+        { tab: 'installed', id: 'a' },
         { replace: true },
       )
     })

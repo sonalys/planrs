@@ -861,15 +861,6 @@ pub(crate) fn check_rules(
                     func.name
                 ),
             ));
-        } else if !plugins.lenient && plugins.catalog.is_alias(&func.name) {
-            checking.problems.push(Problem::in_function(
-                &func.name,
-                Part::Definition,
-                format!(
-                    "'{}' is the name of a plugin; call the function something else",
-                    func.name
-                ),
-            ));
         }
         if fn_map.contains_key(func.name.as_str()) {
             checking.problems.push(Problem::in_function(
@@ -1171,7 +1162,7 @@ pub(crate) fn check_rules(
         checking
             .calls
             .iter()
-            .map(|call| (call.alias.clone(), call.function.clone())),
+            .map(|call| (call.installation_id.clone(), call.function.clone())),
     );
     problems.extend(checking.problems);
 }

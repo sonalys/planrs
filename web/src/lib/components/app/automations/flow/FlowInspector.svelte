@@ -43,6 +43,7 @@
     MAX_FLOW_NODES,
     mapInputFieldOutputs,
     mapListDefaultLabel,
+    pluginDisplayName,
     referenceWriteActionKind,
     resolveLoopItemType,
     resolveMapInputType,
@@ -476,8 +477,8 @@
         if (n.config.kind === 'plugin_query') {
           return (
             n.label?.trim() ||
-            (n.config.pluginAlias && n.config.functionName
-              ? `${n.config.pluginAlias}.${n.config.functionName}`
+            (n.config.pluginInstallationId && n.config.functionName
+              ? `${pluginDisplayName(n.config.pluginInstallationId, catalog)}.${n.config.functionName}`
               : 'Plugin Query')
           )
         }
@@ -527,7 +528,7 @@
     if (src.kind === 'value_source') {
       label = valueSourceDisplayLabel(src, values, graph)
     } else if (src.kind === 'transform') {
-      label = src.label?.trim() || transformDefaultLabel(src, values, graph)
+      label = src.label?.trim() || transformDefaultLabel(src, values, graph, undefined, catalog)
     } else if (isLoopContainerNode(src)) {
       label = mapListDefaultLabel(src, values, graph)
     } else if (src.kind === 'map_input') {
@@ -541,7 +542,9 @@
       const itemName = isLoopContainerNode(parent) ? loopContainerItemName(parent) : 'item'
       label = slot && slot.kind === 'ref' ? slotShortSummary(slot, values, graph) : itemName
     } else if (src.kind === 'call') {
-      label = src.as.trim() || `${src.pluginAlias}.${src.functionName}`
+      label =
+        src.as.trim() ||
+        `${pluginDisplayName(src.pluginInstallationId, catalog)}.${src.functionName}`
     } else if (slot) {
       label = slotShortSummary(slot, values, graph)
     } else {
@@ -778,6 +781,7 @@
           {node}
           {graph}
           {values}
+          {catalog}
           disabled={!canEdit}
           onsetop={(op) => onsetgateop(node.id, op)}
           ondisconnect={ondisconnectedge}

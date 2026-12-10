@@ -861,7 +861,7 @@ fn evaluate_plugin_trigger_inputs(
     catalog: &PluginCatalog,
 ) -> Option<String> {
     let Trigger::Plugin {
-        alias,
+        installation_id,
         trigger: trigger_name,
         args,
     } = trigger
@@ -871,7 +871,7 @@ fn evaluate_plugin_trigger_inputs(
     if args.is_empty() {
         return Some("{}".to_owned());
     }
-    let found = catalog.trigger(alias, trigger_name)?;
+    let found = catalog.trigger(installation_id, trigger_name)?;
     if found.params.len() != args.len() {
         return None;
     }
@@ -926,7 +926,7 @@ pub fn plugin_trigger_subscriptions(
     let mut out = BTreeSet::new();
     for trigger in &automation.when {
         let Trigger::Plugin {
-            alias,
+            installation_id,
             trigger: trigger_name,
             ..
         } = trigger
@@ -936,7 +936,7 @@ pub fn plugin_trigger_subscriptions(
         if let Some(inputs_json) = evaluate_plugin_trigger_inputs(trigger, &env, &snapshot, catalog)
         {
             out.insert(PluginTriggerSubscriptionKey {
-                alias: alias.clone(),
+                installation_id: installation_id.clone(),
                 trigger: trigger_name.clone(),
                 inputs_json,
             });
@@ -990,11 +990,11 @@ pub(crate) fn run_rules(
             })
             .map(|(index, _)| index)
             .collect(),
-        // FR-AUTO-275, FR-AUTO-276, FR-AUTO-280: a plugin trigger event starts
-        // each rule listening to that exact `(alias, trigger)` whose live
-        // evaluated input parameters match `inputs_json`.
+        // FR-AUTO-275, FR-AUTO-276, FR-AUTO-280 (DR-0095): a plugin trigger
+        // event starts each rule listening to that exact `(installation_id, trigger)`
+        // whose live evaluated input parameters match `inputs_json`.
         Fired::Plugin {
-            alias,
+            installation_id,
             trigger,
             inputs_json,
             ..
@@ -1006,7 +1006,7 @@ pub(crate) fn run_rules(
                 rule.triggers.iter().any(|idx| {
                     let Some(
                         t @ Trigger::Plugin {
-                            alias: a,
+                            installation_id: id,
                             trigger: tr,
                             ..
                         },
@@ -1014,7 +1014,7 @@ pub(crate) fn run_rules(
                     else {
                         return false;
                     };
-                    if a != alias || tr != trigger {
+                    if id != installation_id || tr != trigger {
                         return false;
                     }
                     evaluate_plugin_trigger_inputs(t, &env, &snapshot, catalog)
@@ -1027,13 +1027,13 @@ pub(crate) fn run_rules(
     };
     let mut bindings = match fired {
         Fired::Plugin {
-            alias,
+            installation_id,
             trigger,
             payload,
             ..
         } => {
             let payload_ty = catalog
-                .trigger(alias, trigger)
+                .trigger(installation_id, trigger)
                 .map_or(Type::Dict, |found| found.payload.clone());
             let trigger_dynamic = crate::dsl::from_plugin(payload, &payload_ty)
                 .map_err(|error| Failure::one(Part::Definition, error))?;

@@ -9,7 +9,7 @@ use super::super::catalog::{
 use super::super::functions::is_user_id;
 use super::super::parser::{Expr, Ident, Kind};
 use super::super::rhai_own::is_rhai_function;
-use super::super::scan::{column_chip, value_chip};
+use super::super::scan::{column_chip, plugin_chip, value_chip};
 use super::super::scope::{CHANGES, Origin, Parts, Rule, lacks, origin};
 use super::super::times::parse_time;
 use super::typing::{
@@ -139,25 +139,14 @@ impl<'a> Checker<'a> {
         inner
     }
 
-    /// Whether `name` written before `.function(…)` is a plugin's alias
-    /// (DR-0073): no value of the automation, no name every expression has,
-    /// no chip, and none of the language's own.
-    fn is_plugin_name(&self, name: &str) -> bool {
-        !name.starts_with("__")
-            && name != TIME
-            && name != engine::OLD
-            && builtin(name).is_none()
-            && !self.env.contains_key(name)
-            && !is_chip(name)
-    }
-
-    /// `alias.function(args)`: a call of a plugin's function, checked and
-    /// typed by the catalog (FR-AUTO-130); a command only where
-    /// [`Self::command_at`] is (FR-AUTO-131).
+    /// `<plugin id="<uuid>"/>.function(args)`: a call of a plugin's function,
+    /// checked and typed by the catalog (FR-AUTO-130, DR-0095); a command only
+    /// where [`Self::command_at`] is (FR-AUTO-131).
     fn plugin_call(
         &mut self,
         expr: &Expr,
-        alias: &Ident,
+        receiver: &Ident,
+        installation_id: String,
         function: &Ident,
         rest: &[Expr],
     ) -> Typed {
@@ -172,20 +161,16 @@ impl<'a> Checker<'a> {
                 }
             })
             .collect();
-        let named = format!("{}.{}", alias.text, function.text);
         let catalog = self.plugins.catalog;
         let lenient = self.plugins.lenient;
-        let (kind, returns) = match catalog.plugin(&alias.text) {
+        let (kind, returns) = match catalog.plugin(&installation_id) {
             None => {
                 if !lenient {
                     self.report(
-                        alias.from,
-                        alias.to,
+                        receiver.from,
+                        receiver.to,
                         Severity::Error,
-                        format!(
-                            "‘{0}’ is not a value of this automation, and no plugin is installed as ‘{0}’",
-                            alias.text
-                        ),
+                        "This plugin is not installed or is turned off".to_owned(),
                     );
                 }
                 (None, Type::Any)
@@ -207,6 +192,7 @@ impl<'a> Checker<'a> {
                     (None, Type::Any)
                 }
                 Some(found) => {
+                    let named = format!("{}.{}", plugin.name, function.text);
                     if found.kind == PluginFunctionKind::Command
                         && self.command_at != Some((expr.from, expr.to))
                     {
@@ -257,10 +243,10 @@ impl<'a> Checker<'a> {
             },
         };
         self.calls.push(PluginUse {
-            alias: alias.text.clone(),
+            installation_id,
             function: function.text.clone(),
             kind,
-            from: alias.from,
+            from: receiver.from,
             name_to: function.to,
             to: expr.to,
         });
@@ -270,11 +256,17 @@ impl<'a> Checker<'a> {
     /// FR-AUTO-131: a Call action's value, `tree`, is one call of a
     /// command.
     pub(super) fn call_action(&mut self, tree: &Expr) {
+        let catalog = self.plugins.catalog;
         let top = self
             .calls
             .iter()
             .find(|call| call.from == tree.from && call.to == tree.to)
-            .map(|call| (call.kind, format!("{}.{}", call.alias, call.function)));
+            .map(|call| {
+                let plugin_label = catalog
+                    .plugin(&call.installation_id)
+                    .map_or("a missing plugin", |plugin| plugin.name.as_str());
+                (call.kind, format!("{plugin_label}.{}", call.function))
+            });
         match top {
             None => self.report(tree.from, tree.to, Severity::Error, ONE_COMMAND.to_owned()),
             Some((Some(PluginFunctionKind::Query), named)) => self.report(
@@ -450,29 +442,52 @@ impl<'a> Checker<'a> {
                 }
                 Type::Record { fields }
             }
-            // `alias.function` with no brackets: a plugin's function is
-            // called (DR-0073).
+            // `<plugin id="<uuid>"/>.function` with no brackets: a plugin's
+            // function is called (DR-0073, DR-0095).
             Kind::Field { receiver, field }
                 if matches!(
                     &receiver.kind,
-                    Kind::Name(alias) if self.is_plugin_name(&alias.text)
-                        && self.plugins.catalog.is_alias(&alias.text)
+                    Kind::Name(ident) if plugin_chip(&ident.text).is_some()
                 ) =>
             {
-                let Kind::Name(alias) = &receiver.kind else {
+                let Kind::Name(ident) = &receiver.kind else {
+                    return Typed::plain(Type::Any);
+                };
+                let Some(installation_id) = plugin_chip(&ident.text) else {
                     return Typed::plain(Type::Any);
                 };
                 let catalog = self.plugins.catalog;
-                let message = match catalog.plugin(&alias.text) {
-                    Some(plugin) if catalog.function(&alias.text, &field.text).is_none() => {
-                        no_function(plugin, &field.text)
+                match catalog.plugin(&installation_id) {
+                    None => {
+                        if !self.plugins.lenient {
+                            self.report(
+                                ident.from,
+                                ident.to,
+                                Severity::Error,
+                                "This plugin is not installed or is turned off".to_owned(),
+                            );
+                        }
                     }
-                    _ => format!(
-                        "‘{0}.{1}’ is a plugin's function: call it, as {0}.{1}(…)",
-                        alias.text, field.text
-                    ),
-                };
-                self.report(expr.from, expr.to, Severity::Error, message);
+                    Some(plugin) if catalog.function(&installation_id, &field.text).is_none() => {
+                        self.report(
+                            expr.from,
+                            expr.to,
+                            Severity::Error,
+                            no_function(plugin, &field.text),
+                        );
+                    }
+                    Some(plugin) => {
+                        self.report(
+                            expr.from,
+                            expr.to,
+                            Severity::Error,
+                            format!(
+                                "‘{0}.{1}’ is a plugin's function: call it, as {0}.{1}(…)",
+                                plugin.name, field.text
+                            ),
+                        );
+                    }
+                }
                 Type::Any
             }
             Kind::Field { receiver, field } => {
@@ -505,19 +520,19 @@ impl<'a> Checker<'a> {
                     self.field(&receiver.ty, receiver_to, field)
                 }
             }
-            // DR-0073: `alias.function(args)`, a plugin's function.
+            // DR-0073, DR-0095: `<plugin id="<uuid>"/>.function(args)`, a plugin's function.
             Kind::Call {
                 function,
                 args: arg_exprs,
                 method: true,
             } if matches!(
                 arg_exprs.first(),
-                Some(Expr { kind: Kind::Name(alias), .. }) if self.is_plugin_name(&alias.text)
+                Some(Expr { kind: Kind::Name(ident), .. }) if plugin_chip(&ident.text).is_some()
             ) =>
             {
                 let Some((
                     Expr {
-                        kind: Kind::Name(alias),
+                        kind: Kind::Name(ident),
                         ..
                     },
                     rest,
@@ -525,7 +540,10 @@ impl<'a> Checker<'a> {
                 else {
                     return Typed::plain(Type::Any);
                 };
-                return self.plugin_call(expr, alias, function, rest);
+                let Some(installation_id) = plugin_chip(&ident.text) else {
+                    return Typed::plain(Type::Any);
+                };
+                return self.plugin_call(expr, ident, installation_id, function, rest);
             }
             Kind::Call {
                 function,
@@ -869,32 +887,20 @@ impl<'a> Checker<'a> {
         }
         // The engine's own names come last in its scope, so they win.
         if let Some(ty) = builtin(&name.text).or_else(|| self.env.get(&name.text).cloned()) {
-            // DR-0073: a plugin's alias is no value's name.
-            if !self.plugins.lenient
-                && self.env.contains_key(&name.text)
-                && self.plugins.catalog.is_alias(&name.text)
-            {
-                self.report(
-                    name.from,
-                    name.to,
-                    Severity::Error,
-                    format!(
-                        "‘{}’ is the name of a plugin: call this value something else",
-                        name.text
-                    ),
-                );
-            }
             return Typed::plain(ty);
         }
-        // FR-AUTO-112 (DR-0070): a chip names a value by its ids; one the
-        // documents no longer hold is a missing value.
+        // FR-AUTO-112 (DR-0070), FR-AUTO-283 (DR-0095): a chip names a value or
+        // a plugin installation by its ids; one no longer present is reported cleanly.
         let message = if value_chip(&name.text).is_some() {
             MISSING.to_owned()
-        } else if self.plugins.catalog.is_alias(&name.text) {
-            format!(
-                "‘{0}’ is a plugin: call one of its functions, as {0}.function(…)",
-                name.text
-            )
+        } else if let Some(installation_id) = plugin_chip(&name.text) {
+            match self.plugins.catalog.plugin(&installation_id) {
+                Some(plugin) => format!(
+                    "‘{}’ is a plugin: call one of its functions after a ‘.’",
+                    plugin.name
+                ),
+                None => "This plugin is not installed or is turned off".to_owned(),
+            }
         } else {
             format!("‘{}’ is not a value of this automation", name.text)
         };

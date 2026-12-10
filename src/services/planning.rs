@@ -95,7 +95,7 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
             let plugin_triggers = analysis
                 .plugin_triggers
                 .into_iter()
-                .map(|(alias, trigger)| format!("{alias}.{trigger}"))
+                .map(|(installation_id, trigger)| format!("{installation_id}.{trigger}"))
                 .collect();
             let catalog = planrs_automation::plugins::catalog();
             let plugin_trigger_subscriptions = document

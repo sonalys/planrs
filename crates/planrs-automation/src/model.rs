@@ -810,9 +810,9 @@ pub enum Trigger {
     /// online, and it never runs offline.
     Schedule(crate::schedule::Schedule),
     /// A trigger emitted by a plugin's persistent background activity
-    /// (`DR-0093`, `FR-AUTO-275`, `FR-AUTO-280`). Only the server runs it.
+    /// (`DR-0093`, `DR-0095`, `FR-AUTO-275`, `FR-AUTO-280`). Only the server runs it.
     Plugin {
-        alias: String,
+        installation_id: String,
         trigger: String,
         /// Generated Rhai expressions for each declared trigger input
         /// parameter, in parameter order (`FR-AUTO-280`).

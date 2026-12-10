@@ -18,9 +18,9 @@
  *   #/settings/plugins/store                                      plugins Store tab (FR-NAV-012)
  *   #/settings/plugins/store/install/<index-id>/<plugin-id>/<ver> plugin install screen (FR-NAV-013)
  *   #/settings/plugins/sources                                    plugins Sources tab (FR-NAV-012)
- *   #/settings/plugins/installed/<alias>                          installed plugin detail view (FR-NAV-012)
- *   #/settings/plugins/installed/<alias>/settings                 installed plugin detail with settings open (FR-NAV-012)
- *   #/settings/plugins/installed/<alias>/update                   installed plugin update review screen (FR-NAV-013)
+ *   #/settings/plugins/installed/<id>                             installed plugin detail view (FR-NAV-012, DR-0095)
+ *   #/settings/plugins/installed/<id>/settings                    installed plugin detail with settings open (FR-NAV-012)
+ *   #/settings/plugins/installed/<id>/update                      installed plugin update review screen (FR-NAV-013)
  */
 import { tryDocumentId, tryFolderKey, tryUserId } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
@@ -43,9 +43,9 @@ interface PluginInstallRoute {
   version: string
 }
 
-/** Sub-route inside Settings -> Plugins (FR-NAV-012, FR-NAV-013). */
+/** Sub-route inside Settings -> Plugins (FR-NAV-012, FR-NAV-013, DR-0095). */
 export type PluginsRoute =
-  | { tab: 'installed'; alias?: string; settings?: boolean; update?: boolean }
+  | { tab: 'installed'; id?: string; settings?: boolean; update?: boolean }
   | { tab: 'store'; install?: PluginInstallRoute }
   | { tab: 'sources' }
 
@@ -120,7 +120,7 @@ export function parseRoute(hash: string): AppRoute | null {
         settingsTab: 'user',
       }
     }
-    // Split before decoding so an encoded `/` in a plugin alias stays one segment.
+    // Split before decoding so an encoded `/` in a plugin segment stays one segment.
     const segments = rest.split('/')
     const first = safeDecode(segments[0])
     const normalized = first === 'members' ? 'users' : first
@@ -168,10 +168,10 @@ export function parseRoute(hash: string): AppRoute | null {
         (segments.length === 4 && (fourth === 'settings' || fourth === 'update'))) &&
       sub === 'installed'
     ) {
-      const rawAlias = segments[2]
-      if (rawAlias === '') return null
-      const alias = safeDecode(rawAlias)
-      if (!alias) return null
+      const rawId = segments[2]
+      if (rawId === '') return null
+      const id = safeDecode(rawId)
+      if (!id) return null
       return {
         folderKey: null,
         pageId: null,
@@ -179,10 +179,10 @@ export function parseRoute(hash: string): AppRoute | null {
         settingsTab: 'plugins',
         plugins:
           fourth === 'settings'
-            ? { tab: 'installed', alias, settings: true }
+            ? { tab: 'installed', id, settings: true }
             : fourth === 'update'
-              ? { tab: 'installed', alias, update: true }
-              : { tab: 'installed', alias },
+              ? { tab: 'installed', id, update: true }
+              : { tab: 'installed', id },
       }
     }
     return null
@@ -299,8 +299,8 @@ export function settingsRouteHash(
 ): string {
   if (tab === 'plugins' && plugins) {
     if (plugins.tab === 'installed') {
-      if (!plugins.alias) return '#/settings/plugins'
-      const base = `#/settings/plugins/installed/${encodeURIComponent(plugins.alias)}`
+      if (!plugins.id) return '#/settings/plugins'
+      const base = `#/settings/plugins/installed/${encodeURIComponent(plugins.id)}`
       if (plugins.update) return `${base}/update`
       return plugins.settings ? `${base}/settings` : base
     }

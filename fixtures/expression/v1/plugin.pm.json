@@ -1,0 +1,20 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "attrs": {
+            "id": "0190a000-0000-7000-8000-00000000f001"
+          },
+          "type": "plugin"
+        },
+        {
+          "text": ".current(\"London\")",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "type": "doc"
+}

@@ -963,7 +963,7 @@ impl CrdtDocument {
     pub fn run_plugin_triggered_automation_with(
         &mut self,
         id: &str,
-        alias: &str,
+        installation_id: &str,
         trigger: &str,
         inputs_json: &str,
         payload: &Value,
@@ -987,15 +987,19 @@ impl CrdtDocument {
             matches!(
                 t,
                 planrs_automation::Trigger::Plugin {
-                    alias: a,
+                    installation_id: inst,
                     trigger: tr,
                     ..
-                } if a == alias && tr == trigger
+                } if inst == installation_id && tr == trigger
             )
         });
         if !listens {
+            let plugin_label = plugins
+                .catalog
+                .plugin(installation_id)
+                .map_or("a missing plugin", |plugin| plugin.name.as_str());
             return Err(CrdtError::InvalidAutomation(format!(
-                "automation '{id}' does not listen to plugin trigger '{alias}.{trigger}'"
+                "automation '{id}' does not listen to plugin trigger '{plugin_label}.{trigger}'"
             )));
         }
         self.absorb_local_changes();
@@ -1018,7 +1022,7 @@ impl CrdtDocument {
             id.to_owned(),
             &automation,
             &planrs_automation::Fired::Plugin {
-                alias: alias.to_owned(),
+                installation_id: installation_id.to_owned(),
                 trigger: trigger.to_owned(),
                 inputs_json: inputs_json.to_owned(),
                 payload: payload.clone(),

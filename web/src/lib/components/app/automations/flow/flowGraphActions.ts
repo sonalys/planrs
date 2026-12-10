@@ -368,7 +368,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       ref?: ValueRef
       value?: SlotValue
       connectGate?: boolean
-      pluginAlias?: string
+      pluginInstallationId?: string
       functionName?: string
       triggerName?: string
       events?: TriggerEvent[]
@@ -385,7 +385,9 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       values,
       catalog: deps.getCatalog(),
       ...(target.connectGate ? { connectGate: true } : {}),
-      ...(target.pluginAlias ? { pluginAlias: target.pluginAlias } : {}),
+      ...(target.pluginInstallationId
+        ? { pluginInstallationId: target.pluginInstallationId }
+        : {}),
       ...(target.functionName ? { functionName: target.functionName } : {}),
       ...(target.triggerName ? { triggerName: target.triggerName } : {}),
       ...(target.events ? { events: target.events } : {}),
