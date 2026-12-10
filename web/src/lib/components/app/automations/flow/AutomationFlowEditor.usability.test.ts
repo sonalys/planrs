@@ -317,6 +317,7 @@ const TEST_PLUGIN_CATALOG: PluginCatalog = {
           },
         },
       ],
+      triggers: [],
     },
   ],
 }
@@ -1502,6 +1503,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
               returns: { type: 'string' },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -1550,8 +1552,12 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const mapNode = firstNodeEl(container, '.flow-node-map-card')
     await fireEvent.click(within(mapNode).getByRole('button', { name: /Open/ }))
 
-    // Plugin button inside Map scope opens Plugin Queries only (no imperative Plugin Call commands)
-    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
+    // + Value inside Map scope exposes Plugin Queries (`weather.current`), while + Action is disabled (no imperative Plugin Call commands)
+    expect(screen.getByRole('button', { name: 'Add Action' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
     const palette = screen.getByRole('dialog', { name: 'Add step' })
     expect(
       within(palette).queryByRole('button', { name: /slack\.post/ }),
@@ -2092,7 +2098,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -4142,6 +4148,12 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
 
     // Add a far-left Value block and rebind to #Confidence (integer)
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
+    )
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
@@ -4374,6 +4386,12 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
 
     // Add far-left Value block (#Status) and AND Logic Gate
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
+    )
     await fireEvent.click(
       screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
     )
@@ -4773,6 +4791,12 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
 
     // 3. Add 2 far-left Value blocks (#Status and #Confidence) from the Block Add Bar!
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
+    )
     const val1Inspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
@@ -4782,6 +4806,12 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
+    )
     expect(
       container.querySelectorAll('[data-category="value_source"]').length,
       'Clicking + Value a second time must create a 2nd distinct Value block instead of silently deduplicating onto #Status!',
@@ -5375,6 +5405,12 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     // 1. Add a 2nd standalone Trigger via + Trigger in bottom bar, configure it to watch #Confidence,
     //    and wire its Run port onto Branch 0's Set Value Run port -> creates a shared converging branch!
     await fireEvent.click(screen.getByRole('button', { name: 'Add Trigger' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Watch a value/ },
+      ),
+    )
     const trig2Card = [
       ...container.querySelectorAll<HTMLElement>('[data-category="trigger"]'),
     ].find((el) => el.dataset.nodeId !== trig1Id)
@@ -5786,6 +5822,12 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
     )
     await fireEvent.click(screen.getByRole('button', { name: 'Add Trigger' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Watch a value/ },
+      ),
+    )
     expect(snapshot()).toEqual(before)
 
     // 2. Rebinding ValueSource from #Status to #Title keeps immutable ID, exact pos, and its wire to Condition!
@@ -5845,6 +5887,12 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     const setCard = firstNodeEl(container, '[data-category="action"]')
     const valCard = firstNodeEl(container, '[data-category="value_source"]')
     await fireEvent.click(screen.getByRole('button', { name: 'Add Trigger' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Watch a value/ },
+      ),
+    )
     await fireEvent.click(
       screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
     )
@@ -6181,11 +6229,17 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       container.querySelectorAll('[data-category="condition"]'),
     ).toHaveLength(0)
 
-    // On canvas: `2` adds Value, `3` adds Condition, `Delete` removes selected Condition, `-`/`0` zoom & reset!
+    // On canvas: `2` opens Value palette -> Value Input, `3` adds Condition, `Delete` removes selected Condition, `-`/`0` zoom & reset!
     nameInput.blur()
     const surface = firstNodeEl(container, '.flow-canvas-surface')
     surface.focus()
     await fireEvent.keyDown(document, { key: '2' })
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
+    )
     expect(
       container.querySelectorAll('[data-category="value_source"]'),
     ).toHaveLength(1)
@@ -6234,6 +6288,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
               },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -6273,17 +6328,17 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       },
     })
 
-    // 1. Add direct installed Plugin Query (`weather.current`) via `+ Plugin` bottom bar button!
-    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
-    const pluginDialog = screen.getByRole('dialog', { name: 'Add step' })
+    // 1. Add direct installed Plugin Query (`weather.current`) via `+ Value` -> Weather section (FR-AUTO-281)!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    const valueDialog = screen.getByRole('dialog', { name: 'Add step' })
     expect(
-      within(pluginDialog).getByRole('button', { name: /weather\.current/ }),
+      within(valueDialog).getByRole('group', { name: 'Weather' }),
     ).toBeInTheDocument()
     expect(
-      within(pluginDialog).getByRole('button', { name: /slack\.post/ }),
+      within(valueDialog).getByRole('button', { name: /weather\.current/ }),
     ).toBeInTheDocument()
     await fireEvent.click(
-      within(pluginDialog).getByRole('button', { name: /weather\.current/ }),
+      within(valueDialog).getByRole('button', { name: /weather\.current/ }),
     )
 
     const pqCard = firstNodeEl(container, '[data-category="plugin"]')
@@ -6328,8 +6383,8 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     await clickPort(container, pqId, 'out', 'out')
     await clickPort(container, setId, 'in', 'set')
 
-    // 2. Also add a direct Plugin Call (`slack.post`) after Set #Summary via Add Plugin and wire Set.then -> Call.gate
-    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
+    // 2. Also add a direct Plugin Call (`slack.post`) after Set #Summary via `+ Action` -> Slack section and wire Set.then -> Call.gate
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -6435,11 +6490,17 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       },
     })
 
-    // Add two deletable blocks via shortcuts `2` (Value) and `3` (Condition)
+    // Add two deletable blocks via shortcuts `2` (+ Value -> Value Input) and `3` (Condition)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Close inspector' }),
     )
     await fireEvent.keyDown(document, { key: '2' })
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
+    )
     await fireEvent.keyDown(document, { key: '3' })
 
     const valueCard = container.querySelector<HTMLElement>(
@@ -6532,17 +6593,20 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     ).toBeInTheDocument()
     await fireEvent.keyDown(document, { key: 'Escape' })
 
-    // Clicking `+ Plugin` with no plugins installed opens palette with disabled explanation (not a silent dead click)
+    // FR-AUTO-281: No standalone `+ Plugin` button in the toolbar when no plugins are installed;
+    // `+ Value` shows only `Values` without empty plugin placeholders.
+    expect(
+      within(blockBar).queryByRole('button', { name: 'Add Plugin' }),
+    ).toBeNull()
     await fireEvent.click(
-      within(blockBar).getByRole('button', { name: 'Add Plugin' }),
+      within(blockBar).getByRole('button', { name: 'Add Value' }),
     )
-    const pluginPalette = screen.getByRole('dialog', { name: 'Add step' })
+    const valuePalette = screen.getByRole('dialog', { name: 'Add step' })
     expect(
-      within(pluginPalette).getByRole('button', { name: /Plugin Query/ }),
-    ).toBeInTheDocument()
-    expect(
-      within(pluginPalette).getByRole('button', { name: /Plugin Call/ }),
-    ).toBeInTheDocument()
+      within(valuePalette)
+        .getAllByRole('group')
+        .map((el) => el.getAttribute('aria-label')),
+    ).toEqual(['Values'])
   })
 
   it('8k. Pressing Enter in the focused Name input renames the draft calmly without submitting or showing errors (FR-AUTO-234)', async () => {

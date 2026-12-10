@@ -360,6 +360,28 @@ pub(super) async fn upgrade_plugin(
     answer(StatusCode::OK, plugins.upgrade(installation, request).await)
 }
 
+/// `POST /api/admin/plugins/{id}/background/restart`: clears crash-loop state
+/// and requests a clean restart of the installation's persistent background
+/// activity (`FR-PLUGIN-096`).
+#[tracing::instrument(name = "http.restart_plugin_background", skip_all)]
+pub(super) async fn restart_plugin_background(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Path(installation): Path<String>,
+) -> Response {
+    let (plugins, _) = match administered(&state, user).await {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    match id(&installation) {
+        Ok(installation) => answer(
+            StatusCode::OK,
+            plugins.restart_background(installation).await,
+        ),
+        Err(response) => *response,
+    }
+}
+
 /// `GET /api/plugins/catalog`: the typed functions of every enabled
 /// installation, for any signed-in member; empty while plugins are off
 /// (`FR-PLUGIN-001`, `FR-PLUGIN-070`).

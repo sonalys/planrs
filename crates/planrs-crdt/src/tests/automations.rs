@@ -488,7 +488,8 @@ fn weather_catalog() -> planrs_automation::plugins::PluginCatalog {
                 "temperature": { "type": "float" },
                 "summary": { "type": "string" }
             } }
-        }]
+        }],
+        "triggers": []
     }] }))
     .unwrap()
 }

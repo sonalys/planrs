@@ -1,0 +1,62 @@
+# Manifest of the example Healthcheck Monitor plugin (DR-0093, FR-PLUGIN-098).
+
+[plugin]
+id = "planrs-examples.healthcheck"
+name = "Healthcheck Monitor"
+version = "0.1.0"
+summary = "Continuously monitors HTTP endpoints in the background and triggers automations when healthiness changes."
+publisher = "planrs examples"
+homepage = "https://github.com/sonalys/planrs"
+license = "MIT"
+public_key = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk="
+icon = "icon.svg"
+capabilities = ["automations", "background", "triggers"]
+host = "planrs:plugin@0.1.0"
+
+[[config]]
+key = "interval_seconds"
+kind = "integer"
+label = "Check interval (seconds)"
+default = 30
+min = 5
+max = 3600
+help = "How often the background monitor checks each subscribed endpoint."
+
+[[config]]
+key = "failure_threshold"
+kind = "integer"
+label = "Failure threshold"
+default = 2
+min = 1
+max = 10
+help = "Consecutive failed checks required before an endpoint is marked unhealthy."
+
+[[config]]
+key = "expected_status"
+kind = "text"
+label = "Expected HTTP status codes"
+default = "200"
+help = "Comma-separated HTTP status codes considered healthy (e.g. 200, 204)."
+
+[sandbox]
+network = [
+    { url = "https://*" },
+]
+storage_bytes = 32768
+memory_mib = 16
+call_timeout_ms = 10000
+requests_per_call = 2
+
+[sandbox.background]
+summary = "Periodically sends HTTP GET health checks to endpoints wired into automation triggers, stores their latest status, and emits triggers whenever an endpoint becomes unhealthy or recovers."
+requests_per_minute = 30
+events_per_minute = 30
+
+[docs.triggers.health-changed.params]
+target = "HTTP or HTTPS endpoint URL to monitor."
+
+[docs.triggers.became-unhealthy.params]
+target = "HTTP or HTTPS endpoint URL to monitor."
+
+[docs.triggers.became-healthy.params]
+target = "HTTP or HTTPS endpoint URL to monitor."

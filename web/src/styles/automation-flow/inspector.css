@@ -260,6 +260,7 @@
 }
 
 .flow-field input[type="text"],
+.flow-field input[type="url"],
 .flow-field input[type="number"],
 .flow-field input[type="date"],
 .flow-field input[type="time"],
@@ -275,6 +276,16 @@
   font: inherit;
   font-size: var(--text-md);
   box-sizing: border-box;
+}
+
+.flow-field input[type="text"]:hover:not(:disabled):not(:focus),
+.flow-field input[type="url"]:hover:not(:disabled):not(:focus),
+.flow-field input[type="number"]:hover:not(:disabled):not(:focus),
+.flow-field input[type="date"]:hover:not(:disabled):not(:focus),
+.flow-field input[type="time"]:hover:not(:disabled):not(:focus),
+.flow-field select:hover:not(:disabled):not(:focus),
+.flow-field textarea:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
 }
 
 .flow-field .select-control,
@@ -296,46 +307,15 @@
   border-color: var(--accent);
 }
 
-/* Segmented mode switcher (e.g. Value / Template / If-Else / Clear / Expression) */
-.flow-mode-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-}
-
-.flow-mode-tab {
-  flex: 1 1 auto;
-  min-block-size: 26px;
-  padding: 3px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-
 .flow-inspector button.secondary[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
-.flow-mode-tab[aria-pressed="true"],
 .flow-inspector button.secondary[aria-pressed="true"] {
   background: color-mix(in oklab, var(--accent) 12%, var(--page));
   color: var(--accent);
   border-color: var(--accent);
-}
-
-.flow-mode-tab:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 /* Bound Data Pill chips inside SlotValueField */
@@ -454,6 +434,11 @@
   font-size: var(--text-md);
   line-height: 1.5;
   cursor: text;
+}
+
+.flow-template-editor-wrap:not(.is-disabled)
+  .flow-template-editor:hover:not(:focus-within) {
+  border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
 }
 
 .flow-template-editor-wrap.is-disabled .flow-template-editor {
@@ -773,6 +758,17 @@
 
 /* Motion: transitions only when motion is not reduced */
 @media (prefers-reduced-motion: no-preference) {
+  .flow-field input[type="text"],
+  .flow-field input[type="url"],
+  .flow-field input[type="number"],
+  .flow-field input[type="date"],
+  .flow-field input[type="time"],
+  .flow-field select,
+  .flow-field textarea,
+  .flow-template-editor {
+    transition: border-color 120ms ease;
+  }
+
   .flow-data-pill {
     transition:
       border-color 140ms ease,
@@ -786,7 +782,6 @@
 /* Coarse pointers (touch): enlarge inspector pill and tab targets (FR-CANVAS-216) */
 @media (pointer: coarse) {
   .flow-data-pill,
-  .flow-mode-tab,
   .flow-template-quick-chip,
   .flow-template-option {
     min-block-size: 36px;
@@ -809,7 +804,6 @@
     box-shadow: none;
   }
 
-  .flow-mode-tab[aria-pressed="true"],
   .flow-inspector button.secondary[aria-pressed="true"],
   .flow-template-option.is-active {
     border-color: Highlight;

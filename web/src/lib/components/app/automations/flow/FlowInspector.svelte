@@ -407,7 +407,11 @@
   function iconFor(n: FlowNode): FlowIconName {
     switch (n.kind) {
       case 'trigger':
-        return n.events.some((e) => e.kind === 'schedule') ? 'schedule' : 'trigger'
+        return n.events.some((e) => e.kind === 'schedule')
+          ? 'schedule'
+          : n.events.some((e) => e.kind === 'plugin_trigger')
+            ? 'plugin'
+            : 'trigger'
       case 'formula_source':
         return 'formula'
       case 'value_source':
@@ -689,8 +693,12 @@
       {#if node.kind === 'trigger'}
         <TriggerNodeForm
           {node}
+          {graph}
           {values}
+          {pills}
+          {catalog}
           {headerContext}
+          {exprContext}
           hasPluginCall={triggerBranchMeta.hasPluginCall}
           isSharedBranch={sharedBranch}
           branchEventCount={triggerBranchMeta.branchEventCount}
@@ -698,6 +706,11 @@
           disabled={!canEdit}
           {preview}
           onchange={(next: TriggerNode) => onupdate(node.id, () => next)}
+          ondisconnect={ondisconnectedge}
+          {onselectnode}
+          onrequestvalue={onrequestvalue
+            ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
+            : undefined}
           onaddsharedtrigger={graph.mode === 'rules'
             ? () => onaddsharedtrigger(node.id)
             : undefined}

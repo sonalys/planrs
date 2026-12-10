@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Chip from '@/lib/components/common/Chip.svelte'
   import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
@@ -171,7 +172,7 @@
   <div class="settings-card-head">
     <h3>
       Invitations
-      <span class="count-pill">{invitations.length}</span>
+      <Chip size="sm" tabular>{invitations.length}</Chip>
     </h3>
     {#if invitationsLoading}
       <span class="muted small">Loading…</span>
@@ -185,7 +186,7 @@
     <details class="invitation-group">
       <summary>
         <span>Active invitations</span>
-        <span class="count-pill">{activeInvitations.length}</span>
+        <Chip size="sm" tabular>{activeInvitations.length}</Chip>
       </summary>
       <ul class="invitation-list">
         {#each activeInvitations as invitation (invitation.id)}
@@ -204,7 +205,7 @@
     <details class="invitation-group">
       <summary>
         <span>Past invitations</span>
-        <span class="count-pill">{pastInvitations.length}</span>
+        <Chip size="sm" tabular>{pastInvitations.length}</Chip>
       </summary>
       <ul class="invitation-list">
         {#each pastInvitations as invitation (invitation.id)}

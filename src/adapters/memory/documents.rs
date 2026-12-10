@@ -70,15 +70,20 @@ struct MemoryAutomation {
     anchor_at: Option<DateTime<Utc>>,
     last_run_at: Option<DateTime<Utc>>,
     last_result: Option<Value>,
+    plugin_triggers: Vec<String>,
+    plugin_trigger_subscriptions: Vec<String>,
 }
 
 impl MemoryAutomation {
-    /// A scheduled automation `author_id` saved at `now`: it runs first when
-    /// its schedule says, counted from `now` (DR-0064).
+    /// A server automation `author_id` saved at `now`: it runs first when
+    /// its schedule says, counted from `now` (DR-0064), or when any of its
+    /// subscribed `plugin_triggers` fire (DR-0093).
     fn new(
         author_id: UserId,
         definition: Value,
         every_minutes: Option<u32>,
+        plugin_triggers: Vec<String>,
+        plugin_trigger_subscriptions: Vec<String>,
         now: DateTime<Utc>,
     ) -> Self {
         let next = learnt_schedule(&definition, now);
@@ -91,6 +96,8 @@ impl MemoryAutomation {
             anchor_at: Some(now),
             last_run_at: None,
             last_result: None,
+            plugin_triggers,
+            plugin_trigger_subscriptions,
         }
     }
 }
@@ -98,7 +105,8 @@ impl MemoryAutomation {
 /// The scheduled automations `document` holds once `actor_id`'s change is
 /// stored at `now` (`FR-AUTO-021`): one whose definition is new or changed
 /// is the actor's and runs when its schedule says after `now`; one left as it was
-/// keeps its author and its next run. Either keeps its last result.
+/// keeps its author and its next run (while refreshing live trigger
+/// subscriptions, `FR-AUTO-280`). Either keeps its last result.
 fn automations_since(
     document: &CrdtDocument,
     before: &BTreeMap<String, MemoryAutomation>,
@@ -110,7 +118,11 @@ fn automations_since(
         .map(|scheduled| {
             let previous = before.get(&scheduled.id);
             let automation = match previous {
-                Some(kept) if kept.definition == scheduled.definition => kept.clone(),
+                Some(kept) if kept.definition == scheduled.definition => MemoryAutomation {
+                    plugin_triggers: scheduled.plugin_triggers,
+                    plugin_trigger_subscriptions: scheduled.plugin_trigger_subscriptions,
+                    ..kept.clone()
+                },
                 _ => MemoryAutomation {
                     last_run_at: previous.and_then(|previous| previous.last_run_at),
                     last_result: previous.and_then(|previous| previous.last_result.clone()),
@@ -118,6 +130,8 @@ fn automations_since(
                         actor_id,
                         scheduled.definition,
                         scheduled.every_minutes,
+                        scheduled.plugin_triggers,
+                        scheduled.plugin_trigger_subscriptions,
                         now,
                     )
                 },
@@ -438,6 +452,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
                         automation.author_id,
                         automation.definition,
                         automation.every_minutes,
+                        automation.plugin_triggers,
+                        automation.plugin_trigger_subscriptions,
                         now,
                     ),
                 )
@@ -1278,6 +1294,141 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(Some(ScheduledRun { outcome, run }))
     }
 
+    async fn run_plugin_triggered_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        event: crate::ports::repository::PluginTriggerInvocation<'_>,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> RepositoryResult<Option<ScheduledRun>> {
+        let panics = self.panicking_runs.lock().unwrap().contains(automation_id);
+        assert!(!panics, "the run of '{automation_id}' panicked");
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_some() {
+            return Err(RepositoryError::DocumentTrashed);
+        }
+        let mut crdt = match document.live.take() {
+            Some(crdt) => crdt,
+            None => document.restored(id, self.pages_by_id)?,
+        };
+        let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
+            crdt.run_plugin_triggered_automation_with(
+                automation_id,
+                event.alias,
+                event.trigger,
+                event.inputs_json,
+                event.payload,
+                now.timestamp_millis(),
+                plugins,
+            )
+        }) {
+            (Ok(run), Some(delta)) => (run, delta),
+            (Ok(run), None) => {
+                document.live = Some(crdt);
+                return Ok(Some(ScheduledRun {
+                    outcome: UpdateOutcome::Unchanged {
+                        last_event_id: document.last_event_id(),
+                    },
+                    run,
+                }));
+            }
+            (Err(error), None) => {
+                document.live = Some(crdt);
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+            (Err(error), Some(_)) => {
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+        };
+        let outcome = self.store_change(document, &crdt, actor_id, delta).await?;
+        document.clients.entry(crdt.client_id()).or_insert(None);
+        document.live = Some(crdt);
+        Ok(Some(ScheduledRun { outcome, run }))
+    }
+
+    async fn list_plugin_triggered_automations(
+        &self,
+        alias: &str,
+        trigger: &str,
+        inputs_json: &str,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DueAutomation>> {
+        let subscription_key = planrs_automation::plugins::PluginTriggerSubscriptionKey {
+            alias: alias.to_owned(),
+            trigger: trigger.to_owned(),
+            inputs_json: inputs_json.to_owned(),
+        }
+        .encode();
+        let documents = self.documents.lock().await;
+        let mut matched: Vec<DueAutomation> = documents
+            .iter()
+            .filter(|(_, document)| document.deleted_at.is_none())
+            .flat_map(|(document_id, document)| {
+                document
+                    .automations
+                    .iter()
+                    .filter(|(_, automation)| {
+                        automation
+                            .plugin_trigger_subscriptions
+                            .iter()
+                            .any(|key| key == &subscription_key)
+                    })
+                    .map(|(automation_id, automation)| DueAutomation {
+                        document_id: *document_id,
+                        automation_id: automation_id.clone(),
+                        author_id: automation.author_id,
+                        name: automation
+                            .definition
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        concurrency: planrs_automation::read_concurrency(&automation.definition),
+                    })
+            })
+            .collect();
+        matched.sort_by(|left, right| {
+            left.document_id
+                .cmp(&right.document_id)
+                .then_with(|| left.automation_id.cmp(&right.automation_id))
+        });
+        matched.truncate(row_limit(limit));
+        Ok(matched)
+    }
+
+    async fn list_plugin_trigger_subscriptions(
+        &self,
+        alias: &str,
+    ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>> {
+        let documents = self.documents.lock().await;
+        let mut dedup = std::collections::BTreeSet::new();
+        for document in documents.values() {
+            if document.deleted_at.is_some() {
+                continue;
+            }
+            for automation in document.automations.values() {
+                for raw in &automation.plugin_trigger_subscriptions {
+                    if let Some(key) =
+                        planrs_automation::plugins::PluginTriggerSubscriptionKey::decode(raw)
+                        && key.alias == alias
+                    {
+                        dedup.insert(planrs_plugins::TriggerSubscription {
+                            trigger: key.trigger,
+                            inputs_json: key.inputs_json,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(dedup.into_iter().collect())
+    }
+
     async fn record_automation_run(
         &self,
         id: DocumentId,
@@ -1313,6 +1464,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 anchor_at: automation.anchor_at,
                 last_run_at: automation.last_run_at,
                 last_result: automation.last_result.clone(),
+                plugin_triggers: automation.plugin_triggers.clone(),
             })
             .collect())
     }
@@ -1456,6 +1608,8 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                                     actor_id,
                                     scheduled.definition,
                                     scheduled.every_minutes,
+                                    scheduled.plugin_triggers,
+                                    scheduled.plugin_trigger_subscriptions,
                                     updated_at,
                                 ),
                             )

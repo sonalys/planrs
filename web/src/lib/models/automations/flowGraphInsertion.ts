@@ -556,7 +556,7 @@ export function insertableStepsBetween(
       return steps
     }
 
-    if (graph.mode === 'rules' || Boolean(parentLoopId)) {
+    if (graph.mode === 'rules' || parentLoopId) {
       if (
         graph.mode === 'rules' &&
         !parentLoopId &&
@@ -856,7 +856,11 @@ export function insertableStepsBetween(
     .filter((n): n is TriggerNode => n?.kind === 'trigger')
   const isScheduled =
     toTriggers.length > 0 &&
-    toTriggers.some((t) => t.events.some((e) => e.kind === 'schedule')) &&
+    toTriggers.some((t) =>
+      t.events.some(
+        (e) => e.kind === 'schedule' || e.kind === 'plugin_trigger',
+      ),
+    ) &&
     !toTriggers.some((t) => t.events.some((e) => e.kind === 'value_change'))
   const parentContainer = toNode.parentLoopId
     ? graph.nodes[toNode.parentLoopId]

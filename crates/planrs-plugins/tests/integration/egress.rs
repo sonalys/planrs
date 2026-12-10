@@ -48,11 +48,78 @@ fn a_request_goes_only_where_a_grant_names_its_scheme_host_and_port() {
     ];
     assert!(allowed("https://a.example.com/", &grants));
     assert!(allowed("https://b.a.example.com/", &grants));
-    assert!(!allowed("https://example.com/", &grants));
+    // FR-PLUGIN-048: `*.example.com` matches both apex domain and subdomains, never lookalikes.
+    assert!(allowed("https://example.com/", &grants));
     assert!(!allowed("https://evilexample.com/", &grants));
+    assert!(!allowed("https://example.com.evil.net/", &grants));
+    assert!(!allowed("http://example.com/", &grants));
     assert!(allowed("http://intranet.local:8080/", &grants));
     assert!(!allowed("http://intranet.local/", &grants));
     assert!(!allowed("https://intranet.local:8080/", &grants));
+}
+
+// FR-PLUGIN-048
+#[test]
+fn wildcard_domain_and_subdomain_grants_parse_validate_and_match() {
+    let any_https = Grant::parse_origin("https://*").unwrap();
+    assert_eq!(any_https, grant("https", "*", None, false));
+    assert_eq!(any_https.problem(), None);
+    let any_https_grants = std::slice::from_ref(&any_https);
+    assert!(allowed("https://example.com/health", any_https_grants));
+    assert!(allowed(
+        "https://api.v2.service.example.org/status",
+        any_https_grants
+    ));
+    assert!(!allowed("http://example.com/health", any_https_grants));
+    assert!(!allowed(
+        "https://example.com:8443/health",
+        any_https_grants
+    ));
+
+    let sub_and_apex = Grant::parse_origin("https://*.example.com").unwrap();
+    assert_eq!(sub_and_apex, grant("https", "*.example.com", None, false));
+    assert_eq!(sub_and_apex.problem(), None);
+    let sub_grants = std::slice::from_ref(&sub_and_apex);
+    assert!(allowed("https://example.com/", sub_grants));
+    assert!(allowed("https://api.example.com/", sub_grants));
+    assert!(allowed("https://deep.sub.example.com/", sub_grants));
+    assert!(!allowed("https://other.com/", sub_grants));
+    assert!(!allowed("https://evilexample.com/", sub_grants));
+
+    let with_port = Grant::parse_origin("http://*.internal.example:8080/").unwrap();
+    assert_eq!(
+        with_port,
+        grant("http", "*.internal.example", Some(8080), false)
+    );
+    let port_grants = std::slice::from_ref(&with_port);
+    assert!(allowed("http://internal.example:8080/", port_grants));
+    assert!(allowed(
+        "http://svc.internal.example:8080/ready",
+        port_grants
+    ));
+    assert!(!allowed("http://internal.example/", port_grants));
+
+    // Invalid wildcard shapes are rejected.
+    for bad in [
+        "https://*.",
+        "https://*..",
+        "https://foo.*.example.com",
+        "https://*.example.com/path",
+        "ftp://*",
+    ] {
+        assert!(Grant::parse_origin(bad).is_err(), "{bad} should fail");
+    }
+    assert!(grant("https", "*.", None, false).problem().is_some());
+    assert!(
+        grant("https", "*..example.com", None, false)
+            .problem()
+            .is_some()
+    );
+    assert!(
+        grant("https", "api.*.example.com", None, false)
+            .problem()
+            .is_some()
+    );
 }
 
 // FR-PLUGIN-046

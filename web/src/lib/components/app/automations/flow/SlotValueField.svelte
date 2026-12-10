@@ -14,6 +14,9 @@
   import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SegmentedControl, {
+    type SegmentedOption,
+  } from '@/lib/components/forms/SegmentedControl.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import type { DslType } from '@/lib/models/automations/automations'
   import { compileSlotToXml } from '@/lib/models/automations/flowCompile'
@@ -86,6 +89,8 @@
           return 'date'
         case 'user':
           return 'user'
+        case 'url':
+          return 'url'
         default:
           return 'string'
       }
@@ -99,7 +104,9 @@
     if (value.valueType === target) return String(value.value)
     if (
       (target === 'float' && value.valueType === 'integer') ||
-      (target === 'integer' && value.valueType === 'float')
+      (target === 'integer' && value.valueType === 'float') ||
+      (target === 'url' && value.valueType === 'string') ||
+      (target === 'string' && value.valueType === 'url')
     ) {
       return String(value.value)
     }
@@ -168,53 +175,27 @@
     }
     onchange({ kind: 'literal', valueType: literalType, value: text })
   }
+  const modeOptions = $derived.by<SegmentedOption<'value' | 'template' | 'clear' | 'expr'>[]>(() => {
+    const opts: SegmentedOption<'value' | 'template' | 'clear' | 'expr'>[] = [
+      { value: 'value', label: 'Value' },
+    ]
+    if (allowTemplate) opts.push({ value: 'template', label: 'Template' })
+    if (allowClear) opts.push({ value: 'clear', label: 'Clear' })
+    opts.push({ value: 'expr', label: 'Expression' })
+    return opts
+  })
 </script>
 
 <div class="flow-field">
   <div class="flow-inspector-section-head">
     <label for={`${uid}-input`}>{label}</label>
-    <div class="flow-mode-tabs" role="group" aria-label={`${label} input mode`}>
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={activeMode === 'value' ? 'true' : 'false'}
-        {disabled}
-        onclick={() => switchMode('value')}
-      >
-        Value
-      </button>
-      {#if allowTemplate}
-        <button
-          type="button"
-          class="flow-mode-tab"
-          aria-pressed={activeMode === 'template' ? 'true' : 'false'}
-          {disabled}
-          onclick={() => switchMode('template')}
-        >
-          Template
-        </button>
-      {/if}
-      {#if allowClear}
-        <button
-          type="button"
-          class="flow-mode-tab"
-          aria-pressed={activeMode === 'clear' ? 'true' : 'false'}
-          {disabled}
-          onclick={() => switchMode('clear')}
-        >
-          Clear
-        </button>
-      {/if}
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={activeMode === 'expr' ? 'true' : 'false'}
-        {disabled}
-        onclick={() => switchMode('expr')}
-      >
-        Expression
-      </button>
-    </div>
+    <SegmentedControl
+      value={activeMode}
+      options={modeOptions}
+      ariaLabel={`${label} input mode`}
+      {disabled}
+      onchange={switchMode}
+    />
   </div>
 
   {#if value.kind === 'expr'}
@@ -335,6 +316,17 @@
       {disabled}
       placeholder={placeholder || 'Enter number or wire a Value block…'}
       value={matchingLiteralValue(literalType)}
+      oninput={(event) => handleLiteralChange(event.currentTarget.value)}
+    />
+  {:else if literalType === 'url'}
+    <input
+      id={`${uid}-input`}
+      type="url"
+      inputmode="url"
+      aria-label={label}
+      {disabled}
+      placeholder={placeholder || 'https://example.com'}
+      value={matchingLiteralValue('url')}
       oninput={(event) => handleLiteralChange(event.currentTarget.value)}
     />
   {:else}

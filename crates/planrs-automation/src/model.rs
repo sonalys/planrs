@@ -809,6 +809,15 @@ pub enum Trigger {
     /// date and time. Only the server runs it, so it needs no member to be
     /// online, and it never runs offline.
     Schedule(crate::schedule::Schedule),
+    /// A trigger emitted by a plugin's persistent background activity
+    /// (`DR-0093`, `FR-AUTO-275`, `FR-AUTO-280`). Only the server runs it.
+    Plugin {
+        alias: String,
+        trigger: String,
+        /// Generated Rhai expressions for each declared trigger input
+        /// parameter, in parameter order (`FR-AUTO-280`).
+        args: Vec<String>,
+    },
 }
 
 impl Trigger {
@@ -816,7 +825,7 @@ impl Trigger {
     /// server.
     #[must_use]
     pub const fn runs_on_device(&self) -> bool {
-        !matches!(self, Self::Schedule { .. })
+        !matches!(self, Self::Schedule(_) | Self::Plugin { .. })
     }
 }
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import InlineForm from '@/lib/components/forms/InlineForm.svelte'
   import SidebarFolderRow from './SidebarFolderRow.svelte'
@@ -38,7 +39,6 @@
     connectionLabel: string
     connectionMenuOpen: boolean
     connectionOnline: boolean
-    creatingPage: boolean
     collapsedFolderIds: string[]
     dragging: DragState
     dropTargetId: string | null
@@ -56,7 +56,6 @@
     renamingFolderId: string | null
     renamingPageId: DocumentId | null
     searchActive: boolean
-    selectedFolder: ResolvedFolder | null
     selectedFolderId: string | null
     selectedFolderIds: string[]
     selectedId: DocumentId | null
@@ -93,7 +92,6 @@
     beginSidebarResize: (event: PointerEvent) => void
     cancelFolderEdit: () => void
     cancelPageRename: () => void
-    canCreateFolderKey: (key: string | null | undefined) => boolean
     canWriteReference: (
       id: DocumentId | null | undefined,
       parentId?: DocumentId,
@@ -129,7 +127,6 @@
     handleSidebarResizeKeydown: (event: KeyboardEvent) => void
     leavePublicMode: () => void
     moveSidebarResize: (event: PointerEvent) => void
-    newPage: (targetFolder?: ResolvedFolder) => Promise<void>
     openContextMenu: (event: MouseEvent, target: ContextTarget) => void
     openFolderContextMenu: (event: MouseEvent, folderId: string) => void
     openFolderIconPicker: (event: Event, folderId: string) => void
@@ -162,7 +159,6 @@
     connectionLabel,
     connectionMenuOpen,
     connectionOnline,
-    creatingPage,
     collapsedFolderIds,
     dragging,
     dropTargetId,
@@ -176,7 +172,6 @@
     renamingFolderId,
     renamingPageId,
     searchActive,
-    selectedFolder,
     selectedFolderId,
     selectedFolderIds,
     selectedId,
@@ -204,7 +199,6 @@
     beginSidebarResize,
     cancelFolderEdit,
     cancelPageRename,
-    canCreateFolderKey,
     canWriteReference,
     clearDocumentSearch,
     clearSelection,
@@ -226,7 +220,6 @@
     handleSidebarResizeKeydown,
     leavePublicMode,
     moveSidebarResize,
-    newPage,
     openContextMenu,
     openFolderContextMenu,
     openFolderIconPicker,
@@ -305,17 +298,6 @@
 
   {#if session || publicMode}
     {#if session}
-      {#if selectedFolder && canCreateFolderKey(selectedFolder.filter.folder)}
-        <button
-          type="button"
-          class="new-page-button"
-          onclick={() => void newPage()}
-          disabled={creatingPage}
-        >
-          <span class="plus"><Icon name="plus" size={12} /></span>
-          <span>{creatingPage ? 'Creating page…' : 'New page'}</span>
-        </button>
-      {/if}
       <div class="sidebar-search">
         <Icon name="search" class="sidebar-search-icon" />
         <input
@@ -517,9 +499,9 @@
             <span class="sidebar-section-label">Trash</span>
           </span>
           {#if trashLoading}
-            <span class="trash-count">…</span>
+            <Chip size="sm" tabular class="trash-count">…</Chip>
           {:else if trashDocuments.length > 0}
-            <span class="trash-count">{trashDocuments.length}</span>
+            <Chip size="sm" tabular class="trash-count">{trashDocuments.length}</Chip>
           {/if}
           <Icon name="chevron-down" class="trash-chevron" />
         </button>

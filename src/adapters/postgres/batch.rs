@@ -171,12 +171,16 @@ pub(super) struct BatchRows {
 /// however large the batch.
 const INSERT_BATCH_AUTOMATIONS: &str = "INSERT INTO document_automations \
      (document_id, automation_id, author_id, definition, every_minutes, next_run_at, \
-      schedule_error, anchor_at) \
+      schedule_error, anchor_at, plugin_triggers, plugin_trigger_subscriptions) \
      SELECT entry.document_id, entry.id, $2, entry.definition, entry.every_minutes, \
-            entry.next_run_at, entry.schedule_error, entry.anchor_at \
+            entry.next_run_at, entry.schedule_error, entry.anchor_at, \
+            COALESCE(entry.plugin_triggers, '{}'::text[]), \
+            COALESCE(entry.plugin_trigger_subscriptions, '{}'::text[]) \
      FROM jsonb_to_recordset($1) AS entry(document_id uuid, id text, definition jsonb, \
                                           every_minutes integer, next_run_at timestamptz, \
-                                          schedule_error text, anchor_at timestamptz)";
+                                          schedule_error text, anchor_at timestamptz, \
+                                          plugin_triggers text[], \
+                                          plugin_trigger_subscriptions text[])";
 
 const COPY_DOCUMENTS: &str = "COPY documents \
      (id, snapshot, snapshot_event_id, state_current, properties, created_at, updated_at, \
@@ -298,6 +302,8 @@ pub(super) fn batch_rows(
                 "next_run_at": next.at,
                 "schedule_error": next.error,
                 "anchor_at": updated_at,
+                "plugin_triggers": automation.plugin_triggers,
+                "plugin_trigger_subscriptions": automation.plugin_trigger_subscriptions,
             }));
         }
 

@@ -15,9 +15,9 @@ import {
 } from '@/lib/app/core/theme.svelte'
 
 /*
- * Requirements: the sidebar shows the "New page" action only when the selected
- * folder grants create access. A read-only principal never sees the action
- * rendered disabled, so no blocked cursor is offered.
+ * Requirements: the sidebar omits a standalone "New page" button (FR-SIDEBAR-087),
+ * exposes user profile/session/trash/theme footer behavior, and supports keyboard
+ * navigation.
  */
 
 function folder(overrides: Partial<ResolvedFolder> = {}): ResolvedFolder {
@@ -45,7 +45,6 @@ function props(
     connectionLabel: 'Connected',
     connectionMenuOpen: false,
     connectionOnline: true,
-    creatingPage: false,
     collapsedFolderIds: [],
     dragging: null,
     dropTargetId: null,
@@ -59,7 +58,6 @@ function props(
     renamingFolderId: null,
     renamingPageId: null,
     searchActive: false,
-    selectedFolder: folder(),
     selectedFolderId: 'workspace',
     selectedFolderIds: [],
     selectedId: null,
@@ -81,7 +79,6 @@ function props(
     beginSidebarResize: handler,
     cancelFolderEdit: handler,
     cancelPageRename: handler,
-    canCreateFolderKey: () => true,
     canWriteReference: () => true,
     clearDocumentSearch: handler,
     clearSelection: handler,
@@ -103,7 +100,6 @@ function props(
     handleSidebarResizeKeydown: handler,
     leavePublicMode: handler,
     moveSidebarResize: handler,
-    newPage: handler,
     openContextMenu: handler,
     openFolderContextMenu: handler,
     openFolderIconPicker: handler,
@@ -128,21 +124,10 @@ function props(
 }
 
 describe('Sidebar', () => {
-  // FR-DOC-009
-  it('hides the new-page action when the folder is read-only', () => {
-    render(Sidebar, props({ canCreateFolderKey: () => false }))
-    expect(screen.queryByRole('button', { name: /New page/ })).toBeNull()
-  })
-
-  // FR-DOC-009
-  it('shows the new-page action when the folder grants create access', () => {
-    render(Sidebar, props())
-    expect(screen.getByRole('button', { name: /New page/ })).toBeEnabled()
-  })
-
-  it('disables the new-page action only while a page is being created', () => {
-    render(Sidebar, props({ creatingPage: true }))
-    expect(screen.getByRole('button', { name: /Creating page/ })).toBeDisabled()
+  // FR-SIDEBAR-087
+  it('omits a standalone New page button from the sidebar', () => {
+    render(Sidebar, props({ isAdmin: true }))
+    expect(screen.queryByRole('button', { name: /New page/i })).toBeNull()
   })
 
   // FR-PROFILE-004

@@ -310,6 +310,18 @@ struct Applied {
     automations: Option<Vec<ScheduledAutomation>>,
 }
 
+/// Which server trigger caused an automation run on a cached document.
+#[derive(Clone, Copy)]
+enum AutomationTrigger<'a> {
+    Schedule,
+    Plugin {
+        alias: &'a str,
+        trigger: &'a str,
+        inputs_json: &'a str,
+        payload: &'a Value,
+    },
+}
+
 /// A change to append to a document's log.
 #[derive(Clone, Copy)]
 enum Change<'a> {
@@ -317,12 +329,13 @@ enum Change<'a> {
     Update(&'a [u8]),
     /// An edit the server makes itself (`NFR-RELIABILITY-018`).
     Command(&'a DocumentCommand),
-    /// The run of a scheduled automation, an edit the server makes itself
-    /// (`FR-AUTO-020`); `now` is milliseconds since the Unix epoch, and
-    /// `plugins` the catalog it calls by and what its plugin calls answered
-    /// so far (DR-0073).
+    /// The run of a server automation (scheduled or plugin-triggered), an edit
+    /// the server makes itself (`FR-AUTO-020`, `FR-AUTO-277`); `now` is
+    /// milliseconds since the Unix epoch, and `plugins` the catalog it calls
+    /// by and what its plugin calls answered so far (DR-0073).
     Automation {
         id: &'a str,
+        trigger: AutomationTrigger<'a>,
         now: i64,
         plugins: Answers<'a>,
     },
@@ -334,6 +347,7 @@ enum Checked<'a> {
     Command(&'a DocumentCommand),
     Automation {
         id: &'a str,
+        trigger: AutomationTrigger<'a>,
         now: i64,
         plugins: Answers<'a>,
     },
@@ -389,12 +403,28 @@ fn edit(document: &mut CrdtDocument, command: &DocumentCommand) -> RepositoryRes
 fn run_automation(
     document: &mut CrdtDocument,
     id: &str,
+    trigger: AutomationTrigger<'_>,
     now: i64,
     plugins: Answers<'_>,
 ) -> RepositoryResult<(Made, Option<AutomationRun>)> {
-    match document
-        .edit_and_encode_delta(|document| document.run_scheduled_automation_with(id, now, plugins))
-    {
+    let outcome = document.edit_and_encode_delta(|document| match trigger {
+        AutomationTrigger::Schedule => document.run_scheduled_automation_with(id, now, plugins),
+        AutomationTrigger::Plugin {
+            alias,
+            trigger,
+            inputs_json,
+            payload,
+        } => document.run_plugin_triggered_automation_with(
+            id,
+            alias,
+            trigger,
+            inputs_json,
+            payload,
+            now,
+            plugins,
+        ),
+    });
+    match outcome {
         (Ok(run), Some(delta)) => Ok((applied(document, delta).map(Made::Changed)?, Some(run))),
         (Ok(run), None) => Ok((Made::Unchanged, Some(run))),
         (Err(error), None) => Ok((
@@ -434,11 +464,14 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
     let mentions = document
         .take_mentions_changed()
         .then(|| tagged_members(document));
-    // FR-AUTO-021: the scheduled automations, likewise only when the
-    // document's automations changed.
-    let automations = document
-        .take_automations_changed()
-        .then(|| scheduled_automations(document));
+    // FR-AUTO-021, FR-AUTO-280: project automations whenever the automations
+    // register changed OR a page value changed on a document that has
+    // parameterized plugin triggers whose subscriptions depend on live values.
+    let automations_changed = document.take_automations_changed();
+    let should_project_automations = automations_changed
+        || ((properties.is_some() || !section_changes.is_empty())
+            && document.has_parameterized_plugin_triggers());
+    let automations = should_project_automations.then(|| scheduled_automations(document));
     Ok(Applied {
         delta,
         section_changes,
@@ -709,6 +742,37 @@ impl<S: DocumentStore> DocumentCache<S> {
             actor_id,
             Change::Automation {
                 id: automation_id,
+                trigger: AutomationTrigger::Schedule,
+                now,
+                plugins,
+            },
+        )
+        .await
+    }
+
+    /// Runs the plugin-triggered automation `automation_id` on the cached
+    /// document as `actor_id` with typed trigger payload (`FR-AUTO-277`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_plugin_triggered_automation(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        automation_id: &str,
+        event: crate::ports::repository::PluginTriggerInvocation<'_>,
+        now: i64,
+        plugins: Answers<'_>,
+    ) -> RepositoryResult<Option<AppendOutcome>> {
+        self.append(
+            id,
+            actor_id,
+            Change::Automation {
+                id: automation_id,
+                trigger: AutomationTrigger::Plugin {
+                    alias: event.alias,
+                    trigger: event.trigger,
+                    inputs_json: event.inputs_json,
+                    payload: event.payload,
+                },
                 now,
                 plugins,
             },
@@ -791,7 +855,17 @@ impl<S: DocumentStore> DocumentCache<S> {
                     Checked::Update(update)
                 }
                 Change::Command(command) => Checked::Command(command),
-                Change::Automation { id, now, plugins } => Checked::Automation { id, now, plugins },
+                Change::Automation {
+                    id,
+                    trigger,
+                    now,
+                    plugins,
+                } => Checked::Automation {
+                    id,
+                    trigger,
+                    now,
+                    plugins,
+                },
             };
             if !matches!(change, Checked::Update(_)) {
                 // The server's own edit is made under the cached copy's
@@ -821,8 +895,14 @@ impl<S: DocumentStore> DocumentCache<S> {
                     apply(&mut entry.document, update)?.map_or(Made::Unchanged, Made::Changed)
                 }
                 Checked::Command(command) => edit(&mut entry.document, command)?,
-                Checked::Automation { id, now, plugins } => {
-                    let (made, ran) = run_automation(&mut entry.document, id, now, plugins)?;
+                Checked::Automation {
+                    id,
+                    trigger,
+                    now,
+                    plugins,
+                } => {
+                    let (made, ran) =
+                        run_automation(&mut entry.document, id, trigger, now, plugins)?;
                     run = ran;
                     made
                 }

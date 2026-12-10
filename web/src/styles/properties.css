@@ -578,7 +578,8 @@
 
 .property-display-chip {
   padding: 1px 7px;
-  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--accent) 34%, transparent);
+  border-radius: var(--radius-pill, 999px);
   background: var(--accent-soft);
   color: var(--text);
   font-size: var(--text-sm);
@@ -693,7 +694,8 @@ tr.property-editing td {
   max-width: 100%;
   min-height: 22px;
   padding: 0 3px 0 8px;
-  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--accent) 34%, transparent);
+  border-radius: var(--radius-pill, 999px);
   background: var(--accent-soft);
 }
 
@@ -766,6 +768,7 @@ tr.property-editing td {
 .list-editor .list-chip-draft {
   flex: 1 1 96px;
   padding: 0 2px;
+  border: 0;
   border-radius: 4px;
   background: transparent;
 }

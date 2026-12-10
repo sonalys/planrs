@@ -5,6 +5,9 @@
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SegmentedControl, {
+    type SegmentedOption,
+  } from '@/lib/components/forms/SegmentedControl.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import type { DslType } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -68,46 +71,22 @@
       catalog,
     ),
   )
+  const OBJECT_MODE_OPTIONS: readonly SegmentedOption<'object' | 'list' | 'merge' | 'extract'>[] = [
+    { value: 'object', label: 'Object' },
+    { value: 'list', label: 'List' },
+    { value: 'merge', label: 'Update' },
+    { value: 'extract', label: 'Unpack' },
+  ]
 </script>
 
-<div class="flow-mode-tabs" role="group" aria-label="Compose or unpack mode">
-  <button
-    type="button"
-    class="flow-mode-tab"
-    aria-pressed={config.mode === 'object' ? 'true' : 'false'}
-    {disabled}
-    onclick={() => onchange({ ...config, mode: 'object' })}
-  >
-    Object
-  </button>
-  <button
-    type="button"
-    class="flow-mode-tab"
-    aria-pressed={config.mode === 'list' ? 'true' : 'false'}
-    {disabled}
-    onclick={() => onchange({ ...config, mode: 'list' })}
-  >
-    List
-  </button>
-  <button
-    type="button"
-    class="flow-mode-tab"
-    aria-pressed={config.mode === 'merge' ? 'true' : 'false'}
-    {disabled}
-    onclick={() => onchange({ ...config, mode: 'merge' })}
-  >
-    Update
-  </button>
-  <button
-    type="button"
-    class="flow-mode-tab"
-    aria-pressed={config.mode === 'extract' ? 'true' : 'false'}
-    {disabled}
-    onclick={() => onchange({ ...config, mode: 'extract' })}
-  >
-    Unpack
-  </button>
-</div>
+<SegmentedControl
+  value={config.mode}
+  options={OBJECT_MODE_OPTIONS}
+  ariaLabel="Compose or unpack mode"
+  {disabled}
+  fullWidth
+  onchange={(mode) => onchange({ ...config, mode })}
+/>
 
 <div class="flow-field">
   <div class="flow-inspector-section-head">

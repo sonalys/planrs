@@ -33,6 +33,7 @@ import {
   routingState,
   selectPage,
 } from '@/lib/app/core/routing.svelte'
+import { setPluginsRoute, setSettingsTab } from './settings.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 import { workspaceTreeState } from './workspaceTree.svelte'
 
@@ -245,6 +246,14 @@ export function openBreadcrumbPage(pageId: DocumentId): void {
 }
 
 export function navigateBreadcrumb(item: { id: string }): void {
+  if (item.id === 'settings') {
+    setSettingsTab('user')
+    return
+  }
+  if (item.id === 'settings:plugins') {
+    setPluginsRoute({ tab: 'installed' })
+    return
+  }
   if (item.id === 'workspace') {
     const folder = workspaceIndexState.pageTree[0] ?? null
     if (folder) openFolder(folder)

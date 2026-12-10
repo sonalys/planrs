@@ -341,9 +341,67 @@ function compileScheduleEvent(schedule: ScheduleBlock): string {
   return ''
 }
 
-function compileTriggerEvent(event: TriggerEvent): string {
+function compileTriggerEvent(
+  event: TriggerEvent,
+  triggerNodeId?: string,
+  ctx?: CompileCtx,
+): string {
   if (event.kind === 'expr') return unwrapExpressionInner(event.xml)
   if (event.kind === 'schedule') return compileScheduleEvent(event.schedule)
+  if (event.kind === 'plugin_trigger') {
+    const alias = event.pluginAlias.trim()
+    const name = event.triggerName.trim()
+    if (!alias || !name) return ''
+    const plugin = ctx?.catalog?.plugins.find((p) => p.alias === alias)
+    const trigger = plugin?.triggers.find((t) => t.name === name)
+    let maxWiredArg = -1
+    if (ctx && triggerNodeId) {
+      for (const e of ctx.graph.edges) {
+        if (e.kind !== 'data' || e.toNodeId !== triggerNodeId) continue
+        const m = /^arg:(\d+)$/.exec(e.toPortId)
+        if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
+      }
+    }
+    const argCount = trigger
+      ? trigger.params.length
+      : Math.max(event.args?.length ?? 0, maxWiredArg + 1)
+    if (argCount === 0) {
+      return escapeXmlText(`${alias}.${name}`)
+    }
+    const slotCtx: CompileCtx = ctx
+      ? { ...ctx, visited: new Set() }
+      : {
+          graph: {
+            id: '',
+            name: '',
+            enabled: true,
+            mode: 'rules',
+            nextId: 1,
+            nodes: {},
+            edges: [],
+          },
+          visited: new Set(),
+        }
+    const renderedArgs: string[] = []
+    for (let i = 0; i < argCount; i += 1) {
+      const slot =
+        ctx && triggerNodeId
+          ? effectivePortSlot(
+              ctx.graph,
+              triggerNodeId,
+              `arg:${i}`,
+              event.args?.[i],
+            )
+          : (event.args?.[i] ?? { kind: 'empty' as const })
+      const compiled = compileSlotInner(slot, slotCtx)
+      if (!compiled) {
+        // Keep unparameterized so Rust header validator reports the missing argument(s).
+        return escapeXmlText(`${alias}.${name}`)
+      }
+      renderedArgs.push(compiled)
+    }
+    return `${escapeXmlText(`${alias}.${name}`)}(${renderedArgs.join(', ')})`
+  }
   let out = valueTag(event.attrs)
   if (event.column) out += `.${columnTag(event.column)}`
   else if (event.field) out += `.${escapeXmlText(event.field)}`
@@ -355,8 +413,30 @@ function compileTriggerEvent(event: TriggerEvent): string {
 }
 
 /** Compiles Trigger event(s) into a canonical rule header XML document. */
-export function compileHeaderToXml(events: readonly TriggerEvent[]): string {
-  const parts = events.map(compileTriggerEvent).filter((part) => part !== '')
+export function compileHeaderToXml(
+  events: readonly TriggerEvent[],
+  opts?: { triggerNodeId?: string; ctx?: CompileCtx },
+): string {
+  const parts = events
+    .map((ev) => compileTriggerEvent(ev, opts?.triggerNodeId, opts?.ctx))
+    .filter((part) => part !== '')
+  return wrapCodeXml(parts.join(', '))
+}
+
+/** Compiles one or more Trigger nodes (resolving wired `arg:*` ports per node) into a canonical header XML document (`FR-AUTO-280`). */
+export function compileTriggersToHeaderXml(
+  triggerIds: readonly string[],
+  ctx: CompileCtx,
+): string {
+  const parts: string[] = []
+  for (const tid of triggerIds) {
+    const tn = ctx.graph.nodes[tid]
+    if (tn?.kind !== 'trigger') continue
+    for (const ev of tn.events) {
+      const compiled = compileTriggerEvent(ev, tn.id, ctx)
+      if (compiled !== '') parts.push(compiled)
+    }
+  }
   return wrapCodeXml(parts.join(', '))
 }
 
@@ -501,6 +581,8 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       const alias = escapeXmlText(ref.alias.trim())
       return ref.field ? `${alias}.${escapeXmlText(ref.field)}` : alias
     }
+    case 'trigger_payload':
+      return ref.field ? `trigger.${escapeXmlText(ref.field)}` : 'trigger'
     case 'transform_output': {
       if (ctx.visited.has(ref.nodeId)) return ''
       const tx = ctx.graph.nodes[ref.nodeId]
@@ -1204,6 +1286,7 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
     case 'literal':
       switch (slot.valueType) {
         case 'string':
+        case 'url':
           return rhaiStringText(String(slot.value))
         case 'integer':
         case 'float':

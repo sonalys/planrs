@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use planrs_automation::plugins::PluginFunction;
+use planrs_automation::plugins::{PluginFunction, PluginTrigger};
 use planrs_plugins::manifest::SettingKind;
 use planrs_plugins::{CompatibilityReport, Grant, Limits, LogLevel, Manifest, key_fingerprint};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,10 @@ use uuid::Uuid;
 
 use crate::ports::{
     error::RepositoryError,
-    plugins::{DisabledReason, Installation, PluginIndexRecord, StoredLoadError},
+    plugins::{
+        BackgroundStateRecord, BackgroundStatus, DisabledReason, Installation, PluginIndexRecord,
+        StoredLoadError,
+    },
 };
 
 // ---------------------------------------------------------------------------
@@ -82,17 +85,27 @@ pub struct LimitsRequest {
     pub call_timeout_ms: Option<u64>,
     pub requests_per_call: Option<u32>,
     pub storage_bytes: Option<u64>,
+    pub background_allowed: Option<bool>,
+    pub background_requests_per_minute: Option<u32>,
+    pub background_events_per_minute: Option<u32>,
 }
 
 impl LimitsRequest {
     /// `base` with the limits sent, capped at the server's maximum
-    /// (`FR-PLUGIN-016`).
+    /// (`FR-PLUGIN-016`, `FR-PLUGIN-092`).
     pub fn over(self, base: Limits) -> Limits {
         Limits {
             memory_mib: self.memory_mib.unwrap_or(base.memory_mib),
             call_timeout_ms: self.call_timeout_ms.unwrap_or(base.call_timeout_ms),
             requests_per_call: self.requests_per_call.unwrap_or(base.requests_per_call),
             storage_bytes: self.storage_bytes.unwrap_or(base.storage_bytes),
+            background_allowed: self.background_allowed.unwrap_or(base.background_allowed),
+            background_requests_per_minute: self
+                .background_requests_per_minute
+                .unwrap_or(base.background_requests_per_minute),
+            background_events_per_minute: self
+                .background_events_per_minute
+                .unwrap_or(base.background_events_per_minute),
         }
         .clamped()
     }
@@ -188,6 +201,19 @@ pub struct StorageView {
     pub limit: u64,
 }
 
+/// Live status and operational telemetry for an installation's single
+/// persistent background activity (`FR-PLUGIN-097`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackgroundStatusView {
+    pub status: BackgroundStatus,
+    pub started_at: Option<DateTime<Utc>>,
+    pub last_heartbeat_at: Option<DateTime<Utc>>,
+    pub last_event_at: Option<DateTime<Utc>>,
+    pub events_emitted: u64,
+    pub restarts: u32,
+    pub last_error: Option<String>,
+}
+
 /// An installation as an administrator sees it: never a secret's value
 /// (`FR-PLUGIN-033`), only whether each is set (`FR-PLUGIN-031`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -215,12 +241,17 @@ pub struct InstallationView {
     pub storage: StorageView,
     pub manifest: Manifest,
     pub functions: Vec<PluginFunction>,
+    pub triggers: Vec<PluginTrigger>,
+    pub background: Option<BackgroundStatusView>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-impl From<Installation> for InstallationView {
-    fn from(installation: Installation) -> Self {
+impl InstallationView {
+    pub fn from_installation(
+        installation: Installation,
+        state: Option<BackgroundStateRecord>,
+    ) -> Self {
         let secrets = installation
             .manifest
             .config
@@ -233,10 +264,38 @@ impl From<Installation> for InstallationView {
                 )
             })
             .collect();
-        let capabilities = installation
-            .manifest
-            .effective_capabilities(!installation.functions.is_empty());
+        let capabilities = installation.manifest.effective_capabilities_for(
+            !installation.functions.is_empty(),
+            !installation.triggers.is_empty(),
+        );
         let public_key_fingerprint = key_fingerprint(&installation.public_key).unwrap_or_default();
+        let background = installation.manifest.has_background().then(|| {
+            let now = Utc::now();
+            let status = if !installation.enabled {
+                BackgroundStatus::Disabled
+            } else if !installation.limits.background_allowed {
+                BackgroundStatus::NotGranted
+            } else if let Some(record) = &state {
+                if record.status == BackgroundStatus::Running
+                    && record.lease_until.is_some_and(|until| until <= now)
+                {
+                    BackgroundStatus::Stopped
+                } else {
+                    record.status
+                }
+            } else {
+                BackgroundStatus::Stopped
+            };
+            BackgroundStatusView {
+                status,
+                started_at: state.as_ref().and_then(|record| record.started_at),
+                last_heartbeat_at: state.as_ref().and_then(|record| record.last_heartbeat_at),
+                last_event_at: state.as_ref().and_then(|record| record.last_event_at),
+                events_emitted: state.as_ref().map_or(0, |record| record.events_emitted),
+                restarts: state.as_ref().map_or(0, |record| record.restarts),
+                last_error: state.and_then(|record| record.last_error),
+            }
+        });
         Self {
             id: installation.id,
             alias: installation.alias,
@@ -264,9 +323,17 @@ impl From<Installation> for InstallationView {
             },
             manifest: installation.manifest,
             functions: installation.functions,
+            triggers: installation.triggers,
+            background,
             created_at: installation.created_at,
             updated_at: installation.updated_at,
         }
+    }
+}
+
+impl From<Installation> for InstallationView {
+    fn from(installation: Installation) -> Self {
+        Self::from_installation(installation, None)
     }
 }
 
@@ -372,6 +439,7 @@ pub struct InspectView {
     pub signature_verified: bool,
     pub manifest: Option<Manifest>,
     pub functions: Vec<PluginFunction>,
+    pub triggers: Vec<PluginTrigger>,
     pub capabilities: Vec<String>,
     /// Every problem that stops it from being installed.
     pub problems: Vec<String>,
@@ -386,6 +454,7 @@ pub struct InspectUpdateView {
     pub signature_verified: bool,
     pub manifest: Option<Manifest>,
     pub functions: Vec<PluginFunction>,
+    pub triggers: Vec<PluginTrigger>,
     pub capabilities: Vec<String>,
     pub compatibility: Option<CompatibilityReport>,
     /// Every problem that stops this update from being applied.

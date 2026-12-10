@@ -11,6 +11,7 @@
 //! (`controller::plugins`) only translate HTTP to the calls and the views
 //! here.
 
+pub mod background;
 mod dto;
 mod store;
 #[cfg(test)]
@@ -20,11 +21,15 @@ use crate::ports::plugins::StoredLogLine;
 #[cfg(test)]
 use planrs_plugins::Limits;
 
+pub use self::background::{
+    PluginBackgroundHandle, PluginBackgroundSupervisor, SupervisorConfig, TriggerDispatcher,
+};
 pub use self::dto::{
-    AddIndexRequest, AvailableUpdateView, CallContext, IndexView, InspectRequest,
-    InspectUpdateRequest, InspectUpdateView, InspectView, InstallRequest, InstallationView,
-    InstallationsView, LimitsRequest, LoadSummary, LogsRequest, PluginError, Problem, StorageView,
-    StoreIndexView, StorePluginView, StoreVersionView, StoreView, UpdateRequest, UpgradeRequest,
+    AddIndexRequest, AvailableUpdateView, BackgroundStatusView, CallContext, IndexView,
+    InspectRequest, InspectUpdateRequest, InspectUpdateView, InspectView, InstallRequest,
+    InstallationView, InstallationsView, LimitsRequest, LoadSummary, LogsRequest, PluginError,
+    Problem, StorageView, StoreIndexView, StorePluginView, StoreVersionView, StoreView,
+    UpdateRequest, UpgradeRequest,
 };
 
 use std::collections::{BTreeMap, HashMap};
@@ -87,6 +92,8 @@ pub struct Plugins {
     /// The installations loaded on this server, by id; each knows its
     /// revision (`FR-PLUGIN-024`).
     loaded: RwLock<HashMap<Uuid, Arc<Loaded>>>,
+    /// Wakes the background supervisor immediately when installations change.
+    background_notify: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for Plugins {
@@ -119,7 +126,57 @@ impl Plugins {
             publish_catalog: true,
             catalog: RwLock::default(),
             loaded: RwLock::new(HashMap::new()),
+            background_notify: Arc::new(tokio::sync::Notify::new()),
         })
+    }
+
+    pub(crate) fn notify_background(&self) {
+        self.background_notify.notify_one();
+    }
+
+    pub(crate) fn background_notifier(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.background_notify)
+    }
+
+    pub(crate) fn repository(&self) -> &Arc<dyn PluginRepository> {
+        &self.repository
+    }
+
+    pub(crate) fn transport(&self) -> &Arc<dyn Transport> {
+        &self.transport
+    }
+
+    /// Returns the already-loaded component at `installation.revision`, or
+    /// loads it now (turning the installation off on `LoadError`).
+    pub(crate) async fn ensure_loaded(
+        &self,
+        installation: &Installation,
+    ) -> Result<Arc<Loaded>, String> {
+        if let Some(loaded) = self.current(installation.id, installation.revision) {
+            return Ok(loaded);
+        }
+        match self.load(installation).await {
+            Ok(loaded) => {
+                self.host_line(
+                    installation,
+                    LogLevel::Info,
+                    format!("Loaded revision {}.", installation.revision),
+                )
+                .await;
+                Ok(loaded)
+            }
+            Err(LoadFailure::Load(error)) => {
+                self.turn_off_failed(installation, &error).await;
+                Err(format!(
+                    "{} failed to load at the {} step: {}",
+                    installation.alias, error.step, error.message
+                ))
+            }
+            Err(LoadFailure::Storage(error)) => Err(format!(
+                "Failed to read {} from storage: {error}",
+                installation.alias
+            )),
+        }
     }
 
     /// Whether [`Plugins::refresh_catalog`] makes the catalog the one every
@@ -179,6 +236,7 @@ impl Plugins {
         .collect()
         .await;
         let loaded = results.iter().filter(|loaded| **loaded).count();
+        self.notify_background();
         LoadSummary {
             loaded,
             failed: results.len() - loaded,
@@ -186,7 +244,8 @@ impl Plugins {
     }
 
     /// The catalog of the enabled installations, from what the store keeps
-    /// of their functions (`FR-PLUGIN-070`).
+    /// of their functions and granted background triggers (`FR-PLUGIN-070`,
+    /// `FR-PLUGIN-092`, `FR-PLUGIN-097`).
     pub async fn catalog_from_db(&self) -> Result<PluginCatalog, PluginError> {
         let installations = self.repository.list_installations().await?;
         Ok(PluginCatalog {
@@ -198,6 +257,11 @@ impl Plugins {
                     name: installation.manifest.plugin.name,
                     summary: installation.manifest.plugin.summary,
                     functions: installation.functions,
+                    triggers: if installation.limits.background_allowed {
+                        installation.triggers
+                    } else {
+                        Vec::new()
+                    },
                 })
                 .collect(),
         })

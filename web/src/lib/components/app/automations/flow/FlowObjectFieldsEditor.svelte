@@ -27,6 +27,7 @@
 
   export type ObjectFieldKind =
     | 'string'
+    | 'url'
     | 'integer'
     | 'float'
     | 'boolean'
@@ -79,6 +80,7 @@
 
   const fieldKindOptions = $derived([
     { value: 'string', label: 'string' },
+    { value: 'url', label: 'url' },
     { value: 'integer', label: 'int' },
     { value: 'float', label: 'float' },
     { value: 'boolean', label: 'bool' },
@@ -138,6 +140,8 @@
 
   function defaultSlotForKind(kind: ObjectFieldKind): SlotValue {
     switch (kind) {
+      case 'url':
+        return { kind: 'literal', valueType: 'url', value: '' }
       case 'integer':
         return { kind: 'literal', valueType: 'integer', value: 0 }
       case 'float':
@@ -161,8 +165,8 @@
     }
     if (slot.kind === 'literal') {
       if (slot.valueType === kind) return slot
-      if (kind === 'string') {
-        return { kind: 'literal', valueType: 'string', value: String(slot.value) }
+      if (kind === 'string' || kind === 'url') {
+        return { kind: 'literal', valueType: kind, value: String(slot.value) }
       }
       if (kind === 'integer') {
         const parsed =
@@ -202,6 +206,7 @@
     expectedField?: DslType,
   ): ObjectFieldKind {
     if (expectedField) {
+      if (expectedField.type === 'url') return 'url'
       if (expectedField.type === 'integer') return 'integer'
       if (expectedField.type === 'float') return 'float'
       if (expectedField.type === 'boolean') return 'boolean'
@@ -467,15 +472,21 @@
             <label for={`${uid}-val-${key}`} class="visually-hidden">{key} value</label>
             <input
               id={`${uid}-val-${key}`}
-              type={fieldKind === 'integer' || fieldKind === 'float' ? 'number' : 'text'}
+              type={fieldKind === 'integer' || fieldKind === 'float'
+                ? 'number'
+                : fieldKind === 'url'
+                  ? 'url'
+                  : 'text'}
               step={fieldKind === 'float' ? 'any' : fieldKind === 'integer' ? '1' : undefined}
               inputmode={fieldKind === 'float'
                 ? 'decimal'
                 : fieldKind === 'integer'
                   ? 'numeric'
-                  : undefined}
+                  : fieldKind === 'url'
+                    ? 'url'
+                    : undefined}
               {disabled}
-              placeholder={`Value for ${key}…`}
+              placeholder={fieldKind === 'url' ? 'https://example.com' : `Value for ${key}…`}
               value={slot.kind === 'literal' ? String(slot.value) : ''}
               oninput={(e) => {
                 const raw = e.currentTarget.value
@@ -493,6 +504,8 @@
                     valueType: 'float',
                     value: Number.isFinite(n) ? n : 0,
                   })
+                } else if (fieldKind === 'url') {
+                  updateField(key, { kind: 'literal', valueType: 'url', value: raw })
                 } else {
                   updateField(key, { kind: 'literal', valueType: 'string', value: raw })
                 }

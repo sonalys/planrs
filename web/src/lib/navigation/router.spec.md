@@ -68,6 +68,17 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   per `FR-NAV-004`), and activating any ancestor crumb (`<Page>`, `Automations`,
   `<Automation Name>`, or an ancestor `Map List`) shall navigate directly to
   that level.
+- **FR-NAV-012** When an administrator navigates within Settings → Plugins, the
+  system shall encode the active sub-tab and open installed plugin detail view
+  in the hash route (`#/settings/plugins` for Installed, `#/settings/plugins/store`,
+  `#/settings/plugins/sources`, `#/settings/plugins/installed/<alias>`, and
+  `#/settings/plugins/installed/<alias>/settings`),
+  push a history entry on in-app tab or plugin navigation, restore that sub-tab
+  or detail view on direct open, reload, and browser Back/Forward without
+  pushing duplicate entries, fall back to `#/settings/plugins` (replacing the
+  hash) when a deep-linked alias does not exist once installations have loaded,
+  refuse malformed subpaths, and reflect the active Plugins sub-tab or open
+  plugin in the topbar breadcrumb trail and browser tab title (`FR-NAV-004`).
 
 ## Focus and the URL
 
@@ -110,6 +121,11 @@ Canonical shapes:
 .../p/<page-id>/automations/new/map/<n1>[/…]    nested Map List inside a new automation (FR-NAV-010)
 .../p/<page-id>/automations/<id>                one automation
 .../p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List inside an automation (FR-NAV-010)
+#/settings/<tab>                                settings tab (user|users|offline|plugins)
+#/settings/plugins/store                        plugins Store tab (FR-NAV-012)
+#/settings/plugins/sources                      plugins Sources tab (FR-NAV-012)
+#/settings/plugins/installed/<alias>            installed plugin detail view (FR-NAV-012)
+#/settings/plugins/installed/<alias>/settings   installed plugin detail with inline settings open (FR-NAV-012)
 ```
 
 The top bar is a sibling of the page's scroller (`.main`) in the same grid
@@ -180,3 +196,11 @@ it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
   `AutomationFlowEditor.test.ts` verifies initial deep-path entry, invalid-id
   fallback, external route sync without duplicate pushes, and breadcrumb/back
   navigation across nested map scopes.
+- `FR-NAV-012` — `router.test.ts` round-trips `#/settings/plugins`,
+  `#/settings/plugins/installed`, `#/settings/plugins/store`,
+  `#/settings/plugins/sources`, and `#/settings/plugins/installed/<alias>`
+  (including encoded aliases) and rejects malformed subpaths;
+  `routing.svelte.test.ts` verifies topbar `breadcrumbItems` and tab title for
+  Plugins tabs and extension detail views; `SettingsPage.test.ts` and
+  `PluginsTab.test.ts` verify controlled deep-path tab/detail navigation,
+  single top-right Back navigation, and unknown-alias canonical fallback.

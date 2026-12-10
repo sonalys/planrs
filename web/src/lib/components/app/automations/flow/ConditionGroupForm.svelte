@@ -11,6 +11,9 @@
   import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SegmentedControl, {
+    type SegmentedOption,
+  } from '@/lib/components/forms/SegmentedControl.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import type { DslType } from '@/lib/models/automations/automations'
   import { compileSlotToXml } from '@/lib/models/automations/flowCompile'
@@ -120,31 +123,22 @@
     if (spec.rightKind === 'item' && leftType.type === 'list') return leftType.item ?? null
     return leftType.type === 'any' ? null : leftType
   }
+  const COMBINATOR_OPTIONS: readonly SegmentedOption<'and' | 'or'>[] = [
+    { value: 'and', label: 'Match All (AND)' },
+    { value: 'or', label: 'Match Any (OR)' },
+  ]
 </script>
 
 <div class="flow-inspector-section">
   <div class="flow-inspector-section-head">
     <span class="flow-inspector-label">{heading}</span>
-    <div class="flow-mode-tabs" role="group" aria-label="Condition combinator">
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={group.combinator === 'and' ? 'true' : 'false'}
-        {disabled}
-        onclick={() => onchange({ ...group, combinator: 'and' })}
-      >
-        Match All (AND)
-      </button>
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={group.combinator === 'or' ? 'true' : 'false'}
-        {disabled}
-        onclick={() => onchange({ ...group, combinator: 'or' })}
-      >
-        Match Any (OR)
-      </button>
-    </div>
+    <SegmentedControl
+      value={group.combinator}
+      options={COMBINATOR_OPTIONS}
+      ariaLabel="Condition combinator"
+      {disabled}
+      onchange={(combinator) => onchange({ ...group, combinator })}
+    />
   </div>
 
   {#each group.rows as row, index (row.id)}

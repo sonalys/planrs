@@ -41,6 +41,7 @@ async fn plugin_installation(
         public_key: inspected.manifest.plugin.public_key.clone(),
         manifest: inspected.manifest,
         functions: inspected.functions,
+        triggers: inspected.triggers,
         settings: serde_json::Map::new(),
         grants: Vec::new(),
         limits: planrs_plugins::Limits {
@@ -371,6 +372,129 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             assert_eq!(left, 0, "{table}");
         }
         assert_eq!(repository.delete_unreferenced_artifacts().await.unwrap(), 1);
+    })
+    .await;
+}
+
+// FR-PLUGIN-094, FR-PLUGIN-096, FR-PLUGIN-097: cluster-wide single-instance
+// background leases, renewal, expiry takeover, event telemetry, and cascade.
+#[tokio::test]
+async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
+    with_database(|database| async move {
+        use planrs::ports::plugins::{BackgroundStatus, PluginRepository};
+        let repository = &database.repository;
+        let installation = plugin_installation(&database, "bg_pg", 1024).await;
+        let owner_a = uuid::Uuid::now_v7();
+        let owner_b = uuid::Uuid::now_v7();
+        let now = Utc::now();
+        let lease_until = now + chrono::Duration::seconds(30);
+
+        // Node A claims the lease; Node B is rejected while the lease is live.
+        assert!(
+            repository
+                .claim_background_lease(installation.id, owner_a, now, lease_until)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .claim_background_lease(installation.id, owner_b, now, lease_until)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repository
+                .renew_background_lease(
+                    installation.id,
+                    owner_a,
+                    now + chrono::Duration::seconds(5),
+                    lease_until + chrono::Duration::seconds(5),
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .renew_background_lease(installation.id, owner_b, now, lease_until)
+                .await
+                .unwrap()
+        );
+
+        // Record emitted trigger telemetry without bumping installation revision.
+        let before_rev = repository
+            .revision_and_state("bg_pg")
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        repository
+            .record_background_event(installation.id, now + chrono::Duration::seconds(6))
+            .await
+            .unwrap();
+        let after_rev = repository
+            .revision_and_state("bg_pg")
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        assert_eq!(before_rev, after_rev);
+
+        let state = repository
+            .get_background_state(installation.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.status, BackgroundStatus::Running);
+        assert_eq!(state.events_emitted, 1);
+        assert!(state.last_event_at.is_some());
+
+        // After lease expiry, Node B can take over cleanly.
+        let after_expiry = lease_until + chrono::Duration::seconds(10);
+        assert!(
+            repository
+                .claim_background_lease(
+                    installation.id,
+                    owner_b,
+                    after_expiry,
+                    after_expiry + chrono::Duration::seconds(30),
+                )
+                .await
+                .unwrap()
+        );
+        // Node A releasing now must not clobber Node B's lease.
+        repository
+            .release_background_lease(
+                installation.id,
+                owner_a,
+                BackgroundStatus::Stopped,
+                None,
+                None,
+                after_expiry,
+            )
+            .await
+            .unwrap();
+        let owned_by_b = repository
+            .get_background_state(installation.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owned_by_b.owner_id, Some(owner_b));
+        assert_eq!(owned_by_b.status, BackgroundStatus::Running);
+
+        // Deleting the installation cascades plugin_background_state.
+        assert!(
+            repository
+                .delete_installation(installation.id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repository
+                .get_background_state(installation.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
     })
     .await;
 }

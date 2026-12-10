@@ -109,6 +109,9 @@ function installation(overrides: Partial<Installation> = {}): Installation {
       call_timeout_ms: 10000,
       requests_per_call: 2,
       storage_bytes: 16384,
+      background_allowed: false,
+      background_requests_per_minute: 30,
+      background_events_per_minute: 30,
     },
     storage: { used: 0, limit: 16384 },
     manifest: {
@@ -127,6 +130,8 @@ function installation(overrides: Partial<Installation> = {}): Installation {
       },
     },
     functions: [],
+    triggers: [],
+    background: null,
     created_at: '2026-12-04T10:00:00Z',
     updated_at: '2026-12-04T10:00:00Z',
     ...overrides,
@@ -283,6 +288,9 @@ describe('the settings form', () => {
       call_timeout_ms: 10000,
       requests_per_call: 2,
       storage_bytes: 16384,
+      background_allowed: false,
+      background_requests_per_minute: 30,
+      background_events_per_minute: 30,
     })
   })
 
@@ -368,7 +376,7 @@ describe('the settings form', () => {
     await user.type(host, 'API.Example.com')
     await user.tab()
     expect(host).toHaveAttribute('aria-invalid', 'true')
-    expect(host).toHaveAccessibleDescription(/Enter the host in lower case/)
+    expect(host).toHaveAccessibleDescription(/lower-case host/)
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     expect(update).not.toHaveBeenCalled()
     expect(host).toHaveFocus()
@@ -384,6 +392,40 @@ describe('the settings form', () => {
       port: null,
       allow_private: false,
     })
+  })
+
+  // FR-PLUGIN-048
+  it('accepts wildcard hosts (* and *.domain) and full wildcard URLs with transparent disclosure', async () => {
+    const user = userEvent.setup()
+    const update = vi.mocked(pluginsApi.update)
+    edit({
+      manifest: {
+        ...installation().manifest,
+        sandbox: {
+          ...installation().manifest.sandbox,
+          network: [{ url: 'https://*' }],
+        },
+      },
+      grants: [{ scheme: 'https', host: '*', port: null, allow_private: false }],
+    })
+    expect(screen.queryByText('Any domain')).toBeNull()
+    expect(screen.getByText(/Matches any public domain and subdomain/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Add a destination' }))
+    const host = screen.getByLabelText('Host')
+    await user.type(host, 'https://*.example.com:8443')
+    await user.tab()
+    expect(host).toHaveValue('*.example.com')
+    expect(screen.getByLabelText('Port')).toHaveValue(8443)
+
+    update.mockResolvedValueOnce(installation())
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(update.mock.calls[0][1].grants).toEqual(
+      expect.arrayContaining([
+        { scheme: 'https', host: '*', port: null, allow_private: false },
+        { scheme: 'https', host: '*.example.com', port: 8443, allow_private: false },
+      ]),
+    )
   })
 
   // FR-PLUGIN-031 (forms): a password manager does not offer the sign-in
@@ -452,6 +494,7 @@ describe('installing a version', () => {
           },
         },
       ],
+      triggers: [],
       problems: [],
     })
     render(PluginConfigDialog, {
@@ -475,7 +518,7 @@ describe('installing a version', () => {
     })
     expect(
       await screen.findByText(
-        'forecast(place: text, days: whole number) → []{ temperature: number }',
+        'forecast(place: string, days: int) → []{ temperature: float }',
       ),
     ).toBeInTheDocument()
     expect(screen.getByLabelText(/^Alias/)).toHaveValue('weather_2')
@@ -496,6 +539,7 @@ describe('installing a version', () => {
       capabilities: [],
       manifest: null,
       functions: [],
+      triggers: [],
       problems: ['it imports wasi:sockets, which the server does not provide'],
     })
     render(PluginConfigDialog, {
@@ -552,6 +596,7 @@ describe('installing a version', () => {
       capabilities: ['automations'],
       manifest: installation().manifest,
       functions: [],
+      triggers: [],
       problems: [],
     })
     const alias = await screen.findByLabelText(/^Alias/)
@@ -571,6 +616,7 @@ describe('installing a version', () => {
       capabilities: ['automations'],
       manifest: installation().manifest,
       functions: [],
+      triggers: [],
       problems: [],
     })
     render(PluginConfigDialog, {
@@ -633,6 +679,7 @@ describe('updating an installation', () => {
       capabilities: ['automations'],
       manifest: nextManifest,
       functions: [],
+      triggers: [],
       compatibility: {
         from_version: '0.1.0',
         to_version: '2.0.0',
@@ -699,5 +746,124 @@ describe('updating an installation', () => {
       }),
     )
     expect(ondone).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('persistent background activity transparency', () => {
+  // FR-PLUGIN-090, FR-PLUGIN-092
+  it('discloses background summary, triggers, permission switch, and rate limits on install', async () => {
+    const user = userEvent.setup()
+    const hcManifest = {
+      plugin: {
+        id: 'planrs-examples.healthcheck',
+        name: 'Healthcheck Monitor',
+        version: '0.1.0',
+        host: 'planrs:plugin@0.1.0',
+        capabilities: ['automations', 'background', 'triggers'],
+      },
+      config: [
+        {
+          key: 'target_url',
+          kind: 'link' as const,
+          label: 'Target URL',
+          required: true,
+        },
+      ],
+      sandbox: {
+        network: [{ from_config: 'target_url' }],
+        background: {
+          summary: 'Polls configured HTTP endpoints and emits healthiness transition triggers.',
+          requests_per_minute: 20,
+          events_per_minute: 15,
+        },
+      },
+    }
+    vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
+      sha256: 'hc-sha',
+      public_key: 'Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=',
+      public_key_fingerprint: '93e4:015a:ae89:02ad',
+      signature_verified: true,
+      capabilities: ['automations', 'background', 'triggers'],
+      manifest: hcManifest,
+      functions: [],
+      triggers: [
+        {
+          name: 'health_changed',
+          wit_name: 'health-changed',
+          about: 'Emitted when an endpoint transitions between healthy and unhealthy.',
+          params: [],
+          payload: {
+            type: 'record',
+            fields: {
+              target: { type: 'string' },
+              healthy: { type: 'boolean' },
+            },
+          },
+        },
+      ],
+      problems: [],
+    })
+
+    render(PluginConfigDialog, {
+      props: {
+        target: {
+          kind: 'install',
+          indexId: 'idx',
+          plugin: {
+            id: 'planrs-examples.healthcheck',
+            name: 'Healthcheck Monitor',
+            capabilities: ['automations', 'background', 'triggers'],
+            versions: [],
+            installed: [],
+          },
+          version: '0.1.0',
+        },
+        secretKey: true,
+        takenAliases: [],
+        onclose: vi.fn(),
+        ondone: vi.fn(),
+      },
+    })
+
+    expect(
+      await screen.findByText(/Polls configured HTTP endpoints and emits healthiness transition/),
+    ).toBeInTheDocument()
+    expect(screen.getByText('healthcheck.health_changed')).toBeInTheDocument()
+    expect(screen.getByText('healthy')).toBeInTheDocument()
+    expect(screen.getByText('bool')).toBeInTheDocument()
+    expect(screen.getByText('Background activity')).toBeInTheDocument()
+    expect(screen.getByText('Triggers')).toBeInTheDocument()
+
+    const bgGroup = screen.getByRole('group', { name: 'Persistent background activity' })
+    const allowSwitch = within(bgGroup).getByRole('checkbox', {
+      name: 'Allow persistent background activity',
+    })
+    expect(allowSwitch).toHaveAttribute('switch')
+    expect(allowSwitch).toBeChecked()
+
+    const reqBudget = within(bgGroup).getByLabelText('Background web requests per minute')
+    const evtBudget = within(bgGroup).getByLabelText('Background trigger events per minute')
+    expect(reqBudget).toHaveValue(20)
+    expect(evtBudget).toHaveValue(15)
+
+    // Administrator denies background activity while still installing on-demand functions.
+    await user.click(allowSwitch)
+    expect(allowSwitch).not.toBeChecked()
+    await user.clear(reqBudget)
+    await user.type(reqBudget, '10')
+    await user.type(screen.getByLabelText(/^Target URL/), 'https://status.example.com/health')
+
+    vi.mocked(pluginsApi.install).mockResolvedValueOnce(installation({ alias: 'healthcheck' }))
+    await user.click(screen.getByRole('button', { name: 'Install' }))
+    expect(pluginsApi.install).toHaveBeenCalledWith(
+      expect.objectContaining({
+        alias: 'healthcheck',
+        limits: expect.objectContaining({
+          background_allowed: false,
+          background_requests_per_minute: 10,
+          background_events_per_minute: 15,
+        }),
+      }),
+    )
   })
 })

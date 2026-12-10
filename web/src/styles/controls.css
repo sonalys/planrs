@@ -22,6 +22,21 @@ textarea {
   border-radius: 5px;
   padding: 7px 9px;
   min-width: 0;
+  transition: border-color 120ms ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):hover:not(:disabled):not(:focus):not(:read-only),
+select:hover:not(:disabled):not(:focus),
+textarea:hover:not(:disabled):not(:focus):not(:read-only) {
+  border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  input,
+  select,
+  textarea {
+    transition: none;
+  }
 }
 
 textarea {

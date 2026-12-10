@@ -1,0 +1,66 @@
+# Manifest of the deterministic background test fixture plugin (DR-0093).
+# `make plugins` packs it into `plugins/fixture-background/dist/fixture-background.wasm`.
+
+[plugin]
+id = "planrs-test.fixture-background"
+name = "Background Fixture"
+version = "0.1.0"
+summary = "Deterministic background activity fixture for planrs sandbox, rate-limit, and supervisor tests."
+publisher = "planrs tests"
+license = "MIT"
+public_key = "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk="
+capabilities = ["automations", "background", "triggers"]
+host = "planrs:plugin@0.1.0"
+
+[[config]]
+key = "mode"
+kind = "choice"
+label = "Mode"
+default = "normal"
+options = [
+    { value = "normal", label = "Normal" },
+    { value = "runaway", label = "Runaway loop" },
+    { value = "memory_hog", label = "Memory hog" },
+    { value = "flood_http", label = "Flood HTTP" },
+    { value = "flood_events", label = "Flood events" },
+    { value = "oversized_event", label = "Oversized event" },
+    { value = "storage_quota", label = "Storage quota" },
+    { value = "log_secret", label = "Log secret" },
+    { value = "crash", label = "Crash" },
+    { value = "complete", label = "Complete" },
+    { value = "zero_sleep", label = "Zero sleep" },
+]
+
+[[config]]
+key = "secret"
+kind = "secret"
+label = "Secret"
+help = "Test secret used by log_secret mode to verify redaction."
+
+[[config]]
+key = "target"
+kind = "link"
+label = "Target URL"
+
+[[config]]
+key = "sleep_ms"
+kind = "integer"
+label = "Sleep interval (ms)"
+default = 50
+min = 0
+max = 60000
+
+[sandbox]
+network = [
+    { url = "https://api.example.com" },
+    { from_config = "target" },
+]
+storage_bytes = 512
+memory_mib = 16
+call_timeout_ms = 500
+requests_per_call = 2
+
+[sandbox.background]
+summary = "Runs deterministic background behaviors for testing cooperative sleep, trigger emission, storage, logs, rate limits, memory caps, and crash recovery."
+requests_per_minute = 3
+events_per_minute = 3

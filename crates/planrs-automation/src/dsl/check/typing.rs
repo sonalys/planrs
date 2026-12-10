@@ -18,6 +18,7 @@ pub(in crate::dsl) struct Typed {
     pub(in crate::dsl) ty: Type,
     pub(in crate::dsl) literal: bool,
     pub(in crate::dsl) time: bool,
+    pub(in crate::dsl) url: bool,
     pub(in crate::dsl) of: Of,
 }
 
@@ -39,6 +40,7 @@ impl Typed {
             ty,
             literal: false,
             time: false,
+            url: false,
             of: Of::Value,
         }
     }
@@ -48,6 +50,7 @@ impl Typed {
             ty: Type::Any,
             literal: false,
             time: false,
+            url: false,
             of: Of::Package,
         }
     }
@@ -57,6 +60,7 @@ impl Typed {
             ty: Type::Any,
             literal: false,
             time: false,
+            url: false,
             of: Of::Function,
         }
     }
@@ -117,6 +121,7 @@ pub(in crate::dsl) fn fits(actual: &Typed, expected: &Type) -> bool {
         | (Type::Integer, Type::Float)
         | (Type::Record { .. }, Type::Dict) => true,
         (Type::String, Type::Time) => actual.time,
+        (Type::String, Type::Url) => actual.url,
         (Type::List { item: a }, Type::List { item: b }) => match (a, b) {
             (Some(a), Some(b)) => fits(&Typed::plain((**a).clone()), b),
             _ => true,
@@ -480,6 +485,7 @@ pub(super) fn branches(a: &Typed, b: &Typed) -> Option<Typed> {
             ty: x.clone(),
             literal: a.literal && b.literal,
             time: a.time && b.time,
+            url: a.url && b.url,
             of: Of::Value,
         },
         (Type::Integer | Type::Float, Type::Integer | Type::Float) => Typed::plain(Type::Float),

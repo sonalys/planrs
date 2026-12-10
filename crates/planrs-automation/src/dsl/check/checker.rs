@@ -406,6 +406,7 @@ impl<'a> Checker<'a> {
                     ty: Type::String,
                     literal: true,
                     time: parse_time(text).is_some(),
+                    url: crate::values::is_link(text),
                     of: Of::Value,
                 };
             }
@@ -858,6 +859,13 @@ impl<'a> Checker<'a> {
     fn name(&mut self, name: &Ident) -> Typed {
         if name.text == TIME {
             return Typed::package();
+        }
+        // FR-AUTO-276 (DR-0093): in a rule driven by plugin triggers, `trigger`
+        // carries the trigger's typed payload record instead of shape-1 metadata.
+        if name.text == engine::TRIGGER
+            && let Some(payload_ty) = self.rule.and_then(|rule| rule.trigger_payload.as_ref())
+        {
+            return Typed::plain(payload_ty.clone());
         }
         // The engine's own names come last in its scope, so they win.
         if let Some(ty) = builtin(&name.text).or_else(|| self.env.get(&name.text).cloned()) {

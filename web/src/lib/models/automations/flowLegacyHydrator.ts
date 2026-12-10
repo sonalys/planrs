@@ -528,6 +528,7 @@ export function hydrateFlowGraph(
     callIdByAlias: Map<string, string>,
     actionIds: readonly string[],
     loopBodyIds: readonly string[],
+    triggerIds: readonly string[] = [],
   ): void => {
     for (const c of ctx.conditions) nodes[c.id] = c
     for (const tx of ctx.transforms) nodes[tx.id] = tx
@@ -589,6 +590,15 @@ export function hydrateFlowGraph(
           pushEdge('data', callId, 'result', consumerId, portId)
           return true
         }
+      }
+      if (
+        ref.kind === 'trigger_payload' &&
+        ref.nodeId &&
+        nodes[ref.nodeId]?.kind === 'trigger'
+      ) {
+        const fromPortId = ref.field ? `field_out:${ref.field}` : 'payload'
+        pushEdge('data', ref.nodeId, fromPortId, consumerId, portId)
+        return true
       }
       const valId = ensureValueSource(ref, consumerLoopId)
       pushEdge('data', valId, 'out', consumerId, portId)
@@ -711,6 +721,7 @@ export function hydrateFlowGraph(
     }
 
     const consumerIds = [
+      ...triggerIds,
       ...ctx.conditions.map((c) => c.id),
       ...ctx.transforms.map((t) => t.id),
       ...actionIds,
@@ -720,6 +731,29 @@ export function hydrateFlowGraph(
       const node = nodes[cid]
       if (!node) continue
       switch (node.kind) {
+        case 'trigger':
+          if (
+            node.events.length === 1 &&
+            node.events[0].kind === 'plugin_trigger' &&
+            node.events[0].args?.length
+          ) {
+            const ev = node.events[0]
+            const triggerParams =
+              catalog?.plugins
+                .find((p) => p.alias === ev.pluginAlias)
+                ?.triggers.find((t) => t.name === ev.triggerName)?.params ?? []
+            const wiredArgs = (ev.args ?? []).map((arg, idx) => {
+              const typedArg: SlotValue =
+                triggerParams[idx]?.type.type === 'url' &&
+                arg.kind === 'literal' &&
+                arg.valueType === 'string'
+                  ? { ...arg, valueType: 'url' }
+                  : arg
+              return wireSlotPort(typedArg, node.id, `arg:${idx}`)
+            })
+            node.events = [{ ...ev, args: wiredArgs }]
+          }
+          break
         case 'condition':
           if (node.row.kind === 'compare') {
             node.row = {
@@ -968,6 +1002,15 @@ export function hydrateFlowGraph(
       }
     }
 
+    const pluginTriggerNodeId = triggerIds.find((tid) => {
+      const tn = nodes[tid]
+      return (
+        tn?.kind === 'trigger' &&
+        tn.events.length === 1 &&
+        tn.events[0].kind === 'plugin_trigger'
+      )
+    })
+
     const ctx: ImportRuleCtx = {
       ruleIndex,
       allocId,
@@ -977,6 +1020,7 @@ export function hydrateFlowGraph(
       transforms: [],
       transformByKey: new Map(),
       callAliases: new Set(),
+      ...(pluginTriggerNodeId ? { triggerNodeId: pluginTriggerNodeId } : {}),
       itemName: 'item',
       values,
       catalog,
@@ -1030,7 +1074,14 @@ export function hydrateFlowGraph(
       true,
     )
 
-    wireConsumersForScope(ruleIndex, ctx, callIdByAlias, actionIds, loopBodyIds)
+    wireConsumersForScope(
+      ruleIndex,
+      ctx,
+      callIdByAlias,
+      actionIds,
+      loopBodyIds,
+      triggerIds,
+    )
   })
 
   fnConsumerNodes.forEach(({ ctx, callIdByAlias, actionIds, loopBodyIds }) => {

@@ -47,6 +47,8 @@ fn scheduled_automation_json(automation: &ScheduledAutomation, now: DateTime<Utc
         "next_run_at": next.at,
         "schedule_error": next.error,
         "anchor_at": now,
+        "plugin_triggers": automation.plugin_triggers,
+        "plugin_trigger_subscriptions": automation.plugin_trigger_subscriptions,
     })
 }
 
@@ -150,17 +152,26 @@ const APPEND_UPDATE: &str = concat!(
      scheduled AS ( \
          INSERT INTO document_automations \
              (document_id, automation_id, author_id, definition, every_minutes, next_run_at, \
-              schedule_error, anchor_at) \
+              schedule_error, anchor_at, plugin_triggers, plugin_trigger_subscriptions) \
          SELECT $1, entry->>'id', $2, entry->'definition', \
                 (entry->>'every_minutes')::integer, \
                 (entry->>'next_run_at')::timestamptz, entry->>'schedule_error', \
-                (entry->>'anchor_at')::timestamptz \
+                (entry->>'anchor_at')::timestamptz, \
+                COALESCE(ARRAY(SELECT jsonb_array_elements_text(entry->'plugin_triggers')), '{}'::text[]), \
+                COALESCE(ARRAY(SELECT jsonb_array_elements_text(entry->'plugin_trigger_subscriptions')), '{}'::text[]) \
          FROM event, jsonb_array_elements($9::jsonb) AS entry \
          ON CONFLICT (document_id, automation_id) DO UPDATE SET \
-             author_id = EXCLUDED.author_id, definition = EXCLUDED.definition, \
-             every_minutes = EXCLUDED.every_minutes, next_run_at = EXCLUDED.next_run_at, \
-             schedule_error = EXCLUDED.schedule_error, anchor_at = EXCLUDED.anchor_at \
+             author_id = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.author_id ELSE document_automations.author_id END, \
+             definition = EXCLUDED.definition, \
+             every_minutes = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.every_minutes ELSE document_automations.every_minutes END, \
+             next_run_at = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.next_run_at ELSE document_automations.next_run_at END, \
+             schedule_error = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.schedule_error ELSE document_automations.schedule_error END, \
+             anchor_at = CASE WHEN document_automations.definition IS DISTINCT FROM EXCLUDED.definition THEN EXCLUDED.anchor_at ELSE document_automations.anchor_at END, \
+             plugin_triggers = EXCLUDED.plugin_triggers, \
+             plugin_trigger_subscriptions = EXCLUDED.plugin_trigger_subscriptions \
          WHERE document_automations.definition IS DISTINCT FROM EXCLUDED.definition \
+            OR document_automations.plugin_triggers IS DISTINCT FROM EXCLUDED.plugin_triggers \
+            OR document_automations.plugin_trigger_subscriptions IS DISTINCT FROM EXCLUDED.plugin_trigger_subscriptions \
      ), \
      row_update AS ( \
          UPDATE documents SET state_current = false, \
@@ -607,7 +618,8 @@ impl DocumentRepository for PostgresRepository {
         // still its author's, as the copy keeps the source's grants; each
         // runs when its schedule says, counted from now (DR-0064).
         let scheduled = sqlx::query(
-            "SELECT automation_id, author_id, definition, every_minutes \
+            "SELECT automation_id, author_id, definition, every_minutes, \
+                    plugin_triggers, plugin_trigger_subscriptions \
              FROM document_automations WHERE document_id = $1",
         )
         .bind(source.as_uuid())
@@ -623,8 +635,9 @@ impl DocumentRepository for PostgresRepository {
             sqlx::query(
                 "INSERT INTO document_automations \
                      (document_id, automation_id, author_id, definition, every_minutes, \
-                      next_run_at, schedule_error, anchor_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                      next_run_at, schedule_error, anchor_at, plugin_triggers, \
+                      plugin_trigger_subscriptions) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             )
             .bind(id.as_uuid())
             .bind(column::<String>(row, "automation_id")?)
@@ -634,6 +647,8 @@ impl DocumentRepository for PostgresRepository {
             .bind(next.at)
             .bind(next.error)
             .bind(now)
+            .bind(column::<Vec<String>>(row, "plugin_triggers")?)
+            .bind(column::<Vec<String>>(row, "plugin_trigger_subscriptions")?)
             .execute(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(
@@ -1697,6 +1712,121 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn run_plugin_triggered_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        event: crate::ports::repository::PluginTriggerInvocation<'_>,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
+    ) -> RepositoryResult<Option<ScheduledRun>> {
+        let Some((outcome, run)) = self
+            .documents
+            .run_plugin_triggered_automation(
+                id,
+                actor_id,
+                automation_id,
+                event,
+                now.timestamp_millis(),
+                plugins,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let run = run.ok_or_else(|| {
+            RepositoryError::InvalidCommand(format!("automation '{automation_id}' did not run"))
+        })?;
+        Ok(Some(ScheduledRun { outcome, run }))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_plugin_triggered_automations(
+        &self,
+        alias: &str,
+        trigger: &str,
+        inputs_json: &str,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DueAutomation>> {
+        let subscription_key = planrs_automation::plugins::PluginTriggerSubscriptionKey {
+            alias: alias.to_owned(),
+            trigger: trigger.to_owned(),
+            inputs_json: inputs_json.to_owned(),
+        }
+        .encode();
+        let rows = sqlx::query(
+            "SELECT automation.document_id, automation.automation_id, automation.author_id, \
+                    automation.definition, \
+                    COALESCE(btrim(automation.definition->>'name'), '') AS name \
+             FROM document_automations automation \
+             JOIN documents document ON document.id = automation.document_id \
+             WHERE automation.plugin_trigger_subscriptions @> ARRAY[$1::text] \
+               AND document.deleted_at IS NULL \
+             ORDER BY automation.document_id, automation.automation_id \
+             LIMIT $2",
+        )
+        .bind(&subscription_key)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list plugin-triggered automations",
+        ))?;
+        let mut results = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let definition = column::<Json<Value>>(row, "definition")?.0;
+            results.push(DueAutomation {
+                document_id: DocumentId::from(column::<Uuid>(row, "document_id")?),
+                automation_id: column(row, "automation_id")?,
+                author_id: user_id_from_row(row, "author_id")?,
+                name: column(row, "name")?,
+                concurrency: planrs_automation::read_concurrency(&definition),
+            });
+        }
+        Ok(results)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_plugin_trigger_subscriptions(
+        &self,
+        alias: &str,
+    ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>> {
+        let prefix = format!("{alias}.%");
+        let rows = sqlx::query(
+            "SELECT DISTINCT sub \
+             FROM document_automations automation \
+             JOIN documents document ON document.id = automation.document_id \
+               AND document.deleted_at IS NULL, \
+             unnest(automation.plugin_trigger_subscriptions) AS sub \
+             WHERE EXISTS ( \
+                 SELECT 1 FROM unnest(automation.plugin_triggers) AS trig \
+                 WHERE trig LIKE $1 \
+             )",
+        )
+        .bind(&prefix)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list active plugin trigger subscriptions",
+        ))?;
+        let mut dedup = std::collections::BTreeSet::new();
+        for row in &rows {
+            let raw: String = column(row, "sub")?;
+            if let Some(key) =
+                planrs_automation::plugins::PluginTriggerSubscriptionKey::decode(&raw)
+                && key.alias == alias
+            {
+                dedup.insert(planrs_plugins::TriggerSubscription {
+                    trigger: key.trigger,
+                    inputs_json: key.inputs_json,
+                });
+            }
+        }
+        Ok(dedup.into_iter().collect())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn record_automation_run(
         &self,
         id: DocumentId,
@@ -1727,7 +1857,7 @@ impl DocumentRepository for PostgresRepository {
     ) -> RepositoryResult<Vec<AutomationSchedule>> {
         let rows = sqlx::query(
             "SELECT automation_id, every_minutes, next_run_at, schedule_error, anchor_at, \
-                    last_run_at, last_result \
+                    last_run_at, last_result, plugin_triggers \
              FROM document_automations WHERE document_id = $1 ORDER BY automation_id",
         )
         .bind(id.as_uuid())
@@ -1747,6 +1877,7 @@ impl DocumentRepository for PostgresRepository {
                     last_run_at: column(row, "last_run_at")?,
                     last_result: column::<Option<Json<Value>>>(row, "last_result")?
                         .map(|Json(value)| value),
+                    plugin_triggers: column(row, "plugin_triggers")?,
                 })
             })
             .collect()

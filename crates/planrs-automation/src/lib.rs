@@ -35,8 +35,8 @@ pub use model::{
 };
 pub use rules::{
     Lookup, MAX_RULES, TableColumn, checklist_handle, entry_field_handle, entry_handle, labels_of,
-    parse_with, property_handle, resolve, rewrite_ids, rule_values, table_cell_handle,
-    table_handle, table_row_handle,
+    parse_with, plugin_trigger_subscriptions, property_handle, resolve, rewrite_ids, rule_values,
+    table_cell_handle, table_handle, table_row_handle,
 };
 pub use run::{
     Answers, Failure, Fired, Outcome, Round, RuleRun, Write, fired, fired_in, fired_with, run,

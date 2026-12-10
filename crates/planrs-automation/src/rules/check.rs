@@ -174,12 +174,46 @@ pub(super) fn derive_function_scopes(
                 let shared_scope = first_scope
                     .filter(|target| list.iter().all(|s| s.scope.as_deref() == Some(*target)))
                     .map(str::to_owned);
+                let shared_payload = if list.iter().all(|s| s.trigger_payload.is_some()) {
+                    let mut common: Option<BTreeMap<String, Type>> = None;
+                    let mut all_records = true;
+                    for s in list {
+                        if let Some(Type::Record { fields }) = s.trigger_payload.as_ref() {
+                            match &mut common {
+                                None => common = Some(fields.clone()),
+                                Some(shared) => {
+                                    shared.retain(|k, ty| fields.get(k) == Some(ty));
+                                }
+                            }
+                        } else {
+                            all_records = false;
+                            break;
+                        }
+                    }
+                    Some(if all_records {
+                        common.map_or(Type::Dict, |fields| Type::Record { fields })
+                    } else {
+                        Type::Dict
+                    })
+                } else {
+                    None
+                };
+                let plugin_triggers = if shared_payload.is_some() {
+                    list.iter()
+                        .flat_map(|s| s.plugin_triggers.iter().cloned())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 ScopeRule {
                     scope: shared_scope,
                     schedule: list.iter().any(|s| s.schedule),
+                    server: list.iter().any(|s| s.is_server()),
                     zoned: list.iter().any(|s| s.zoned),
                     item: None,
                     formula: false,
+                    trigger_payload: shared_payload,
+                    plugin_triggers,
                 }
             }
         };
@@ -277,7 +311,15 @@ impl Checking<'_> {
         if within_limits(document).is_ok() {
             let generated = generate(document, item);
             if generated.problems_in(true).is_empty() {
-                let read = crate::dsl::read(&generated.rhai, env, expected, self.plugins, call);
+                let read = crate::dsl::read_rule_with_calls(
+                    &generated.rhai,
+                    env,
+                    expected,
+                    self.plugins,
+                    call,
+                    scope,
+                    item,
+                );
                 self.calls.extend(read.calls);
             }
         }
@@ -940,6 +982,8 @@ pub(crate) fn check_rules(
                         env: &checking.env,
                         page: &automation.page,
                         now: 0,
+                        plugins: Some(checking.plugins.catalog),
+                        lenient_plugins: checking.plugins.lenient,
                     },
                 );
                 checking.problems.extend(
@@ -978,7 +1022,7 @@ pub(crate) fn check_rules(
                             }
                         }
                     }
-                    Some(header.rule())
+                    Some(header.rule_with(checking.plugins))
                 } else {
                     None
                 }
@@ -1058,9 +1102,10 @@ pub(crate) fn check_rules(
         if scope.formula {
             formula_reads(rule, &mut checking.problems);
         }
-        // FR-AUTO-042 & FR-AUTO-242: a rule the server runs on a schedule reads
-        // and writes this page's values only, including inside invoked functions.
-        if scope.schedule
+        // FR-AUTO-042, FR-AUTO-242 & FR-AUTO-275: a rule the server runs on a
+        // schedule or plugin trigger reads and writes this page's values only,
+        // including inside invoked functions.
+        if scope.is_server()
             && rule_and_invoked_values(rule, &fn_map).iter().any(|value| {
                 let name = value_name(value);
                 (!automation.page.is_empty() && value.doc != automation.page)
@@ -1074,10 +1119,15 @@ pub(crate) fn check_rules(
                     })
             })
         {
+            let subject = if scope.schedule {
+                "a schedule"
+            } else {
+                "a plugin trigger"
+            };
             checking.problems.push(Problem::in_rule(
                 index,
                 Part::Header,
-                "a schedule can use only this page's own values, not another page's",
+                format!("{subject} can use only this page's own values, not another page's"),
             ));
         }
         let rule_written: BTreeSet<Location> = written

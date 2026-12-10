@@ -15,13 +15,19 @@
    *   default (FR-PLUGIN-064, FR-PLUGIN-087).
    */
   import { onMount } from 'svelte'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import TabList, { type TabItem } from '@/lib/components/common/TabList.svelte'
+  import SegmentedControl, {
+    type SegmentedOption,
+  } from '@/lib/components/forms/SegmentedControl.svelte'
   import PluginConfigDialog, { type ConfigTarget } from './PluginConfigDialog.svelte'
   import PluginDetailView from './PluginDetailView.svelte'
   import PluginInstalledCard from './PluginInstalledCard.svelte'
   import PluginStoreCard from './PluginStoreCard.svelte'
   import { FieldErrors } from './fieldErrors.svelte'
   import type { AvailableUpdate, Installation, StoreIndex, StorePlugin } from '@/lib/api/plugins'
+  import type { PluginsRoute, PluginsSubTab } from '@/lib/navigation/router'
   import {
     addIndex,
     capabilityLabel,
@@ -32,30 +38,50 @@
     pluginsState,
     removeIndex,
     removeInstallation,
+    restartBackground,
     setEnabled,
   } from '@/lib/app/plugins/plugins.svelte'
 
   interface Props {
     online?: boolean
+    /** Controlled Plugins sub-route synced with `#/settings/plugins/...` (FR-NAV-012). */
+    pluginsRoute?: PluginsRoute
+    onSelectPluginsRoute?: (route: PluginsRoute, options?: { replace?: boolean }) => void
+    /**
+     * When hosted inside `SettingsPage`, registers the detail view's back
+     * action on the page's single top-right back button instead of rendering
+     * a duplicate inline back button.
+     */
+    onDetailBack?: (back: { label: string; action: () => void } | null) => void
   }
 
-  let { online = true }: Props = $props()
+  let { online = true, pluginsRoute, onSelectPluginsRoute, onDetailBack }: Props = $props()
 
-  type SubTab = 'installed' | 'store' | 'sources'
+  type SubTab = PluginsSubTab
   type InstalledStatusFilter = 'all' | 'updates' | 'on' | 'off' | 'failed'
   type StoreInstallFilter = 'all' | 'not-installed' | 'installed' | 'updates'
 
-  const SUB_TABS: readonly SubTab[] = ['installed', 'store', 'sources']
-
   const uid = $props.id()
-  let activeTab = $state<SubTab>('installed')
-  let tabButtons = $state<Record<SubTab, HTMLButtonElement | null>>({
-    installed: null,
-    store: null,
-    sources: null,
-  })
-  /** The installation currently open on its dedicated detail page (FR-PLUGIN-064). */
-  let selectedInstallationId = $state<string | null>(null)
+  /** Fallback local route when `PluginsTab` is rendered standalone outside `SettingsPage`. */
+  let localRoute = $state<PluginsRoute>({ tab: 'installed' })
+  const currentRoute = $derived<PluginsRoute>(pluginsRoute ?? localRoute)
+  const activeTab = $derived<SubTab>(currentRoute.tab)
+  const selectedAlias = $derived<string | null>(
+    currentRoute.tab === 'installed' ? (currentRoute.alias ?? null) : null,
+  )
+  const detailSettingsOpen = $derived<boolean>(
+    currentRoute.tab === 'installed' ? Boolean(currentRoute.settings) : false,
+  )
+
+  function navigatePlugins(route: PluginsRoute, options?: { replace?: boolean }): void {
+    if (onSelectPluginsRoute) {
+      onSelectPluginsRoute(route, options)
+    } else {
+      localRoute = route
+    }
+  }
+
+  let tabList = $state<ReturnType<typeof TabList<SubTab>> | null>(null)
   let configTarget = $state<ConfigTarget | null>(null)
   /** The version chosen to install, by `<index id>/<plugin id>`. */
   let chosenVersion = $state<Record<string, string>>({})
@@ -80,10 +106,35 @@
   const takenAliases = $derived(pluginsState.installations.map((entry) => entry.alias))
 
   const selectedInstallation = $derived(
-    selectedInstallationId
-      ? (pluginsState.installations.find((entry) => entry.id === selectedInstallationId) ?? null)
+    selectedAlias
+      ? (pluginsState.installations.find((entry) => entry.alias === selectedAlias) ?? null)
       : null,
   )
+
+  // FR-NAV-012: canonicalize an unknown or removed deep-linked alias back to `#/settings/plugins`.
+  $effect(() => {
+    if (
+      selectedAlias !== null &&
+      !selectedInstallation &&
+      pluginsState.loaded &&
+      !pluginsState.loading
+    ) {
+      navigatePlugins({ tab: 'installed' }, { replace: true })
+    }
+  })
+
+  $effect(() => {
+    if (!onDetailBack) return
+    if (selectedAlias) {
+      onDetailBack({
+        label: 'Back to plugins',
+        action: () => navigatePlugins({ tab: 'installed' }),
+      })
+    } else {
+      onDetailBack(null)
+    }
+    return () => onDetailBack(null)
+  })
 
   const updatesByInstallation = $derived.by(() => {
     const map = new Map<string, AvailableUpdate>()
@@ -131,7 +182,13 @@
     if (entry.manifest.plugin.capabilities && entry.manifest.plugin.capabilities.length > 0) {
       return entry.manifest.plugin.capabilities
     }
-    return entry.functions.length > 0 ? ['automations'] : []
+    const inferred: string[] = []
+    if (entry.functions.length > 0 || entry.triggers.length > 0) {
+      inferred.push('automations')
+    }
+    if (entry.manifest.sandbox?.background) inferred.push('background')
+    if (entry.triggers.length > 0) inferred.push('triggers')
+    return inferred
   }
 
   const installedCapabilities = $derived.by(() => {
@@ -257,6 +314,91 @@
     filteredStore.reduce((sum, index) => sum + index.plugins.length, 0),
   )
 
+  const installedStatusOptions = $derived.by<SegmentedOption<InstalledStatusFilter>[]>(() => {
+    const opts: SegmentedOption<InstalledStatusFilter>[] = [
+      { value: 'all', label: 'All', count: pluginsState.installations.length },
+      {
+        value: 'updates',
+        label: 'Updates available',
+        count: pluginsState.updates.length,
+        icon: pluginsState.updates.length > 0 ? 'arrow-up-circle' : undefined,
+        accent: pluginsState.updates.length > 0,
+      },
+      { value: 'on', label: 'On', count: enabledCount },
+      { value: 'off', label: 'Off', count: disabledCount },
+    ]
+    if (failedCount > 0) {
+      opts.push({ value: 'failed', label: 'Failed', count: failedCount })
+    }
+    return opts
+  })
+
+  const installedCapabilityOptions = $derived<readonly SegmentedOption<string>[]>([
+    { value: 'all', label: 'All capabilities' },
+    ...installedCapabilities.map((cap) => ({ value: cap, label: capabilityLabel(cap) })),
+  ])
+
+  const storeInstallOptions = $derived<readonly SegmentedOption<StoreInstallFilter>[]>([
+    { value: 'all', label: 'All', count: totalStorePlugins },
+    { value: 'not-installed', label: 'Not installed', count: notInstalledStoreCount },
+    { value: 'installed', label: 'Installed', count: installedStoreCount },
+    {
+      value: 'updates',
+      label: 'Updates available',
+      count: storeUpdatePluginCount,
+      icon: storeUpdatePluginCount > 0 ? 'arrow-up-circle' : undefined,
+      accent: storeUpdatePluginCount > 0,
+    },
+  ])
+
+  const storeCapabilityOptions = $derived<readonly SegmentedOption<string>[]>([
+    { value: 'all', label: 'All capabilities' },
+    ...allCapabilities.map((cap) => ({ value: cap, label: capabilityLabel(cap) })),
+  ])
+
+  const pluginTabs = $derived.by<readonly TabItem<SubTab>[]>(() => [
+    {
+      value: 'installed',
+      label: 'Installed',
+      id: `${uid}-tab-installed`,
+      count: pluginsState.installations.length,
+      chips:
+        pluginsState.updates.length > 0
+          ? [
+              {
+                label: `${pluginsState.updates.length} ${pluginsState.updates.length === 1 ? 'update' : 'updates'}`,
+                tone: 'accent',
+                icon: 'arrow-up-circle',
+                tabular: true,
+              },
+            ]
+          : undefined,
+    },
+    {
+      value: 'store',
+      label: 'Store',
+      id: `${uid}-tab-store`,
+      count: totalStorePlugins,
+    },
+    {
+      value: 'sources',
+      label: 'Sources',
+      id: `${uid}-tab-sources`,
+      count: pluginsState.indexes.length,
+      chips:
+        sourceErrorCount > 0
+          ? [
+              {
+                label: `${sourceErrorCount} ${sourceErrorCount === 1 ? 'error' : 'errors'}`,
+                tone: 'bad',
+                title: 'Sources with errors',
+                tabular: true,
+              },
+            ]
+          : undefined,
+    },
+  ])
+
   const selectedStoreEntry = $derived.by(() => {
     const inst = selectedInstallation
     if (!inst || !pluginsState.store) return null
@@ -288,15 +430,15 @@
   }
 
   function selectTab(tab: SubTab, focus = false): void {
-    selectedInstallationId = null
-    activeTab = tab
-    const button = tabButtons[tab]
-    if (focus && button) button.focus()
-    button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    navigatePlugins({ tab })
+    if (focus) tabList?.focusTab(tab)
+  }
+
+  function openInstallationDetail(alias: string, settings = false): void {
+    navigatePlugins(settings ? { tab: 'installed', alias, settings: true } : { tab: 'installed', alias })
   }
 
   function showUpdatesOnly(): void {
-    selectedInstallationId = null
     installedQuery = ''
     installedCapability = 'all'
     installedStatusFilter = 'updates'
@@ -318,7 +460,7 @@
   function manageFromStore(plugin: StorePlugin): void {
     const matches = pluginsState.installations.filter((entry) => entry.plugin_id === plugin.id)
     if (matches.length === 1) {
-      selectedInstallationId = matches[0].id
+      openInstallationDetail(matches[0].alias)
       return
     }
     installedQuery = plugin.name
@@ -336,26 +478,9 @@
     }
   }
 
-  function onTabKeyDown(event: KeyboardEvent, current: SubTab): void {
-    const idx = SUB_TABS.indexOf(current)
-    if (event.key === 'ArrowRight') {
-      event.preventDefault()
-      selectTab(SUB_TABS[(idx + 1) % SUB_TABS.length], true)
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault()
-      selectTab(SUB_TABS[(idx - 1 + SUB_TABS.length) % SUB_TABS.length], true)
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      selectTab(SUB_TABS[0], true)
-    } else if (event.key === 'End') {
-      event.preventDefault()
-      selectTab(SUB_TABS[SUB_TABS.length - 1], true)
-    }
-  }
-
   /** Syncs tab selection when browser Find-in-Page reveals a `hidden="until-found"` panel. */
   function handleBeforeMatch(tab: SubTab): void {
-    activeTab = tab
+    navigatePlugins({ tab }, { replace: true })
   }
 
   async function submitIndex(event: SubmitEvent): Promise<void> {
@@ -444,13 +569,20 @@
         updateChecked={updateCheckedCleanly}
         busy={pluginsState.busy === selectedInstallation.id}
         {online}
+        secretKey={pluginsState.secretKey}
+        settingsOpen={detailSettingsOpen}
         storeEntry={selectedStoreEntry}
-        onBack={() => (selectedInstallationId = null)}
+        showBackButton={!onDetailBack}
+        onBack={() => navigatePlugins({ tab: 'installed' })}
         onToggle={(input) => void toggle(selectedInstallation, input)}
-        onEdit={() => (configTarget = { kind: 'edit', installation: selectedInstallation })}
+        onToggleSettings={(open) => openInstallationDetail(selectedInstallation.alias, open)}
+        onSavedSettings={(updated) => {
+          pluginsState.notice = `Saved ${updated.alias}'s settings.`
+        }}
         onReviewUpdate={() => {
           if (detailUpdate) openUpdate(selectedInstallation, detailUpdate)
         }}
+        onRestartBackground={() => void restartBackground(selectedInstallation)}
         onEmptyStorage={() => emptyStorage(selectedInstallation)}
         onRemove={() => removeInstallation(selectedInstallation)}
         onAddAlias={() => {
@@ -464,6 +596,8 @@
           }
         }}
       />
+    {:else if selectedAlias && (pluginsState.loading || !pluginsState.loaded)}
+      <p class="muted small" role="status">Loading plugin</p>
     {:else}
       <!-- FR-PLUGIN-087: always make update status explicit (checking, up to date, or available updates) -->
       {#if pluginsState.updates.length > 0}
@@ -518,11 +652,11 @@
                     v{update.current_version} → v{update.latest_version}
                   </span>
                   {#if update.key_mismatch}
-                    <span class="updates-item-tag" data-risk="blocked">Key mismatch</span>
+                    <Chip tone="bad" size="sm">Key mismatch</Chip>
                   {:else if update.host_unsupported}
-                    <span class="updates-item-tag" data-risk="blocked">Host unsupported</span>
+                    <Chip tone="bad" size="sm">Host unsupported</Chip>
                   {:else if update.major_bump || update.host_changed}
-                    <span class="updates-item-tag" data-risk="caution">Major / API change</span>
+                    <Chip tone="warn" size="sm">Major / API change</Chip>
                   {/if}
                 </span>
                 {#if pluginsState.updates.length > 1}
@@ -570,74 +704,15 @@
             {/if}
           </span>
         </div>
-      {:else if pluginsState.installations.length > 0 && updateCheckedCleanly}
-        <div class="update-status-strip" data-state="current">
-          <Icon name="check" size={14} />
-          <span class="small">
-            All installed plugins are up to date
-            {#if checkedTimeLabel}
-              <span class="muted"> · Checked {checkedTimeLabel}</span>
-            {/if}
-          </span>
-        </div>
       {/if}
 
-      <!-- Accessible single-row tablist (`tabs` guide): underline on ::after via aria-selected -->
-      <div class="plugin-tablist" role="tablist" aria-label="Plugin sections">
-        <button
-          bind:this={tabButtons.installed}
-          type="button"
-          id={`${uid}-tab-installed`}
-          role="tab"
-          aria-selected={activeTab === 'installed'}
-          tabindex={activeTab === 'installed' ? 0 : -1}
-          onclick={() => selectTab('installed')}
-          onkeydown={(event) => onTabKeyDown(event, 'installed')}
-        >
-          <span>Installed</span>
-          <span class="count-pill">{pluginsState.installations.length}</span>
-          {#if pluginsState.updates.length > 0}
-            <span class="update-count-pill">
-              <Icon name="arrow-up-circle" size={11} />
-              <span>
-                {pluginsState.updates.length}
-                {pluginsState.updates.length === 1 ? 'update' : 'updates'}
-              </span>
-            </span>
-          {/if}
-        </button>
-        <button
-          bind:this={tabButtons.store}
-          type="button"
-          id={`${uid}-tab-store`}
-          role="tab"
-          aria-selected={activeTab === 'store'}
-          tabindex={activeTab === 'store' ? 0 : -1}
-          onclick={() => selectTab('store')}
-          onkeydown={(event) => onTabKeyDown(event, 'store')}
-        >
-          <span>Store</span>
-          <span class="count-pill">{totalStorePlugins}</span>
-        </button>
-        <button
-          bind:this={tabButtons.sources}
-          type="button"
-          id={`${uid}-tab-sources`}
-          role="tab"
-          aria-selected={activeTab === 'sources'}
-          tabindex={activeTab === 'sources' ? 0 : -1}
-          onclick={() => selectTab('sources')}
-          onkeydown={(event) => onTabKeyDown(event, 'sources')}
-        >
-          <span>Sources</span>
-          <span class="count-pill">{pluginsState.indexes.length}</span>
-          {#if sourceErrorCount > 0}
-            <span class="error-count-pill" title="Sources with errors">
-              {sourceErrorCount} {sourceErrorCount === 1 ? 'error' : 'errors'}
-            </span>
-          {/if}
-        </button>
-      </div>
+      <TabList
+        bind:this={tabList}
+        value={activeTab}
+        items={pluginTabs}
+        ariaLabel="Plugin sections"
+        onchange={(tab) => selectTab(tab)}
+      />
 
       <!-- Gapless block wrapper keeps hidden="until-found" panels at 0px height without overlapping active panels -->
       <div class="plugin-panels">
@@ -695,85 +770,19 @@
                   />
                 </div>
                 <div class="filter-groups">
-                  <div
-                    class="filter-pill-group"
-                    role="group"
-                    aria-label="Filter installed plugins by status"
-                  >
-                    <button
-                      type="button"
-                      class="filter-pill"
-                      aria-pressed={installedStatusFilter === 'all'}
-                      onclick={() => (installedStatusFilter = 'all')}
-                    >
-                      All <span class="pill-count">{pluginsState.installations.length}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="filter-pill"
-                      class:accent-pill={pluginsState.updates.length > 0 &&
-                        installedStatusFilter !== 'updates'}
-                      aria-pressed={installedStatusFilter === 'updates'}
-                      onclick={() => (installedStatusFilter = 'updates')}
-                    >
-                      {#if pluginsState.updates.length > 0}
-                        <Icon name="arrow-up-circle" size={12} />
-                      {/if}
-                      Updates available
-                      <span class="pill-count">{pluginsState.updates.length}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="filter-pill"
-                      aria-pressed={installedStatusFilter === 'on'}
-                      onclick={() => (installedStatusFilter = 'on')}
-                    >
-                      On <span class="pill-count">{enabledCount}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="filter-pill"
-                      aria-pressed={installedStatusFilter === 'off'}
-                      onclick={() => (installedStatusFilter = 'off')}
-                    >
-                      Off <span class="pill-count">{disabledCount}</span>
-                    </button>
-                    {#if failedCount > 0}
-                      <button
-                        type="button"
-                        class="filter-pill"
-                        aria-pressed={installedStatusFilter === 'failed'}
-                        onclick={() => (installedStatusFilter = 'failed')}
-                      >
-                        Failed <span class="pill-count">{failedCount}</span>
-                      </button>
-                    {/if}
-                  </div>
-                  {#if installedCapabilities.length > 1}
-                    <div
-                      class="filter-pill-group"
-                      role="group"
-                      aria-label="Filter installed plugins by capability"
-                    >
-                      <button
-                        type="button"
-                        class="filter-pill"
-                        aria-pressed={installedCapability === 'all'}
-                        onclick={() => (installedCapability = 'all')}
-                      >
-                        All capabilities
-                      </button>
-                      {#each installedCapabilities as cap (cap)}
-                        <button
-                          type="button"
-                          class="filter-pill"
-                          aria-pressed={installedCapability === cap}
-                          onclick={() => (installedCapability = cap)}
-                        >
-                          {capabilityLabel(cap)}
-                        </button>
-                      {/each}
-                    </div>
+                  <SegmentedControl
+                    value={installedStatusFilter}
+                    options={installedStatusOptions}
+                    ariaLabel="Filter installed plugins by status"
+                    onchange={(next) => (installedStatusFilter = next)}
+                  />
+                  {#if pluginsState.installations.length > 1 && installedCapabilities.length > 1}
+                    <SegmentedControl
+                      value={installedCapability}
+                      options={installedCapabilityOptions}
+                      ariaLabel="Filter installed plugins by capability"
+                      onchange={(next) => (installedCapability = next)}
+                    />
                   {/if}
                 </div>
               </search>
@@ -803,9 +812,8 @@
                       updateChecked={updateCheckedCleanly}
                       busy={pluginsState.busy === installation.id}
                       {online}
-                      onOpenDetail={() => (selectedInstallationId = installation.id)}
+                      onOpenDetail={() => openInstallationDetail(installation.alias)}
                       onToggle={(input) => void toggle(installation, input)}
-                      onEdit={() => (configTarget = { kind: 'edit', installation })}
                       onReviewUpdate={() => {
                         if (update) openUpdate(installation, update)
                       }}
@@ -866,70 +874,19 @@
                   />
                 </div>
                 <div class="filter-groups">
-                  <div
-                    class="filter-pill-group"
-                    role="group"
-                    aria-label="Filter store plugins by install status"
-                  >
-                    <button
-                      type="button"
-                      class="filter-pill"
-                      aria-pressed={storeInstallFilter === 'all'}
-                      onclick={() => (storeInstallFilter = 'all')}
-                    >
-                      All <span class="pill-count">{totalStorePlugins}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="filter-pill"
-                      aria-pressed={storeInstallFilter === 'not-installed'}
-                      onclick={() => (storeInstallFilter = 'not-installed')}
-                    >
-                      Not installed <span class="pill-count">{notInstalledStoreCount}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="filter-pill"
-                      aria-pressed={storeInstallFilter === 'installed'}
-                      onclick={() => (storeInstallFilter = 'installed')}
-                    >
-                      Installed <span class="pill-count">{installedStoreCount}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="filter-pill"
-                      class:accent-pill={storeUpdatePluginCount > 0 &&
-                        storeInstallFilter !== 'updates'}
-                      aria-pressed={storeInstallFilter === 'updates'}
-                      onclick={() => (storeInstallFilter = 'updates')}
-                    >
-                      {#if storeUpdatePluginCount > 0}
-                        <Icon name="arrow-up-circle" size={12} />
-                      {/if}
-                      Updates available <span class="pill-count">{storeUpdatePluginCount}</span>
-                    </button>
-                  </div>
+                  <SegmentedControl
+                    value={storeInstallFilter}
+                    options={storeInstallOptions}
+                    ariaLabel="Filter store plugins by install status"
+                    onchange={(next) => (storeInstallFilter = next)}
+                  />
                   {#if allCapabilities.length > 1}
-                    <div class="filter-pill-group" role="group" aria-label="Filter by capability">
-                      <button
-                        type="button"
-                        class="filter-pill"
-                        aria-pressed={selectedCapability === 'all'}
-                        onclick={() => (selectedCapability = 'all')}
-                      >
-                        All capabilities
-                      </button>
-                      {#each allCapabilities as cap (cap)}
-                        <button
-                          type="button"
-                          class="filter-pill"
-                          aria-pressed={selectedCapability === cap}
-                          onclick={() => (selectedCapability = cap)}
-                        >
-                          {capabilityLabel(cap)}
-                        </button>
-                      {/each}
-                    </div>
+                    <SegmentedControl
+                      value={selectedCapability}
+                      options={storeCapabilityOptions}
+                      ariaLabel="Filter by capability"
+                      onchange={(next) => (selectedCapability = next)}
+                    />
                   {/if}
                 </div>
               </search>
@@ -1077,10 +1034,10 @@
                         <div class="source-row-title">
                           <strong>{index.name || index.url}</strong>
                           {#if loadedIndex && !loadedIndex.error}
-                            <span class="count-pill">
+                            <Chip size="sm" tabular>
                               {loadedIndex.plugins.length}
                               {loadedIndex.plugins.length === 1 ? 'plugin' : 'plugins'}
-                            </span>
+                            </Chip>
                           {/if}
                         </div>
                         {#if index.name}
@@ -1174,15 +1131,9 @@
     color: var(--muted);
   }
 
-  .update-status-strip[data-state='current'] {
-    border-color: color-mix(in oklab, var(--ok, #16794b) 30%, var(--border));
-    background: color-mix(in oklab, var(--ok, #16794b) 7%, var(--page));
-    color: var(--ok, #16794b);
-  }
-
   .update-status-strip[data-state='partial'] {
-    border-color: color-mix(in oklab, var(--warn, #b45309) 45%, var(--border));
-    background: color-mix(in oklab, var(--warn, #b45309) 8%, var(--page));
+    border-color: color-mix(in oklab, var(--warn) 45%, var(--border));
+    background: var(--warn-bg);
     color: var(--text);
   }
 
@@ -1197,13 +1148,13 @@
   }
 
   .updates-summary-banner[data-risk='caution'] {
-    border-color: color-mix(in oklab, var(--warn, #b45309) 55%, var(--border));
-    background: color-mix(in oklab, var(--warn, #b45309) 10%, var(--page));
+    border-color: color-mix(in oklab, var(--warn) 50%, var(--border));
+    background: var(--warn-bg);
   }
 
   .updates-summary-banner[data-risk='blocked'] {
-    border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
-    background: color-mix(in oklab, var(--bad) 10%, var(--page));
+    border-color: color-mix(in oklab, var(--bad) 50%, var(--border));
+    background: var(--bad-bg);
   }
 
   .updates-summary-head {
@@ -1257,94 +1208,6 @@
     border-radius: 4px;
     background: var(--page);
     border: 1px solid var(--border);
-  }
-
-  .updates-item-tag {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.06rem 0.4rem;
-    border-radius: 999px;
-    font-size: 0.7rem;
-    font-weight: 600;
-  }
-
-  .updates-item-tag[data-risk='caution'] {
-    background: color-mix(in oklab, var(--warn, #b45309) 18%, var(--page));
-    color: var(--warn, #b45309);
-  }
-
-  .updates-item-tag[data-risk='blocked'] {
-    background: color-mix(in oklab, var(--bad) 18%, var(--page));
-    color: var(--bad);
-  }
-
-  /* Single-row accessible tablist (`tabs` guide): selected indicator via ::after border */
-  .plugin-tablist {
-    display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    gap: 0.25rem;
-    border-block-end: 1px solid var(--border);
-  }
-
-  .plugin-tablist [role='tab'] {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex: none;
-    padding: 0.6rem 0.85rem;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    font-size: var(--text-sm, 0.875rem);
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .plugin-tablist [role='tab']:hover {
-    color: var(--text);
-  }
-
-  .plugin-tablist [role='tab']:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
-
-  .plugin-tablist [role='tab'][aria-selected='true'] {
-    color: var(--accent);
-  }
-
-  .plugin-tablist [role='tab'][aria-selected='true']::after {
-    content: '';
-    position: absolute;
-    inset: auto 0 0;
-    border-block-end: 2.5px solid var(--accent);
-  }
-
-  .update-count-pill,
-  .error-count-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.22rem;
-    padding: 0.05rem 0.42rem;
-    border-radius: 999px;
-    font-size: 0.7rem;
-    font-weight: 700;
-    line-height: 1.4;
-  }
-
-  .update-count-pill {
-    background: var(--accent);
-    color: #fff;
-  }
-
-  .error-count-pill {
-    background: var(--bad);
-    color: #fff;
   }
 
   /* `tabs` + `search-hidden-content` guides: avoid gap between hidden="until-found" panels
@@ -1426,6 +1289,11 @@
     border-radius: var(--radius-md, 8px);
     background: var(--page);
     color: var(--muted);
+    transition: border-color 120ms ease;
+  }
+
+  .search-input-wrap:hover:not(:focus-within) {
+    border-color: var(--border-strong);
   }
 
   .search-input-wrap:focus-within {
@@ -1453,50 +1321,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem 0.9rem;
-  }
-
-  .filter-pill-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem;
-  }
-
-  .filter-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    padding: 0.24rem 0.62rem;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--page);
-    color: var(--muted);
-    font: inherit;
-    font-size: 0.78rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .filter-pill:hover {
-    color: var(--text);
-    border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
-  }
-
-  .filter-pill.accent-pill {
-    border-color: color-mix(in oklab, var(--accent) 55%, var(--border));
-    color: var(--accent);
-    background: color-mix(in oklab, var(--accent) 8%, var(--page));
-  }
-
-  .filter-pill[aria-pressed='true'] {
-    background: color-mix(in oklab, var(--accent) 14%, var(--page));
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  .pill-count {
-    font-size: 0.72rem;
-    opacity: 0.8;
+    gap: 0.5rem 0.75rem;
   }
 
   .filter-empty-state {
@@ -1639,5 +1464,11 @@
 
   .danger-text {
     color: var(--bad);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .search-input-wrap {
+      transition: none;
+    }
   }
 </style>

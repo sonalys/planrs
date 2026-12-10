@@ -50,6 +50,7 @@ import {
   nodeHasUpstreamFlowRoot,
   operatorSpec,
   referenceWriteActionKind,
+  resolvePluginTriggerPayload,
   resolvePortExpectedType,
   resolvePortOutputType,
   resolveSlotValueType,
@@ -68,12 +69,18 @@ import { compileFlowWithMap } from './flowCompile'
 import { computeNodePorts } from './flowLayout'
 import {
   collectDirectConsumedRefs,
+  invalidTriggerInputReason,
   upstreamTriggerSpecificRefs,
 } from './flowGraphMutations'
 
 // ---------------------------------------------------------------------------
 // Graph Diagnostics, Cycle Detection, Calm Onboarding & Node Problem Mapping
 // ---------------------------------------------------------------------------
+
+function isHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim()
+  return trimmed.startsWith('https://') || trimmed.startsWith('http://')
+}
 
 function isSlotComplete(
   slot: SlotValue,
@@ -90,6 +97,8 @@ function isSlotComplete(
         case 'boolean':
         case 'string':
           return true
+        case 'url':
+          return isHttpUrl(String(slot.value))
         case 'integer':
         case 'float':
           return typeof slot.value === 'number'
@@ -752,6 +761,96 @@ export function graphProblems(
           incomplete: true,
           message: 'Pick a trigger event or schedule',
         })
+      } else if (
+        graph.mode === 'rules' &&
+        node.events.length === 1 &&
+        node.events[0].kind === 'plugin_trigger'
+      ) {
+        const ev = node.events[0]
+        const ruleIdx = Math.max(
+          0,
+          ruleNodeMap.findIndex((r) => r.triggerIds.includes(node.id)),
+        )
+        if (!ev.pluginAlias.trim() || !ev.triggerName.trim()) {
+          problems.push({
+            part: 'header',
+            rule: ruleIdx,
+            nodeId: node.id,
+            incomplete: true,
+            message: 'Pick a plugin trigger',
+          })
+        } else {
+          // FR-AUTO-280: validate parameterized plugin trigger inputs (`arg:0..N`).
+          const info = resolvePluginTriggerPayload(node, catalog)
+          const params = info?.trigger.params ?? []
+          for (let i = 0; i < params.length; i += 1) {
+            const param = params[i]
+            const portId = `arg:${i}`
+            const wiredEdge = incomingDataEdge(graph, node.id, portId)
+            if (wiredEdge) {
+              const badReason = invalidTriggerInputReason(
+                graph,
+                wiredEdge.fromNodeId,
+              )
+              if (badReason) {
+                problems.push({
+                  part: 'header',
+                  rule: ruleIdx,
+                  nodeId: node.id,
+                  live: true,
+                  incomplete: false,
+                  message: badReason,
+                })
+                continue
+              }
+              const srcNode = graph.nodes[wiredEdge.fromNodeId]
+              if (srcNode && values) {
+                const srcType = resolvePortOutputType(
+                  srcNode,
+                  wiredEdge.fromPortId,
+                  graph,
+                  values,
+                  catalog,
+                )
+                if (srcType && !isTypeCompatible(srcType, param.type)) {
+                  problems.push({
+                    part: 'header',
+                    rule: ruleIdx,
+                    nodeId: node.id,
+                    live: true,
+                    incomplete: false,
+                    message: `Type mismatch: ${param.name} expects ${flowTypeLabel(param.type)}, got ${flowTypeLabel(srcType)}`,
+                  })
+                }
+              }
+            } else {
+              const slot = ev.args?.[i] ?? { kind: 'empty' as const }
+              if (
+                slot.kind === 'literal' &&
+                slot.valueType === 'url' &&
+                String(slot.value).trim() !== '' &&
+                !isHttpUrl(String(slot.value))
+              ) {
+                problems.push({
+                  part: 'header',
+                  rule: ruleIdx,
+                  nodeId: node.id,
+                  live: true,
+                  incomplete: false,
+                  message: `${ev.pluginAlias}.${ev.triggerName}: "${param.name}" must start with http:// or https://`,
+                })
+              } else if (!isSlotComplete(slot, graph)) {
+                problems.push({
+                  part: 'header',
+                  rule: ruleIdx,
+                  nodeId: node.id,
+                  incomplete: true,
+                  message: `${ev.pluginAlias}.${ev.triggerName}: connect or enter "${param.name}"`,
+                })
+              }
+            }
+          }
+        }
       }
       continue
     }
@@ -837,7 +936,20 @@ export function graphProblems(
         continue
       }
       const effSlot = effectiveValueSourceSlot(graph, node)
-      if (!isSlotComplete(effSlot, graph)) {
+      if (
+        effSlot.kind === 'literal' &&
+        effSlot.valueType === 'url' &&
+        String(effSlot.value).trim() !== '' &&
+        !isHttpUrl(String(effSlot.value))
+      ) {
+        problems.push({
+          part: 'definition',
+          nodeId: node.id,
+          live: true,
+          incomplete: false,
+          message: 'URL value must start with http:// or https://',
+        })
+      } else if (!isSlotComplete(effSlot, graph)) {
         problems.push({
           part: 'definition',
           nodeId: node.id,
@@ -845,7 +957,9 @@ export function graphProblems(
           message:
             effSlot.kind === 'record'
               ? 'Object value: fill or connect at least one field'
-              : 'Enter a value',
+              : effSlot.kind === 'literal' && effSlot.valueType === 'url'
+                ? 'Enter a URL (http:// or https://)'
+                : 'Enter a value',
         })
       }
       continue
@@ -1485,6 +1599,37 @@ export function graphProblems(
                 'Trigger-specific outputs can only read the watched trigger value',
             })
           }
+        }
+      }
+
+      // FR-AUTO-279: Plugin trigger payload refs can only be consumed downstream of that trigger.
+      const payloadRefs = collectDirectConsumedRefs(graph, node).filter(
+        (ref): ref is Extract<ValueRef, { kind: 'trigger_payload' }> =>
+          ref.kind === 'trigger_payload',
+      )
+      if (payloadRefs.length > 0) {
+        const triggers = upstreamTriggerIds(graph, node.id)
+        const invalidPayload = payloadRefs.some(
+          (ref) =>
+            !ref.nodeId ||
+            triggers.length === 0 ||
+            triggers.some((tid) => tid !== ref.nodeId),
+        )
+        if (invalidPayload) {
+          problems.push({
+            part:
+              node.kind === 'condition'
+                ? 'condition'
+                : node.kind === 'transform' || isLoopContainerNode(node)
+                  ? 'definition'
+                  : 'action',
+            index: 0,
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message:
+              'Trigger payload can only be read downstream of its plugin trigger',
+          })
         }
       }
     }

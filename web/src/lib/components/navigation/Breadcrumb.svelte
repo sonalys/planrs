@@ -465,12 +465,19 @@
     font: inherit;
     white-space: nowrap;
     cursor: pointer;
+    transition: color 120ms ease;
   }
 
   .breadcrumb-link .breadcrumb-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .breadcrumb-link:hover,
+  .breadcrumb-link:focus-visible {
+    color: var(--accent);
+    filter: none;
   }
 
   .breadcrumb-link:hover .breadcrumb-label {
@@ -615,5 +622,12 @@
     margin: 4px 8px 8px;
     color: var(--muted);
     font-size: 12px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .breadcrumb-link,
+    .breadcrumb-menu-trigger :global(svg) {
+      transition: none;
+    }
   }
 </style>

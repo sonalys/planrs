@@ -13,9 +13,10 @@ use super::{PostgresRepository, column};
 use crate::ports::{
     error::{RepositoryError, RepositoryResult},
     plugins::{
-        DisabledReason, Installation, InstallationState, LogQuery, NewLogLine, PluginIndexRecord,
-        PluginRepository, SecretChange, StorageChange, StoredLoadError, StoredLogLine,
-        level_from_text, level_text, levels_from, source_from_text, source_text,
+        BackgroundStateRecord, BackgroundStatus, DisabledReason, Installation, InstallationState,
+        LogQuery, NewLogLine, PluginIndexRecord, PluginRepository, SecretChange, StorageChange,
+        StoredLoadError, StoredLogLine, level_from_text, level_text, levels_from, source_from_text,
+        source_text,
     },
 };
 
@@ -25,7 +26,7 @@ macro_rules! select_installations {
     ($rest:literal) => {
         concat!(
             "SELECT i.id, i.alias, i.index_id, i.plugin_id, i.version, i.artifact_sha256, \
-                i.public_key, i.manifest, i.functions, i.settings, i.grants, i.limits, \
+                i.public_key, i.manifest, i.functions, i.triggers, i.settings, i.grants, i.limits, \
                 i.enabled, i.disabled_reason, i.load_error, i.revision, i.created_by, \
                 i.created_at, i.updated_at, \
                 ARRAY(SELECT s.key FROM plugin_secrets s \
@@ -96,6 +97,7 @@ fn installation_from_row(row: &PgRow) -> RepositoryResult<Installation> {
         public_key: column(row, "public_key")?,
         manifest: json_column(row, "manifest")?,
         functions: json_column(row, "functions")?,
+        triggers: json_column(row, "triggers")?,
         settings: json_column(row, "settings")?,
         grants: json_column(row, "grants")?,
         limits: json_column(row, "limits")?,
@@ -108,6 +110,30 @@ fn installation_from_row(row: &PgRow) -> RepositoryResult<Installation> {
         updated_at: column(row, "updated_at")?,
         secret_keys: column(row, "secret_keys")?,
         storage_used,
+    })
+}
+
+fn background_state_from_row(row: &PgRow) -> RepositoryResult<BackgroundStateRecord> {
+    let status_text = column::<String>(row, "status")?;
+    let status = BackgroundStatus::parse(&status_text).ok_or_else(|| {
+        RepositoryError::corrupt::<String>("A stored plugin background status is invalid")(
+            status_text,
+        )
+    })?;
+    let events_emitted = u64::try_from(column::<i64>(row, "events_emitted")?).unwrap_or(0);
+    let restarts = u32::try_from(column::<i32>(row, "restarts")?).unwrap_or(0);
+    Ok(BackgroundStateRecord {
+        installation_id: column(row, "installation_id")?,
+        owner_id: column(row, "owner_id")?,
+        lease_until: column(row, "lease_until")?,
+        status,
+        started_at: column(row, "started_at")?,
+        last_heartbeat_at: column(row, "last_heartbeat_at")?,
+        last_event_at: column(row, "last_event_at")?,
+        events_emitted,
+        restarts,
+        last_error: column(row, "last_error")?,
+        updated_at: column(row, "updated_at")?,
     })
 }
 
@@ -299,10 +325,10 @@ impl PluginRepository for PostgresRepository {
         sqlx::query(
             "INSERT INTO plugin_installations \
                 (id, alias, index_id, plugin_id, version, artifact_sha256, public_key, manifest, \
-                 functions, settings, grants, limits, enabled, disabled_reason, load_error, \
-                 revision, created_by, created_at, updated_at) \
+                 functions, triggers, settings, grants, limits, enabled, disabled_reason, \
+                 load_error, revision, created_by, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
-                     $17, $18, $19)",
+                     $17, $18, $19, $20)",
         )
         .bind(installation.id)
         .bind(&installation.alias)
@@ -313,6 +339,7 @@ impl PluginRepository for PostgresRepository {
         .bind(&installation.public_key)
         .bind(to_json(&installation.manifest)?)
         .bind(to_json(&installation.functions)?)
+        .bind(to_json(&installation.triggers)?)
         .bind(to_json(&installation.settings)?)
         .bind(to_json(&installation.grants)?)
         .bind(to_json(&installation.limits)?)
@@ -431,8 +458,8 @@ impl PluginRepository for PostgresRepository {
         ))?;
         let done = sqlx::query(
             "UPDATE plugin_installations SET index_id = $2, version = $3, artifact_sha256 = $4, \
-                manifest = $5, functions = $6, settings = $7, grants = $8, limits = $9, \
-                enabled = $10, disabled_reason = $11, load_error = $12, \
+                manifest = $5, functions = $6, triggers = $7, settings = $8, grants = $9, \
+                limits = $10, enabled = $11, disabled_reason = $12, load_error = $13, \
                 revision = revision + 1, updated_at = now() \
              WHERE id = $1",
         )
@@ -442,6 +469,7 @@ impl PluginRepository for PostgresRepository {
         .bind(&installation.sha256)
         .bind(to_json(&installation.manifest)?)
         .bind(to_json(&installation.functions)?)
+        .bind(to_json(&installation.triggers)?)
         .bind(to_json(&installation.settings)?)
         .bind(to_json(&installation.grants)?)
         .bind(to_json(&installation.limits)?)
@@ -588,6 +616,220 @@ impl PluginRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn bump_revision(&self, id: Uuid) -> RepositoryResult<bool> {
+        let done = sqlx::query(
+            "UPDATE plugin_installations SET revision = revision + 1, updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to raise a plugin installation's revision",
+        ))?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_background_state(
+        &self,
+        id: Uuid,
+    ) -> RepositoryResult<Option<BackgroundStateRecord>> {
+        let row = sqlx::query(
+            "SELECT installation_id, owner_id, lease_until, status, started_at, \
+                    last_heartbeat_at, last_event_at, events_emitted, restarts, last_error, \
+                    updated_at \
+             FROM plugin_background_state WHERE installation_id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to read a plugin background state",
+        ))?;
+        row.as_ref().map(background_state_from_row).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_background_states(&self) -> RepositoryResult<Vec<BackgroundStateRecord>> {
+        let rows = sqlx::query(
+            "SELECT installation_id, owner_id, lease_until, status, started_at, \
+                    last_heartbeat_at, last_event_at, events_emitted, restarts, last_error, \
+                    updated_at \
+             FROM plugin_background_state",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list plugin background states",
+        ))?;
+        rows.iter().map(background_state_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn claim_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+    ) -> RepositoryResult<bool> {
+        let done = sqlx::query(
+            "INSERT INTO plugin_background_state \
+                (installation_id, owner_id, lease_until, status, started_at, last_heartbeat_at, \
+                 updated_at) \
+             VALUES ($1, $2, $4, 'running', $3, $3, $3) \
+             ON CONFLICT (installation_id) DO UPDATE SET \
+                owner_id = $2, \
+                lease_until = $4, \
+                status = 'running', \
+                started_at = $3, \
+                last_heartbeat_at = $3, \
+                updated_at = $3 \
+             WHERE plugin_background_state.owner_id IS NULL \
+                OR plugin_background_state.owner_id = $2 \
+                OR plugin_background_state.lease_until IS NULL \
+                OR plugin_background_state.lease_until <= $3",
+        )
+        .bind(installation_id)
+        .bind(owner_id)
+        .bind(now)
+        .bind(lease_until)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to claim a plugin background lease",
+        ))?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn renew_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+    ) -> RepositoryResult<bool> {
+        let done = sqlx::query(
+            "UPDATE plugin_background_state \
+             SET lease_until = $4, last_heartbeat_at = $3, updated_at = $3 \
+             WHERE installation_id = $1 AND owner_id = $2",
+        )
+        .bind(installation_id)
+        .bind(owner_id)
+        .bind(now)
+        .bind(lease_until)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to renew a plugin background lease",
+        ))?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn release_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        status: BackgroundStatus,
+        restarts: Option<u32>,
+        last_error: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()> {
+        let restarts = restarts.map(|count| i32::try_from(count).unwrap_or(i32::MAX));
+        sqlx::query(
+            "UPDATE plugin_background_state \
+             SET owner_id = NULL, lease_until = NULL, status = $3, \
+                 restarts = COALESCE($4, restarts), last_error = $5, updated_at = $6 \
+             WHERE installation_id = $1 AND owner_id = $2",
+        )
+        .bind(installation_id)
+        .bind(owner_id)
+        .bind(status.as_str())
+        .bind(restarts)
+        .bind(last_error)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to release a plugin background lease",
+        ))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn record_background_event(
+        &self,
+        installation_id: Uuid,
+        at: DateTime<Utc>,
+    ) -> RepositoryResult<()> {
+        sqlx::query(
+            "UPDATE plugin_background_state \
+             SET last_event_at = $2, events_emitted = events_emitted + 1, updated_at = $2 \
+             WHERE installation_id = $1",
+        )
+        .bind(installation_id)
+        .bind(at)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to record a plugin background event",
+        ))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn mark_background_healthy(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()> {
+        sqlx::query(
+            "UPDATE plugin_background_state \
+             SET restarts = 0, last_error = NULL, updated_at = $3 \
+             WHERE installation_id = $1 AND owner_id = $2",
+        )
+        .bind(installation_id)
+        .bind(owner_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to mark a plugin background activity healthy",
+        ))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn reset_background_state(
+        &self,
+        installation_id: Uuid,
+        status: BackgroundStatus,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()> {
+        sqlx::query(
+            "UPDATE plugin_background_state \
+             SET restarts = 0, last_error = NULL, \
+                 status = CASE WHEN owner_id IS NULL OR lease_until IS NULL OR lease_until <= $3 \
+                               THEN $2 ELSE status END, \
+                 updated_at = $3 \
+             WHERE installation_id = $1",
+        )
+        .bind(installation_id)
+        .bind(status.as_str())
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to reset a plugin background state",
+        ))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn storage(&self, id: Uuid) -> RepositoryResult<BTreeMap<String, Vec<u8>>> {
         let rows = sqlx::query("SELECT key, value FROM plugin_storage WHERE installation_id = $1")
             .bind(id)
@@ -597,6 +839,29 @@ impl PluginRepository for PostgresRepository {
         rows.iter()
             .map(|row| Ok((column(row, "key")?, column(row, "value")?)))
             .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn storage_get(&self, id: Uuid, key: &str) -> RepositoryResult<Option<Vec<u8>>> {
+        let row =
+            sqlx::query("SELECT value FROM plugin_storage WHERE installation_id = $1 AND key = $2")
+                .bind(id)
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(RepositoryError::storage("Failed to read a plugin's store"))?;
+        row.as_ref().map(|row| column(row, "value")).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn storage_keys(&self, id: Uuid) -> RepositoryResult<Vec<String>> {
+        let rows =
+            sqlx::query("SELECT key FROM plugin_storage WHERE installation_id = $1 ORDER BY key")
+                .bind(id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(RepositoryError::storage("Failed to read a plugin's store"))?;
+        rows.iter().map(|row| column(row, "key")).collect()
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -654,7 +919,7 @@ impl PluginRepository for PostgresRepository {
         ))?
         .try_get("used")
         .map_err(RepositoryError::corrupt("Failed to decode a stored column"))?;
-        if u64::try_from(used).unwrap_or(u64::MAX) > quota {
+        if !change.set.is_empty() && u64::try_from(used).unwrap_or(u64::MAX) > quota {
             // Dropping the transaction rolls every write back.
             return Err(RepositoryError::PluginStorageFull);
         }

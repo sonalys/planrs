@@ -22,6 +22,7 @@ import {
   flowTypeLabel,
   isLoopContainerNode,
   isLoopReadOnly,
+  isTriggerSpecificRef,
   isTypeCompatible,
   listBlockFromRef,
   type LiteralValueType,
@@ -34,6 +35,7 @@ import {
   resolveLoopItemType,
   resolveMapInputType,
   resolveMapListOutputType,
+  resolvePluginTriggerPayload,
   resolvePortExpectedType,
   resolveTransformOutputType,
   resolveValueRefType,
@@ -43,13 +45,18 @@ import {
   transformFieldOutputs,
   type TransformNode,
   type TriggerNode,
+  triggerPayloadFieldOutputs,
   triggerScopeOf,
   upstreamTriggerIds,
   type ValueRef,
   valueRefToRuleTarget,
 } from './flowCatalog'
 import { computeNodePorts } from './flowLayout'
-import { canAddNodeKind, canConnectPorts } from './flowGraphMutations'
+import {
+  canAddNodeKind,
+  canConnectPorts,
+  invalidTriggerInputReason,
+} from './flowGraphMutations'
 import type { DroppableStep } from './flowGraphWireDrop'
 
 // ---------------------------------------------------------------------------
@@ -138,6 +145,70 @@ export function availableDataPills(
         typeLabel: flowTypeLabel(ofType),
         ref: { kind: 'page_value', attrs, of },
         sourceNodeId: triggerNodeId,
+      })
+    }
+  }
+
+  // 1b. Plugin trigger payload outputs (`FR-AUTO-278`, `FR-AUTO-279`):
+  //     Available only downstream of that plugin trigger (or on an unconnected draft
+  //     node when the entire canvas has strictly 1 Trigger which is a plugin trigger).
+  let pluginTriggerNode: TriggerNode | null = null
+  if (graph.mode === 'rules') {
+    if (reached.length === 1) {
+      const candidate = graph.nodes[reached[0]]
+      if (
+        candidate?.kind === 'trigger' &&
+        candidate.events.length === 1 &&
+        candidate.events[0].kind === 'plugin_trigger'
+      ) {
+        pluginTriggerNode = candidate
+      }
+    } else if (reached.length === 0) {
+      const allTriggers = Object.values(graph.nodes).filter(
+        (n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId,
+      )
+      if (
+        allTriggers.length === 1 &&
+        allTriggers[0].events.length === 1 &&
+        allTriggers[0].events[0].kind === 'plugin_trigger'
+      ) {
+        pluginTriggerNode = allTriggers[0]
+      }
+    }
+  }
+  if (pluginTriggerNode) {
+    const info = resolvePluginTriggerPayload(pluginTriggerNode, catalog)
+    const ev = pluginTriggerNode.events[0]
+    const trigLabel =
+      ev.kind === 'plugin_trigger'
+        ? `${ev.pluginAlias}.${ev.triggerName}`
+        : 'Plugin trigger'
+    const payloadType = info?.trigger.payload ?? { type: 'any' as const }
+    pills.push({
+      id: `trigger:payload:${pluginTriggerNode.id}`,
+      label: 'trigger',
+      group: 'trigger',
+      detail: `${trigLabel} event payload`,
+      type: payloadType,
+      typeLabel: flowTypeLabel(payloadType),
+      ref: { kind: 'trigger_payload', nodeId: pluginTriggerNode.id },
+      sourceNodeId: pluginTriggerNode.id,
+    })
+    for (const fo of triggerPayloadFieldOutputs(pluginTriggerNode, catalog)) {
+      const fieldName = fo.portId.slice('field_out:'.length)
+      pills.push({
+        id: `trigger:payload:${pluginTriggerNode.id}:${fieldName}`,
+        label: `trigger.${fieldName}`,
+        group: 'trigger',
+        detail: info?.trigger.fields?.[fieldName] || `${trigLabel} payload field`,
+        type: fo.type,
+        typeLabel: flowTypeLabel(fo.type),
+        ref: {
+          kind: 'trigger_payload',
+          nodeId: pluginTriggerNode.id,
+          field: fieldName,
+        },
+        sourceNodeId: pluginTriggerNode.id,
       })
     }
   }
@@ -593,6 +664,17 @@ function defaultLiteralSpecForType(ty: DslType | null): {
         label: 'string',
         aliases: 'string text',
       }
+    case 'url':
+      return {
+        slot: {
+          kind: 'literal',
+          valueType: 'url' as LiteralValueType,
+          value: '',
+        },
+        typeName: 'url',
+        label: 'url',
+        aliases: 'url link http https website endpoint',
+      }
     default:
       return null
   }
@@ -675,6 +757,26 @@ export function compatibleDataPillsForPort(
           },
         ) !== null
       )
+    }
+
+    // FR-AUTO-280: Parameterized plugin trigger inputs accept only pure own-page values (no clock, trigger, call results, change funcs, or other-page refs).
+    if (targetNode.kind === 'trigger' && /^arg:\d+$/.test(portId)) {
+      if (
+        pill.group === 'time' ||
+        pill.ref.kind === 'clock' ||
+        pill.ref.kind === 'trigger_payload' ||
+        pill.ref.kind === 'call_result' ||
+        isTriggerSpecificRef(pill.ref) ||
+        (pill.ref.kind === 'page_value' && Boolean(pill.ref.attrs.document))
+      ) {
+        return false
+      }
+      if (
+        pill.ref.kind === 'transform_output' &&
+        invalidTriggerInputReason(graph, pill.ref.nodeId) !== null
+      ) {
+        return false
+      }
     }
 
     // Never suggest `today` / `now` on Set Value or Add to List unless the target expects a date/time
@@ -765,7 +867,7 @@ export function compatibleDataPillsForPort(
  * Returns ONLY inline block creation options whose resulting output fits
  * `(nodeId, portId)` (`FR-AUTO-233`, `FR-AUTO-251`). Never falls back to a
  * `text` constant for non-text types such as `place` (`coordinates`), `dict`,
- * `record`, `list`, `reference`, `url`, `color`, or `duration`.
+ * `record`, `list`, `reference`, `color`, or `duration`.
  */
 export function valueCreateOptionsForPort(
   graph: FlowGraph,

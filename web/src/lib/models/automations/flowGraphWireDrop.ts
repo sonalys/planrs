@@ -36,6 +36,7 @@ import {
   addNode,
   canAddNodeKind,
   connectPorts,
+  invalidTriggerInputReason,
   updateNode,
 } from './flowGraphMutations'
 
@@ -44,12 +45,15 @@ import {
 // ---------------------------------------------------------------------------
 
 export type FlowPaletteGroup =
+  | 'Triggers'
+  | 'Values'
   | 'Inputs & Logic'
   | 'Lists & Tables'
   | 'Objects & Composition'
   | 'Math & Branching'
   | 'Text & Dates'
   | 'Write Page Value'
+  | 'Plugin Triggers'
   | 'Plugin Queries'
   | 'Plugin Calls'
 
@@ -63,6 +67,9 @@ export interface DroppableStep {
   ref?: ValueRef
   pluginAlias?: string
   functionName?: string
+  triggerName?: string
+  /** Optional per-plugin section heading when grouping plugin blocks by plugin (`FR-AUTO-281`). */
+  section?: string
   /** Port ID on the newly spawned node that wires to the dragged anchor port. */
   connectPortId: string
   group: FlowPaletteGroup
@@ -77,6 +84,15 @@ export interface DroppableStep {
   title: string
   description: string
   disabledReason: string | null
+}
+
+function pluginSectionLabel(
+  plugin: { alias: string; name: string },
+  catalog: PluginCatalog | null | undefined,
+): string {
+  const dup =
+    (catalog?.plugins.filter((p) => p.name === plugin.name).length ?? 0) > 1
+  return dup ? `${plugin.name} (${plugin.alias})` : plugin.name
 }
 
 interface WritablePageRefEntry {
@@ -412,9 +428,9 @@ export function droppableStepsForPort(
                 .map((fn) => ({ plugin, fn })),
             )
             .sort((a, b) =>
-              `${a.plugin.alias}.${a.fn.name}`.localeCompare(
-                `${b.plugin.alias}.${b.fn.name}`,
-              ),
+              a.plugin.name.localeCompare(b.plugin.name) ||
+              a.plugin.alias.localeCompare(b.plugin.alias) ||
+              a.fn.name.localeCompare(b.fn.name),
             )
           for (const { plugin, fn } of queries) {
             addKindOption(
@@ -423,6 +439,7 @@ export function droppableStepsForPort(
                 kind: 'plugin_query',
                 pluginAlias: plugin.alias,
                 functionName: fn.name,
+                section: pluginSectionLabel(plugin, catalog),
                 connectPortId: 'gate',
                 group: 'Plugin Queries',
                 category: 'plugin',
@@ -441,39 +458,24 @@ export function droppableStepsForPort(
                 .map((fn) => ({ plugin, fn })),
             )
             .sort((a, b) =>
-              `${a.plugin.alias}.${a.fn.name}`.localeCompare(
-                `${b.plugin.alias}.${b.fn.name}`,
-              ),
+              a.plugin.name.localeCompare(b.plugin.name) ||
+              a.plugin.alias.localeCompare(b.plugin.alias) ||
+              a.fn.name.localeCompare(b.fn.name),
             )
-          if (commands.length > 0) {
-            for (const { plugin, fn } of commands) {
-              addKindOption(
-                {
-                  id: `drop:call:${plugin.alias}.${fn.name}:gate`,
-                  kind: 'call',
-                  pluginAlias: plugin.alias,
-                  functionName: fn.name,
-                  connectPortId: 'gate',
-                  group: 'Plugin Calls',
-                  category: 'plugin',
-                  title: `${plugin.alias}.${fn.name}`,
-                  description:
-                    fn.about || `Run ${plugin.name} command (scheduled flows).`,
-                },
-                { afterNodeId: anchorNodeId },
-              )
-            }
-          } else {
+          for (const { plugin, fn } of commands) {
             addKindOption(
               {
-                id: 'drop:call:gate',
+                id: `drop:call:${plugin.alias}.${fn.name}:gate`,
                 kind: 'call',
+                pluginAlias: plugin.alias,
+                functionName: fn.name,
+                section: pluginSectionLabel(plugin, catalog),
                 connectPortId: 'gate',
                 group: 'Plugin Calls',
                 category: 'plugin',
-                title: 'Plugin Call',
+                title: `${plugin.alias}.${fn.name}`,
                 description:
-                  'Run an installed plugin command (scheduled flows).',
+                  fn.about || `Run ${plugin.name} command (scheduled flows).`,
               },
               { afterNodeId: anchorNodeId },
             )
@@ -746,16 +748,47 @@ export function droppableStepsForPort(
       }
     }
 
-    // Compatible installed Plugin Queries & Commands accepting `outType` as param 0
+    // Compatible installed Plugin Triggers, Queries & Commands accepting `outType` as param 0
     if (catalog && graph.mode === 'rules') {
+      const trigCheck = canAddNodeKind(graph, 'trigger', {
+        parentLoopId,
+        catalog,
+      })
+      const canFeedTrigger =
+        !parentLoopId && invalidTriggerInputReason(graph, anchorNodeId) === null
       const pqCheck = canAddNodeKind(graph, 'plugin_query', {
         parentLoopId,
         catalog,
       })
       const callCheck = canAddNodeKind(graph, 'call', { catalog })
+      const pluginTriggers: DroppableStep[] = []
       const pluginQueries: DroppableStep[] = []
       const pluginCalls: DroppableStep[] = []
       for (const plugin of catalog.plugins) {
+        const section = pluginSectionLabel(plugin, catalog)
+        if (canFeedTrigger) {
+          for (const trigger of plugin.triggers) {
+            const params = trigger.params
+            if (params.length === 0) continue
+            const p0 = params[0]
+            if (!isAny && !isTypeCompatible(outType, p0.type)) continue
+            pluginTriggers.push({
+              id: `drop:trig:${plugin.alias}.${trigger.name}`,
+              kind: 'trigger',
+              pluginAlias: plugin.alias,
+              triggerName: trigger.name,
+              section,
+              connectPortId: 'arg:0',
+              group: 'Plugin Triggers',
+              category: 'trigger',
+              title: `${plugin.alias}.${trigger.name}(${p0.name})`,
+              description:
+                trigger.about ||
+                `Trigger when ${plugin.name} emits ${trigger.name}.`,
+              disabledReason: trigCheck.allowed ? null : trigCheck.reason,
+            })
+          }
+        }
         for (const fn of plugin.functions) {
           if (fn.params.length === 0) continue
           const p0 = fn.params[0]
@@ -766,6 +799,7 @@ export function droppableStepsForPort(
               kind: 'plugin_query',
               pluginAlias: plugin.alias,
               functionName: fn.name,
+              section,
               connectPortId: 'arg:0',
               group: 'Plugin Queries',
               category: 'plugin',
@@ -781,6 +815,7 @@ export function droppableStepsForPort(
               kind: 'call',
               pluginAlias: plugin.alias,
               functionName: fn.name,
+              section,
               connectPortId: 'arg:0',
               group: 'Plugin Calls',
               category: 'plugin',
@@ -792,9 +827,13 @@ export function droppableStepsForPort(
           }
         }
       }
-      pluginQueries.sort((a, b) => a.title.localeCompare(b.title))
-      pluginCalls.sort((a, b) => a.title.localeCompare(b.title))
-      outSteps.push(...pluginQueries, ...pluginCalls)
+      const sortBySectionAndTitle = (a: DroppableStep, b: DroppableStep) =>
+        (a.section ?? '').localeCompare(b.section ?? '') ||
+        a.title.localeCompare(b.title)
+      pluginTriggers.sort(sortBySectionAndTitle)
+      pluginQueries.sort(sortBySectionAndTitle)
+      pluginCalls.sort(sortBySectionAndTitle)
+      outSteps.push(...pluginTriggers, ...pluginQueries, ...pluginCalls)
     }
     return outSteps
   }
@@ -914,9 +953,9 @@ export function droppableStepsForPort(
               .map((fn) => ({ plugin, fn })),
           )
           .sort((a, b) =>
-            `${a.plugin.alias}.${a.fn.name}`.localeCompare(
-              `${b.plugin.alias}.${b.fn.name}`,
-            ),
+            a.plugin.name.localeCompare(b.plugin.name) ||
+            a.plugin.alias.localeCompare(b.plugin.alias) ||
+            a.fn.name.localeCompare(b.fn.name),
           )
         for (const { plugin, fn } of queries) {
           addKindOption({
@@ -924,6 +963,7 @@ export function droppableStepsForPort(
             kind: 'plugin_query',
             pluginAlias: plugin.alias,
             functionName: fn.name,
+            section: pluginSectionLabel(plugin, catalog),
             connectPortId: 'then',
             group: 'Plugin Queries',
             category: 'plugin',
@@ -939,34 +979,23 @@ export function droppableStepsForPort(
               .map((fn) => ({ plugin, fn })),
           )
           .sort((a, b) =>
-            `${a.plugin.alias}.${a.fn.name}`.localeCompare(
-              `${b.plugin.alias}.${b.fn.name}`,
-            ),
+            a.plugin.name.localeCompare(b.plugin.name) ||
+            a.plugin.alias.localeCompare(b.plugin.alias) ||
+            a.fn.name.localeCompare(b.fn.name),
           )
-        if (commands.length > 0) {
-          for (const { plugin, fn } of commands) {
-            addKindOption({
-              id: `drop:in:call:${plugin.alias}.${fn.name}`,
-              kind: 'call',
-              pluginAlias: plugin.alias,
-              functionName: fn.name,
-              connectPortId: 'then',
-              group: 'Plugin Calls',
-              category: 'plugin',
-              title: `${plugin.alias}.${fn.name}`,
-              description:
-                fn.about || `Run ${plugin.name} command right before this block.`,
-            })
-          }
-        } else {
+        for (const { plugin, fn } of commands) {
           addKindOption({
-            id: 'drop:in:call',
+            id: `drop:in:call:${plugin.alias}.${fn.name}`,
             kind: 'call',
+            pluginAlias: plugin.alias,
+            functionName: fn.name,
+            section: pluginSectionLabel(plugin, catalog),
             connectPortId: 'then',
             group: 'Plugin Calls',
             category: 'plugin',
-            title: 'Plugin Call',
-            description: 'Run a Plugin Call step right before this block.',
+            title: `${plugin.alias}.${fn.name}`,
+            description:
+              fn.about || `Run ${plugin.name} command right before this block.`,
           })
         }
       }
@@ -1053,6 +1082,7 @@ export function createNodeFromWireDrop(
     ref: step.ref,
     pluginAlias: step.pluginAlias,
     functionName: step.functionName,
+    triggerName: step.triggerName,
     parentLoopId: anchorNode.parentLoopId,
     ...(anchorNode.kind === 'loop_start' && direction === 'out'
       ? { afterNodeId: anchorNodeId }

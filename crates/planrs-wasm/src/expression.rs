@@ -314,7 +314,11 @@ fn rule_role(rule_json: &str) -> Result<RuleRole, String> {
 /// The scope a part of a rule is read in: a formula's, or the one its
 /// header gives; a header that is empty or does not read gives none, so
 /// the change's functions are refused until it does (`FR-AUTO-162`).
-fn rule_of(role: &RuleRole, env: &Env) -> Rule {
+fn rule_of(
+    role: &RuleRole,
+    env: &Env,
+    catalog: &planrs_automation::plugins::PluginCatalog,
+) -> Rule {
     if role.formula {
         return FORMULA;
     }
@@ -328,10 +332,12 @@ fn rule_of(role: &RuleRole, env: &Env) -> Rule {
                 env,
                 page: &role.page,
                 now: role.now,
+                plugins: Some(catalog),
+                lenient_plugins: false,
             },
         )
         .header
-        .map_or_else(Rule::default, |header| header.rule())
+        .map_or_else(Rule::default, |header| header.rule_in(catalog))
     })
 }
 
@@ -362,6 +368,7 @@ pub fn check_rule(
     let (env, expected) = types(env_json, expected_json)?;
     let labels = labels(labels_json)?;
     let role = rule_role(rule_json)?;
+    let catalog = planrs_automation::plugins::catalog();
     if role.header {
         let checked = check_header_with(
             &document,
@@ -369,6 +376,8 @@ pub fn check_rule(
                 env: &env,
                 page: &role.page,
                 now: role.now,
+                plugins: Some(&catalog),
+                lenient_plugins: false,
             },
             &labels,
         );
@@ -387,20 +396,14 @@ pub fn check_rule(
             "values": values.iter().map(value_json).collect::<Vec<_>>(),
         }));
     }
-    let scope = rule_of(&role, &env);
+    let scope = rule_of(&role, &env, &catalog);
     let checked = if role.call {
-        document::check_rule_call_document_with(
-            &document,
-            (item, &env),
-            &planrs_automation::plugins::catalog(),
-            &scope,
-            &labels,
-        )
+        document::check_rule_call_document_with(&document, (item, &env), &catalog, &scope, &labels)
     } else {
         document::check_rule_document_with(
             &document,
             (item, &env, expected.as_ref()),
-            &planrs_automation::plugins::catalog(),
+            &catalog,
             &scope,
             &labels,
         )
@@ -457,7 +460,7 @@ pub fn complete_rule(
             &env,
             expected.as_ref(),
             &catalog,
-            &rule_of(&role, &env),
+            &rule_of(&role, &env, &catalog),
             &labels,
         )
     };

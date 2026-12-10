@@ -26,6 +26,9 @@ pub const SECTION: &str = "planrs-plugin";
 /// The host versions this server provides (`host` in the manifest).
 pub const SUPPORTED_HOSTS: &[&str] = &["planrs:plugin@0.1.0"];
 
+/// The longest `[sandbox.background]` summary, in characters (`FR-PLUGIN-091`).
+const MAX_BACKGROUND_SUMMARY_CHARS: usize = 500;
+
 /// The largest decoded bundled icon read (`FR-PLUGIN-081`): 32 KiB.
 pub const MAX_ICON_BYTES: usize = 32 * 1024;
 
@@ -163,6 +166,22 @@ pub struct NetworkRequest {
     pub from_config: Option<String>,
 }
 
+/// The single persistent background activity a plugin requests in
+/// `[sandbox.background]` (DR-0093, `FR-PLUGIN-090`, `FR-PLUGIN-091`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackgroundRequest {
+    /// Plain-language explanation shown to administrators before install or
+    /// upgrade describing what the persistent background activity does.
+    pub summary: String,
+    /// Requested rolling HTTP request budget per minute for background work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_per_minute: Option<u32>,
+    /// Requested rolling trigger event budget per minute for background work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_per_minute: Option<u32>,
+}
+
 /// What a plugin asks of the sandbox. An administrator grants each
 /// destination or not and sets each limit, up to the server's maximum.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,14 +197,36 @@ pub struct SandboxRequest {
     pub call_timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests_per_call: Option<u32>,
+    /// Singular optional persistent background activity declaration
+    /// (DR-0093, `FR-PLUGIN-090`, `FR-PLUGIN-091`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<BackgroundRequest>,
 }
 
-/// The docs of a plugin's functions, by their WIT name (`get-issue`).
+/// The docs of a plugin's functions and triggers, by their WIT name
+/// (`get-issue`, `health-changed`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Docs {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub functions: BTreeMap<String, FunctionDocs>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub triggers: BTreeMap<String, TriggerDocs>,
+}
+
+/// The docs of one trigger event (`FR-PLUGIN-090`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerDocs {
+    /// When the trigger fires.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// Its input parameters, by their WIT name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    /// The fields of the event payload record, by `snake_case` path.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
 }
 
 /// The docs of one function.
@@ -288,19 +329,51 @@ impl Manifest {
         SUPPORTED_HOSTS.contains(&self.plugin.host.as_str())
     }
 
-    /// The plugin's effective integration capabilities (`FR-PLUGIN-085`):
-    /// those explicitly declared in the manifest, or `["automations"]` when
-    /// none are declared and the plugin exports automation functions.
+    /// Whether this manifest declares a persistent background activity
+    /// (`FR-PLUGIN-091`).
     #[must_use]
-    pub fn effective_capabilities(&self, has_automation_functions: bool) -> Vec<String> {
-        if !self.plugin.capabilities.is_empty() {
-            return self.plugin.capabilities.clone();
-        }
-        if has_automation_functions {
+    pub const fn has_background(&self) -> bool {
+        self.sandbox.background.is_some()
+    }
+
+    /// The plugin's effective integration capabilities (`FR-PLUGIN-085`,
+    /// `FR-PLUGIN-091`): those explicitly declared in the manifest (defaulting
+    /// to `["automations"]` when it exports functions or triggers), always
+    /// surfacing `"background"` when `[sandbox.background]` is declared and
+    /// `"triggers"` when trigger events are declared.
+    #[must_use]
+    pub fn effective_capabilities_for(
+        &self,
+        has_functions: bool,
+        has_triggers: bool,
+    ) -> Vec<String> {
+        let mut caps = if !self.plugin.capabilities.is_empty() {
+            self.plugin.capabilities.clone()
+        } else if has_functions || has_triggers {
             vec!["automations".to_owned()]
         } else {
             Vec::new()
+        };
+        let push_unique = |list: &mut Vec<String>, cap: &str| {
+            if !list.iter().any(|existing| existing == cap) {
+                list.push(cap.to_owned());
+            }
+        };
+        if has_triggers {
+            push_unique(&mut caps, "automations");
+            push_unique(&mut caps, "triggers");
         }
+        if self.has_background() {
+            push_unique(&mut caps, "background");
+        }
+        caps
+    }
+
+    /// Convenience wrapper for [`Self::effective_capabilities_for`] without
+    /// triggers.
+    #[must_use]
+    pub fn effective_capabilities(&self, has_automation_functions: bool) -> Vec<String> {
+        self.effective_capabilities_for(has_automation_functions, false)
     }
 
     /// Everything wrong with the manifest itself, each in a sentence.
@@ -377,6 +450,31 @@ impl Manifest {
                     "A network destination is either `url` or `from_config`, not both or neither."
                         .to_owned(),
                 ),
+            }
+        }
+        if let Some(bg) = &self.sandbox.background {
+            if bg.summary.trim().is_empty()
+                || bg.summary.chars().count() > MAX_BACKGROUND_SUMMARY_CHARS
+            {
+                problems.push(format!(
+                    "The `[sandbox.background]` section requires a non-empty `summary` of at most {MAX_BACKGROUND_SUMMARY_CHARS} characters."
+                ));
+            }
+            if let Some(rpm) = bg.requests_per_minute
+                && !(1..=crate::runtime::MAX_BACKGROUND_REQUESTS_PER_MINUTE).contains(&rpm)
+            {
+                problems.push(format!(
+                    "The `[sandbox.background]` `requests_per_minute` must be between 1 and {}.",
+                    crate::runtime::MAX_BACKGROUND_REQUESTS_PER_MINUTE
+                ));
+            }
+            if let Some(epm) = bg.events_per_minute
+                && !(1..=crate::runtime::MAX_BACKGROUND_EVENTS_PER_MINUTE).contains(&epm)
+            {
+                problems.push(format!(
+                    "The `[sandbox.background]` `events_per_minute` must be between 1 and {}.",
+                    crate::runtime::MAX_BACKGROUND_EVENTS_PER_MINUTE
+                ));
             }
         }
         problems
@@ -682,25 +780,10 @@ fn compile_pattern(pattern: &str) -> Result<Regex, String> {
         .map_err(|_| "is not a regular expression this server accepts.".to_owned())
 }
 
-/// The origin of an `http` or `https` URL (no path but `/`, no query), or
-/// why it is not one.
-pub(crate) fn origin_of(text: &str) -> Result<Url, &'static str> {
-    let url = Url::parse(text).map_err(|_| "is not a URL.")?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("must be `https` or `http`.");
-    }
-    if url.host_str().is_none() {
-        return Err("has no host.");
-    }
-    if url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err("must be an origin, such as `https://api.example.com`.");
-    }
-    Ok(url)
+/// Validates an `http` or `https` origin URL, including wildcard domain and
+/// subdomain origins (`https://*.example.com`, `https://*`, `FR-PLUGIN-048`).
+pub(crate) fn origin_of(text: &str) -> Result<crate::egress::Grant, &'static str> {
+    crate::egress::Grant::parse_origin(text)
 }
 
 /// Reads the manifest from a plugin file's top-level `planrs-plugin` custom

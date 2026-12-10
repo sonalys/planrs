@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     roleLabel,
@@ -417,9 +418,14 @@
             Set by a workspace administrator.
           </span>
         </div>
-        <span class="role-badge" class:admin={role === 'admin'}>
+        <Chip
+          tone={role === 'admin' ? 'accent' : 'neutral'}
+          size="sm"
+          uppercase
+          class={role === 'admin' ? 'role-badge admin' : 'role-badge'}
+        >
           {roleLabel(role)}
-        </span>
+        </Chip>
       </div>
     </div>
 

@@ -10,6 +10,7 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
       install: vi.fn(),
       update: vi.fn(),
       remove: vi.fn(),
+      restartBackground: vi.fn(),
     },
   }
 })
@@ -28,6 +29,7 @@ import {
   LOG_POLL_MS,
   PluginLogFeed,
   aliasFor,
+  backgroundStatusLabel,
   capabilityLabel,
   installPlugin,
   installationStatus,
@@ -35,6 +37,7 @@ import {
   removeInstallation,
   requestedDestinations,
   requestedLimits,
+  restartBackground,
   saveInstallation,
   setEnabled,
   settingsPayload,
@@ -177,7 +180,7 @@ describe('installation state and the install form', () => {
     ).toEqual({ kind: 'failed', step: 'compile', message: 'bad magic', at: '2026-12-04T10:00:00Z' })
   })
 
-  // FR-PLUGIN-016
+  // FR-PLUGIN-016, FR-PLUGIN-092
   it('starts the limits from the request, capped at the maxima', () => {
     expect(
       requestedLimits({ memory_mib: 128, call_timeout_ms: 5000, requests_per_call: 99 }),
@@ -186,6 +189,26 @@ describe('installation state and the install form', () => {
       call_timeout_ms: 5000,
       requests_per_call: 16,
       storage_bytes: 64 * 1024,
+      background_allowed: false,
+      background_requests_per_minute: 30,
+      background_events_per_minute: 30,
+    })
+    expect(
+      requestedLimits({
+        background: {
+          summary: 'Monitors HTTP endpoints.',
+          requests_per_minute: 500,
+          events_per_minute: 12,
+        },
+      }),
+    ).toEqual({
+      memory_mib: 32,
+      call_timeout_ms: 10_000,
+      requests_per_call: 4,
+      storage_bytes: 64 * 1024,
+      background_allowed: true,
+      background_requests_per_minute: 120,
+      background_events_per_minute: 12,
     })
   })
 
@@ -209,6 +232,35 @@ describe('installation state and the install form', () => {
       port: null,
       allow_private: false,
     })
+  })
+
+  // FR-PLUGIN-048
+  it('parses wildcard domain and subdomain URLs as network grants', () => {
+    const manifest = {
+      plugin: { id: 'x', name: 'X', version: '1', host: 'h' },
+      config: [],
+      sandbox: {
+        network: [
+          { url: 'https://*' },
+          { url: 'https://*.example.com' },
+          { url: 'http://*.internal.example:8080' },
+        ],
+      },
+    }
+    expect(requestedDestinations(manifest, {})).toEqual([
+      {
+        source: 'https://*',
+        grant: { scheme: 'https', host: '*', port: null, allow_private: false },
+      },
+      {
+        source: 'https://*.example.com',
+        grant: { scheme: 'https', host: '*.example.com', port: null, allow_private: false },
+      },
+      {
+        source: 'http://*.internal.example:8080',
+        grant: { scheme: 'http', host: '*.internal.example', port: 8080, allow_private: false },
+      },
+    ])
   })
 
   // FR-PLUGIN-014
@@ -301,12 +353,33 @@ describe('bundled icons and capabilities', () => {
     expect(isSafeBundledIcon(null)).toBe(false)
   })
 
-  // FR-PLUGIN-085
-  it('formats known and future capability labels cleanly', () => {
+  // FR-PLUGIN-085, FR-PLUGIN-097
+  it('formats known, background, trigger, and future capability labels cleanly', () => {
     expect(capabilityLabel('automations')).toBe('Automations')
+    expect(capabilityLabel('background')).toBe('Background activity')
+    expect(capabilityLabel('triggers')).toBe('Triggers')
     expect(capabilityLabel('grammar')).toBe('Grammar')
     expect(capabilityLabel('image-generation')).toBe('Image generation')
     expect(capabilityLabel('assistant')).toBe('Assistant')
     expect(capabilityLabel('custom-ocr-tool')).toBe('Custom Ocr Tool')
+    expect(backgroundStatusLabel('running')).toBe('Running')
+    expect(backgroundStatusLabel('not_granted')).toBe('Not granted')
+    expect(backgroundStatusLabel('failed')).toBe('Failed')
+  })
+
+  // FR-PLUGIN-097
+  it('calls restartBackground and updates the installation in state', async () => {
+    const inst = {
+      id: 'hc-1',
+      alias: 'healthcheck',
+      name: 'Healthcheck',
+      enabled: true,
+      disabled_reason: null,
+      load_error: null,
+      storage: { used: 0, limit: 1024 },
+    } as unknown as Installation
+    vi.mocked(pluginsApi.restartBackground).mockResolvedValueOnce(inst)
+    await restartBackground(inst)
+    expect(pluginsApi.restartBackground).toHaveBeenCalledWith('hc-1')
   })
 })

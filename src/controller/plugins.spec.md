@@ -1,22 +1,26 @@
 # Plugins Specification
 
-Status: implemented (2026-12-09)
+Status: implemented (2026-12-10)
 
-Scope: WebAssembly plugins (DR-0072, DR-0084): the store indexes an
+Scope: WebAssembly plugins (DR-0072, DR-0084, DR-0093): the store indexes an
 administrator adds by URL, per-plugin developer ed25519 signing and key
 pinning, bundled plugin icons with a generic fallback, the store that
 auto-loads and checks for updates on page open, pre-update API and manifest
 breaking-change alerts and in-place upgrades, extensible capability
 declarations, installing one, its settings and secrets, the network it may
-reach, its sandbox and storage, loading plugins when the server starts and
-turning off one that cannot load, its log, and the catalog that tells
-automations what each installation offers. How automations call plugins is in
+reach, its sandbox and storage, a single optional persistent server-side
+background activity per installation emitting typed automation triggers, loading
+plugins when the server starts and turning off one that cannot load, its log,
+and the catalog that tells automations what functions and triggers each
+installation offers. How automations call and are triggered by plugins is in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-130`–`FR-AUTO-138`, DR-0073). A proof of concept.
+(`FR-AUTO-130`–`FR-AUTO-138`, `FR-AUTO-275`–`FR-AUTO-279`, DR-0073, DR-0093). A
+proof of concept.
 
-Implemented by: `wit/planrs-plugin/host.wit`, `crates/planrs-net/src/lib.rs`,
-`crates/planrs-plugins/`, `crates/planrs-automation/src/plugins.rs`,
-`src/services/plugins.rs` (`src/services/plugins/{dto,store}.rs`),
+Implemented by: `wit/planrs-plugin/host.wit`,
+`crates/planrs-net/src/lib.rs`, `crates/planrs-plugins/`,
+`crates/planrs-automation/src/plugins.rs`,
+`src/services/plugins.rs` (`src/services/plugins/{dto,store,background}.rs`),
 `src/controller/plugins.rs`, `src/ports/plugins.rs`,
 `src/adapters/postgres/plugins.rs`, `src/adapters/memory/plugins.rs` (the
 test fake), `migrations/202612050001_plugins.sql`, `src/main.rs`,
@@ -24,7 +28,8 @@ test fake), `migrations/202612050001_plugins.sql`, `src/main.rs`,
 `web/src/lib/app/plugins/pluginCatalog.svelte.ts` (the catalog kept on the device),
 `web/src/lib/components/app/plugins/`, `web/src/lib/components/app/SettingsPage.svelte`,
 `web/src/lib/navigation/router.ts` (`#/settings/plugins`);
-the example `plugins/weather/`, `plugins/index/`, and `plugins/published/`. Related specs:
+the examples `plugins/weather/`, `plugins/healthcheck/`, `plugins/index/`, and
+`plugins/published/`. Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-ACCESS`,
 `NFR-OBS`), [`install.spec.md`](../../scripts/install.spec.md) (the secret
 key), [`link_previews.spec.md`](link_previews.spec.md) (the address rules).
@@ -155,6 +160,17 @@ without holding the document, is
 - **FR-PLUGIN-034** The system shall replace each secret value of an
   installation (of 4 characters or more) with `[secret]` in its log and in
   the failures its calls report.
+- **FR-PLUGIN-035** When a plugin exports `planrs:plugin/validation@0.1.0`
+  (`validate-settings: func() -> list<setting-problem>`), the system shall
+  invoke it in an offline, read-only sandbox (no network grants, no persisted
+  storage writes, no background or trigger hostcalls, bounded memory and
+  timeout, and secret-redacted messages) against candidate settings (with
+  manifest defaults applied) and secrets before saving an installation on
+  install, settings update, or upgrade (and during load); any returned
+  `setting-problem` whose `key` matches a manifest setting shall be surfaced
+  under `settings.<key>` (or `secrets.<key>` for secret settings) and any other
+  problem or sandbox failure shall be surfaced under `settings`, refusing to
+  save until resolved.
 
 ### The network
 
@@ -176,6 +192,16 @@ without holding the document, is
   the rule, not the path.
 - **FR-PLUGIN-047** When a response body passes 1 MiB, the system shall stop
   reading it and give the plugin its `too-large` error.
+- **FR-PLUGIN-048** (DR-0093) In plugin manifest `[sandbox].network` URLs,
+  installation network grants, and the administrator network-grant editor, the
+  system shall accept wildcard hosts for domains and subdomains: `*` (e.g.
+  `https://*` or `http://*`) matching any valid hostname on the granted scheme
+  and port (displayed with an explicit broad-access notice in the admin UI), and
+  `*.<domain>` (e.g. `https://*.example.com`) matching both the apex `<domain>`
+  and any subdomain of `<domain>` while refusing unrelated suffix lookalikes;
+  private addresses shall remain opt-in (`FR-PLUGIN-041`) and loopback,
+  link-local, unspecified, and cloud metadata addresses shall remain refused
+  (`FR-PLUGIN-042`).
 
 ### The sandbox and storage
 
@@ -228,8 +254,10 @@ without holding the document, is
   functions, each query or command with its parameters' and result's types
   and docs, and nothing of its settings, grants, or state.
 - **FR-PLUGIN-071** The system shall type a plugin's function in the
-  automation language's types as DR-0072's table says, a record's
-  `kebab-case` fields and a function's name in `snake_case`.
+  automation language's types as DR-0072's table says (including
+  `planrs:plugin/types.url` mapped to `link` / `Type::Url` alongside `json`,
+  `time`, and `place`), a record's `kebab-case` fields and a function's name in
+  `snake_case`.
 
 ### Developer signing, icons, updates, and capabilities (DR-0084)
 
@@ -276,10 +304,11 @@ without holding the document, is
   plugins with available updates) and filtering installed plugins by search
   text, capability, runtime state, or update availability.
 - **FR-PLUGIN-087** When an administrator views the plugins page, the system
-  shall clearly surface update status (checking, all up to date, or available
-  updates with version transitions, breaking/key-mismatch risk, and direct
-  review-update actions across the summary banner, Installed view, Store
-  cards, and extension detail page).
+  shall surface update status without a redundant all-up-to-date banner:
+  showing checking or source-error status when relevant, `Latest` chips on
+  up-to-date plugins, and available updates with version transitions,
+  breaking/key-mismatch risk, and direct review-update actions across the
+  updates banner, Installed view, Store cards, and extension detail page.
 - **FR-PLUGIN-088** (DR-0091) The example Weather plugin
   (`planrs-examples.weather`) shall expose a typed
   `location(name: string) -> place` query backed by Open-Meteo's geocoding API
@@ -287,6 +316,97 @@ without holding the document, is
   installation's `cache_minutes` cache and optional `api_key`, and reporting
   clear errors for blank or unmatched names) so automations can resolve a place
   name directly into a `place` value for `current` and `forecast`.
+
+### Persistent background activity and triggers (DR-0093)
+
+- **FR-PLUGIN-090** (DR-0093) The system shall allow a plugin targeting
+  `planrs:plugin@0.1.0` to declare and export at most one persistent background
+  activity (`export background` with a single `run: func() -> result<_, string>`
+  entrypoint) and import at most one own-package `triggers` interface whose
+  functions return `()` and take 0 parameters (unit payload), 1 `record`
+  parameter (payload only), 1 non-record parameter (1 input parameter, unit
+  payload), or 2+ parameters whose leading parameters are typed input parameters
+  and whose trailing parameter is a `record` payload mapped to automation types,
+  refusing any component with extra background interfaces, extra background
+  functions, multiple trigger interfaces, or unmappable trigger parameter or
+  payload types while keeping request-response plugins using `world imports`
+  working unchanged.
+- **FR-PLUGIN-091** (DR-0093) The system shall enforce manifest-to-WIT
+  transparency for background activities: any plugin exporting `background` or
+  importing `planrs:plugin/background` or `<pkg>/triggers` shall be refused
+  unless its manifest declares a singular `[sandbox.background]` table with a
+  non-empty `summary` (and optional `requests_per_minute` and
+  `events_per_minute`), and any manifest declaring `[sandbox.background]` shall
+  be refused unless the component exports `background.run`; effective
+  capabilities shall always surface `background` when `[sandbox.background]` is
+  declared and `triggers` when trigger functions are declared.
+- **FR-PLUGIN-092** (DR-0093) When an administrator inspects, installs, edits,
+  or updates a plugin declaring `[sandbox.background]`, the system shall display
+  the background activity's manifest `summary`, its declared typed triggers and
+  payload fields, an explicit `background_allowed` toggle (defaulting to on for
+  plugins that declare one; off omits its triggers from the member catalog and
+  runs no background task), and editable `background_requests_per_minute`
+  (default 30, max 120) and `background_events_per_minute` (default 30, max
+  120) limits clamped to server maxima.
+- **FR-PLUGIN-093** (DR-0093) During update compatibility inspection
+  (`FR-PLUGIN-083`), the system shall classify a newly added
+  `[sandbox.background]` (`background_added`), removed `[sandbox.background]`
+  (`background_removed`), removed trigger (`trigger_removed`), incompatible
+  trigger input parameter change (`trigger_param_added`,
+  `trigger_param_removed`, `trigger_param_type_changed`), or incompatible
+  trigger payload change (`trigger_field_removed`, `trigger_type_changed`) as
+  breaking changes requiring explicit administrator acknowledgement, classify
+  increased background rate limits as warnings, and classify added triggers or
+  payload fields as info.
+- **FR-PLUGIN-094** (DR-0093) For each enabled installation declaring
+  `[sandbox.background]` with `background_allowed` enabled, the server shall
+  supervise at most one running background activity instance locally and across
+  servers sharing one database via a leased `plugin_background_state` record,
+  restarting it automatically on revision changes and stopping it promptly when
+  disabled, revoked, uninstalled, or shutting down.
+- **FR-PLUGIN-095** (DR-0093) Inside a plugin's persistent background activity,
+  the sandbox shall enforce the installation's memory limit, locked-down WASI,
+  cooperative `planrs:plugin/background.sleep` and `is-stopping` cancellation,
+  per-turn continuous CPU timeout (`call_timeout_ms`) with per-turn hostcall
+  fuel replenishment, network grants and SSRF rules capped by rolling
+  `background_requests_per_minute`, trigger payload size (max 64 KiB JSON)
+  capped by rolling `background_events_per_minute`, live atomic storage writes
+  enforcing `storage_bytes`, and live secret-redacted log lines capped at 200
+  lines per minute; calling `background.*` or `triggers.*` from a `query` or
+  `command` call shall trap.
+- **FR-PLUGIN-096** (DR-0093) When a background activity traps or returns an
+  error, the supervisor shall log the redacted failure, retry with exponential
+  backoff (1 s to 60 s), enter a `failed` state after 5 consecutive rapid
+  failures until an administrator updates settings, toggles the installation,
+  or triggers `POST /api/admin/plugins/{id}/background/restart`, and never stop
+  the server.
+- **FR-PLUGIN-097** (DR-0093) The system shall include each installation's
+  declared `triggers` and live background status (`status`, `started_at`,
+  `last_heartbeat_at`, `last_event_at`, `events_emitted`, `restarts`,
+  `last_error`) on `GET /api/admin/plugins` and render them transparently on
+  the plugin's detail page and installed/store cards, while exposing enabled
+  granted triggers in `GET /api/plugins/catalog`.
+- **FR-PLUGIN-098** (DR-0093) The example Healthcheck Monitor plugin
+  (`planrs-examples.healthcheck`, `plugins/healthcheck/`) shall run a single
+  persistent background activity on `planrs:plugin@0.1.0` monitoring endpoint
+  URLs dynamically subscribed by active automations via
+  `background.subscriptions()`, accepting comma-separated healthy HTTP status
+  codes (`expected_status`, default `"200"`) validated before saving via
+  `planrs:plugin/validation@0.1.0`, requesting wildcard `https://*` egress
+  transparently in its manifest, persisting latest status in plugin storage,
+  exposing parameterized typed `health_changed(target: url)`,
+  `became_unhealthy(target: url)`, and `became_healthy(target: url)` triggers
+  plus read-only `latest` and `check_now(target: url)` queries (typing `target`
+  with `planrs:plugin/types.url`), and shipping packed and signed in
+  `plugins/index/index.json` and `plugins/published/index.json`.
+- **FR-PLUGIN-099** (DR-0093) Inside a plugin's persistent background activity,
+  `planrs:plugin/background.subscriptions()` shall return the deduplicated
+  active `(trigger, inputs-json)` trigger subscriptions of enabled automations
+  for that installation without exposing document IDs, page names, or member
+  identities; calling `background.subscriptions()` from a `query` or `command`
+  call shall trap, and emitted trigger events shall carry canonical
+  `inputs_json` matching the trigger's declared input parameters so the server
+  routes each event only to automations subscribed to those exact inputs.
 
 ## Non-functional requirements
 
@@ -296,6 +416,11 @@ without holding the document, is
   a plugin in one call.
 - **NFR-PLUGIN-002** The server shall load plugins several at a time when it
   starts, each within 60 seconds.
+- **NFR-PLUGIN-003** (DR-0093) A plugin's persistent background activity shall
+  cooperatively yield on every epoch tick without starving server worker
+  threads, trap runaway loops within `call_timeout_ms`, enforce a minimum sleep
+  floor against zero-sleep busy loops, and stop cleanly within server shutdown
+  and lease renewal windows without leaking instances or database leases.
 
 ## Out of scope
 
@@ -320,15 +445,33 @@ without holding the document, is
   `tests/postgres_repository.rs` (`tests/postgres_repository/plugins.rs`:
   index v2, pinned `public_key`, in-place upgrade, storage quota, log
   trimming; PostgreSQL only), `src/main.rs` (the switches and the secret key).
-- `FR-PLUGIN-011`, `013`, `015`, `034`, `040`–`057`, `061`, `071`, `080`,
+- `FR-PLUGIN-011`, `013`, `015`, `034`, `035`, `040`–`057`, `061`, `071`, `080`,
   `081`, `083`, `085`, `088`, `NFR-PLUGIN-001` —
   `crates/planrs-plugins/tests/integration.rs`
   (`crates/planrs-plugins/tests/integration/{manifest,types,index,egress,runtime,storage,secrets,compat,common}.rs`),
   with the test plugin `plugins/fixture/` (every type, a
   loop, a memory hog, a forbidden import, requests, storage, a command) and the
   example Weather plugin `plugins/weather/` (`current`, `forecast`, and
-  `location` geocoding).
-- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087` —
+  `location` geocoding); wildcard domain/subdomain grants (`FR-PLUGIN-048`)
+  also verified in `web/src/lib/app/plugins/plugins.svelte.test.ts` and
+  `web/src/lib/components/app/plugins/PluginConfigDialog.test.ts`.
+- `FR-PLUGIN-090`–`099`, `NFR-PLUGIN-003` (DR-0093) —
+  `crates/planrs-plugins/tests/integration/background.rs` and
+  `crates/planrs-plugins/tests/integration/{manifest,compat,index}.rs` (WIT
+  inspection including parameterized triggers, manifest `[sandbox.background]`
+  consistency, single-activity enforcement, cooperative `sleep`/stop,
+  `background.subscriptions()`, runaway-loop timeout, memory cap, rolling
+  HTTP/event/log limits, live storage, query/command trap on trigger emit or
+  subscription query, upgrade breaking-change diffing, and
+  `plugins/healthcheck/` + `plugins/fixture-background/`),
+  `src/services/plugins/tests.rs` (supervisor lifecycle, lease exclusivity,
+  backoff/restart, catalog trigger gating), `src/controller/plugins_tests.rs`
+  (background status, limits, restart endpoint),
+  `tests/postgres_repository/plugins.rs` (triggers column and
+  `plugin_background_state` leases), and
+  `web/src/lib/components/app/plugins/*.test.ts` (transparent background
+  manifest/sandbox/status UI and wildcard grant disclosure).
+- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097` —
   `web/src/lib/components/app/plugins/*.test.ts`,
   `web/src/lib/app/plugins/plugins.svelte.test.ts`,
   `web/src/lib/api/plugins.test.ts`; running-app check: add the example index

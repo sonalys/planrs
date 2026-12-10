@@ -61,8 +61,13 @@ pub struct Analysis {
     /// The blocks of this document whose fields it uses (DR-0066).
     pub blocks: BTreeSet<String>,
     /// The plugin functions it calls, each by its installation's alias and
-    /// its name (DR-0073): it then runs only on the server, on a schedule.
+    /// its name (DR-0073): it then runs only on the server, on a schedule or
+    /// plugin trigger.
     pub plugins: BTreeSet<(String, String)>,
+    /// The plugin triggers its rules listen to, each by `(alias, trigger)`
+    /// (`FR-AUTO-275`, `DR-0093`): runs only on the server when the plugin
+    /// emits that event.
+    pub plugin_triggers: BTreeSet<(String, String)>,
     /// Per-rule write locations for shape-2 automations, indexed by rule
     /// position (`FR-AUTO-175`, `FR-AUTO-248`, DR-0079).
     #[serde(skip)]
@@ -178,6 +183,11 @@ fn holds_nul(automation: &Automation) -> bool {
             | Trigger::Added { handle }
             | Trigger::Removed { handle } => nul(handle),
             Trigger::Schedule(_) => false,
+            Trigger::Plugin {
+                alias,
+                trigger,
+                args,
+            } => nul(alias) || nul(trigger) || args.iter().any(|arg| nul(arg)),
         })
         || automation.conditions.iter().any(|condition| nul(condition))
         || automation
@@ -385,7 +395,7 @@ fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
                 },
                 |location| vec![location],
             ),
-        Trigger::Schedule(_) => Vec::new(),
+        Trigger::Schedule(_) | Trigger::Plugin { .. } => Vec::new(),
     }
 }
 
@@ -442,7 +452,7 @@ fn trigger_handle(trigger: &Trigger) -> &str {
         Trigger::Changed { handle } | Trigger::Added { handle } | Trigger::Removed { handle } => {
             handle
         }
-        Trigger::Schedule(_) => "",
+        Trigger::Schedule(_) | Trigger::Plugin { .. } => "",
     }
 }
 
@@ -928,20 +938,46 @@ pub(crate) fn analyze_in(
                     Ok(_) => {}
                 }
             }
+            Trigger::Plugin { alias, trigger, .. } => {
+                analysis.needs_server = true;
+                analysis
+                    .plugin_triggers
+                    .insert((alias.clone(), trigger.clone()));
+                if !rules && !plugins.lenient {
+                    match plugins.catalog.plugin(alias) {
+                        None => problems.push(Problem::new(
+                            part,
+                            format!("‘{alias}’ is not an installed plugin"),
+                        )),
+                        Some(plugin) if plugin.triggers.iter().all(|t| t.name != *trigger) => {
+                            problems.push(Problem::new(
+                                part,
+                                format!("plugin ‘{alias}’ has no trigger ‘{trigger}’"),
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
         }
     }
     analysis.runs_offline = !automation.when.is_empty() && on_device == automation.when.len();
     // An automation stored with rules is told so rule by rule
     // (crate::rules::check_rules).
     if automation.uses_other_documents() && !rules {
-        // The server runs a schedule on the automation's own document: its
-        // properties and its blocks' fields (DR-0066); values of other
-        // documents are read and written on the device.
+        // The server runs a schedule or plugin trigger on the automation's own
+        // document: its properties and its blocks' fields (DR-0066); values of
+        // other documents are read and written on the device.
         for (index, trigger) in automation.when.iter().enumerate() {
             if matches!(trigger, Trigger::Schedule(_)) {
                 problems.push(Problem::new(
                     Part::Trigger(index),
                     "a schedule can use only this page's own values, not another page's",
+                ));
+            } else if matches!(trigger, Trigger::Plugin { .. }) {
+                problems.push(Problem::new(
+                    Part::Trigger(index),
+                    "a plugin trigger can use only this page's own values, not another page's",
                 ));
             }
         }
@@ -1046,8 +1082,9 @@ pub(crate) fn analyze_in(
         analysis.writes.insert(slot.location());
     }
 
-    // FR-AUTO-133 (DR-0073): an automation that calls a plugin runs on the
-    // server, on a schedule only, so no device meets a plugin call.
+    // FR-AUTO-133 (DR-0073, DR-0093): an automation that calls a plugin runs on
+    // the server, on a schedule or plugin trigger only, so no device meets a
+    // plugin call.
     analysis.plugins.extend(
         reading
             .calls
@@ -1061,7 +1098,9 @@ pub(crate) fn analyze_in(
             if trigger.runs_on_device() {
                 problems.push(Problem::new(
                     Part::Trigger(index),
-                    format!("calls {alias}.{function}: a plugin can only be used on a schedule"),
+                    format!(
+                        "calls {alias}.{function}: a plugin can only be used on a schedule or plugin trigger"
+                    ),
                 ));
             }
         }

@@ -173,6 +173,20 @@ fn every_wit_type_a_plugin_may_use_maps_to_its_automation_type() {
     assert_eq!(returns("fetch"), Type::Integer);
     assert_eq!(returns("fetch_many"), list(Type::String));
     assert_eq!(returns("parse"), Type::Any);
+
+    // `planrs:plugin/types.url` maps directly to `Type::Url`.
+    let url_world = "package planrs-test:links@0.1.0;
+        interface queries {
+            use planrs:plugin/types@0.1.0.{url};
+            normalize: func(endpoint: url) -> url;
+        }
+        world plugin { include planrs:plugin/imports@0.1.0; export queries; }";
+    let url_plugin = inspect(&with_manifest(component(url_world, &[]), MANIFEST)).unwrap();
+    let normalize = function(&url_plugin.functions, "normalize");
+    assert_eq!(
+        signature(normalize),
+        (vec![("endpoint", &Type::Url)], &Type::Url)
+    );
     assert_eq!(returns("maybe"), Type::Integer);
     assert_eq!(returns("put"), Type::Nothing);
     assert_eq!(returns("shout"), Type::Nothing);
@@ -297,8 +311,8 @@ fn exports_other_than_queries_and_commands_and_other_hosts_are_refused() {
     );
     let all = problems.join("\n");
     for expected in [
-        "The plugin exports `planrs-test:bad/helpers@0.1.0`; a plugin exports only `queries` and `commands`.",
-        "The plugin exports the function `loose` outside `queries` and `commands`.",
+        "The plugin exports `planrs-test:bad/helpers@0.1.0`; a plugin exports only `queries`, `commands`, and at most one `background`.",
+        "The plugin exports the function `loose` outside `queries`, `commands`, and `background`.",
         "Two functions are named `get_one` in automations",
     ] {
         assert!(all.contains(expected), "{expected:?} not in:\n{all}");
@@ -306,12 +320,12 @@ fn exports_other_than_queries_and_commands_and_other_hosts_are_refused() {
 
     let plugin = with_manifest(
         component(&queries("one: func() -> s64;"), &[]),
-        &MANIFEST.replace("planrs:plugin@0.1.0", "planrs:plugin@0.2.0"),
+        &MANIFEST.replace("planrs:plugin@0.1.0", "planrs:plugin@9.0.0"),
     );
     assert_eq!(
         inspect(&plugin).unwrap_err(),
         [
-            "The plugin needs the host `planrs:plugin@0.2.0`; this server provides planrs:plugin@0.1.0."
+            "The plugin needs the host `planrs:plugin@9.0.0`; this server provides planrs:plugin@0.1.0."
         ]
     );
 }
@@ -324,7 +338,7 @@ fn vendored_host_wit_files_match_canonical_wit() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../wit/planrs-plugin/host.wit"
     ));
-    let copies: [(&str, &[u8]); 2] = [
+    let copies: [(&str, &[u8]); 4] = [
         (
             "plugins/weather/wit/deps/planrs-plugin/host.wit",
             include_bytes!(concat!(
@@ -337,6 +351,20 @@ fn vendored_host_wit_files_match_canonical_wit() {
             include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../plugins/fixture/wit/deps/planrs-plugin/host.wit"
+            )),
+        ),
+        (
+            "plugins/healthcheck/wit/deps/planrs-plugin/host.wit",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../plugins/healthcheck/wit/deps/planrs-plugin/host.wit"
+            )),
+        ),
+        (
+            "plugins/fixture-background/wit/deps/planrs-plugin/host.wit",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../plugins/fixture-background/wit/deps/planrs-plugin/host.wit"
             )),
         ),
     ];

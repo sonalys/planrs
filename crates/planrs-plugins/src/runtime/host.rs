@@ -1,31 +1,38 @@
-//! What a plugin's call is given (DR-0072): `planrs:plugin`'s `config`,
-//! `storage`, `log`, and `http`, and WASI locked down, with its standard
-//! output and error captured.
+//! What a plugin's call or persistent background activity is given (DR-0072,
+//! DR-0093): `planrs:plugin@0.1.0` (`config`, `storage`, `log`, `http`, and
+//! `background`), dynamic `<pkg>/triggers` linking, and WASI locked down with
+//! standard output and error captured.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::io::AsyncWrite;
+use tokio::sync::watch;
 use url::Url;
-use wasmtime::component::ResourceTable;
-use wasmtime::{Error, ResourceLimiter};
+use wasmtime::component::{ComponentType, Linker, Lower, ResourceTable, Val};
+use wasmtime::{Error, ResourceLimiter, StoreContextMut};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::p2::{OutputStream, Pollable, StreamResult};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-use super::{LogLevel, LogLine, LogSource};
+use super::{BackgroundHost, EmittedTrigger, HOSTCALL_FUEL, LogLevel, LogLine, LogSource};
 use crate::egress::{Grant, header_allowed, match_grant};
 use crate::secrets::redact;
+use crate::shape::TriggerSignature;
 use crate::transport::{
     HttpFailure, HttpMethod, HttpRequest, MAX_RESPONSE_BYTES, Transport, TransportLimits,
 };
+use crate::value;
 
-/// The host interface, generated from `wit/planrs-plugin/host.wit`.
+/// The host interface for `planrs:plugin@0.1.0` (`imports`; `background` is
+/// linked directly via `func_wrap_async` so `sleep` can replenish store
+/// hostcall fuel deterministically).
 pub(crate) mod bindings {
     #![allow(
         unreachable_pub,
@@ -44,15 +51,65 @@ pub(crate) mod bindings {
 
 use bindings::planrs::plugin::{config, http, log, storage, types};
 
-/// The most bytes of standard output (and of standard error) kept of a call.
+pub(crate) use bindings::planrs::plugin::config::Value as ConfigValue;
+
+/// The most bytes of standard output (and of standard error) kept of a call
+/// (or per background turn before draining).
 pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// The longest log line kept, in bytes (FR-PLUGIN-061).
 pub(crate) const MAX_LINE_BYTES: usize = 2 * 1024;
-/// The most log lines kept of a call (FR-PLUGIN-061).
+/// The most log lines kept of a call (FR-PLUGIN-061), and per minute of a
+/// background activity (FR-PLUGIN-095).
 pub(crate) const MAX_CALL_LINES: usize = 200;
+/// Rolling rate-limit window for background HTTP requests, trigger events,
+/// and log lines (`FR-PLUGIN-095`).
+const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 /// The setting values a plugin reads, by key, as `config.get` gives them.
-pub(crate) type ConfigValues = BTreeMap<String, config::Value>;
+pub(crate) type ConfigValues = BTreeMap<String, ConfigValue>;
+
+/// Simple sliding-window rate limiter over `RATE_WINDOW` (60s).
+#[derive(Debug)]
+pub(crate) struct RollingWindow {
+    limit: usize,
+    hits: VecDeque<Instant>,
+    warned_in_window: bool,
+}
+
+impl RollingWindow {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            hits: VecDeque::new(),
+            warned_in_window: false,
+        }
+    }
+
+    /// Tries to record one event at `now`. Returns `(allowed, first_drop_warning)`.
+    pub(crate) fn try_acquire(&mut self, now: Instant) -> (bool, bool) {
+        let cutoff = now.checked_sub(RATE_WINDOW);
+        while let Some(&front) = self.hits.front() {
+            if cutoff.is_some_and(|cutoff| front <= cutoff) {
+                self.hits.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.hits.len() < self.limit {
+            self.hits.push_back(now);
+            self.warned_in_window = false;
+            (true, false)
+        } else {
+            let warn = !self.warned_in_window;
+            self.warned_in_window = true;
+            (false, warn)
+        }
+    }
+
+    pub(crate) const fn limit(&self) -> usize {
+        self.limit
+    }
+}
 
 /// The lines a call writes, redacted and capped (FR-PLUGIN-034,
 /// FR-PLUGIN-061).
@@ -158,14 +215,25 @@ impl Captured {
             .extend_from_slice(&data[..data.len().min(room)]);
     }
 
-    /// Writes what was captured to the log, a line for each line.
-    pub(crate) fn drain_into(&self, logs: &mut LogBook, level: LogLevel, name: &str) {
+    /// Extracts captured lines and whether the buffer overflowed.
+    pub(crate) fn take_lines(&self) -> (Vec<String>, bool) {
         let captured = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
         let text = String::from_utf8_lossy(&captured.bytes);
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            logs.push(level, LogSource::Plugin, line);
+        let lines = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        (lines, captured.overflowed)
+    }
+
+    /// Writes what was captured to the log, a line for each line.
+    pub(crate) fn drain_into(&self, logs: &mut LogBook, level: LogLevel, name: &str) {
+        let (lines, overflowed) = self.take_lines();
+        for line in lines {
+            logs.push(level, LogSource::Plugin, &line);
         }
-        if captured.overflowed {
+        if overflowed {
             logs.push(
                 LogLevel::Warn,
                 LogSource::Host,
@@ -231,27 +299,23 @@ impl Pollable for Captured {
     async fn ready(&mut self) {}
 }
 
-/// The most core instances a call's store may create.
+/// The most core instances a store may create.
 pub(crate) const MAX_INSTANCES: usize = 32;
-/// The most linear memories a call's store may create.
+/// The most linear memories a store may create.
 pub(crate) const MAX_MEMORIES: usize = 16;
-/// The most tables a call's store may create.
+/// The most tables a store may create.
 pub(crate) const MAX_TABLES: usize = 32;
-/// The most elements a call's tables may hold together.
+/// The most elements a store's tables may hold together.
 pub(crate) const MAX_TABLE_ELEMENTS: usize = 100_000;
 
-/// Holds a call's linear memories, all together, to its memory limit, and
-/// notes when they would go past it (FR-PLUGIN-052, NFR-PLUGIN-001); and
-/// holds its instances, memories, tables, and table elements to a few.
-///
-/// A call's store lives for that call only and frees nothing before it
-/// ends, so the totals only grow.
+/// Holds a store's linear memories, all together, to its memory limit, and
+/// notes when they would go past it (FR-PLUGIN-052, FR-PLUGIN-095,
+/// NFR-PLUGIN-001); and holds its instances, memories, tables, and table
+/// elements to a few.
 #[derive(Debug)]
 pub(crate) struct MemoryLimiter {
     limit_bytes: usize,
-    /// The bytes of every linear memory of the store.
     memory_bytes: usize,
-    /// The elements of every table of the store.
     table_elements: usize,
     pub(crate) exceeded: bool,
 }
@@ -268,15 +332,12 @@ impl MemoryLimiter {
 }
 
 impl ResourceLimiter for MemoryLimiter {
-    /// Called when a memory is created (from 0) and when it grows.
     fn memory_growing(
         &mut self,
         current: usize,
         desired: usize,
         maximum: Option<usize>,
     ) -> Result<bool, Error> {
-        // A growth past the memory's own maximum fails anyway; it is not
-        // counted.
         if maximum.is_some_and(|maximum| desired > maximum) {
             return Ok(false);
         }
@@ -292,7 +353,6 @@ impl ResourceLimiter for MemoryLimiter {
         Ok(true)
     }
 
-    /// Called when a table is created (from 0) and when it grows.
     fn table_growing(
         &mut self,
         current: usize,
@@ -332,7 +392,7 @@ impl ResourceLimiter for MemoryLimiter {
 pub(crate) struct Storage {
     pub(crate) entries: BTreeMap<String, Vec<u8>>,
     used: u64,
-    limit: u64,
+    pub(crate) limit: u64,
     pub(crate) changed: bool,
 }
 
@@ -356,16 +416,115 @@ pub(crate) fn stored_bytes(entries: &BTreeMap<String, Vec<u8>>) -> u64 {
         .sum()
 }
 
-/// What a call may reach on the network.
+/// What a call or background activity may reach on the network.
 pub(crate) struct Network {
     pub(crate) transport: Arc<dyn Transport>,
     pub(crate) grants: Arc<[Grant]>,
     pub(crate) requests_per_call: u32,
-    /// When the call's time runs out.
+    /// When the call's time runs out (unused in background mode, which uses
+    /// per-request `call_timeout`).
     pub(crate) deadline: Instant,
+    pub(crate) call_timeout: Duration,
 }
 
-/// Everything one call's store holds.
+/// Live state attached only when executing the plugin's persistent
+/// `background.run` activity (`FR-PLUGIN-095`).
+pub(crate) struct BackgroundRuntime {
+    pub(crate) host: Arc<dyn BackgroundHost>,
+    pub(crate) secrets: Arc<[String]>,
+    pub(crate) stop_flag: Arc<AtomicBool>,
+    pub(crate) stop_rx: watch::Receiver<bool>,
+    pub(crate) turn_deadline: Arc<Mutex<Instant>>,
+    pub(crate) call_timeout: Duration,
+    pub(crate) min_sleep: Duration,
+    pub(crate) http_window: RollingWindow,
+    pub(crate) event_window: RollingWindow,
+    pub(crate) log_window: RollingWindow,
+    pub(crate) stdout: Captured,
+    pub(crate) stderr: Captured,
+}
+
+impl BackgroundRuntime {
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stop_flag.load(Ordering::Relaxed) || *self.stop_rx.borrow()
+    }
+
+    pub(crate) fn reset_turn_deadline(&self) {
+        *self
+            .turn_deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Instant::now() + self.call_timeout;
+    }
+
+    pub(crate) fn extend_turn_deadline(&self, elapsed: Duration) {
+        let mut deadline = self
+            .turn_deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *deadline += elapsed;
+    }
+
+    pub(crate) async fn push_log(&mut self, level: LogLevel, source: LogSource, message: &str) {
+        let now = Instant::now();
+        let (allowed, warn) = self.log_window.try_acquire(now);
+        if allowed {
+            let redacted = cut(redact(message, &self.secrets), MAX_LINE_BYTES);
+            self.host
+                .log_line(LogLine {
+                    level,
+                    source,
+                    message: redacted,
+                })
+                .await;
+        } else if warn {
+            self.host
+                .log_line(LogLine {
+                    level: LogLevel::Warn,
+                    source: LogSource::Host,
+                    message: format!(
+                        "Background log rate limit reached ({} lines/minute); additional lines in this window are dropped.",
+                        self.log_window.limit()
+                    ),
+                })
+                .await;
+        }
+    }
+
+    pub(crate) async fn drain_stdio(&mut self) {
+        let (out_lines, out_overflow) = self.stdout.take_lines();
+        for line in out_lines {
+            self.push_log(LogLevel::Info, LogSource::Plugin, &line)
+                .await;
+        }
+        if out_overflow {
+            self.push_log(
+                LogLevel::Warn,
+                LogSource::Host,
+                &format!(
+                    "The plugin wrote more than {MAX_OUTPUT_BYTES} bytes to standard output; the rest was dropped."
+                ),
+            )
+            .await;
+        }
+        let (err_lines, err_overflow) = self.stderr.take_lines();
+        for line in err_lines {
+            self.push_log(LogLevel::Warn, LogSource::Plugin, &line)
+                .await;
+        }
+        if err_overflow {
+            self.push_log(
+                LogLevel::Warn,
+                LogSource::Host,
+                &format!(
+                    "The plugin wrote more than {MAX_OUTPUT_BYTES} bytes to standard error; the rest was dropped."
+                ),
+            )
+            .await;
+        }
+    }
+}
+
+/// Everything one call or background activity store holds.
 pub(crate) struct CallState {
     pub(crate) wasi: WasiCtx,
     pub(crate) table: ResourceTable,
@@ -374,14 +533,261 @@ pub(crate) struct CallState {
     pub(crate) storage: Storage,
     pub(crate) network: Network,
     pub(crate) record: SharedRecord,
+    pub(crate) background: Option<BackgroundRuntime>,
 }
 
 impl CallState {
-    fn host_line(&self, level: LogLevel, message: &str) {
-        record(&self.record)
-            .logs
-            .push(level, LogSource::Host, message);
+    async fn host_line(&mut self, level: LogLevel, message: &str) {
+        if let Some(bg) = self.background.as_mut() {
+            bg.push_log(level, LogSource::Host, message).await;
+        } else {
+            record(&self.record)
+                .logs
+                .push(level, LogSource::Host, message);
+        }
     }
+
+    async fn plugin_line(&mut self, level: LogLevel, message: &str) {
+        if let Some(bg) = self.background.as_mut() {
+            bg.push_log(level, LogSource::Plugin, message).await;
+        } else {
+            record(&self.record)
+                .logs
+                .push(level, LogSource::Plugin, message);
+        }
+    }
+
+    fn storage_get(
+        &self,
+        key: String,
+    ) -> impl std::future::Future<Output = Option<Vec<u8>>> + Send + 'static {
+        let host = self.background.as_ref().map(|bg| Arc::clone(&bg.host));
+        let local = host
+            .is_none()
+            .then(|| self.storage.entries.get(&key).cloned())
+            .flatten();
+        async move {
+            if let Some(host) = host {
+                host.storage_get(&key).await
+            } else {
+                local
+            }
+        }
+    }
+
+    async fn storage_set(&mut self, key: String, value: Vec<u8>) -> Result<(), (u32, u32)> {
+        if let Some(bg) = self.background.as_mut() {
+            let quota = self.storage.limit;
+            let write_len = key.len() + value.len();
+            match bg.host.storage_set(key, value, quota).await {
+                Ok(()) => Ok(()),
+                Err((used, limit)) => {
+                    let used = u32::try_from(used).unwrap_or(u32::MAX);
+                    let limit = u32::try_from(limit).unwrap_or(u32::MAX);
+                    bg.push_log(
+                        LogLevel::Warn,
+                        LogSource::Host,
+                        &format!(
+                            "Refused a write of {write_len} bytes: the store holds {used} of its {limit} bytes."
+                        ),
+                    )
+                    .await;
+                    Err((used, limit))
+                }
+            }
+        } else {
+            self.store_value_call(key, value)
+        }
+    }
+
+    async fn storage_remove(&mut self, key: String) {
+        if let Some(bg) = &self.background {
+            bg.host.storage_remove(&key).await;
+        } else {
+            let store = &mut self.storage;
+            if let Some(old) = store.entries.remove(&key) {
+                store.used -= (key.len() + old.len()) as u64;
+                store.changed = true;
+            }
+        }
+    }
+
+    fn storage_keys(&self) -> impl std::future::Future<Output = Vec<String>> + Send + 'static {
+        let host = self.background.as_ref().map(|bg| Arc::clone(&bg.host));
+        let local = if host.is_none() {
+            self.storage.entries.keys().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        async move {
+            if let Some(host) = host {
+                host.storage_keys().await
+            } else {
+                local
+            }
+        }
+    }
+
+    /// `storage.set` for an ephemeral call: refused when the store would pass
+    /// its limit (`FR-PLUGIN-056`).
+    fn store_value_call(&mut self, key: String, value: Vec<u8>) -> Result<(), (u32, u32)> {
+        let store = &mut self.storage;
+        let replaced = store
+            .entries
+            .get(&key)
+            .map_or(0, |old| (key.len() + old.len()) as u64);
+        let after = store.used - replaced + (key.len() + value.len()) as u64;
+        if after > store.limit {
+            let used = u32::try_from(store.used).unwrap_or(u32::MAX);
+            let limit = u32::try_from(store.limit).unwrap_or(u32::MAX);
+            record(&self.record).logs.push(
+                LogLevel::Warn,
+                LogSource::Host,
+                &format!(
+                    "Refused a write of {} bytes: the store holds {used} of its {limit} bytes.",
+                    key.len() + value.len()
+                ),
+            );
+            return Err((used, limit));
+        }
+        if store.entries.get(&key) != Some(&value) {
+            store.entries.insert(key, value);
+            store.changed = true;
+        }
+        store.used = after;
+        Ok(())
+    }
+
+    async fn send_http(
+        &mut self,
+        method: HttpMethod,
+        url_str: String,
+        headers: Vec<(String, String)>,
+        body: Option<Vec<u8>>,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), SharedHttpError> {
+        if let Some(bg) = self.background.as_mut() {
+            if bg.is_stopping() {
+                return Err(SharedHttpError::Timeout);
+            }
+            let (allowed, warn) = bg.http_window.try_acquire(Instant::now());
+            if !allowed {
+                if warn {
+                    let limit = bg.http_window.limit();
+                    bg.push_log(
+                        LogLevel::Warn,
+                        LogSource::Host,
+                        &format!(
+                            "Refused a request: the background activity sends at most {limit} per minute."
+                        ),
+                    )
+                    .await;
+                }
+                return Err(SharedHttpError::TooManyRequests);
+            }
+        } else {
+            let limit = self.network.requests_per_call;
+            let mut call = record(&self.record);
+            if call.requests >= limit {
+                call.logs.push(
+                    LogLevel::Warn,
+                    LogSource::Host,
+                    &format!("Refused a request: a call sends at most {limit}."),
+                );
+                return Err(SharedHttpError::TooManyRequests);
+            }
+            call.requests += 1;
+        }
+
+        let Ok(url) = Url::parse(&url_str) else {
+            let why = "the request was refused: its URL is not valid".to_owned();
+            self.host_line(LogLevel::Warn, "Refused a request whose URL is not valid.")
+                .await;
+            return Err(SharedHttpError::Denied(why));
+        };
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let grant = match match_grant(&url, &self.network.grants) {
+            Ok(grant) => grant.clone(),
+            Err(denied) => {
+                self.host_line(
+                    LogLevel::Warn,
+                    &format!("Refused a request to {host}: {}.", denied.rule),
+                )
+                .await;
+                return Err(SharedHttpError::Denied(denied.to_string()));
+            }
+        };
+        let timeout = if self.background.is_some() {
+            self.network.call_timeout
+        } else {
+            self.network
+                .deadline
+                .saturating_duration_since(Instant::now())
+        };
+        if timeout.is_zero() {
+            return Err(SharedHttpError::Timeout);
+        }
+
+        let outgoing = HttpRequest {
+            method,
+            url,
+            headers: headers
+                .into_iter()
+                .filter(|(name, _)| header_allowed(name))
+                .collect(),
+            body,
+        };
+        let limits = TransportLimits {
+            timeout,
+            max_body_bytes: MAX_RESPONSE_BYTES,
+        };
+        let transport = self.network.transport.clone();
+        let io_start = Instant::now();
+        let outcome = if let Some(bg) = self.background.as_mut() {
+            let mut stop_rx = bg.stop_rx.clone();
+            if bg.is_stopping() {
+                return Err(SharedHttpError::Timeout);
+            }
+            tokio::select! {
+                biased;
+                _ = stop_rx.wait_for(|&s| s) => {
+                    return Err(SharedHttpError::Timeout);
+                }
+                res = transport.send(outgoing, &grant, &limits) => res,
+            }
+        } else {
+            transport.send(outgoing, &grant, &limits).await
+        };
+        if let Some(bg) = self.background.as_ref() {
+            // Network I/O wait does not consume active WASM CPU budget.
+            bg.extend_turn_deadline(io_start.elapsed());
+        }
+        match outcome {
+            Ok(response) => Ok((response.status, response.headers, response.body)),
+            Err(HttpFailure::Denied(why)) => {
+                self.host_line(LogLevel::Warn, &format!("Refused a request: {why}."))
+                    .await;
+                Err(SharedHttpError::Denied(why))
+            }
+            Err(HttpFailure::Timeout) => Err(SharedHttpError::Timeout),
+            Err(HttpFailure::TooLarge) => {
+                self.host_line(
+                    LogLevel::Warn,
+                    &format!("The answer of {host} was larger than {MAX_RESPONSE_BYTES} bytes."),
+                )
+                .await;
+                Err(SharedHttpError::TooLarge)
+            }
+            Err(HttpFailure::Failed(why)) => Err(SharedHttpError::Failed(why)),
+        }
+    }
+}
+
+enum SharedHttpError {
+    Denied(String),
+    Timeout,
+    TooLarge,
+    TooManyRequests,
+    Failed(String),
 }
 
 impl WasiView for CallState {
@@ -393,9 +799,11 @@ impl WasiView for CallState {
     }
 }
 
-impl types::Host for CallState {}
+// ---------------------------------------------------------------------------
+// planrs:plugin@0.1.0 host trait implementations
+// ---------------------------------------------------------------------------
 
-// The host functions that do not wait return ready futures.
+impl types::Host for CallState {}
 
 impl config::Host for CallState {
     fn get(&mut self, key: String) -> impl Future<Output = Option<config::Value>> + Send {
@@ -404,164 +812,234 @@ impl config::Host for CallState {
 }
 
 impl storage::Host for CallState {
-    fn get(&mut self, key: String) -> impl Future<Output = Option<Vec<u8>>> + Send {
-        ready(self.storage.entries.get(&key).cloned())
+    async fn get(&mut self, key: String) -> Option<Vec<u8>> {
+        self.storage_get(key).await
     }
 
-    fn set(
-        &mut self,
-        key: String,
-        value: Vec<u8>,
-    ) -> impl Future<Output = Result<(), storage::QuotaExceeded>> + Send {
-        ready(self.store_value(key, value))
+    async fn set(&mut self, key: String, value: Vec<u8>) -> Result<(), storage::QuotaExceeded> {
+        self.storage_set(key, value)
+            .await
+            .map_err(|(used, limit)| storage::QuotaExceeded { used, limit })
     }
 
-    fn remove(&mut self, key: String) -> impl Future<Output = ()> + Send {
-        let store = &mut self.storage;
-        if let Some(old) = store.entries.remove(&key) {
-            store.used -= (key.len() + old.len()) as u64;
-            store.changed = true;
-        }
-        ready(())
+    async fn remove(&mut self, key: String) {
+        self.storage_remove(key).await;
     }
 
-    fn keys(&mut self) -> impl Future<Output = Vec<String>> + Send {
-        ready(self.storage.entries.keys().cloned().collect())
-    }
-}
-
-impl CallState {
-    /// `storage.set`: refused when the store would pass its limit
-    /// (FR-PLUGIN-056).
-    fn store_value(&mut self, key: String, value: Vec<u8>) -> Result<(), storage::QuotaExceeded> {
-        let store = &mut self.storage;
-        let replaced = store
-            .entries
-            .get(&key)
-            .map_or(0, |old| (key.len() + old.len()) as u64);
-        let after = store.used - replaced + (key.len() + value.len()) as u64;
-        if after > store.limit {
-            let used = u32::try_from(store.used).unwrap_or(u32::MAX);
-            let limit = u32::try_from(store.limit).unwrap_or(u32::MAX);
-            self.host_line(
-                LogLevel::Warn,
-                &format!(
-                    "Refused a write of {} bytes: the store holds {used} of its {limit} bytes.",
-                    key.len() + value.len()
-                ),
-            );
-            return Err(storage::QuotaExceeded { used, limit });
-        }
-        if store.entries.get(&key) != Some(&value) {
-            store.entries.insert(key, value);
-            store.changed = true;
-        }
-        store.used = after;
-        Ok(())
+    async fn keys(&mut self) -> Vec<String> {
+        self.storage_keys().await
     }
 }
 
 impl log::Host for CallState {
-    fn log(&mut self, level: log::Level, message: String) -> impl Future<Output = ()> + Send {
+    async fn log(&mut self, level: log::Level, message: String) {
         let level = match level {
             log::Level::Debug => LogLevel::Debug,
             log::Level::Info => LogLevel::Info,
             log::Level::Warn => LogLevel::Warn,
             log::Level::Error => LogLevel::Error,
         };
-        record(&self.record)
-            .logs
-            .push(level, LogSource::Plugin, &message);
-        ready(())
+        self.plugin_line(level, &message).await;
     }
 }
 
 impl http::Host for CallState {
     async fn send(&mut self, request: http::Request) -> Result<http::Response, http::Error> {
-        let limit = self.network.requests_per_call;
-        {
-            let mut call = record(&self.record);
-            if call.requests >= limit {
-                call.logs.push(
-                    LogLevel::Warn,
-                    LogSource::Host,
-                    &format!("Refused a request: a call sends at most {limit}."),
-                );
-                return Err(http::Error::TooManyRequests);
-            }
-            call.requests += 1;
-        }
-
-        let Ok(url) = Url::parse(&request.url) else {
-            let why = "the request was refused: its URL is not valid".to_owned();
-            self.host_line(LogLevel::Warn, "Refused a request whose URL is not valid.");
-            return Err(http::Error::Denied(why));
+        let method = match request.method {
+            http::Method::Get => HttpMethod::Get,
+            http::Method::Post => HttpMethod::Post,
+            http::Method::Put => HttpMethod::Put,
+            http::Method::Patch => HttpMethod::Patch,
+            http::Method::Delete => HttpMethod::Delete,
+            http::Method::Head => HttpMethod::Head,
         };
-        let host = url.host_str().unwrap_or_default().to_owned();
-        let grant = match match_grant(&url, &self.network.grants) {
-            Ok(grant) => grant.clone(),
-            Err(denied) => {
-                self.host_line(
-                    LogLevel::Warn,
-                    &format!("Refused a request to {host}: {}.", denied.rule),
-                );
-                return Err(http::Error::Denied(denied.to_string()));
-            }
-        };
-        let timeout = self
-            .network
-            .deadline
-            .saturating_duration_since(Instant::now());
-        if timeout.is_zero() {
-            return Err(http::Error::Timeout);
-        }
-
-        let outgoing = HttpRequest {
-            method: match request.method {
-                http::Method::Get => HttpMethod::Get,
-                http::Method::Post => HttpMethod::Post,
-                http::Method::Put => HttpMethod::Put,
-                http::Method::Patch => HttpMethod::Patch,
-                http::Method::Delete => HttpMethod::Delete,
-                http::Method::Head => HttpMethod::Head,
-            },
-            url,
-            headers: request
-                .headers
-                .into_iter()
-                .filter(|header| header_allowed(&header.name))
-                .map(|header| (header.name, header.value))
-                .collect(),
-            body: request.body,
-        };
-        let limits = TransportLimits {
-            timeout,
-            max_body_bytes: MAX_RESPONSE_BYTES,
-        };
-        let transport = self.network.transport.clone();
-        match transport.send(outgoing, &grant, &limits).await {
-            Ok(response) => Ok(http::Response {
-                status: response.status,
-                headers: response
-                    .headers
+        let headers = request
+            .headers
+            .into_iter()
+            .map(|h| (h.name, h.value))
+            .collect();
+        self.send_http(method, request.url, headers, request.body)
+            .await
+            .map(|(status, headers, body)| http::Response {
+                status,
+                headers: headers
                     .into_iter()
                     .map(|(name, value)| http::Header { name, value })
                     .collect(),
-                body: response.body,
-            }),
-            Err(HttpFailure::Denied(why)) => {
-                self.host_line(LogLevel::Warn, &format!("Refused a request: {why}."));
-                Err(http::Error::Denied(why))
-            }
-            Err(HttpFailure::Timeout) => Err(http::Error::Timeout),
-            Err(HttpFailure::TooLarge) => {
-                self.host_line(
-                    LogLevel::Warn,
-                    &format!("The answer of {host} was larger than {MAX_RESPONSE_BYTES} bytes."),
-                );
-                Err(http::Error::TooLarge)
-            }
-            Err(HttpFailure::Failed(why)) => Err(http::Error::Failed(why)),
-        }
+                body,
+            })
+            .map_err(|err| match err {
+                SharedHttpError::Denied(why) => http::Error::Denied(why),
+                SharedHttpError::Timeout => http::Error::Timeout,
+                SharedHttpError::TooLarge => http::Error::TooLarge,
+                SharedHttpError::TooManyRequests => http::Error::TooManyRequests,
+                SharedHttpError::Failed(why) => http::Error::Failed(why),
+            })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Linker registration for planrs:plugin/background@0.1.0 and dynamic triggers
+// ---------------------------------------------------------------------------
+
+/// WIT `planrs:plugin/background.subscription` record representation for
+/// dynamic `func_wrap_async` linking (`FR-PLUGIN-099`).
+#[derive(ComponentType, Lower)]
+#[component(record)]
+struct WitSubscription {
+    trigger: String,
+    #[component(name = "inputs-json")]
+    inputs_json: String,
+}
+
+/// Links `planrs:plugin/background@0.1.0` (`sleep`, `is-stopping`, and
+/// `subscriptions`) onto `linker` (`FR-PLUGIN-095`, `FR-PLUGIN-099`, `NFR-PLUGIN-003`).
+pub(crate) fn add_background_to_linker(linker: &mut Linker<CallState>) -> wasmtime::Result<()> {
+    let mut instance = linker.instance("planrs:plugin/background@0.1.0")?;
+    instance.func_wrap_async(
+        "sleep",
+        |mut store: StoreContextMut<'_, CallState>, (duration_ms,): (u64,)| {
+            Box::new(async move {
+                if store.data().background.is_none() {
+                    return Err(Error::msg(
+                        "planrs:plugin/background.sleep may only be called inside the plugin's background activity",
+                    ));
+                }
+                // Replenish per-turn hostcall fuel when cooperatively yielding
+                // between turns so long-lived activities never run dry while
+                // individual oversized hostcalls still trap (`FR-PLUGIN-095`).
+                store.set_hostcall_fuel(HOSTCALL_FUEL);
+                let Some(bg) = store.data_mut().background.as_mut() else {
+                    return Err(Error::msg(
+                        "planrs:plugin/background.sleep may only be called inside the plugin's background activity",
+                    ));
+                };
+                bg.drain_stdio().await;
+                if bg.is_stopping() {
+                    return Ok((false,));
+                }
+                let wait = Duration::from_millis(duration_ms).max(bg.min_sleep);
+                let mut stop_rx = bg.stop_rx.clone();
+                let stopped = tokio::select! {
+                    biased;
+                    _ = stop_rx.wait_for(|&s| s) => true,
+                    () = tokio::time::sleep(wait) => bg.is_stopping(),
+                };
+                bg.reset_turn_deadline();
+                Ok((!stopped,))
+            })
+        },
+    )?;
+    instance.func_wrap_async(
+        "is-stopping",
+        |store: StoreContextMut<'_, CallState>, (): ()| {
+            Box::new(async move {
+                let Some(bg) = store.data().background.as_ref() else {
+                    return Err(Error::msg(
+                        "planrs:plugin/background.is-stopping may only be called inside the plugin's background activity",
+                    ));
+                };
+                Ok((bg.is_stopping(),))
+            })
+        },
+    )?;
+    instance.func_wrap_async(
+        "subscriptions",
+        |store: StoreContextMut<'_, CallState>, (): ()| {
+            Box::new(async move {
+                let Some(bg) = store.data().background.as_ref() else {
+                    return Err(Error::msg(
+                        "planrs:plugin/background.subscriptions may only be called inside the plugin's background activity",
+                    ));
+                };
+                let host = bg.host.clone();
+                let list = host
+                    .subscriptions()
+                    .await
+                    .into_iter()
+                    .map(|sub| WitSubscription {
+                        trigger: sub.trigger,
+                        inputs_json: sub.inputs_json,
+                    })
+                    .collect::<Vec<_>>();
+                Ok((list,))
+            })
+        },
+    )?;
+    Ok(())
+}
+
+/// Dynamically links a plugin's own `<pkg>/triggers` import interface onto
+/// `linker` (`DR-0093`, `FR-PLUGIN-090`, `FR-PLUGIN-095`, `FR-PLUGIN-099`).
+pub(crate) fn add_triggers_to_linker(
+    linker: &mut Linker<CallState>,
+    triggers: &[TriggerSignature],
+) -> wasmtime::Result<()> {
+    let Some(first) = triggers.first() else {
+        return Ok(());
+    };
+    let mut instance = linker.instance(&first.interface)?;
+    for trigger in triggers {
+        let trigger_name = trigger.name.clone();
+        let param_shapes = trigger.params.clone();
+        let payload_shape = trigger.payload.clone();
+        instance.func_new_async(
+            &trigger.wit_name,
+            move |mut store: StoreContextMut<'_, CallState>, _ty, params: &[Val], _results: &mut [Val]| {
+                let trigger_name = trigger_name.clone();
+                let param_shapes = param_shapes.clone();
+                let payload_shape = payload_shape.clone();
+                Box::new(async move {
+                    let Some(bg) = store.data_mut().background.as_mut() else {
+                        return Err(Error::msg(
+                            "triggers may only be emitted inside the plugin's background activity",
+                        ));
+                    };
+                    if bg.is_stopping() {
+                        return Ok(());
+                    }
+                    let (allowed, warn) = bg.event_window.try_acquire(Instant::now());
+                    if !allowed {
+                        if warn {
+                            let limit = bg.event_window.limit();
+                            bg.push_log(
+                                LogLevel::Warn,
+                                LogSource::Host,
+                                &format!(
+                                    "Refused a trigger event `{trigger_name}`: the background activity emits at most {limit} events per minute."
+                                ),
+                            )
+                            .await;
+                        }
+                        return Ok(());
+                    }
+                    let (inputs_json, payload) = match value::trigger_emission(
+                        &param_shapes,
+                        payload_shape.as_ref(),
+                        params,
+                    ) {
+                        Ok(emission) => emission,
+                        Err(why) => {
+                            bg.push_log(
+                                LogLevel::Warn,
+                                LogSource::Host,
+                                &format!("Dropped trigger `{trigger_name}`: {why}"),
+                            )
+                            .await;
+                            return Ok(());
+                        }
+                    };
+                    let host = bg.host.clone();
+                    host.emit_trigger(EmittedTrigger {
+                        trigger: trigger_name,
+                        inputs_json,
+                        payload,
+                    })
+                    .await;
+                    Ok(())
+                })
+            },
+        )?;
+    }
+    Ok(())
 }

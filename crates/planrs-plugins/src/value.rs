@@ -8,9 +8,13 @@
 //! (the same as `planrs-automation`'s engine): texts of 16 KiB, lists of
 //! 1,000 items, objects of 256 keys, 32 levels deep.
 
+use std::collections::BTreeMap;
+
+use planrs_automation::plugins::canonical_trigger_inputs;
 use serde_json::{Map, Number, Value};
 use wasmtime::component::Val;
 
+use crate::manifest::SettingProblem;
 use crate::shape::{Param, Returns, Shape};
 
 /// The longest text an answer may hold, in bytes.
@@ -24,6 +28,16 @@ const MAX_DEPTH: usize = 32;
 /// The longest `json` text an answer may hold, in bytes; a longer one is
 /// refused before it is parsed (NFR-PLUGIN-001).
 const MAX_JSON_BYTES: usize = 1024 * 1024;
+/// The largest serialized JSON payload a single trigger emission may carry
+/// (`FR-PLUGIN-095`): 64 KiB.
+pub(crate) const MAX_TRIGGER_PAYLOAD_BYTES: usize = 64 * 1024;
+/// Maximum number of problems returned by `validation.validate-settings`
+/// (`FR-PLUGIN-035`).
+const MAX_VALIDATION_PROBLEMS: usize = 32;
+/// Maximum UTF-8 byte length of a validation problem key (`FR-PLUGIN-035`).
+const MAX_VALIDATION_KEY_BYTES: usize = 128;
+/// Maximum UTF-8 byte length of a validation problem message (`FR-PLUGIN-035`).
+const MAX_VALIDATION_MESSAGE_BYTES: usize = 512;
 
 /// The arguments of a call, checked against its parameters.
 pub(crate) fn arguments(params: &[Param], args: &[Value]) -> Result<Vec<Val>, String> {
@@ -90,6 +104,12 @@ fn to_val(shape: &Shape, value: &Value, path: &str) -> Result<Val, String> {
         Shape::String => value
             .as_str()
             .map_or_else(|| wrong("text"), |text| Ok(Val::String(text.to_owned()))),
+        Shape::Url => match value.as_str() {
+            Some(text) if text.starts_with("https://") || text.starts_with("http://") => {
+                Ok(Val::String(text.to_owned()))
+            }
+            _ => wrong("an http:// or https:// link"),
+        },
         Shape::Enum(cases) => match value.as_str() {
             Some(text) if cases.iter().any(|case| case == text) => Ok(Val::Enum(text.to_owned())),
             _ => wrong(&format!("one of: {}", cases.join(", "))),
@@ -209,6 +229,109 @@ pub(crate) fn answer(returns: &Returns, results: &[Val]) -> Result<Value, String
     }
 }
 
+/// Decodes a trigger function's component parameters into canonical
+/// `inputs_json` (leading input parameters, `FR-PLUGIN-099`) and bounded JSON
+/// record payload (`FR-PLUGIN-090`, `FR-PLUGIN-095`).
+pub(crate) fn trigger_emission(
+    param_shapes: &[Param],
+    payload_shape: Option<&Shape>,
+    vals: &[Val],
+) -> Result<(String, Value), String> {
+    let expected = param_shapes.len() + usize::from(payload_shape.is_some());
+    if vals.len() != expected {
+        return Err(format!(
+            "The trigger event passed {} value(s), expected {expected}.",
+            vals.len()
+        ));
+    }
+    let mut inputs = BTreeMap::new();
+    for (param, val) in param_shapes.iter().zip(vals.iter()) {
+        let decoded = to_json(&param.shape, val, 0)
+            .map_err(|why| format!("The trigger input `{}` cannot be read: {why}", param.name))?;
+        inputs.insert(param.name.clone(), decoded);
+    }
+    let inputs_json = canonical_trigger_inputs(&inputs);
+    let payload = match payload_shape {
+        None => Value::Object(Map::new()),
+        Some(shape) => {
+            let Some(val) = vals.last() else {
+                return Err("The trigger event is missing its payload.".to_owned());
+            };
+            to_json(shape, val, 0)
+                .map_err(|why| format!("The trigger event payload cannot be read: {why}"))?
+        }
+    };
+    let payload_len = serde_json::to_string(&payload)
+        .map_err(|_| "The trigger event payload cannot be serialized.".to_owned())?
+        .len();
+    let total_len = inputs_json.len().saturating_add(payload_len);
+    if total_len > MAX_TRIGGER_PAYLOAD_BYTES {
+        return Err(format!(
+            "The trigger event payload is {total_len} bytes, larger than the {MAX_TRIGGER_PAYLOAD_BYTES}-byte limit."
+        ));
+    }
+    Ok((inputs_json, payload))
+}
+
+/// Decodes the return value of `background.run: func() -> result<_, string>`.
+pub(crate) fn background_result(results: &[Val]) -> Result<(), String> {
+    let returns = Returns::Result {
+        ok: None,
+        err: Some(Shape::String),
+    };
+    answer(&returns, results).map(|_| ())
+}
+
+/// Decodes the return value of
+/// `planrs:plugin/validation.validate-settings: func() -> list<setting-problem>`
+/// (`FR-PLUGIN-035`).
+pub(crate) fn validation_result(results: &[Val]) -> Result<Vec<SettingProblem>, String> {
+    let [Val::List(items)] = results else {
+        return Err("The plugin's validation answer is not a list of setting problems.".to_owned());
+    };
+    let mut problems = Vec::with_capacity(items.len().min(MAX_VALIDATION_PROBLEMS));
+    for item in items.iter().take(MAX_VALIDATION_PROBLEMS) {
+        let Val::Record(fields) = item else {
+            return Err("A validation problem item is not a record.".to_owned());
+        };
+        let mut key: Option<&str> = None;
+        let mut message: Option<&str> = None;
+        for (name, val) in fields {
+            match (name.as_str(), val) {
+                ("key", Val::String(text)) => key = Some(text.as_str()),
+                ("message", Val::String(text)) => message = Some(text.as_str()),
+                _ => {}
+            }
+        }
+        let (Some(key), Some(message)) = (key, message) else {
+            return Err("A validation problem record is missing `key` or `message`.".to_owned());
+        };
+        let trimmed_key = truncate_utf8(key.trim(), MAX_VALIDATION_KEY_BYTES).to_owned();
+        let trimmed_message = truncate_utf8(message.trim(), MAX_VALIDATION_MESSAGE_BYTES);
+        let final_message = if trimmed_message.is_empty() {
+            "Invalid setting value.".to_owned()
+        } else {
+            trimmed_message.to_owned()
+        };
+        problems.push(SettingProblem {
+            key: trimmed_key,
+            message: final_message,
+        });
+    }
+    Ok(problems)
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// A component value of `shape` as JSON, within the language's limits.
 fn to_json(shape: &Shape, val: &Val, depth: usize) -> Result<Value, String> {
     if depth > MAX_DEPTH {
@@ -235,7 +358,9 @@ fn to_json(shape: &Shape, val: &Val, depth: usize) -> Result<Value, String> {
         (Shape::F32, Val::Float32(n)) => number(f64::from(*n)),
         (Shape::F64, Val::Float64(n)) => number(*n),
         (Shape::Char, Val::Char(c)) => Ok(Value::String(c.to_string())),
-        (Shape::String, Val::String(text)) | (Shape::Enum(_), Val::Enum(text)) => text_value(text),
+        (Shape::String | Shape::Url, Val::String(text)) | (Shape::Enum(_), Val::Enum(text)) => {
+            text_value(text)
+        }
         (Shape::List(item), Val::List(items)) => {
             if items.len() > MAX_LIST_ITEMS {
                 return Err(format!(

@@ -53,6 +53,7 @@
     resolveLoopItemType,
     resolveMapListOutputType,
     type SlotValue,
+    type TriggerEvent,
     type ValuePortCreateOption,
     type ValueRef,
   } from '@/lib/models/automations/flowGraph'
@@ -163,10 +164,11 @@
         connectGate?: boolean
         pluginAlias?: string
         functionName?: string
+        triggerName?: string
+        events?: TriggerEvent[]
       },
       kind: AddableNodeKind,
     ) => void
-    onaddtrigger: () => void
     oncreatedropnode?: (
       anchorNodeId: string,
       anchorPortId: string,
@@ -237,7 +239,6 @@
     onclosemap,
     onjumptoscope,
     onaddstep,
-    onaddtrigger,
     oncreatedropnode,
     onspawnvalueforport,
     onspawnconstantforport,
@@ -427,7 +428,6 @@
     onMoveNodeStart: (nodeId) => onmovenodestart?.(nodeId),
     onMoveNodeEnd: (nodeId) => onmovenodeend?.(nodeId),
     onRemoveNode: handleRemoveNode,
-    onAddTrigger: () => onaddtrigger(),
     onAddStep: (kind) =>
       onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind),
     onFit: handleFitClick,
@@ -439,7 +439,7 @@
       openPalette(
         {
           parentLoopId: activeScopeId ?? undefined,
-          filterGroups: toolbarPaletteGroupsFor(mode, inMapScope),
+          filterGroups: toolbarPaletteGroupsFor(mode),
         },
         anchorForButtonOrSurface(toolbarRef?.getButtonAnchor(mode) ?? null),
       ),
@@ -1101,6 +1101,26 @@
       }
       if (check.noop) return
       onconnectports(pill.ref.nodeId, fromPortId, nodeId, portId)
+      announceStatus(`Connected ${pill.label}`)
+      return
+    }
+    if (pill.ref.kind === 'trigger_payload' && pill.sourceNodeId) {
+      const fromPortId = pill.ref.field ? `field_out:${pill.ref.field}` : 'payload'
+      const check = canConnectPorts(
+        graph,
+        pill.sourceNodeId,
+        fromPortId,
+        nodeId,
+        portId,
+        values,
+        catalog,
+      )
+      if (!check.ok) {
+        showWireNotice(check.reason)
+        return
+      }
+      if (check.noop) return
+      onconnectports(pill.sourceNodeId, fromPortId, nodeId, portId)
       announceStatus(`Connected ${pill.label}`)
       return
     }
@@ -1820,8 +1840,6 @@
 
   <FlowToolbar
     bind:this={toolbarRef}
-    {graph}
-    {catalog}
     zoom={viewport.zoom}
     {canEdit}
     {isFormula}
@@ -1834,14 +1852,13 @@
     onfit={handleFitClick}
     ontidy={handleTidy}
     ontogglewiremotion={() => (wireMotionPaused = !wireMotionPaused)}
-    {onaddtrigger}
     onaddstep={(kind) =>
       onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind)}
     onopenfilteredpalette={(mode, anchor) =>
       openPalette(
         {
           parentLoopId: activeScopeId ?? undefined,
-          filterGroups: toolbarPaletteGroupsFor(mode, inMapScope),
+          filterGroups: toolbarPaletteGroupsFor(mode),
         },
         anchor,
       )}

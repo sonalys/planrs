@@ -231,9 +231,9 @@ members or public links.
   latest state.
 - **FR-DOC-008** Domain mutations shall emit audit events on the `audit`
   target, separate from session lifecycle events.
-- **FR-DOC-009** The page-creation action shall be absent from the sidebar and
-  the folder landing when the principal lacks create access to the target
-  folder, rather than rendered disabled.
+- **FR-DOC-009** The page-creation action shall be absent from the folder
+  landing and sidebar context menus when the principal lacks create access to
+  the target folder, rather than rendered disabled.
 - **FR-DOC-011** When a user duplicates a page, whether or not they can edit
   it, the system shall also copy every document that exists only as part of that page: its
   checklist entries, checklists pasted into it with their entries, and the

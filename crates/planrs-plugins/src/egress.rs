@@ -1,9 +1,10 @@
-//! Where a plugin's web requests may go (DR-0072, FR-PLUGIN-040–042).
+//! Where a plugin's web requests may go (DR-0072, DR-0093, FR-PLUGIN-040–042, FR-PLUGIN-048).
 //!
 //! An administrator grants an installation destinations: a scheme, a host
-//! (exact, or `*.` and a domain for its subdomains), an optional port, and
-//! whether private addresses are allowed. A request is sent only when its URL
-//! matches a grant, and only to addresses [`address_allowed`] accepts for it.
+//! (exact, `*.` and a domain for that domain and its subdomains, or `*` for any
+//! domain), an optional port, and whether private addresses are allowed. A
+//! request is sent only when its URL matches a grant, and only to addresses
+//! [`address_allowed`] accepts for it.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use url::Url;
 
-use crate::manifest::{SandboxRequest, origin_of};
+use crate::manifest::SandboxRequest;
 
 /// The headers a plugin may not set (FR-PLUGIN-045); `proxy-*` too.
 const DROPPED_HEADERS: &[&str] = &["host", "connection", "content-length", "transfer-encoding"];
@@ -23,8 +24,8 @@ const DROPPED_HEADERS: &[&str] = &["host", "connection", "content-length", "tran
 pub struct Grant {
     /// `https`, or `http` when the administrator allows plain HTTP.
     pub scheme: String,
-    /// A host name or address, or `*.` and a domain for any of its
-    /// subdomains.
+    /// A host name or address, `*.` and a domain for that domain and any of its
+    /// subdomains, or `*` for any domain (`FR-PLUGIN-048`).
     pub host: String,
     /// The port; the scheme's default when not set.
     #[serde(default)]
@@ -71,39 +72,138 @@ impl Grant {
         })
     }
 
+    /// Parses an origin URL (`https://api.example.com`,
+    /// `https://*.example.com`, `https://*`, optional `:port`, optional
+    /// trailing `/`) into a [`Grant`] without private addresses
+    /// (`FR-PLUGIN-040`, `FR-PLUGIN-048`).
+    pub fn parse_origin(text: &str) -> Result<Self, &'static str> {
+        let trimmed = text.trim();
+        let Some((scheme, rest)) = trimmed.split_once("://") else {
+            return Err("is not a URL.");
+        };
+        let scheme_lower = scheme.to_ascii_lowercase();
+        if !matches!(scheme_lower.as_str(), "http" | "https") {
+            return Err("must be `https` or `http`.");
+        }
+        if rest.contains('?') || rest.contains('#') || rest.contains('@') {
+            return Err(
+                "must be an origin, such as `https://api.example.com`, `https://*.example.com`, or `https://*`.",
+            );
+        }
+        let (authority, path) = match rest.split_once('/') {
+            Some((authority, path)) => (authority, path),
+            None => (rest, ""),
+        };
+        if !path.is_empty() {
+            return Err(
+                "must be an origin, such as `https://api.example.com`, `https://*.example.com`, or `https://*`.",
+            );
+        }
+        if authority.is_empty() {
+            return Err("has no host.");
+        }
+        let (raw_host, raw_port) = if authority.starts_with('[') {
+            let Some(close) = authority.find(']') else {
+                return Err("is not a URL.");
+            };
+            let host = &authority[..=close];
+            let tail = &authority[close + 1..];
+            if tail.is_empty() {
+                (host, None)
+            } else if let Some(port_str) = tail.strip_prefix(':') {
+                (host, Some(port_str))
+            } else {
+                return Err("is not a URL.");
+            }
+        } else if let Some((host, port_str)) = authority.rsplit_once(':') {
+            (host, Some(port_str))
+        } else {
+            (authority, None)
+        };
+        let port = match raw_port {
+            None => None,
+            Some("") => return Err("is not a URL."),
+            Some(port_str) => {
+                let parsed: u16 = port_str.parse().map_err(|_| "is not a URL.")?;
+                if parsed == 0 {
+                    return Err("is not a URL.");
+                }
+                Some(parsed).filter(|p| Some(*p) != default_port(&scheme_lower))
+            }
+        };
+        let host = if raw_host == "*" {
+            "*".to_owned()
+        } else if let Some(rest) = raw_host.strip_prefix("*.") {
+            let domain = rest.trim_end_matches('.').to_ascii_lowercase();
+            if domain.is_empty() {
+                return Err(
+                    "A grant's host is a lower-case name or address, `*.` and a domain, or `*`.",
+                );
+            }
+            format!("*.{domain}")
+        } else {
+            raw_host.trim_end_matches('.').to_ascii_lowercase()
+        };
+        if host.is_empty() {
+            return Err("has no host.");
+        }
+        let grant = Self {
+            scheme: scheme_lower,
+            host,
+            port,
+            allow_private: false,
+        };
+        if let Some(problem) = grant.problem() {
+            return Err(problem);
+        }
+        Ok(grant)
+    }
+
     /// Why this grant cannot be saved, if it cannot.
     pub fn problem(&self) -> Option<&'static str> {
         if !matches!(self.scheme.as_str(), "https" | "http") {
             return Some("A grant's scheme is `https` or `http`.");
         }
+        if self.host == "*" {
+            return None;
+        }
+        if self.host.contains('*') && !self.host.starts_with("*.") {
+            return Some("A grant's host may only be `*` or start with `*.`.");
+        }
         let host = self.host.strip_prefix("*.").unwrap_or(&self.host);
         let valid = !host.is_empty()
             && host.len() <= 253
+            && !host.starts_with('.')
+            && !host.ends_with('.')
+            && !host.contains("..")
             && host.chars().all(|c| {
                 c.is_ascii_lowercase()
                     || c.is_ascii_digit()
                     || matches!(c, '.' | '-' | ':' | '[' | ']')
             });
         if !valid {
-            return Some("A grant's host is a lower-case name or address, or `*.` and a domain.");
-        }
-        if self.host.contains('*') && !self.host.starts_with("*.") {
-            return Some("A grant's host may only start with `*.`.");
+            return Some(
+                "A grant's host is a lower-case name or address, `*.` and a domain, or `*`.",
+            );
         }
         None
     }
 
-    /// Whether `url` goes to this destination.
+    /// Whether `url` goes to this destination (`FR-PLUGIN-040`, `FR-PLUGIN-048`).
     pub fn matches(&self, url: &Url) -> bool {
         let Some(host) = url.host_str() else {
             return false;
         };
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        let host_matches = match self.host.strip_prefix("*.") {
-            Some(domain) => host
-                .strip_suffix(domain)
-                .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.')),
-            None => host == self.host,
+        let host_matches = if self.host == "*" {
+            !host.is_empty()
+        } else if let Some(domain) = self.host.strip_prefix("*.") {
+            host == domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.'))
+        } else {
+            host == self.host
         };
         let port = url.port_or_known_default();
         let wanted_port = self.port.or_else(|| default_port(&self.scheme));
@@ -119,22 +219,25 @@ fn default_port(scheme: &str) -> Option<u16> {
     }
 }
 
-/// The destinations a plugin asks for, as grants: each `url`, and the origin
-/// of each `from_config` link setting that is set (defaults applied by the
-/// caller). A destination that cannot be read is left out.
+/// The destinations a plugin asks for, as grants: each `url` (including
+/// wildcard domain/subdomain origins, `FR-PLUGIN-048`), and the origin of each
+/// `from_config` link setting that is set (defaults applied by the caller). A
+/// destination that cannot be read is left out.
 pub fn requested_grants(request: &SandboxRequest, settings: &Map<String, Value>) -> Vec<Grant> {
     let mut grants: Vec<Grant> = Vec::new();
     for destination in &request.network {
-        let url = match (&destination.url, &destination.from_config) {
-            (Some(url), _) => origin_of(url).ok(),
-            (None, Some(key)) => settings
-                .get(key)
-                .and_then(Value::as_str)
-                .and_then(|link| Url::parse(link).ok())
-                .filter(|url| matches!(url.scheme(), "http" | "https")),
+        let grant = match (&destination.url, &destination.from_config) {
+            (Some(url), _) => Grant::parse_origin(url).ok(),
+            (None, Some(key)) => settings.get(key).and_then(Value::as_str).and_then(|link| {
+                Url::parse(link)
+                    .ok()
+                    .filter(|url| matches!(url.scheme(), "http" | "https"))
+                    .and_then(|url| Grant::for_origin(&url))
+                    .or_else(|| Grant::parse_origin(link).ok())
+            }),
             (None, None) => None,
         };
-        if let Some(grant) = url.as_ref().and_then(Grant::for_origin)
+        if let Some(grant) = grant
             && !grants.contains(&grant)
         {
             grants.push(grant);

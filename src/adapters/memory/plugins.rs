@@ -17,9 +17,9 @@ use uuid::Uuid;
 use crate::ports::{
     error::{RepositoryError, RepositoryResult},
     plugins::{
-        DisabledReason, Installation, InstallationState, LogQuery, NewLogLine, PluginIndexRecord,
-        PluginRepository, SecretChange, StorageChange, StoredLoadError, StoredLogLine,
-        storage_bytes,
+        BackgroundStateRecord, BackgroundStatus, DisabledReason, Installation, InstallationState,
+        LogQuery, NewLogLine, PluginIndexRecord, PluginRepository, SecretChange, StorageChange,
+        StoredLoadError, StoredLogLine, storage_bytes,
     },
 };
 
@@ -30,6 +30,7 @@ struct Tables {
     installations: Vec<Installation>,
     secrets: BTreeMap<(Uuid, String), Sealed>,
     storage: HashMap<Uuid, BTreeMap<String, Vec<u8>>>,
+    background: HashMap<Uuid, BackgroundStateRecord>,
     logs: Vec<(Uuid, StoredLogLine)>,
     next_log: i64,
 }
@@ -283,6 +284,7 @@ impl PluginRepository for InMemoryPluginRepository {
         kept.sha256.clone_from(&installation.sha256);
         kept.manifest.clone_from(&installation.manifest);
         kept.functions.clone_from(&installation.functions);
+        kept.triggers.clone_from(&installation.triggers);
         kept.settings.clone_from(&installation.settings);
         kept.grants.clone_from(&installation.grants);
         kept.limits = installation.limits;
@@ -322,6 +324,7 @@ impl PluginRepository for InMemoryPluginRepository {
         }
         tables.secrets.retain(|(owner, _), _| *owner != id);
         tables.storage.remove(&id);
+        tables.background.remove(&id);
         tables.logs.retain(|(owner, _)| *owner != id);
         Ok(true)
     }
@@ -394,6 +397,180 @@ impl PluginRepository for InMemoryPluginRepository {
             }))
     }
 
+    async fn bump_revision(&self, id: Uuid) -> RepositoryResult<bool> {
+        let mut tables = self.tables.lock().unwrap();
+        let Some(installation) = tables.installation_mut(id) else {
+            return Ok(false);
+        };
+        installation.revision += 1;
+        installation.updated_at = Utc::now();
+        Ok(true)
+    }
+
+    async fn get_background_state(
+        &self,
+        id: Uuid,
+    ) -> RepositoryResult<Option<BackgroundStateRecord>> {
+        Ok(self.tables.lock().unwrap().background.get(&id).cloned())
+    }
+
+    async fn list_background_states(&self) -> RepositoryResult<Vec<BackgroundStateRecord>> {
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .background
+            .values()
+            .cloned()
+            .collect())
+    }
+
+    async fn claim_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+    ) -> RepositoryResult<bool> {
+        let mut tables = self.tables.lock().unwrap();
+        if !tables
+            .installations
+            .iter()
+            .any(|installation| installation.id == installation_id)
+        {
+            return Ok(false);
+        }
+        let entry = tables.background.entry(installation_id);
+        match entry {
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                vacant.insert(BackgroundStateRecord {
+                    installation_id,
+                    owner_id: Some(owner_id),
+                    lease_until: Some(lease_until),
+                    status: BackgroundStatus::Running,
+                    started_at: Some(now),
+                    last_heartbeat_at: Some(now),
+                    last_event_at: None,
+                    events_emitted: 0,
+                    restarts: 0,
+                    last_error: None,
+                    updated_at: now,
+                });
+                Ok(true)
+            }
+            std::collections::hash_map::Entry::Occupied(mut occupied) => {
+                let record = occupied.get_mut();
+                let claimable = record.owner_id.is_none()
+                    || record.owner_id == Some(owner_id)
+                    || record.lease_until.is_none_or(|until| until <= now);
+                if !claimable {
+                    return Ok(false);
+                }
+                record.owner_id = Some(owner_id);
+                record.lease_until = Some(lease_until);
+                record.status = BackgroundStatus::Running;
+                record.started_at = Some(now);
+                record.last_heartbeat_at = Some(now);
+                record.updated_at = now;
+                Ok(true)
+            }
+        }
+    }
+
+    async fn renew_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+    ) -> RepositoryResult<bool> {
+        let mut tables = self.tables.lock().unwrap();
+        let Some(record) = tables.background.get_mut(&installation_id) else {
+            return Ok(false);
+        };
+        if record.owner_id != Some(owner_id) {
+            return Ok(false);
+        }
+        record.lease_until = Some(lease_until);
+        record.last_heartbeat_at = Some(now);
+        record.updated_at = now;
+        Ok(true)
+    }
+
+    async fn release_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        status: BackgroundStatus,
+        restarts: Option<u32>,
+        last_error: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        if let Some(record) = tables.background.get_mut(&installation_id)
+            && record.owner_id == Some(owner_id)
+        {
+            record.owner_id = None;
+            record.lease_until = None;
+            record.status = status;
+            if let Some(count) = restarts {
+                record.restarts = count;
+            }
+            record.last_error = last_error.map(str::to_owned);
+            record.updated_at = now;
+        }
+        Ok(())
+    }
+
+    async fn record_background_event(
+        &self,
+        installation_id: Uuid,
+        at: DateTime<Utc>,
+    ) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        if let Some(record) = tables.background.get_mut(&installation_id) {
+            record.last_event_at = Some(at);
+            record.events_emitted += 1;
+            record.updated_at = at;
+        }
+        Ok(())
+    }
+
+    async fn mark_background_healthy(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        if let Some(record) = tables.background.get_mut(&installation_id)
+            && record.owner_id == Some(owner_id)
+        {
+            record.restarts = 0;
+            record.last_error = None;
+            record.updated_at = now;
+        }
+        Ok(())
+    }
+
+    async fn reset_background_state(
+        &self,
+        installation_id: Uuid,
+        status: BackgroundStatus,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        if let Some(record) = tables.background.get_mut(&installation_id) {
+            record.restarts = 0;
+            record.last_error = None;
+            if record.owner_id.is_none() || record.lease_until.is_none_or(|until| until <= now) {
+                record.status = status;
+            }
+            record.updated_at = now;
+        }
+        Ok(())
+    }
+
     async fn storage(&self, id: Uuid) -> RepositoryResult<BTreeMap<String, Vec<u8>>> {
         Ok(self
             .tables
@@ -403,6 +580,26 @@ impl PluginRepository for InMemoryPluginRepository {
             .get(&id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn storage_get(&self, id: Uuid, key: &str) -> RepositoryResult<Option<Vec<u8>>> {
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .storage
+            .get(&id)
+            .and_then(|store| store.get(key).cloned()))
+    }
+
+    async fn storage_keys(&self, id: Uuid) -> RepositoryResult<Vec<String>> {
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .storage
+            .get(&id)
+            .map_or_default(|store| store.keys().cloned().collect()))
     }
 
     async fn commit_storage(
@@ -419,7 +616,7 @@ impl PluginRepository for InMemoryPluginRepository {
         for (key, value) in &change.set {
             store.insert(key.clone(), value.clone());
         }
-        if storage_bytes(&store) > quota {
+        if !change.set.is_empty() && storage_bytes(&store) > quota {
             return Err(RepositoryError::PluginStorageFull);
         }
         tables.storage.insert(id, store);

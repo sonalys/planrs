@@ -7,6 +7,7 @@
 import { ApiError, NetworkError } from '@/lib/api/client'
 import {
   type AvailableUpdate,
+  type BackgroundStatus,
   type FieldProblem,
   type Grant,
   type Installation,
@@ -187,6 +188,21 @@ export async function setEnabled(installation: Installation, enabled: boolean): 
   }
 }
 
+/** FR-PLUGIN-097: clears circuit-breaker failure state and restarts the background activity. */
+export async function restartBackground(installation: Installation): Promise<void> {
+  pluginsState.busy = installation.id
+  pluginsState.error = ''
+  try {
+    const next = await pluginsApi.restartBackground(installation.id)
+    replace(next)
+    pluginsState.notice = `Restarted background activity for ${next.alias}.`
+  } catch (error) {
+    failed(error)
+  } finally {
+    pluginsState.busy = null
+  }
+}
+
 /** FR-PLUGIN-058. */
 export function emptyStorage(installation: Installation): void {
   requestConfirm({
@@ -305,10 +321,30 @@ export function isSafeBundledIcon(icon: string | null | undefined): icon is stri
 
 const KNOWN_CAPABILITY_LABELS: Record<string, string> = {
   automations: 'Automations',
+  background: 'Background activity',
+  triggers: 'Triggers',
   grammar: 'Grammar',
   'image-generation': 'Image generation',
   assistant: 'Assistant',
   editor: 'Editor',
+}
+
+/** Human-readable label for a live background activity status (FR-PLUGIN-097). */
+export function backgroundStatusLabel(status: BackgroundStatus): string {
+  switch (status) {
+    case 'running':
+      return 'Running'
+    case 'restarting':
+      return 'Restarting'
+    case 'stopped':
+      return 'Stopped'
+    case 'failed':
+      return 'Failed'
+    case 'disabled':
+      return 'Off'
+    case 'not_granted':
+      return 'Not granted'
+  }
 }
 
 /** Human-readable label for a plugin capability identifier (FR-PLUGIN-085). */
@@ -388,22 +424,92 @@ export function settingsPayload(
   return payload
 }
 
-/** A grant to the origin of `url`, or `null` for no `http(s)` URL. */
+const DEFAULT_PORT: Record<string, number> = {
+  https: 443,
+  http: 80,
+}
+
+/**
+ * A grant to the origin of `url` (including wildcard domain/subdomain URLs such
+ * as `https://*` and `https://*.example.com`, FR-PLUGIN-048), or `null` for
+ * invalid or non-`http(s)` URLs.
+ */
 export function grantFromUrl(url: string): Grant | null {
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
+  const trimmed = url.trim()
+  const match = /^(https?):\/\/([^/?#@]+)(\/?.*)$/i.exec(trimmed)
+  if (!match) return null
+  const scheme = match[1].toLowerCase()
+  const authority = match[2]
+  const rest = match[3]
+
+  let rawHost = authority
+  let rawPort = ''
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']')
+    if (close === -1) return null
+    rawHost = authority.slice(0, close + 1)
+    const tail = authority.slice(close + 1)
+    if (tail !== '') {
+      if (!tail.startsWith(':')) return null
+      rawPort = tail.slice(1)
+    }
+  } else {
+    const colon = authority.lastIndexOf(':')
+    if (colon !== -1) {
+      rawHost = authority.slice(0, colon)
+      rawPort = authority.slice(colon + 1)
+    }
+  }
+
+  let port: number | null = null
+  if (rawPort !== '') {
+    if (!/^\d{1,5}$/.test(rawPort)) return null
+    const parsedPort = Number(rawPort)
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) return null
+    port = parsedPort === DEFAULT_PORT[scheme] ? null : parsedPort
+  }
+
+  let host: string
+  if (rawHost === '*') {
+    host = '*'
+  } else if (rawHost.startsWith('*.')) {
+    const trimmedDomain = rawHost.slice(2).replace(/\.+$/, '').toLowerCase()
+    if (!trimmedDomain) return null
+    host = `*.${trimmedDomain}`
+  } else {
+    host = rawHost.replace(/\.+$/, '').toLowerCase()
+  }
+  if (!host) return null
+
+  if (host === '*') {
+    return { scheme, host, port, allow_private: false }
+  }
+  if (host.includes('*') && !host.startsWith('*.')) return null
+  const domain = host.startsWith('*.') ? host.slice(2) : host
+  if (
+    !domain ||
+    domain.length > 253 ||
+    domain.startsWith('.') ||
+    domain.endsWith('.') ||
+    domain.includes('..') ||
+    !/^[a-z0-9.\-:[\]]+$/.test(domain)
+  ) {
     return null
   }
-  const scheme = parsed.protocol.replace(/:$/, '')
-  if (scheme !== 'https' && scheme !== 'http') return null
+  // Wildcard URLs in manifests/grants are origins only; non-wildcard config links may carry paths.
+  if (host.startsWith('*.') && rest !== '' && rest !== '/') {
+    return null
+  }
   return {
     scheme,
-    host: parsed.hostname,
-    port: parsed.port === '' ? null : Number(parsed.port),
+    host,
+    port,
     allow_private: false,
   }
+}
+
+export function isBroadWildcardGrant(grant: Grant | null | undefined): boolean {
+  return grant?.host === '*'
 }
 
 export function sameGrant(left: Grant, right: Grant): boolean {
@@ -442,16 +548,40 @@ export function requestedDestinations(
   })
 }
 
-/** The limits the manifest asks for, capped at the maxima (FR-PLUGIN-016). */
+/** The limits the manifest asks for, capped at the maxima (FR-PLUGIN-016, FR-PLUGIN-092). */
 export function requestedLimits(sandbox: SandboxRequest | undefined): Limits {
-  const limits = { ...LIMIT_DEFAULTS }
-  for (const key of Object.keys(limits) as Array<keyof Limits>) {
-    const asked = sandbox?.[key]
-    if (typeof asked === 'number' && Number.isFinite(asked)) {
-      limits[key] = Math.min(asked, LIMIT_MAXIMA[key])
-    }
+  const bg = sandbox?.background ?? null
+  const clamp = (value: number | undefined, fallback: number, max: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.min(value, max) : fallback
+  return {
+    memory_mib: clamp(sandbox?.memory_mib, LIMIT_DEFAULTS.memory_mib, LIMIT_MAXIMA.memory_mib),
+    call_timeout_ms: clamp(
+      sandbox?.call_timeout_ms,
+      LIMIT_DEFAULTS.call_timeout_ms,
+      LIMIT_MAXIMA.call_timeout_ms,
+    ),
+    requests_per_call: clamp(
+      sandbox?.requests_per_call,
+      LIMIT_DEFAULTS.requests_per_call,
+      LIMIT_MAXIMA.requests_per_call,
+    ),
+    storage_bytes: clamp(
+      sandbox?.storage_bytes,
+      LIMIT_DEFAULTS.storage_bytes,
+      LIMIT_MAXIMA.storage_bytes,
+    ),
+    background_allowed: bg !== null,
+    background_requests_per_minute: clamp(
+      bg?.requests_per_minute,
+      LIMIT_DEFAULTS.background_requests_per_minute,
+      LIMIT_MAXIMA.background_requests_per_minute,
+    ),
+    background_events_per_minute: clamp(
+      bg?.events_per_minute,
+      LIMIT_DEFAULTS.background_events_per_minute,
+      LIMIT_MAXIMA.background_events_per_minute,
+    ),
   }
-  return limits
 }
 
 /** FR-PLUGIN-014: a lower-case identifier of at most 32 characters. */

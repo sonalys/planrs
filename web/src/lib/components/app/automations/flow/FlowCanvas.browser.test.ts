@@ -421,7 +421,6 @@ function defaultCanvasHandlers() {
   return {
     onselect: vi.fn(),
     onaddstep: vi.fn(),
-    onaddtrigger: vi.fn(),
     onspawnvalueforport: vi.fn(),
     oninsertstep: vi.fn(),
     onconnectports: vi.fn(),
@@ -1296,7 +1295,6 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         mapStack: [mapRes.nodeId],
         onselect: vi.fn(),
         onaddstep: vi.fn(),
-        onaddtrigger: vi.fn(),
         oninsertstep: vi.fn(),
         onconnectports: vi.fn(),
         ondisconnectedge: vi.fn(),
@@ -1393,6 +1391,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
               returns: { type: 'string' },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -1743,6 +1742,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
               },
             },
           ],
+          triggers: [],
         },
       ],
     }

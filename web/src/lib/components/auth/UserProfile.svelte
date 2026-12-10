@@ -8,6 +8,7 @@
   } from '@/lib/models/types'
   import type { AccountControls } from '@/lib/models/workspace/users'
   import type { WorkspaceSocket } from '@/lib/api/workspaceSocket'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import AccountSettings from './AccountSettings.svelte'
 
@@ -184,7 +185,7 @@
       <div class="user-profile-name">
         <h1>{shownName}</h1>
         {#if account}
-          <span class="you-pill">You</span>
+          <Chip size="sm" uppercase>You</Chip>
         {/if}
       </div>
       {#if showUsername}
@@ -213,7 +214,7 @@
       <header class="profile-panel-head">
         <h2 id="user-activity-title">Recent activity</h2>
         {#if activity.length > 0}
-          <span class="profile-count">{activity.length}</span>
+          <Chip size="sm" tabular>{activity.length}</Chip>
         {/if}
       </header>
       {#if loadingActivity}
@@ -273,7 +274,7 @@
       <header class="profile-panel-head">
         <h2 id="user-created-title">Created</h2>
         {#if created.length > 0}
-          <span class="profile-count">{created.length}</span>
+          <Chip size="sm" tabular>{created.length}</Chip>
         {/if}
       </header>
       {#if loadingCreated}
@@ -332,7 +333,7 @@
       <header class="profile-panel-head">
         <h2 id="user-mentions-title">Tagged in</h2>
         {#if mentions.length > 0}
-          <span class="profile-count">{mentions.length}</span>
+          <Chip size="sm" tabular>{mentions.length}</Chip>
         {/if}
       </header>
       {#if loadingMentions}
@@ -480,15 +481,6 @@
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-  }
-
-  .profile-count {
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--hover);
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
   }
 
   .profile-list {

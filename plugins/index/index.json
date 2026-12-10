@@ -25,6 +25,31 @@
           "signature": "yGOutrn7v/62qLHt5S6vAVhfQhAU+xyTek4r5py9XJ0Ilf7rQicRPfDifmOKMctUMvhvNAJCd38aIB/yttU1Dg=="
         }
       ]
+    },
+    {
+      "id": "planrs-examples.healthcheck",
+      "name": "Healthcheck Monitor",
+      "summary": "Continuously monitors HTTP endpoints in the background and triggers automations when healthiness changes.",
+      "publisher": "planrs examples",
+      "homepage": "https://github.com/sonalys/planrs",
+      "license": "MIT",
+      "public_key": "Un4lRyYh1lzMznsIjsxfSdPGgTKPN65NlK6vogh8nrk=",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSJub25lIj4KICA8cmVjdCB4PSI0IiB5PSI0IiB3aWR0aD0iNTYiIGhlaWdodD0iNTYiIHJ4PSIxNCIgZmlsbD0iIzBGNzY2RSIvPgogIDxwYXRoIGQ9Ik0xMiAzNGgxMGw1LTE0IDggMjggNi0xNGgxMSIgc3Ryb2tlPSIjRjBGREZBIiBzdHJva2Utd2lkdGg9IjQuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iNTAiIGN5PSIxOCIgcj0iNSIgZmlsbD0iIzVFRUFENCIvPgo8L3N2Zz4K",
+      "capabilities": [
+        "automations",
+        "background",
+        "triggers"
+      ],
+      "versions": [
+        {
+          "version": "0.1.0",
+          "url": "healthcheck-0.1.0.wasm",
+          "sha256": "06bb4a5f3986726b604071489ca255a5a594a4725fb642b044c55302dc696f52",
+          "size": 161076,
+          "host": "planrs:plugin@0.1.0",
+          "signature": "BU4rLMt27CwKT5htMEqRTmJYbpQQRjDz6Ye0vyicGlkcsvCzpf4LuoZhnVBqB3wjY6jVjDfcgyG7zeogtgJBAA=="
+        }
+      ]
     }
   ]
 }

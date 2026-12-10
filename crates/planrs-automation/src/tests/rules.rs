@@ -508,6 +508,8 @@ fn untyped_values_take_paths_and_list_functions_keep_items_either_way() {
             env: &env,
             page: DOC,
             now: 0,
+            plugins: None,
+            lenient_plugins: false,
         };
         let read = read_header(
             &format!("{tasks}.checked.changed, {tasks}.a.b.changed"),
@@ -594,6 +596,8 @@ fn t1_review_cases() {
         env: &env,
         page: DOC,
         now: 0,
+        plugins: None,
+        lenient_plugins: false,
     };
     let read = |header: &str| read_header(header, context);
     // The stored form of an `at` is read.
@@ -692,6 +696,8 @@ fn a_rules_problems_name_values_by_their_labels() {
         env: &env,
         page: DOC,
         now: 0,
+        plugins: None,
+        lenient_plugins: false,
     };
     let read = check_header_with(&header, context, &labels);
     assert!(read.header.is_none());

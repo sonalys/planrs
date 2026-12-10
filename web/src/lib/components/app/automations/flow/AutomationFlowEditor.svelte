@@ -45,7 +45,10 @@
     type SchedulePreview,
     type ScheduleTrigger,
   } from '@/lib/models/automations/automations'
-  import { compileFlowWithMap, compileHeaderToXml } from '@/lib/models/automations/flowCompile'
+  import {
+    compileFlowWithMap,
+    compileTriggersToHeaderXml,
+  } from '@/lib/models/automations/flowCompile'
   import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
   import {
     canOpenMapList,
@@ -691,11 +694,16 @@
       )
       if (allTriggers.length === 1) triggerIds = [allTriggers[0].id]
     }
-    const allEvents = triggerIds.flatMap((tid) => {
-      const trig = graph.nodes[tid]
-      return trig?.kind === 'trigger' ? trig.events : []
-    })
-    return { on: compileHeaderToXml(allEvents), page, now }
+    return {
+      on: compileTriggersToHeaderXml(triggerIds, {
+        graph,
+        visited: new Set(),
+        values: baseValues,
+        catalog,
+      }),
+      page,
+      now,
+    }
   })
 
   function handleStopFollowing(): void {
@@ -1366,7 +1374,6 @@
       onclosemap={closeMapScope}
       onjumptoscope={jumpToMapScope}
       onaddstep={actions.handleAddStep}
-      onaddtrigger={actions.handleAddTrigger}
       oncreatedropnode={actions.handleCreateDropNode}
       onspawnvalueforport={actions.handleSpawnValueForPort}
       onspawnconstantforport={actions.handleSpawnConstantForPort}

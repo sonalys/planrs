@@ -268,6 +268,17 @@ impl Bindings {
         trigger: &Value,
         old: (Value, Type),
     ) -> Result<Self, String> {
+        Self::values_with_trigger(handles, now, to_dynamic(trigger)?, old)
+    }
+
+    /// [`Self::values`], with a pre-typed `trigger` dynamic (e.g. a plugin
+    /// trigger payload converted through `from_plugin`; `FR-AUTO-276`).
+    pub(crate) fn values_with_trigger(
+        handles: impl IntoIterator<Item = (String, Value, Type)>,
+        now: i64,
+        trigger: Dynamic,
+        old: (Value, Type),
+    ) -> Result<Self, String> {
         let mut scope = Scope::new();
         for (name, value, ty) in handles.into_iter().chain([(OLD.to_owned(), old.0, old.1)]) {
             scope.push_constant_dynamic(name, crate::dsl::to_script(&value, &ty)?);
@@ -280,7 +291,7 @@ impl Bindings {
             TODAY,
             crate::dsl::to_script(&Value::String(today), &Type::Time)?,
         );
-        scope.push_constant_dynamic(TRIGGER, to_dynamic(trigger)?);
+        scope.push_constant_dynamic(TRIGGER, trigger);
         scope.push_constant_dynamic(TIME, crate::dsl::time_package(now));
         Ok(Self {
             scope,

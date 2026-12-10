@@ -88,6 +88,11 @@
     padding-right: 34px;
     background-image: none;
     text-overflow: ellipsis;
+    transition: border-color 120ms ease;
+  }
+
+  .select-control select:hover:not(:disabled):not(:focus) {
+    border-color: color-mix(in oklab, var(--muted) 60%, var(--border-strong));
   }
 
   .select-control select::-ms-expand {
@@ -173,6 +178,13 @@
 
     .select-control option::checkmark {
       color: var(--accent);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .select-control select,
+    :global(.select-chevron) {
+      transition: none;
     }
   }
 </style>

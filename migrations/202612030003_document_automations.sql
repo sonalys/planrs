@@ -22,9 +22,19 @@ CREATE TABLE document_automations (
     next_run_at TIMESTAMPTZ NOT NULL,
     last_run_at TIMESTAMPTZ,
     last_result JSONB,
+    plugin_triggers TEXT[] NOT NULL DEFAULT '{}',
+    plugin_trigger_subscriptions TEXT[] NOT NULL DEFAULT '{}',
     PRIMARY KEY (document_id, automation_id)
 );
 
 -- What is due, earliest first.
 CREATE INDEX document_automations_next_run_idx
     ON document_automations (next_run_at);
+
+-- Plugin triggers and evaluated subscriptions subscribed by enabled automations
+-- (DR-0093, FR-PLUGIN-099, FR-AUTO-277, FR-AUTO-280).
+CREATE INDEX document_automations_plugin_triggers_idx
+    ON document_automations USING GIN (plugin_triggers);
+
+CREATE INDEX document_automations_plugin_trigger_subscriptions_idx
+    ON document_automations USING GIN (plugin_trigger_subscriptions);

@@ -5,6 +5,7 @@
    page scrolls under the blurred bar and its scrollbar shows only below
    the bar. Column -2 is the page column with or without the sidebar. */
 .app-shell {
+  position: relative;
   display: grid;
   grid-template-columns: min(var(--sidebar-width, 260px), 50vw) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -163,42 +164,6 @@
   display: block;
   color: var(--muted);
   font-size: var(--text-xs);
-}
-
-.new-page-button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-md);
-  text-align: left;
-  cursor: pointer;
-}
-
-.new-page-button:hover:not(:disabled) {
-  background: var(--hover);
-}
-
-.new-page-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.plus {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  background: var(--border);
-  font-size: var(--text-body);
-  line-height: 1;
 }
 
 .sidebar-section-header {
@@ -633,10 +598,21 @@ button.folder-icon {
   border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--page);
+  transition: border-color 120ms ease;
+}
+
+.sidebar-search:hover:not(:focus-within) {
+  border-color: var(--border-strong);
 }
 
 .sidebar-search:focus-within {
   border-color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-search {
+    transition: none;
+  }
 }
 
 .sidebar-search-icon {
@@ -724,15 +700,7 @@ button.folder-icon {
 }
 
 .trash-count {
-  min-width: 16px;
   margin-left: auto;
-  padding: 0 4px;
-  border-radius: 7px;
-  background: var(--hover);
-  color: var(--muted);
-  font-size: var(--text-2xs);
-  line-height: 16px;
-  text-align: center;
 }
 
 .trash-chevron {
@@ -1121,7 +1089,12 @@ button.folder-icon {
 
 /* Main */
 
+/* Establish a positioning containing block on `.main` (and `.app-shell`) so
+   `position: absolute` descendants like `.visually-hidden` live regions inside
+   scrolled content never escape to the initial containing block and grow the
+   outer document scroll height below `.app-shell`. */
 .main {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;

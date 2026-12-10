@@ -4,7 +4,7 @@
  */
 
 import { scheduleFromTrigger } from './automations'
-import type { TriggerEvent } from './flowCatalog'
+import type { SlotValue, TriggerEvent } from './flowCatalog'
 
 // ---------------------------------------------------------------------------
 // Linear XML parser for `<expression v="1">` documents
@@ -338,6 +338,87 @@ function parseDurationMinutes(raw: string): number | null {
   return null
 }
 
+function decompileTriggerArg(
+  rawText: string,
+  nodes: readonly XmlPiece[],
+): SlotValue {
+  const s = stripOuterParens(rawText)
+  if (s === '') return { kind: 'empty' }
+  const str = unquoteRhaiString(s)
+  if (str !== null) {
+    return { kind: 'literal', valueType: 'string', value: str }
+  }
+  if (s === 'true' || s === 'false') {
+    return { kind: 'literal', valueType: 'boolean', value: s === 'true' }
+  }
+  if (/^-?\d+$/.test(s)) {
+    return {
+      kind: 'literal',
+      valueType: 'integer',
+      value: Number.parseInt(s, 10),
+    }
+  }
+  if (/^-?\d+\.\d+$/.test(s)) {
+    return {
+      kind: 'literal',
+      valueType: 'float',
+      value: Number.parseFloat(s),
+    }
+  }
+  const dateMatch = /^time\.date\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(
+    s,
+  )
+  if (dateMatch) {
+    const y = dateMatch[1].padStart(4, '0')
+    const m = dateMatch[2].padStart(2, '0')
+    const d = dateMatch[3].padStart(2, '0')
+    return { kind: 'literal', valueType: 'date', value: `${y}-${m}-${d}` }
+  }
+  const direct = singleNode(s, nodes)
+  if (direct?.kind === 'user') {
+    return { kind: 'literal', valueType: 'user', value: direct.id }
+  }
+  if (direct?.kind === 'value') {
+    const { of: _, ...cleanAttrs } = direct.attrs
+    return { kind: 'ref', ref: { kind: 'page_value', attrs: cleanAttrs } }
+  }
+  const segments = splitTopLevel(s, '.')
+  if (segments.length >= 2) {
+    const head = singleNode(segments[0], nodes)
+    if (head?.kind === 'value') {
+      const { of: _, ...cleanAttrs } = head.attrs
+      if (segments.length === 2) {
+        const second = singleNode(segments[1], nodes)
+        if (second?.kind === 'column') {
+          return {
+            kind: 'ref',
+            ref: { kind: 'page_value', attrs: cleanAttrs, column: second.id },
+          }
+        }
+        if (segments[1] === 'checked' || segments[1] === 'label') {
+          return {
+            kind: 'ref',
+            ref: { kind: 'page_value', attrs: cleanAttrs, field: segments[1] },
+          }
+        }
+      }
+      if (
+        segments.slice(1).every((seg) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(seg))
+      ) {
+        return {
+          kind: 'ref',
+          ref: {
+            kind: 'page_value',
+            attrs: cleanAttrs,
+            path: segments.slice(1),
+          },
+        }
+      }
+    }
+  }
+  return { kind: 'expr', xml: serializePiecesToXml(unmaskToPieces(s, nodes)) }
+}
+
 function decompileSingleEvent(
   eventText: string,
   nodes: readonly XmlPiece[],
@@ -430,6 +511,34 @@ function decompileSingleEvent(
           event,
         }
       }
+    }
+  }
+
+  const pluginCallMatch = /^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\(([\s\S]*)\)$/.exec(
+    s,
+  )
+  if (pluginCallMatch) {
+    const argsText = pluginCallMatch[3].trim()
+    const args =
+      argsText === ''
+        ? []
+        : splitTopLevel(argsText, ',').map((part) =>
+            decompileTriggerArg(part, nodes),
+          )
+    return {
+      kind: 'plugin_trigger',
+      pluginAlias: pluginCallMatch[1],
+      triggerName: pluginCallMatch[2],
+      ...(args.length > 0 ? { args } : {}),
+    }
+  }
+
+  const pluginMatch = /^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$/.exec(s)
+  if (pluginMatch) {
+    return {
+      kind: 'plugin_trigger',
+      pluginAlias: pluginMatch[1],
+      triggerName: pluginMatch[2],
     }
   }
 

@@ -117,6 +117,7 @@
   } from '@/lib/app/core/session.svelte'
   import {
     closeSettings,
+    setPluginsRoute,
     setSettingsTab,
     settingsState,
   } from '@/lib/app/workspace/settings.svelte'
@@ -292,7 +293,9 @@
           networkOnline={connectionState.networkOnline}
           {displayUsername}
           settingsTab={settingsState.settingsTab}
+          pluginsRoute={settingsState.pluginsRoute}
           onSelectTab={setSettingsTab}
+          onSelectPluginsRoute={setPluginsRoute}
           onClose={closeSettings}
           onSignOut={() => void requestSignOut()}
           signingOut={sessionState.signingOut}

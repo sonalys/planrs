@@ -144,38 +144,6 @@
   margin: 4px 0 0;
 }
 
-.settings-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
-}
-
-.settings-tabs button {
-  padding: 6px 12px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.settings-tabs button:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.settings-tabs button.active {
-  border-color: var(--border);
-  background: var(--page);
-  color: var(--text);
-  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.08);
-}
-
 .settings-content {
   gap: 14px;
   padding: 18px 20px 24px;
@@ -222,52 +190,13 @@
 }
 
 .settings-back:hover:not(:disabled) {
-  background: var(--accent-soft);
+  background: var(--hover);
+  filter: none;
 }
 
 .settings-back svg {
   display: block;
   flex: 0 0 auto;
-}
-
-.settings-page .settings-tabs {
-  gap: 22px;
-  padding: 0;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-}
-
-.settings-page .settings-tabs button {
-  position: relative;
-  padding: 11px 2px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.settings-page .settings-tabs button:hover {
-  background: transparent;
-  color: var(--text);
-}
-
-.settings-page .settings-tabs button.active {
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text);
-}
-
-.settings-page .settings-tabs button.active::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
 }
 
 .settings-page-content {
@@ -356,25 +285,6 @@
 
 .settings-profile-meta code {
   font-size: var(--text-2xs);
-}
-
-.role-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--hover);
-  color: var(--muted);
-  font-size: var(--text-2xs);
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-}
-
-.role-badge.admin {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 .settings-card {
@@ -650,20 +560,6 @@
   font-size: var(--text-md);
 }
 
-.count-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--hover);
-  color: var(--muted);
-  font-size: var(--text-2xs);
-  font-weight: 700;
-}
-
 .user-list {
   display: flex;
   flex-direction: column;
@@ -743,35 +639,6 @@
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.invitation-status {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--hover);
-  color: var(--muted);
-  font-size: 0.5625rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.invitation-status.active {
-  background: color-mix(in srgb, var(--good) 14%, transparent);
-  color: var(--good);
-}
-
-.invitation-status.cancelled {
-  background: color-mix(in srgb, var(--bad) 14%, transparent);
-  color: var(--bad);
-}
-
-.invitation-status.expired {
-  background: color-mix(in srgb, var(--muted) 14%, transparent);
-  color: var(--muted);
 }
 
 .invitation-meta {
@@ -900,20 +767,6 @@
 .user-name-link:focus-visible {
   color: var(--accent);
   text-decoration-color: currentColor;
-}
-
-.you-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--hover);
-  color: var(--muted);
-  font-size: var(--text-2xs);
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
 }
 
 .user-meta {

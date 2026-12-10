@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::Utc;
 use futures_util::future::join_all;
 use planrs_plugins::index::MAX_INDEX_BYTES;
-use planrs_plugins::manifest::{SUPPORTED_HOSTS, SettingKind};
+use planrs_plugins::manifest::{SUPPORTED_HOSTS, SettingKind, SettingProblem};
 use planrs_plugins::runtime::STOPPED_WHILE_LOADING;
 use planrs_plugins::version::{compare_versions, is_major_bump, is_newer_version};
 use planrs_plugins::{
@@ -30,7 +30,8 @@ use super::{
 use crate::ports::{
     error::RepositoryError,
     plugins::{
-        DisabledReason, Installation, LogQuery, PluginIndexRecord, SecretChange, StoredLogLine,
+        BackgroundStatus, DisabledReason, Installation, LogQuery, PluginIndexRecord, SecretChange,
+        StoredLogLine,
     },
 };
 
@@ -445,6 +446,7 @@ impl Plugins {
                 signature_verified: false,
                 manifest: None,
                 functions: Vec::new(),
+                triggers: Vec::new(),
                 capabilities: Vec::new(),
                 problems: vec![problem.message],
             }),
@@ -457,9 +459,10 @@ impl Plugins {
                 match inspect_blocking(&bytes).await {
                     Ok(inspected) => {
                         self.repository.put_artifact(&sha256, &bytes).await?;
-                        let capabilities = inspected
-                            .manifest
-                            .effective_capabilities(!inspected.functions.is_empty());
+                        let capabilities = inspected.manifest.effective_capabilities_for(
+                            !inspected.functions.is_empty(),
+                            !inspected.triggers.is_empty(),
+                        );
                         Ok(InspectView {
                             sha256,
                             public_key,
@@ -467,6 +470,7 @@ impl Plugins {
                             signature_verified: true,
                             manifest: Some(inspected.manifest),
                             functions: inspected.functions,
+                            triggers: inspected.triggers,
                             capabilities,
                             problems: Vec::new(),
                         })
@@ -478,6 +482,7 @@ impl Plugins {
                         signature_verified: true,
                         manifest: read_manifest(&bytes).ok(),
                         functions: Vec::new(),
+                        triggers: Vec::new(),
                         capabilities: Vec::new(),
                         problems,
                     }),
@@ -520,6 +525,7 @@ impl Plugins {
                 signature_verified: false,
                 manifest: None,
                 functions: Vec::new(),
+                triggers: Vec::new(),
                 capabilities: Vec::new(),
                 compatibility: None,
                 problems: vec![problem.message],
@@ -539,6 +545,7 @@ impl Plugins {
                             InstalledSnapshot {
                                 manifest: &current.manifest,
                                 functions: &current.functions,
+                                triggers: &current.triggers,
                                 settings: &current.settings,
                                 secret_keys: &secret_keys,
                                 grants: &current.grants,
@@ -547,11 +554,13 @@ impl Plugins {
                             CandidateSnapshot {
                                 manifest: &inspected.manifest,
                                 functions: &inspected.functions,
+                                triggers: &inspected.triggers,
                             },
                         );
-                        let capabilities = inspected
-                            .manifest
-                            .effective_capabilities(!inspected.functions.is_empty());
+                        let capabilities = inspected.manifest.effective_capabilities_for(
+                            !inspected.functions.is_empty(),
+                            !inspected.triggers.is_empty(),
+                        );
                         Ok(InspectUpdateView {
                             sha256,
                             public_key,
@@ -559,6 +568,7 @@ impl Plugins {
                             signature_verified: true,
                             manifest: Some(inspected.manifest),
                             functions: inspected.functions,
+                            triggers: inspected.triggers,
                             capabilities,
                             compatibility: Some(compatibility),
                             problems: Vec::new(),
@@ -571,6 +581,7 @@ impl Plugins {
                         signature_verified: true,
                         manifest: read_manifest(&bytes).ok(),
                         functions: Vec::new(),
+                        triggers: Vec::new(),
                         capabilities: Vec::new(),
                         compatibility: None,
                         problems,
@@ -675,12 +686,26 @@ impl Plugins {
             )
         });
         problems.extend(grant_problems(&grants));
-        let limits = request
+        let mut limits = request
             .limits
             .unwrap_or_default()
             .over(Limits::from_request(&manifest.sandbox));
+        limits.background_allowed &= manifest.has_background();
         if !problems.is_empty() {
             return Err(PluginError::Invalid(problems));
+        }
+        if inspected.has_validation {
+            let validation = self
+                .runtime
+                .validate_settings(bytes.clone(), settings.clone(), secrets.clone(), limits)
+                .await;
+            let plugin_problems = match validation {
+                Ok(found) => map_validation_problems(&manifest, found),
+                Err(why) => vec![Problem::new("settings", why)],
+            };
+            if !plugin_problems.is_empty() {
+                return Err(PluginError::Invalid(plugin_problems));
+            }
         }
 
         let id = Uuid::now_v7();
@@ -697,6 +722,7 @@ impl Plugins {
             public_key,
             manifest,
             functions: inspected.functions,
+            triggers: inspected.triggers,
             settings,
             grants,
             limits,
@@ -744,6 +770,7 @@ impl Plugins {
             self.load_or_turn_off(&installation).await;
         }
         self.refresh_catalog().await?;
+        self.notify_background();
         self.installation(id).await
     }
 
@@ -796,6 +823,7 @@ impl Plugins {
             InstalledSnapshot {
                 manifest: &current.manifest,
                 functions: &current.functions,
+                triggers: &current.triggers,
                 settings: &current.settings,
                 secret_keys: &existing_secret_keys,
                 grants: &current.grants,
@@ -804,6 +832,7 @@ impl Plugins {
             CandidateSnapshot {
                 manifest: &inspected.manifest,
                 functions: &inspected.functions,
+                triggers: &inspected.triggers,
             },
         );
 
@@ -851,14 +880,17 @@ impl Plugins {
             next_secret_keys.remove(&key);
             secret_changes.push((key, None));
         }
+        let mut secret_edits: BTreeMap<String, Option<String>> = BTreeMap::new();
         if let Some(secrets) = request.secrets {
             let mut set = BTreeMap::new();
             for (key, value) in secrets {
                 if let Some(value) = value.filter(|value| !value.is_empty()) {
                     next_secret_keys.insert(key.clone());
+                    secret_edits.insert(key.clone(), Some(value.clone()));
                     set.insert(key, value);
                 } else {
                     next_secret_keys.remove(&key);
+                    secret_edits.insert(key.clone(), None);
                     secret_changes.push((key, None));
                 }
             }
@@ -878,11 +910,40 @@ impl Plugins {
         ));
         let next_grants = request.grants.unwrap_or_else(|| current.grants.clone());
         problems.extend(grant_problems(&next_grants));
-        let next_limits = request
+        let mut base_limits = current.limits;
+        if !current.manifest.has_background() && manifest.has_background() {
+            let requested = Limits::from_request(&manifest.sandbox);
+            base_limits.background_allowed = requested.background_allowed;
+            base_limits.background_requests_per_minute = requested.background_requests_per_minute;
+            base_limits.background_events_per_minute = requested.background_events_per_minute;
+        }
+        let mut next_limits = request
             .limits
-            .map_or(current.limits, |limits| limits.over(current.limits));
+            .map_or(base_limits, |limits| limits.over(base_limits));
+        next_limits.background_allowed &= manifest.has_background();
         if !problems.is_empty() {
             return Err(PluginError::Invalid(problems));
+        }
+        if inspected.has_validation {
+            let candidate_secrets = self
+                .candidate_secrets_for(id, &manifest, &secret_edits)
+                .await?;
+            let validation = self
+                .runtime
+                .validate_settings(
+                    bytes.clone(),
+                    next_settings.clone(),
+                    candidate_secrets,
+                    next_limits,
+                )
+                .await;
+            let plugin_problems = match validation {
+                Ok(found) => map_validation_problems(&manifest, found),
+                Err(why) => vec![Problem::new("settings", why)],
+            };
+            if !plugin_problems.is_empty() {
+                return Err(PluginError::Invalid(plugin_problems));
+            }
         }
 
         self.repository.put_artifact(&sha256, &bytes).await?;
@@ -893,6 +954,7 @@ impl Plugins {
         next.sha256 = sha256;
         next.manifest = manifest;
         next.functions = inspected.functions;
+        next.triggers = inspected.triggers;
         next.settings = next_settings;
         next.grants = next_grants;
         next.limits = next_limits;
@@ -907,6 +969,9 @@ impl Plugins {
             .await?
             .ok_or(PluginError::NotFound)?;
         self.forget(id);
+        self.repository
+            .reset_background_state(id, BackgroundStatus::Stopped, Utc::now())
+            .await?;
         self.repository.delete_unreferenced_artifacts().await?;
         self.host_line(
             &saved,
@@ -918,7 +983,114 @@ impl Plugins {
             self.load_or_turn_off(&saved).await;
         }
         self.refresh_catalog().await?;
+        self.notify_background();
         self.installation(id).await
+    }
+
+    /// Decrypts existing secrets for `id` (kept to keys still declared in
+    /// `manifest`) and applies `edits` so plugin settings validation sees the
+    /// candidate secret values (`FR-PLUGIN-035`).
+    async fn candidate_secrets_for(
+        &self,
+        id: Uuid,
+        manifest: &Manifest,
+        edits: &BTreeMap<String, Option<String>>,
+    ) -> Result<BTreeMap<String, String>, PluginError> {
+        let sealed = self.repository.secrets(id).await?;
+        let mut plain = BTreeMap::new();
+        if !sealed.is_empty() {
+            let Some(key) = &self.secret_key else {
+                return Err(PluginError::Invalid(vec![Problem::new(
+                    "settings",
+                    "PLANRS_SECRET_KEY is not set, so existing secrets cannot be decrypted for validation.",
+                )]));
+            };
+            let installation = id.to_string();
+            for (name, value) in sealed {
+                if manifest
+                    .setting(&name)
+                    .is_some_and(|setting| setting.kind == SettingKind::Secret)
+                {
+                    let decrypted = key.decrypt(&installation, &name, &value).map_err(|error| {
+                        PluginError::Invalid(vec![Problem::new(
+                            format!("secrets.{name}"),
+                            error.to_string(),
+                        )])
+                    })?;
+                    plain.insert(name, decrypted);
+                }
+            }
+        }
+        for (name, edit) in edits {
+            match edit {
+                Some(value) => {
+                    plain.insert(name.clone(), value.clone());
+                }
+                None => {
+                    plain.remove(name);
+                }
+            }
+        }
+        Ok(plain)
+    }
+
+    /// Runs the plugin's optional `planrs:plugin/validation` hook before saving
+    /// updated settings or secrets on an existing installation (`FR-PLUGIN-035`).
+    async fn validate_existing_installation_settings(
+        &self,
+        current: &Installation,
+        next_settings: &Map<String, Value>,
+        secret_edits: &BTreeMap<String, Option<String>>,
+        next_limits: Limits,
+    ) -> Result<(), PluginError> {
+        if let Some(loaded) = self.current(current.id, current.revision) {
+            if !loaded.has_validation() {
+                return Ok(());
+            }
+            let candidate_secrets = self
+                .candidate_secrets_for(current.id, &current.manifest, secret_edits)
+                .await?;
+            let validation = loaded
+                .validate_settings(next_settings, &candidate_secrets)
+                .await;
+            let plugin_problems = match validation {
+                Ok(found) => map_validation_problems(&current.manifest, found),
+                Err(why) => vec![Problem::new("settings", why)],
+            };
+            if !plugin_problems.is_empty() {
+                return Err(PluginError::Invalid(plugin_problems));
+            }
+            return Ok(());
+        }
+        let Some(bytes) = self.repository.get_artifact(&current.sha256).await? else {
+            return Ok(());
+        };
+        let inspected = inspect_blocking(&bytes).await.map_err(|found| {
+            PluginError::Invalid(
+                found
+                    .into_iter()
+                    .map(|why| Problem::new("plugin", why))
+                    .collect(),
+            )
+        })?;
+        if !inspected.has_validation {
+            return Ok(());
+        }
+        let candidate_secrets = self
+            .candidate_secrets_for(current.id, &current.manifest, secret_edits)
+            .await?;
+        let validation = self
+            .runtime
+            .validate_settings(bytes, next_settings.clone(), candidate_secrets, next_limits)
+            .await;
+        let plugin_problems = match validation {
+            Ok(found) => map_validation_problems(&current.manifest, found),
+            Err(why) => vec![Problem::new("settings", why)],
+        };
+        if !plugin_problems.is_empty() {
+            return Err(PluginError::Invalid(plugin_problems));
+        }
+        Ok(())
     }
 
     /// Encrypts each secret for the installation `id`.
@@ -960,25 +1132,35 @@ impl Plugins {
 
     /// Every installation, for administrators.
     pub async fn installations(&self) -> Result<InstallationsView, PluginError> {
+        let installations = self.repository.list_installations().await?;
+        let mut states: std::collections::HashMap<Uuid, _> = self
+            .repository
+            .list_background_states()
+            .await?
+            .into_iter()
+            .map(|state| (state.installation_id, state))
+            .collect();
         Ok(InstallationsView {
             secret_key: self.has_secret_key(),
-            installations: self
-                .repository
-                .list_installations()
-                .await?
+            installations: installations
                 .into_iter()
-                .map(InstallationView::from)
+                .map(|installation| {
+                    let state = states.remove(&installation.id);
+                    InstallationView::from_installation(installation, state)
+                })
                 .collect(),
         })
     }
 
     /// One installation, for administrators.
     pub async fn installation(&self, id: Uuid) -> Result<InstallationView, PluginError> {
-        self.repository
+        let installation = self
+            .repository
             .get_installation(id)
             .await?
-            .map(InstallationView::from)
-            .ok_or(PluginError::NotFound)
+            .ok_or(PluginError::NotFound)?;
+        let state = self.repository.get_background_state(id).await?;
+        Ok(InstallationView::from_installation(installation, state))
     }
 
     /// Changes an installation's settings, secrets, grants, limits, or
@@ -998,20 +1180,24 @@ impl Plugins {
         let mut next = current.clone();
         let mut problems = Vec::new();
         let mut lines = Vec::new();
+        let settings_or_secrets_changed = request.settings.is_some() || request.secrets.is_some();
         if let Some(settings) = request.settings {
             next.settings = without_nulls(settings);
             lines.push("Its settings were changed.".to_owned());
         }
         let mut secret_keys: BTreeSet<String> = current.secret_keys.iter().cloned().collect();
         let mut changes: Vec<SecretChange> = Vec::new();
+        let mut secret_edits: BTreeMap<String, Option<String>> = BTreeMap::new();
         if let Some(secrets) = request.secrets {
             let mut set = BTreeMap::new();
             for (key, value) in secrets {
                 if let Some(value) = value.filter(|value| !value.is_empty()) {
                     secret_keys.insert(key.clone());
+                    secret_edits.insert(key.clone(), Some(value.clone()));
                     set.insert(key, value);
                 } else {
                     secret_keys.remove(&key);
+                    secret_edits.insert(key.clone(), None);
                     changes.push((key, None));
                 }
             }
@@ -1043,7 +1229,16 @@ impl Plugins {
             next.grants = grants;
         }
         if let Some(limits) = request.limits {
-            next.limits = limits.over(current.limits);
+            let mut next_limits = limits.over(current.limits);
+            next_limits.background_allowed &= next.manifest.has_background();
+            if next_limits.background_allowed != current.limits.background_allowed {
+                lines.push(if next_limits.background_allowed {
+                    "Background activity was allowed by an administrator.".to_owned()
+                } else {
+                    "Background activity was disallowed by an administrator.".to_owned()
+                });
+            }
+            next.limits = next_limits;
             lines.push("Its limits were changed.".to_owned());
         }
         match request.enabled {
@@ -1063,12 +1258,24 @@ impl Plugins {
         if !problems.is_empty() {
             return Err(PluginError::Invalid(problems));
         }
+        if settings_or_secrets_changed {
+            self.validate_existing_installation_settings(
+                &current,
+                &next.settings,
+                &secret_edits,
+                next.limits,
+            )
+            .await?;
+        }
         let saved = self
             .repository
             .update_installation(&next, &changes)
             .await?
             .ok_or(PluginError::NotFound)?;
         self.forget(id);
+        self.repository
+            .reset_background_state(id, BackgroundStatus::Stopped, Utc::now())
+            .await?;
         for message in lines {
             self.host_line(&saved, LogLevel::Info, message).await;
         }
@@ -1076,6 +1283,51 @@ impl Plugins {
             self.load_or_turn_off(&saved).await;
         }
         self.refresh_catalog().await?;
+        self.notify_background();
+        self.installation(id).await
+    }
+
+    /// Resets any background crash-loop circuit breaker and requests a clean
+    /// restart of the installation's single persistent background activity
+    /// (`FR-PLUGIN-096`).
+    pub async fn restart_background(&self, id: Uuid) -> Result<InstallationView, PluginError> {
+        let installation = self
+            .repository
+            .get_installation(id)
+            .await?
+            .ok_or(PluginError::NotFound)?;
+        if !installation.manifest.has_background() {
+            return Err(PluginError::Invalid(vec![Problem::new(
+                "background",
+                "This plugin does not declare a persistent background activity.",
+            )]));
+        }
+        if !installation.enabled {
+            return Err(PluginError::Invalid(vec![Problem::new(
+                "enabled",
+                "Turn this plugin on before restarting its background activity.",
+            )]));
+        }
+        if !installation.limits.background_allowed {
+            return Err(PluginError::Invalid(vec![Problem::new(
+                "limits.background_allowed",
+                "Allow persistent background activity in sandbox limits before restarting it.",
+            )]));
+        }
+        self.repository
+            .reset_background_state(id, BackgroundStatus::Restarting, Utc::now())
+            .await?;
+        if !self.repository.bump_revision(id).await? {
+            return Err(PluginError::NotFound);
+        }
+        self.forget(id);
+        self.host_line(
+            &installation,
+            LogLevel::Info,
+            "Background activity restart requested by an administrator.".to_owned(),
+        )
+        .await;
+        self.notify_background();
         self.installation(id).await
     }
 
@@ -1088,6 +1340,7 @@ impl Plugins {
         self.forget(id);
         self.repository.delete_unreferenced_artifacts().await?;
         self.refresh_catalog().await?;
+        self.notify_background();
         Ok(())
     }
 
@@ -1288,6 +1541,22 @@ fn without_nulls(settings: Map<String, Value>) -> Map<String, Value> {
     settings
         .into_iter()
         .filter(|(_, value)| !value.is_null())
+        .collect()
+}
+
+/// Maps plugin-reported validation problems (`FR-PLUGIN-035`) to API fields:
+/// known manifest keys map to `settings.<key>` / `secrets.<key>`, and unknown
+/// or empty keys map to `settings` so a plugin cannot spoof unrelated fields.
+fn map_validation_problems(manifest: &Manifest, problems: Vec<SettingProblem>) -> Vec<Problem> {
+    problems
+        .into_iter()
+        .map(|problem| match manifest.setting(&problem.key) {
+            Some(setting) if setting.kind == SettingKind::Secret => {
+                Problem::new(format!("secrets.{}", problem.key), problem.message)
+            }
+            Some(_) => Problem::new(format!("settings.{}", problem.key), problem.message),
+            None => Problem::new("settings", problem.message),
+        })
         .collect()
 }
 

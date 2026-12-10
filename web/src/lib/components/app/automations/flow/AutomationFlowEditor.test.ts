@@ -478,6 +478,7 @@ describe('AutomationFlowEditor', () => {
               returns: { type: 'boolean' },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -536,8 +537,8 @@ describe('AutomationFlowEditor', () => {
     })
     expect(within(txInspector).getByLabelText('Operation')).toHaveValue('sum')
 
-    // Add a Plugin Call step directly via `+ Plugin` (`slack.post`) and connect scheduled Trigger `When` -> Plugin Call `When`
-    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
+    // Add a Plugin Call step directly via `+ Action` -> Slack section (`slack.post`) and connect scheduled Trigger `When` -> Plugin Call `When`
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     const palette2 = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
       within(palette2).getByRole('button', { name: /slack\.post/ }),
@@ -1519,7 +1520,7 @@ describe('AutomationFlowEditor', () => {
     expect(within(mathInspector).getByLabelText('Minimum')).toBeInTheDocument()
     expect(within(mathInspector).getByLabelText('Maximum')).toBeInTheDocument()
 
-    // 8. Clicking + Value twice from Block Add Bar creates two distinct Value blocks
+    // 8. Picking Value Input twice from `+ Value` palette creates two distinct Value blocks
     const valueCountBefore = container.querySelectorAll(
       '[data-category="value_source"]',
     ).length
@@ -1527,7 +1528,19 @@ describe('AutomationFlowEditor', () => {
       within(blockBar).getByRole('button', { name: 'Add Value' }),
     )
     await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
+    )
+    await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Value' }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
     )
     expect(
       container.querySelectorAll('[data-category="value_source"]').length,
@@ -1563,6 +1576,7 @@ describe('AutomationFlowEditor', () => {
               },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -1602,12 +1616,15 @@ describe('AutomationFlowEditor', () => {
         },
       })
 
-      // Open `+ Plugin` (7) on bottom Block Add Bar -> pick direct installed query `weather.current`
+      // Open `+ Value` (2) on bottom Block Add Bar -> pick direct installed query `weather.current` under `Weather` section (FR-AUTO-281)
       const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
       await fireEvent.click(
-        within(blockBar).getByRole('button', { name: 'Add Plugin' }),
+        within(blockBar).getByRole('button', { name: 'Add Value' }),
       )
       const pal = screen.getByRole('dialog', { name: 'Add step' })
+      expect(
+        within(pal).getByRole('group', { name: 'Weather' }),
+      ).toBeInTheDocument()
       await fireEvent.click(
         within(pal).getByRole('button', { name: /weather\.current/ }),
       )
@@ -2036,8 +2053,14 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    // Add a standalone Value block and switch Kind to Object -> unlocked, zero forced checklist fields!
+    // Add a standalone Value block via `+ Value` -> `Value Input` and switch Kind to Object -> unlocked, zero forced checklist fields!
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Value Input/ },
+      ),
+    )
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
@@ -2048,12 +2071,13 @@ describe('AutomationFlowEditor', () => {
     expect(within(valInspector).queryByLabelText('Field name label')).toBeNull()
     expect(within(valInspector).queryByText('Checklist Item Fields')).toBeNull()
 
-    // FR-AUTO-252: field type selector uses concise technical nomenclature (string, int, float, bool, date, user, object)
+    // FR-AUTO-252: field type selector uses concise technical nomenclature (string, url, int, float, bool, date, user, object)
     const newFieldTypeSelect = within(valInspector).getByLabelText(
       'New field type',
     ) as HTMLSelectElement
     expect([...newFieldTypeSelect.options].map((o) => o.textContent)).toEqual([
       'string',
+      'url',
       'int',
       'float',
       'bool',
@@ -2790,6 +2814,7 @@ describe('AutomationFlowEditor', () => {
               returns: { type: 'string' },
             },
           ],
+          triggers: [],
         },
       ],
     }
@@ -2828,11 +2853,11 @@ describe('AutomationFlowEditor', () => {
         },
       })
 
-      // 1. Add direct Plugin Query `weather.current` and connect Schedule Trigger -> Plugin Query.When
-      await fireEvent.click(screen.getByRole('button', { name: /Plugin/ }))
-      const pluginMenu = screen.getByRole('dialog', { name: 'Add step' })
+      // 1. Add direct Plugin Query `weather.current` from `+ Value` and connect Schedule Trigger -> Plugin Query.When
+      await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+      const valueMenu = screen.getByRole('dialog', { name: 'Add step' })
       await fireEvent.click(
-        within(pluginMenu).getByRole('button', { name: /weather\.current/ }),
+        within(valueMenu).getByRole('button', { name: /weather\.current/ }),
       )
       const pqCard = container.querySelector<HTMLElement>(
         '[data-category="plugin"]',
@@ -3772,6 +3797,155 @@ describe('AutomationFlowEditor', () => {
     expect(savedAction?.kind).toBe('set')
     if (savedAction?.kind === 'set') {
       expect(savedAction.value).toContain('.filter(|item| !(item.')
+    }
+  })
+
+  // FR-AUTO-278, FR-AUTO-280, FR-AUTO-281: Authoring a parameterized plugin trigger
+  // visually via TriggerNodeForm and concept-first `+ Trigger` / `+ Value` / `+ Action`
+  // palettes separated by plugin section (with no standalone `+ Plugin` button).
+  it('lets authors configure parameterized plugin triggers and browses plugin triggers/queries/commands under Trigger/Value/Action sections', async () => {
+    const prevCatalog = pluginCatalogState.catalog
+    pluginCatalogState.catalog = {
+      plugins: [
+        {
+          alias: 'healthcheck',
+          name: 'Healthcheck Monitor',
+          functions: [
+            {
+              name: 'check_now',
+              wit_name: 'check-now',
+              kind: 'query',
+              about: 'Probe an endpoint immediately.',
+              params: [{ name: 'target', type: { type: 'url' } }],
+              returns: { type: 'boolean' },
+            },
+          ],
+          triggers: [
+            {
+              name: 'health_changed',
+              wit_name: 'health-changed',
+              about: 'Emitted when an endpoint changes health status.',
+              params: [
+                {
+                  name: 'target',
+                  type: { type: 'url' },
+                  about: 'Endpoint URL to monitor.',
+                },
+              ],
+              payload: {
+                type: 'record',
+                fields: {
+                  target: { type: 'url' },
+                  healthy: { type: 'boolean' },
+                },
+              },
+            },
+          ],
+        },
+        {
+          alias: 'slack',
+          name: 'Slack',
+          functions: [
+            {
+              name: 'post',
+              wit_name: 'post',
+              kind: 'command',
+              about: 'Send a Slack notification.',
+              params: [{ name: 'text', type: { type: 'string' } }],
+              returns: { type: 'boolean' },
+            },
+          ],
+          triggers: [],
+        },
+      ],
+    }
+    try {
+      const g = createEmptyFlowGraph('hc-ui-editor', 'rules')
+      const draft = compileFlowToRules({ ...g, name: 'Healthcheck Alert' }, MOCK_EXPRESSION_VALUES)
+      const { container } = render(AutomationFlowEditor, {
+        props: {
+          draft,
+          page: DOC,
+          pageTitle: 'Launch',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave: vi.fn(),
+          onchange: vi.fn(),
+          oncancel: vi.fn(),
+        },
+      })
+
+      // FR-AUTO-281: No standalone `+ Plugin` button in the toolbar
+      const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
+      expect(within(blockBar).queryByRole('button', { name: 'Add Plugin' })).toBeNull()
+
+      // Select Trigger n1 -> switch to Plugin trigger -> verify param input, payload fields & card ports
+      const trigCard = container.querySelector<HTMLElement>('[data-node-id="n1"]')
+      if (!trigCard) throw new Error('expected trigger card n1')
+      await fireEvent.click(trigCard)
+
+      const pluginTrigBtn = screen.getByRole('button', { name: /Plugin trigger/ })
+      await fireEvent.click(pluginTrigBtn)
+
+      const select = screen.getByRole('combobox', { name: 'Plugin trigger' }) as HTMLSelectElement
+      expect(select.value).toBe('healthcheck.health_changed')
+      expect(
+        screen.getByText('Emitted when an endpoint changes health status.'),
+      ).toBeInTheDocument()
+      expect(screen.getByText('trigger.healthy')).toBeInTheDocument()
+
+      // FR-AUTO-280: Trigger card renders left-hand `arg:0` (`target`) port and URL input in inspector
+      const targetInput = screen.getByRole('textbox', { name: /target/i }) as HTMLInputElement
+      expect(targetInput.type).toBe('url')
+      expect(
+        trigCard.querySelector('[data-port-side="in"][data-port-id="arg:0"]'),
+      ).not.toBeNull()
+      expect(trigCard.textContent).toContain('healthcheck.health_changed')
+      expect(trigCard.textContent).toContain('healthy')
+      expect(trigCard.textContent).toContain('target')
+
+      // FR-AUTO-281: `+ Trigger` shows `Triggers` + `Healthcheck Monitor` section
+      await fireEvent.click(within(blockBar).getByRole('button', { name: 'Add Trigger' }))
+      const trigDialog = screen.getByRole('dialog', { name: 'Add step' })
+      expect(
+        within(trigDialog)
+          .getAllByRole('group')
+          .map((el) => el.getAttribute('aria-label')),
+      ).toEqual(['Triggers', 'Healthcheck Monitor'])
+      expect(
+        within(trigDialog).getByRole('button', {
+          name: /healthcheck\.health_changed\(target\)/,
+        }),
+      ).toBeInTheDocument()
+      await fireEvent.keyDown(document, { key: 'Escape' })
+
+      // FR-AUTO-281: `+ Value` shows `Values` + `Healthcheck Monitor` query section
+      await fireEvent.click(within(blockBar).getByRole('button', { name: 'Add Value' }))
+      const valDialog = screen.getByRole('dialog', { name: 'Add step' })
+      expect(
+        within(valDialog)
+          .getAllByRole('group')
+          .map((el) => el.getAttribute('aria-label')),
+      ).toEqual(['Values', 'Healthcheck Monitor'])
+      expect(
+        within(valDialog).getByRole('button', { name: /healthcheck\.check_now/ }),
+      ).toBeInTheDocument()
+      await fireEvent.keyDown(document, { key: 'Escape' })
+
+      // FR-AUTO-281: `+ Action` shows `Write Page Value` + `Slack` command section
+      await fireEvent.click(within(blockBar).getByRole('button', { name: 'Add Action' }))
+      const actDialog = screen.getByRole('dialog', { name: 'Add step' })
+      expect(
+        within(actDialog)
+          .getAllByRole('group')
+          .map((el) => el.getAttribute('aria-label')),
+      ).toEqual(['Write Page Value', 'Slack'])
+      expect(
+        within(actDialog).getByRole('button', { name: /slack\.post/ }),
+      ).toBeInTheDocument()
+    } finally {
+      pluginCatalogState.catalog = prevCatalog
     }
   })
 })

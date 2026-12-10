@@ -117,13 +117,17 @@ impl Parts {
     }
 }
 
-/// The rule an expression is checked in (DR-0071 decision 4).
+/// The rule an expression is checked in (DR-0071 decision 4, DR-0093).
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rule {
     /// The value (its generated name) every event of the header is on.
     pub scope: Option<String>,
     /// Whether the header holds a schedule.
     pub schedule: bool,
+    /// Whether the header holds a server-only event (a schedule or a plugin
+    /// trigger; `FR-AUTO-275`).
+    pub server: bool,
     /// Whether a schedule of the header is in a zone other than UTC.
     pub zoned: bool,
     /// Where the items of the For each the expression is in come from,
@@ -132,18 +136,34 @@ pub struct Rule {
     pub item: Option<Origin>,
     /// Whether it is a formula's, which has no header at all.
     pub formula: bool,
+    /// Typed `trigger` payload record available when every event of the header
+    /// is a plugin trigger (`FR-AUTO-276`).
+    pub trigger_payload: Option<Type>,
+    /// Plugin triggers named in the header (`(alias, trigger)`), used for
+    /// payload field completion docs and diagnostics.
+    pub plugin_triggers: Vec<(String, String)>,
 }
 
 /// A formula: a rule with no header, and so no change to read.
 pub const FORMULA: Rule = Rule {
     scope: None,
     schedule: false,
+    server: false,
     zoned: false,
     item: None,
     formula: true,
+    trigger_payload: None,
+    plugin_triggers: Vec::new(),
 };
 
 impl Rule {
+    /// Whether this rule is triggered on the server (a schedule or a plugin
+    /// trigger; `FR-AUTO-275`).
+    #[must_use]
+    pub const fn is_server(&self) -> bool {
+        self.schedule || self.server
+    }
+
     /// Why the change's function `call` of `value` is out of this rule's
     /// scope, with the header that would allow it (`FR-AUTO-162`). The
     /// value is told by its generated name, which the editor shows as its
@@ -155,6 +175,8 @@ impl Rule {
         };
         let why = if self.schedule {
             "; a schedule starts this rule with no change at all"
+        } else if !self.plugin_triggers.is_empty() {
+            "; a plugin trigger starts this rule with no change at all"
         } else if self.scope.is_some() {
             "; this rule starts on another value"
         } else if self.formula {
@@ -388,7 +410,7 @@ pub(super) fn time_warnings(tree: &Expr, rule: &Rule) -> Vec<Diagnostic> {
                         "today is the date in UTC, not in the schedule's time zone",
                     ));
                 }
-                if compared && !rule.schedule {
+                if compared && !rule.is_server() {
                     warnings.push(warning(name.from, name.to, CHECKED_ON_CHANGE));
                 }
             }
@@ -397,7 +419,7 @@ pub(super) fn time_warnings(tree: &Expr, rule: &Rule) -> Vec<Diagnostic> {
                 args,
                 method: true,
             } if compared
-                && !rule.schedule
+                && !rule.is_server()
                 && matches!(function.text.as_str(), "now" | "since" | "till")
                 && matches!(args.first().map(|arg| &arg.kind), Some(Kind::Name(name)) if name.text == "time") =>
             {
@@ -478,9 +500,12 @@ mod tests {
     const SCHEDULED: Rule = Rule {
         scope: None,
         schedule: true,
+        server: true,
         zoned: false,
         item: None,
         formula: false,
+        trigger_payload: None,
+        plugin_triggers: Vec::new(),
     };
 
     /// The checklist's item type, for a For each's item named `t`.

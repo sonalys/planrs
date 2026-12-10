@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use planrs_automation::plugins::PluginFunction;
+use planrs_automation::plugins::{PluginFunction, PluginTrigger};
 use planrs_plugins::{Grant, Limits, LogLevel, LogSource, Manifest, secrets::Sealed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -86,6 +86,9 @@ pub struct Installation {
     pub public_key: String,
     pub manifest: Manifest,
     pub functions: Vec<PluginFunction>,
+    /// Typed triggers the plugin's persistent background activity can emit
+    /// (`FR-PLUGIN-090`, `FR-PLUGIN-097`).
+    pub triggers: Vec<PluginTrigger>,
     /// The settings, without the secrets.
     pub settings: Map<String, Value>,
     pub grants: Vec<Grant>,
@@ -106,6 +109,62 @@ pub struct Installation {
 
 /// A secret's new value, sealed, or `None` to clear it.
 pub type SecretChange = (String, Option<Sealed>);
+
+/// Live operational state of an installation's single persistent background
+/// activity (`FR-PLUGIN-096`, `FR-PLUGIN-097`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundStatus {
+    Running,
+    Restarting,
+    Stopped,
+    Failed,
+    Disabled,
+    NotGranted,
+}
+
+impl BackgroundStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Restarting => "restarting",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+            Self::Disabled => "disabled",
+            Self::NotGranted => "not_granted",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "running" => Some(Self::Running),
+            "restarting" => Some(Self::Restarting),
+            "stopped" => Some(Self::Stopped),
+            "failed" => Some(Self::Failed),
+            "disabled" => Some(Self::Disabled),
+            "not_granted" => Some(Self::NotGranted),
+            _ => None,
+        }
+    }
+}
+
+/// Persisted cluster lease and operational telemetry for an installation's
+/// single persistent background activity (`FR-PLUGIN-094`, `FR-PLUGIN-096`,
+/// `FR-PLUGIN-097`, DR-0093).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundStateRecord {
+    pub installation_id: Uuid,
+    pub owner_id: Option<Uuid>,
+    pub lease_until: Option<DateTime<Utc>>,
+    pub status: BackgroundStatus,
+    pub started_at: Option<DateTime<Utc>>,
+    pub last_heartbeat_at: Option<DateTime<Utc>>,
+    pub last_event_at: Option<DateTime<Utc>>,
+    pub events_emitted: u64,
+    pub restarts: u32,
+    pub last_error: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
 
 /// The revision and the state a server reads before a call
 /// (`FR-PLUGIN-024`).
@@ -328,11 +387,86 @@ pub trait PluginRepository: Send + Sync {
     /// The revision and the state of the installation `alias`
     /// (`FR-PLUGIN-024`).
     async fn revision_and_state(&self, alias: &str) -> RepositoryResult<Option<InstallationState>>;
+    /// Raises an installation's revision without modifying settings or state
+    /// (used when an administrator restarts a background activity so every
+    /// server converges cleanly, `FR-PLUGIN-096`). Returns `false` when the
+    /// installation does not exist.
+    async fn bump_revision(&self, id: Uuid) -> RepositoryResult<bool>;
+
+    // Persistent background activity leases & telemetry (FR-PLUGIN-094, FR-PLUGIN-096–097).
+
+    async fn get_background_state(
+        &self,
+        id: Uuid,
+    ) -> RepositoryResult<Option<BackgroundStateRecord>>;
+    async fn list_background_states(&self) -> RepositoryResult<Vec<BackgroundStateRecord>>;
+    /// Atomically claims or re-claims the single cluster-wide lease for
+    /// `installation_id` on behalf of `owner_id` if currently unowned, already
+    /// owned by `owner_id`, or expired (`lease_until <= now`). Returns `true`
+    /// when `owner_id` holds the lease.
+    async fn claim_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+    ) -> RepositoryResult<bool>;
+    /// Renews the lease while `owner_id` still holds it; returns `false` if
+    /// another node took over or the installation was removed.
+    async fn renew_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+    ) -> RepositoryResult<bool>;
+    /// Releases `owner_id`'s lease and records the ending status, optional
+    /// restart count, and optional redacted error. Does nothing if another
+    /// owner currently holds the lease.
+    async fn release_background_lease(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        status: BackgroundStatus,
+        restarts: Option<u32>,
+        last_error: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()>;
+    /// Increments `events_emitted` and updates `last_event_at` when a
+    /// background activity emits a trigger event.
+    async fn record_background_event(
+        &self,
+        installation_id: Uuid,
+        at: DateTime<Utc>,
+    ) -> RepositoryResult<()>;
+    /// Resets `restarts` to `0` and clears `last_error` once a running
+    /// background activity has stayed healthy past the reset threshold.
+    async fn mark_background_healthy(
+        &self,
+        installation_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()>;
+    /// Clears failure counters and `last_error` for an installation (e.g. when
+    /// an administrator updates config, toggles, upgrades, or restarts its
+    /// background activity) and sets `status` when no live lease is held.
+    async fn reset_background_state(
+        &self,
+        installation_id: Uuid,
+        status: BackgroundStatus,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<()>;
 
     // The store (FR-PLUGIN-056–058).
 
     /// An installation's store as it is now.
     async fn storage(&self, id: Uuid) -> RepositoryResult<BTreeMap<String, Vec<u8>>>;
+    /// Reads one key from an installation's store (used by live background
+    /// activities).
+    async fn storage_get(&self, id: Uuid, key: &str) -> RepositoryResult<Option<Vec<u8>>>;
+    /// Lists the sorted keys of an installation's store (used by live
+    /// background activities).
+    async fn storage_keys(&self, id: Uuid) -> RepositoryResult<Vec<String>>;
     /// Writes a call's changes all together, checking in the same
     /// transaction that the store stays within `quota` bytes;
     /// [`RepositoryError::PluginStorageFull`] and nothing written otherwise

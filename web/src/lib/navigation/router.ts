@@ -15,6 +15,10 @@
  *   .../p/<page-id>/automations/<id>                one automation of the page
  *   .../p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List in an automation
  *   #/settings/<tab>                                settings page (user|users|offline|plugins)
+ *   #/settings/plugins/store                        plugins Store tab (FR-NAV-012)
+ *   #/settings/plugins/sources                      plugins Sources tab (FR-NAV-012)
+ *   #/settings/plugins/installed/<alias>            installed plugin detail view (FR-NAV-012)
+ *   #/settings/plugins/installed/<alias>/settings   installed plugin detail with settings open (FR-NAV-012)
  */
 import { tryDocumentId, tryFolderKey, tryUserId } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
@@ -27,6 +31,14 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   'offline',
   'plugins',
 ]
+
+export type PluginsSubTab = 'installed' | 'store' | 'sources'
+
+/** Sub-route inside Settings -> Plugins (FR-NAV-012). */
+export type PluginsRoute =
+  | { tab: 'installed'; alias?: string; settings?: boolean }
+  | { tab: 'store' }
+  | { tab: 'sources' }
 
 function isSettingsTab(value: string): value is SettingsTab {
   return (SETTINGS_TABS as readonly string[]).includes(value)
@@ -48,6 +60,7 @@ export interface AppRoute {
   profileId?: UserId | null
   inviteCode?: string | null
   settingsTab?: SettingsTab | null
+  plugins?: PluginsRoute | null
   automations?: AutomationsRoute | null
 }
 
@@ -89,16 +102,63 @@ export function parseRoute(hash: string): AppRoute | null {
       : null
   }
   if (raw === '/settings' || raw.startsWith('/settings/')) {
-    const tab = safeDecode(raw.slice('/settings'.length)).replace(/^\//, '')
-    const normalized = tab === '' ? 'user' : tab === 'members' ? 'users' : tab
-    return isSettingsTab(normalized)
-      ? {
+    const rest = raw.slice('/settings'.length).replace(/^\//, '')
+    if (rest === '') {
+      return {
+        folderKey: null,
+        pageId: null,
+        focus: null,
+        settingsTab: 'user',
+      }
+    }
+    // Split before decoding so an encoded `/` in a plugin alias stays one segment.
+    const segments = rest.split('/')
+    const first = safeDecode(segments[0])
+    const normalized = first === 'members' ? 'users' : first
+    if (!isSettingsTab(normalized)) return null
+    if (segments.length === 1) {
+      return {
+        folderKey: null,
+        pageId: null,
+        focus: null,
+        settingsTab: normalized,
+      }
+    }
+    if (normalized !== 'plugins') return null
+    const sub = safeDecode(segments[1])
+    if (segments.length === 2) {
+      if (sub === 'installed' || sub === 'store' || sub === 'sources') {
+        return {
           folderKey: null,
           pageId: null,
           focus: null,
-          settingsTab: normalized,
+          settingsTab: 'plugins',
+          plugins: { tab: sub },
         }
-      : null
+      }
+      return null
+    }
+    if (
+      (segments.length === 3 ||
+        (segments.length === 4 && safeDecode(segments[3]) === 'settings')) &&
+      sub === 'installed'
+    ) {
+      const rawAlias = segments[2]
+      if (rawAlias === '') return null
+      const alias = safeDecode(rawAlias)
+      if (!alias) return null
+      return {
+        folderKey: null,
+        pageId: null,
+        focus: null,
+        settingsTab: 'plugins',
+        plugins:
+          segments.length === 4
+            ? { tab: 'installed', alias, settings: true }
+            : { tab: 'installed', alias },
+      }
+    }
+    return null
   }
   if (raw.startsWith('/u/')) {
     const profileId = tryUserId(safeDecode(raw.slice(3)))
@@ -206,7 +266,18 @@ export function profileRouteHash(userId: UserId): string {
   return `#/u/${encodeURIComponent(userId)}`
 }
 
-export function settingsRouteHash(tab: SettingsTab): string {
+export function settingsRouteHash(
+  tab: SettingsTab,
+  plugins?: PluginsRoute | null,
+): string {
+  if (tab === 'plugins' && plugins) {
+    if (plugins.tab === 'installed') {
+      if (!plugins.alias) return '#/settings/plugins'
+      const base = `#/settings/plugins/installed/${encodeURIComponent(plugins.alias)}`
+      return plugins.settings ? `${base}/settings` : base
+    }
+    return `#/settings/plugins/${plugins.tab}`
+  }
   return `#/settings/${tab}`
 }
 

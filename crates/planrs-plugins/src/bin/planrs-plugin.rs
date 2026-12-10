@@ -235,7 +235,10 @@ mod cli {
             index.description.clone_from(description);
         }
 
-        let capabilities = manifest.effective_capabilities(!inspected.functions.is_empty());
+        let capabilities = manifest.effective_capabilities_for(
+            !inspected.functions.is_empty(),
+            !inspected.triggers.is_empty(),
+        );
         let position = index.plugins.iter().position(|plugin| plugin.id == info.id);
         let plugin = if let Some(position) = position {
             let existing = &mut index.plugins[position];

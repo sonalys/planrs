@@ -44,6 +44,7 @@ const catalog: PluginCatalog = {
           returns: { type: 'record', fields: { temperature: { type: 'float' } } },
         },
       ],
+      triggers: [],
     },
   ],
 }

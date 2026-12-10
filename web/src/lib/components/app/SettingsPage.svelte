@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
+  import TabList, { type TabItem } from '@/lib/components/common/TabList.svelte'
   import PluginsTab from '@/lib/components/app/plugins/PluginsTab.svelte'
   import SettingsGeneralTab from '@/lib/components/app/settings/SettingsGeneralTab.svelte'
   import SettingsInvitationsTab from '@/lib/components/app/settings/SettingsInvitationsTab.svelte'
@@ -8,7 +9,7 @@
     type OfflineStorageRow,
   } from '@/lib/components/app/settings/SettingsOfflineTab.svelte'
   import type { OfflinePagePolicy } from '@/lib/storage/jsonCache'
-  import type { SettingsTab } from '@/lib/navigation/router'
+  import type { PluginsRoute, SettingsTab } from '@/lib/navigation/router'
   import type {
     CreatedInvitation,
     InvitationSummary,
@@ -27,7 +28,12 @@
     networkOnline: boolean
     displayUsername: () => string
     settingsTab: SettingsTab
+    pluginsRoute?: PluginsRoute
     onSelectTab: (tab: SettingsTab) => void
+    onSelectPluginsRoute?: (
+      route: PluginsRoute,
+      options?: { replace?: boolean },
+    ) => void
     onClose: () => void
     /** FR-SESSION-001: the user tab's Sign out. */
     onSignOut: () => void
@@ -87,7 +93,9 @@
     networkOnline,
     displayUsername,
     settingsTab,
+    pluginsRoute,
     onSelectTab,
+    onSelectPluginsRoute,
     onClose,
     onSignOut,
     signingOut = false,
@@ -138,6 +146,13 @@
 
   const uid = $props.id()
 
+  /** Sub-view back handler registered by tabs with nested detail views (e.g. Plugins). */
+  let subviewBack = $state<{ label: string; action: () => void } | null>(null)
+
+  $effect(() => {
+    if (settingsTab !== 'plugins') subviewBack = null
+  })
+
   const activeTabId = $derived(
     settingsTab === 'user'
       ? `${uid}-tab-user`
@@ -149,6 +164,21 @@
             ? `${uid}-tab-users`
             : undefined,
   )
+
+  const tabItems = $derived.by<readonly TabItem<SettingsTab>[]>(() => {
+    const items: TabItem<SettingsTab>[] = [
+      { value: 'user', label: 'User', id: `${uid}-tab-user` },
+      { value: 'offline', label: 'Offline', id: `${uid}-tab-offline` },
+    ]
+    if (isAdmin) {
+      // DR-0072: plugins are an administrator's.
+      items.push(
+        { value: 'users', label: 'Members', id: `${uid}-tab-users` },
+        { value: 'plugins', label: 'Plugins', id: `${uid}-tab-plugins` },
+      )
+    }
+    return items
+  })
 
   const roleOptions = $derived.by(() => {
     // Keep the built-in roles selectable even before the role list loads, and
@@ -195,58 +225,19 @@
     <button
       type="button"
       class="settings-back"
-      title="Back to workspace"
-      onclick={onClose}
+      title={subviewBack ? subviewBack.label : 'Back to workspace'}
+      onclick={() => (subviewBack ? subviewBack.action() : onClose())}
     >
       <Icon name="arrow-left" />
       <span>Back</span>
     </button>
   </header>
-  <div class="settings-tabs" role="tablist" aria-label="Settings sections">
-    <button
-      type="button"
-      id={`${uid}-tab-user`}
-      role="tab"
-      aria-selected={settingsTab === 'user'}
-      class:active={settingsTab === 'user'}
-      onclick={() => onSelectTab('user')}
-    >
-      User
-    </button>
-    <button
-      type="button"
-      id={`${uid}-tab-offline`}
-      role="tab"
-      aria-selected={settingsTab === 'offline'}
-      class:active={settingsTab === 'offline'}
-      onclick={() => onSelectTab('offline')}
-    >
-      Offline
-    </button>
-    {#if isAdmin}
-      <button
-        type="button"
-        id={`${uid}-tab-users`}
-        role="tab"
-        aria-selected={settingsTab === 'users'}
-        class:active={settingsTab === 'users'}
-        onclick={() => onSelectTab('users')}
-      >
-        Members
-      </button>
-      <!-- DR-0072: plugins are an administrator's. -->
-      <button
-        type="button"
-        id={`${uid}-tab-plugins`}
-        role="tab"
-        aria-selected={settingsTab === 'plugins'}
-        class:active={settingsTab === 'plugins'}
-        onclick={() => onSelectTab('plugins')}
-      >
-        Plugins
-      </button>
-    {/if}
-  </div>
+  <TabList
+    value={settingsTab}
+    items={tabItems}
+    ariaLabel="Settings sections"
+    onchange={onSelectTab}
+  />
   <div
     class="settings-content settings-page-content"
     role="tabpanel"
@@ -285,7 +276,12 @@
         {onConfirmClearOfflinePages}
       />
     {:else if settingsTab === 'plugins' && isAdmin}
-      <PluginsTab online={networkOnline} />
+      <PluginsTab
+        online={networkOnline}
+        {pluginsRoute}
+        {onSelectPluginsRoute}
+        onDetailBack={(back) => (subviewBack = back)}
+      />
     {:else if isAdmin}
       <SettingsInvitationsTab
         {roleOptions}
