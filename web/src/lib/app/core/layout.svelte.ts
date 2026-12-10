@@ -9,13 +9,27 @@ const SIDEBAR_MAX_WIDTH = 520
 
 const SIDEBAR_MOBILE_BREAKPOINT = 860
 
+function isMobileViewport(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia(`(max-width: ${SIDEBAR_MOBILE_BREAKPOINT}px)`).matches
+  )
+}
+
+function initialTocOpen(): boolean {
+  if (typeof window === 'undefined') return false
+  if (isMobileViewport()) return false
+  return readJson<boolean>('tocOpen', false)
+}
+
 class LayoutState {
   sidebarWidth = $state(
     clampSidebarWidth(readJson<number>('sidebarWidth', SIDEBAR_DEFAULT_WIDTH)),
   )
   sidebarResizing = $state(false)
   mobileSidebarOpen = $state(false)
-  tocOpen = $state(false)
+  tocOpen = $state(initialTocOpen())
   tocAvailable = $state(false)
   // Firefox cancels an in-progress text selection when the route hash changes
   // mid-gesture. Focus arrives on pointer-down, so hold the hash update until
@@ -101,6 +115,17 @@ export function handleSidebarResizeKeydown(event: KeyboardEvent): void {
     layoutState.sidebarWidth + (event.key === 'ArrowRight' ? step : -step),
   )
   persistSidebarWidth()
+}
+
+export function setContentsOpen(next: boolean): void {
+  const opening = next && !untrack(() => layoutState.tocOpen)
+  if (opening) layoutState.mobileSidebarOpen = false
+  layoutState.tocOpen = next
+  if (!isMobileViewport()) cacheJson('tocOpen', next)
+}
+
+export function toggleContents(): void {
+  setContentsOpen(!layoutState.tocOpen)
 }
 
 /**

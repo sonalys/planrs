@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A signed-in session on this checkout's running preview, over the API only.
-# `scripts/agent-env.sh up` already does this and `wait` prints the browser
-# line, so this is for a session of a different shape on a running preview.
+# `scripts/agent-env.sh up` already does this and `wait` prints the target
+# `page: <url>` line, so this is for a session of a different shape on a
+# running preview.
 #
 #   scripts/agent-session.sh [--demo] [--page TITLE] [--user NAME]
 #
@@ -15,11 +16,9 @@
 # writing through GraphQL.
 #
 # It prints two lines: `signed in as <user> at <url> (cookies: <jar>,
-# credentials: <file>)`, and `browser: <snippet>`, a Code Mode snippet to
-# paste into `execute` that opens a signed-in tab on the welcome page, or on
-# the page --page names (case and a leading icon do not matter), and returns
-# its id. On failure it prints `failed: <step>` and the end of the session
-# log.
+# credentials: <file>)`, and `page: <url>`, the target URL for the welcome page
+# or the page --page names (case and a leading icon do not matter). On failure
+# it prints `failed: <step>` and the end of the session log.
 
 set -euo pipefail
 umask 077

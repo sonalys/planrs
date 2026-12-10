@@ -14,8 +14,8 @@ interface TocScannerCallbacks {
 /**
  * Clearance reserved for desktop overlay scrollbars (such as Firefox GTK and
  * macOS overlay scrollbars where `offsetWidth === clientWidth`, FR-SECTION-147)
- * so the fixed contents tab and open panel never block clicks or drags on the
- * vertical scrollbar.
+ * so the open contents panel never blocks clicks or drags on the vertical
+ * scrollbar.
  */
 const OVERLAY_SCROLLBAR_CLEARANCE = 14
 
@@ -170,8 +170,8 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
       typeof window.matchMedia === 'function' &&
       !window.matchMedia('(max-width: 860px)').matches
     // FR-SECTION-147: overlay scrollbars take zero layout width, so reserve
-    // a narrow clearance on scrollable desktop pages to keep the scrollbar
-    // unobstructed whether the contents rail is collapsed or expanded.
+    // a narrow clearance on scrollable desktop pages so the open contents
+    // panel leaves the scrollbar unobstructed.
     const overlay = layoutScrollbar === 0 && hasVerticalScroll && desktop
     const next = overlay ? OVERLAY_SCROLLBAR_CLEARANCE : layoutScrollbar
     if (next !== lastScrollbarWidth) {

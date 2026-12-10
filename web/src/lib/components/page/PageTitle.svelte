@@ -65,39 +65,43 @@
   >
     {icon}
   </button>
-  <input
-    class="page-title-input"
-    data-focus-key="title"
-    value={text}
-    placeholder="Untitled"
-    aria-label="Page title"
-    readonly={!editable}
-    onfocus={onfocus}
-    oninput={handleInput}
-    onblur={oncommit}
-    onkeydown={(event) => {
-      if (event.key === 'Enter' && !event.isComposing) {
-        event.preventDefault()
-        ;(event.currentTarget as HTMLInputElement).blur()
-        onenter?.()
-        return
-      }
-      if (
-        event.key === 'ArrowDown' &&
-        !event.isComposing &&
-        !event.defaultPrevented &&
-        !event.shiftKey &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        // A selection collapses first, as in a heading (FR-SECTION-108).
-        event.currentTarget.selectionStart ===
-          event.currentTarget.selectionEnd &&
-        onarrowdown?.(event.currentTarget as HTMLInputElement)
-      ) {
-        // Leaving the title saves it, as any other loss of focus does.
-        event.preventDefault()
-      }
-    }}
-  />
+  <span class="page-title-sizer">
+    <span class="page-title-mirror" aria-hidden="true">{text || 'Untitled'}</span>
+    <input
+      class="page-title-input"
+      data-focus-key="title"
+      size={1}
+      value={text}
+      placeholder="Untitled"
+      aria-label="Page title"
+      readonly={!editable}
+      onfocus={onfocus}
+      oninput={handleInput}
+      onblur={oncommit}
+      onkeydown={(event) => {
+        if (event.key === 'Enter' && !event.isComposing) {
+          event.preventDefault()
+          ;(event.currentTarget as HTMLInputElement).blur()
+          onenter?.()
+          return
+        }
+        if (
+          event.key === 'ArrowDown' &&
+          !event.isComposing &&
+          !event.defaultPrevented &&
+          !event.shiftKey &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          // A selection collapses first, as in a heading (FR-SECTION-108).
+          event.currentTarget.selectionStart ===
+            event.currentTarget.selectionEnd &&
+          onarrowdown?.(event.currentTarget as HTMLInputElement)
+        ) {
+          // Leaving the title saves it, as any other loss of focus does.
+          event.preventDefault()
+        }
+      }}
+    />
+  </span>
 </div>

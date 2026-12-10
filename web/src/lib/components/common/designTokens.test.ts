@@ -204,6 +204,25 @@ describe('design tokens and color contrast', () => {
         `${path} should use --mono instead of --font-mono`,
       ).not.toContain('var(--font-mono')
     }
+    const settingsCss = styleFiles.find(
+      ({ path }) => path === 'src/styles/settings.css',
+    )?.source
+    expect(settingsCss).toBeDefined()
+    expect(
+      settingsCss,
+      'settings.css should wrap default input/select rules in :where() so component-scoped search inputs do not inherit double borders',
+    ).toContain(
+      '.settings-content :where(input:not([type="checkbox"], [type="radio"], .group-chip-input))',
+    )
+    for (const target of [
+      'src/lib/components/app/plugins/PluginApiExplorer.svelte',
+      'src/lib/components/app/plugins/PluginsTab.svelte',
+    ]) {
+      const source = pluginFiles.find(({ path }) => path === target)?.source
+      expect(source).toMatch(
+        /:has\(input:focus-visible\)\s*\{[^}]*outline:\s*2px solid var\(--accent\);/,
+      )
+    }
   })
 
   // FR-ASSISTIVE-014

@@ -6,7 +6,7 @@ that answers the question.
 | Layer | Location | Answers |
 | --- | --- | --- |
 | Agent workflow | [`AGENTS.md`](../AGENTS.md) | Non-negotiable rules, scoped gates, and entry map |
-| Agent workspace runbook | [`agents/workspace-workflow.md`](agents/workspace-workflow.md) | Worktrees, multi-session isolation, spec queries, LSP bridge, merge queue, and Definition of Done |
+| Agent workspace runbook | [`agents/workspace-workflow.md`](agents/workspace-workflow.md) | Worktrees, multi-session isolation, specialized reviewers, spec queries, telemetry, merge queue, and Definition of Done |
 | Agent browser testing | [`agents/frontend-browser-testing.md`](agents/frontend-browser-testing.md) | How to run the app, drive it with a browser tool or Playwright, and avoid editor-mode traps |
 | Product requirements | [`specs/product.spec.md`](specs/product.spec.md) | Who uses the product, what it must do, cross-cutting rules |
 | Spec index and ID registry | [`specs/README.md`](specs/README.md) | Which spec owns an area, requirement prefixes, code anchors, verification |

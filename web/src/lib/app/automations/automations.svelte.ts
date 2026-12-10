@@ -611,7 +611,7 @@ export function closeAutomations(): void {
   go(null)
   void tick().then(() =>
     document
-      .querySelector<HTMLElement>('.topbar button[aria-label="Automations"]')
+      .querySelector<HTMLElement>('button[aria-label="Automations"]')
       ?.focus(),
   )
 }

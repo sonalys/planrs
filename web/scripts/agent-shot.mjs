@@ -1,16 +1,16 @@
-// A screenshot of a page of this checkout's preview, for sessions without
-// the in-app browser tools. Run by `scripts/agent-env.sh shot`, which looks
-// the target up with web/scripts/agent-session.ts and passes:
+// Headless Chromium screenshot of a page on this checkout's preview. Run by
+// `scripts/agent-env.sh shot`, which resolves the target via
+// web/scripts/agent-session.ts and passes:
 //
 //   SHOT_TARGET  JSON: url, pageId, blockId, title, slug, host, cookie
 //   SHOT_OUT     the PNG to write
 //   SHOT_WIDTH, SHOT_HEIGHT, SHOT_FULL ("1" for the whole page)
 //   CHROMIUM_PATH, optionally
 //
-// It opens the page signed in with the preview's session cookie, waits as
-// the browser snippet does (the page's route, then its last block), and
-// prints `screenshot <path> (<title>, <w>x<h>)`. Everything else goes to
-// stderr, which the caller keeps in a log.
+// It opens the page signed in with the preview's session cookie, waits for the
+// page's route and last block to render, and prints
+// `screenshot <path> (<title>, <w>x<h>)`. Everything else goes to stderr,
+// which the caller keeps in a log.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { chromium, firefox } from 'playwright'

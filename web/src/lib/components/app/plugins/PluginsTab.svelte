@@ -1401,9 +1401,10 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.1rem 0.65rem;
+    min-block-size: 35px;
+    padding: 0 0.65rem;
     border: 1px solid var(--border);
-    border-radius: var(--radius-md, 8px);
+    border-radius: var(--radius-md, 6px);
     background: var(--page);
     color: var(--muted);
     transition: border-color 120ms ease;
@@ -1415,19 +1416,25 @@
 
   .search-input-wrap:focus-within {
     border-color: var(--accent);
-    outline: 2px solid color-mix(in oklab, var(--accent) 22%, transparent);
-    outline-offset: 0;
+  }
+
+  .search-input-wrap:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   .search-input-wrap input[type='search'] {
     flex: 1;
+    align-self: stretch;
     min-inline-size: 0;
+    block-size: auto;
     border: 0;
+    border-radius: 0;
     background: transparent;
-    padding: 0.45rem 0;
+    padding: 0;
     color: var(--text);
     font: inherit;
-    font-size: var(--text-sm, 0.875rem);
+    font-size: var(--text-md, 0.8125rem);
   }
 
   .search-input-wrap input[type='search']:focus {

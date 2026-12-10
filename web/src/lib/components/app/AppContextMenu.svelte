@@ -10,7 +10,7 @@
   import type { SettingsTab } from '@/lib/navigation/router'
 
   interface Props {
-    menu: { x: number; y: number; target: ContextTarget }
+    menu: { x: number; y: number; right?: number; target: ContextTarget }
     title: string
     pageTree: ResolvedFolder[]
     indexTree: IndexTree
@@ -154,6 +154,7 @@
 <ContextMenu
   x={menu.x}
   y={menu.y}
+  right={menu.right}
   title={title}
   onclose={onClose}
 >

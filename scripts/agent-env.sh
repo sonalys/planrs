@@ -19,10 +19,9 @@
 #   scripts/agent-env.sh down
 #
 # 1. `up` is a foreground supervisor, safe to run at any time without
-#    checking anything first. Launch it with the OpenCode shell tool's
-#    `background: true`, `workdir` at the checkout root, and no `timeout` (a
-#    timeout stops it); it then shows as a background task the user can
-#    close. It builds and starts everything on free ports, signs in
+#    checking anything first. Launch it as a daemon (`IsDaemon: true`) at the
+#    checkout root so it stays running as a background task the user can stop.
+#    It builds and starts everything on free ports, signs in
 #    (creating the administrator on a fresh database), and adds the demo
 #    content unless `--empty`. It prints `ready <url>`, `env: <file>`,
 #    `username: <name>`, `password: <password>`, `containers: <names>`,
@@ -32,12 +31,12 @@
 #    it starts nothing and prints what `wait` prints.
 # 2. `wait` blocks until the preview is ready and prints the same `ready`,
 #    `env`, `username`, `password`, `containers`, and `pids` lines, then
-#    `browser: <snippet>`, a Code Mode snippet that opens a signed-in tab on
-#    the welcome page, or on the page `--page` names (case and a leading
-#    icon do not matter).
-# 3. Paste the snippet into `execute`; it returns the tab's id.
+#    `page: <url>`, the target URL for the welcome page or the page `--page`
+#    names (case and a leading icon do not matter).
+# 3. Delegate `page: <url>` plus `username`/`password` to the `browser`
+#    subagent for interactive checks, or run `shot` for a headless PNG.
 #
-# Without the in-app browser tools, `shot` replaces step 3: it opens the
+# `shot` opens the
 # page in headless Chromium (the repo's Playwright), signed in with this
 # preview's session, waits for its content, and prints `screenshot <path>
 # (<title>, <w>x<h>)`, by default for a PNG in /tmp/opencode/deployments.
@@ -474,19 +473,19 @@ wait_ready() { # timeout [seen]
 }
 
 # The lines of a ready preview: its URL, the administrator's username and
-# password, its containers, and a browser snippet that opens a signed-in tab
-# on the welcome page, or on the page titled $1. The page is looked up
-# through the API with the session's cookie jar.
+# password, its containers, and the target `page: <url>` for the welcome page
+# or the page titled $1. The page is looked up through the API with the
+# session's cookie jar.
 print_ready() { # [page]
-  local args=() browser
+  local args=() target_line
   if [[ -n ${1:-} ]]; then
     args+=(--page "$1")
   fi
-  browser=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --browser-only "${args[@]}") ||
+  target_line=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --page-only "${args[@]}") ||
     return 1
   ready_line "${E[WEB_URL]}"
   access_lines
-  printf '%s\n' "$browser"
+  printf '%s\n' "$target_line"
 }
 
 # --- Supervisor -------------------------------------------------------------
@@ -699,7 +698,7 @@ cmd_up() {
   : >"$supervisor_log"
   write_env
 
-  # Closing the OpenCode task, `down`, and Ctrl-C all ask for a stop, so
+  # Closing the background task, `down`, and Ctrl-C all ask for a stop, so
   # each ends cleanly after teardown.
   trap teardown EXIT
   trap 'signalled=1; exit 0' HUP TERM

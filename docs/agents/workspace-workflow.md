@@ -33,9 +33,9 @@ land branches atomically.
 - **Cargo isolation (DR-0041, DR-0080):** run Cargo through `scripts/cargo …`
   (e.g. `scripts/cargo test -p authz`), never bare `cargo`, inside a linked
   worktree. Bare `cargo` writes into the shared target directory and can run
-  stale artifacts from another worktree. `Makefile`, `scripts/cargo`,
-  `scripts/session-build.sh`, and `scripts/agent-lsp.sh` all export isolated
-  `CARGO_TARGET_DIR` plus shared `sccache`.
+  stale artifacts from another worktree. `Makefile`, `scripts/cargo`, and
+  `scripts/session-build.sh` all export isolated `CARGO_TARGET_DIR` plus shared
+  `sccache`.
 - **Server binary:** build with `bash scripts/session-build.sh server` and run
   the copy it prints.
 - **Web deps & WASM:** `bun run --cwd web test` (and `test:browser`,
@@ -184,37 +184,6 @@ bash scripts/agent-env.sh inspect diff before --since "$M2"
 Additional lenses: `cache`, `automation`, `plugins`, `audit`, `traces`, `logs`
 (FTS5 `--grep`), `metrics`. Pass `--include-idle` to include zero-work
 `document_cache.flush` / `automations.tick` cycles, or `--json` for scripts.
-Runtimes loading `.opencode/opencode.json` also expose read-only `telemetry_*`
-MCP tools (`scripts/agent-otel-mcp.sh`).
-
-## Optional LSP bridge (OpenCode / `mcpls`)
-
-`.opencode/opencode.json` registers a local MCP-to-LSP bridge (`mcpls`, DR-0012)
-exposing `tools.lsp` for Rust, TypeScript, and Svelte in runtimes that load
-`.opencode/` (such as OpenCode). When `tools.lsp` is available:
-
-| Need | Tool |
-| --- | --- |
-| Definition / references | `lsp.get_definition` / `lsp.get_references` |
-| Type / docs at position | `lsp.get_hover` |
-| File outline / workspace search | `lsp.get_document_symbols` / `lsp.workspace_symbol_search` |
-| Callers / callees | `lsp.get_incoming_calls` / `lsp.get_outgoing_calls` |
-| Compiler / type errors | `lsp.get_diagnostics` (`get_cached_diagnostics` for `.svelte`) |
-
-- Use paths under the active worktree root; positions are 1-based with UTF-16
-  `character` offsets (prefer unique `symbol_name`).
-- Wait and retry if a server is initializing (`indexing_in_progress` may be
-  partial); read the file/range returned by `get_definition` before editing.
-- Before changing a shared symbol, run `get_references` / `get_incoming_calls`.
-  After edits, run `get_diagnostics` on touched files (for `.svelte`,
-  `get_diagnostics` fails with `-32601` when clean — call
-  `get_cached_diagnostics` instead, where `availability: "published"` with `[]`
-  means clean). Ensure `web/node_modules` exists (`bash scripts/web-install.sh`)
-  before trusting Svelte diagnostics.
-- If tools are missing or fail to spawn, run `bash scripts/setup-agent-lsp.sh`,
-  verify with `make lsp-check`, and restart the session. The toolchain installs
-  once under the main checkout's `.opencode/tools/` and is shared across
-  worktrees.
 
 ## Specialized reviewers
 
@@ -245,7 +214,6 @@ Review is split into two read-only Antigravity subagents packaged in
 - [ ] `make spec-check` passes.
 - [ ] Matching static gate (`make static-web`, `make static-rust`, or
       `make static`) passed with zero findings and dead code removed.
-- [ ] Touched files report no new LSP diagnostics (when `tools.lsp` is active).
 - [ ] Frontend changes applied `modern-web-guidance` guides (IDs named in the
       summary), reused existing components and tokens, and were exercised in the
       running app with no new console errors or Svelte warnings.

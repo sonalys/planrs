@@ -4,15 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import PageToc from './PageToc.svelte'
 
 /*
- * Requirements: a Contents tab on the top-right lists the headings of the page
- * text (FR-SECTION-013, FR-SECTION-100). It is docked below the topbar, stays
- * visible while scrolling, and scrolls internally. Opening it pulls the
- * vertical tab left and reveals a full-height panel instead of leaving the tab
- * at the viewport edge. On desktop the panel shrinks the page column; below
- * the sidebar breakpoint it is an overlay with a backdrop and closes after
- * choosing an entry. The open/closed preference is shared across documents.
- * Entries open a `toc:` focus (FR-SECTION-099), and the entry for the place
- * being read is marked (FR-SECTION-101).
+ * Requirements: a Contents panel on the right lists the headings of the page
+ * text (FR-SECTION-013, FR-SECTION-100). It is opened from the top bar toggle
+ * or with Ctrl+] (FR-SECTION-106, FR-SECTION-148) and renders no floating edge
+ * tab while collapsed. On desktop the open panel shrinks the page column and
+ * docks beside the scrollbar; below the sidebar breakpoint it is an overlay
+ * with a backdrop and closes after choosing an entry. The open/closed
+ * preference is shared across documents. Entries open a `toc:` focus
+ * (FR-SECTION-099), and the entry for the place being read is marked
+ * (FR-SECTION-101).
  *
  * The fixture is the page editor's DOM: one `[data-flow-editor]` root whose
  * text and heading blocks are `section[data-page-section][data-section-kind]`
@@ -54,10 +54,29 @@ function buildPage(blocks: BlockSpec[]): HTMLElement {
   return page
 }
 
+function mountTopbarToggle(): HTMLButtonElement {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.setAttribute('aria-controls', 'page-toc-panel')
+  button.setAttribute('aria-label', 'Open contents')
+  document.body.append(button)
+  return button
+}
+
 function pageEditor(): HTMLElement {
   const editor = document.querySelector<HTMLElement>('[data-flow-editor]')
   if (!editor) throw new Error('page editor missing')
   return editor
+}
+
+async function openWithShortcut(): Promise<HTMLElement> {
+  await waitFor(async () => {
+    await userEvent.keyboard('{Control>}]{/Control}')
+    expect(
+      screen.getByRole('navigation', { name: 'Page headings' }),
+    ).toBeInTheDocument()
+  })
+  return screen.getByRole('navigation', { name: 'Page headings' })
 }
 
 afterEach(() => {
@@ -83,8 +102,8 @@ function mockViewport(mobile: boolean): void {
 }
 
 describe('PageToc', () => {
-  // FR-SECTION-013, FR-SECTION-099, FR-SECTION-100
-  it('lists the headings of the page text with their levels and focus keys', async () => {
+  // FR-SECTION-013, FR-SECTION-099, FR-SECTION-100, FR-SECTION-148
+  it('lists the headings of the page text with their levels and focus keys and renders nothing while collapsed', async () => {
     const page = buildPage([
       { id: 'section-intro', kind: 'heading', html: '<h1>  Overview  </h1>' },
       {
@@ -111,12 +130,16 @@ describe('PageToc', () => {
       onstatechange,
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
+    await waitFor(() =>
+      expect(onstatechange).toHaveBeenCalledWith({
+        open: false,
+        available: true,
+      }),
     )
-    const nav = await screen.findByRole('navigation', {
-      name: 'Page headings',
-    })
+    // Collapsed state renders no floating rail or tab (FR-SECTION-148).
+    expect(document.querySelector('.page-toc')).toBeNull()
+
+    const nav = await openWithShortcut()
     const items = Array.from(nav.querySelectorAll('button'))
     expect(items.map((item) => item.textContent?.trim())).toEqual([
       'Overview',
@@ -159,12 +182,10 @@ describe('PageToc', () => {
     ])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000313',
+      open: true,
       onopen: vi.fn(),
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
     const nav = await screen.findByRole('navigation', {
       name: 'Page headings',
     })
@@ -183,12 +204,10 @@ describe('PageToc', () => {
     buildPage([{ id: 'section-rename', html: '<h2>Old heading</h2>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000302',
+      open: true,
       onopen: vi.fn(),
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
     expect(
       await screen.findByRole('button', { name: 'Old heading' }),
     ).toBeInTheDocument()
@@ -215,12 +234,10 @@ describe('PageToc', () => {
     ])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000312',
+      open: true,
       onopen: vi.fn(),
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
     const first = await screen.findByRole('button', { name: 'First' })
     const second = screen.getByRole('button', { name: 'Second' })
     // Without layout every heading is at the reading line, so scrolling marks
@@ -247,12 +264,10 @@ describe('PageToc', () => {
     ])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000314',
+      open: true,
       onopen: vi.fn(),
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
     const first = await screen.findByRole('button', { name: 'First' })
     const second = screen.getByRole('button', { name: 'Second' })
     // Without layout the reading line marks the last heading, as at the
@@ -282,7 +297,8 @@ describe('PageToc', () => {
     await waitFor(() => expect(second).toHaveAttribute('aria-current', 'location'))
   })
 
-  it('docks to the scrollbar and pulls the tab with the panel', async () => {
+  // FR-SECTION-147, FR-SECTION-148
+  it('docks the open panel beside the scrollbar with no collapsed edge tab', async () => {
     buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     const main = document.querySelector<HTMLElement>('.main')
     if (!main) throw new Error('main missing')
@@ -297,10 +313,11 @@ describe('PageToc', () => {
 
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000305',
+      open: true,
       onopen: vi.fn(),
     })
 
-    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    await screen.findByRole('navigation', { name: 'Page headings' })
     await waitFor(() => {
       expect(
         document.querySelector<HTMLElement>('.page-toc')?.style.getPropertyValue(
@@ -308,31 +325,31 @@ describe('PageToc', () => {
         ),
       ).toBe('15px')
     })
-
-    await userEvent.click(tab)
-    const panel = document.querySelector('.page-toc-panel')
-    const collapse = screen.getByRole('button', { name: 'Collapse contents' })
-    if (!panel) throw new Error('panel missing')
-    // The tab is the left handle: expanding moves it left, with the panel
-    // revealed to its right instead of leaving the tab at the viewport edge.
-    expect(collapse.nextElementSibling).toBe(panel)
-    expect(panel.previousElementSibling).toBe(collapse)
+    expect(document.querySelector('.page-toc-tab')).toBeNull()
   })
 
   // FR-SECTION-100
-  it('stays hidden when the page text has no headings', async () => {
+  it('stays hidden and reports unavailable when the page text has no headings', async () => {
     const page = buildPage([
       { id: 'section-empty', html: '<h2>   </h2><p>Only text</p>' },
     ])
     page.insertAdjacentHTML('afterbegin', '<h2>Properties</h2>')
+    const onstatechange = vi.fn()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000303',
+      open: true,
+      onstatechange,
     })
 
     await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(document.querySelector('.page-toc')).toBeNull()
     expect(
-      screen.queryByRole('button', { name: 'Open contents' }),
+      screen.queryByRole('navigation', { name: 'Page headings' }),
     ).not.toBeInTheDocument()
+    expect(onstatechange).toHaveBeenLastCalledWith({
+      open: true,
+      available: false,
+    })
   })
 
   it('shows the page name and closes when clicking outside on mobile', async () => {
@@ -344,9 +361,7 @@ describe('PageToc', () => {
       onopen: vi.fn(),
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
+    await openWithShortcut()
     expect(await screen.findByText('Feature tour')).toBeInTheDocument()
 
     await userEvent.click(document.body)
@@ -367,32 +382,25 @@ describe('PageToc', () => {
       onopen: vi.fn(),
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
-    const nav = await screen.findByRole('navigation', {
-      name: 'Page headings',
-    })
+    const nav = await openWithShortcut()
 
     await userEvent.click(document.body)
 
     expect(nav).toBeInTheDocument()
   })
 
-  it('closes on Escape while the contents has focus', async () => {
+  it('closes on Escape while the contents or topbar toggle has focus', async () => {
     buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
+    const toggle = mountTopbarToggle()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000308',
       pageName: 'Feature tour',
       onopen: vi.fn(),
     })
 
-    const tab = await screen.findByRole('button', { name: 'Open contents' })
-    await userEvent.click(tab)
-    expect(
-      await screen.findByRole('navigation', { name: 'Page headings' }),
-    ).toBeInTheDocument()
-    expect(document.activeElement).toBe(tab)
+    await openWithShortcut()
+    toggle.focus()
+    expect(document.activeElement).toBe(toggle)
 
     await userEvent.keyboard('{Escape}')
 
@@ -411,12 +419,18 @@ describe('PageToc', () => {
       { id: 'section-second', html: '<h2>Second</h2><p>Second body</p>' },
       { id: 'section-third', html: '<h2>Third</h2><p>Third body</p>' },
     ])
+    const onstatechange = vi.fn()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000317',
       onopen: vi.fn(),
+      onstatechange,
     })
-    const tab = await screen.findByRole('button', { name: 'Open contents' })
-    expect(tab).toHaveAttribute('aria-keyshortcuts', 'Control+]')
+    await waitFor(() =>
+      expect(onstatechange).toHaveBeenCalledWith({
+        open: false,
+        available: true,
+      }),
+    )
     const body = document.querySelector(
       '[data-page-section="section-second"] p',
     )?.firstChild
@@ -444,9 +458,11 @@ describe('PageToc', () => {
 
     // Escape goes back the same way.
     await userEvent.keyboard('{Control>}]{/Control}')
-    await waitFor(() => expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'Second' }),
-    ))
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: 'Second' }),
+      ),
+    )
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(document.activeElement).toBe(pageEditor()))
 
@@ -457,21 +473,30 @@ describe('PageToc', () => {
     ).not.toBeInTheDocument()
   })
 
-  // FR-SECTION-106, FR-SECTION-107: jumping to another heading clears the
-  // pre-open return target so Escape or Ctrl+] does not yank focus back.
-  it('does not teleport focus back to the previous heading when closing after jumping via Enter', async () => {
+  // FR-SECTION-106, FR-SECTION-107, FR-SECTION-148: jumping to another heading
+  // clears the pre-open return target so Escape or Ctrl+] returns focus to the
+  // top bar toggle instead of yanking focus back to the previous heading.
+  it('returns focus to the topbar toggle instead of teleporting after jumping via Enter', async () => {
     mockViewport(false)
     buildPage([
       { id: 'section-first', html: '<h2>First</h2><p>First body</p>' },
       { id: 'section-second', html: '<h2>Second</h2><p>Second body</p>' },
       { id: 'section-third', html: '<h2>Third</h2><p>Third body</p>' },
     ])
+    const toggle = mountTopbarToggle()
     const onopen = vi.fn()
+    const onstatechange = vi.fn()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000319',
       onopen,
+      onstatechange,
     })
-    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    await waitFor(() =>
+      expect(onstatechange).toHaveBeenCalledWith({
+        open: false,
+        available: true,
+      }),
+    )
     const body = document.querySelector(
       '[data-page-section="section-third"] p',
     )?.firstChild
@@ -493,7 +518,7 @@ describe('PageToc', () => {
         screen.queryByRole('navigation', { name: 'Page headings' }),
       ).not.toBeInTheDocument(),
     )
-    expect(document.activeElement).toBe(tab)
+    expect(document.activeElement).toBe(toggle)
     expect(document.activeElement).not.toBe(pageEditor())
   })
 
@@ -506,11 +531,18 @@ describe('PageToc', () => {
       { id: 'section-c', html: '<h2>Gamma</h2>' },
     ])
     const onopen = vi.fn()
+    const onstatechange = vi.fn()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000318',
       onopen,
+      onstatechange,
     })
-    await screen.findByRole('button', { name: 'Open contents' })
+    await waitFor(() =>
+      expect(onstatechange).toHaveBeenCalledWith({
+        open: false,
+        available: true,
+      }),
+    )
 
     await userEvent.keyboard('{Control>}]{/Control}')
     const alpha = await screen.findByRole('button', { name: 'Alpha' })
@@ -541,12 +573,7 @@ describe('PageToc', () => {
       onopen: vi.fn(),
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
-    const nav = await screen.findByRole('navigation', {
-      name: 'Page headings',
-    })
+    const nav = await openWithShortcut()
     const outside = document.createElement('input')
     document.body.appendChild(outside)
     outside.focus()
@@ -554,6 +581,31 @@ describe('PageToc', () => {
     await userEvent.keyboard('{Escape}')
 
     expect(nav).toBeInTheDocument()
+  })
+
+  // FR-SECTION-105, FR-SECTION-148
+  it('closes the mobile overlay drawer on Escape even when focus is on document.body', async () => {
+    mockViewport(true)
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
+    const toggle = mountTopbarToggle()
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000320',
+      pageName: 'Feature tour',
+      onopen: vi.fn(),
+    })
+
+    await openWithShortcut()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    expect(document.activeElement).toBe(document.body)
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('navigation', { name: 'Page headings' }),
+      ).not.toBeInTheDocument(),
+    )
+    expect(document.activeElement).toBe(toggle)
   })
 
   // FR-SECTION-104
@@ -569,12 +621,7 @@ describe('PageToc', () => {
       onstatechange,
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
-    expect(
-      await screen.findByRole('navigation', { name: 'Page headings' }),
-    ).toBeInTheDocument()
+    await openWithShortcut()
 
     await view.rerender({ sidebarOpen: true })
 
@@ -599,12 +646,7 @@ describe('PageToc', () => {
       sidebarOpen: false,
       onopen: vi.fn(),
     })
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
-    const nav = await screen.findByRole('navigation', {
-      name: 'Page headings',
-    })
+    const nav = await openWithShortcut()
 
     await view.rerender({ sidebarOpen: true })
 
@@ -615,21 +657,25 @@ describe('PageToc', () => {
     mockViewport(true)
     localStorage.setItem(TOC_STORAGE_KEY, 'true')
     buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
+    const onstatechange = vi.fn()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000310',
       pageName: 'Feature tour',
       onopen: vi.fn(),
+      onstatechange,
     })
 
-    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    await waitFor(() =>
+      expect(onstatechange).toHaveBeenCalledWith({
+        open: false,
+        available: true,
+      }),
+    )
     expect(
       screen.queryByRole('navigation', { name: 'Page headings' }),
     ).not.toBeInTheDocument()
 
-    await userEvent.click(tab)
-    expect(
-      await screen.findByRole('navigation', { name: 'Page headings' }),
-    ).toBeInTheDocument()
+    await openWithShortcut()
     // Opening on mobile must leave the desktop preference untouched.
     expect(localStorage.getItem(TOC_STORAGE_KEY)).toBe('true')
   })
@@ -643,9 +689,7 @@ describe('PageToc', () => {
       onopen: vi.fn(),
     })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Open contents' }),
-    )
+    await openWithShortcut()
     expect(localStorage.getItem(TOC_STORAGE_KEY)).toBe('true')
   })
 })

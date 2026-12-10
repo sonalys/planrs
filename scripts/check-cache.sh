@@ -209,10 +209,8 @@ check_key() {
           scripts/merge-queue.test.sh \
           scripts/agent-guard-main.test.sh \
           scripts/agent-env.sh \
-          scripts/agent-otel-mcp.sh \
           scripts/agent-otel.test.sh \
           web/scripts/agent-otel.ts \
-          web/scripts/agent-otel-mcp.ts \
           web/scripts/agent-otel.test.ts \
           web/scripts/agent-otel \
           .agents
@@ -402,9 +400,8 @@ affected_checks() {
       scripts/agent-guard-main.test.sh | .agents/*)
         add_checks script-test
         ;;
-      scripts/agent-env.sh | scripts/agent-session.sh | scripts/agent-lsp*.sh | \
-      scripts/agent-otel*.sh | scripts/setup-agent-lsp.sh | scripts/check-agent-lsp.mjs | \
-      scripts/agent-debugger.mjs | .opencode/*)
+      scripts/agent-env.sh | scripts/agent-session.sh | \
+      scripts/agent-otel.test.sh | scripts/agent-debugger.mjs)
         add_checks script-test
         ;;
       Dockerfile | .gitea/*)

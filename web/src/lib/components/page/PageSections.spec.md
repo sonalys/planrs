@@ -470,8 +470,9 @@ caret back, wherever it was (DR-0085).
 
 ### Contents panel
 
-The contents panel is the **Contents** tab at the right edge of a page and the
-list of headings it opens. `FR-SECTION-013` names what it lists.
+The contents panel is opened by the **Contents** icon toggle on the right side
+of the top bar (mirroring the sidebar toggle on the left) and displays the list
+of headings in a right-hand panel. `FR-SECTION-013` names what it lists.
 
 - **FR-SECTION-099** When a member chooses an entry in the contents panel, the
   system shall scroll the page to that entry's heading and briefly highlight
@@ -480,7 +481,7 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   the page's own text and heading blocks, and shall not list a heading shown
   by a view, a heading elsewhere on the screen such as the properties panel,
   or a heading without text. While the page has no such heading, the system
-  shall not show the **Contents** tab.
+  shall not show the **Contents** toggle or panel.
 - **FR-SECTION-101** While the contents panel is open, the system shall mark
   one entry, for both sight and assistive technology: the entry the member
   chose, until the page has finished scrolling to its heading or the member
@@ -501,22 +502,28 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   shall reach the window's right edge, over the page's scrollbar, and the
   page shall not scroll under it.
 - **FR-SECTION-147** On desktop viewports where the page scroller uses overlay
-  scrollbars, the **Contents** rail (whether collapsed or expanded) and
-  beside-content mouse handling (`FR-SECTION-073`) shall leave the page's
-  vertical scrollbar unobstructed and unhandled by the page, so pointer clicks
-  and drags along the scrollbar scroll the page natively without calling
-  `preventDefault()` or moving focus or the caret.
-- **FR-SECTION-106** When a member presses Ctrl+] on a page that has a
-  **Contents** tab, wherever focus is, the system shall open a collapsed
-  contents panel and move focus to the entry for the current section: the
-  section that holds the caret while the caret is in view, otherwise the
-  entry marked for the page view (`FR-SECTION-101`). It shall collapse an
-  open panel that has focus and
+  scrollbars, the **Contents** panel (when open, with no floating rail rendered
+  while collapsed) and beside-content mouse handling (`FR-SECTION-073`) shall
+  leave the page's vertical scrollbar unobstructed and unhandled by the page,
+  so pointer clicks and drags along the scrollbar scroll the page natively
+  without calling `preventDefault()` or moving focus or the caret.
+- **FR-SECTION-148** On a page view, the top bar's right side shall keep only
+  the **Contents** toggle (mirroring the sidebar menu button on the left), the
+  page action buttons (Share, Automations, Copy link, Offline cache, Move to
+  trash) shall render in the page metadata area after the author/updated
+  details and above the properties table, click-opened menus shall anchor below
+  their triggering button instead of overlapping it, and on desktop the open
+  **Contents** panel shall layer below menus (`--z-toc` < `--z-menu`).
+- **FR-SECTION-106** When a member presses Ctrl+] on a page that has headings,
+  wherever focus is, the system shall open a collapsed contents panel and move
+  focus to the entry for the current section: the section that holds the caret
+  while the caret is in view, otherwise the entry marked for the page view
+  (`FR-SECTION-101`). It shall collapse an open panel that has focus and
   return focus, with the caret, to where it was before the panel opened—unless
   the member jumped to a heading via the panel (`FR-SECTION-099`), in which
-  case closing focuses the **Contents** tab without scrolling back to the
-  previous heading. The tab shall name the shortcut. Escape in the panel shall
-  collapse it and return focus the same way.
+  case closing focuses the **Contents** toggle in the top bar without scrolling
+  back to the previous heading. The toggle shall name the shortcut. Escape in
+  the panel shall collapse it and return focus the same way.
 - **FR-SECTION-107** While focus is on a contents entry, ArrowDown and
   ArrowUp shall move focus to the next and previous entry, Home and End to
   the first and last, and Enter shall choose the entry (`FR-SECTION-099`).
@@ -861,7 +868,7 @@ block's text and labels as `FR-SECTION-124` says.
   order with their levels, and follows a heading renamed by typing;
   `PageToc.test.ts` covers the same on the editor's DOM shape. Seeded pages
   store headings as `<h1>`–`<h3>` inside text blocks. Running app: the
-  **Contents** tab of the seeded "Feature tour" lists its five `h2`
+  **Contents** panel of the seeded "Feature tour" lists its five `h2`
   headings.
 - `FR-SECTION-099` — `PageToc.test.ts` asserts an entry opens the
   `toc:<block>:<index>` focus of its heading, the second heading of a block
@@ -872,7 +879,9 @@ block's text and labels as `FR-SECTION-124` says.
   scrolls its heading into view with the caret left unchanged.
 - `FR-SECTION-100` — `PageToc.test.ts` leaves out a properties-panel heading,
   a heading inside a view block, a heading outside the page, and an empty
-  heading, and shows no tab for a page whose text has none.
+  heading, and reports `available: false` (rendering no panel) for a page whose
+  text has none; `Topbar.test.ts` hides the **Contents** toggle when
+  `tocAvailable` is `false`.
 - `FR-SECTION-101` — `PageToc.test.ts` moves the mark from the reading-line
   entry to the heading before the caret, with `aria-current="location"`, and
   keeps a chosen entry marked through the scroll it starts until that scroll
@@ -891,8 +900,8 @@ block's text and labels as `FR-SECTION-124` says.
   screen when the sidebar drawer opens, without changing the desktop
   preference, and keeps it open on a wide one; `layout.svelte.test.ts`
   closes the sidebar drawer when the contents opens (`noteContentsState`).
-  Running app (390-pixel frame): the open sidebar's backdrop covers the
-  **Contents** tab.
+  Running app (390-pixel frame): the open sidebar's backdrop covers the top bar
+  and contents drawer.
 - `FR-SECTION-105` — `PageToc.browser.test.ts` opens the contents in a
   390-pixel window over a page that scrolls and asserts the drawer reaches
   the window's right edge and the page's scroller stops scrolling until the
@@ -900,8 +909,9 @@ block's text and labels as `FR-SECTION-124` says.
 - `FR-SECTION-106` — `PageToc.test.ts` puts the caret in the second section
   and presses Ctrl+]: focus moves to that section's entry; Ctrl+] again
   collapses the panel and puts focus and the caret back; the open preference
-  follows, a plain `]` does nothing, Escape returns focus the same way, and
-  the tab carries `aria-keyshortcuts="Control+]"`. `PageToc.browser.test.ts`
+  follows, a plain `]` does nothing, and Escape returns focus the same way;
+  `Topbar.test.ts` verifies the **Contents** toggle carries
+  `aria-keyshortcuts="Control+]"`. `PageToc.browser.test.ts`
   does the same on the page editor with a real keyboard.
 - `FR-SECTION-107` — `PageToc.test.ts` moves focus with ArrowDown, ArrowUp,
   Home, and End and stops at the ends; `PageToc.browser.test.ts` presses
@@ -1603,14 +1613,20 @@ block's text and labels as `FR-SECTION-124` says.
   exact trail return and column preservation (`arrowTrail.ts`,
   `caretColumn.ts`, `flowSync.ts`, `editorClipboard.ts`,
   `RichTextEditor.svelte`).
-- `FR-SECTION-147` — `PageToc.browser.test.ts` verifies that `.page-toc` passes
-  pointer events through its empty rail space while keeping the tab and panel
-  interactive and leaving clearance for overlay scrollbars on scrollable
-  desktop pages (while preserving `FR-SECTION-105` on narrow screens);
+- `FR-SECTION-147` — `PageToc.browser.test.ts` verifies that `.page-toc` renders
+  no floating rail while collapsed and leaves 14px clearance for desktop overlay
+  scrollbars while open (preserving `FR-SECTION-105` on narrow screens);
   `PageSections.selection.browser.test.ts` verifies that mouse presses in the
   vertical scrollbar zone of an overflowing scroller—including overlay
   scrollbars where `offsetWidth === clientWidth` and presses targeting a child
   wrapper such as `.page-shell`—are not `preventDefault()`ed and do not steal
   focus or place a caret (`PageToc.svelte`, `tocScanner.ts`,
-  `pageSelectionBridge.ts`). Verified in real Firefox 162 (overlay and classic
-  scrollbar modes) against the running app.
+  `pageSelectionBridge.ts`).
+- `FR-SECTION-148` — `Topbar.test.ts` verifies that page views show only the
+  **Contents** toggle in the top bar; `PageBlocks.test.ts` verifies that
+  `PageMeta` renders the page actions (Share, Automations, Copy link, Offline
+  cache, Move to trash) after the author/updated details; `PageToc.browser.test.ts`
+  and `dialogs.svelte.test.ts` verify desktop `--z-toc` < `--z-menu` stacking
+  and click-opened menu anchoring below the trigger (`Topbar.svelte`,
+  `PageMeta.svelte`, `PageToc.svelte`, `dialogs.svelte.ts`, `ContextMenu.svelte`,
+  `tokens.css`).

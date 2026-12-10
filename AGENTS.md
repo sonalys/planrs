@@ -7,15 +7,14 @@ rulebook and index; read linked runbooks only when the task needs them.
 ## Non-negotiable rules
 
 1. **Work in a linked git worktree — never edit `main`.**
-   Read-only inspection needs no worktree. Before creating or editing any file,
+   Read-only inspection needs no worktree. Before creating or editing files,
    confirm you are not in the main checkout on `main` (`test -f .git`, or
-   current branch ≠ `main`). If you are in the main checkout on `main`:
-   - Run `bash scripts/worktree-new.sh <slug>` (creates `.worktrees/<slug>` on
-     branch `<slug>`; if `.git/` is read-only inside a sandbox, run that single
-     command outside the sandbox), **or**
-   - Delegate to a subagent/swarm with `workspace: "share"`.
-   Do all edits, builds, checks, and commits inside that worktree. Direct file
-   edits in the main checkout are blocked by `.agents/hooks.json`.
+   branch ≠ `main`): run `bash scripts/worktree-new.sh <slug>` (run outside
+   sandbox if `.git/` is read-only) or delegate with `workspace: "share"`.
+   Do all edits, builds, checks, and commits in that worktree (`.agents/hooks.json`
+   blocks edits on `main`). Confirm before any destructive direction change
+   (reverting/rewriting commits, discarding uncommitted work, deleting unmerged
+   branches/worktrees, or redirecting a running agent to drop work).
 
 2. **Spec first for behavior changes.**
    Any change to observable behavior must add or update a requirement in the
@@ -52,9 +51,10 @@ rulebook and index; read linked runbooks only when the task needs them.
    pages' UI/UX, alignment, copy restraint (no duplicated buttons/text or chip
    overuse), and active/focus tokens (`web/src/styles/{tokens,controls}.css`).
    Use `@/` across directories and relative imports within a directory
-   (DR-0083, enforced by `web/src/lib/architecture.test.ts`). Exercise UI
+   (DR-0083, enforced by `web/src/lib/architecture.test.ts`). Verify visual
    changes in the running app (`docs/agents/frontend-browser-testing.md`) with
-   zero new console errors or Svelte warnings.
+   zero new console errors or Svelte warnings, then merge without waiting for
+   screenshot approval unless asked or a design choice is open.
 
 6. **Pass static gates and run specialized reviewers.**
    Run the matching cache-backed static gate below and fix every finding
@@ -67,12 +67,11 @@ rulebook and index; read linked runbooks only when the task needs them.
 
 7. **Verify and land once via `make merge-land`.**
    From a clean linked worktree with all changes committed, land via
-   `make merge-land` (pre-flight cached checks → FIFO queue → rebase if `main`
-   moved → cached affected checks → `--no-ff` merge onto `main`). Never resolve
-   conflicts or run merge gates in the main checkout, and never re-run checks on
-   `main` after landing. Clean up afterward: stop any preview
-   (`bash scripts/agent-env.sh down` in the worktree), remove the worktree,
-   delete the merged branch, and run `make cache-prune` from the main checkout.
+   `make merge-land` (pre-flight cached checks → FIFO queue → rebase → affected
+   checks → `--no-ff` merge onto `main`). Never resolve conflicts or re-run
+   checks in the main checkout. Afterward, stop any preview
+   (`bash scripts/agent-env.sh down` in the worktree), remove the worktree and
+   merged branch, and run `make cache-prune` from the main checkout.
 
 ## Documentation map
 
@@ -85,7 +84,7 @@ Query indexes with `rg` and read only the matching section; do not bulk-read
 | Spec registry, prefixes, code anchors, gap register | [`docs/specs/README.md`](docs/specs/README.md) |
 | Why a cross-cutting decision was made | [`docs/design/README.md`](docs/design/README.md) |
 | Spec lifecycle and writing rules | [`docs/README.md`](docs/README.md) |
-| Worktrees, multi-session isolation, specialized reviewers, spec queries, LSP bridge, manual merge, DoD | [`docs/agents/workspace-workflow.md`](docs/agents/workspace-workflow.md) |
+| Worktrees, multi-session isolation, specialized reviewers, spec queries, telemetry, manual merge, DoD | [`docs/agents/workspace-workflow.md`](docs/agents/workspace-workflow.md) |
 | Preview app (`agent-env.sh`), browser/Firefox testing, breakpoints | [`docs/agents/frontend-browser-testing.md`](docs/agents/frontend-browser-testing.md) |
 | Commands and operator setup | [`Makefile`](Makefile), [`README.md`](README.md) |
 
@@ -111,10 +110,6 @@ automatically):
 - **Warm the shared cache:** Prefer `make static*` / `make check*` /
   `make check-affected` over raw `cargo clippy` / `cargo test` / `bun run check`
   so passing runs hit cache immediately during `make merge-land`.
-- **Code navigation:** When `tools.lsp` (the `mcpls` bridge in `.opencode/`) is
-  available in your runtime, use it first for `.rs`, `.ts`, `.js`, and `.svelte`
-  symbols and diagnostics; otherwise use `rg` and the static gates. See
-  [`docs/agents/workspace-workflow.md`](docs/agents/workspace-workflow.md).
 
 ## Repository layout & parity
 

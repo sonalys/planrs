@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import { cacheJson, readJson } from '@/lib/storage/jsonCache'
-  import Icon from '@/lib/components/common/Icon.svelte'
   import {
     captureFocus,
     type FocusReturn,
@@ -16,6 +15,9 @@
     pageName?: string
     /** Whether the sidebar is open as a drawer on a narrow screen. */
     sidebarOpen?: boolean
+    /** Optional controlled open state (e.g. synced with topbar toggle). */
+    open?: boolean
+    onopenchange?: (open: boolean) => void
     onstatechange?: (state: { open: boolean; available: boolean }) => void
     onopen?: (focusKey: string) => void
   }
@@ -24,18 +26,20 @@
     pageId = null,
     pageName = '',
     sidebarOpen = false,
+    open: controlledOpen,
+    onopenchange,
     onstatechange,
     onopen,
   }: Props = $props()
 
   let headings = $state.raw<TocHeading[]>([])
-  let open = $state(initialOpen())
+  let localOpen = $state(initialOpen())
+  const open = $derived(controlledOpen ?? localOpen)
   let activeIndex = $state(-1)
   let scrollbarWidth = $state(0)
   let overlayScrollbar = $state(false)
   let root = $state<HTMLDivElement | null>(null)
   let list = $state<HTMLElement | null>(null)
-  let tabButton = $state<HTMLButtonElement | null>(null)
 
   // FR-SECTION-106: where focus and the caret were before the shortcut
   // opened the panel, to go back to when it collapses.
@@ -58,11 +62,17 @@
     },
   })
 
-  /** Focus where the member was, or else the tab. */
+  function topbarToggle(): HTMLButtonElement | null {
+    return document.querySelector<HTMLButtonElement>(
+      'button[aria-controls="page-toc-panel"]',
+    )
+  }
+
+  /** Focus where the member was, or else the topbar Contents toggle. */
   function returnFromPanel(): void {
     const saved = returnFocus
     returnFocus = null
-    if (!restoreFocus(saved)) tabButton?.focus({ preventScroll: true })
+    if (!restoreFocus(saved)) topbarToggle()?.focus({ preventScroll: true })
   }
 
   /** Focus the entry marked for the current section, or the first entry. */
@@ -134,10 +144,16 @@
   $effect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
-      // Desktop keeps the contents sidebar open until the tab is toggled.
+      // Desktop keeps the contents sidebar open until toggled.
       if (!isMobileToc()) return
       const target = event.target
       if (target instanceof Node && root?.contains(target)) return
+      if (
+        target instanceof Element &&
+        target.closest('button[aria-controls="page-toc-panel"]')
+      ) {
+        return
+      }
       setOpen(false)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -155,7 +171,7 @@
   $effect(() => {
     if (!sidebarOpen) return
     untrack(() => {
-      if (open && isMobileToc()) open = false
+      if (open && isMobileToc()) setOpen(false)
     })
   })
 
@@ -166,14 +182,23 @@
     // leave that case to the pointer handler.
     if (next === null) return
     if (next instanceof Node && root?.contains(next)) return
+    if (
+      next instanceof Element &&
+      next.closest('button[aria-controls="page-toc-panel"]')
+    ) {
+      return
+    }
     setOpen(false)
   }
 
   function setOpen(value: boolean): void {
-    open = value
-    // Keep mobile dismissal local to the current visit instead of overwriting
-    // the desktop preference.
-    if (!isMobileToc()) cacheJson('tocOpen', value)
+    if (controlledOpen === undefined) {
+      localOpen = value
+      // Keep mobile dismissal local to the current visit instead of overwriting
+      // the desktop preference.
+      if (!isMobileToc()) cacheJson('tocOpen', value)
+    }
+    onopenchange?.(value)
   }
 
   function goTo(index: number): void {
@@ -182,14 +207,14 @@
     // teleport focus/caret back to where it was before the panel opened.
     returnFocus = null
     if (!scanner.goTo(index, onopen)) return
-    if (isMobileToc()) open = false
+    if (isMobileToc()) setOpen(false)
   }
 
   $effect(() => {
     if (typeof window === 'undefined') return
     const query = window.matchMedia('(max-width: 860px)')
     const onChange = () => {
-      if (query.matches) open = false
+      if (query.matches) setOpen(false)
     }
     query.addEventListener('change', onChange)
     return () => query.removeEventListener('change', onChange)
@@ -197,6 +222,12 @@
 
   $effect(() => {
     onstatechange?.({ open, available: headings.length > 0 })
+  })
+
+  $effect(() => {
+    return () => {
+      onstatechange?.({ open: untrack(() => open), available: false })
+    }
   })
 
   $effect(() => {
@@ -223,170 +254,86 @@
     }
     if (event.key !== 'Escape' || !open) return
     const active = document.activeElement
-    if (!(active instanceof Node) || !root?.contains(active)) return
+    const insideContents =
+      active instanceof Node &&
+      (root?.contains(active) || active === topbarToggle())
+    if (!insideContents && !isMobileToc()) return
     event.preventDefault()
     setOpen(false)
     returnFromPanel()
   }}
 />
 
-{#if headings.length > 0}
-  {#if open}
-    <button
-      type="button"
-      class="page-toc-backdrop"
-      aria-label="Close contents"
-      onclick={() => setOpen(false)}
-    ></button>
-  {/if}
+{#if headings.length > 0 && open}
+  <button
+    type="button"
+    class="page-toc-backdrop"
+    aria-label="Close contents"
+    onclick={() => setOpen(false)}
+  ></button>
   <div
-    class="page-toc"
-    class:open
+    class="page-toc open"
     class:overlay-scrollbar={overlayScrollbar}
     bind:this={root}
     onfocusout={handleFocusOut}
     style={`--toc-scrollbar: ${scrollbarWidth}px`}
   >
-    <button
-      type="button"
-      class="page-toc-tab"
-      bind:this={tabButton}
-      aria-expanded={open}
-      aria-controls="page-toc-panel"
-      aria-label={open ? 'Collapse contents' : 'Open contents'}
-      aria-keyshortcuts="Control+]"
-      title={`${open ? 'Collapse contents' : 'Open contents'} (Ctrl+])`}
-      onclick={() => setOpen(!open)}
-    >
-      <Icon name="list" size={14} />
-      <span class="page-toc-tab-label">Contents</span>
-    </button>
-    {#if open}
-      <aside class="page-toc-panel" id="page-toc-panel" aria-label="Table of contents">
-        <header class="page-toc-header">
-          <span class="page-toc-title" title={pageName}>{pageName}</span>
-        </header>
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions (arrow keys move between the entry buttons inside) -->
-        <nav
-          class="page-toc-list"
-          aria-label="Page headings"
-          bind:this={list}
-          onkeydown={handleListKeydown}
-        >
-          <ul>
-            {#each headings as heading, index (heading.element)}
-              <li>
-                <!-- FR-SECTION-101: the marked entry is announced too. -->
-                <button
-                  type="button"
-                  class:active={index === activeIndex}
-                  aria-current={index === activeIndex ? 'location' : undefined}
-                  class:level-1={rank(heading) === 1}
-                  class:level-2={rank(heading) === 2}
-                  class:level-3={rank(heading) === 3}
-                  style={`padding-left: ${8 + (rank(heading) - 1) * 12}px`}
-                  title={heading.text}
-                  onclick={() => goTo(index)}
-                >
-                  {heading.text}
-                </button>
-              </li>
-            {/each}
-          </ul>
-        </nav>
-      </aside>
-    {/if}
+    <aside class="page-toc-panel" id="page-toc-panel" aria-label="Table of contents">
+      <header class="page-toc-header">
+        <span class="page-toc-title" title={pageName}>{pageName}</span>
+      </header>
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions (arrow keys move between the entry buttons inside) -->
+      <nav
+        class="page-toc-list"
+        aria-label="Page headings"
+        bind:this={list}
+        onkeydown={handleListKeydown}
+      >
+        <ul>
+          {#each headings as heading, index (heading.element)}
+            <li>
+              <!-- FR-SECTION-101: the marked entry is announced too. -->
+              <button
+                type="button"
+                class:active={index === activeIndex}
+                aria-current={index === activeIndex ? 'location' : undefined}
+                class:level-1={rank(heading) === 1}
+                class:level-2={rank(heading) === 2}
+                class:level-3={rank(heading) === 3}
+                style={`padding-left: ${8 + (rank(heading) - 1) * 12}px`}
+                title={heading.text}
+                onclick={() => goTo(index)}
+              >
+                {heading.text}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </nav>
+    </aside>
   </div>
 {/if}
 
 <style>
   /* The contents drawer is page chrome like the sidebar: the sidebar's
-     surface and border, its row sizes, hover, selection, and focus ring. */
+     surface and border, its row sizes, hover, selection, and focus ring.
+     FR-SECTION-148: layered below menus (--z-menu: 30) on desktop; no
+     collapsed floating tab is rendered beside the scrollbar. */
   .page-toc {
     --toc-panel-width: min(260px, calc(100vw - 48px));
-    --toc-tab-width: 28px;
     position: fixed;
     top: 44px;
     right: var(--toc-scrollbar, 0px);
-    z-index: 32;
+    z-index: var(--z-toc);
     display: flex;
-    align-items: flex-start;
-    width: var(--toc-tab-width);
+    align-items: stretch;
+    width: var(--toc-panel-width);
     height: calc(100vh - 44px);
     overflow: hidden;
-    /* FR-SECTION-147: pass clicks in the empty rail below the tab through to
-       the page and its scrollbar instead of blocking pointer hit-testing. */
-    pointer-events: none;
-  }
-
-  /* The open tab overlaps the panel's left border by 1px (below). */
-  .page-toc.open {
-    width: calc(var(--toc-tab-width) - 1px + var(--toc-panel-width));
   }
 
   .page-toc-backdrop {
     display: none;
-  }
-
-  /* One look open or closed; only hover and keyboard focus change it. */
-  .page-toc-tab {
-    position: relative;
-    z-index: 1;
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-    width: var(--toc-tab-width);
-    padding: 10px 0 12px;
-    /* The tab hangs from the top bar: no top edge, a rounded lower corner. */
-    border: 1px solid var(--border);
-    border-top: 0;
-    border-right: 0;
-    border-radius: 0 0 0 8px;
-    background: var(--sidebar);
-    color: var(--muted);
-    font: inherit;
-    cursor: pointer;
-    pointer-events: auto;
-  }
-
-  .page-toc.overlay-scrollbar .page-toc-tab {
-    border-right: 1px solid var(--border);
-    border-radius: 0 0 8px 8px;
-  }
-
-  .page-toc-tab > :global(svg) {
-    flex: none;
-  }
-
-  .page-toc-tab:hover {
-    background-image: linear-gradient(var(--hover), var(--hover));
-    color: var(--text);
-  }
-
-  .page-toc-tab:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
-
-  /* Cover the panel's left border beside the tab, so the open tab and the
-     panel read as one surface. */
-  .page-toc.open .page-toc-tab {
-    margin-right: -1px;
-  }
-
-  .page-toc.overlay-scrollbar.open .page-toc-tab {
-    border-right: 0;
-    border-radius: 0 0 0 8px;
-  }
-
-  .page-toc-tab-label {
-    writing-mode: vertical-rl;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
   }
 
   .page-toc-panel {
@@ -400,7 +347,6 @@
     border-top: 1px solid var(--border);
     border-left: 1px solid var(--border);
     background: var(--sidebar);
-    pointer-events: auto;
   }
 
   .page-toc.overlay-scrollbar .page-toc-panel {
@@ -408,10 +354,6 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .page-toc {
-      transition: width 160ms ease;
-    }
-
     .page-toc-panel {
       animation: page-toc-fade 160ms ease-out;
     }
