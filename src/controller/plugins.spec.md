@@ -272,9 +272,10 @@ without holding the document, is
 - **FR-PLUGIN-080** When an administrator inspects or installs a plugin from
   an index, the system shall verify the downloaded plugin file's ed25519
   signature against the developer's public key declared in both the index and
-  the plugin's manifest, display the developer key and fingerprint (supporting
-  optional expected-key comparison on client and server), and pin that
-  developer public key on the installation.
+  the plugin's manifest, display the developer key and fingerprint in a
+  floating popover anchored to the verification badge without shifting
+  surrounding page layout (supporting optional expected-key comparison on
+  client and server), and pin that developer public key on the installation.
 - **FR-PLUGIN-081** When a plugin declares an icon in its manifest or index
   entry, the system shall accept only a bundled base64 image data URI
   (`svg+xml`, `png`, `webp`, or `jpeg`, at most 32 KiB, with active scripts

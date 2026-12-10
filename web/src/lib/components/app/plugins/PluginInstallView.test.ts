@@ -34,9 +34,9 @@ import PluginInstallView from './PluginInstallView.svelte'
  * Requirements:
  * - FR-PLUGIN-100: installs and update reviews render on a full-page inline
  *   screen (no modal <dialog>) matching the installed plugin detail page, with
- *   a Hero card, inline Configuration & Permissions/Sandbox cards, collapsible
- *   Developer signature and Resource limits sections, and the unified
- *   Automation API explorer.
+ *   a Hero card, inline Configuration & Permissions/Sandbox cards, floating
+ *   Developer signature popover and collapsible Resource limits section, and
+ *   the unified Automation API explorer.
  * - FR-PLUGIN-010, FR-PLUGIN-013: inspects a version and shows its automation
  *   API with automation-language types, or every problem stopping install.
  * - FR-PLUGIN-015: server-refused field problems show at their control and
@@ -46,8 +46,8 @@ import PluginInstallView from './PluginInstallView.svelte'
  * - FR-PLUGIN-030, FR-PLUGIN-031, FR-PLUGIN-032: settings controls in groups,
  *   post-interaction validation, secret set/replace/clear without echo, and
  *   disabled secret inputs when the server has no secret key.
- * - FR-PLUGIN-080: developer signature verification, fingerprint visibility,
- *   and optional expected public key matching.
+ * - FR-PLUGIN-080: developer signature verification, fingerprint visibility in
+ *   an anchored floating popover, and optional expected public key matching.
  * - FR-PLUGIN-083, FR-PLUGIN-084: pre-update breaking-change alerts and
  *   explicit confirmation before upgrading.
  * - FR-PLUGIN-090, FR-PLUGIN-092: transparent background activity summary,
@@ -652,8 +652,8 @@ describe('installing a version on the full-page screen', () => {
     await waitFor(() => expect(alias).toHaveFocus())
   })
 
-  // FR-PLUGIN-080: shows developer key fingerprint on the summary row and verifies optional expected key inside disclosure.
-  it('shows the verified developer key and blocks install when optional expected key mismatches', async () => {
+  // FR-PLUGIN-080: shows developer key fingerprint in an anchored floating popover and verifies optional expected key without shifting layout.
+  it('shows the verified developer key in a floating popover and blocks install when optional expected key mismatches', async () => {
     const user = userEvent.setup()
     vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
       sha256: 'abc',
@@ -687,29 +687,202 @@ describe('installing a version on the full-page screen', () => {
         ondone: vi.fn(),
       },
     })
-    // No redundant "Developer signature verified" row; the Verified badge toggles key inspection directly.
+    // No redundant "Developer signature verified" row; the Verified badge toggles a floating popover directly.
     expect(screen.queryByRole('button', { name: /Developer signature verified/ })).toBeNull()
     const sigToggle = await screen.findByRole('button', { name: 'Verified' })
+    const panelId = sigToggle.getAttribute('aria-controls')
+    expect(panelId).toBeTruthy()
+    if (!panelId) throw new Error('Expected aria-controls on Verified button')
+    expect(sigToggle).toHaveAttribute('popovertarget', panelId)
     expect(sigToggle).toHaveAttribute('aria-expanded', 'false')
-    await user.click(sigToggle)
-    expect(sigToggle).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByText(DEV_FP)).toBeInTheDocument()
+    expect(sigToggle).not.toHaveAttribute('aria-haspopup')
 
-    await user.type(screen.getByLabelText(/^Name/), 'Bot')
-    const expectedInput = screen.getByLabelText('Verify developer public key (optional)')
+    const sigPopover = document.getElementById(panelId)
+    expect(sigPopover).not.toBeNull()
+    expect(sigPopover).toHaveAttribute('popover', 'auto')
+    expect(sigPopover).toHaveAttribute('hidden')
+    expect(sigToggle.style.getPropertyValue('--sig-anchor')).toBeTruthy()
+    expect(sigPopover?.style.getPropertyValue('--sig-anchor')).toBe(
+      sigToggle.style.getPropertyValue('--sig-anchor'),
+    )
+
+    // Opening the popover reveals the key & fingerprint; Escape light-dismisses back to trigger
+    // without bubbling to window-level Escape handlers (e.g. closing Settings).
+    const windowEscape = vi.fn()
+    const onWindowKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') windowEscape()
+    }
+    window.addEventListener('keydown', onWindowKeydown)
+    try {
+      await user.click(sigToggle)
+      expect(sigToggle).toHaveAttribute('aria-expanded', 'true')
+      expect(sigPopover).not.toHaveAttribute('hidden')
+      expect(screen.getByText(DEV_FP)).toBeInTheDocument()
+      expect(screen.getByText(DEV_KEY)).toBeInTheDocument()
+
+      await user.keyboard('{Escape}')
+      expect(sigToggle).toHaveAttribute('aria-expanded', 'false')
+      expect(sigPopover).toHaveAttribute('hidden')
+      expect(sigToggle).toHaveFocus()
+      expect(windowEscape).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', onWindowKeydown)
+    }
+
+    // Re-open, type a mismatched key, then click Name outside (light-dismiss) and submit:
+    // submit must block install, re-open the popover, and focus expected_public_key.
+    await user.click(sigToggle)
+    const expectedInput = screen.getByLabelText(
+      'Verify developer public key (optional)',
+    ) as HTMLInputElement
+    const installForm = screen.getByLabelText(/^Name/).closest('form')
+    expect(expectedInput.form).toBe(installForm)
     await user.type(expectedInput, 'wrong-key')
     expect(screen.getByText(/Does not match this plugin's signing key/)).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText(/^Name/), 'Bot')
+    expect(sigToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(sigPopover).toHaveAttribute('hidden')
+
     await user.click(screen.getByRole('button', { name: 'Install' }))
     expect(pluginsApi.install).not.toHaveBeenCalled()
+    expect(sigToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(sigPopover).not.toHaveAttribute('hidden')
+    expect(expectedInput).toHaveFocus()
+    expect(expectedInput).toHaveAttribute('aria-invalid', 'true')
 
+    // Fix the expected key, close the popover via its close button, and verify the value still submits.
     await user.clear(expectedInput)
     await user.type(expectedInput, DEV_KEY)
     expect(screen.getByText(/Matches the developer's signing key/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close developer signing key' }))
+    expect(sigToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(sigPopover).toHaveAttribute('hidden')
+
     vi.mocked(pluginsApi.install).mockResolvedValueOnce(installation())
     await user.click(screen.getByRole('button', { name: 'Install' }))
     expect(pluginsApi.install).toHaveBeenCalledWith(
       expect.objectContaining({ expected_public_key: DEV_KEY }),
     )
+  })
+
+  // FR-PLUGIN-080, FR-PLUGIN-015: native Popover API toggle sync and showPopover() on mismatch or server error.
+  it('syncs aria-expanded from native toggle events and calls showPopover on expected_public_key errors', async () => {
+    const user = userEvent.setup()
+    const origPopoverDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'popover')
+    const origShow = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'showPopover')
+    const origHide = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'hidePopover')
+
+    const showSpy = vi.fn(function (this: HTMLElement) {
+      this.classList.add(':popover-open')
+      this.style.display = 'block'
+      const ev = new Event('toggle')
+      Object.defineProperty(ev, 'newState', { value: 'open' })
+      this.dispatchEvent(ev)
+    })
+    const hideSpy = vi.fn(function (this: HTMLElement) {
+      this.classList.remove(':popover-open')
+      this.style.display = ''
+      const ev = new Event('toggle')
+      Object.defineProperty(ev, 'newState', { value: 'closed' })
+      this.dispatchEvent(ev)
+    })
+
+    Object.defineProperty(HTMLElement.prototype, 'popover', {
+      configurable: true,
+      get() {
+        return this.getAttribute('popover')
+      },
+      set(val: string | null) {
+        if (val === null) this.removeAttribute('popover')
+        else this.setAttribute('popover', val)
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'showPopover', {
+      configurable: true,
+      value: showSpy,
+    })
+    Object.defineProperty(HTMLElement.prototype, 'hidePopover', {
+      configurable: true,
+      value: hideSpy,
+    })
+
+    try {
+      vi.mocked(pluginsApi.inspect).mockResolvedValueOnce({
+        sha256: 'abc',
+        public_key: DEV_KEY,
+        public_key_fingerprint: DEV_FP,
+        signature_verified: true,
+        capabilities: ['automations'],
+        manifest: installation().manifest,
+        functions: [],
+        triggers: [],
+        problems: [],
+      })
+      render(PluginInstallView, {
+        props: {
+          target: {
+            kind: 'install',
+            indexId: 'idx',
+            plugin: {
+              id: 'planrs-examples.weather',
+              name: 'Weather',
+              public_key: DEV_KEY,
+              public_key_fingerprint: DEV_FP,
+              versions: [],
+              installed: [],
+            },
+            version: '0.1.0',
+          },
+          secretKey: true,
+          takenAliases: [],
+          oncancel: vi.fn(),
+          ondone: vi.fn(),
+        },
+      })
+
+      const sigToggle = await screen.findByRole('button', { name: 'Verified' })
+      const panelId = sigToggle.getAttribute('aria-controls')
+      if (!panelId) throw new Error('Expected aria-controls on Verified button')
+      const sigPopover = document.getElementById(panelId)
+      if (!sigPopover) throw new Error('Expected signature popover element')
+      expect(sigPopover).not.toHaveAttribute('hidden')
+      expect(sigToggle).toHaveAttribute('aria-expanded', 'false')
+
+      // Native toggle events keep aria-expanded synced both ways.
+      const openEvent = new Event('toggle')
+      Object.defineProperty(openEvent, 'newState', { value: 'open' })
+      sigPopover.dispatchEvent(openEvent)
+      await waitFor(() => expect(sigToggle).toHaveAttribute('aria-expanded', 'true'))
+
+      const closeEvent = new Event('toggle')
+      Object.defineProperty(closeEvent, 'newState', { value: 'closed' })
+      sigPopover.dispatchEvent(closeEvent)
+      await waitFor(() => expect(sigToggle).toHaveAttribute('aria-expanded', 'false'))
+
+      // Server problem on expected_public_key calls showPopover() and focuses the input.
+      await user.type(screen.getByLabelText(/^Name/), 'Bot')
+      vi.mocked(pluginsApi.install).mockRejectedValueOnce(
+        new PluginProblemsError([
+          { field: 'expected_public_key', message: 'Signing key changed on index' },
+        ]),
+      )
+      await user.click(screen.getByRole('button', { name: 'Install' }))
+
+      await waitFor(() => expect(showSpy).toHaveBeenCalledTimes(1))
+      expect(sigToggle).toHaveAttribute('aria-expanded', 'true')
+      const expectedInput = screen.getByLabelText('Verify developer public key (optional)')
+      await waitFor(() => expect(expectedInput).toHaveFocus())
+      expect(expectedInput).toHaveAttribute('aria-invalid', 'true')
+      expect(screen.getByText(/Signing key changed on index/)).toBeInTheDocument()
+    } finally {
+      if (origPopoverDesc) Object.defineProperty(HTMLElement.prototype, 'popover', origPopoverDesc)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'popover')
+      if (origShow) Object.defineProperty(HTMLElement.prototype, 'showPopover', origShow)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'showPopover')
+      if (origHide) Object.defineProperty(HTMLElement.prototype, 'hidePopover', origHide)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'hidePopover')
+    }
   })
 })
 
