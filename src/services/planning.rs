@@ -260,20 +260,31 @@ pub fn plan_batch_document(
         },
         // One synthetic event records the copied state as the source
         // author's work, so the clone's creator is not the cloning user.
-        Some(source) => PlannedDocument {
-            state: source.state.to_vec(),
-            properties: clone_properties(source.properties, &entry.properties),
-            author_id: source.first_author,
-            events: source
-                .first_author
-                .map(|author| (author, source.state.to_vec()))
-                .into_iter()
-                .collect(),
-            updated: false,
-            clients: ClientOwners::new(),
-            mentions: Vec::new(),
-            automations: Vec::new(),
-        },
+        // FR-AUTO-285: cloned documents start with an empty automation trace
+        // ledger.
+        Some(source) => {
+            let mut copied_doc = CrdtDocument::restore(source.state, &[])
+                .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+            let state = if copied_doc.clear_automation_traces() {
+                copied_doc.encode_state()
+            } else {
+                source.state.to_vec()
+            };
+            PlannedDocument {
+                state: state.clone(),
+                properties: clone_properties(source.properties, &entry.properties),
+                author_id: source.first_author,
+                events: source
+                    .first_author
+                    .map(|author| (author, state))
+                    .into_iter()
+                    .collect(),
+                updated: false,
+                clients: ClientOwners::new(),
+                mentions: Vec::new(),
+                automations: Vec::new(),
+            }
+        }
     };
     let Some(update) = &entry.update else {
         // FR-COLLAB-031, FR-AUTO-021: a copy tags whom its source tags, and

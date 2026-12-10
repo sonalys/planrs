@@ -6,9 +6,12 @@ import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 import {
   type AutomationReport,
+  type AutomationTrace,
+  type AutomationTraceSummary,
   type DslType,
   scheduleFromTrigger,
 } from '@/lib/models/automations/automations'
+import { compileFlowToRules } from '@/lib/models/automations/flowCompile'
 import {
   addNode,
   connectPorts,
@@ -2083,6 +2086,352 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         ),
       ).toBeLessThanOrEqual(1.5)
     } finally {
+      host.remove()
+    }
+  })
+
+  // FR-AUTO-288, FR-AUTO-290, FR-AUTO-291: Temporal-inspired 3-pane Runs & Timeline dock
+  // at desktop (1280x800) & mobile (414x896), dark & light schemes, pointer resize, path
+  // highlighting without port drift, and bidirectional step-to-node focus.
+  it('renders resizable Temporal Runs & Timeline dock across desktop/mobile and light/dark themes with path highlighting and zero port drift', async () => {
+    await page.viewport(1280, 800)
+
+    let g = createEmptyFlowGraph('browser-trace-flow')
+    g.name = 'Release gate'
+    const trigId = Object.keys(g.nodes)[0]
+    g = updateNode(
+      g,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: STATUS_PROP },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      VALUES,
+    )
+    const cond = addNode(g, 'condition', { afterNodeId: trigId, values: VALUES })
+    if (!cond) throw new Error('expected condition')
+    g = updateNode(
+      cond.graph,
+      cond.nodeId,
+      (n) =>
+        n.kind === 'condition'
+          ? {
+              ...n,
+              left: {
+                kind: 'ref',
+                ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+              },
+              operator: 'equals',
+              right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+            }
+          : n,
+      VALUES,
+    )
+    const setThen = addNode(g, 'set', { afterNodeId: cond.nodeId, values: VALUES })
+    if (!setThen) throw new Error('expected setThen')
+    g = updateNode(
+      setThen.graph,
+      setThen.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: { kind: 'literal', valueType: 'string', value: 'Launched' },
+            }
+          : n,
+      VALUES,
+    )
+    const setElse = addNode(g, 'set', { values: VALUES })
+    if (!setElse) throw new Error('expected setElse')
+    g = connectPorts(setElse.graph, cond.nodeId, 'else', setElse.nodeId, 'gate', VALUES)
+    g = updateNode(
+      g,
+      setElse.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: { kind: 'literal', valueType: 'string', value: 'Holding' },
+            }
+          : n,
+      VALUES,
+    )
+    g = tidyFlowLayout(g, VALUES)
+
+    const compiledDraft = {
+      ...compileFlowToRules(g, VALUES),
+      name: 'All features · Conditions, Gates & Transforms',
+    }
+    const runOk: AutomationTrace = {
+      v: 1,
+      run_id: '01950000-0000-7000-8000-000000000202',
+      automation_id: compiledDraft.id,
+      origin: 'client',
+      trigger_kind: 'change',
+      status: 'ran',
+      started_at: Date.now() - 8_000,
+      duration_us: 3_000,
+      steps: [
+        {
+          index: 0,
+          node_id: trigId,
+          kind: 'trigger',
+          label: 'Release Status changed',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 300,
+          input: { 'Release Status': 'Ready' },
+        },
+        {
+          index: 1,
+          node_id: cond.nodeId,
+          kind: 'condition',
+          label: 'Release Status == "Ready"',
+          status: 'ok',
+          branch: 'then',
+          started_offset_us: 300,
+          duration_us: 900,
+          input: { 'Release Status': 'Ready' },
+          output: true,
+        },
+        {
+          index: 2,
+          node_id: setThen.nodeId,
+          kind: 'set',
+          label: 'Set Executive Launch Summary',
+          status: 'ok',
+          started_offset_us: 1_200,
+          duration_us: 1_800,
+          input: { value: 'Launched' },
+          output: 'Launched',
+        },
+      ],
+    }
+    const traceSummary: AutomationTraceSummary = {
+      automation_id: compiledDraft.id,
+      last_run_at: runOk.started_at,
+      last_run_errored: false,
+      last_status: 'ran',
+      last_error: null,
+      traces: [runOk],
+    }
+
+    const host = createHost(1040, 800)
+    const schemeMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="color-scheme"]',
+    )
+    const prevScheme = schemeMeta?.getAttribute('content') ?? null
+
+    try {
+      const { container } = render(AutomationFlowEditor, {
+        target: host,
+        props: {
+          draft: compiledDraft,
+          traceSummary,
+          page: DOC,
+          pageTitle: 'Launch',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          oncancel: vi.fn(),
+        },
+      })
+      await nextFrame()
+      await nextFrame()
+
+      // Desktop 1280px (1040px main pane beside 240px sidebar): .flow-topbar stays single-row even with long title + Last run pill
+      const topbar = container.querySelector<HTMLElement>('.flow-topbar')
+      const nameInput = container.querySelector<HTMLInputElement>(
+        'input.flow-name-input',
+      )
+      const lastRunBtn = container.querySelector<HTMLButtonElement>(
+        '.flow-pill-lastrun',
+      )
+      const saveBtn = container.querySelector<HTMLButtonElement>(
+        'button.flow-save-btn',
+      )
+      if (!topbar || !nameInput || !lastRunBtn || !saveBtn) {
+        throw new Error('expected topbar controls')
+      }
+      const nameBox = nameInput.getBoundingClientRect()
+      const lastRunBox = lastRunBtn.getBoundingClientRect()
+      const saveBox = saveBtn.getBoundingClientRect()
+      expect(Math.abs(lastRunBox.top - nameBox.top)).toBeLessThanOrEqual(8)
+      expect(Math.abs(saveBox.top - nameBox.top)).toBeLessThanOrEqual(8)
+      expect(topbar.getBoundingClientRect().height).toBeLessThanOrEqual(60)
+
+      // Click topbar last-run pill -> opens bottom dock on Runs & Timeline
+      await userEvent.click(lastRunBtn)
+      await nextFrame()
+      await nextFrame()
+
+      // Desktop 3-pane Temporal layout: runs (left) < timeline (center) < detail (right)
+      const runsPane = container.querySelector<HTMLElement>('.trace-runs-pane')
+      const timelinePane = container.querySelector<HTMLElement>(
+        '.trace-timeline-pane',
+      )
+      const detailPane = container.querySelector<HTMLElement>('.trace-detail-pane')
+      if (!runsPane || !timelinePane || !detailPane) {
+        throw new Error('expected 3-pane trace layout')
+      }
+      const runsBox = runsPane.getBoundingClientRect()
+      const timeBox = timelinePane.getBoundingClientRect()
+      const detailBox = detailPane.getBoundingClientRect()
+      expect(runsBox.right).toBeLessThanOrEqual(timeBox.left + 1)
+      expect(timeBox.right).toBeLessThanOrEqual(detailBox.left + 1)
+
+      // Pointer drag on top-edge resize separator increases dock body height
+      const dockBody = container.querySelector<HTMLElement>('.flow-dock-body')
+      const resizer = container.querySelector<HTMLElement>('.flow-dock-resizer')
+      if (!dockBody || !resizer) throw new Error('expected dock body and resizer')
+      const beforeHeight = dockBody.getBoundingClientRect().height
+      const resizerRect = resizer.getBoundingClientRect()
+      resizer.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          pointerId: 31,
+          button: 0,
+          clientX: resizerRect.left + 40,
+          clientY: resizerRect.top + 3,
+        }),
+      )
+      window.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          pointerId: 31,
+          clientX: resizerRect.left + 40,
+          clientY: resizerRect.top - 50,
+        }),
+      )
+      window.dispatchEvent(
+        new PointerEvent('pointerup', {
+          bubbles: true,
+          pointerId: 31,
+          clientX: resizerRect.left + 40,
+          clientY: resizerRect.top - 50,
+        }),
+      )
+      await nextFrame()
+      expect(dockBody.getBoundingClientRect().height).toBeGreaterThan(
+        beforeHeight + 30,
+      )
+
+      // Path highlighting: visited vs untaken cards & edges + zero port/wire drift
+      const thenCard = container.querySelector<HTMLElement>(
+        `[data-node-id="${setThen.nodeId}"]`,
+      )
+      const elseCard = container.querySelector<HTMLElement>(
+        `[data-node-id="${setElse.nodeId}"]`,
+      )
+      const takenEdge = container.querySelector<SVGPathElement>(
+        `path.flow-edge-path[data-from-node="${cond.nodeId}"][data-to-node="${setThen.nodeId}"]`,
+      )
+      const untakenEdge = container.querySelector<SVGPathElement>(
+        `path.flow-edge-path[data-from-node="${cond.nodeId}"][data-to-node="${setElse.nodeId}"]`,
+      )
+      if (!thenCard || !elseCard || !takenEdge || !untakenEdge) {
+        throw new Error('expected trace-styled cards and edges')
+      }
+      await vi.waitFor(() => {
+        expect(Number(getComputedStyle(thenCard).opacity)).toBeCloseTo(1, 1)
+        expect(Number(getComputedStyle(elseCard).opacity)).toBeCloseTo(0.42, 1)
+        expect(Number(getComputedStyle(takenEdge).opacity)).toBeCloseTo(1, 1)
+        expect(Number(getComputedStyle(untakenEdge).opacity)).toBeCloseTo(
+          0.25,
+          1,
+        )
+      })
+      expect(thenCard.querySelector('.flow-trace-badge')).not.toBeNull()
+
+      // Clicking step 2 focuses setThen on canvas
+      const step2Row = container.querySelector<HTMLButtonElement>(
+        '[data-step-index="2"]',
+      )
+      if (!step2Row) throw new Error('expected step 2 row')
+      await userEvent.click(step2Row)
+      await nextFrame()
+      expect(thenCard).toHaveClass('trace-focused')
+      expect(detailPane.textContent).toContain('"Launched"')
+
+      // Dark mode verification (tokens flip cleanly via meta color-scheme override)
+      if (schemeMeta) {
+        schemeMeta.setAttribute('content', 'dark')
+      } else {
+        const meta = document.createElement('meta')
+        meta.name = 'color-scheme'
+        meta.content = 'dark'
+        document.head.append(meta)
+      }
+      await nextFrame()
+      const darkBg = getComputedStyle(
+        container.querySelector('.flow-bottom-dock') as HTMLElement,
+      ).backgroundColor
+      expect(darkBg).not.toBe('rgb(255, 255, 255)')
+
+      // Mobile viewport (414x896): 3 panes stack cleanly without overflowing host width, and dock header tabs remain legible alongside Exit trace
+      host.style.width = '414px'
+      host.style.height = '896px'
+      await page.viewport(414, 896)
+      await nextFrame()
+      await nextFrame()
+      const mobileRunsBox = runsPane.getBoundingClientRect()
+      const mobileTimeBox = timelinePane.getBoundingClientRect()
+      expect(mobileTimeBox.top).toBeGreaterThanOrEqual(mobileRunsBox.bottom - 2)
+      expect(mobileRunsBox.width).toBeLessThanOrEqual(416)
+
+      const dockTabs = container.querySelector<HTMLElement>('.flow-dock-tabs')
+      const dockActions = container.querySelector<HTMLElement>(
+        '.flow-dock-header-actions',
+      )
+      const diagTab = container.querySelector<HTMLButtonElement>(
+        '[data-dock-tab="diagnostics"]',
+      )
+      const validBadge = container.querySelector<HTMLElement>(
+        '.flow-dock-valid-badge',
+      )
+      const exitBtn = screen.getByRole('button', { name: 'Exit trace' })
+      if (!dockTabs || !dockActions || !diagTab) {
+        throw new Error('expected mobile dock header elements')
+      }
+      if (validBadge) {
+        expect(getComputedStyle(validBadge).display).toBe('none')
+      }
+      const tabsBox = dockTabs.getBoundingClientRect()
+      const actionsBox = dockActions.getBoundingClientRect()
+      const diagTabBox = diagTab.getBoundingClientRect()
+      const exitBox = exitBtn.getBoundingClientRect()
+      expect(tabsBox.right).toBeLessThanOrEqual(actionsBox.left + 1)
+      expect(exitBox.right).toBeLessThanOrEqual(416)
+      // Rhai & Diagnostics tab stays substantially visible inside the dock tabs strip on 414px
+      expect(
+        Math.min(diagTabBox.right, tabsBox.right) - diagTabBox.left,
+      ).toBeGreaterThanOrEqual(80)
+
+      // Exit trace clears canvas overlay
+      await userEvent.click(exitBtn)
+      await vi.waitFor(() => {
+        expect(thenCard.querySelector('.flow-trace-badge')).toBeNull()
+        expect(Number(getComputedStyle(elseCard).opacity)).toBeCloseTo(1, 1)
+      })
+    } finally {
+      if (schemeMeta) {
+        if (prevScheme !== null) schemeMeta.setAttribute('content', prevScheme)
+        else schemeMeta.removeAttribute('content')
+      } else {
+        document.querySelector('meta[name="color-scheme"]')?.remove()
+      }
       host.remove()
     }
   })

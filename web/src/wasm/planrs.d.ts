@@ -45,6 +45,14 @@ export class WasmCrdtDocument {
      */
     addBlocks(blocks_json: string): Uint8Array;
     /**
+     * Writes `writes_json` and records `trace_json` for `automation_id`
+     * atomically in one CRDT update, running no automation (`DR-0096`,
+     * `FR-AUTO-286`). On write failure, content writes are rolled back and an
+     * error is returned without recording a trace so the caller may record a
+     * failed trace via [`Self::record_automation_trace`].
+     */
+    applyAutomationWritesWithTrace(writes_json: string, automation_id: string, trace_json: string): Uint8Array;
+    /**
      * Writes what an automation run returned for this document
      * (`[{ property, value }]`, `null` removing it; `{ block, property,
      * value }` a field of a block of the page, DR-0066), all or
@@ -67,6 +75,12 @@ export class WasmCrdtDocument {
      */
     automationHandles(value_json: string, _this: string, page: string): string;
     /**
+     * Projected automation trace ledger per automation, as a JSON object
+     * `{ [automationId]: AutomationTraceSummary }` (`DR-0096`, `FR-AUTO-284`,
+     * `FR-AUTO-288`).
+     */
+    automationTraces(): string;
+    /**
      * The automations this document holds, as a JSON object from id to
      * definition (DR-0062).
      */
@@ -81,6 +95,12 @@ export class WasmCrdtDocument {
      * each read whole, as a JSON array (FR-COLLAB-035).
      */
     blocksInside(parent: string): string;
+    /**
+     * Clears all entries in `map:automation-traces` (for cloned pages;
+     * `FR-AUTO-285`), returning the CRDT update (or empty bytes if already
+     * empty).
+     */
+    clearAutomationTraces(): Uint8Array;
     /**
      * Creates the property `name` on the page `page_id` (DR-0068 (l)):
      * its id and the update that writes it.
@@ -179,6 +199,13 @@ export class WasmCrdtDocument {
      * when the register already was.
      */
     reconcileMentions(): Uint8Array;
+    /**
+     * Records one execution trace into `map:automation-traces` and prunes
+     * older entries beyond 10 for `automation_id`, returning the CRDT update
+     * without triggering automations (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-286`,
+     * `NFR-AUTO-004`).
+     */
+    recordAutomationTrace(automation_id: string, trace_json: string): Uint8Array;
     /**
      * The register of the documents this one depends on, as a JSON
      * object from the target's id to `all` or `properties`.
@@ -286,6 +313,11 @@ export class WasmCrdtDocument {
      * `{ automation, name, result, ... }` (FR-AUTO-015).
      */
     takeAutomationRuns(): string;
+    /**
+     * Whether `map:automation-traces` changed since the last check (`DR-0096`,
+     * `NFR-AUTO-004`).
+     */
+    takeAutomationTracesChanged(): boolean;
     /**
      * What this copy's own writes changed since the last call, as JSON
      * (FR-AUTO-044, FR-AUTO-053, FR-AUTO-087): `{ properties?: { name:
@@ -631,12 +663,15 @@ export interface InitOutput {
     readonly wasmcrdtdocument_addBlock: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasmcrdtdocument_addBlocks: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_applyAutomationWrites: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_applyAutomationWritesWithTrace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_automationConflicts: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_automationHandles: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_automationTraces: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_automations: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_block: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_clearAutomationTraces: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly wasmcrdtdocument_declarePage: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -659,6 +694,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_propertiesById: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_readsPropertiesById: (a: number) => number;
     readonly wasmcrdtdocument_reconcileMentions: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_recordAutomationTrace: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_references: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_removeBlock: (a: number, b: number, c: number) => [number, number, number, number];
@@ -686,6 +722,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_snapshot: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_takeAutomationRuns: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_takeAutomationTracesChanged: (a: number) => number;
     readonly wasmcrdtdocument_takeLocalChanges: (a: number) => [number, number, number, number];
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;

@@ -6,9 +6,16 @@
 
 import type { ExpressionValues } from './expressionValues'
 import {
+  type ConditionExpr,
+  type ConditionExprNode,
+  MAX_CONDITION_EXPR_DEPTH,
+  MAX_CONDITION_EXPR_ITEMS,
+  MAX_TRACE_LABEL_BYTES,
   type PluginCatalog,
   type ScheduleBlock,
   scheduleTrigger,
+  type TraceMeta,
+  truncateUtf8,
 } from './automations'
 import {
   type ConditionGroup,
@@ -20,15 +27,19 @@ import {
   type FilterListNode,
   findLoopEndNode,
   type FlowGraph,
+  type FlowNode,
   incomingBoolEdges,
   incomingDataEdge,
   isLoopContainerNode,
   logicGateInputEntries,
   loopContainerItemName,
+  mapListDefaultLabel,
   type MapListNode,
+  referenceWriteActionKind,
   resolveSlotValueType,
   type SlotValue,
   type TemplateSegment,
+  transformDefaultLabel,
   type TransformNode,
   type TriggerEvent,
   type ValueRef,
@@ -428,21 +439,114 @@ export function compileHeaderToXml(
   return wrapCodeXml(parts.join(', '))
 }
 
+/**
+ * Builds bounded {@link TraceMeta} attribution for a flow canvas node
+ * (`DR-0096`, `FR-AUTO-288`, `FR-AUTO-289`). Omits static labels for nodes
+ * whose live names are rendered dynamically by the Rust executor (`trigger`,
+ * `set`, `append`, `call`, unlabelled `condition`) so property/column renames
+ * always reflect live names in traces.
+ */
+export function traceMetaForNode(
+  node: FlowNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): TraceMeta {
+  switch (node.kind) {
+    case 'trigger':
+    case 'formula_source':
+      return { node_id: node.id, kind: 'trigger' }
+    case 'condition': {
+      const custom = node.label?.trim()
+      return custom
+        ? {
+            node_id: node.id,
+            kind: 'condition',
+            label: truncateUtf8(custom, MAX_TRACE_LABEL_BYTES),
+          }
+        : { node_id: node.id, kind: 'condition' }
+    }
+    case 'logic_gate':
+      return {
+        node_id: node.id,
+        kind: 'logic_gate',
+        label: node.op.toUpperCase(),
+      }
+    case 'transform': {
+      const isPluginQuery = node.config.kind === 'plugin_query'
+      const custom = node.label?.trim()
+      const label = custom
+        ? truncateUtf8(custom, MAX_TRACE_LABEL_BYTES)
+        : isPluginQuery
+          ? undefined
+          : truncateUtf8(
+              transformDefaultLabel(node, values, graph, undefined, catalog),
+              MAX_TRACE_LABEL_BYTES,
+            )
+      return {
+        node_id: node.id,
+        kind: isPluginQuery ? 'plugin_query' : 'transform',
+        ...(label ? { label } : {}),
+      }
+    }
+    case 'map_list':
+    case 'filter_list': {
+      const label = truncateUtf8(
+        node.label?.trim() || mapListDefaultLabel(node, values, graph),
+        MAX_TRACE_LABEL_BYTES,
+      )
+      return {
+        node_id: node.id,
+        kind: node.kind,
+        ...(label ? { label } : {}),
+      }
+    }
+    case 'set':
+    case 'append':
+      return { node_id: node.id, kind: node.kind }
+    case 'value_source': {
+      const writeKind = referenceWriteActionKind(graph, node) ?? node.writeOp ?? 'set'
+      return { node_id: node.id, kind: writeKind }
+    }
+    case 'call':
+      return { node_id: node.id, kind: 'call' }
+    default:
+      return { node_id: node.id }
+  }
+}
+
+/**
+ * Compiles one or more Trigger nodes into canonical header XML PLUS 1:1
+ * `triggerNodes` trace attribution aligned with each compiled event (`DR-0096`,
+ * `FR-AUTO-280`, `FR-AUTO-288`).
+ */
+export function compileTriggersToHeaderWithMeta(
+  triggerIds: readonly string[],
+  ctx: CompileCtx,
+): { xml: string; triggerNodes: TraceMeta[] } {
+  const parts: string[] = []
+  const triggerNodes: TraceMeta[] = []
+  for (const tid of triggerIds) {
+    const tn = ctx.graph.nodes[tid]
+    if (tn?.kind !== 'trigger') continue
+    const meta = traceMetaForNode(tn, ctx.graph, ctx.values, ctx.catalog)
+    for (const ev of tn.events) {
+      const compiled = compileTriggerEvent(ev, tn.id, ctx)
+      if (compiled !== '') {
+        parts.push(compiled)
+        triggerNodes.push(meta)
+      }
+    }
+  }
+  return { xml: wrapCodeXml(parts.join(', ')), triggerNodes }
+}
+
 /** Compiles one or more Trigger nodes (resolving wired `arg:*` ports per node) into a canonical header XML document (`FR-AUTO-280`). */
 export function compileTriggersToHeaderXml(
   triggerIds: readonly string[],
   ctx: CompileCtx,
 ): string {
-  const parts: string[] = []
-  for (const tid of triggerIds) {
-    const tn = ctx.graph.nodes[tid]
-    if (tn?.kind !== 'trigger') continue
-    for (const ev of tn.events) {
-      const compiled = compileTriggerEvent(ev, tn.id, ctx)
-      if (compiled !== '') parts.push(compiled)
-    }
-  }
-  return wrapCodeXml(parts.join(', '))
+  return compileTriggersToHeaderWithMeta(triggerIds, ctx).xml
 }
 
 // ---------------------------------------------------------------------------
@@ -462,6 +566,8 @@ export interface CompileCtx {
   parentCtxByMapId?: ReadonlyMap<string, CompileCtx>
   /** All lambda parameter names already bound in enclosing scopes to guarantee collision-free nesting (`FR-AUTO-261`). */
   usedLambdaNames?: ReadonlySet<string>
+  /** Maps root-canvas causal operation node IDs already bound via `RuleAction::Let` in the current lexical scope to their `_nX` identifier (`DR-0096`, `FR-AUTO-289`). */
+  boundNodeIds?: ReadonlyMap<string, string>
   values?: ExpressionValues
   catalog?: PluginCatalog | null
 }
@@ -591,6 +697,29 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
     case 'transform_output': {
       if (ctx.visited.has(ref.nodeId)) return ''
       const tx = ctx.graph.nodes[ref.nodeId]
+      const boundName = ctx.boundNodeIds?.get(ref.nodeId)
+      const isExtractOverride = Boolean(
+        (ref.column || ref.field) &&
+          tx?.kind === 'transform' &&
+          tx.config.kind === 'object_transform' &&
+          tx.config.mode === 'extract',
+      )
+      if (boundName && !isExtractOverride) {
+        const base = escapeXmlText(boundName)
+        if (!ref.column && !ref.field) return base
+        if (ref.column) return `${base}.${columnTag(ref.column)}`
+        const field = escapeXmlText(ref.field ?? '')
+        if (tx?.kind === 'map_list' || tx?.kind === 'filter_list') {
+          return `${base}.map(|entry| entry.${field})`
+        }
+        const baseIsList = inferRefIsList(
+          { kind: 'transform_output', nodeId: ref.nodeId },
+          ctx.graph,
+        )
+        return baseIsList
+          ? `${base}.map(|entry| entry.${field})`
+          : `${base}.${field}`
+      }
       if (tx?.kind === 'map_list' || tx?.kind === 'filter_list') {
         const nextVisited = new Set(ctx.visited)
         nextVisited.add(ref.nodeId)
@@ -1155,7 +1284,7 @@ function compileConditionGroupStrict(
  * into minimal-parentheses XML.
  */
 
-export function compileBoolNodeInner(
+function compileBoolNodeInner(
   nodeId: string,
   ctx: CompileCtx,
   parentOp: 'and' | 'or' | 'not' | null,
@@ -1361,14 +1490,166 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
   }
 }
 
+/**
+ * Compiles a root-canvas causal operation node (`transform`, `map_list`,
+ * `filter_list`) into a standalone `<expression v="1">` XML string suitable
+ * for a `RuleAction::Let` binding (`DR-0096`, `FR-AUTO-289`).
+ */
+export function compileCausalNodeToXml(
+  node: FlowNode,
+  ctx: CompileCtx,
+): string {
+  const nextVisited = new Set(ctx.visited)
+  nextVisited.add(node.id)
+  const innerCtx: CompileCtx = { ...ctx, visited: nextVisited }
+  if (node.kind === 'map_list') {
+    return wrapCodeXml(compileMapListNodeInner(node, innerCtx))
+  }
+  if (node.kind === 'filter_list') {
+    return wrapCodeXml(compileFilterListNodeInner(node, innerCtx))
+  }
+  if (node.kind === 'transform') {
+    return wrapCodeXml(compileTransformNodeInner(node, innerCtx))
+  }
+  return ''
+}
+
+/**
+ * Compiles a `ConditionNode` or `LogicGateNode` (`AND`/`OR`/`NOT`) boolean
+ * tree into a structured {@link ConditionExpr} carrying each block's `node_id`
+ * so execution traces attribute every evaluated condition and logic gate
+ * (`DR-0096`, `FR-AUTO-288`, `FR-AUTO-289`). Falls back to plain XML if the
+ * tree exceeds `MAX_CONDITION_EXPR_DEPTH` or `MAX_CONDITION_EXPR_ITEMS`.
+ */
+export function compileBoolNodeToConditionExpr(
+  nodeId: string,
+  ctx: CompileCtx,
+  visited: Set<string> = new Set(),
+  negated = false,
+  depth = 0,
+): ConditionExpr | null {
+  if (visited.has(nodeId)) return null
+  const node = ctx.graph.nodes[nodeId]
+  if (!node) return null
+
+  if (depth >= MAX_CONDITION_EXPR_DEPTH - 1) {
+    const flat = wrapCodeXml(
+      compileBoolNodeInner(nodeId, ctx, null, visited, negated),
+    )
+    return flat || null
+  }
+
+  if (node.kind === 'condition') {
+    const xml =
+      !negated && node.row.kind === 'expr'
+        ? node.row.xml
+        : wrapCodeXml(compileBoolNodeInner(node.id, ctx, null, visited, negated))
+    if (xml === '') return null
+    const customLabel = node.label?.trim()
+    const label = customLabel
+      ? truncateUtf8(customLabel, MAX_TRACE_LABEL_BYTES)
+      : undefined
+    return {
+      op: 'leaf',
+      node_id: node.id,
+      expr: xml,
+      ...(label ? { label } : {}),
+    }
+  }
+
+  if (node.kind === 'logic_gate') {
+    const nextVisited = new Set(visited)
+    nextVisited.add(nodeId)
+    const inputs = logicGateInputEntries(ctx.graph, node.id)
+    if (node.op === 'not') {
+      const child = inputs[0]
+      if (!child) return null
+      if (child.negated) {
+        const inner = compileBoolNodeToConditionExpr(
+          child.nodeId,
+          ctx,
+          nextVisited,
+          false,
+          depth + 1,
+        )
+        if (!inner) return null
+        return negated
+          ? { op: 'not', node_id: node.id, label: 'NOT', item: inner }
+          : inner
+      }
+      const inner = compileBoolNodeToConditionExpr(
+        child.nodeId,
+        ctx,
+        nextVisited,
+        false,
+        depth + 1,
+      )
+      if (!inner) return null
+      return negated
+        ? inner
+        : { op: 'not', node_id: node.id, label: 'NOT', item: inner }
+    }
+
+    if (inputs.length > MAX_CONDITION_EXPR_ITEMS) {
+      const flat = wrapCodeXml(
+        compileBoolNodeInner(nodeId, ctx, null, visited, negated),
+      )
+      return flat || null
+    }
+
+    const items: ConditionExpr[] = []
+    for (const child of inputs) {
+      const compiled = compileBoolNodeToConditionExpr(
+        child.nodeId,
+        ctx,
+        nextVisited,
+        child.negated,
+        depth + 1,
+      )
+      if (compiled !== null) items.push(compiled)
+    }
+    if (items.length === 0) return null
+    const gateNode: ConditionExprNode = {
+      op: node.op,
+      node_id: node.id,
+      label: node.op.toUpperCase(),
+      items,
+    }
+    if (negated) {
+      if (depth + 1 >= MAX_CONDITION_EXPR_DEPTH - 1) {
+        const flat = wrapCodeXml(
+          compileBoolNodeInner(nodeId, ctx, null, visited, true),
+        )
+        return flat || null
+      }
+      return {
+        op: 'not',
+        node_id: node.id,
+        label: 'NOT',
+        item: gateNode,
+      }
+    }
+    return gateNode
+  }
+
+  return null
+}
+
 /** Compiles any `SlotValue` into a standalone `<expression v="1">` XML string. */
 export function compileSlotToXml(
   slot: SlotValue,
   graph: FlowGraph,
   catalog?: PluginCatalog | null,
   values?: ExpressionValues,
+  boundNodeIds?: ReadonlyMap<string, string>,
 ): string {
-  const ctx: CompileCtx = { graph, visited: new Set(), values, catalog }
+  const ctx: CompileCtx = {
+    graph,
+    visited: new Set(),
+    values,
+    catalog,
+    ...(boundNodeIds ? { boundNodeIds } : {}),
+  }
   if (slot.kind === 'expr') return slot.xml
   if (slot.kind === 'template') {
     const inner = slot.segments

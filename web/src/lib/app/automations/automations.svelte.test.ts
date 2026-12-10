@@ -8,6 +8,8 @@ import {
   declarePage,
   initWasm,
   propertiesById,
+  recordAutomationTrace,
+  takeAutomationTracesChanged,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type { DocumentId } from '@/lib/models/ids'
@@ -36,6 +38,8 @@ vi.mock('@/lib/app/core/routing.svelte', () => ({
 const pageDoc = vi.hoisted(() => ({
   crdt: null as WasmCrdtDocument | null,
   socket: null as object | null,
+  snapshot: null as object | null,
+  tracesVersion: 0,
 }))
 
 vi.mock('@/lib/app/page/pageDocument.svelte', () => ({
@@ -51,7 +55,14 @@ vi.mock('./automationHandles', () => ({
   tellAutomationValues: () => ({}),
 }))
 
-import { automationsState, showAutomations } from './automations.svelte'
+import {
+  anyPageAutomationErrored,
+  automationsState,
+  pageAutomations,
+  pageAutomationTraces,
+  pageAutomationTraceSummary,
+  showAutomations,
+} from './automations.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
 const PAGE_ID = '0190a000-0000-7000-8000-000000000249' as DocumentId
@@ -135,5 +146,119 @@ describe('automations default visual flow routing (FR-AUTO-249)', () => {
     expect(automationsState.creating).toBe(false)
     expect(automationsState.draft?.id).toBe('legacy-1')
     expect(automationsState.rules).toBeNull()
+  })
+
+  // FR-AUTO-284, FR-AUTO-287, NFR-AUTO-004 (DR-0096): CRDT trace ledger projection
+  // onto PageAutomation, summary helpers, error badge helper, and trace-only
+  // merge isolation (zero structural rebuild).
+  it('projects CRDT trace summaries onto pageAutomations and isolates trace-only remote updates (FR-AUTO-284, FR-AUTO-287, NFR-AUTO-004)', () => {
+    const crdt = pageDoc.crdt
+    if (!crdt) throw new Error('expected CRDT document')
+
+    writePageProperty(crdt, PAGE_ID, 'Note', {
+      type: 'string',
+      value: 'Initial',
+    })
+    const noteId = propertiesById(crdt).find((p) => p.name === 'Note')?.id
+    if (!noteId) throw new Error('expected Note property')
+
+    crdt.setAutomation(
+      'auto-1',
+      JSON.stringify({
+        name: 'Tracked rule',
+        enabled: true,
+        rules: [
+          {
+            on: '<expression v="1">every(time.day)</expression>',
+            if: [],
+            // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list.
+            then: [
+              {
+                kind: 'set',
+                target: { value: { doc: PAGE_ID, property: noteId } },
+                value: '<expression v="1">&quot;Updated&quot;</expression>',
+              },
+            ],
+          },
+        ],
+      }),
+    )
+
+    // Initially no traces exist.
+    expect(anyPageAutomationErrored()).toBe(false)
+    expect(pageAutomationTraceSummary('auto-1')).toEqual({
+      automation_id: 'auto-1',
+      last_run_at: null,
+      last_run_errored: false,
+      last_status: null,
+      last_error: null,
+      traces: [],
+    })
+
+    // Sync a trace-only update from a remote peer (e.g. server scheduled error).
+    const peer = new WasmCrdtDocument()
+    peer.loadSnapshot(crdt.encodeState())
+    takeAutomationTracesChanged(crdt)
+    const remoteTraceUpdate = recordAutomationTrace(peer, 'auto-1', {
+      v: 1,
+      run_id: '0190a000-0000-7000-8000-000000009001',
+      automation_id: 'auto-1',
+      origin: 'server',
+      trigger_kind: 'schedule',
+      status: 'failed',
+      started_at: 1_760_000_000_000,
+      duration_us: 420,
+      error: 'Plugin timeout',
+      steps: [],
+    })
+
+    // NFR-AUTO-004: trace-only remote merge reports non-structural (`false`)
+    // while tripping `takeAutomationTracesChanged() === true`!
+    expect(crdt.mergeTrustedUpdate(remoteTraceUpdate)).toBe(false)
+    expect(takeAutomationTracesChanged(crdt)).toBe(true)
+    expect(takeAutomationTracesChanged(crdt)).toBe(false)
+    pageDoc.tracesVersion += 1
+
+    expect(anyPageAutomationErrored()).toBe(true)
+    expect(pageAutomationTraces()['auto-1']?.last_run_errored).toBe(true)
+    expect(pageAutomationTraceSummary('auto-1')).toMatchObject({
+      automation_id: 'auto-1',
+      last_run_at: 1_760_000_000_000,
+      last_run_errored: true,
+      last_status: 'failed',
+      last_error: 'Plugin timeout',
+    })
+
+    const listed = pageAutomations().find((entry) => entry.id === 'auto-1')
+    expect(listed?.lastRunAt).toBe(1_760_000_000_000)
+    expect(listed?.lastRunErrored).toBe(true)
+    expect(listed?.lastStatus).toBe('failed')
+    expect(listed?.lastError).toBe('Plugin timeout')
+    expect(listed?.traces).toHaveLength(1)
+
+    // Subsequent successful run clears `lastRunErrored` and `anyPageAutomationErrored()`.
+    const recoveryUpdate = recordAutomationTrace(peer, 'auto-1', {
+      v: 1,
+      run_id: '0190a000-0000-7000-8000-000000009002',
+      automation_id: 'auto-1',
+      origin: 'server',
+      trigger_kind: 'schedule',
+      status: 'ran',
+      started_at: 1_760_000_060_000,
+      duration_us: 110,
+      steps: [],
+    })
+    expect(crdt.mergeTrustedUpdate(recoveryUpdate)).toBe(false)
+    expect(takeAutomationTracesChanged(crdt)).toBe(true)
+    pageDoc.tracesVersion += 1
+
+    expect(anyPageAutomationErrored()).toBe(false)
+    expect(pageAutomationTraceSummary('auto-1')).toMatchObject({
+      last_run_at: 1_760_000_060_000,
+      last_run_errored: false,
+      last_status: 'ran',
+      last_error: null,
+    })
+    expect(pageAutomationTraceSummary('auto-1').traces).toHaveLength(2)
   })
 })

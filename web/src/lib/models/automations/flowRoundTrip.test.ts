@@ -25,6 +25,7 @@ import {
   initWasm,
   parseSnapshot,
   propertiesById,
+  readAutomationTraces,
   readBlocksInside,
   setPluginCatalog,
   WasmCrdtDocument,
@@ -34,10 +35,13 @@ import {
   type AutomationHandle,
   type AutomationReport,
   automationLabels,
+  conditionExprXmlValues,
+  flattenConditionExprToXml,
   type PageVariable,
   parseAutomationRuns,
   parseAutomations,
   scheduleFromTrigger,
+  variableKey,
 } from './automations'
 import {
   compileFlowToRules,
@@ -133,7 +137,9 @@ function assertAllDraftXmlCanonical(draft: RulesDraft): void {
         assertCanonicalWasmXml(act.list)
         walk(act.actions)
       } else if (act.kind === 'if') {
-        assertCanonicalWasmXml(act.condition)
+        for (const xml of conditionExprXmlValues(act.condition)) {
+          assertCanonicalWasmXml(xml)
+        }
         walk(act.actions)
         if (act.elseActions) walk(act.elseActions)
       } else if (act.kind === 'invoke') {
@@ -148,9 +154,90 @@ function assertAllDraftXmlCanonical(draft: RulesDraft): void {
   }
   for (const rule of draft.rules) {
     assertCanonicalWasmXml(rule.on)
-    for (const cond of rule.if) assertCanonicalWasmXml(cond)
+    for (const cond of rule.if) {
+      for (const xml of conditionExprXmlValues(cond)) {
+        assertCanonicalWasmXml(xml)
+      }
+    }
     walk(rule.actions)
   }
+}
+
+/**
+ * Normalizes trace node IDs and inlines synthetic compiler `_nX` `let` bindings
+ * so legacy rule-only hydration round-trips (which allocate fresh sequential
+ * node IDs when `draft.flow` is stripped) can assert exact semantic rule
+ * equivalence against the original compiled rules.
+ */
+function normalizeRulesSemantics(rules: RulesDraft['rules']): unknown {
+  const expandIdent = (
+    xml: string,
+    lets: ReadonlyMap<string, string>,
+  ): string => {
+    if (lets.size === 0) return xml
+    let out = xml
+    for (const [name, inner] of lets.entries()) {
+      out = out.replace(
+        new RegExp(`(?<![A-Za-z0-9_.])${name}(?![A-Za-z0-9_])`, 'g'),
+        inner,
+      )
+    }
+    return out
+  }
+  const unwrap = (xml: string): string => {
+    const m = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(xml.trim())
+    return m ? m[1] : xml
+  }
+  const normActions = (
+    actions: RulesDraft['rules'][number]['actions'],
+    outerLets: ReadonlyMap<string, string>,
+  ): unknown[] => {
+    const lets = new Map(outerLets)
+    const out: unknown[] = []
+    for (const act of actions) {
+      if (act.kind === 'let') {
+        lets.set(act.as, unwrap(expandIdent(act.value, lets)))
+        continue
+      }
+      if (act.kind === 'set' || act.kind === 'append') {
+        out.push({
+          kind: act.kind,
+          target: act.target,
+          value: expandIdent(act.value, lets),
+        })
+      } else if (act.kind === 'call') {
+        out.push({
+          kind: 'call',
+          as: act.as,
+          value: expandIdent(act.value, lets),
+        })
+      } else if (act.kind === 'for_each') {
+        out.push({
+          kind: 'for_each',
+          list: expandIdent(act.list, lets),
+          item: act.item,
+          actions: normActions(act.actions, lets),
+        })
+      } else if (act.kind === 'if') {
+        out.push({
+          kind: 'if',
+          condition: expandIdent(flattenConditionExprToXml(act.condition), lets),
+          actions: normActions(act.actions, lets),
+          ...(act.elseActions
+            ? { elseActions: normActions(act.elseActions, lets) }
+            : {}),
+        })
+      } else if (act.kind === 'invoke') {
+        out.push({ kind: 'invoke', function: act.function })
+      }
+    }
+    return out
+  }
+  return rules.map((rule) => ({
+    on: rule.on,
+    if: rule.if.map((c) => flattenConditionExprToXml(c)),
+    actions: normActions(rule.actions, new Map()),
+  }))
 }
 
 function pageExpressionValues(): ExpressionValues {
@@ -425,16 +512,21 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
     expect(draft.rules).toHaveLength(2)
     expect(draft.rules[0].if).toEqual([])
     expect(draft.rules[0].actions).toHaveLength(2)
-    expect(draft.rules[0].actions[1]).toEqual({
+    expect(draft.rules[0].actions[1]).toMatchObject({
       kind: 'invoke',
       function: 'branch_1',
+      trace: { node_id: mergeGate.nodeId, kind: 'invoke' },
     })
     expect(ruleNodeMap[0].triggerIds).toEqual(['n1'])
     expect(ruleNodeMap[0].actionIds).toEqual([spliced.nodeId, mergeGate.nodeId])
 
     expect(draft.rules[1].if).toEqual([])
-    expect(draft.rules[1].actions).toEqual([
-      { kind: 'invoke', function: 'branch_1' },
+    expect(draft.rules[1].actions).toMatchObject([
+      {
+        kind: 'invoke',
+        function: 'branch_1',
+        trace: { node_id: mergeGate.nodeId, kind: 'invoke' },
+      },
     ])
     expect(ruleNodeMap[1].triggerIds).toEqual([t2.nodeId])
     expect(ruleNodeMap[1].actionIds).toEqual([mergeGate.nodeId])
@@ -919,7 +1011,15 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
 
     const compiled = compileFlowToRules(imported, values)
     assertAllDraftXmlCanonical(compiled)
-    expect(compiled.rules[0].if).toHaveLength(2)
+    expect(compiled.rules[0].if).toHaveLength(1)
+    expect(compiled.rules[0].if[0]).toMatchObject({
+      op: 'and',
+      node_id: gates[0].id,
+      items: [
+        { op: 'leaf', node_id: conds[0].id },
+        { op: 'leaf', node_id: conds[1].id },
+      ],
+    })
     expect(compiled.flow?.v).toBe(1)
     expect(analyzeWithPageHandles(compiled).problems).toEqual([])
 
@@ -1046,8 +1146,13 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const comp1 = compileFlowToRules(g1, values)
     assertAllDraftXmlCanonical(comp1)
     expect(comp1.rules[0].if).toHaveLength(1)
-    expect(comp1.rules[0].if[0]).toContain('&amp;&amp;')
-    expect(comp1.rules[0].if[0]).toContain(' || ')
+    expect(comp1.rules[0].if[0]).toMatchObject({
+      op: 'or',
+      node_id: orGate.nodeId,
+    })
+    const flat1 = flattenConditionExprToXml(comp1.rules[0].if[0])
+    expect(flat1).toContain('&amp;&amp;')
+    expect(flat1).toContain(' || ')
     expect(analyzeWithPageHandles(comp1).problems).toEqual([])
     // Verify BOTH migrated `flow` hydration (idempotent on second round-trip) AND legacy one-time import!
     const fromFlow1 = hydrateFlowGraph(comp1, values)
@@ -1063,7 +1168,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(
       Object.values(legacy1.nodes).filter((n) => n.kind === 'logic_gate'),
     ).toHaveLength(2)
-    expect(compileFlowToRules(legacy1, values).rules).toEqual(comp1.rules)
+    expect(
+      normalizeRulesSemantics(compileFlowToRules(legacy1, values).rules),
+    ).toEqual(normalizeRulesSemantics(comp1.rules))
 
     // 2. !(A || B)
     const b2 = buildBase('bool-not-or')
@@ -1112,14 +1219,20 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     g2 = connectPorts(g2, not2.nodeId, 'out', b2.actId, 'gate', values)
     const comp2 = compileFlowToRules(g2, values)
     assertAllDraftXmlCanonical(comp2)
-    expect(comp2.rules[0].if[0]).toContain('!(')
+    expect(comp2.rules[0].if[0]).toMatchObject({
+      op: 'not',
+      node_id: not2.nodeId,
+    })
+    expect(flattenConditionExprToXml(comp2.rules[0].if[0])).toContain('!(')
     expect(analyzeWithPageHandles(comp2).problems).toEqual([])
     expect(
-      compileFlowToRules(
-        hydrateFlowGraph({ ...comp2, flow: undefined }, values),
-        values,
-      ).rules,
-    ).toEqual(comp2.rules)
+      normalizeRulesSemantics(
+        compileFlowToRules(
+          hydrateFlowGraph({ ...comp2, flow: undefined }, values),
+          values,
+        ).rules,
+      ),
+    ).toEqual(normalizeRulesSemantics(comp2.rules))
   })
 
   it('splices bidirectional string_op and math/clamp steps onto wires and passes real Rust WASM with 0 problems', () => {
@@ -1168,11 +1281,13 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       assertAllDraftXmlCanonical(compiled)
       expect(analyzeWithPageHandles(compiled).problems).toEqual([])
       expect(
-        compileFlowToRules(
-          hydrateFlowGraph({ ...compiled, flow: undefined }, values),
-          values,
-        ).rules,
-      ).toEqual(compiled.rules)
+        normalizeRulesSemantics(
+          compileFlowToRules(
+            hydrateFlowGraph({ ...compiled, flow: undefined }, values),
+            values,
+          ).rules,
+        ),
+      ).toEqual(normalizeRulesSemantics(compiled.rules))
     }
 
     for (const opId of [
@@ -1226,11 +1341,13 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       assertAllDraftXmlCanonical(compiled)
       expect(analyzeWithPageHandles(compiled).problems).toEqual([])
       expect(
-        compileFlowToRules(
-          hydrateFlowGraph({ ...compiled, flow: undefined }, values),
-          values,
-        ).rules,
-      ).toEqual(compiled.rules)
+        normalizeRulesSemantics(
+          compileFlowToRules(
+            hydrateFlowGraph({ ...compiled, flow: undefined }, values),
+            values,
+          ).rules,
+        ),
+      ).toEqual(normalizeRulesSemantics(compiled.rules))
     }
   })
 
@@ -1339,9 +1456,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         .filter((p) => p.group === 'trigger')
         .map((p) => p.label),
     ).toContain('added(#Tasks)')
-    expect(compileFlowToRules(sameValGraph, values).rules).toEqual(
-      sameValueDraft.rules,
-    )
+    expect(
+      normalizeRulesSemantics(compileFlowToRules(sameValGraph, values).rules),
+    ).toEqual(normalizeRulesSemantics(sameValueDraft.rules))
   })
 
   it('round-trips schedules, Stage 3 column/field/dict triggers, Filter Rows + all 16 column aggregations, For-Each, Templates, If/Else, Clear (), Formula mode, and lossless Rhai', () => {
@@ -1506,7 +1623,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       expect(
         Object.values(legacy.nodes).filter((n) => n.kind === 'transform'),
       ).toHaveLength(1)
-      expect(compileFlowToRules(legacy).rules).toEqual(compiled.rules)
+      expect(normalizeRulesSemantics(compileFlowToRules(legacy).rules)).toEqual(
+        normalizeRulesSemantics(compiled.rules),
+      )
     }
 
     // 4. Lossless arbitrary multi-statement Rhai + Formula mode + empty template
@@ -1542,7 +1661,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     }
     assertAllDraftXmlCanonical(customDraft)
     const importedCustom: FlowGraph = hydrateFlowGraph(customDraft)
-    expect(compileFlowToRules(importedCustom).rules).toEqual(customDraft.rules)
+    expect(
+      normalizeRulesSemantics(compileFlowToRules(importedCustom).rules),
+    ).toEqual(normalizeRulesSemantics(customDraft.rules))
 
     const formulaDraft: RulesDraft = {
       id: 'formula-1',
@@ -1569,7 +1690,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         (n) => n.kind === 'formula_source',
       ),
     ).toBe(true)
-    expect(compileFlowToRules(formulaGraph).rules).toEqual(formulaDraft.rules)
+    expect(
+      normalizeRulesSemantics(compileFlowToRules(formulaGraph).rules),
+    ).toEqual(normalizeRulesSemantics(formulaDraft.rules))
 
     const emptyTplXml = compileSlotToXml(
       { kind: 'template', segments: [] },
@@ -1790,13 +1913,29 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(graphProblems(g, values, catalog)).toEqual([])
     const compiled = compileFlowToRules(g, values, catalog)
     assertAllDraftXmlCanonical(compiled)
-    expect(compiled.rules[0].if[0]).toContain(
-      `<plugin id="${weatherId}"/>.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature &gt;= 25`,
-    )
-    expect(compiled.rules[0].actions[1]).toMatchObject({
-      kind: 'set',
-      value: `<expression v="1"><plugin id="${weatherId}"/>.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature</expression>`,
+    // DR-0096: upstream `plugin_query` emits a `let _nX` binding evaluated once
+    // before the `if` condition and downstream `set`, keeping the Rhai listing clean.
+    const pqLet = compiled.rules[0].actions[0]
+    expect(pqLet).toMatchObject({
+      kind: 'let',
+      trace: { node_id: tempQuery.nodeId, kind: 'plugin_query' },
     })
+    if (pqLet.kind === 'let') {
+      expect(pqLet.value).toBe(
+        `<expression v="1"><plugin id="${weatherId}"/>.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature</expression>`,
+      )
+    }
+    const guardedIf = compiled.rules[0].actions[1]
+    expect(guardedIf.kind).toBe('if')
+    if (guardedIf.kind === 'if') {
+      expect(flattenConditionExprToXml(guardedIf.condition)).toContain(
+        `_${tempQuery.nodeId} &gt;= 25`,
+      )
+      expect(guardedIf.actions[1]).toMatchObject({
+        kind: 'set',
+        value: `<expression v="1">_${tempQuery.nodeId}</expression>`,
+      })
+    }
 
     const report = analyzeWithPageHandles(compiled)
     expect(report.unread).toBeUndefined()
@@ -1850,9 +1989,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       (n) => n.kind === 'transform' && n.config.kind === 'plugin_query',
     )
     expect(legacyPq?.category).toBe('plugin')
-    expect(compileFlowToRules(fromLegacy, values, catalog).rules).toEqual(
-      compiled.rules,
-    )
+    expect(
+      normalizeRulesSemantics(
+        compileFlowToRules(fromLegacy, values, catalog).rules,
+      ),
+    ).toEqual(normalizeRulesSemantics(compiled.rules))
 
     // Switching trigger to value-change fails BOTH `graphProblems` AND real Rust WASM (`FR-AUTO-133`)!
     const nonSched = updateNode(g, 'n1', (n) =>
@@ -2052,7 +2193,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     )
     expect(reloaded.flow?.v).toBe(1)
     const rehydrated = hydrateFlowGraph(reloaded)
-    expect(compileFlowToRules(rehydrated).rules).toEqual(compiled.rules)
+    expect(
+      normalizeRulesSemantics(compileFlowToRules(rehydrated).rules),
+    ).toEqual(normalizeRulesSemantics(compiled.rules))
     const rehydrated2 = hydrateFlowGraph(compileFlowToRules(rehydrated))
     expect(rehydrated2.nodes).toEqual(rehydrated.nodes)
     expect(rehydrated2.edges).toEqual(rehydrated.edges)
@@ -2728,7 +2871,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const branchAct = compiledBranch.rules[0].actions[0]
     expect(branchAct.kind).toBe('if')
     if (branchAct.kind === 'if') {
-      expect(branchAct.condition).toContain('.all(|entry|')
+      expect(flattenConditionExprToXml(branchAct.condition)).toContain(
+        '.all(|entry|',
+      )
       expect(branchAct.actions).toHaveLength(1)
       expect(branchAct.elseActions).toHaveLength(1)
     }
@@ -3952,7 +4097,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     const compiled = compileFlowToRules(fromLegacy, values)
     assertAllDraftXmlCanonical(compiled)
-    expect(compiled.rules[0].actions[0].kind).toBe('set')
+    expect(compiled.rules[0].actions.map((a) => a.kind)).toEqual(['let', 'set'])
     const stored = automationFromRulesDraft(compiled)
     const handles = JSON.parse(
       page.automationHandles(JSON.stringify(stored), DOC, DOC),
@@ -4920,11 +5065,15 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       assertAllDraftXmlCanonical(compiled)
       expect(compiled.rules).toHaveLength(1)
       expect(compiled.rules[0].if).toHaveLength(1)
-      const reportAction = compiled.rules[0].actions[0]
-      expect(reportAction.kind).toBe('set')
-      if (reportAction.kind === 'set') {
+      const [pqLet, reportAction] = compiled.rules[0].actions
+      expect(pqLet?.kind).toBe('let')
+      if (pqLet?.kind === 'let') {
+        expect(pqLet.value).toContain(`<plugin id="${weatherId}"/>.current`)
+      }
+      expect(reportAction?.kind).toBe('set')
+      if (reportAction?.kind === 'set') {
         expect(reportAction.value).toContain('<template>')
-        expect(reportAction.value).toContain(`<plugin id="${weatherId}"/>.current`)
+        expect(reportAction.value).toContain(`_${pq.nodeId}`)
       }
 
       const stored = automationFromRulesDraft(compiled)
@@ -5493,12 +5642,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     ) as AutomationReport
     expect(nestedReport.problems).toEqual([])
     // Collision-free lambda aliases in compiled expression
-    const nestedAct = nestedCompiled.rules[0].actions[0]
-    expect(nestedAct.kind).toBe('set')
-    if (nestedAct.kind === 'set') {
-      expect(nestedAct.value).toContain('.map(|item|')
-      expect(nestedAct.value).toContain('.map(|item2|')
+    const [nestedLet, joinLet, nestedAct] = nestedCompiled.rules[0].actions
+    expect(nestedLet?.kind).toBe('let')
+    if (nestedLet?.kind === 'let') {
+      expect(nestedLet.value).toContain('.map(|item|')
+      expect(nestedLet.value).toContain('.map(|item2|')
     }
+    expect(joinLet?.kind).toBe('let')
+    expect(nestedAct?.kind).toBe('set')
     page.setAutomation(ng.id, JSON.stringify(nestedStored))
     const reloadedNested = must(
       parseAutomations(page.automations()).find(([id]) => id === ng.id)?.[1],
@@ -5725,7 +5876,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const compiledPq = compileFlowToRules(migratedPq, values, weatherCatalog)
     assertAllDraftXmlCanonical(compiledPq)
     expect(compiledPq.rules[0].if).toHaveLength(1)
-    expect(compiledPq.rules[0].actions).toHaveLength(1)
+    expect(compiledPq.rules[0].actions.map((a) => a.kind)).toEqual([
+      'let',
+      'set',
+    ])
 
     // Second round-trip is 100% idempotent (zero node/edge diff)!
     const secondPq = deserializeFlowGraph(
@@ -5851,9 +6005,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       values,
     )
     expect(graphProblems(hydratedLegacy, values)).toEqual([])
-    expect(compileFlowToRules(hydratedLegacy, values).rules).toEqual(
-      compiledFloat.rules,
-    )
+    expect(
+      normalizeRulesSemantics(compileFlowToRules(hydratedLegacy, values).rules),
+    ).toEqual(normalizeRulesSemantics(compiledFloat.rules))
   })
 
   // FR-AUTO-268, FR-AUTO-269
@@ -6242,7 +6396,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         ),
       ).toBe(true)
     }
-    expect(compileFlowToRules(rawHydrated, values).rules).toEqual(compiled.rules)
+    expect(
+      normalizeRulesSemantics(compileFlowToRules(rawHydrated, values).rules),
+    ).toEqual(normalizeRulesSemantics(compiled.rules))
 
     // Live execution: discards checked entry `e2`, leaving 1 open task (`e1`)!
     writePageProperty(page, DOC, 'Run', { type: 'string', value: 'go' })
@@ -6353,9 +6509,9 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           e.toPortId === 'keep',
       ),
     ).toBe(true)
-    expect(compileFlowToRules(idRawHydrated, values).rules).toEqual(
-      idCompiled.rules,
-    )
+    expect(
+      normalizeRulesSemantics(compileFlowToRules(idRawHydrated, values).rules),
+    ).toEqual(normalizeRulesSemantics(idCompiled.rules))
     page.setAutomation(g.id, JSON.stringify(idStored))
     writePageProperty(page, DOC, 'Run', { type: 'string', value: 'go-all' })
     const afterAllProps = Object.fromEntries(
@@ -6564,7 +6720,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         `<expression v="1"><plugin id="${hcId}"/>.health_changed</expression>`,
       )
       expect(compiled.rules[0]?.if).toEqual([
-        '<expression v="1">trigger.healthy == false</expression>',
+        {
+          op: 'leaf',
+          node_id: condAdded.nodeId,
+          expr: '<expression v="1">trigger.healthy == false</expression>',
+        },
       ])
       expect(compiled.rules[0]?.actions).toHaveLength(2)
 
@@ -6617,9 +6777,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
             e.fromPortId === 'field_out:healthy',
         ),
       ).toBe(true)
-      expect(compileFlowToRules(fromRules, values, hcCatalog).rules).toEqual(
-        compiled.rules,
-      )
+      expect(
+        normalizeRulesSemantics(
+          compileFlowToRules(fromRules, values, hcCatalog).rules,
+        ),
+      ).toEqual(normalizeRulesSemantics(compiled.rules))
     } finally {
       setPluginCatalog('{"plugins":[]}')
     }
@@ -6856,9 +7018,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
             e.toPortId === 'arg:0',
         ),
       ).toBe(true)
-      expect(compileFlowToRules(fromRules, values, hcCatalog).rules).toEqual(
-        compiled.rules,
-      )
+      expect(
+        normalizeRulesSemantics(
+          compileFlowToRules(fromRules, values, hcCatalog).rules,
+        ),
+      ).toEqual(normalizeRulesSemantics(compiled.rules))
 
       // Case B: Inline literal URL arg compiles to `healthcheck.health_changed("https://example.com")`
       let gInline = createEmptyFlowGraph('hc-inline-arg', 'rules')
@@ -6929,5 +7093,378 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     } finally {
       setPluginCatalog('{"plugins":[]}')
     }
+  })
+
+  // FR-AUTO-288, FR-AUTO-289 (DR-0096):
+  // Flow compiler emits `Let` bindings, `ConditionExpr` trees, `triggerNodes`,
+  // and `trace` metadata in Rules mode, Formula mode, and across `Invoke`
+  // (`fn branch_1()`) scope resets while keeping Rhai listings clean (zero `_nX`
+  // leakage) and attributing every executed step in real `WasmCrdtDocument`.
+  it('instruments Rules, Formula, Invoke helper functions, and short-circuit ConditionExpr with clean Rhai listings and live WasmCrdtDocument traces (FR-AUTO-288, FR-AUTO-289)', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Title', { type: 'string', value: 'hello' })
+    writePageProperty(page, DOC, 'Flag', { type: 'boolean', value: false })
+    writePageProperty(page, DOC, 'OutA', { type: 'string', value: '' })
+    writePageProperty(page, DOC, 'OutB', { type: 'string', value: '' })
+    writePageProperty(page, DOC, 'Shared', { type: 'string', value: '' })
+    writePageProperty(page, DOC, 'FormulaOut', { type: 'string', value: '' })
+
+    const props = propertiesById(page)
+    const idOf = (name: string) => must(props.find((p) => p.name === name)?.id)
+    const titleId = idOf('Title')
+    const flagId = idOf('Flag')
+    const outAId = idOf('OutA')
+    const outBId = idOf('OutB')
+    const sharedId = idOf('Shared')
+    const formulaOutId = idOf('FormulaOut')
+
+    const vars: PageVariable[] = []
+    const vals: Array<ExpressionValues['values'][number]> = []
+    const register = (
+      id: string,
+      name: string,
+      type: 'string' | 'boolean',
+    ) => {
+      const handle: AutomationHandle = {
+        kind: 'property',
+        name,
+        type,
+        source: { kind: 'property', label: name },
+      }
+      const key = variableKey(handle)
+      vars.push({
+        key,
+        label: name,
+        description: `Page property · ${type}`,
+        path: ['Properties'],
+        name,
+        handle,
+      })
+      vals.push({
+        node: 'value',
+        key,
+        name,
+        path: ['Properties'],
+        type,
+        attrs: { doc: DOC, property: id },
+      })
+    }
+    register(titleId, 'Title', 'string')
+    register(flagId, 'Flag', 'boolean')
+    register(outAId, 'OutA', 'string')
+    register(outBId, 'OutB', 'string')
+    register(sharedId, 'Shared', 'string')
+    register(formulaOutId, 'FormulaOut', 'string')
+    const values: ExpressionValues = {
+      variables: vars,
+      values: vals,
+      columns: [],
+    }
+
+    const analyzeOnPage = (draft: RulesDraft): AutomationReport => {
+      const stored = automationFromRulesDraft(draft)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(stored), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      return JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(stored),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(automationLabels(handles)),
+          '[]',
+        ),
+      ) as AutomationReport
+    }
+
+    // 1. Two triggers with distinct paths converging on a shared Transform -> Set (`fn branch_1()`):
+    //    `branch_1` must bind its own inner `Let` inside `branch_1` and never leak `_nX` into `listing`.
+    let g = createEmptyFlowGraph('invoke-let-scope', 'rules')
+    g.name = 'Shared Branch Trace'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: titleId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const t2 = must(addNode(g, 'trigger', { values }))
+    g = updateNode(t2.graph, t2.nodeId, (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: flagId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    // Caller-side transform on T1 -> OutA, then converging into shared inner transform -> Shared.
+    const callerTrim = must(
+      addNode(g, 'string_op', {
+        afterNodeId: 'n1',
+        transformConfig: { kind: 'string_op', op: 'trim', input: { kind: 'empty' } },
+        values,
+      }),
+    )
+    g = must(
+      spawnValueForPort(
+        callerTrim.graph,
+        callerTrim.nodeId,
+        'input',
+        { kind: 'page_value', attrs: { doc: DOC, property: titleId } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const setA = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: outAId } },
+        values,
+      }),
+    )
+    g = connectPorts(setA.graph, callerTrim.nodeId, 'then', setA.nodeId, 'gate', values)
+    g = connectPorts(g, callerTrim.nodeId, 'out', setA.nodeId, 'set', values)
+
+    const sharedUpper = must(
+      addNode(g, 'string_op', {
+        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        values,
+      }),
+    )
+    g = connectPorts(sharedUpper.graph, setA.nodeId, 'then', sharedUpper.nodeId, 'gate', values)
+    g = connectPorts(g, t2.nodeId, 'out', sharedUpper.nodeId, 'gate', values)
+    g = must(
+      spawnValueForPort(
+        g,
+        sharedUpper.nodeId,
+        'input',
+        { kind: 'page_value', attrs: { doc: DOC, property: titleId } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const setShared = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: sharedId } },
+        values,
+      }),
+    )
+    g = connectPorts(setShared.graph, sharedUpper.nodeId, 'then', setShared.nodeId, 'gate', values)
+    g = connectPorts(g, sharedUpper.nodeId, 'out', setShared.nodeId, 'set', values)
+
+    const compiledShared = compileFlowToRules(g, values)
+    assertAllDraftXmlCanonical(compiledShared)
+    expect(compiledShared.functions).toHaveLength(1)
+    expect(compiledShared.functions?.[0].actions.map((a) => a.kind)).toEqual([
+      'let',
+      'set',
+    ])
+    const sharedReport = analyzeOnPage(compiledShared)
+    expect(sharedReport.problems).toEqual([])
+    expect(sharedReport.listing).not.toMatch(/_n\d+/)
+
+    page.setAutomation(
+      'auto-shared',
+      JSON.stringify(automationFromRulesDraft(compiledShared)),
+    )
+    page.takeAutomationRuns()
+
+    // Trigger T1 (`Title` changed): runs callerTrim, setA, invoke branch_1 -> sharedUpper, setShared.
+    writePageProperty(page, DOC, 'Title', { type: 'string', value: '  launch  ' })
+    const sharedTrace = readAutomationTraces(page)['auto-shared']?.traces[0]
+    expect(sharedTrace?.status).toBe('ran')
+    const sharedNodeIds = sharedTrace?.steps.map((s) => s.node_id) ?? []
+    expect(sharedNodeIds).toContain('n1')
+    expect(sharedNodeIds).not.toContain(t2.nodeId)
+    expect(sharedNodeIds).toContain(callerTrim.nodeId)
+    expect(sharedNodeIds).toContain(setA.nodeId)
+    expect(sharedNodeIds).toContain(sharedUpper.nodeId)
+    expect(sharedNodeIds).toContain(setShared.nodeId)
+
+    // 2. Formula mode with transform emits `let` + `set` + `triggerNodes` and records a formula trace.
+    let fg = createEmptyFlowGraph('formula-traced', 'formula')
+    fg.name = 'Formula Traced'
+    const fUpper = must(
+      addNode(fg, 'string_op', {
+        afterNodeId: 'n1',
+        transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        values,
+      }),
+    )
+    fg = must(
+      spawnValueForPort(
+        fUpper.graph,
+        fUpper.nodeId,
+        'input',
+        { kind: 'page_value', attrs: { doc: DOC, property: titleId } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const fSet = must(
+      addNode(fg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: formulaOutId } },
+        values,
+      }),
+    )
+    fg = connectPorts(fSet.graph, fUpper.nodeId, 'then', fSet.nodeId, 'gate', values)
+    fg = connectPorts(fg, fUpper.nodeId, 'out', fSet.nodeId, 'set', values)
+
+    const compiledFormula = compileFlowToRules(fg, values)
+    assertAllDraftXmlCanonical(compiledFormula)
+    expect(compiledFormula.rules[0].triggerNodes).toEqual([
+      { node_id: 'n1', kind: 'trigger' },
+    ])
+    expect(compiledFormula.rules[0].actions.map((a) => a.kind)).toEqual([
+      'let',
+      'set',
+    ])
+    const formulaReport = analyzeOnPage(compiledFormula)
+    expect(formulaReport.problems).toEqual([])
+    expect(formulaReport.listing).not.toMatch(/_n\d+/)
+
+    page.setAutomation(
+      'auto-formula',
+      JSON.stringify(automationFromRulesDraft(compiledFormula)),
+    )
+    page.takeAutomationRuns()
+    writePageProperty(page, DOC, 'Title', { type: 'string', value: 'go' })
+    const formulaTrace = readAutomationTraces(page)['auto-formula']?.traces[0]
+    expect(formulaTrace?.trigger_kind).toBe('formula')
+    expect(formulaTrace?.status).toBe('ran')
+    expect(formulaTrace?.steps.map((s) => s.node_id)).toEqual([
+      'n1',
+      fUpper.nodeId,
+      fSet.nodeId,
+    ])
+
+    // 3. Short-circuit `AND` ConditionExpr records `Cond1` (false) + `AND` (false) and skips `Cond2`.
+    let ag = createEmptyFlowGraph('short-circuit-and', 'rules')
+    ag.name = 'Short Circuit'
+    ag = updateNode(ag, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: flagId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const c1 = must(
+      addNode(ag, 'condition', {
+        afterNodeId: 'n1',
+        row: {
+          kind: 'compare',
+          id: 'r0',
+          left: { kind: 'empty' },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'boolean', value: true },
+        },
+        values,
+      }),
+    )
+    ag = must(
+      spawnValueForPort(
+        c1.graph,
+        c1.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: flagId } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const c2 = must(
+      addNode(ag, 'condition', {
+        afterNodeId: 'n1',
+        row: {
+          kind: 'compare',
+          id: 'r0',
+          left: { kind: 'empty' },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'go' },
+        },
+        values,
+      }),
+    )
+    ag = must(
+      spawnValueForPort(
+        c2.graph,
+        c2.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: titleId } },
+        undefined,
+        values,
+      ),
+    ).graph
+    const andGate = must(addNode(ag, 'logic_gate', { gateOp: 'and', values }))
+    ag = connectPorts(andGate.graph, c1.nodeId, 'out', andGate.nodeId, 'in:0', values)
+    ag = connectPorts(ag, c2.nodeId, 'out', andGate.nodeId, 'in:1', values)
+    const setB = must(
+      addNode(ag, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: outBId } },
+        values,
+      }),
+    )
+    ag = connectPorts(setB.graph, andGate.nodeId, 'out', setB.nodeId, 'gate', values)
+    ag = must(
+      spawnConstantForPort(
+        ag,
+        setB.nodeId,
+        'set',
+        { kind: 'literal', valueType: 'string', value: 'hit' },
+        { values },
+      ),
+    ).graph
+
+    const compiledAnd = compileFlowToRules(ag, values)
+    assertAllDraftXmlCanonical(compiledAnd)
+    expect(compiledAnd.rules[0].if[0]).toMatchObject({
+      op: 'and',
+      node_id: andGate.nodeId,
+      items: [
+        { op: 'leaf', node_id: c1.nodeId },
+        { op: 'leaf', node_id: c2.nodeId },
+      ],
+    })
+    expect(analyzeOnPage(compiledAnd).problems).toEqual([])
+
+    page.setAutomation(
+      'auto-and',
+      JSON.stringify(automationFromRulesDraft(compiledAnd)),
+    )
+    page.takeAutomationRuns()
+    // Flip Flag from false -> true -> false (second write makes c1 false -> short-circuits c2!).
+    writePageProperty(page, DOC, 'Flag', { type: 'boolean', value: true })
+    writePageProperty(page, DOC, 'Flag', { type: 'boolean', value: false })
+
+    const andTraces = readAutomationTraces(page)['auto-and']?.traces ?? []
+    expect(andTraces).toHaveLength(2)
+    // Newest trace (`Flag == false`): skipped after evaluating `c1` and `andGate`, NEVER evaluating `c2`!
+    const skippedTrace = andTraces[0]
+    expect(skippedTrace.status).toBe('skipped')
+    expect(skippedTrace.steps.map((s) => s.node_id)).toEqual([
+      'n1',
+      c1.nodeId,
+      andGate.nodeId,
+    ])
+    expect(skippedTrace.steps.map((s) => s.node_id)).not.toContain(c2.nodeId)
   })
 })

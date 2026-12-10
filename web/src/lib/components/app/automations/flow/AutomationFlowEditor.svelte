@@ -17,6 +17,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
+  import { pageAutomationTraceSummary } from '@/lib/app/automations/automations.svelte'
   import { pageExpressionValues } from '@/lib/app/automations/automationValues'
   import { announceStatus } from '@/lib/app/core/notices.svelte'
   import {
@@ -29,6 +30,7 @@
   } from '@/lib/app/page/presence'
   import { pluginCatalogState, refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
   import { awarenessMemberKey } from '@/lib/collab/awareness'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PresenceAvatars, {
     type PresenceUser,
@@ -37,13 +39,18 @@
   import {
     type AutomationProblem,
     type AutomationReport,
+    type AutomationTrace,
+    type AutomationTraceSummary,
     type ConcurrencyPolicy,
     type DslType,
+    formatRunTime,
     locationLabels,
     normalizeConcurrencyPolicy,
     partLabel,
+    safeIsoTimestamp,
     type SchedulePreview,
     type ScheduleTrigger,
+    type TraceStep,
   } from '@/lib/models/automations/automations'
   import {
     compileFlowWithMap,
@@ -51,6 +58,7 @@
   } from '@/lib/models/automations/flowCompile'
   import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
   import {
+    buildFlowTraceOverlay,
     canOpenMapList,
     type ErrorScope,
     errorHighlightsForGraph,
@@ -58,6 +66,7 @@
     type FlowGraph,
     type FlowNode,
     type FlowProblem,
+    type FlowTraceOverlay,
     findLoopStartNode,
     graphProblems,
     isLoopContainerNode,
@@ -73,6 +82,7 @@
   import { mapScopeBreadcrumbLabel } from './flowCanvasPresentation'
   import FlowIcon from './FlowIcon.svelte'
   import FlowInspector from './FlowInspector.svelte'
+  import FlowTracePanel from './FlowTracePanel.svelte'
   import {
     createFlowGraphActions,
     detectCollisionNodeIds,
@@ -116,6 +126,8 @@
       title: string | null,
       scopes: ReadonlyArray<{ id: string; label: string }>,
     ) => void
+    /** Optional CRDT-projected trace summary override (defaults to live CRDT projection for `draft.id`, `FR-AUTO-288`). */
+    traceSummary?: AutomationTraceSummary
   }
 
   let {
@@ -137,10 +149,11 @@
     mapPath = [],
     onmappathchange,
     onbreadcrumbtrail,
+    traceSummary,
   }: Props = $props()
 
   const uid = $props.id()
-  const now = Date.now()
+  let now = $state(Date.now())
   const resolvedTitleId = $derived(titleId ?? labelledby ?? `${uid}-title`)
 
   const baseValues = $derived(pageExpressionValues(null))
@@ -239,7 +252,17 @@
   let saveFeedback = $state<'idle' | 'saved' | 'error'>('idle')
   let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null
   let saveFeedbackSignature: string | null = null
-  let diagnosticsOpen = $state(false)
+  let dockOpen = $state(false)
+  let activeDockTab = $state<'runs' | 'diagnostics'>('runs')
+  let focusedDockTab = $state<'runs' | 'diagnostics'>('runs')
+  const DOCK_MIN_HEIGHT = 180
+  const DOCK_DEFAULT_HEIGHT = 280
+  let dockHeight = $state(DOCK_DEFAULT_HEIGHT)
+  let dockResizing = $state(false)
+  let cleanupDockResize: (() => void) | null = null
+  let selectedRunId = $state<string | null>(null)
+  let selectedStepIndex = $state<number | null>(null)
+  let dockTabsEl = $state<HTMLDivElement | null>(null)
   let expanded = $state(false)
   // FR-AUTO-235: collaborator member key (`awarenessMemberKey`) currently being followed.
   let following = $state<string | null>(null)
@@ -327,6 +350,20 @@
   })
 
   const automationId = $derived(draft.id)
+  const resolvedTraceSummary = $derived<AutomationTraceSummary>(
+    traceSummary ?? pageAutomationTraceSummary(automationId),
+  )
+  const traces = $derived<readonly AutomationTrace[]>(resolvedTraceSummary.traces)
+  const selectedTrace = $derived<AutomationTrace | null>(
+    selectedRunId
+      ? (traces.find((t) => t.run_id === selectedRunId) ?? null)
+      : null,
+  )
+  const selectedStep = $derived<TraceStep | null>(
+    selectedTrace && selectedStepIndex !== null
+      ? (selectedTrace.steps.find((s) => s.index === selectedStepIndex) ?? null)
+      : null,
+  )
   const remotePointers = $derived(presenceState.flowPointers[automationId] ?? [])
   const remoteSelections = $derived(presenceState.flowSelections[automationId] ?? [])
   const remoteViews = $derived(presenceState.flowViews[automationId] ?? [])
@@ -406,6 +443,204 @@
   const layout = $derived(
     computeFlowLayout(displayGraph, baseValues, catalog, activeScopeId),
   )
+
+  const graphNodeIds = $derived(new Set(Object.keys(displayGraph.nodes)))
+  const traceOverlay = $derived<FlowTraceOverlay | null>(
+    selectedTrace ? buildFlowTraceOverlay(displayGraph, selectedTrace) : null,
+  )
+  const traceFocusedNodeId = $derived<string | null>(
+    selectedStep?.node_id && displayGraph.nodes[selectedStep.node_id]
+      ? selectedStep.node_id
+      : null,
+  )
+
+  // Refresh relative timestamps while traces exist, and keep selectedRunId valid if pruned.
+  $effect(() => {
+    const list = traces
+    now = Date.now()
+    if (selectedRunId && !list.some((run) => run.run_id === selectedRunId)) {
+      const fallback = list[0] ?? null
+      selectedRunId = fallback?.run_id ?? null
+      selectedStepIndex = fallback ? defaultStepIndexForTrace(fallback) : null
+    }
+  })
+
+  $effect(() => {
+    if (resolvedTraceSummary.last_run_at === null) return
+    const timer = setInterval(() => {
+      if (!document.hidden) now = Date.now()
+    }, 30_000)
+    return () => clearInterval(timer)
+  })
+
+  function defaultStepIndexForTrace(trace: AutomationTrace): number | null {
+    const failed = trace.steps.find((s) => s.status === 'error')
+    if (failed) return failed.index
+    return trace.steps[0]?.index ?? null
+  }
+
+  function maxDockHeight(): number {
+    if (typeof window === 'undefined') return 480
+    return Math.max(DOCK_MIN_HEIGHT + 40, Math.floor(window.innerHeight * 0.55))
+  }
+
+  function clampDockHeight(value: number): number {
+    return Math.min(maxDockHeight(), Math.max(DOCK_MIN_HEIGHT, Math.round(value)))
+  }
+
+  function selectTraceRun(runId: string): void {
+    const run = traces.find((t) => t.run_id === runId)
+    if (!run) return
+    selectedRunId = run.run_id
+    selectedStepIndex = defaultStepIndexForTrace(run)
+  }
+
+  function clearSelectedTrace(): void {
+    selectedRunId = null
+    selectedStepIndex = null
+  }
+
+  $effect(() => {
+    return () => {
+      cleanupDockResize?.()
+    }
+  })
+
+  function scrollDockTabIntoView(tab: 'runs' | 'diagnostics'): void {
+    const btn = dockTabsEl?.querySelector<HTMLButtonElement>(
+      `[data-dock-tab="${tab}"]`,
+    )
+    btn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+
+  function openRunsDock(selectLatest = false): void {
+    activeDockTab = 'runs'
+    focusedDockTab = 'runs'
+    dockOpen = true
+    if ((selectLatest || selectedRunId === null) && traces.length > 0) {
+      selectTraceRun(traces[0].run_id)
+    }
+    scrollDockTabIntoView('runs')
+  }
+
+  function toggleDockTab(tab: 'runs' | 'diagnostics'): void {
+    focusedDockTab = tab
+    if (dockOpen && activeDockTab === tab) {
+      dockOpen = false
+      return
+    }
+    activeDockTab = tab
+    dockOpen = true
+    if (tab === 'runs' && selectedRunId === null && traces.length > 0) {
+      selectTraceRun(traces[0].run_id)
+    }
+    scrollDockTabIntoView(tab)
+  }
+
+  function handleSelectTraceStep(step: TraceStep): void {
+    selectedStepIndex = step.index
+    if (step.node_id && displayGraph.nodes[step.node_id]) {
+      focusNodeAcrossScopes(step.node_id, { focusCard: false })
+    }
+  }
+
+  function handleDockTabKeyDown(event: KeyboardEvent): void {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return
+    }
+    const buttons = dockTabsEl
+      ? [...dockTabsEl.querySelectorAll<HTMLButtonElement>('.flow-dock-tab')]
+      : []
+    if (buttons.length < 2) return
+    const current = buttons.indexOf(event.currentTarget as HTMLButtonElement)
+    if (current < 0) return
+    event.preventDefault()
+    const nextIdx =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? buttons.length - 1
+          : event.key === 'ArrowRight'
+            ? (current + 1) % buttons.length
+            : (current - 1 + buttons.length) % buttons.length
+    const nextBtn = buttons[nextIdx]
+    const nextTab = nextBtn?.dataset.dockTab
+    if (nextTab === 'runs' || nextTab === 'diagnostics') {
+      focusedDockTab = nextTab
+    }
+    nextBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    nextBtn?.focus()
+  }
+
+  function handleDockResizePointerDown(event: PointerEvent): void {
+    if (event.button !== 0 && event.pointerType === 'mouse') return
+    event.preventDefault()
+    cleanupDockResize?.()
+    const target = event.currentTarget as HTMLElement
+    const pointerId = event.pointerId
+    const startY = event.clientY
+    const startHeight = dockHeight
+    dockResizing = true
+    try {
+      target.setPointerCapture?.(pointerId)
+    } catch {
+      // Synthetic PointerEvents or already-released pointers cannot be captured.
+    }
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return
+      dockHeight = clampDockHeight(startHeight + (startY - moveEvent.clientY))
+    }
+    const teardown = () => {
+      dockResizing = false
+      try {
+        if (target.hasPointerCapture?.(pointerId)) {
+          target.releasePointerCapture?.(pointerId)
+        }
+      } catch {
+        // Ignore capture release errors on detached elements.
+      }
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onEnd)
+      window.removeEventListener('pointercancel', onEnd)
+      if (cleanupDockResize === teardown) {
+        cleanupDockResize = null
+      }
+    }
+    const onEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return
+      teardown()
+    }
+    cleanupDockResize = teardown
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onEnd)
+    window.addEventListener('pointercancel', onEnd)
+  }
+
+  function handleDockResizeKeyDown(event: KeyboardEvent): void {
+    const step = event.shiftKey ? 64 : 24
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      dockHeight = clampDockHeight(dockHeight + step)
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      dockHeight = clampDockHeight(dockHeight - step)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      dockHeight = DOCK_MIN_HEIGHT
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      dockHeight = maxDockHeight()
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      dockHeight = DOCK_DEFAULT_HEIGHT
+    }
+  }
 
   // Keep `activeMapStack` valid if an ancestor map/filter container node is deleted.
   $effect(() => {
@@ -958,7 +1193,10 @@
     }
   }
 
-  function focusNodeAcrossScopes(tid: string): void {
+  function focusNodeAcrossScopes(
+    tid: string,
+    opts?: { focusCard?: boolean },
+  ): void {
     const ancestors = mapAncestorIds(graph, tid)
     const sameScope =
       ancestors.length === activeMapStack.length &&
@@ -968,7 +1206,10 @@
       syncRouteMapStack(ancestors, true)
     }
     selectedNodeId = tid
-    void tick().then(() => canvasRef?.focusNode(tid))
+    void tick().then(() => {
+      if (opts?.focusCard === false) canvasRef?.revealNode(tid)
+      else canvasRef?.focusNode(tid)
+    })
   }
 
   function focusProblem(problem: FlowProblem): void {
@@ -1011,7 +1252,8 @@
     }
     if (problems.length > 0) {
       pinnedProblem = problems[0] ?? null
-      diagnosticsOpen = true
+      activeDockTab = 'diagnostics'
+      dockOpen = true
       await tick()
       diagnosticsBodyEl
         ?.querySelector<HTMLButtonElement>('.flow-validation-item-btn')
@@ -1134,6 +1376,7 @@
 <form
   class="flow-editor-root"
   class:expanded
+  class:dock-resizing={dockResizing}
   aria-labelledby={resolvedTitleId}
   novalidate
   onkeydown={handleFormKeyDown}
@@ -1242,6 +1485,36 @@
           <Icon name="clock" size={12} />
           <span>Runs on server</span>
         </span>
+      {/if}
+
+      {#if !creating && resolvedTraceSummary.last_run_at !== null}
+        {@const lastRunIso = safeIsoTimestamp(resolvedTraceSummary.last_run_at)}
+        {#if lastRunIso}
+          {@const lastRunRel = formatRunTime(lastRunIso, null, now)}
+          <button
+            type="button"
+            class="flow-pill flow-pill-lastrun"
+            class:is-error={resolvedTraceSummary.last_run_errored}
+            class:is-ok={!resolvedTraceSummary.last_run_errored &&
+              resolvedTraceSummary.last_status === 'ran'}
+            class:is-skipped={resolvedTraceSummary.last_status === 'skipped'}
+            title={resolvedTraceSummary.last_run_errored
+              ? `Last run failed (${lastRunIso})${resolvedTraceSummary.last_error ? `: ${resolvedTraceSummary.last_error}` : ''} — click to inspect timeline`
+              : `Last run ${lastRunIso} — click to inspect timeline`}
+            onclick={() => openRunsDock(true)}
+          >
+            {#if resolvedTraceSummary.last_run_errored}
+              <Icon name="alert-circle" size={12} />
+              <span class="flow-pill-lastrun-text tabular">Failed {lastRunRel}</span>
+            {:else if resolvedTraceSummary.last_status === 'skipped'}
+              <Icon name="clock" size={12} />
+              <span class="flow-pill-lastrun-text tabular">Skipped {lastRunRel}</span>
+            {:else}
+              <Icon name="check" size={12} />
+              <span class="flow-pill-lastrun-text tabular">Ran {lastRunRel}</span>
+            {/if}
+          </button>
+        {/if}
       {/if}
 
       {#if !canEdit}
@@ -1365,9 +1638,18 @@
       {remoteSelections}
       {remoteViews}
       {followed}
+      {traceOverlay}
+      {traceFocusedNodeId}
       onselect={(id) => {
         pinnedProblem = null
         selectedNodeId = id
+        if (id && traceOverlay) {
+          const nodeSteps = traceOverlay.stepsByNodeId.get(id)
+          if (nodeSteps && nodeSteps.length > 0) {
+            selectedStepIndex = nodeSteps[0].index
+            if (dockOpen) activeDockTab = 'runs'
+          }
+        }
       }}
       oneditnode={handleEditNode}
       onopenmap={openMapScope}
@@ -1428,97 +1710,199 @@
     />
   </div>
 
-  <!-- Collapsible Rhai & Diagnostics Drawer (FR-AUTO-008, FR-AUTO-230) -->
-  <div class="flow-diagnostics-drawer flow-drawer">
-    <button
-      type="button"
-      class="flow-diagnostics-toggle"
-      aria-expanded={diagnosticsOpen ? 'true' : 'false'}
-      aria-controls={`${uid}-diagnostics-body`}
-      onclick={() => (diagnosticsOpen = !diagnosticsOpen)}
-    >
-      <span class="flow-field-row">
-        <FlowIcon name="code" size={14} />
-        <span>Rhai &amp; Diagnostics</span>
-        {#if diagnosticsErrorCount > 0}
-          <span class="flow-status-badge error">
-            <Icon name="alert-circle" size={11} />
-            <span>
-              {diagnosticsErrorCount === 1
-                ? '1 issue'
-                : `${diagnosticsErrorCount} issues`}
-            </span>
-          </span>
-        {:else if liveProblems.length > 0}
-          <span class="flow-status-badge neutral">
-            <span>{hasAnyTriggerEvent ? 'Draft in progress' : 'Pick a trigger to start'}</span>
-          </span>
-        {:else}
-          <span class="flow-status-badge valid">
-            <Icon name="check" size={11} />
-            <span>Valid</span>
-          </span>
-        {/if}
-      </span>
-      <Icon name={diagnosticsOpen ? 'chevron-down' : 'chevron-right'} size={12} />
-    </button>
-
-    {#if diagnosticsOpen}
+  <!-- Collapsible, Resizable Bottom Dock: Runs & Timeline + Rhai & Diagnostics (DR-0096, FR-AUTO-008, FR-AUTO-230, FR-AUTO-291) -->
+  <div class="flow-bottom-dock flow-diagnostics-drawer flow-drawer">
+    {#if dockOpen}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
-        id={`${uid}-diagnostics-body`}
-        class="flow-diagnostics-body"
-        bind:this={diagnosticsBodyEl}
+        class="flow-dock-resizer"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize bottom panel"
+        aria-valuenow={dockHeight}
+        aria-valuemin={DOCK_MIN_HEIGHT}
+        aria-valuemax={maxDockHeight()}
+        tabindex="0"
+        onpointerdown={handleDockResizePointerDown}
+        onkeydown={handleDockResizeKeyDown}
+      ></div>
+    {/if}
+
+    <div class="flow-dock-header">
+      <div
+        class="flow-dock-tabs"
+        role="group"
+        aria-label="Bottom panels"
+        bind:this={dockTabsEl}
       >
-        <div>
-          <div class="flow-inspector-label" style="margin-bottom: 6px;">Generated Rhai</div>
-          <pre class="flow-rhai-code"><code>{report.listing ?? '// No compiled listing yet'}</code></pre>
-        </div>
-        <div>
-          <div class="flow-inspector-label" style="margin-bottom: 6px;">
-            {diagnosticsErrorCount > 0
-              ? `Diagnostics (${diagnosticsErrorCount})`
-              : liveProblems.length > 0
-                ? `Draft items remaining (${liveProblems.length})`
-                : 'Diagnostics (0)'}
-          </div>
-          {#if diagnosticsErrorCount === 0 && liveProblems.length === 0}
-            <p class="muted small" style="margin: 0;">No validation problems.</p>
-          {:else}
-            <ul class="flow-validation-list">
-              {#if missingNameError}
-                <li>
-                  <button
-                    type="button"
-                    class="flow-validation-item-btn"
-                    onclick={() => nameInput?.focus()}
-                  >
-                    Name: give it a name
-                  </button>
-                </li>
-              {/if}
-              {#each diagnosticsProblemList as problem, idx (idx)}
-                <li>
-                  <button
-                    type="button"
-                    class="flow-validation-item-btn"
-                    class:active={hoveredProblem === problem || pinnedProblem === problem}
-                    onpointerenter={() => (hoveredProblem = problem)}
-                    onpointerleave={() => {
-                      if (hoveredProblem === problem) hoveredProblem = null
-                    }}
-                    onfocus={() => (hoveredProblem = problem)}
-                    onblur={() => {
-                      if (hoveredProblem === problem) hoveredProblem = null
-                    }}
-                    onclick={() => focusProblem(problem)}
-                  >
-                    {partLabel(problem)}: {problem.message}
-                  </button>
-                </li>
-              {/each}
-            </ul>
+        <button
+          type="button"
+          class="flow-dock-tab"
+          data-dock-tab="runs"
+          aria-expanded={dockOpen && activeDockTab === 'runs' ? 'true' : 'false'}
+          tabindex={focusedDockTab === 'runs' ? 0 : -1}
+          onfocus={() => {
+            focusedDockTab = 'runs'
+          }}
+          onclick={() => toggleDockTab('runs')}
+          onkeydown={handleDockTabKeyDown}
+        >
+          <Icon name="clock" size={13} />
+          <span>Runs &amp; Timeline</span>
+          {#if resolvedTraceSummary.last_run_errored}
+            <span class="flow-status-badge error">
+              <Icon name="alert-circle" size={10} />
+              <span>Failed</span>
+            </span>
           {/if}
-        </div>
+          {#if traces.length > 0}
+            <Chip size="sm" tabular>{traces.length}</Chip>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          class="flow-dock-tab"
+          data-dock-tab="diagnostics"
+          aria-expanded={dockOpen && activeDockTab === 'diagnostics' ? 'true' : 'false'}
+          tabindex={focusedDockTab === 'diagnostics' ? 0 : -1}
+          onfocus={() => {
+            focusedDockTab = 'diagnostics'
+          }}
+          onclick={() => toggleDockTab('diagnostics')}
+          onkeydown={handleDockTabKeyDown}
+        >
+          <FlowIcon name="code" size={13} />
+          <span>Rhai &amp; Diagnostics</span>
+          {#if diagnosticsErrorCount > 0}
+            <span class="flow-status-badge error">
+              <Icon name="alert-circle" size={11} />
+              <span>
+                {diagnosticsErrorCount === 1
+                  ? '1 issue'
+                  : `${diagnosticsErrorCount} issues`}
+              </span>
+            </span>
+          {:else if liveProblems.length > 0}
+            <span class="flow-status-badge neutral">
+              <span>{hasAnyTriggerEvent ? 'Draft in progress' : 'Pick a trigger to start'}</span>
+            </span>
+          {:else}
+            <span class="flow-status-badge valid flow-dock-valid-badge">
+              <Icon name="check" size={11} />
+              <span>Valid</span>
+            </span>
+          {/if}
+        </button>
+      </div>
+
+      <div class="flow-dock-header-actions">
+        {#if selectedTrace}
+          <button
+            type="button"
+            class="flow-dock-exit-btn"
+            title="Clear execution path overlay"
+            onclick={clearSelectedTrace}
+          >
+            <Icon name="close" size={11} />
+            <span>Exit trace</span>
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="flow-dock-collapse-btn"
+          aria-expanded={dockOpen ? 'true' : 'false'}
+          aria-label={dockOpen ? 'Collapse bottom panel' : 'Expand bottom panel'}
+          title={dockOpen ? 'Collapse bottom panel' : 'Expand bottom panel'}
+          onclick={() => {
+            if (dockOpen) {
+              dockOpen = false
+            } else {
+              dockOpen = true
+              if (activeDockTab === 'runs' && selectedRunId === null && traces.length > 0) {
+                selectTraceRun(traces[0].run_id)
+              }
+            }
+          }}
+        >
+          <Icon name={dockOpen ? 'chevron-down' : 'chevron-right'} size={12} />
+        </button>
+      </div>
+    </div>
+
+    {#if dockOpen}
+      <div class="flow-dock-body" style:height={`${dockHeight}px`}>
+        {#if activeDockTab === 'runs'}
+          <FlowTracePanel
+            id={`${uid}-runs-body`}
+            {traces}
+            {selectedRunId}
+            {selectedStepIndex}
+            overlay={traceOverlay}
+            {graphNodeIds}
+            {now}
+            onselectrun={selectTraceRun}
+            onselectstep={handleSelectTraceStep}
+          />
+        {:else}
+          <div
+            id={`${uid}-diagnostics-body`}
+            class="flow-diagnostics-body"
+            bind:this={diagnosticsBodyEl}
+          >
+            <div>
+              <div class="flow-inspector-label" style="margin-bottom: 6px;">Generated Rhai</div>
+              <pre class="flow-rhai-code"><code>{report.listing ?? '// No compiled listing yet'}</code></pre>
+            </div>
+            <div>
+              <div class="flow-inspector-label" style="margin-bottom: 6px;">
+                {diagnosticsErrorCount > 0
+                  ? `Diagnostics (${diagnosticsErrorCount})`
+                  : liveProblems.length > 0
+                    ? `Draft items remaining (${liveProblems.length})`
+                    : 'Diagnostics (0)'}
+              </div>
+              {#if diagnosticsErrorCount === 0 && liveProblems.length === 0}
+                <p class="muted small" style="margin: 0;">No validation problems.</p>
+              {:else}
+                <ul class="flow-validation-list">
+                  {#if missingNameError}
+                    <li>
+                      <button
+                        type="button"
+                        class="flow-validation-item-btn"
+                        onclick={() => nameInput?.focus()}
+                      >
+                        Name: give it a name
+                      </button>
+                    </li>
+                  {/if}
+                  {#each diagnosticsProblemList as problem, idx (idx)}
+                    <li>
+                      <button
+                        type="button"
+                        class="flow-validation-item-btn"
+                        class:active={hoveredProblem === problem || pinnedProblem === problem}
+                        onpointerenter={() => (hoveredProblem = problem)}
+                        onpointerleave={() => {
+                          if (hoveredProblem === problem) hoveredProblem = null
+                        }}
+                        onfocus={() => (hoveredProblem = problem)}
+                        onblur={() => {
+                          if (hoveredProblem === problem) hoveredProblem = null
+                        }}
+                        onclick={() => focusProblem(problem)}
+                      >
+                        {partLabel(problem)}: {problem.message}
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          </div>
+        {/if}
       </div>
     {/if}
   </div>

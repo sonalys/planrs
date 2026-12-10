@@ -8,7 +8,14 @@
 import {
   type Automation,
   type ConcurrencyPolicy,
+  type ConditionExpr,
+  type ConditionExprNode,
+  isConditionExprNode,
+  MAX_CONDITION_EXPR_DEPTH,
+  MAX_CONDITION_EXPR_ITEMS,
   normalizeConcurrencyPolicy,
+  sanitizeTraceMeta,
+  type TraceMeta,
 } from './automations'
 
 /** The stored XML of an empty expression. */
@@ -90,21 +97,35 @@ export type RuleTarget =
   | { item: { column: string } }
 
 /**
- * One action of a rule or helper function: a write, a For each holding actions
- * of its own, a plugin Call (DR-0073), a conditional branch (`if`/`else`,
- * DR-0078), or a non-recursive helper function call (`invoke`, DR-0078).
+ * One action of a rule or helper function: a pure intermediate binding (`let`,
+ * DR-0096), a write, a For each holding actions of its own, a plugin Call
+ * (DR-0073), a conditional branch (`if`/`else`, DR-0078), or a non-recursive
+ * helper function call (`invoke`, DR-0078).
  */
 export type RuleActionDraft =
-  | { kind: 'set' | 'append'; target: RuleTarget | null; value: string }
-  | { kind: 'for_each'; list: string; item: string; actions: RuleActionDraft[] }
-  | { kind: 'call'; value: string; as: string }
+  | { kind: 'let'; as: string; value: string; trace?: TraceMeta }
+  | {
+      kind: 'set' | 'append'
+      target: RuleTarget | null
+      value: string
+      trace?: TraceMeta
+    }
+  | {
+      kind: 'for_each'
+      list: string
+      item: string
+      actions: RuleActionDraft[]
+      trace?: TraceMeta
+    }
+  | { kind: 'call'; value: string; as: string; trace?: TraceMeta }
   | {
       kind: 'if'
-      condition: string
+      condition: ConditionExpr
       actions: RuleActionDraft[]
       elseActions?: RuleActionDraft[]
+      trace?: TraceMeta
     }
-  | { kind: 'invoke'; function: string }
+  | { kind: 'invoke'; function: string; trace?: TraceMeta }
 
 /** One named acyclic helper function in a shape-2 automation (DR-0078, FR-AUTO-241). */
 export interface RuleFunctionDraft {
@@ -116,10 +137,14 @@ export interface RuleFunctionDraft {
 export interface RuleDraft {
   /** The header's stored XML; empty while none is written. */
   on: string
-  /** Each condition's stored XML. */
-  if: string[]
+  /** Each condition's stored XML or structured {@link ConditionExprNode} (DR-0096). */
+  if: ConditionExpr[]
   /** What it does, stored as `then`. */
   actions: RuleActionDraft[]
+  /** Optional 1:1 trigger-event trace metadata aligned with `on` events (DR-0096). */
+  triggerNodes?: TraceMeta[]
+  /** Optional 1:1 condition trace metadata aligned with `if` entries (DR-0096). */
+  conditionNodes?: Array<TraceMeta | null>
 }
 
 export interface RulesDraft {
@@ -146,6 +171,7 @@ export function newRulesDraft(id: string): RulesDraft {
 }
 
 export function newAction(kind: RuleActionDraft['kind']): RuleActionDraft {
+  if (kind === 'let') return { kind, as: '', value: '' }
   if (kind === 'for_each') return { kind, list: '', item: 'item', actions: [] }
   if (kind === 'call') return { kind, value: '', as: '' }
   if (kind === 'if') return { kind, condition: '', actions: [] }
@@ -161,6 +187,80 @@ function fieldXml(stored: unknown): string {
 /** An expression as it is stored: the empty document for an empty field. */
 function storedXml(xml: string): string {
   return xml === '' ? EMPTY_EXPRESSION : xml
+}
+
+function fieldConditionExpr(stored: unknown, depth = 0): ConditionExpr {
+  if (typeof stored === 'string') return fieldXml(stored)
+  if (depth >= MAX_CONDITION_EXPR_DEPTH || !isConditionExprNode(stored)) {
+    return ''
+  }
+  const meta = sanitizeTraceMeta({
+    node_id: stored.node_id,
+    label: stored.label,
+  })
+  if (!meta) return ''
+  if (stored.op === 'leaf') {
+    return {
+      op: 'leaf',
+      node_id: meta.node_id,
+      expr: fieldXml(stored.expr),
+      ...(meta.label ? { label: meta.label } : {}),
+    }
+  }
+  if (stored.op === 'not') {
+    return {
+      op: 'not',
+      node_id: meta.node_id,
+      item: fieldConditionExpr(stored.item, depth + 1),
+      ...(meta.label ? { label: meta.label } : {}),
+    }
+  }
+  return {
+    op: stored.op,
+    node_id: meta.node_id,
+    items: stored.items
+      .slice(0, MAX_CONDITION_EXPR_ITEMS)
+      .map((item) => fieldConditionExpr(item, depth + 1)),
+    ...(meta.label ? { label: meta.label } : {}),
+  }
+}
+
+function storedConditionExpr(
+  expr: ConditionExpr,
+  depth = 0,
+): string | ConditionExprNode {
+  if (typeof expr === 'string') return storedXml(expr)
+  if (depth >= MAX_CONDITION_EXPR_DEPTH) return EMPTY_EXPRESSION
+  const meta = sanitizeTraceMeta({ node_id: expr.node_id, label: expr.label })
+  if (!meta) return EMPTY_EXPRESSION
+  if (expr.op === 'leaf') {
+    return {
+      op: 'leaf',
+      node_id: meta.node_id,
+      expr: storedXml(expr.expr),
+      ...(meta.label ? { label: meta.label } : {}),
+    }
+  }
+  if (expr.op === 'not') {
+    return {
+      op: 'not',
+      node_id: meta.node_id,
+      item: storedConditionExpr(expr.item, depth + 1),
+      ...(meta.label ? { label: meta.label } : {}),
+    }
+  }
+  return {
+    op: expr.op,
+    node_id: meta.node_id,
+    items: expr.items
+      .slice(0, MAX_CONDITION_EXPR_ITEMS)
+      .map((item) => storedConditionExpr(item, depth + 1)),
+    ...(meta.label ? { label: meta.label } : {}),
+  }
+}
+
+function isEmptyConditionExpr(expr: ConditionExpr): boolean {
+  return typeof expr === 'string' && expr === ''
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -193,11 +293,22 @@ function storedTarget(target: RuleTarget | null): unknown {
 
 function actionOf(stored: unknown): RuleActionDraft | null {
   if (!isRecord(stored)) return null
+  const trace = sanitizeTraceMeta(stored.trace)
+  const traceField = trace ? { trace } : {}
+  if (stored.kind === 'let' && typeof stored.as === 'string') {
+    return {
+      kind: 'let',
+      as: stored.as,
+      value: fieldXml(stored.value),
+      ...traceField,
+    }
+  }
   if (stored.kind === 'set' || stored.kind === 'append') {
     return {
       kind: stored.kind,
       target: targetOf(stored.target),
       value: fieldXml(stored.value),
+      ...traceField,
     }
   }
   if (stored.kind === 'for_each') {
@@ -206,6 +317,7 @@ function actionOf(stored: unknown): RuleActionDraft | null {
       list: fieldXml(stored.list),
       item: typeof stored.item === 'string' ? stored.item : 'item',
       actions: actionsOf(stored.then),
+      ...traceField,
     }
   }
   if (stored.kind === 'call') {
@@ -213,21 +325,24 @@ function actionOf(stored: unknown): RuleActionDraft | null {
       kind: 'call',
       value: fieldXml(stored.value),
       as: typeof stored.as === 'string' ? stored.as : '',
+      ...traceField,
     }
   }
   if (stored.kind === 'if') {
     const elseActions = actionsOf(stored.else)
     return {
       kind: 'if',
-      condition: fieldXml(stored.condition),
+      condition: fieldConditionExpr(stored.condition),
       actions: actionsOf(stored.then),
       ...(elseActions.length > 0 ? { elseActions } : {}),
+      ...traceField,
     }
   }
   if (stored.kind === 'invoke' && typeof stored.function === 'string') {
     return {
       kind: 'invoke',
       function: stored.function,
+      ...traceField,
     }
   }
   return null
@@ -445,11 +560,27 @@ export function rulesDraftFromAutomation(
     name: automation.name ?? '',
     enabled: automation.enabled !== false,
     ...(concurrency !== 'single' ? { concurrency } : {}),
-    rules: rules.filter(isRecord).map((rule) => ({
-      on: fieldXml(rule.on),
-      if: Array.isArray(rule.if) ? rule.if.map(fieldXml) : [],
-      actions: actionsOf(rule.then),
-    })),
+    rules: rules.filter(isRecord).map((rule) => {
+      const triggerNodes = Array.isArray(rule.trigger_nodes)
+        ? rule.trigger_nodes
+            .map(sanitizeTraceMeta)
+            .filter((meta): meta is TraceMeta => meta !== undefined)
+        : []
+      const conditionNodes = Array.isArray(rule.condition_nodes)
+        ? rule.condition_nodes.map((entry) =>
+            entry === null ? null : (sanitizeTraceMeta(entry) ?? null),
+          )
+        : []
+      return {
+        on: fieldXml(rule.on),
+        if: Array.isArray(rule.if)
+          ? rule.if.map((cond) => fieldConditionExpr(cond))
+          : [],
+        actions: actionsOf(rule.then),
+        ...(triggerNodes.length > 0 ? { triggerNodes } : {}),
+        ...(conditionNodes.length > 0 ? { conditionNodes } : {}),
+      }
+    }),
     ...(functions.length > 0 ? { functions } : {}),
     ...(ui ? { ui } : {}),
     ...(flow ? { flow } : {}),
@@ -457,6 +588,16 @@ export function rulesDraftFromAutomation(
 }
 
 function storedAction(action: RuleActionDraft): Record<string, unknown> {
+  const trace = sanitizeTraceMeta(action.trace)
+  const traceField = trace ? { trace } : {}
+  if (action.kind === 'let') {
+    return {
+      kind: 'let',
+      as: action.as.trim(),
+      value: storedXml(action.value),
+      ...traceField,
+    }
+  }
   if (action.kind === 'for_each') {
     return {
       kind: 'for_each',
@@ -464,6 +605,7 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
       item: action.item,
       // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
       then: action.actions.map(storedAction),
+      ...traceField,
     }
   }
   if (action.kind === 'call') {
@@ -472,6 +614,7 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
       kind: 'call',
       value: storedXml(action.value),
       ...(as === '' ? {} : { as }),
+      ...traceField,
     }
   }
   if (action.kind === 'if') {
@@ -481,22 +624,25 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
         : undefined
     return {
       kind: 'if',
-      condition: storedXml(action.condition),
+      condition: storedConditionExpr(action.condition),
       // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0078); a stored action is no thenable.
       then: action.actions.map(storedAction),
       ...(elseStored ? { else: elseStored } : {}),
+      ...traceField,
     }
   }
   if (action.kind === 'invoke') {
     return {
       kind: 'invoke',
       function: action.function,
+      ...traceField,
     }
   }
   return {
     kind: action.kind,
     target: storedTarget(action.target),
     value: storedXml(action.value),
+    ...traceField,
   }
 }
 
@@ -523,12 +669,39 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
     name: draft.name,
     enabled: draft.enabled,
     ...(concurrency !== 'single' ? { concurrency } : {}),
-    rules: draft.rules.map((rule) => ({
-      ...(rule.on === '' ? {} : { on: rule.on }),
-      if: rule.if.filter((condition) => condition !== '').map(storedXml),
-      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
-      then: rule.actions.map(storedAction),
-    })),
+    rules: draft.rules.map((rule) => {
+      const triggerNodes = rule.triggerNodes
+        ?.map(sanitizeTraceMeta)
+        .filter((meta): meta is TraceMeta => meta !== undefined)
+      const keptConditions: ConditionExpr[] = []
+      const keptConditionNodes: Array<TraceMeta | null> = []
+      const hasConditionNodes = Boolean(
+        rule.conditionNodes && rule.conditionNodes.length > 0,
+      )
+      for (let i = 0; i < rule.if.length; i += 1) {
+        const condition = rule.if[i]
+        if (isEmptyConditionExpr(condition)) continue
+        keptConditions.push(storedConditionExpr(condition))
+        if (hasConditionNodes) {
+          const entry = rule.conditionNodes?.[i] ?? null
+          keptConditionNodes.push(
+            entry === null ? null : (sanitizeTraceMeta(entry) ?? null),
+          )
+        }
+      }
+      const emitConditionNodes =
+        hasConditionNodes && keptConditionNodes.some((entry) => entry !== null)
+      return {
+        ...(rule.on === '' ? {} : { on: rule.on }),
+        if: keptConditions,
+        // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
+        then: rule.actions.map(storedAction),
+        ...(triggerNodes && triggerNodes.length > 0
+          ? { trigger_nodes: triggerNodes }
+          : {}),
+        ...(emitConditionNodes ? { condition_nodes: keptConditionNodes } : {}),
+      }
+    }),
     ...(functions ? { functions } : {}),
     ...(ui ? { ui } : {}),
     ...(flow ? { flow } : {}),
@@ -537,11 +710,16 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
   return stored as unknown as Automation
 }
 
+function hasRealEffect(actions: readonly RuleActionDraft[]): boolean {
+  return actions.some((action) => action.kind !== 'let')
+}
+
 function targeted(
   actions: readonly RuleActionDraft[],
   keptFunctions?: ReadonlySet<string>,
 ): RuleActionDraft[] {
   return actions.flatMap((action): RuleActionDraft[] => {
+    if (action.kind === 'let') return [action]
     if (action.kind === 'for_each')
       return [{ ...action, actions: targeted(action.actions, keptFunctions) }]
     if (action.kind === 'call') return [action]
@@ -555,13 +733,16 @@ function targeted(
       const nextElse = action.elseActions
         ? targeted(action.elseActions, keptFunctions)
         : []
-      if (nextThen.length === 0 && nextElse.length === 0) return []
+      const thenKept = hasRealEffect(nextThen) ? nextThen : []
+      const elseKept = hasRealEffect(nextElse) ? nextElse : []
+      if (thenKept.length === 0 && elseKept.length === 0) return []
       return [
         {
           kind: 'if',
           condition: action.condition,
-          actions: nextThen,
-          ...(nextElse.length > 0 ? { elseActions: nextElse } : {}),
+          actions: thenKept,
+          ...(elseKept.length > 0 ? { elseActions: elseKept } : {}),
+          ...(action.trace ? { trace: action.trace } : {}),
         },
       ]
     }
@@ -586,7 +767,7 @@ export function withTargetsOnly(draft: RulesDraft): RulesDraft {
     const nextFns: RuleFunctionDraft[] = []
     for (const fn of functions) {
       const nextActions = targeted(fn.actions, kept)
-      if (nextActions.length === 0) {
+      if (!hasRealEffect(nextActions)) {
         kept.delete(fn.name)
         changed = true
       } else {
@@ -616,6 +797,7 @@ export function untargeted(
     action: RuleActionDraft,
     visitedFns: ReadonlySet<string> = new Set(),
   ): boolean => {
+    if (action.kind === 'let') return false
     if (action.kind === 'for_each')
       return action.actions.some((a) => missing(a, visitedFns))
     if (action.kind === 'call') return false

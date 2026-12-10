@@ -32,6 +32,8 @@
     error?: boolean
     /** Whether this wire belongs to the currently hovered/focused specific error. */
     errorFocused?: boolean
+    /** Optional execution trace overlay state (`FR-AUTO-290`). */
+    traceState?: 'taken' | 'error' | 'dimmed'
     /** Whether clicking '+' opens the bidirectional wire-splice palette. */
     insertable?: boolean
     insertAriaLabel?: string
@@ -249,8 +251,11 @@
   }
 
   function markerFor(edge: FlowEdgeRenderItem, active: boolean): string {
-    if (edge.error || edge.errorFocused) {
+    if (edge.traceState === 'error' || edge.error || edge.errorFocused) {
       return `url(#${uid}-arrow-error)`
+    }
+    if (edge.traceState === 'taken') {
+      return `url(#${uid}-arrow-trace-ok)`
     }
     if (edge.kind === 'bool') {
       return `url(#${uid}-${active ? 'arrow-bool-active' : 'arrow-bool'})`
@@ -259,7 +264,8 @@
   }
 
   function edgeBaseColor(edge: FlowEdgeRenderItem, active: boolean): string {
-    if (edge.error || edge.errorFocused) return 'var(--bad)'
+    if (edge.traceState === 'error' || edge.error || edge.errorFocused) return 'var(--bad)'
+    if (edge.traceState === 'taken') return 'var(--good)'
     if (edge.kind === 'bool') {
       return active ? 'var(--flow-edge-bool-active)' : 'var(--flow-edge-bool)'
     }
@@ -353,6 +359,18 @@
     >
       <path d="M 0.5 1 L 9.5 5 L 0.5 9 z" fill="var(--bad)" />
     </marker>
+    <marker
+      id={`${uid}-arrow-trace-ok`}
+      viewBox="0 0 16 10"
+      refX="15"
+      refY="5"
+      markerWidth="16"
+      markerHeight="10"
+      markerUnits="userSpaceOnUse"
+      orient="auto"
+    >
+      <path d="M 0.5 1 L 9.5 5 L 0.5 9 z" fill="var(--good)" />
+    </marker>
     {#each DATA_MARKERS as item (item.bucket)}
       <marker
         id={`${uid}-arrow-data-${item.bucket}`}
@@ -371,7 +389,8 @@
       {@const active = isHighlighted(edge)}
       {@const baseColor = edgeBaseColor(edge, active)}
       {@const troughColor = edgeGradientTroughColor(edge, active)}
-      {#if showAnimatedGradient}
+      {@const animateThisEdge = showAnimatedGradient && edge.traceState !== 'dimmed'}
+      {#if animateThisEdge}
         {@const geom = edgeGradientGeometry(edge)}
         {@const crestColor = edgeGradientCrestColor(edge, active)}
         <linearGradient
@@ -440,7 +459,11 @@
         class:highlighted={active}
         class:has-error={Boolean(edge.error)}
         class:error-focused={Boolean(edge.errorFocused)}
+        class:trace-taken={edge.traceState === 'taken'}
+        class:trace-error={edge.traceState === 'error'}
+        class:trace-dimmed={edge.traceState === 'dimmed'}
         data-edge-id={edge.id}
+        data-trace-state={edge.traceState ?? undefined}
         data-edge-kind={edge.kind}
         data-from-node={edge.fromId}
         data-from-port={edge.fromPortId}

@@ -20,10 +20,43 @@ import {
   setPluginCatalog,
 } from '@/wasm/planrs.js'
 import type {
+  AutomationTrace,
   Checked,
   Completion,
   DslType,
+  RuleRun,
 } from '@/lib/models/automations/automations'
+
+/** One property, field, or checklist-entry write returned by `runAutomation(...)`. */
+export interface AutomationWrite {
+  document?: string
+  /** A block of the page whose field `property` is (DR-0066), or checklist when `append_entry` is true. */
+  block?: string
+  property: string
+  value: unknown
+  /** When true, appends a new entry object (`{ label, checked }`) to the checklist `block` (`FR-AUTO-238`). */
+  append_entry?: boolean
+}
+
+/**
+ * Decoded JSON answer returned by `runAutomation(...)` (`DR-0066`, `DR-0096`):
+ * includes a bounded {@link AutomationTrace} on every non-`idle` outcome.
+ */
+export type RunAutomationReport =
+  | { outcome: 'idle' }
+  | { outcome: 'ran'; writes: AutomationWrite[]; trace?: AutomationTrace }
+  | { outcome: 'skipped'; condition: number; trace?: AutomationTrace }
+  | {
+      outcome: 'failed'
+      problems: Array<{ message: string }>
+      trace?: AutomationTrace
+    }
+  | {
+      outcome: 'rules'
+      rules: RuleRun[]
+      writes: AutomationWrite[]
+      trace?: AutomationTrace
+    }
 
 export {
   /**

@@ -9,11 +9,14 @@ use serde_json::{Value, json};
 
 use crate::analysis::{Problem, analyze_in};
 use crate::dsl::Plugins;
-use crate::engine::{self, Bindings};
+use crate::engine::{self, Bindings, dynamic_preview};
 use crate::model::{
-    Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, split_path,
+    Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger, split_path,
 };
 use crate::plugins::{PluginAnswers, PluginCall, PluginCatalog, Stop};
+use crate::trace::{
+    StepRecord, TraceBranch, TraceCollector, TraceStep, TraceStepKind, TraceStepStatus,
+};
 use crate::values;
 
 /// Why an automation ran.
@@ -238,22 +241,16 @@ pub fn fired_with(
     fired_in(automation, stored, previous, members, members)
 }
 
-/// [`fired_with`], with the members each list held before the change
-/// (`before`; a list not given held what it holds now): a list fires when
-/// it reads otherwise, and gets and loses the members one holds that the
-/// other does not, by where their values are (DR-0066).
-#[must_use]
-pub fn fired_in(
+/// Evaluates whether a single `Trigger` is fired by the given change snapshot.
+fn eval_trigger_fires(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
     previous: &BTreeMap<Location, Option<Value>>,
     members: &Members,
     before: &Members,
+    trigger: &Trigger,
 ) -> Option<Fired> {
-    use crate::model::Trigger;
     let values = Values { stored, previous };
-    // A value inside a property changed when the property did and the value
-    // there is not what it was (DR-0065).
     let changed = |location: &Location| {
         previous.get(&location.whole()).is_some_and(|before| {
             location.path.is_empty()
@@ -266,112 +263,132 @@ pub fn fired_in(
         let was = before.get(name).map_or(now, Vec::as_slice);
         (now, was)
     };
-    let trigger_fires = |trigger: &Trigger| -> Option<Fired> {
-        match trigger {
-            Trigger::Changed { handle } => {
-                let (name, field) = split_path(handle);
-                let fires = match automation.context.get(name)? {
-                    Handle::List { fields, .. } => {
-                        if field.is_some_and(|field| !fields.contains_key(field)) {
-                            return None;
-                        }
-                        let (now, was) = lists(name);
-                        if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
-                            // Above the cap no member is compared: it fires
-                            // when its members or a value of theirs changed,
-                            // and the run fails with why (FR-AUTO-092).
-                            now != was
-                                || now
-                                    .iter()
-                                    .chain(was)
-                                    .flat_map(BTreeMap::values)
-                                    .any(|slot| previous.contains_key(&slot.location().whole()))
-                        } else {
-                            list_changed(&values, now, was, field)
-                        }
+    match trigger {
+        Trigger::Changed { handle } => {
+            let (name, field) = split_path(handle);
+            let fires = match automation.context.get(name)? {
+                Handle::List { fields, .. } => {
+                    if field.is_some_and(|field| !fields.contains_key(field)) {
+                        return None;
                     }
-                    _ => automation
-                        .slots_at(handle)?
-                        .iter()
-                        .any(|slot| changed(&slot.location())),
-                };
-                fires.then(|| Fired::Changed {
-                    handle: handle.clone(),
-                })
-            }
-            // A list's members got and lost (DR-0066): each an object of its
-            // fields, a lost one as it was; one moved within the list is
-            // neither.
-            Trigger::Added { handle } | Trigger::Removed { handle }
-                if matches!(
-                    automation.context.get(handle.trim()),
-                    Some(Handle::List { .. })
-                ) =>
-            {
-                let (now, was) = lists(handle.trim());
-                if now == was {
-                    return None;
+                    let (now, was) = lists(name);
+                    if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                        now != was
+                            || now
+                                .iter()
+                                .chain(was)
+                                .flat_map(BTreeMap::values)
+                                .any(|slot| previous.contains_key(&slot.location().whole()))
+                    } else {
+                        list_changed(&values, now, was, field)
+                    }
                 }
-                let added = matches!(trigger, Trigger::Added { .. });
-                // In time bounded by the list's size (FR-AUTO-092): above the
-                // cap no member is compared, and the run fails with why.
-                let items: Vec<Value> = if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
-                    Vec::new()
-                } else if added {
-                    let held: BTreeSet<&BTreeMap<String, Slot>> = was.iter().collect();
-                    now.iter()
-                        .filter(|member| !held.contains(member))
-                        .map(|member| values.member(member, false))
-                        .collect()
-                } else {
-                    let held: BTreeSet<&BTreeMap<String, Slot>> = now.iter().collect();
-                    was.iter()
-                        .filter(|member| !held.contains(member))
-                        .map(|member| values.member(member, true))
-                        .collect()
-                };
-                if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
-                    let handle = handle.clone();
-                    return Some(if added {
-                        Fired::Added { handle, items }
-                    } else {
-                        Fired::Removed { handle, items }
-                    });
-                }
-                (!items.is_empty()).then(|| {
-                    let handle = handle.clone();
-                    if added {
-                        Fired::Added { handle, items }
-                    } else {
-                        Fired::Removed { handle, items }
-                    }
-                })
-            }
-            Trigger::Added { handle } | Trigger::Removed { handle } => {
-                let location = automation.slot_at(handle)?.location();
-                let before = items_of(&values::script_value(values::value_at(
-                    previous.get(&location.whole())?.as_ref(),
-                    &location.path,
-                )));
-                let after = items_of(&values::script_value(values::value_at(
-                    stored.get(&location.whole()),
-                    &location.path,
-                )));
-                let (items, added) = match trigger {
-                    Trigger::Added { .. } => (gained(&before, &after), true),
-                    _ => (gained(&after, &before), false),
-                };
-                (!items.is_empty()).then(|| {
-                    let handle = handle.clone();
-                    if added {
-                        Fired::Added { handle, items }
-                    } else {
-                        Fired::Removed { handle, items }
-                    }
-                })
-            }
-            Trigger::Schedule(_) | Trigger::Plugin { .. } => None,
+                _ => automation
+                    .slots_at(handle)?
+                    .iter()
+                    .any(|slot| changed(&slot.location())),
+            };
+            fires.then(|| Fired::Changed {
+                handle: handle.clone(),
+            })
         }
+        Trigger::Added { handle } | Trigger::Removed { handle }
+            if matches!(
+                automation.context.get(handle.trim()),
+                Some(Handle::List { .. })
+            ) =>
+        {
+            let (now, was) = lists(handle.trim());
+            if now == was {
+                return None;
+            }
+            let added = matches!(trigger, Trigger::Added { .. });
+            let items: Vec<Value> = if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                Vec::new()
+            } else if added {
+                let held: BTreeSet<&BTreeMap<String, Slot>> = was.iter().collect();
+                now.iter()
+                    .filter(|member| !held.contains(member))
+                    .map(|member| values.member(member, false))
+                    .collect()
+            } else {
+                let held: BTreeSet<&BTreeMap<String, Slot>> = now.iter().collect();
+                was.iter()
+                    .filter(|member| !held.contains(member))
+                    .map(|member| values.member(member, true))
+                    .collect()
+            };
+            if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                let handle = handle.clone();
+                return Some(if added {
+                    Fired::Added { handle, items }
+                } else {
+                    Fired::Removed { handle, items }
+                });
+            }
+            (!items.is_empty()).then(|| {
+                let handle = handle.clone();
+                if added {
+                    Fired::Added { handle, items }
+                } else {
+                    Fired::Removed { handle, items }
+                }
+            })
+        }
+        Trigger::Added { handle } | Trigger::Removed { handle } => {
+            let location = automation.slot_at(handle)?.location();
+            let before = items_of(&values::script_value(values::value_at(
+                previous.get(&location.whole())?.as_ref(),
+                &location.path,
+            )));
+            let after = items_of(&values::script_value(values::value_at(
+                stored.get(&location.whole()),
+                &location.path,
+            )));
+            let (items, added) = match trigger {
+                Trigger::Added { .. } => (gained(&before, &after), true),
+                _ => (gained(&after, &before), false),
+            };
+            (!items.is_empty()).then(|| {
+                let handle = handle.clone();
+                if added {
+                    Fired::Added { handle, items }
+                } else {
+                    Fired::Removed { handle, items }
+                }
+            })
+        }
+        Trigger::Schedule(_) | Trigger::Plugin { .. } => None,
+    }
+}
+
+/// Whether `trigger` matched the given change snapshot (used by execution
+/// tracing to attribute multi-trigger flow rules to the firing trigger block).
+pub(crate) fn trigger_matches_change(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+    trigger: &Trigger,
+) -> bool {
+    eval_trigger_fires(automation, stored, previous, members, before, trigger).is_some()
+}
+
+/// [`fired_with`], with the members each list held before the change
+/// (`before`; a list not given held what it holds now): a list fires when
+/// it reads otherwise, and gets and loses the members one holds that the
+/// other does not, by where their values are (DR-0066).
+#[must_use]
+pub fn fired_in(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+) -> Option<Fired> {
+    let trigger_fires = |trigger: &Trigger| {
+        eval_trigger_fires(automation, stored, previous, members, before, trigger)
     };
     if automation.rules.is_empty() {
         return automation.when.iter().find_map(trigger_fires);
@@ -500,13 +517,49 @@ pub(crate) enum PlannedTarget {
     },
 }
 
-/// One write a run asks for: where, whether it adds to a list, and the
-/// value.
+/// Pure monotonic microsecond clock injected by native or WASM callers
+/// (`DR-0096`).
+pub type TraceClock<'a> = &'a dyn Fn() -> u64;
+
+/// A completed or intermediate execution round paired with its captured trace
+/// steps (`DR-0096`, `FR-AUTO-289`). Intermediate [`Round::Needs`] rounds carry
+/// empty steps because only terminal rounds are persisted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TracedRound {
+    pub round: Round,
+    pub steps: Vec<TraceStep>,
+    pub duration_us: u64,
+    pub truncated: bool,
+}
+
+/// A completed client-side execution paired with its captured trace steps
+/// (`DR-0096`, `FR-AUTO-289`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TracedOutcome {
+    pub outcome: Outcome,
+    pub steps: Vec<TraceStep>,
+    pub duration_us: u64,
+    pub truncated: bool,
+}
+
+/// A failed execution paired with the trace steps collected up to and
+/// including the failing step (`DR-0096`, `FR-AUTO-289`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TracedFailure {
+    pub failure: Failure,
+    pub steps: Vec<TraceStep>,
+    pub duration_us: u64,
+    pub truncated: bool,
+}
+
+/// One write a run asks for: where, whether it adds to a list, the value,
+/// and the trace step index that produced it (if recorded).
 pub(crate) struct Planned {
     pub(crate) part: Part,
     pub(crate) target: PlannedTarget,
     pub(crate) append: bool,
     pub(crate) value: Value,
+    pub(crate) step_index: Option<usize>,
 }
 
 /// Why an automation could not run. Nothing is written.
@@ -630,6 +683,81 @@ pub fn run_in(
     }
 }
 
+/// [`run_in`] with execution tracing (`DR-0096`, `FR-AUTO-289`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "run_in inputs plus optional monotonic clock and display labels"
+)]
+pub fn run_in_traced(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+    fired: &Fired,
+    now: i64,
+    clock: Option<TraceClock<'_>>,
+    labels: Option<&BTreeMap<String, String>>,
+) -> Result<TracedOutcome, TracedFailure> {
+    let catalog = crate::plugins::catalog();
+    run_in_traced_with(
+        automation, stored, previous, members, before, fired, now, &catalog, clock, labels,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper sharing run_in_traced implementation with an explicit catalog"
+)]
+pub(crate) fn run_in_traced_with(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+    fired: &Fired,
+    now: i64,
+    catalog: &PluginCatalog,
+    clock: Option<TraceClock<'_>>,
+    labels: Option<&BTreeMap<String, String>>,
+) -> Result<TracedOutcome, TracedFailure> {
+    let answers = PluginAnswers::new();
+    let plugins = Answers {
+        catalog,
+        answers: &answers,
+    };
+    let traced = run_traced_inner(
+        automation, stored, previous, members, before, fired, now, plugins, clock, labels, false,
+    )?;
+    match traced.round {
+        Round::Done { outcome, .. } => Ok(TracedOutcome {
+            outcome,
+            steps: traced.steps,
+            duration_us: traced.duration_us,
+            truncated: traced.truncated,
+        }),
+        Round::Needs { call, part } => {
+            let message = format!(
+                "{}: a plugin is called only by the server, on a schedule or plugin trigger",
+                call.name()
+            );
+            let mut steps = traced.steps;
+            crate::trace::annotate_needs_call_failure_steps(
+                &mut steps,
+                &call.name(),
+                &message,
+                traced.duration_us,
+            );
+            Err(TracedFailure {
+                failure: Failure::one(part, message),
+                steps,
+                duration_us: traced.duration_us,
+                truncated: traced.truncated,
+            })
+        }
+    }
+}
+
 /// [`run_in`], one round of it (DR-0073): each plugin call is answered from
 /// `plugins.answers`, by the alias, the function, and the arguments; one
 /// with no answer stops the run there, writing nothing ([`Round::Needs`]).
@@ -651,22 +779,136 @@ pub fn run_answered(
     now: i64,
     plugins: Answers<'_>,
 ) -> Result<Round, Failure> {
+    run_answered_traced(
+        automation, stored, previous, members, before, fired, now, plugins, None, None,
+    )
+    .map(|traced| traced.round)
+    .map_err(|traced| traced.failure)
+}
+
+/// [`run_answered`] with per-block execution tracing (`DR-0096`, `FR-AUTO-289`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "run_answered inputs plus optional monotonic clock and display labels"
+)]
+pub fn run_answered_traced(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+    fired: &Fired,
+    now: i64,
+    plugins: Answers<'_>,
+    clock: Option<TraceClock<'_>>,
+    labels: Option<&BTreeMap<String, String>>,
+) -> Result<TracedRound, TracedFailure> {
+    run_traced_inner(
+        automation, stored, previous, members, before, fired, now, plugins, clock, labels, true,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared traced execution engine for server multi-round (allow_needs = true) and client single-round (allow_needs = false) runs"
+)]
+fn run_traced_inner(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+    fired: &Fired,
+    now: i64,
+    plugins: Answers<'_>,
+    clock: Option<TraceClock<'_>>,
+    labels: Option<&BTreeMap<String, String>>,
+    allow_needs: bool,
+) -> Result<TracedRound, TracedFailure> {
     let Answers { catalog, answers } = plugins;
-    analyze_in(
+    let mut merged_labels = crate::rules::labels_of(automation);
+    merged_labels.extend(crate::dsl::document::catalog_labels(catalog));
+    if let Some(extra) = labels {
+        merged_labels.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    let mut collector = TraceCollector::new(clock, merged_labels);
+    let pre_start = collector.begin_step();
+    if let Err(problems) = analyze_in(
         automation,
         Plugins {
             catalog,
             lenient: true,
         },
-    )
-    .map_err(|problems| Failure { problems })?;
-    check_members(automation, members)?;
-    check_members(automation, before)?;
+    ) {
+        let msg = problems.first().map_or_else(
+            || "automation has validation errors".to_owned(),
+            |p| p.message.clone(),
+        );
+        collector.finish_step(
+            pre_start,
+            StepRecord {
+                node_id: None,
+                kind: TraceStepKind::Trigger,
+                label: "Validation".to_owned(),
+                status: TraceStepStatus::Error,
+                branch: None,
+                input: None,
+                output: None,
+                error: Some(msg),
+                extra_plugin_us: 0,
+            },
+        );
+        let (steps, duration_us, truncated) = collector.into_parts();
+        return Err(TracedFailure {
+            failure: Failure { problems },
+            steps,
+            duration_us,
+            truncated,
+        });
+    }
+    if let Err(failure) =
+        check_members(automation, members).and_then(|()| check_members(automation, before))
+    {
+        let msg = failure
+            .problems
+            .first()
+            .map_or_else(|| failure.to_string(), |p| p.message.clone());
+        collector.finish_step(
+            pre_start,
+            StepRecord {
+                node_id: None,
+                kind: TraceStepKind::Trigger,
+                label: "List check".to_owned(),
+                status: TraceStepStatus::Error,
+                branch: None,
+                input: None,
+                output: None,
+                error: Some(msg),
+                extra_plugin_us: 0,
+            },
+        );
+        let (steps, duration_us, truncated) = collector.into_parts();
+        return Err(TracedFailure {
+            failure,
+            steps,
+            duration_us,
+            truncated,
+        });
+    }
     let lists = Lists { members, before };
     let (ran, stop) = engine::run_budget(|| {
         crate::plugins::with_answers(catalog, answers, || {
             if automation.rules.is_empty() {
-                run_checked(automation, stored, previous, &lists, fired, now, catalog)
+                run_checked(
+                    automation,
+                    stored,
+                    previous,
+                    &lists,
+                    fired,
+                    now,
+                    catalog,
+                    &mut collector,
+                )
             } else {
                 crate::rules::run_rules(
                     automation,
@@ -675,6 +917,7 @@ pub fn run_answered(
                     fired,
                     now,
                     catalog,
+                    &mut collector,
                 )
             }
         })
@@ -686,18 +929,102 @@ pub fn run_answered(
             .map_or(Part::Definition, |problem| problem.part)
     };
     match (stop, ran) {
-        (Some(Stop::Needs(call)), ran) => Ok(Round::Needs {
-            part: ran.err().as_ref().map_or(Part::Definition, part),
-            call,
+        (Some(Stop::Needs(call)), ran) if allow_needs => Ok(TracedRound {
+            round: Round::Needs {
+                part: ran.err().as_ref().map_or(Part::Definition, part),
+                call,
+            },
+            steps: Vec::new(),
+            duration_us: 0,
+            truncated: false,
         }),
-        (Some(Stop::Failed(why)), ran) => Err(Failure::one(
-            ran.err().as_ref().map_or(Part::Definition, part),
-            why,
-        )),
-        (None, ran) => ran.map(|outcome| Round::Done {
-            outcome,
-            made: answers.commands(catalog),
-        }),
+        (Some(Stop::Needs(call)), ran) => {
+            let message = format!(
+                "{}: a plugin is called only by the server, on a schedule or plugin trigger",
+                call.name()
+            );
+            let (mut steps, duration_us, truncated) = collector.into_parts();
+            crate::trace::annotate_needs_call_failure_steps(
+                &mut steps,
+                &call.name(),
+                &message,
+                duration_us,
+            );
+            Err(TracedFailure {
+                failure: Failure::one(ran.err().as_ref().map_or(Part::Definition, part), message),
+                steps,
+                duration_us,
+                truncated,
+            })
+        }
+        (Some(Stop::Failed(why)), ran) => {
+            if !collector.last_step_errored() {
+                let err_start = collector.begin_step();
+                collector.finish_step(
+                    err_start,
+                    StepRecord {
+                        node_id: None,
+                        kind: TraceStepKind::Call,
+                        label: "Plugin".to_owned(),
+                        status: TraceStepStatus::Error,
+                        branch: None,
+                        input: None,
+                        output: None,
+                        error: Some(why.clone()),
+                        extra_plugin_us: 0,
+                    },
+                );
+            }
+            let (steps, duration_us, truncated) = collector.into_parts();
+            Err(TracedFailure {
+                failure: Failure::one(ran.err().as_ref().map_or(Part::Definition, part), why),
+                steps,
+                duration_us,
+                truncated,
+            })
+        }
+        (None, Ok(outcome)) => {
+            let (steps, duration_us, truncated) = collector.into_parts();
+            Ok(TracedRound {
+                round: Round::Done {
+                    outcome,
+                    made: answers.commands(catalog),
+                },
+                steps,
+                duration_us,
+                truncated,
+            })
+        }
+        (None, Err(failure)) => {
+            if !collector.last_step_errored() {
+                let msg = failure
+                    .problems
+                    .first()
+                    .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                let err_start = collector.begin_step();
+                collector.finish_step(
+                    err_start,
+                    StepRecord {
+                        node_id: None,
+                        kind: TraceStepKind::Write,
+                        label: "Execution".to_owned(),
+                        status: TraceStepStatus::Error,
+                        branch: None,
+                        input: None,
+                        output: None,
+                        error: Some(msg),
+                        extra_plugin_us: 0,
+                    },
+                );
+            }
+            let (steps, duration_us, truncated) = collector.into_parts();
+            Err(TracedFailure {
+                failure,
+                steps,
+                duration_us,
+                truncated,
+            })
+        }
     }
 }
 
@@ -708,6 +1035,11 @@ struct Lists<'a> {
 }
 
 /// [`run_in`] once the automation and its members are known to be sound.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "executes legacy shape-1 automations with per-step tracing"
+)]
 fn run_checked(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
@@ -716,6 +1048,7 @@ fn run_checked(
     fired: &Fired,
     now: i64,
     catalog: &PluginCatalog,
+    collector: &mut TraceCollector<'_>,
 ) -> Result<Outcome, Failure> {
     let members = lists.members;
     // A property reads as its bare value; an object as a map of its fields,
@@ -778,6 +1111,33 @@ fn run_checked(
     };
     let mut bindings = Bindings::values(handles, now, &fired.script_value(), (old, old_type))
         .map_err(|error| Failure::one(Part::Definition, error))?;
+    // Re-anchor trace start right before execution so setup/compilation time
+    // does not leave a leading void before `steps[0]` (`FR-AUTO-289`).
+    collector.reset_start();
+    // Record trigger step for legacy shape-1 execution (`DR-0096`).
+    let trig_start = collector.begin_step();
+    let trig_label = match fired {
+        Fired::Changed { handle } => format!("When {handle} changes"),
+        Fired::Added { handle, .. } => format!("When {handle} gains items"),
+        Fired::Removed { handle, .. } => format!("When {handle} loses items"),
+        Fired::Schedule => "Schedule".to_owned(),
+        Fired::Plugin { trigger, .. } => format!("Plugin {trigger}"),
+        Fired::Rules { .. } => "Trigger".to_owned(),
+    };
+    collector.finish_step(
+        trig_start,
+        StepRecord {
+            node_id: None,
+            kind: TraceStepKind::Trigger,
+            label: trig_label,
+            status: TraceStepStatus::Ok,
+            branch: None,
+            input: None,
+            output: Some(fired.script_value()),
+            error: None,
+            extra_plugin_us: 0,
+        },
+    );
     // What runs is what the checker typed: a typed `sum` is given the zero
     // of its type (FR-AUTO-102).
     // A plugin call runs as the call the run answers (DR-0073).
@@ -797,17 +1157,101 @@ fn run_checked(
 
     for (index, condition) in automation.conditions.iter().enumerate() {
         let part = Part::Condition(index);
-        let compiled = compile(&bindings, &env, part, condition)?;
-        let value = engine::evaluate_value(&mut bindings, &compiled.ast)
-            .map_err(|error| Failure::one(part, compiled.error(&error)))?;
+        let start = collector.begin_step();
+        let label = condition.trim().to_owned();
+        crate::plugins::clear_step_calls();
+        let compiled = match compile(&bindings, &env, part, condition) {
+            Ok(c) => c,
+            Err(failure) => {
+                let msg = failure
+                    .problems
+                    .first()
+                    .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                collector.finish_step(
+                    start,
+                    StepRecord {
+                        node_id: None,
+                        kind: TraceStepKind::Condition,
+                        label,
+                        status: TraceStepStatus::Error,
+                        branch: None,
+                        input: None,
+                        output: None,
+                        error: Some(msg),
+                        extra_plugin_us: 0,
+                    },
+                );
+                return Err(failure);
+            }
+        };
+        let evaluated = engine::evaluate_value(&mut bindings, &compiled.ast)
+            .map_err(|error| compiled.error(&error));
+        let calls = crate::plugins::take_step_calls();
+        let plugin_us = calls
+            .iter()
+            .map(|c| c.duration_us)
+            .fold(0_u64, u64::saturating_add);
+        let value = match evaluated {
+            Ok(val) => val,
+            Err(error) => {
+                collector.finish_step(
+                    start,
+                    StepRecord {
+                        node_id: None,
+                        kind: TraceStepKind::Condition,
+                        label,
+                        status: TraceStepStatus::Error,
+                        branch: None,
+                        input: None,
+                        output: None,
+                        error: Some(error.clone()),
+                        extra_plugin_us: plugin_us,
+                    },
+                );
+                return Err(Failure::one(part, error));
+            }
+        };
         // FR-AUTO-011: a number that is not finite fails the run.
         if value.as_float().is_ok_and(|number| !number.is_finite()) {
+            collector.finish_step(
+                start,
+                StepRecord {
+                    node_id: None,
+                    kind: TraceStepKind::Condition,
+                    label,
+                    status: TraceStepStatus::Error,
+                    branch: None,
+                    input: None,
+                    output: Some(dynamic_preview(&value)),
+                    error: Some("is not a finite number".to_owned()),
+                    extra_plugin_us: plugin_us,
+                },
+            );
             return Err(Failure::one(part, "is not a finite number"));
         }
+        let held = crate::dsl::truthy(&value);
+        collector.finish_step(
+            start,
+            StepRecord {
+                node_id: None,
+                kind: TraceStepKind::Condition,
+                label,
+                status: TraceStepStatus::Ok,
+                branch: Some(if held {
+                    TraceBranch::True
+                } else {
+                    TraceBranch::False
+                }),
+                input: None,
+                output: Some(Value::Bool(held)),
+                error: None,
+                extra_plugin_us: plugin_us,
+            },
+        );
         // FR-AUTO-189, FR-AUTO-191: any value is read as true or false at
         // the root, Rhai the checker does not read and `to_run` cannot
         // rewrite too.
-        if !crate::dsl::truthy(&value) {
+        if !held {
             return Ok(Outcome::Skipped { condition: index });
         }
     }
@@ -820,25 +1264,147 @@ fn run_checked(
         let part = Part::Action(index);
         match action {
             Action::Set { handle, value } | Action::Append { handle, value } => {
-                let compiled = compile(&bindings, &env, part, value)?;
-                let value = engine::evaluate(&mut bindings, &compiled.ast)
-                    .map_err(|error| Failure::one(part, compiled.error(&error)))?;
+                let append = matches!(action, Action::Append { .. });
+                let kind = if append {
+                    TraceStepKind::Append
+                } else {
+                    TraceStepKind::Set
+                };
+                let label = if append {
+                    format!("Append to {handle}")
+                } else {
+                    format!("Set {handle}")
+                };
+                let start = collector.begin_step();
+                crate::plugins::clear_step_calls();
+                let compiled = match compile(&bindings, &env, part, value) {
+                    Ok(c) => c,
+                    Err(failure) => {
+                        let msg = failure
+                            .problems
+                            .first()
+                            .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id: None,
+                                kind,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: None,
+                                output: None,
+                                error: Some(msg),
+                                extra_plugin_us: 0,
+                            },
+                        );
+                        return Err(failure);
+                    }
+                };
+                let evaluated = engine::evaluate(&mut bindings, &compiled.ast)
+                    .map_err(|error| compiled.error(&error));
+                let calls = crate::plugins::take_step_calls();
+                let plugin_us = calls
+                    .iter()
+                    .map(|c| c.duration_us)
+                    .fold(0_u64, u64::saturating_add);
+                let value = match evaluated {
+                    Ok(val) => val,
+                    Err(error) => {
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id: None,
+                                kind,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: None,
+                                output: None,
+                                error: Some(error.clone()),
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        return Err(Failure::one(part, error));
+                    }
+                };
                 let Some(slot) = automation.slot_at(handle) else {
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id: None,
+                            kind,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: None,
+                            output: Some(value),
+                            error: Some("names no value".to_owned()),
+                            extra_plugin_us: plugin_us,
+                        },
+                    );
                     return Err(Failure::one(part, "names no value"));
                 };
+                let step_index = collector.finish_step(
+                    start,
+                    StepRecord {
+                        node_id: None,
+                        kind,
+                        label,
+                        status: TraceStepStatus::Ok,
+                        branch: None,
+                        input: None,
+                        output: Some(json!({ "target": handle, "value": &value })),
+                        error: None,
+                        extra_plugin_us: plugin_us,
+                    },
+                );
                 planned.push(Planned {
                     part,
                     target: PlannedTarget::Slot(slot),
-                    append: matches!(action, Action::Append { .. }),
+                    append,
                     value,
+                    step_index,
                 });
             }
             Action::ForEach { list, item, then } => {
+                let start = collector.begin_step();
                 let fail = |error: String| Failure::one(part, error);
-                let root = crate::dsl::filtered_list(list)
-                    .ok_or_else(|| fail("goes through no list".to_owned()))?;
+                let Some(root) = crate::dsl::filtered_list(list) else {
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id: None,
+                            kind: TraceStepKind::ForEach,
+                            label: "For each".to_owned(),
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: None,
+                            output: None,
+                            error: Some("goes through no list".to_owned()),
+                            extra_plugin_us: 0,
+                        },
+                    );
+                    return Err(fail("goes through no list".to_owned()));
+                };
+                let label = format!("For each in {root}");
                 let Some(Handle::List { fields, .. }) = automation.context.get(&root) else {
-                    return Err(fail(format!("'{root}' is no list")));
+                    let msg = format!("'{root}' is no list");
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id: None,
+                            kind: TraceStepKind::ForEach,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: None,
+                            output: None,
+                            error: Some(msg.clone()),
+                            extra_plugin_us: 0,
+                        },
+                    );
+                    return Err(fail(msg));
                 };
                 let item_type = crate::dsl::Type::Record {
                     fields: fields
@@ -849,21 +1415,72 @@ fn run_checked(
                 let list_type = crate::dsl::Type::List {
                     item: Some(Box::new(item_type.clone())),
                 };
-                let kept = compile(&bindings, &env, part, list)?;
+                let kept = match compile(&bindings, &env, part, list) {
+                    Ok(compiled) => compiled,
+                    Err(failure) => {
+                        let msg = failure
+                            .problems
+                            .first()
+                            .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id: None,
+                                kind: TraceStepKind::ForEach,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: Some(json!({ "list": root })),
+                                output: None,
+                                error: Some(msg),
+                                extra_plugin_us: 0,
+                            },
+                        );
+                        return Err(failure);
+                    }
+                };
                 let mut item_env = env.clone();
                 item_env.insert(item.clone(), item_type.clone());
-                let asts = bindings.with_name(item, |bindings| {
+                let asts = match bindings.with_name(item, |bindings| {
                     then.iter()
                         .map(|inner| {
                             compile(bindings, &item_env, part, inner.value().unwrap_or_default())
                         })
                         .collect::<Result<Vec<_>, _>>()
-                })?;
-                for (number, member) in members.get(&root).into_iter().flatten().enumerate() {
+                }) {
+                    Ok(compiled) => compiled,
+                    Err(failure) => {
+                        let msg = failure
+                            .problems
+                            .first()
+                            .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id: None,
+                                kind: TraceStepKind::ForEach,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: Some(json!({ "list": root })),
+                                output: None,
+                                error: Some(msg),
+                                extra_plugin_us: 0,
+                            },
+                        );
+                        return Err(failure);
+                    }
+                };
+                let list_members = members.get(&root).map_or(&[][..], Vec::as_slice);
+                let item_count = list_members.len();
+                let mut matched_count: usize = 0;
+                let mut write_count: usize = 0;
+                let mut loop_plugin_us: u64 = 0;
+                let planned_start = planned.len();
+                for (number, member) in list_members.iter().enumerate() {
                     let at = |error: String| fail(format!("item {}: {error}", number + 1));
                     let entry = object(member, &read_member);
-                    // The list narrowed to this item: kept when what
-                    // `filter` keeps of it is not empty.
+                    crate::plugins::clear_step_calls();
                     let narrowed = bindings
                         .with(
                             &root,
@@ -871,52 +1488,234 @@ fn run_checked(
                             &list_type,
                             |bindings| kept.evaluate(bindings),
                         )
-                        .map_err(at)?;
+                        .map_err(at);
+                    let calls = crate::plugins::take_step_calls();
+                    loop_plugin_us = loop_plugin_us.saturating_add(
+                        calls
+                            .iter()
+                            .map(|c| c.duration_us)
+                            .fold(0_u64, u64::saturating_add),
+                    );
+                    let narrowed = match narrowed {
+                        Ok(val) => val,
+                        Err(failure) => {
+                            let msg = failure
+                                .problems
+                                .first()
+                                .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                            collector.finish_step(
+                                start,
+                                StepRecord {
+                                    node_id: None,
+                                    kind: TraceStepKind::ForEach,
+                                    label,
+                                    status: TraceStepStatus::Error,
+                                    branch: None,
+                                    input: Some(json!({ "list": root, "item_count": item_count })),
+                                    output: None,
+                                    error: Some(msg),
+                                    extra_plugin_us: loop_plugin_us,
+                                },
+                            );
+                            return Err(failure);
+                        }
+                    };
                     if !matches!(&narrowed, Value::Array(items) if !items.is_empty()) {
                         continue;
                     }
+                    matched_count += 1;
+                    crate::plugins::clear_step_calls();
                     let values = bindings
                         .with(item, &entry, &item_type, |bindings| {
                             asts.iter()
                                 .map(|compiled| compiled.evaluate(bindings))
                                 .collect::<Result<Vec<_>, _>>()
                         })
-                        .map_err(at)?;
+                        .map_err(at);
+                    let calls = crate::plugins::take_step_calls();
+                    loop_plugin_us = loop_plugin_us.saturating_add(
+                        calls
+                            .iter()
+                            .map(|c| c.duration_us)
+                            .fold(0_u64, u64::saturating_add),
+                    );
+                    let values = match values {
+                        Ok(val) => val,
+                        Err(failure) => {
+                            let msg = failure
+                                .problems
+                                .first()
+                                .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                            collector.finish_step(
+                                start,
+                                StepRecord {
+                                    node_id: None,
+                                    kind: TraceStepKind::ForEach,
+                                    label,
+                                    status: TraceStepStatus::Error,
+                                    branch: None,
+                                    input: Some(json!({ "list": root, "item_count": item_count })),
+                                    output: None,
+                                    error: Some(msg),
+                                    extra_plugin_us: loop_plugin_us,
+                                },
+                            );
+                            return Err(failure);
+                        }
+                    };
                     for (inner, value) in then.iter().zip(values) {
                         let handle = inner.handle().unwrap_or_default();
-                        let slot = match split_path(handle) {
+                        let Some(slot) = (match split_path(handle) {
                             (name, Some(field)) if name == item => member.get(field).cloned(),
                             _ => automation.slot_at(handle),
-                        }
-                        .ok_or_else(|| at(format!("'{handle}' names no value")))?;
+                        }) else {
+                            let failure = at(format!("'{handle}' names no value"));
+                            let msg = failure
+                                .problems
+                                .first()
+                                .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                            collector.finish_step(
+                                start,
+                                StepRecord {
+                                    node_id: None,
+                                    kind: TraceStepKind::ForEach,
+                                    label,
+                                    status: TraceStepStatus::Error,
+                                    branch: None,
+                                    input: Some(json!({ "list": root, "item_count": item_count })),
+                                    output: None,
+                                    error: Some(msg),
+                                    extra_plugin_us: loop_plugin_us,
+                                },
+                            );
+                            return Err(failure);
+                        };
+                        write_count += 1;
                         planned.push(Planned {
                             part,
                             target: PlannedTarget::Slot(slot),
                             append: matches!(inner, Action::Append { .. }),
                             value,
+                            step_index: None,
                         });
                     }
+                }
+                let step_index = collector.finish_step(
+                    start,
+                    StepRecord {
+                        node_id: None,
+                        kind: TraceStepKind::ForEach,
+                        label,
+                        status: TraceStepStatus::Ok,
+                        branch: None,
+                        input: Some(json!({ "list": root, "item_count": item_count })),
+                        output: Some(json!({
+                            "matched_count": matched_count,
+                            "write_count": write_count,
+                        })),
+                        error: None,
+                        extra_plugin_us: loop_plugin_us,
+                    },
+                );
+                for entry in &mut planned[planned_start..] {
+                    entry.step_index = step_index;
                 }
             }
             // FR-AUTO-132 (DR-0073): the command is made once its turn
             // comes; the actions after it read its answer by its name.
             Action::Call { value, name } => {
-                let compiled = compile(&bindings, &env, part, value)?;
-                let answer = crate::plugins::in_call_action(|| {
+                let start = collector.begin_step();
+                crate::plugins::clear_step_calls();
+                let compiled = match compile(&bindings, &env, part, value) {
+                    Ok(compiled) => compiled,
+                    Err(failure) => {
+                        let msg = failure
+                            .problems
+                            .first()
+                            .map_or_else(|| failure.to_string(), |p| p.message.clone());
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id: None,
+                                kind: TraceStepKind::Call,
+                                label: value.trim().to_owned(),
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: None,
+                                output: None,
+                                error: Some(msg),
+                                extra_plugin_us: 0,
+                            },
+                        );
+                        return Err(failure);
+                    }
+                };
+                let evaluated = crate::plugins::in_call_action(|| {
                     engine::evaluate_value(&mut bindings, &compiled.ast)
                 })
-                .map_err(|error| Failure::one(part, compiled.error(&error)))?;
-                if let Some(name) = name {
-                    let ty = crate::dsl::typed_with(value, &env, catalog);
-                    bindings.bind(name, answer);
-                    env.insert(name.clone(), ty);
+                .map_err(|error| compiled.error(&error));
+                let calls = crate::plugins::take_step_calls();
+                let plugin_us = calls
+                    .iter()
+                    .map(|c| c.duration_us)
+                    .fold(0_u64, u64::saturating_add);
+                let label = calls
+                    .first()
+                    .map_or_else(|| value.trim().to_owned(), |c| c.display_name.clone());
+                let step_input = calls
+                    .first()
+                    .filter(|c| !c.params.is_empty())
+                    .map(|c| Value::Object(c.params.clone().into_iter().collect()));
+                match evaluated {
+                    Err(error) => {
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id: None,
+                                kind: TraceStepKind::Call,
+                                label,
+                                status: TraceStepStatus::Error,
+                                branch: None,
+                                input: step_input,
+                                output: None,
+                                error: Some(error.clone()),
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        return Err(Failure::one(part, error));
+                    }
+                    Ok(answer) => {
+                        let output_preview = calls
+                            .first()
+                            .and_then(|c| c.output.clone())
+                            .unwrap_or_else(|| dynamic_preview(&answer));
+                        collector.finish_step(
+                            start,
+                            StepRecord {
+                                node_id: None,
+                                kind: TraceStepKind::Call,
+                                label,
+                                status: TraceStepStatus::Ok,
+                                branch: None,
+                                input: step_input,
+                                output: Some(output_preview),
+                                error: None,
+                                extra_plugin_us: plugin_us,
+                            },
+                        );
+                        if let Some(name) = name {
+                            let ty = crate::dsl::typed_with(value, &env, catalog);
+                            bindings.bind(name, answer);
+                            env.insert(name.clone(), ty);
+                        }
+                    }
                 }
             }
         }
     }
 
     let mut combined = Combined::default();
-    combine(automation, stored, planned, &mut combined)?;
+    combine(automation, stored, planned, &mut combined, Some(collector))?;
     Ok(Outcome::Ran {
         writes: combined.writes(None, None),
     })
@@ -1024,11 +1823,16 @@ impl Combined {
 /// on each other, so the second append to a list adds to what the first
 /// left. Gives the values written, whole, and the index range of checklist
 /// entries appended by this batch.
+#[expect(
+    clippy::too_many_lines,
+    reason = "validates and merges every PlannedTarget variant"
+)]
 pub(crate) fn combine(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
     planned: Vec<Planned>,
     combined: &mut Combined,
+    mut collector: Option<&mut TraceCollector<'_>>,
 ) -> Result<(BTreeSet<Location>, std::ops::Range<usize>), Failure> {
     let mut touched = BTreeSet::new();
     let entry_start = combined.appended_entries.len();
@@ -1037,25 +1841,50 @@ pub(crate) fn combine(
         target,
         append,
         value,
+        step_index,
     } in planned
     {
+        let mut record_err = |msg: &str| {
+            if let Some(collector) = collector.as_deref_mut() {
+                if let Some(idx) = step_index {
+                    collector.mark_step_error(idx, msg);
+                } else {
+                    let start = collector.begin_step();
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id: None,
+                            kind: TraceStepKind::Write,
+                            label: "Write".to_owned(),
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: None,
+                            output: None,
+                            error: Some(msg.to_owned()),
+                            extra_plugin_us: 0,
+                        },
+                    );
+                }
+            }
+        };
         let slot = match target {
             PlannedTarget::ChecklistEntry { block, location } => {
                 if combined.appended_entries.len() >= MAX_MEMBERS {
-                    return Err(Failure::one(
-                        part,
-                        format!(
-                            "'{}' cannot add more than {MAX_MEMBERS} entries in one run",
-                            automation.location_label(&location)
-                        ),
-                    ));
+                    let msg = format!(
+                        "'{}' cannot add more than {MAX_MEMBERS} entries in one run",
+                        automation.location_label(&location)
+                    );
+                    record_err(&msg);
+                    return Err(Failure::one(part, msg));
                 }
-                let entry = validate_checklist_entry(value).map_err(|error| {
-                    Failure::one(
-                        part,
-                        format!("'{}' {error}", automation.location_label(&location)),
-                    )
-                })?;
+                let entry = match validate_checklist_entry(value) {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        let msg = format!("'{}' {error}", automation.location_label(&location));
+                        record_err(&msg);
+                        return Err(Failure::one(part, msg));
+                    }
+                };
                 combined.appended_entries.push(Write {
                     document: None,
                     block: Some(block),
@@ -1072,32 +1901,32 @@ pub(crate) fn combine(
                     Value::Array(items) => items,
                     Value::Null => Vec::new(),
                     _ => {
-                        return Err(Failure::one(
-                            part,
-                            format!(
-                                "'{}' needs a list of checklist entries ({{ label, checked }})",
-                                automation.location_label(&location)
-                            ),
-                        ));
+                        let msg = format!(
+                            "'{}' needs a list of checklist entries ({{ label, checked }})",
+                            automation.location_label(&location)
+                        );
+                        record_err(&msg);
+                        return Err(Failure::one(part, msg));
                     }
                 };
                 if raw_items.len() > MAX_MEMBERS {
-                    return Err(Failure::one(
-                        part,
-                        format!(
-                            "'{}' cannot hold more than {MAX_MEMBERS} entries",
-                            automation.location_label(&location)
-                        ),
-                    ));
+                    let msg = format!(
+                        "'{}' cannot hold more than {MAX_MEMBERS} entries",
+                        automation.location_label(&location)
+                    );
+                    record_err(&msg);
+                    return Err(Failure::one(part, msg));
                 }
                 let mut entries = Vec::with_capacity(raw_items.len());
                 for item in raw_items {
-                    entries.push(validate_checklist_entry(item).map_err(|error| {
-                        Failure::one(
-                            part,
-                            format!("'{}' {error}", automation.location_label(&location)),
-                        )
-                    })?);
+                    match validate_checklist_entry(item) {
+                        Ok(entry) => entries.push(entry),
+                        Err(error) => {
+                            let msg = format!("'{}' {error}", automation.location_label(&location));
+                            record_err(&msg);
+                            return Err(Failure::one(part, msg));
+                        }
+                    }
                 }
                 combined.appended_entries.push(Write {
                     document: None,
@@ -1119,32 +1948,32 @@ pub(crate) fn combine(
                     Value::Array(items) => items,
                     Value::Null => Vec::new(),
                     _ => {
-                        return Err(Failure::one(
-                            part,
-                            format!(
-                                "'{}' needs a list of table rows",
-                                automation.location_label(&location)
-                            ),
-                        ));
+                        let msg = format!(
+                            "'{}' needs a list of table rows",
+                            automation.location_label(&location)
+                        );
+                        record_err(&msg);
+                        return Err(Failure::one(part, msg));
                     }
                 };
                 if raw_items.len() > MAX_MEMBERS {
-                    return Err(Failure::one(
-                        part,
-                        format!(
-                            "'{}' cannot hold more than {MAX_MEMBERS} rows",
-                            automation.location_label(&location)
-                        ),
-                    ));
+                    let msg = format!(
+                        "'{}' cannot hold more than {MAX_MEMBERS} rows",
+                        automation.location_label(&location)
+                    );
+                    record_err(&msg);
+                    return Err(Failure::one(part, msg));
                 }
                 let mut rows = Vec::with_capacity(raw_items.len());
                 for item in raw_items {
-                    rows.push(validate_table_row(item, &fields).map_err(|error| {
-                        Failure::one(
-                            part,
-                            format!("'{}' {error}", automation.location_label(&location)),
-                        )
-                    })?);
+                    match validate_table_row(item, &fields) {
+                        Ok(row) => rows.push(row),
+                        Err(error) => {
+                            let msg = format!("'{}' {error}", automation.location_label(&location));
+                            record_err(&msg);
+                            return Err(Failure::one(part, msg));
+                        }
+                    }
                 }
                 combined.appended_entries.push(Write {
                     document: None,
@@ -1199,10 +2028,9 @@ pub(crate) fn combine(
         }
         .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
         .map_err(|error| {
-            Failure::one(
-                part,
-                format!("'{}' {error}", automation.location_label(&location)),
-            )
+            let msg = format!("'{}' {error}", automation.location_label(&location));
+            record_err(&msg);
+            Failure::one(part, msg)
         })?;
         if combined.ordered.insert(whole.clone()) {
             combined.order.push(whole.clone());

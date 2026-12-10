@@ -1,42 +1,51 @@
 # Document automations Specification
 
-Status: accepted (2026-12-09)
+Status: accepted (2026-12-10)
 
 Scope: automations a document holds: WHEN a trigger fires, IF every
 condition holds, THEN write. What an automation is and how it is stored,
 what can be known of it without running it, how a member's device runs the
 ones its own changes trigger (offline too), how the server runs scheduled
-ones, the variables an automation may use (a page's properties, its
+and plugin-triggered ones, the CRDT-projected execution trace ledger and
+last-run status, the variables an automation may use (a page's properties, its
 tables' cells and rows, its checklists' entries), the typed expression
-language of its conditions and values, and the page and editor where
-members build them. A proof of concept.
+language of its conditions and values, and the page, visual editor, and
+execution timeline where members build and inspect them. A proof of concept.
 
-Implemented by: `crates/planrs-automation/` (`src/dsl/`, `src/dsl/{check,document,times}/`, `src/rules.rs`, `src/rules/{check,exec,rewrite}.rs`, `src/model.rs`, `src/model/{flow,rules_storage}.rs`), `crates/planrs-crdt/src/automations.rs` (the register,
-the device's runs, the scheduled run), `crates/planrs-wasm/src/{automations,expression}.rs`, the server's projection, scheduler,
-and status endpoint (`src/controller/automations.rs`, `src/services/planning.rs`,
+Implemented by: `crates/planrs-automation/` (`src/dsl/`, `src/dsl/{check,document,times}/`, `src/rules.rs`, `src/rules/{check,exec,rewrite}.rs`, `src/model.rs`, `src/model/{flow,rules_storage}.rs`, `src/trace.rs`), `crates/planrs-crdt/src/{automations,traces}.rs` (the register,
+the device's runs, the scheduled run, `map:automation-traces` ledger & projection), `crates/planrs-wasm/src/{crdt,automations,expression}.rs`, the server's projection, scheduler,
+status endpoint, and plugin runner (`src/controller/automations.rs`, `src/services/{planning,plugins}.rs`,
+`src/adapters/{document_cache.rs,postgres/documents.rs,memory/documents.rs}`,
 `migrations/202612030003_document_automations.sql`), and
 `web/src/lib/models/automations/` (`automations.ts`, `automationTypes.ts`,
-`automationDraft.ts`, `automationSchedule.ts`, `valueTree.ts`, `flowCatalog.ts`,
-`flowGraph.ts` + submodules, `flowLayout.ts` / `flowGeometry.ts` /
+`automationTraces.ts`, `automationDraft.ts`, `automationSchedule.ts`,
+`valueTree.ts`, `flowCatalog.ts`, `flowGraph.ts` + submodules,
+`flowTraceOverlay.ts`, `flowLayout.ts` / `flowGeometry.ts` /
 `flowAutoLayout.ts`, `flowCompile.ts` / `flowCompileCodec.ts` /
 `flowDagCompiler.ts`, `flowDecompile.ts` / `flowDecompileCodec.ts` /
 `flowLegacyHydrator.ts` / `flowSlotDecoder.ts`, `rulesDraft.ts`,
 `expressionDocument.ts`, `expressionValues.ts`),
 `web/src/lib/app/automations/` (`automations.svelte.ts`, `automationRuns.ts`,
 `automationValues.ts`, `automationRunner.ts`, `automationHandles.ts`),
+`web/src/lib/collab/deepClone.ts`,
 `web/src/lib/api/automationReports.ts`,
-`web/src/lib/components/app/automations/` (including `flow/` —
+`web/src/lib/components/page/PageMeta.svelte`,
+`web/src/lib/components/app/PageView.svelte`,
+`web/src/styles/page.css`,
+`web/src/lib/components/app/automations/` (`AutomationsPage.svelte`,
+`AutomationEditor.svelte`, and `flow/` —
 `AutomationFlowEditor.svelte`, `flowUndoHistory.svelte.ts`,
-`flowGraphActions.ts`, `FlowCanvas.svelte`, `flowCanvasGestures.ts`,
-`flowCanvasPresentation.ts`, `FlowToolbar.svelte`,
+`flowGraphActions.ts`, `FlowCanvas.svelte`, `FlowEdgeSvg.svelte`,
+`flowCanvasGestures.ts`, `flowCanvasPresentation.ts`, `FlowToolbar.svelte`,
 `FlowValuePickerPopover.svelte`, `FlowNodeCard.svelte`, `FlowPort.svelte`,
+`FlowTracePanel.svelte`, `FlowTraceStepDetail.svelte`,
 `flowCardTypes.ts`, `TransformNodeForm.svelte` + per-category subforms
 `Transform{List,Object,Math,Text,Date,Plugin,Conditional}Form.svelte`,
 `TransformWiredPortPill.svelte`, `transformFormHelpers.ts`,
 `ValueSourceNodeForm.svelte`, `TemplatePillInput.svelte`,
 `templateRichEditor.ts`),
 `web/src/styles/automation-flow.css` (barrel importing
-`web/src/styles/automation-flow/{canvas,edges,nodes,inspector}.css`),
+`web/src/styles/automation-flow/{canvas,edges,nodes,inspector,trace}.css`),
 and `web/src/lib/editor/userMentionNode.ts` (the expression field's
 document and mention, DR-0069), and, for what the picker draws, a
 view's block preview (`web/src/lib/components/app/view/ViewBlockPreview.svelte`,
@@ -75,7 +84,11 @@ expressions would be stored as documents of planrs's own expression
 format, Rhai text beside nodes for values and users, from which the Rhai
 to run is generated with a map of where each part came from, is
 [DR-0074](../../docs/design/0074-automation-expressions-are-documents.md)
-(proposed).
+(proposed). Why each automation keeps a CRDT-projected ledger of its 10
+most recent executions (client and server) with last-run timestamp and error
+projection, per-block timing and input/output traces, and taken-path
+visualization on the flow canvas is
+[DR-0096](../../docs/design/0096-automation-trace-ledger.md).
 
 ## Actors
 
@@ -189,6 +202,9 @@ to run is generated with a map of where each part came from, is
   *Changed with DR-0071's package L1 (`FR-AUTO-189`): a condition that is
   not `true` or `false` no longer fails a run; a condition reads any
   value.*
+  *Amended by DR-0096 (`FR-AUTO-286`, `FR-AUTO-287`): a failed run still
+  writes no document content (properties, blocks, or labels), while
+  recording its failed execution trace in the automation's trace ledger.*
 - **FR-AUTO-012** When a device receives an update from another device or
   from the server, the system shall run no automation for it on the
   receiving device.
@@ -2444,6 +2460,74 @@ by their installation's immutable UUID (`DR-0095`).
   and report a clear missing-plugin diagnostic at the reference node during
   checking without exposing raw internal identifiers (`v_plugin_…`).
 
+### Execution trace ledger, last-run projection, and timeline visualization (DR-0096)
+
+- **FR-AUTO-284** (DR-0096) The system shall maintain and project from each
+  document's CRDT a trace ledger of up to the 10 most recent executions for
+  each automation, ordered newest first, so run history syncs across devices
+  and remains inspectable offline; concurrent runs executed on different
+  devices and on the server shall merge without overwriting one another, and
+  recording a new run past 10 shall prune the oldest entries so at most 10
+  recent executions remain projected per automation.
+- **FR-AUTO-285** (DR-0096) When an automation is removed from a document, the
+  system shall remove its trace ledger entries from that document; when a
+  document is cloned, the system shall start the cloned document with an empty
+  automation trace ledger.
+- **FR-AUTO-286** (DR-0096) When a member's device runs an automation triggered
+  by a change (whether using only the page or other documents, online or
+  offline, and whether the run succeeded, skipped, or failed), the system shall
+  record its execution trace in the owning document's trace ledger (carried in
+  the same document update as the triggering change for page-only runs, and
+  sent as an update to the owning document for cross-document runs); a run
+  aborted because a newer trigger superseded it (`FR-AUTO-274`) shall record
+  no trace.
+- **FR-AUTO-287** (DR-0096) When the server runs a scheduled or
+  plugin-triggered automation whose author is authorized to write the document,
+  the system shall record its execution trace in the document's trace ledger
+  and relay the update to subscribers—including when the run skipped, changed
+  no values, or failed (at an expression, plugin call, write, or caught
+  defect); when the author may no longer write the document (`FR-AUTO-022`),
+  or when a run is aborted as superseded (`FR-AUTO-274`), the server shall
+  write nothing to the document's trace ledger.
+- **FR-AUTO-288** (DR-0096) Clients shall project from each automation's CRDT
+  trace ledger when it was last run and whether its last run errored, updating
+  live without reload as local or remote trace updates arrive, and displaying
+  each automation's last-run time and error indicator in the page's automations
+  list, an error indicator on the page's Automations action button when any
+  automation's last run errored, and the last-run status in the automation editor
+  header (while continuing to show server schedule next-run times and
+  authorization errors when present).
+- **FR-AUTO-289** (DR-0096) Each recorded execution trace shall capture its
+  origin (client or server), trigger kind, overall outcome (ran, skipped, or
+  failed), start timestamp, total duration, error message when failed, and an
+  ordered timeline of every executed block (triggers, conditions, logic gates,
+  transforms, plugin queries, list map and filter blocks, writes, plugin
+  commands, loops, and branches) with each block's kind, display label, status,
+  branch taken when applicable, start offset relative to the run start,
+  duration (incorporating measured external plugin call durations across
+  multi-round executions), input values, output value, and error message,
+  without exposing internal bindings or metadata in the user-visible Rhai
+  listing (`FR-AUTO-008`) and while continuing to trace stored automations that
+  predate visual block metadata.
+- **FR-AUTO-290** (DR-0096) When a member selects a recorded execution from an
+  automation's trace ledger in the visual flow editor, the system shall
+  highlight the visited blocks and taken paths on the canvas (distinguishing
+  succeeded and failed paths and showing per-block status and duration), dim
+  untaken branches and unvisited blocks, synchronize block selection
+  bidirectionally between the timeline and the canvas (opening nested list
+  sub-canvases when needed), and display a clear notice when the flow graph
+  has changed since that run without preventing inspection of the recorded
+  steps.
+- **FR-AUTO-291** (DR-0096) The visual flow editor shall provide a collapsible,
+  resizable bottom dock housing a **Runs & Timeline** panel alongside **Rhai &
+  Diagnostics**, displaying a selector of up to the 10 most recent runs (with
+  status, origin, relative and exact timestamp, and total duration), a
+  chronological block-by-block timeline waterfall (proportional start offset
+  and duration bars with block kind, display label, and outcome or branch),
+  and a detail inspector presenting the selected block's formatted input,
+  output, and error payload; the legacy automation editor shall display a
+  compact collapsible history of recent runs when traces exist.
+
 ## Non-functional requirements
 
 - **NFR-AUTO-001** The server shall look for due automations every
@@ -2456,6 +2540,18 @@ by their installation's immutable UUID (`DR-0095`).
   of it shall end with a result or a stated error, and a defect that would
   stop the server shall instead fail that one automation, leaving its
   document as it was.
+- **NFR-AUTO-003** (DR-0096) Every recorded execution trace shall be strictly
+  bounded in step count (at most 128 steps), value preview nesting depth,
+  collection length, string length, and total serialized size (at most 32 KiB,
+  marking truncated traces explicitly), using only values safely representable
+  across Rust and JavaScript; readers shall skip malformed or unrecognized
+  trace entries tolerantly so damaged trace data never prevents opening a
+  document or running its automations.
+- **NFR-AUTO-004** (DR-0096) Recording, merging, or pruning execution trace
+  entries in a document shall never trigger any automation (`FR-AUTO-013`),
+  never register member mentions (`FR-COLLAB-032`), never re-project scheduled
+  automation definitions or alter automation authorship (`FR-AUTO-021`), and
+  never force full structural document snapshot validation on the server.
 
 ## Out of scope
 
@@ -2464,10 +2560,49 @@ by their installation's immutable UUID (`DR-0095`).
 - Running an automation that uses other documents on a device that does
   not have its page open, online-only actions other than plugin calls
   on a schedule (`FR-AUTO-130`–`FR-AUTO-138`; web requests,
-  notifications), cron expressions and time zones, and a run history beyond
-  the last server run.
+  notifications), and cron expressions and time zones.
 
 ## Acceptance criteria
+
+- `FR-AUTO-284`–`FR-AUTO-291`, `NFR-AUTO-003`–`NFR-AUTO-004` (DR-0096) —
+  `crates/planrs-automation/src/tests/traces.rs` (and `src/tests/plugins.rs`)
+  covering the trace collector, `RuleAction::Let`, short-circuit boolean
+  `ConditionExpr` trees, multi-round `PluginAnswers` latency waterfall,
+  clean `listing.rs` substitution, payload truncation, and legacy shape-1 /
+  non-flow shape-2 fallback;
+  `crates/planrs-crdt/src/tests/traces.rs` and
+  `crates/planrs-crdt/src/tests/automations.rs` covering
+  `map:automation-traces` 10-run retention and pruning, concurrent offline
+  client/server merge without LWW loss, `last_run_at`/`last_run_errored`
+  projection, cleanup on `remove_automation`, stripping on clone, exclusion
+  from `mentioned_members()`, `structure_changed`, `automations_changed`, and
+  `tracked`, and tolerant reading of malformed trace entries;
+  `src/adapters/document_cache/tests.rs`,
+  `src/controller/automations_tests.rs`, and
+  `tests/postgres_repository/automations_mentions.rs` verifying server
+  scheduled and plugin-triggered traces (ran, skipped, no-op, multi-round
+  plugin call measured latencies, authorized out-of-CRDT and guarded-write
+  failures, `FR-AUTO-022` unauthorized author writing nothing, `FR-AUTO-274`
+  aborted runs writing nothing, clone stripping, orphan rejection, and
+  WebSocket relay); `web/src/lib/models/automations/` compiler and trace tests
+  (`flowTraceOverlay.test.ts`, `flowRoundTrip.test.ts`, `rulesDraft.test.ts`,
+  `flowGraph.test.ts`, `automations.test.ts`),
+  `web/src/lib/app/automations/automationRunner.test.ts` and
+  `automations.svelte.test.ts` (own-page + cross-doc client traces, offline
+  recording, reactive last-run projection),
+  `web/src/lib/collab/deepClone.test.ts` (trace stripping on local clone),
+  `web/src/lib/components/page/PageBlocks.test.ts`,
+  `web/src/lib/components/app/automations/AutomationsPage.test.ts`,
+  `flow/FlowTracePanel.test.ts`, `flow/AutomationFlowEditor.test.ts`,
+  `flow/AutomationFlowEditor.usability.test.ts`, `flow/FlowCanvas.test.ts`,
+  and `flow/FlowCanvas.browser.test.ts`
+  (list/page-header/editor last-run and error indicators, collapsible/resizable
+  `Runs & Timeline` dock, 10-run selector, Gantt waterfall, I/O & error
+  inspector, canvas taken-path highlighting, untaken-branch dimming,
+  bidirectional selection, 0px port drift, and stale-graph notice); plus wire
+  v8 verification (`make wire-check`, `web/src/lib/api/wire.test.ts`,
+  `web/src/lib/editor/schemaFingerprint.test.ts`) and a live running-app
+  browser check across light/dark themes and desktop/mobile viewports.
 
 - `FR-AUTO-130`–`FR-AUTO-138`, `FR-AUTO-275`–`FR-AUTO-283` (DR-0073, DR-0093, DR-0095) — the plugin tests of
   `crates/planrs-automation` (`src/lib.rs`, `src/dsl/check.rs`,

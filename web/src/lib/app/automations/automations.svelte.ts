@@ -5,6 +5,7 @@ import {
   checkExpression,
   completeExpression,
   errorText,
+  readAutomationTraces,
   scheduleNextRuns,
 } from '@/lib/api/wasm'
 import {
@@ -14,17 +15,21 @@ import {
   type AutomationProblem,
   type AutomationReport,
   type AutomationServerStatus,
+  type AutomationTrace,
+  type AutomationTraceSummary,
   automationFromDraft,
   type Checked,
   type Completion,
   type DslType,
   draftFromAutomation,
   draftReport,
+  emptyTraceSummary,
   handleType,
   hasRules,
   parseAutomations,
   type SchedulePreview,
   type ScheduleTrigger,
+  type TraceStatus,
 } from '@/lib/models/automations/automations'
 import { uuidv7 } from '@/lib/models/ids'
 import {
@@ -229,6 +234,51 @@ export interface PageAutomation {
   report: AutomationReport
   /** The values an automation with rules reads, as the core resolves them on the page. */
   values?: Record<string, AutomationHandle>
+  /** CRDT-projected bounded execution traces (newest first, up to 10; `FR-AUTO-284`). */
+  traces?: AutomationTrace[]
+  /** CRDT-projected epoch ms of the most recent execution, or `null` (`FR-AUTO-287`). */
+  lastRunAt?: number | null
+  /** CRDT-projected error state of the most recent execution (`FR-AUTO-287`). */
+  lastRunErrored?: boolean
+  /** CRDT-projected outcome status of the most recent execution, or `null`. */
+  lastStatus?: TraceStatus | null
+  /** CRDT-projected error message of the most recent execution, or `null`. */
+  lastError?: string | null
+}
+
+/**
+ * CRDT-projected trace summaries for every automation on the open page
+ * (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-287`, `NFR-AUTO-004`). Reacts to both
+ * `snapshot` and `tracesVersion` without requiring a full snapshot rebuild on
+ * trace-only updates.
+ */
+export function pageAutomationTraces(): Record<string, AutomationTraceSummary> {
+  void pageDocumentState.snapshot
+  void pageDocumentState.tracesVersion
+  const crdt = pageDocumentState.crdt
+  if (!crdt) return {}
+  return readAutomationTraces(crdt)
+}
+
+/** CRDT-projected trace summary for one automation on the open page (`FR-AUTO-287`). */
+export function pageAutomationTraceSummary(
+  id: string,
+): AutomationTraceSummary {
+  return pageAutomationTraces()[id] ?? emptyTraceSummary(id)
+}
+
+/**
+ * Whether any automation currently defined on the open page errored on its
+ * most recent CRDT-projected execution (`FR-AUTO-287`).
+ */
+export function anyPageAutomationErrored(): boolean {
+  const tracesById = pageAutomationTraces()
+  const crdt = pageDocumentState.crdt
+  if (!crdt) return false
+  for (const [id] of parseAutomations(crdt.automations())) {
+    if (tracesById[id]?.last_run_errored) return true
+  }
+  return false
 }
 
 /** What the core says of an automation, without running it. */
@@ -261,25 +311,35 @@ export function reportFor(automation: Automation): AutomationReport {
  * the page's snapshot is, which follows every change the page merges.
  */
 export function pageAutomations(): PageAutomation[] {
-  // Tracked so the list follows the page and live plugin catalog updates.
+  // Tracked so the list follows the page, CRDT trace updates, and live plugin catalog updates.
   void pageDocumentState.snapshot
+  void pageDocumentState.tracesVersion
   void pluginCatalogState.catalog
   const crdt = pageDocumentState.crdt
   if (!crdt) return []
   const held = parseAutomations(crdt.automations())
+  const tracesById = readAutomationTraces(crdt)
   tellAutomationValues(
     held.map(([, automation]) => automation),
     routingState.selectedId ?? '',
   )
   const page = routingState.selectedId ?? ''
-  return held.map(([id, automation]) => ({
-    id,
-    automation,
-    report: reportFor(automation),
-    ...(hasRules(automation)
-      ? { values: automationValuesFor(automation, page).handles }
-      : {}),
-  }))
+  return held.map(([id, automation]) => {
+    const summary = tracesById[id] ?? emptyTraceSummary(id)
+    return {
+      id,
+      automation,
+      report: reportFor(automation),
+      ...(hasRules(automation)
+        ? { values: automationValuesFor(automation, page).handles }
+        : {}),
+      traces: summary.traces,
+      lastRunAt: summary.last_run_at,
+      lastRunErrored: summary.last_run_errored,
+      lastStatus: summary.last_status,
+      lastError: summary.last_error,
+    }
+  })
 }
 
 /**

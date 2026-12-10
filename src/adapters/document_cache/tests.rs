@@ -1590,9 +1590,10 @@ async fn who_a_document_tags_is_stored_only_when_the_register_changed() {
 // FR-AUTO-021: an update that changes a document's automations carries
 // every scheduled one it then holds; any other update carries none. An
 // automation without a schedule, or disabled, is not scheduled.
-// FR-AUTO-020: a scheduled run is the server's edit, stored under the
-// cached copy's client as the author's, and a run that writes nothing
-// stores nothing.
+// FR-AUTO-020, FR-AUTO-287, NFR-AUTO-004: a scheduled run is the server's edit,
+// stored under the cached copy's client as the author's; a no-op run makes zero
+// content writes while persisting its CRDT execution trace without re-projecting
+// automations, properties, or mentions.
 #[tokio::test]
 async fn scheduled_automations_are_stored_only_when_they_changed() {
     let cache = cache(4);
@@ -1676,13 +1677,50 @@ async fn scheduled_automations_are_stored_only_when_they_changed() {
         .collect();
     assert_eq!(written, [server_client]);
 
-    // Run again: the value is already there, so nothing is stored.
-    let (outcome, _) = cache
-        .run_automation(id, author, "a", 1_796_299_200_000, no_plugins())
+    // Run again: the value is already there, so zero properties change, while
+    // the authorized run's CRDT trace is still persisted without re-projecting
+    // automations or properties (FR-AUTO-287, NFR-AUTO-004).
+    let property_projections_before = cache.store().projections();
+    let (outcome, run) = cache
+        .run_automation(id, author, "a", 1_796_299_200_001, no_plugins())
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(outcome, UpdateOutcome::Unchanged { .. }));
+    assert_eq!(
+        run.unwrap().result,
+        crate::crdt::AutomationResult::Ran {
+            changed: vec![],
+            made: vec![],
+        }
+    );
+    let trace_stored = outcome
+        .stored()
+        .expect("no-op run still stores its CRDT trace delta");
+    assert_eq!(trace_stored.actor_id, author);
+    assert!(trace_stored.section_changes.is_empty());
+    assert_eq!(
+        projections(),
+        1,
+        "trace-only run changes no automation projection"
+    );
+    assert_eq!(
+        cache.store().projections(),
+        property_projections_before,
+        "trace-only run changes no property projection"
+    );
+    assert_eq!(cache.store().mention_projections(), 0);
+    let summary = cache
+        .load(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document()
+        .automation_trace_summary("a");
+    assert_eq!(summary.traces.len(), 2);
+    assert!(!summary.last_run_errored);
+    assert!(summary.traces.iter().all(|trace| trace.origin
+        == planrs_automation::TraceOrigin::Server
+        && trace.status == planrs_automation::TraceStatus::Ran));
     // One that is not scheduled is refused, storing nothing.
     assert!(matches!(
         cache
@@ -1690,6 +1728,17 @@ async fn scheduled_automations_are_stored_only_when_they_changed() {
             .await,
         Err(RepositoryError::InvalidCommand(_))
     ));
+    assert!(
+        cache
+            .load(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document()
+            .automation_trace_summary("device")
+            .traces
+            .is_empty()
+    );
 
     // Disabling one carries the one left.
     let loaded = cache.load(id).await.unwrap().unwrap();
@@ -1938,4 +1987,414 @@ async fn a_missing_document_takes_no_place_in_the_cache() {
             .is_none()
     );
     assert_eq!(cache.len(), 0);
+}
+
+// FR-AUTO-285, FR-AUTO-287, NFR-AUTO-004: trace-only writes (server-recorded
+// via `record_automation_trace` or client-sent via `append_update`) never
+// re-project `document_automations`, never populate `document_mentions`, never
+// emit listing/section projections, and never trigger structural snapshot
+// validation; removing an automation clears its traces and prevents orphan
+// server trace writes.
+#[tokio::test]
+async fn trace_only_writes_skip_projections_mentions_validation_and_deleted_automations() {
+    use planrs_automation::{
+        AutomationTrace, TRACE_SCHEMA_VERSION, TraceOrigin, TraceStatus, TraceStep, TraceStepKind,
+        TraceStepStatus, TraceTriggerKind,
+    };
+
+    let cache = cache(4);
+    let id = create(&cache);
+    let author = UserId::new();
+    let tagged_candidate = UserId::new();
+    let definition = json!({
+        "name": "Stamp",
+        "context": { "stamp": { "kind": "property", "name": "Stamp" } },
+        "when": [{ "kind": "schedule", "every_minutes": 15 }],
+        "then": [{ "kind": "set", "handle": "stamp", "value": "\"done\"" }]
+    });
+    let base = cache.load(id).await.unwrap().unwrap();
+    let mut doc = CrdtDocument::restore(&base.document().encode_state(), &[]).unwrap();
+    let before = doc.state_vector();
+    doc.set_automation("stamp", &definition).unwrap();
+    cache
+        .append_update(id, author, &doc.encode_state_since(&before))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let baseline_state = cache.load(id).await.unwrap().unwrap().state().to_vec();
+    let projections_before = cache.store().projections();
+    let mentions_before = cache.store().mention_projections();
+    let auto_projections_before = cache.store().tables().automation_projections;
+    assert_eq!(auto_projections_before, 1);
+
+    let make_trace = |origin: TraceOrigin, started_at: i64, status: TraceStatus| AutomationTrace {
+        v: TRACE_SCHEMA_VERSION,
+        run_id: String::new(),
+        automation_id: "stamp".to_owned(),
+        origin,
+        trigger_kind: TraceTriggerKind::Schedule,
+        status,
+        started_at,
+        duration_us: 120,
+        error: (status == TraceStatus::Failed).then(|| "failed".to_owned()),
+        truncated: false,
+        steps: vec![TraceStep {
+            index: 0,
+            node_id: None,
+            kind: TraceStepKind::Call,
+            label: "Weather.current".to_owned(),
+            status: if status == TraceStatus::Failed {
+                TraceStepStatus::Error
+            } else {
+                TraceStepStatus::Ok
+            },
+            branch: None,
+            started_offset_us: 0,
+            duration_us: 120,
+            input: Some(json!({
+                "member": { "$user": tagged_candidate.to_string() },
+                "raw_id": tagged_candidate.to_string(),
+            })),
+            output: None,
+            error: (status == TraceStatus::Failed).then(|| "failed".to_owned()),
+        }],
+    };
+
+    // 1. Server-recorded failure trace via `record_automation_trace`.
+    let server_trace = make_trace(TraceOrigin::Server, 1_796_299_200_000, TraceStatus::Failed);
+    let outcome = cache
+        .record_automation_trace(id, author, "stamp", &server_trace)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = outcome.stored().expect("server failure trace stored");
+    assert_eq!(stored.actor_id, author);
+    assert!(stored.section_changes.is_empty());
+    assert_eq!(cache.store().projections(), projections_before);
+    assert_eq!(cache.store().mention_projections(), mentions_before);
+    assert!(cache.store().mentions(id).is_empty());
+    assert_eq!(
+        cache.store().tables().automation_projections,
+        auto_projections_before
+    );
+    let mut peer = CrdtDocument::restore(&baseline_state, &[]).unwrap();
+    assert!(
+        !peer.merge_trusted_update(&stored.update).unwrap(),
+        "trace-only server delta must not mark structure_changed or trigger snapshot validation"
+    );
+
+    // 2. Client-sent trace-only update through `append_update`.
+    let client_user = UserId::new();
+    let current = cache.load(id).await.unwrap().unwrap();
+    let mut client_doc = CrdtDocument::restore(current.state(), &[]).unwrap();
+    let client_before = client_doc.state_vector();
+    let client_trace = make_trace(TraceOrigin::Client, 1_796_299_201_000, TraceStatus::Ran);
+    client_doc
+        .record_automation_trace("stamp", &client_trace)
+        .unwrap();
+    let client_delta = client_doc.encode_state_since(&client_before);
+    let client_outcome = cache
+        .append_update(id, client_user, &client_delta)
+        .await
+        .unwrap()
+        .unwrap();
+    let client_stored = client_outcome.stored().expect("client trace update stored");
+    assert!(client_stored.section_changes.is_empty());
+    assert_eq!(cache.store().projections(), projections_before);
+    assert_eq!(cache.store().mention_projections(), mentions_before);
+    assert!(cache.store().mentions(id).is_empty());
+    assert_eq!(
+        cache.store().tables().automation_projections,
+        auto_projections_before
+    );
+    assert!(
+        !peer.merge_trusted_update(&client_stored.update).unwrap(),
+        "trace-only client delta must not mark structure_changed or trigger snapshot validation"
+    );
+
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let summary = loaded.document().automation_trace_summary("stamp");
+    assert_eq!(summary.traces.len(), 2);
+    assert_eq!(summary.traces[0].origin, TraceOrigin::Client);
+    assert_eq!(summary.traces[0].status, TraceStatus::Ran);
+    assert!(!summary.last_run_errored);
+    assert_eq!(summary.traces[1].origin, TraceOrigin::Server);
+    assert_eq!(summary.traces[1].status, TraceStatus::Failed);
+
+    // 3. Removing the automation clears its traces and prevents orphan writes (FR-AUTO-285).
+    let mut remover = CrdtDocument::restore(loaded.state(), &[]).unwrap();
+    let remove_before = remover.state_vector();
+    assert!(remover.remove_automation("stamp"));
+    cache
+        .append_update(id, author, &remover.encode_state_since(&remove_before))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        cache
+            .load(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document()
+            .automation_traces()
+            .is_empty()
+    );
+    let orphan_outcome = cache
+        .record_automation_trace(id, author, "stamp", &server_trace)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(orphan_outcome, UpdateOutcome::Unchanged { .. }),
+        "recording a trace for a removed automation must write nothing"
+    );
+    assert!(
+        cache
+            .load(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document()
+            .automation_traces()
+            .is_empty()
+    );
+}
+
+// FR-AUTO-287, NFR-RELIABILITY-018, FR-COLLAB-024: when a guarded automation
+// write fails and rolls back via `discard_failed_write` / `rebuild_keeping`,
+// the cached document preserves its Yrs `client_id`, writes the failed trace
+// delta under that exact server client, and claims it in `DocumentCache` with
+// no leaked or unclaimed client ids.
+#[tokio::test]
+async fn guarded_write_failure_trace_preserves_and_claims_server_client_id() {
+    use planrs_automation::{TraceOrigin, TraceStatus, TraceStepKind, TraceStepStatus};
+    use yrs::{
+        ReadTxn as _, Transact as _, Xml as _, XmlElementPrelim, XmlFragment as _,
+        updates::decoder::Decode as _,
+    };
+
+    let cache = cache(4);
+    let id = create(&cache);
+    let author = UserId::new();
+
+    // Seed a checklist entry `e1`, a benign scheduled automation `ok_run`, and
+    // a guarded-write automation `bad_label` that writes property `Note` before
+    // attempting a label write on `e1`.
+    let base = cache.load(id).await.unwrap().unwrap();
+    let mut setup = CrdtDocument::restore(base.state(), &[]).unwrap();
+    let before = setup.state_vector();
+    setup
+        .add_block(&json!({ "id": "cl1", "type": "checklist" }), None, None)
+        .unwrap();
+    setup
+        .add_block(
+            &json!({
+                "id": "e1",
+                "type": "entry",
+                "checked": false,
+                "label": "",
+                "indent": 0
+            }),
+            None,
+            Some("cl1"),
+        )
+        .unwrap();
+    setup
+        .set_automation(
+            "ok_run",
+            &json!({
+                "name": "Stamp",
+                "context": { "stamp": { "kind": "property", "name": "Stamp", "type": "string" } },
+                "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                "then": [{ "kind": "set", "handle": "stamp", "value": "\"ok\"" }]
+            }),
+        )
+        .unwrap();
+    setup
+        .set_automation(
+            "bad_label",
+            &json!({
+                "name": "Rename entry",
+                "context": {
+                    "note": { "kind": "property", "name": "Note", "type": "string" },
+                    "task": {
+                        "kind": "object",
+                        "fields": {
+                            "label": { "name": "label", "block": "e1", "type": "string" }
+                        },
+                        "source": { "kind": "entry", "label": "Task" }
+                    }
+                },
+                "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                "then": [
+                    { "kind": "set", "handle": "note", "value": "\"should-rollback\"" },
+                    { "kind": "set", "handle": "task.label", "value": "\"New label\"" }
+                ]
+            }),
+        )
+        .unwrap();
+    cache
+        .append_update(id, author, &setup.encode_state_since(&before))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Give `e1`'s label a valid nested `<quote>` chain at the exact depth limit
+    // (100 shared types from `text:labels` down to empty `<p>`) so `read()`
+    // accepts it during planning, while `write_plain()` inside the guarded
+    // transaction rejects inserting text (`WriteError::TooDeep`) and triggers
+    // `discard_failed_write` / `rebuild_keeping`.
+    let current = cache.load(id).await.unwrap().unwrap();
+    let deep_label_update = {
+        let peer = yrs::Doc::with_client_id(9_001);
+        let labels = peer.get_or_insert_xml_fragment(crate::crdt::LABELS_ROOT);
+        peer.transact_mut()
+            .apply_update(yrs::Update::decode_v1(current.state()).unwrap())
+            .unwrap();
+        let sv = peer.transact().state_vector();
+        {
+            let mut txn = peer.transact_mut();
+            let existing_len = labels.len(&txn);
+            if existing_len > 0 {
+                labels.remove_range(&mut txn, 0, existing_len);
+            }
+            let label_el = labels.insert(&mut txn, 0, XmlElementPrelim::empty("label"));
+            label_el.insert_attribute(&mut txn, "id", "e1");
+            let mut holder = label_el.insert(&mut txn, 0, XmlElementPrelim::empty("doc"));
+            for _ in 0..97 {
+                holder = holder.insert(&mut txn, 0, XmlElementPrelim::empty("quote"));
+            }
+            holder.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+        }
+        peer.transact().encode_state_as_update_v1(&sv)
+    };
+    cache
+        .append_update(id, author, &deep_label_update)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let server_clients = || -> Vec<u64> {
+        cache.store().tables().rows[&id]
+            .clients
+            .iter()
+            .filter_map(|(client, owner)| owner.is_none().then_some(*client))
+            .collect()
+    };
+    assert!(
+        server_clients().is_empty(),
+        "no server client claimed before the first server automation run"
+    );
+
+    // 1. First server write on the cached document hits a guarded write failure:
+    //    `DocumentCache` pre-claims `entry.document.client_id()`, Action 0 writes
+    //    `Note` inside the guarded transaction, Action 1 fails `write_plain`
+    //    (`WriteError::TooDeep`), `discard_failed_write` rolls back `Note` while
+    //    preserving `client_id`, and the failed trace delta is authored and
+    //    claimed under that exact server client (NFR-RELIABILITY-018, FR-COLLAB-024).
+    let (fail_outcome, fail_run) = cache
+        .run_automation(id, author, "bad_label", 1_796_299_200_000, no_plugins())
+        .await
+        .unwrap()
+        .unwrap();
+    let fail_run = fail_run.expect("failed run reported");
+    assert_eq!(
+        fail_run.result,
+        crate::crdt::AutomationResult::Failed {
+            message: "invalid automation: an entry's label could not be written".to_owned(),
+        }
+    );
+    let fail_stored = fail_outcome
+        .stored()
+        .expect("guarded write failure still stores its failed trace delta");
+    let fail_written: Vec<u64> = decode_update(&fail_stored.update)
+        .unwrap()
+        .clients()
+        .iter()
+        .map(|(client, _)| *client)
+        .collect();
+    assert_eq!(
+        fail_written.len(),
+        1,
+        "failed trace delta is authored by one server client: {fail_written:?}"
+    );
+    let server_client = fail_written[0];
+    assert_eq!(
+        server_clients(),
+        [server_client],
+        "DocumentCache must claim the actual delta author client_id after discard_failed_write"
+    );
+    assert_eq!(
+        cache.store().tables().rows[&id].clients.get(&server_client),
+        Some(&None)
+    );
+
+    // Verify `Note` was rolled back and the failed trace was persisted.
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    assert!(
+        !loaded
+            .document()
+            .get_properties()
+            .unwrap()
+            .contains_key("Note"),
+        "guarded write failure must discard earlier property mutations"
+    );
+    let summary = loaded.document().automation_trace_summary("bad_label");
+    assert!(summary.last_run_errored);
+    assert_eq!(summary.traces.len(), 1);
+    assert_eq!(summary.traces[0].origin, TraceOrigin::Server);
+    assert_eq!(summary.traces[0].status, TraceStatus::Failed);
+    assert!(summary.traces[0].steps.iter().any(|step| {
+        step.kind == TraceStepKind::Write && step.status == TraceStepStatus::Error
+    }));
+
+    // 2. A subsequent successful server run on the same cached document shares
+    //    the exact same claimed server client_id (NFR-RELIABILITY-018).
+    let (ok_outcome, _) = cache
+        .run_automation(id, author, "ok_run", 1_796_299_201_000, no_plugins())
+        .await
+        .unwrap()
+        .unwrap();
+    let ok_stored = ok_outcome.stored().expect("subsequent run stored");
+    let ok_written: Vec<u64> = decode_update(&ok_stored.update)
+        .unwrap()
+        .clients()
+        .iter()
+        .map(|(client, _)| *client)
+        .collect();
+    assert_eq!(ok_written, [server_client]);
+    assert_eq!(server_clients(), [server_client]);
+
+    // 3. A second guarded write failure on the warm cached copy still preserves
+    //    `server_client` and never leaks an extra or unclaimed client id.
+    let (second_fail_outcome, _) = cache
+        .run_automation(id, author, "bad_label", 1_796_299_202_000, no_plugins())
+        .await
+        .unwrap()
+        .unwrap();
+    let second_fail_stored = second_fail_outcome
+        .stored()
+        .expect("second guarded write failure stores its trace delta");
+    let second_fail_written: Vec<u64> = decode_update(&second_fail_stored.update)
+        .unwrap()
+        .clients()
+        .iter()
+        .map(|(client, _)| *client)
+        .collect();
+    assert_eq!(second_fail_written, [server_client]);
+    assert_eq!(server_clients(), [server_client]);
+    assert_eq!(
+        cache
+            .load(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document()
+            .automation_trace_summary("bad_label")
+            .traces
+            .len(),
+        2
+    );
 }

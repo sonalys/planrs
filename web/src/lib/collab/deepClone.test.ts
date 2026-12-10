@@ -2,9 +2,11 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import {
   initWasm,
   parseSnapshot,
+  readAutomationTraces,
   readBlock,
   readBlocksInside,
   readLabelRichText,
+  recordAutomationTrace,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import * as Y from 'yjs'
@@ -595,6 +597,58 @@ describe('planDeepClone', () => {
         newId: () => id('0c001'),
       }),
     ).toBeNull()
+  })
+
+  // FR-AUTO-285 (DR-0096): cloning a page strips its persisted automation trace
+  // ledger so the cloned page starts with empty traces while keeping its automations.
+  it('clears automation traces on cloned pages while preserving automations (FR-AUTO-285)', async () => {
+    const root = new WasmCrdtDocument()
+    root.setProperty('title', JSON.stringify('Template'))
+    root.setAutomation(
+      'auto-copy',
+      JSON.stringify({
+        name: 'Auto',
+        enabled: true,
+        context: {
+          status: { kind: 'property', name: 'Status', type: 'string' },
+          out: { kind: 'property', name: 'Out', type: 'string' },
+        },
+        when: [{ kind: 'changed', handle: 'status' }],
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: legacy shape-1 THEN list.
+        then: [{ kind: 'set', handle: 'out', value: 'status' }],
+      }),
+    )
+    recordAutomationTrace(root, 'auto-copy', {
+      v: 1,
+      run_id: '0190a000-0000-7000-8000-000000009101',
+      automation_id: 'auto-copy',
+      origin: 'client',
+      trigger_kind: 'change',
+      status: 'ran',
+      started_at: 1_760_000_000_000,
+      duration_us: 100,
+      steps: [],
+    })
+    expect(readAutomationTraces(root)['auto-copy']?.traces).toHaveLength(1)
+
+    const states = new Map<DocumentId, Uint8Array>([[page, root.encodeState()]])
+    const plan = await planDeepClone({
+      rootId: page,
+      rootProperties: {},
+      state: async (docId) => states.get(docId) ?? null,
+      parentOf: async () => null,
+      newId: () => id('0f001'),
+    })
+    if (!plan) throw new Error('expected clone plan')
+
+    const copied = new WasmCrdtDocument()
+    copied.loadSnapshot(root.encodeState())
+    const pageUpdate = plan.operations[0]?.update
+    if (pageUpdate) copied.applyUpdate(pageUpdate)
+
+    expect(readAutomationTraces(copied)).toEqual({})
+    expect(JSON.parse(copied.automations())['auto-copy']).toBeDefined()
   })
 })
 

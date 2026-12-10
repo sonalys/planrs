@@ -1138,7 +1138,11 @@ fn a_list_whose_checklist_became_a_view_fails_on_a_change_and_on_a_schedule() {
         message.contains("‘Tasks’ names no checklist of this page"),
         "{message}"
     );
-    assert_eq!(delta, None);
+    // FR-AUTO-011, FR-AUTO-287: failed run writes no content while emitting its failed trace delta.
+    assert!(delta.is_some());
+    assert!(!device.take_properties_changed());
+    assert!(device.take_traces_changed());
+    assert!(device.automation_trace_summary("s1").last_run_errored);
     assert_eq!(property(&device, "Count"), Some(integer(3)));
 }
 
@@ -1207,7 +1211,11 @@ fn an_entry_naming_a_view_fails_the_run() {
         message.contains("‘Task’ names no entry of a checklist of this page"),
         "{message}"
     );
-    assert_eq!(delta, None);
+    // FR-AUTO-011, FR-AUTO-287: failed run writes no content while emitting its failed trace delta.
+    assert!(delta.is_some());
+    assert!(!device.take_properties_changed());
+    assert!(device.take_traces_changed());
+    assert!(device.automation_trace_summary("s1").last_run_errored);
 
     // Its checklist turned into a view: the entry is in no checklist.
     device.remove_property("Note").unwrap();
@@ -1235,7 +1243,10 @@ fn an_entry_naming_a_view_fails_the_run() {
         message.contains("‘Task’ names no entry of a checklist of this page"),
         "{message}"
     );
-    assert_eq!(delta, None);
+    assert!(delta.is_some());
+    assert!(!device.take_properties_changed());
+    assert!(device.take_traces_changed());
+    assert!(device.automation_trace_summary("s2").last_run_errored);
     assert_eq!(property(&device, "Note"), None);
 }
 

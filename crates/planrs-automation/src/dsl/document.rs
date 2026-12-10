@@ -326,6 +326,9 @@ pub fn labelled(text: &str, labels: &Labels) -> String {
                     out.push_str(suffix);
                 }
             }
+            None if word.starts_with('_') && !word.starts_with("__") => {
+                out.push_str(labels.get(word).map_or(word, String::as_str));
+            }
             None => out.push_str(word),
         }
         rest = after;

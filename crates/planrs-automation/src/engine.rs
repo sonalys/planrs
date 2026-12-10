@@ -401,6 +401,25 @@ impl Bindings {
         self.scope.rewind(size);
         result
     }
+
+    /// Reads the current value of `name` as a JSON preview for execution
+    /// tracing (`DR-0096`), returning `None` if `name` is not bound.
+    pub(crate) fn preview(&self, name: &str) -> Option<Value> {
+        let dynamic = self.scope.get_value::<Dynamic>(name)?;
+        Some(dynamic_preview(&dynamic))
+    }
+}
+
+/// Converts a runtime Rhai [`Dynamic`] to a JSON preview for trace steps,
+/// never failing even on non-storable types such as durations or non-finite floats.
+pub(crate) fn dynamic_preview(dynamic: &Dynamic) -> Value {
+    if let Ok(val) = crate::dsl::from_script(dynamic) {
+        return val;
+    }
+    if let Ok(val) = rhai::serde::from_dynamic::<Value>(dynamic) {
+        return val;
+    }
+    Value::String(dynamic.to_string())
 }
 
 /// Compiles one expression against `bindings`, refusing anything that is not

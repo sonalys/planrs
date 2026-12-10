@@ -1,7 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DocumentSocket } from '@/lib/api/socket'
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
-import { declarePage, initWasm, parseSnapshot, propertiesById, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  declarePage,
+  initWasm,
+  parseSnapshot,
+  propertiesById,
+  readAutomationTraces,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { Automation, AutomationHandle } from '@/lib/models/automations/automations'
 import {
   type DocumentId,
@@ -1414,5 +1421,200 @@ describe('table block automations in-write and on the device (FR-AUTO-223–227)
     )
     expect(elsewhere.sent).toEqual([target])
     expect(told.notices).toEqual(['Automation “Latest Only” changed Result'])
+    // FR-AUTO-274, FR-AUTO-286: aborted run records NO trace — only the winning run is recorded.
+    const abortSummary = readAutomationTraces(page).a1
+    expect(abortSummary?.traces).toHaveLength(1)
+    expect(abortSummary?.last_status).toBe('ran')
+    expect(abortSummary?.traces[0]?.origin).toBe('client')
+  })
+
+  // FR-AUTO-284, FR-AUTO-286, NFR-AUTO-003 (DR-0096): client runner records
+  // `origin: "client"` traces for cross-document ran (atomic on own page),
+  // skipped, failed (read/write/runtime), caps ledger at 10, and never records
+  // when the owning page is not writable.
+  it('records atomic client traces for cross-document ran/skipped/failed runs, caps at 10, and skips unwritable pages (FR-AUTO-284, FR-AUTO-286, NFR-AUTO-003)', async () => {
+    const remote = otherDocument({ Bonus: integer(5) })
+    const target = otherDocument({})
+    const page = openPage([], {
+      a_own: {
+        name: 'Own write with remote read',
+        enabled: true,
+        context: {
+          input: { kind: 'property', name: 'Input', type: 'integer' },
+          bonus: { kind: 'property', name: 'Bonus', document: remote, type: 'integer' },
+          out: { kind: 'property', name: 'Out', type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'input' }],
+        if: ['input > 0'],
+        // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+        then: [{ kind: 'set', handle: 'out', value: 'input + bonus' }],
+      },
+      a_remote: {
+        name: 'Remote write only',
+        enabled: true,
+        context: {
+          flag: { kind: 'property', name: 'Flag', type: 'boolean' },
+          out: { kind: 'property', name: 'Result', document: target, type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'flag' }],
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+        then: [{ kind: 'set', handle: 'out', value: 'if flag { 1 } else { 1 / 0 }' }],
+      },
+    })
+
+    const socket = pageDocumentState.socket
+    if (!socket) throw new Error('expected connected document socket')
+    const sendSpy = vi.mocked(socket.sendUpdate)
+    sendSpy.mockClear()
+
+    // 1. Atomic own-page write + client trace in ONE single CRDT update!
+    page.setProperty('Input', JSON.stringify(integer(10)))
+    await reportPage(page)
+    expect(property(page, 'Out')).toEqual(integer(15))
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    const ownSummary1 = readAutomationTraces(page).a_own
+    expect(ownSummary1).toMatchObject({
+      last_status: 'ran',
+      last_run_errored: false,
+      last_error: null,
+    })
+    expect(ownSummary1.traces).toHaveLength(1)
+    expect(ownSummary1.traces[0]?.origin).toBe('client')
+
+    // 2. Skipped run records a `status: 'skipped'` trace.
+    page.setProperty('Input', JSON.stringify(integer(0)))
+    await reportPage(page)
+    const ownSummary2 = readAutomationTraces(page).a_own
+    expect(ownSummary2.last_status).toBe('skipped')
+    expect(ownSummary2.last_run_errored).toBe(false)
+    expect(ownSummary2.traces).toHaveLength(2)
+
+    // 3. Other-doc-only write records a `status: 'ran'` trace on the owning page.
+    page.setProperty('Flag', JSON.stringify(boolean(true)))
+    await reportPage(page)
+    expect(readAutomationTraces(page).a_remote).toMatchObject({
+      last_status: 'ran',
+      last_run_errored: false,
+    })
+
+    // 4. Runtime failure records a `status: 'failed'` trace with `last_run_errored: true`.
+    page.setProperty('Flag', JSON.stringify(boolean(false)))
+    await reportPage(page)
+    expect(readAutomationTraces(page).a_remote).toMatchObject({
+      last_status: 'failed',
+      last_run_errored: true,
+    })
+    expect(readAutomationTraces(page).a_remote.last_error).toBeTruthy()
+
+    // 5. Write error to remote target records a `status: 'failed'` trace.
+    elsewhere.fail.add(target)
+    page.setProperty('Flag', JSON.stringify(boolean(true)))
+    await reportPage(page)
+    const failedWriteTraces = readAutomationTraces(page).a_remote.traces
+    expect(failedWriteTraces[0]).toMatchObject({
+      origin: 'client',
+      status: 'failed',
+      error: 'socket offline',
+    })
+    elsewhere.fail.delete(target)
+
+    // 6. Unwritable owning page records NO trace (`FR-AUTO-286`).
+    const beforeCount = readAutomationTraces(page).a_remote.traces.length
+    accessState.pageCanWrite = false
+    page.setProperty('Flag', JSON.stringify(boolean(false)))
+    await reportPage(page)
+    expect(readAutomationTraces(page).a_remote.traces).toHaveLength(beforeCount)
+    accessState.pageCanWrite = true
+
+    // 7. Cap at 10 newest traces (`FR-AUTO-284`, `NFR-AUTO-003`).
+    for (let i = 1; i <= 12; i += 1) {
+      page.setProperty('Input', JSON.stringify(integer(100 + i)))
+      await reportPage(page)
+    }
+    const capped = readAutomationTraces(page).a_own
+    expect(capped.traces).toHaveLength(10)
+    expect(capped.last_status).toBe('ran')
+  })
+
+  it('commits owning-page writes + trace atomically via withDocumentSocket when navigating away mid-run, and skips trace when closed page is unwritable (FR-AUTO-286)', async () => {
+    const remote = otherDocument({ Bonus: integer(7) })
+    const page = openPage([], {
+      a_nav: {
+        name: 'Nav away write',
+        enabled: true,
+        context: {
+          input: { kind: 'property', name: 'Input', type: 'integer' },
+          bonus: { kind: 'property', name: 'Bonus', document: remote, type: 'integer' },
+          out: { kind: 'property', name: 'Out', type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'input' }],
+        if: ['input > 0'],
+        // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+        then: [{ kind: 'set', handle: 'out', value: 'input + bonus' }],
+      },
+    })
+    const pageId = routingState.selectedId
+    if (!pageId) throw new Error('expected open page id')
+    const otherPageId = newDocumentId()
+    // Register the owning page copy so `withDocumentSocket(pageId)` can write after navigation.
+    elsewhere.documents.set(pageId, page)
+
+    // 1. Navigating away mid-run while writable applies owning-page writes + client trace atomically via `withDocumentSocket(pageId)`.
+    elsewhere.beforeRead = async (docId) => {
+      if (docId === remote) {
+        routingState.selectedId = otherPageId
+      }
+    }
+    elsewhere.sent.length = 0
+    page.setProperty('Input', JSON.stringify(integer(10)))
+    await reportPage(page)
+    elsewhere.beforeRead = null
+
+    expect(property(page, 'Out')).toEqual(integer(17))
+    expect(elsewhere.sent.filter((id) => id === pageId)).toHaveLength(1)
+    const afterWritableNav = readAutomationTraces(page).a_nav
+    expect(afterWritableNav).toMatchObject({
+      last_status: 'ran',
+      last_run_errored: false,
+    })
+    expect(afterWritableNav.traces).toHaveLength(1)
+    expect(afterWritableNav.traces[0]?.origin).toBe('client')
+
+    // 2. Navigating away mid-run on a skipped run persists the skipped trace via `withDocumentSocket(pageId)`.
+    routingState.selectedId = pageId
+    elsewhere.beforeRead = async (docId) => {
+      if (docId === remote) {
+        routingState.selectedId = otherPageId
+      }
+    }
+    elsewhere.sent.length = 0
+    page.setProperty('Input', JSON.stringify(integer(0)))
+    await reportPage(page)
+    elsewhere.beforeRead = null
+
+    expect(elsewhere.sent.filter((id) => id === pageId)).toHaveLength(1)
+    const afterSkippedNav = readAutomationTraces(page).a_nav
+    expect(afterSkippedNav.last_status).toBe('skipped')
+    expect(afterSkippedNav.traces).toHaveLength(2)
+
+    // 3. Navigating away mid-run when the closed page is NOT writable skips owning-page writes AND does NOT record a bogus `status: 'ran'` trace.
+    routingState.selectedId = pageId
+    elsewhere.beforeRead = async (docId) => {
+      if (docId === remote) {
+        routingState.selectedId = otherPageId
+        access.canWrite = (id) => id !== pageId
+      }
+    }
+    elsewhere.sent.length = 0
+    page.setProperty('Input', JSON.stringify(integer(20)))
+    await reportPage(page)
+    elsewhere.beforeRead = null
+    access.canWrite = () => true
+
+    expect(property(page, 'Out')).toEqual(integer(17))
+    expect(elsewhere.sent.filter((id) => id === pageId)).toHaveLength(0)
+    expect(readAutomationTraces(page).a_nav.traces).toHaveLength(2)
+    expect(readAutomationTraces(page).a_nav.last_status).toBe('skipped')
   })
 })

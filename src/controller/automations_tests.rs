@@ -14,8 +14,8 @@ use chrono::{DateTime, Duration, Timelike as _, Utc};
 use serde_json::{Value, json};
 
 use super::automations::{
-    ABORTED_BY_NEWER_RUN, PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked, dispatch_plugin_trigger_now,
-    list_automations, run_due_automations, run_one, spawn_scheduler,
+    ABORTED_BY_NEWER_RUN, PAGE_CHANGED, PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked,
+    dispatch_plugin_trigger_now, list_automations, run_due_automations, run_one, spawn_scheduler,
 };
 use super::events::subscribe_updates;
 use super::router::AppState;
@@ -469,6 +469,8 @@ async fn an_author_without_write_access_writes_nothing() {
     );
     assert!(subscriber.try_recv().is_err(), "nothing is relayed");
     assert_eq!(workspace.property("Stamp").await, None);
+    // FR-AUTO-022, FR-AUTO-287: unauthorized author writes nothing to the CRDT trace ledger.
+    assert!(workspace.stored().await.automation_traces().is_empty());
     let schedules = workspace.schedules().await;
     assert_eq!(
         schedules[0].last_result,
@@ -486,8 +488,17 @@ async fn an_author_without_write_access_writes_nothing() {
     let next = workspace.next_run().await;
     assert_eq!(next, due + Duration::minutes(60));
     assert_eq!(workspace.tick(next).await.stored, 1);
+    assert_eq!(
+        workspace
+            .stored()
+            .await
+            .automation_trace_summary("stamp")
+            .traces
+            .len(),
+        1
+    );
 
-    // A removed member's automation fails the same way.
+    // A removed member's automation fails the same way and writes no trace.
     let admin = workspace.member("admin", None).await;
     assert!(
         workspace
@@ -500,6 +511,16 @@ async fn an_author_without_write_access_writes_nothing() {
     );
     let next = workspace.next_run().await;
     assert_eq!(workspace.tick(next).await.failed, 1);
+    assert_eq!(
+        workspace
+            .stored()
+            .await
+            .automation_trace_summary("stamp")
+            .traces
+            .len(),
+        1,
+        "deleted author writes nothing to the CRDT trace ledger"
+    );
     assert_eq!(
         workspace.schedules().await[0].last_result.as_ref().unwrap()["message"],
         json!("The member who saved this automation no longer has an account")
@@ -568,10 +589,17 @@ async fn one_failed_run_leaves_the_others_of_the_tick() {
         workspace.property("Stamp").await.unwrap()["value"],
         json!(due.timestamp_millis())
     );
+    let stored = workspace.stored().await;
+    assert!(
+        stored.automation_trace_summary("a-bob").traces.is_empty(),
+        "FR-AUTO-022 / FR-AUTO-287: refused author writes no trace"
+    );
+    assert_eq!(stored.automation_trace_summary("b-ann").traces.len(), 1);
 }
 
-// NFR-AUTO-001: a run that panics is recorded as failed, and the other runs
-// its tick claimed still run.
+// NFR-AUTO-001, FR-AUTO-287: an authorized run that panics is recorded as
+// failed in both the schedule status and the CRDT trace ledger (and relayed),
+// while the other runs its tick claimed still run.
 #[tokio::test]
 async fn a_panicking_run_leaves_the_others_of_the_tick() {
     let workspace = Workspace::new().await;
@@ -584,12 +612,13 @@ async fn a_panicking_run_leaves_the_others_of_the_tick() {
         .await;
     workspace.documents.panic_when_running("a-broken");
 
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
     let due = workspace.schedule("b-fine").await.next_run_at.unwrap();
     assert_eq!(
         workspace.tick(due).await,
         Ticked {
             claimed: 2,
-            stored: 1,
+            stored: 2,
             failed: 1
         }
     );
@@ -606,6 +635,35 @@ async fn a_panicking_run_leaves_the_others_of_the_tick() {
     assert_eq!(broken.next_run_at, Some(due + Duration::minutes(60)));
     let fine = workspace.schedule("b-fine").await;
     assert_eq!(fine.last_result.unwrap()["result"], json!("ran"));
+    assert!(subscriber.try_recv().is_ok(), "first update relayed");
+    assert!(subscriber.try_recv().is_ok(), "second update relayed");
+    let stored = workspace.stored().await;
+    let broken_traces = stored.automation_trace_summary("a-broken");
+    assert!(broken_traces.last_run_errored);
+    assert_eq!(broken_traces.traces.len(), 1);
+    assert_eq!(
+        broken_traces.traces[0].origin,
+        planrs_automation::TraceOrigin::Server
+    );
+    assert_eq!(
+        broken_traces.traces[0].trigger_kind,
+        planrs_automation::TraceTriggerKind::Schedule
+    );
+    assert_eq!(
+        broken_traces.traces[0].status,
+        planrs_automation::TraceStatus::Failed
+    );
+    assert_eq!(
+        broken_traces.traces[0].error.as_deref(),
+        Some(STOPPED_UNEXPECTEDLY)
+    );
+    let fine_traces = stored.automation_trace_summary("b-fine");
+    assert!(!fine_traces.last_run_errored);
+    assert_eq!(fine_traces.traces.len(), 1);
+    assert_eq!(
+        fine_traces.traces[0].status,
+        planrs_automation::TraceStatus::Ran
+    );
 }
 
 // NFR-AUTO-001: a stopped scheduler ends once its running tick, if any,
@@ -1087,10 +1145,11 @@ async fn a_command_is_made_once_a_run_and_read_by_its_name() {
     assert_eq!(installed.calls(installed.fixture, "count").await.len(), 2);
 }
 
-// FR-AUTO-137, FR-PLUGIN-024: a run calling an installation that is off
-// fails, naming the call, and writes nothing: from this tick on, as the
-// tick reads the catalog again; and, with a catalog read before it was
-// turned off (another server's change), when the call itself is refused.
+// FR-AUTO-137, FR-PLUGIN-024, FR-AUTO-287: a run calling an installation that
+// is off fails, naming the call, writes no document properties, and persists +
+// relays its failed CRDT trace: from this tick on, as the tick reads the
+// catalog again; and, with a catalog read before it was turned off (another
+// server's change), when the call itself is refused.
 #[tokio::test]
 async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
     let installed = installed().await;
@@ -1114,14 +1173,16 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
         .await
         .unwrap();
 
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
     assert_eq!(
         workspace.tick(next_run).await,
         Ticked {
             claimed: 1,
-            stored: 0,
+            stored: 1,
             failed: 1
         }
     );
+    assert!(subscriber.try_recv().is_ok(), "failed trace relayed");
     // The run's failure names the part it is about first (`Action(0): `),
     // as every failure the automation language reports does.
     let result = workspace.schedule("w").await.last_result.unwrap();
@@ -1133,19 +1194,39 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
             .ends_with("a missing plugin.current: this plugin is not installed or is off"),
         "{result}"
     );
+    assert_eq!(workspace.property("Report").await, None);
+    let summary = workspace.stored().await.automation_trace_summary("w");
+    assert!(summary.last_run_errored);
+    assert_eq!(summary.traces.len(), 1);
+    assert_eq!(
+        summary.traces[0].origin,
+        planrs_automation::TraceOrigin::Server
+    );
+    assert_eq!(
+        summary.traces[0].status,
+        planrs_automation::TraceStatus::Failed
+    );
 
     let later = next_run + Duration::minutes(60);
     let due = workspace.claim(later).await;
     let (run, stored) = run_one(&workspace.state, &due[0], later, &before)
         .await
         .unwrap();
-    assert!(!stored);
+    assert!(stored, "authorized failed run stores its CRDT trace");
+    assert!(subscriber.try_recv().is_ok(), "second failed trace relayed");
     let AutomationResult::Failed { message } = run.result else {
         panic!("the run fails: {:?}", run.result);
     };
     assert_eq!(message, "Action(0): Weather.current: Weather is off");
     assert_eq!(message.matches("Weather.current").count(), 1, "named once");
     assert_eq!(workspace.property("Report").await, None);
+    let summary = workspace.stored().await.automation_trace_summary("w");
+    assert!(summary.last_run_errored);
+    assert_eq!(summary.traces.len(), 2);
+    assert_eq!(
+        summary.traces[0].error.as_deref(),
+        Some("Action(0): Weather.current: Weather is off")
+    );
     assert!(
         installed
             .calls(installed.weather, "current")
@@ -1154,8 +1235,9 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
     );
 }
 
-// FR-AUTO-137: a server with plugins off makes no call; the run fails,
-// naming the call, and writes nothing.
+// FR-AUTO-137, FR-AUTO-287: a server with plugins off makes no call; the run
+// fails, naming the call, writes no document properties, and persists + relays
+// its failed CRDT trace.
 #[tokio::test]
 async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
     let installed = installed().await;
@@ -1166,12 +1248,17 @@ async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
     workspace
         .save_calling(author, "w", &weather_report(installed.weather), &catalog)
         .await;
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
     let next_run = workspace.next_run().await;
     let due = workspace.claim(next_run).await;
     let (run, stored) = run_one(&workspace.state, &due[0], next_run, &catalog)
         .await
         .unwrap();
-    assert!(!stored);
+    assert!(
+        stored,
+        "authorized PLUGINS_OFF failure stores its CRDT trace"
+    );
+    assert!(subscriber.try_recv().is_ok(), "PLUGINS_OFF trace relayed");
     assert_eq!(
         run.result,
         AutomationResult::Failed {
@@ -1179,6 +1266,35 @@ async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
         }
     );
     assert_eq!(workspace.property("Report").await, None);
+    let summary = workspace.stored().await.automation_trace_summary("w");
+    assert!(summary.last_run_errored);
+    assert_eq!(summary.traces.len(), 1);
+    assert_eq!(
+        summary.traces[0].origin,
+        planrs_automation::TraceOrigin::Server
+    );
+    assert_eq!(
+        summary.traces[0].trigger_kind,
+        planrs_automation::TraceTriggerKind::Schedule
+    );
+    assert_eq!(
+        summary.traces[0].status,
+        planrs_automation::TraceStatus::Failed
+    );
+    assert_eq!(
+        summary.traces[0].error.as_deref(),
+        Some(format!("Weather.current: {PLUGINS_OFF}").as_str())
+    );
+    assert_eq!(summary.traces[0].steps.len(), 1);
+    assert_eq!(
+        summary.traces[0].steps[0].kind,
+        planrs_automation::TraceStepKind::Call
+    );
+    assert_eq!(
+        summary.traces[0].steps[0].status,
+        planrs_automation::TraceStepStatus::Error
+    );
+    assert!(summary.traces[0].steps[0].input.is_some());
 }
 
 // FR-AUTO-274: per-automation concurrency policies (`single` FIFO queue default,
@@ -1431,6 +1547,12 @@ async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_st
         workspace.property("Temperature").await.unwrap()["value"],
         json!(33.5)
     );
+    // FR-AUTO-274, FR-AUTO-287: aborted run 1 writes zero traces to the CRDT; only run 2's trace exists.
+    let traces = workspace.stored().await.automation_trace_summary("w");
+    assert_eq!(traces.traces.len(), 1);
+    assert_eq!(traces.traces[0].started_at, t2.timestamp_millis());
+    assert_eq!(traces.traces[0].status, planrs_automation::TraceStatus::Ran);
+    assert!(!traces.last_run_errored);
     // Verify the aborted constant is used (and release gate cleanly).
     gate.release.notify_waiters();
     assert!(!ABORTED_BY_NEWER_RUN.is_empty());
@@ -1627,7 +1749,10 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     )
     .await;
     assert_eq!(down.claimed, 2);
-    assert_eq!(down.stored, 1);
+    assert_eq!(
+        down.stored, 2,
+        "both ran and skipped plugin runs persist traces"
+    );
     assert_eq!(down.failed, 0);
     assert_eq!(
         workspace.property("Status").await.unwrap()["value"],
@@ -1639,7 +1764,36 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     );
     assert!(
         updates.try_recv().is_ok(),
-        "update relayed to live subscribers"
+        "first update relayed to live subscribers"
+    );
+    assert!(
+        updates.try_recv().is_ok(),
+        "second update relayed to live subscribers"
+    );
+    let stored_after_down = workspace.stored().await;
+    let hc_down_traces = stored_after_down.automation_trace_summary("hc_down");
+    assert_eq!(hc_down_traces.traces.len(), 1);
+    assert_eq!(
+        hc_down_traces.traces[0].origin,
+        planrs_automation::TraceOrigin::Server
+    );
+    assert_eq!(
+        hc_down_traces.traces[0].trigger_kind,
+        planrs_automation::TraceTriggerKind::Plugin
+    );
+    assert_eq!(
+        hc_down_traces.traces[0].status,
+        planrs_automation::TraceStatus::Ran
+    );
+    let hc_up_traces = stored_after_down.automation_trace_summary("hc_up");
+    assert_eq!(hc_up_traces.traces.len(), 1);
+    assert_eq!(
+        hc_up_traces.traces[0].trigger_kind,
+        planrs_automation::TraceTriggerKind::Plugin
+    );
+    assert_eq!(
+        hc_up_traces.traces[0].status,
+        planrs_automation::TraceStatus::Skipped
     );
     let recorded = workspace.schedule("hc_down").await;
     assert!(recorded.last_run_at.is_some());
@@ -1663,7 +1817,10 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     )
     .await;
     assert_eq!(up.claimed, 2);
-    assert_eq!(up.stored, 1);
+    assert_eq!(
+        up.stored, 2,
+        "both ran and skipped plugin runs persist traces"
+    );
     assert_eq!(up.failed, 0);
     assert_eq!(
         workspace.property("Status").await.unwrap()["value"],
@@ -1672,6 +1829,15 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     assert_eq!(
         workspace.property("LastError").await.unwrap()["value"],
         json!("")
+    );
+    let stored_after_up = workspace.stored().await;
+    assert_eq!(
+        stored_after_up.automation_trace_summary("hc_up").traces[0].status,
+        planrs_automation::TraceStatus::Ran
+    );
+    assert_eq!(
+        stored_after_up.automation_trace_summary("hc_down").traces[0].status,
+        planrs_automation::TraceStatus::Skipped
     );
 
     // 2b. Updating the page property ServiceURL dynamically updates active subscriptions (FR-AUTO-280).
@@ -1721,4 +1887,528 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
         workspace.property("Status").await.unwrap()["value"],
         json!("Healthy")
     );
+    // FR-AUTO-022, FR-AUTO-287: unauthorized plugin trigger runs write zero traces to CRDT.
+    let stored_after_denied = workspace.stored().await;
+    assert_eq!(
+        stored_after_denied
+            .automation_trace_summary("hc_down")
+            .traces
+            .len(),
+        2
+    );
+    assert_eq!(
+        stored_after_denied
+            .automation_trace_summary("hc_up")
+            .traces
+            .len(),
+        2
+    );
+}
+
+// FR-AUTO-287: authorized scheduled runs persist and relay CRDT execution
+// traces on Skipped, no-op Ran, in-engine expression failure, and guarded write
+// failure (rolling back partial writes so zero document properties change).
+#[tokio::test]
+async fn server_trace_records_skipped_noop_in_engine_and_guarded_write_failures() {
+    use planrs_automation::{
+        TraceOrigin, TraceStatus, TraceStepKind, TraceStepStatus, TraceTriggerKind,
+    };
+
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace
+        .save(author, |doc| {
+            doc.add_block(&json!({ "id": "cl1", "type": "checklist" }), None, None)
+                .unwrap();
+            doc.add_block(
+                &json!({
+                    "id": "e1",
+                    "type": "entry",
+                    "checked": false,
+                    "label": "Task",
+                    "indent": 0
+                }),
+                None,
+                Some("cl1"),
+            )
+            .unwrap();
+            doc.create_property(
+                &workspace.document.to_string(),
+                "Flag",
+                &json!({ "type": "boolean", "value": false }),
+                1,
+            )
+            .unwrap();
+            doc.create_property(
+                &workspace.document.to_string(),
+                "Fixed",
+                &json!({ "type": "string", "value": "same" }),
+                2,
+            )
+            .unwrap();
+            doc.set_automation(
+                "skip_me",
+                &json!({
+                    "name": "Skip me",
+                    "context": {
+                        "flag": { "kind": "property", "name": "Flag", "type": "boolean" },
+                        "out": { "kind": "property", "name": "SkippedOut", "type": "string" }
+                    },
+                    "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                    "if": ["flag == true"],
+                    "then": [{ "kind": "set", "handle": "out", "value": "\"written\"" }]
+                }),
+            )
+            .unwrap();
+            doc.set_automation(
+                "noop_me",
+                &json!({
+                    "name": "No-op",
+                    "context": {
+                        "fixed": { "kind": "property", "name": "Fixed", "type": "string" }
+                    },
+                    "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                    "then": [{ "kind": "set", "handle": "fixed", "value": "\"same\"" }]
+                }),
+            )
+            .unwrap();
+            doc.set_automation(
+                "div_zero",
+                &json!({
+                    "name": "Divide by zero",
+                    "context": {
+                        "n": { "kind": "property", "name": "DivOut", "type": "integer" }
+                    },
+                    "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                    "then": [{ "kind": "set", "handle": "n", "value": "1 / 0" }]
+                }),
+            )
+            .unwrap();
+            doc.set_automation(
+                "bad_write",
+                &json!({
+                    "name": "Guarded write failure",
+                    "context": {
+                        "first": { "kind": "property", "name": "First", "type": "string" },
+                        "task": {
+                            "kind": "object",
+                            "fields": {
+                                "checked": { "name": "checked", "block": "e1", "type": "string" }
+                            },
+                            "source": { "kind": "entry", "label": "Task" }
+                        }
+                    },
+                    "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                    "then": [
+                        { "kind": "set", "handle": "first", "value": "\"should-rollback\"" },
+                        { "kind": "set", "handle": "task.checked", "value": "\"not-a-bool\"" }
+                    ]
+                }),
+            )
+            .unwrap();
+        })
+        .await;
+
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
+    let due = workspace.schedule("skip_me").await.next_run_at.unwrap() + Duration::seconds(5);
+    assert_eq!(
+        workspace.tick(due).await,
+        Ticked {
+            claimed: 4,
+            stored: 4,
+            failed: 2,
+        }
+    );
+
+    // Every authorized terminal outcome relays a CRDT delta over WebSocket.
+    for _ in 0..4 {
+        assert!(subscriber.try_recv().is_ok(), "trace update relayed");
+    }
+
+    // Zero unauthorized/partial content writes across all four runs.
+    assert_eq!(workspace.property("SkippedOut").await, None);
+    assert_eq!(
+        workspace.property("Fixed").await,
+        Some(json!({ "type": "string", "value": "same" }))
+    );
+    assert_eq!(workspace.property("DivOut").await, None);
+    assert_eq!(
+        workspace.property("First").await,
+        None,
+        "guarded write failure rolls back earlier action writes"
+    );
+
+    let stored = workspace.stored().await;
+
+    let skipped = stored.automation_trace_summary("skip_me");
+    assert_eq!(skipped.traces.len(), 1);
+    assert!(!skipped.last_run_errored);
+    assert_eq!(skipped.traces[0].origin, TraceOrigin::Server);
+    assert_eq!(skipped.traces[0].trigger_kind, TraceTriggerKind::Schedule);
+    assert_eq!(skipped.traces[0].status, TraceStatus::Skipped);
+
+    let noop = stored.automation_trace_summary("noop_me");
+    assert_eq!(noop.traces.len(), 1);
+    assert!(!noop.last_run_errored);
+    assert_eq!(noop.traces[0].status, TraceStatus::Ran);
+
+    let div_zero = stored.automation_trace_summary("div_zero");
+    assert_eq!(div_zero.traces.len(), 1);
+    assert!(div_zero.last_run_errored);
+    assert_eq!(div_zero.traces[0].status, TraceStatus::Failed);
+    assert!(div_zero.traces[0].error.is_some());
+
+    let bad_write = stored.automation_trace_summary("bad_write");
+    assert_eq!(bad_write.traces.len(), 1);
+    assert!(bad_write.last_run_errored);
+    assert_eq!(bad_write.traces[0].status, TraceStatus::Failed);
+    assert!(
+        bad_write.traces[0]
+            .steps
+            .iter()
+            .any(|step| step.kind == TraceStepKind::Write && step.status == TraceStepStatus::Error),
+        "guarded write failure records a failing Write step: {:?}",
+        bad_write.traces[0].steps
+    );
+}
+
+// FR-AUTO-287: authorized out-of-CRDT server failures (`PAGE_CHANGED` and
+// `MAX_PLUGIN_CALLS`) persist and relay failed CRDT traces while making zero
+// document property mutations.
+#[tokio::test]
+async fn server_out_of_crdt_failures_record_traces_for_page_changed_and_max_plugin_calls() {
+    use planrs_automation::{
+        TraceOrigin, TraceStatus, TraceStepKind, TraceStepStatus, TraceTriggerKind,
+    };
+
+    // 1. `PAGE_CHANGED`: command's argument changes while a later plugin call is in flight.
+    let (plugins, gate, weather_id) = installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
+    let tests_index = plugins
+        .add_index(
+            AddIndexRequest {
+                url: INDEX_URL.to_owned(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let fixture = plugins
+        .install(
+            serde_json::from_value(json!({
+                "index_id": tests_index.id,
+                "plugin_id": "planrs-test.fixture",
+                "version": "0.1.0",
+                "name": "Fixture",
+            }))
+            .unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    plugins.refresh_catalog().await.unwrap();
+
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    let mut note_id = String::new();
+    workspace
+        .save(author, |doc| {
+            note_id = doc
+                .create_property(
+                    &workspace.document.to_string(),
+                    "Note",
+                    &json!({ "type": "string", "value": "v1" }),
+                    2,
+                )
+                .unwrap();
+        })
+        .await;
+    let fixture_chip = planrs_automation::dsl::document::plugin_name(&fixture.id.to_string());
+    let weather_chip = planrs_automation::dsl::document::plugin_name(&weather_id.to_string());
+    let changing_cmd = json!({
+        "name": "Changing command",
+        "context": {
+            "home": { "kind": "property", "name": "Home", "type": "coordinates" },
+            "note": { "kind": "property", "name": "Note", "type": "string" },
+            "report": { "kind": "property", "name": "Report", "type": "string" }
+        },
+        "when": [{ "kind": "schedule", "every_minutes": 60 }],
+        "then": [
+            { "kind": "call", "value": format!("{fixture_chip}.shout(note)") },
+            { "kind": "set", "handle": "report", "value": format!("{weather_chip}.current(home).summary") }
+        ]
+    });
+    workspace
+        .save_calling(author, "page_changed", &changing_cmd, &plugins.catalog())
+        .await;
+
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
+    let due = workspace.next_run().await;
+    let entered = gate.entered.notified();
+    let state_clone = workspace.state.clone();
+    let handle = tokio::spawn(async move { run_due_automations(&state_clone, due).await });
+    entered.await;
+
+    // While round 2 awaits Open-Meteo, mutate `Note` so round 3 would re-issue `shout` with new args.
+    workspace
+        .save(author, |doc| {
+            doc.set_property_value(&note_id, &json!({ "type": "string", "value": "v2" }))
+                .unwrap();
+        })
+        .await;
+    // Drain the `Note` update from the subscriber so we assert specifically on the trace update next.
+    assert!(subscriber.try_recv().is_ok());
+    gate.release.notify_waiters();
+
+    assert_eq!(
+        handle.await.unwrap(),
+        Ticked {
+            claimed: 1,
+            stored: 1,
+            failed: 1,
+        }
+    );
+    assert!(subscriber.try_recv().is_ok(), "PAGE_CHANGED trace relayed");
+    assert_eq!(workspace.property("Report").await, None);
+    let summary = workspace
+        .stored()
+        .await
+        .automation_trace_summary("page_changed");
+    assert!(summary.last_run_errored);
+    assert_eq!(summary.traces.len(), 1);
+    assert_eq!(summary.traces[0].origin, TraceOrigin::Server);
+    assert_eq!(summary.traces[0].trigger_kind, TraceTriggerKind::Schedule);
+    assert_eq!(summary.traces[0].status, TraceStatus::Failed);
+    assert_eq!(
+        summary.traces[0].error.as_deref(),
+        Some(format!("Fixture.shout: {PAGE_CHANGED}").as_str())
+    );
+    assert_eq!(summary.traces[0].steps[0].kind, TraceStepKind::Call);
+    assert_eq!(summary.traces[0].steps[0].status, TraceStepStatus::Error);
+
+    // 2. `MAX_PLUGIN_CALLS`: exceeding the per-run call cap persists + relays a failed trace.
+    let installed = installed().await;
+    let workspace = Workspace::with_plugins(Some(installed.plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let chip = planrs_automation::dsl::document::plugin_name(&installed.fixture.to_string());
+    let max_calls = planrs_automation::plugins::MAX_PLUGIN_CALLS;
+    let calls = (0..=max_calls)
+        .map(|i| format!("{chip}.parse(\"call-{i}\")"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let too_many = json!({
+        "name": "Too many calls",
+        "context": { "out": { "kind": "property", "name": "Out", "type": "integer" } },
+        "when": [{ "kind": "schedule", "every_minutes": 60 }],
+        "then": [{ "kind": "set", "handle": "out", "value": format!("[{calls}].len()") }]
+    });
+    workspace
+        .save_calling(author, "too_many", &too_many, &installed.plugins.catalog())
+        .await;
+
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
+    let due = workspace.next_run().await;
+    assert_eq!(
+        workspace.tick(due).await,
+        Ticked {
+            claimed: 1,
+            stored: 1,
+            failed: 1,
+        }
+    );
+    assert!(
+        subscriber.try_recv().is_ok(),
+        "MAX_PLUGIN_CALLS trace relayed"
+    );
+    assert_eq!(workspace.property("Out").await, None);
+    let summary = workspace
+        .stored()
+        .await
+        .automation_trace_summary("too_many");
+    assert!(summary.last_run_errored);
+    assert_eq!(summary.traces.len(), 1);
+    assert_eq!(summary.traces[0].origin, TraceOrigin::Server);
+    assert_eq!(summary.traces[0].status, TraceStatus::Failed);
+    let expected_cap = format!("at most {max_calls} plugin calls");
+    assert!(
+        summary.traces[0]
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains(&expected_cap)),
+        "{:?}",
+        summary.traces[0].error
+    );
+}
+
+// FR-AUTO-289: multi-round server plugin calls record real measured plugin call
+// latencies in the terminal CRDT trace waterfall.
+#[tokio::test]
+async fn server_plugin_call_records_real_measured_latency_in_trace() {
+    use planrs_automation::{TraceOrigin, TraceStatus};
+
+    let (plugins, gate, weather_id) = installed_with_gate(vec![OPEN_METEO.to_owned()]).await;
+    let workspace = Workspace::with_plugins(Some(plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    workspace
+        .save_calling(author, "w", &weather_report(weather_id), &plugins.catalog())
+        .await;
+
+    let due = workspace.next_run().await;
+    let entered = gate.entered.notified();
+    let state_clone = workspace.state.clone();
+    let handle = tokio::spawn(async move { run_due_automations(&state_clone, due).await });
+    entered.await;
+    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+    gate.release.notify_waiters();
+
+    assert_eq!(
+        handle.await.unwrap(),
+        Ticked {
+            claimed: 1,
+            stored: 1,
+            failed: 0,
+        }
+    );
+    let summary = workspace.stored().await.automation_trace_summary("w");
+    assert_eq!(summary.traces.len(), 1);
+    let trace = &summary.traces[0];
+    assert_eq!(trace.origin, TraceOrigin::Server);
+    assert_eq!(trace.status, TraceStatus::Ran);
+    assert!(
+        trace.duration_us >= 20_000,
+        "expected trace duration_us to reflect >=20ms plugin latency, got {}us ({:?})",
+        trace.duration_us,
+        trace.steps
+    );
+    let max_step_duration = trace
+        .steps
+        .iter()
+        .map(|step| step.duration_us)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_step_duration >= 20_000,
+        "expected plugin call step duration_us >= 20_000us, got {max_step_duration}us ({:?})",
+        trace.steps
+    );
+    for pair in trace.steps.windows(2) {
+        assert!(
+            pair[1].started_offset_us >= pair[0].started_offset_us,
+            "waterfall offsets must be monotonically non-decreasing: {:?}",
+            trace.steps
+        );
+    }
+}
+
+// FR-AUTO-285: cloning a document (both `clone_document_with_id` and batch
+// cloning) starts the clone with an empty automation trace ledger while keeping
+// its automations and properties; recording a trace for a deleted automation
+// writes nothing.
+#[tokio::test]
+async fn cloning_strips_automation_traces_and_deleted_automation_rejects_orphan_traces() {
+    use crate::ports::repository::{DocumentBatchEntry, DocumentRepository as _};
+    use planrs_automation::{
+        AutomationTrace, TRACE_SCHEMA_VERSION, TraceOrigin, TraceStatus, TraceTriggerKind,
+    };
+
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.save_automation(author, "stamp", &stamp(60)).await;
+    let due = workspace.next_run().await;
+    assert_eq!(workspace.tick(due).await.stored, 1);
+    assert_eq!(
+        workspace
+            .stored()
+            .await
+            .automation_trace_summary("stamp")
+            .traces
+            .len(),
+        1
+    );
+
+    // 1. Direct `clone_document_with_id` strips traces while preserving properties & automations.
+    let copy_id = DocumentId::new();
+    workspace
+        .documents
+        .clone_document_with_id(workspace.document, copy_id, &json!({}))
+        .await
+        .unwrap()
+        .unwrap();
+    let copy_doc = workspace
+        .documents
+        .load_document(copy_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    assert!(
+        copy_doc.automation_traces().is_empty(),
+        "cloned document must start with an empty trace ledger"
+    );
+    assert_eq!(copy_doc.automations().len(), 1);
+    assert!(copy_doc.get_properties().unwrap().contains_key("Stamp"));
+
+    // 2. Batch clone via `apply_document_batch` also strips traces.
+    let batch_copy_id = DocumentId::new();
+    workspace
+        .state
+        .dependencies
+        .document_batch_writer
+        .apply_document_batch(
+            author,
+            &[DocumentBatchEntry {
+                id: batch_copy_id,
+                source: Some(workspace.document),
+                properties: json!({}),
+                update: None,
+                relations: Vec::new(),
+            }],
+        )
+        .await
+        .unwrap();
+    let batch_copy_doc = workspace
+        .documents
+        .load_document(batch_copy_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_document();
+    assert!(
+        batch_copy_doc.automation_traces().is_empty(),
+        "batch-cloned document must start with an empty trace ledger"
+    );
+    assert_eq!(batch_copy_doc.automations().len(), 1);
+
+    // 3. Removing an automation clears its traces and blocks orphan server trace writes.
+    workspace
+        .save(author, |doc| {
+            assert!(doc.remove_automation("stamp"));
+        })
+        .await;
+    assert!(workspace.stored().await.automation_traces().is_empty());
+    let orphan = AutomationTrace {
+        v: TRACE_SCHEMA_VERSION,
+        run_id: String::new(),
+        automation_id: "stamp".to_owned(),
+        origin: TraceOrigin::Server,
+        trigger_kind: TraceTriggerKind::Schedule,
+        status: TraceStatus::Failed,
+        started_at: due.timestamp_millis(),
+        duration_us: 10,
+        error: Some("late failure".to_owned()),
+        truncated: false,
+        steps: Vec::new(),
+    };
+    let outcome = workspace
+        .documents
+        .record_automation_trace(workspace.document, author, "stamp", &orphan)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        crate::ports::repository::UpdateOutcome::Unchanged { .. }
+    ));
+    assert!(workspace.stored().await.automation_traces().is_empty());
 }

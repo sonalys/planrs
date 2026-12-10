@@ -9,7 +9,9 @@ use planrs_richtext::expression::{
 };
 use serde_json::Value;
 
-use crate::model::{Automation, FLOW_FIELD, FUNCTIONS_FIELD, Handle, RULES_FIELD, Slot, has_rules};
+use crate::model::{
+    Automation, FLOW_FIELD, FUNCTIONS_FIELD, Handle, RULES_FIELD, RuleAction, Slot, has_rules,
+};
 
 /// Display name used when a table column has an empty or missing `name`
 /// (DR-0067 zero value), so labels and diagnostics never leak raw column IDs.
@@ -34,6 +36,30 @@ fn insert_column_labels(
                 .filter(|label| !label.is_empty())
                 .unwrap_or(UNNAMED_COLUMN);
             labels.insert(field.clone(), label.to_owned());
+        }
+    }
+}
+
+fn collect_let_labels(actions: &[RuleAction], labels: &mut BTreeMap<String, String>) {
+    for action in actions {
+        match action {
+            RuleAction::Let { name, trace, .. } if name.starts_with('_') => {
+                if let Some(label) = trace
+                    .as_ref()
+                    .and_then(|meta| meta.label.as_deref())
+                    .filter(|label| !label.is_empty())
+                {
+                    labels.insert(name.clone(), label.to_owned());
+                }
+            }
+            RuleAction::ForEach { then, .. } => collect_let_labels(then, labels),
+            RuleAction::If {
+                then, else_then, ..
+            } => {
+                collect_let_labels(then, labels);
+                collect_let_labels(else_then, labels);
+            }
+            _ => {}
         }
     }
 }
@@ -97,6 +123,12 @@ pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
     labels.extend(crate::dsl::document::catalog_labels(
         &crate::plugins::catalog(),
     ));
+    for rule in &automation.rules {
+        collect_let_labels(&rule.then, &mut labels);
+    }
+    for func in &automation.functions {
+        collect_let_labels(&func.then, &mut labels);
+    }
     labels
 }
 
@@ -149,15 +181,39 @@ fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
 /// is given back as it is.
 #[must_use]
 pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
+    fn rewrite_condition(condition: &mut Value, ids: &BTreeMap<String, String>) {
+        match condition {
+            Value::String(text) => {
+                *text = moved_document(text, ids);
+            }
+            Value::Object(map) => {
+                if let Some(Value::String(expr)) = map.get_mut("expr") {
+                    *expr = moved_document(expr, ids);
+                }
+                if let Some(item) = map.get_mut("item") {
+                    rewrite_condition(item, ids);
+                }
+                if let Some(Value::Array(items)) = map.get_mut("items") {
+                    for child in items {
+                        rewrite_condition(child, ids);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     fn actions(then: &mut Value, ids: &BTreeMap<String, String>) {
         let Some(then) = then.as_array_mut() else {
             return;
         };
         for action in then {
-            for key in ["value", "list", "condition"] {
+            for key in ["value", "list"] {
                 if let Some(Value::String(text)) = action.get_mut(key) {
                     *text = moved_document(text, ids);
                 }
+            }
+            if let Some(condition) = action.get_mut("condition") {
+                rewrite_condition(condition, ids);
             }
             if let Some(target) = action
                 .get_mut("target")
@@ -217,9 +273,7 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
             }
             if let Some(conditions) = rule.get_mut("if").and_then(Value::as_array_mut) {
                 for condition in conditions {
-                    if let Value::String(text) = condition {
-                        *text = moved_document(text, ids);
-                    }
+                    rewrite_condition(condition, ids);
                 }
             }
             if let Some(then) = rule.get_mut("then") {

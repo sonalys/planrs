@@ -485,8 +485,9 @@ fn plugin_trigger_rule_typechecks_payload_allows_plugin_calls_and_executes() {
 
     // Unknown payload field is caught statically.
     let mut bad_field = auto.clone();
-    bad_field.rules[0].conditions =
-        vec![dsl::document::import("trigger.nonexistent == true", None).unwrap()];
+    bad_field.rules[0].conditions = vec![ConditionExpr::plain(
+        dsl::document::import("trigger.nonexistent == true", None).unwrap(),
+    )];
     let errs = analyze_with(&bad_field, &catalog).unwrap_err();
     assert!(
         errs.iter().any(|p| p.message.contains("nonexistent")),

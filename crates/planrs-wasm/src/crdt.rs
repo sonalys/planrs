@@ -42,13 +42,16 @@ impl WasmCrdtDocument {
 
     /// The local edits since the last call: the items they added and
     /// only the deletions they made (NFR-RELIABILITY-015), with what the
-    /// automations they triggered wrote, in the same update
-    /// (FR-AUTO-010, FR-AUTO-014).
+    /// automations they triggered wrote and their execution traces, in the
+    /// same update (FR-AUTO-010, FR-AUTO-014, FR-AUTO-286).
     fn take_update(&mut self) -> Result<Vec<u8>, JsValue> {
         let mut changes = self.document.take_local_changes();
-        let runs = self
-            .document
-            .run_automations_for(&mut changes, chrono::Utc::now().timestamp_millis());
+        let clock = crate::monotonic_now_us;
+        let runs = self.document.run_automations_for_with_clock(
+            &mut changes,
+            chrono::Utc::now().timestamp_millis(),
+            Some(&clock),
+        );
         self.automation_runs.extend(runs);
         self.local_changes.merge(changes);
         // A writer that never asks keeps only the latest runs.
@@ -198,6 +201,79 @@ impl WasmCrdtDocument {
         self.document
             .write_automation_properties(&writes, chrono::Utc::now().timestamp_millis())
             .map_err(js_error)?;
+        self.document.take_recorded_update().map_err(js_error)
+    }
+
+    /// Writes `writes_json` and records `trace_json` for `automation_id`
+    /// atomically in one CRDT update, running no automation (`DR-0096`,
+    /// `FR-AUTO-286`). On write failure, content writes are rolled back and an
+    /// error is returned without recording a trace so the caller may record a
+    /// failed trace via [`Self::record_automation_trace`].
+    #[wasm_bindgen(js_name = applyAutomationWritesWithTrace)]
+    pub fn apply_automation_writes_with_trace(
+        &mut self,
+        writes_json: &str,
+        automation_id: &str,
+        trace_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let writes: Vec<planrs_automation::Write> =
+            serde_json::from_str(writes_json).map_err(js_error)?;
+        let trace: planrs_automation::AutomationTrace =
+            serde_json::from_str(trace_json).map_err(js_error)?;
+        // Validate and prepare the trace BEFORE mutating document content so an
+        // invalid automation_id or trace cannot leave half-applied writes or an
+        // undrained update recorder (`NFR-AUTO-003`).
+        let prepared =
+            CrdtDocument::prepare_automation_trace(automation_id, &trace).map_err(js_error)?;
+        self.document
+            .write_automation_properties(&writes, chrono::Utc::now().timestamp_millis())
+            .map_err(js_error)?;
+        self.document.record_prepared_automation_trace(prepared);
+        self.document.take_recorded_update().map_err(js_error)
+    }
+
+    /// Projected automation trace ledger per automation, as a JSON object
+    /// `{ [automationId]: AutomationTraceSummary }` (`DR-0096`, `FR-AUTO-284`,
+    /// `FR-AUTO-288`).
+    #[wasm_bindgen(js_name = automationTraces)]
+    pub fn automation_traces(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.document.automation_traces()).map_err(js_error)
+    }
+
+    /// Records one execution trace into `map:automation-traces` and prunes
+    /// older entries beyond 10 for `automation_id`, returning the CRDT update
+    /// without triggering automations (`DR-0096`, `FR-AUTO-284`, `FR-AUTO-286`,
+    /// `NFR-AUTO-004`).
+    #[wasm_bindgen(js_name = recordAutomationTrace)]
+    pub fn record_automation_trace(
+        &mut self,
+        automation_id: &str,
+        trace_json: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let trace: planrs_automation::AutomationTrace =
+            serde_json::from_str(trace_json).map_err(js_error)?;
+        self.document
+            .record_automation_trace(automation_id, &trace)
+            .map_err(js_error)?;
+        self.document.take_recorded_update().map_err(js_error)
+    }
+
+    /// Whether `map:automation-traces` changed since the last check (`DR-0096`,
+    /// `NFR-AUTO-004`).
+    #[wasm_bindgen(js_name = takeAutomationTracesChanged)]
+    #[must_use]
+    pub fn take_automation_traces_changed(&self) -> bool {
+        self.document.take_traces_changed()
+    }
+
+    /// Clears all entries in `map:automation-traces` (for cloned pages;
+    /// `FR-AUTO-285`), returning the CRDT update (or empty bytes if already
+    /// empty).
+    #[wasm_bindgen(js_name = clearAutomationTraces)]
+    pub fn clear_automation_traces(&mut self) -> Result<Vec<u8>, JsValue> {
+        if !self.document.clear_automation_traces() {
+            return Ok(Vec::new());
+        }
         self.document.take_recorded_update().map_err(js_error)
     }
 

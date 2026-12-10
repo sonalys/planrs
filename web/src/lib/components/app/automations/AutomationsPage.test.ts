@@ -927,4 +927,126 @@ describe('AutomationsPage', () => {
     expect(onlist).toHaveBeenCalledOnce()
     expect(onchangerules).not.toHaveBeenCalled()
   })
+
+  // FR-AUTO-288, FR-AUTO-291
+  it('projects CRDT last-run time, origin, duration, and Failed chip in the list and collapsible run history in the legacy editor', async () => {
+    const now = Date.now()
+    const okTrace = {
+      v: 1 as const,
+      run_id: '01950000-0000-7000-8000-000000000010',
+      automation_id: 'a1',
+      origin: 'client' as const,
+      trigger_kind: 'change' as const,
+      status: 'ran' as const,
+      started_at: now - 30_000,
+      duration_us: 1_850,
+      steps: [
+        {
+          index: 0,
+          kind: 'set' as const,
+          label: 'Set Status',
+          status: 'ok' as const,
+          started_offset_us: 0,
+          duration_us: 1_850,
+          input: { checked: true },
+          output: 'Done',
+        },
+      ],
+    }
+    const failedTrace = {
+      v: 1 as const,
+      run_id: '01950000-0000-7000-8000-000000000011',
+      automation_id: 'a2',
+      origin: 'server' as const,
+      trigger_kind: 'schedule' as const,
+      status: 'failed' as const,
+      started_at: now - 15_000,
+      duration_us: 6_400,
+      error: 'division by zero',
+      steps: [],
+    }
+
+    const withTraces: PageAutomation[] = [
+      {
+        id: 'a1',
+        automation: markDone,
+        report: reportOf(markDone),
+        traces: [okTrace],
+        lastRunAt: okTrace.started_at,
+        lastRunErrored: false,
+        lastStatus: 'ran',
+        lastError: null,
+      },
+      {
+        id: 'a2',
+        automation: hourly,
+        report: reportOf(hourly),
+        traces: [failedTrace],
+        lastRunAt: failedTrace.started_at,
+        lastRunErrored: true,
+        lastStatus: 'failed',
+        lastError: 'division by zero',
+      },
+    ]
+
+    const { rerender } = setup({
+      automations: withTraces,
+      serverStatus: {
+        a2: {
+          automation: 'a2',
+          every_minutes: 60,
+          next_run_at: new Date(now + 3_600_000).toISOString(),
+          last_run_at: new Date(failedTrace.started_at).toISOString(),
+          last_result: null,
+        },
+      },
+    })
+
+    const items = within(
+      screen.getByRole('list', { name: 'Automations' }),
+    ).getAllByRole('listitem')
+    // Healthy client run: quiet timestamp + Client + duration, no Failed chip
+    expect(items[0]).toHaveTextContent('Last run')
+    expect(items[0]).toHaveTextContent('Client')
+    expect(items[0]).toHaveTextContent('1.9 ms')
+    expect(within(items[0]).queryByText('Failed')).toBeNull()
+
+    // Failed server run: prominent Failed chip + concise error + Server + duration
+    expect(within(items[1]).getByText('Failed')).toBeInTheDocument()
+    expect(items[1]).toHaveTextContent('Server')
+    expect(items[1]).toHaveTextContent('6.4 ms')
+    expect(items[1]).toHaveTextContent('division by zero')
+
+    // FR-AUTO-288 & FR-AUTO-291: Legacy AutomationEditor header shows CRDT last-run status and collapsible Recent runs history
+    await rerender({
+      automations: withTraces,
+      draft: draftFromAutomation('a1', markDone),
+    })
+    const legacyHeader = screen.getByRole('banner')
+    expect(within(legacyHeader).getByText('Ran')).toBeInTheDocument()
+    expect(within(legacyHeader).getByText(/Last run/)).toBeInTheDocument()
+    const historySummary = screen.getByText('Recent runs (1)')
+    expect(historySummary).toBeInTheDocument()
+    const historyDetails = historySummary.closest('details')
+    if (!historyDetails) throw new Error('expected history details')
+    await fireEvent.click(historySummary)
+    expect(within(historyDetails).getByText('Set Status')).toBeInTheDocument()
+    expect(within(historyDetails).getByText(/"Done"/)).toBeInTheDocument()
+
+    // NFR-AUTO-003: Out-of-range started_at does not throw RangeError in list or legacy editor
+    const badTimestamp: PageAutomation[] = [
+      {
+        ...withTraces[0],
+        lastRunAt: 9e18,
+        traces: [{ ...okTrace, started_at: 9e18 }],
+      },
+    ]
+    await rerender({
+      automations: badTimestamp,
+      draft: null,
+    })
+    expect(
+      screen.getByRole('list', { name: 'Automations' }),
+    ).toBeInTheDocument()
+  })
 })

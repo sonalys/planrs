@@ -507,6 +507,21 @@ impl Plugins {
         args: Vec<Value>,
         context: &CallContext,
     ) -> PluginAnswer {
+        self.call_timed(installation_id, function, args, context)
+            .await
+            .0
+    }
+
+    /// [`Self::call`], also returning the measured execution duration for
+    /// automation execution trace waterfalls (`DR-0096`, `FR-AUTO-289`).
+    pub async fn call_timed(
+        &self,
+        installation_id: Uuid,
+        function: &str,
+        args: Vec<Value>,
+        context: &CallContext,
+    ) -> (PluginAnswer, std::time::Duration) {
+        let started = std::time::Instant::now();
         let unreachable = |label: &str, error: &RepositoryError| {
             tracing::error!(
                 target: LOG_TARGET,
@@ -519,24 +534,29 @@ impl Plugins {
         };
         let state = match self.repository.revision_and_state(installation_id).await {
             Ok(Some(state)) => state,
-            Ok(None) => return Err("this plugin is not installed".to_owned()),
-            Err(error) => return Err(unreachable("this plugin", &error)),
+            Ok(None) => {
+                return (
+                    Err("this plugin is not installed".to_owned()),
+                    started.elapsed(),
+                );
+            }
+            Err(error) => return (Err(unreachable("this plugin", &error)), started.elapsed()),
         };
         let label = state.name.clone();
         if !state.enabled {
             self.forget(state.id);
-            return Err(format!("{label} is off"));
+            return (Err(format!("{label} is off")), started.elapsed());
         }
         let loaded = if let Some(loaded) = self.current(state.id, state.revision) {
             loaded
         } else {
             let installation = match self.repository.get_installation(state.id).await {
                 Ok(Some(installation)) => installation,
-                Ok(None) => return Err(format!("{label} is not installed")),
-                Err(error) => return Err(unreachable(&label, &error)),
+                Ok(None) => return (Err(format!("{label} is not installed")), started.elapsed()),
+                Err(error) => return (Err(unreachable(&label, &error)), started.elapsed()),
             };
             if !installation.enabled {
-                return Err(format!("{label} is off"));
+                return (Err(format!("{label} is off")), started.elapsed());
             }
             match self.load(&installation).await {
                 Ok(loaded) => {
@@ -549,21 +569,26 @@ impl Plugins {
                     loaded
                 }
                 Err(LoadFailure::Load(error)) => {
-                    return Err(if self.turn_off_failed(&installation, &error).await {
-                        format!(
-                            "{label} is off: it failed to load at the {} step",
-                            error.step
-                        )
-                    } else {
-                        format!("{label} failed to load at the {} step", error.step)
-                    });
+                    return (
+                        Err(if self.turn_off_failed(&installation, &error).await {
+                            format!(
+                                "{label} is off: it failed to load at the {} step",
+                                error.step
+                            )
+                        } else {
+                            format!("{label} failed to load at the {} step", error.step)
+                        }),
+                        started.elapsed(),
+                    );
                 }
-                Err(LoadFailure::Storage(error)) => return Err(unreachable(&label, &error)),
+                Err(LoadFailure::Storage(error)) => {
+                    return (Err(unreachable(&label, &error)), started.elapsed());
+                }
             }
         };
         let before = match self.repository.storage(state.id).await {
             Ok(storage) => storage,
-            Err(error) => return Err(unreachable(&label, &error)),
+            Err(error) => return (Err(unreachable(&label, &error)), started.elapsed()),
         };
         let outcome = loaded
             .call(
@@ -640,7 +665,7 @@ impl Plugins {
             ),
         }));
         self.append(state.id, &label, &lines).await;
-        answer
+        (answer, outcome.duration)
     }
 }
 

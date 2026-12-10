@@ -38,7 +38,9 @@ import {
   type AutomationHandle,
   type AutomationProblem,
   type AutomationReport,
+  conditionExprXmlValues,
   type DslType,
+  flattenConditionExprToXml,
   handleType,
   type PageVariable,
 } from '@/lib/models/automations/automations'
@@ -2389,7 +2391,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(onsaveArb).toHaveBeenCalledOnce()
     const savedArb = onsaveArb.mock.calls[0][0] as RulesDraft
     const reloadedArb = roundTripThroughCrdt(savedArb)
-    expect(reloadedArb.rules[0].actions[0]).toEqual({
+    expect(reloadedArb.rules[0].actions[0]).toMatchObject({
       kind: 'set',
       target: { doc: DOC, property: PROP_PROGRESS },
       value: arbitraryXml,
@@ -2772,11 +2774,13 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     expect(report.problems).toEqual([])
     expect(report.analysis?.runs_offline).toBe(true)
     for (const cond of compiled.rules[0].if) {
-      const pm = expressionPmFromXml(cond)
-      expect('doc' in pm).toBe(true)
-      if ('doc' in pm) {
-        const xml = expressionXmlFromPm(pm.doc)
-        expect('xml' in xml && xml.xml).toBe(cond)
+      for (const xmlStr of conditionExprXmlValues(cond)) {
+        const pm = expressionPmFromXml(xmlStr)
+        expect('doc' in pm).toBe(true)
+        if ('doc' in pm) {
+          const xml = expressionXmlFromPm(pm.doc)
+          expect('xml' in xml && xml.xml).toBe(xmlStr)
+        }
       }
     }
 
@@ -2842,7 +2846,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
-    const mapRes = addNode(g, 'map_list', { values: vals })
+    const mapRes = addNode(g, 'map_list', { afterNodeId: trigId, values: vals })
     if (!mapRes) throw new Error('mapRes')
     g = updateNode(
       mapRes.graph,
@@ -2928,7 +2932,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       vals,
     )
     g = connectPorts(g, condTx.nodeId, 'out', mapEnd.id, 'result', vals)
-    const setTags = addNode(g, 'set', { afterNodeId: trigId, values: vals })
+    const setTags = addNode(g, 'set', { afterNodeId: mapRes.nodeId, values: vals })
     if (!setTags) throw new Error('setTags')
     g = updateNode(
       setTags.graph,
@@ -4342,11 +4346,14 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       expect(onsave).toHaveBeenCalledOnce()
       const saved = onsave.mock.calls[0][0]
       expect(saved.rules[0].actions[0]).toMatchObject({
-        kind: 'set',
+        kind: 'let',
         value: expect.stringContaining(expectedRhai),
       })
+      expect(saved.rules[0].actions[1]).toMatchObject({
+        kind: 'set',
+      })
       const reloaded = roundTripThroughCrdt(saved)
-      expect(reloaded.rules[0].actions[0]).toEqual(saved.rules[0].actions[0])
+      expect(reloaded.rules[0].actions).toEqual(saved.rules[0].actions)
       unmount()
     }
   })
@@ -4459,7 +4466,9 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     )
     expect(onsave).toHaveBeenCalledOnce()
     const saved = onsave.mock.calls[0][0]
-    expect(saved.rules[0].if[0]).toContain('.is_empty()')
+    expect(flattenConditionExprToXml(saved.rules[0].if[0])).toContain(
+      '.is_empty()',
+    )
   })
 
   it('4d. [#Expenses : []row] -> [Set #Total : float] (real Stage 3 CRDT table): offers numeric Column Aggregates (sum/avg/min/max/count), excludes is_empty/join/Filter Rows, and splices cleanly', async () => {
@@ -4587,11 +4596,14 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     expect(onsave).toHaveBeenCalledOnce()
     const saved = onsave.mock.calls[0][0]
     expect(saved.rules[0].actions[0]).toMatchObject({
-      kind: 'set',
+      kind: 'let',
       value: expect.stringContaining(`.sum()`),
     })
-    expect(roundTripThroughCrdt(saved).rules[0].actions[0]).toEqual(
-      saved.rules[0].actions[0],
+    expect(saved.rules[0].actions[1]).toMatchObject({
+      kind: 'set',
+    })
+    expect(roundTripThroughCrdt(saved).rules[0].actions).toEqual(
+      saved.rules[0].actions,
     )
   })
 
@@ -4739,7 +4751,9 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       screen.getByRole('button', { name: 'Save automation' }),
     )
     expect(onsave).toHaveBeenCalledOnce()
-    expect(onsave.mock.calls[0][0].rules[0].if[0]).toContain('!(')
+    expect(
+      flattenConditionExprToXml(onsave.mock.calls[0][0].rules[0].if[0]),
+    ).toContain('!(')
   })
 })
 
@@ -6421,13 +6435,16 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     const saved = onsave.mock.calls[0][0]
     expect(analyzeDraft(saved).problems).toEqual([])
     expect(saved.rules[0].actions[0]).toMatchObject({
-      kind: 'set',
+      kind: 'let',
       value: expect.stringContaining(`<plugin id="${WEATHER_ID}"/>.current(`),
     })
     expect(saved.rules[0].actions[0]).toMatchObject({
       value: expect.stringContaining('.summary'),
     })
     expect(saved.rules[0].actions[1]).toMatchObject({
+      kind: 'set',
+    })
+    expect(saved.rules[0].actions[2]).toMatchObject({
       kind: 'call',
       value: expect.stringContaining(`<plugin id="${SLACK_ID}"/>.post(`),
     })

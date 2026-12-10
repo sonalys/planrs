@@ -26,6 +26,7 @@ import {
   type AutomationHandle,
   type AutomationReport,
   automationLabels,
+  conditionExprXmlValues,
   hasRules,
   type PageVariable,
   parseAutomationRuns,
@@ -911,7 +912,9 @@ function assertAllDraftXmlCanonical(draft: RulesDraft): void {
         assertCanonicalWasmXml(act.list)
         walk(act.actions)
       } else if (act.kind === 'if') {
-        assertCanonicalWasmXml(act.condition)
+        for (const xml of conditionExprXmlValues(act.condition)) {
+          assertCanonicalWasmXml(xml)
+        }
         walk(act.actions)
         if (act.elseActions) walk(act.elseActions)
       } else if (act.kind === 'invoke') {
@@ -924,7 +927,11 @@ function assertAllDraftXmlCanonical(draft: RulesDraft): void {
   for (const fn of draft.functions ?? []) walk(fn.actions)
   for (const rule of draft.rules) {
     assertCanonicalWasmXml(rule.on)
-    for (const cond of rule.if) assertCanonicalWasmXml(cond)
+    for (const cond of rule.if) {
+      for (const xml of conditionExprXmlValues(cond)) {
+        assertCanonicalWasmXml(xml)
+      }
+    }
     walk(rule.actions)
   }
 }
@@ -1373,10 +1380,12 @@ describe('FR-SEED-025 gallery automations', () => {
               }
             }
           }
-          // Compiled rule uses pure `set` with `.map(...)` and zero `for_each`.
+          // Compiled rule uses pure `let` + `set` with `.map(...)` and zero `for_each`.
           const d3 = rulesDraftFromAutomation(auto3.id, auto3.automation)
           expect(
-            d3.rules.flatMap((r) => r.actions).every((a) => a.kind === 'set'),
+            d3.rules
+              .flatMap((r) => r.actions)
+              .every((a) => a.kind === 'set' || a.kind === 'let'),
           ).toBe(true)
         }
       } finally {

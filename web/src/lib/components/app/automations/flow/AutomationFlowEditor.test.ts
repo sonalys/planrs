@@ -128,7 +128,13 @@ import {
   FLOW_SELECTION_FIELD,
   FLOW_VIEW_FIELD,
 } from '@/lib/collab/awareness'
-import type { AutomationReport, DslType } from '@/lib/models/automations/automations'
+import {
+  type AutomationReport,
+  type AutomationTrace,
+  type AutomationTraceSummary,
+  type DslType,
+  flattenConditionExprToXml,
+} from '@/lib/models/automations/automations'
 import { compileFlowToRules } from '@/lib/models/automations/flowCompile'
 import {
   addNode,
@@ -1475,10 +1481,17 @@ describe('AutomationFlowEditor', () => {
     )
     expect(onsave).toHaveBeenCalledOnce()
     const saved = onsave.mock.calls[0][0] as RulesDraft
-    expect(saved.rules[0].if[0]).toContain('||')
-    expect(saved.rules[0].actions[0].kind).toBe('set')
-    if (saved.rules[0].actions[0].kind === 'set') {
+    // FR-AUTO-267 / DR-0096: Trim precedes (cond1, cond2) -> OR causally, so Trim emits as
+    // `let` before the conditional `if` branch carrying the `||` ConditionExpr.
+    expect(saved.rules[0].actions[0].kind).toBe('let')
+    if (saved.rules[0].actions[0].kind === 'let') {
       expect(saved.rules[0].actions[0].value).toContain('.trim()')
+    }
+    const branchAction = saved.rules[0].actions[1]
+    expect(branchAction?.kind).toBe('if')
+    if (branchAction?.kind === 'if') {
+      expect(flattenConditionExprToXml(branchAction.condition)).toContain('||')
+      expect(branchAction.actions[0]?.kind).toBe('set')
     }
 
     // 6. Add a converging trigger on the same branch -> shared-trigger info note shown & old(#Status) hidden!
@@ -3795,11 +3808,12 @@ describe('AutomationFlowEditor', () => {
     expect(onsave).toHaveBeenCalledOnce()
     const saved = onsave.mock.calls[0]?.[0]
     expect(saved?.concurrency).toBe('abort_previous')
-    const savedAction = saved?.rules[0]?.actions[0]
-    expect(savedAction?.kind).toBe('set')
-    if (savedAction?.kind === 'set') {
-      expect(savedAction.value).toContain('.filter(|item| !(item.')
+    const savedLet = saved?.rules[0]?.actions[0]
+    expect(savedLet?.kind).toBe('let')
+    if (savedLet?.kind === 'let') {
+      expect(savedLet.value).toContain('.filter(|item| !(item.')
     }
+    expect(saved?.rules[0]?.actions.at(-1)?.kind).toBe('set')
   })
 
   // FR-AUTO-278, FR-AUTO-280, FR-AUTO-281: Authoring a parameterized plugin trigger
@@ -3962,5 +3976,409 @@ describe('AutomationFlowEditor', () => {
     } finally {
       pluginCatalogState.catalog = prevCatalog
     }
+  })
+
+  // FR-AUTO-288, FR-AUTO-290, FR-AUTO-291
+  it('opens bottom Runs & Timeline dock from topbar last-run pill, resizes via keyboard, highlights taken path, syncs bidirectionally, and exits trace', async () => {
+    let g = createEmptyFlowGraph('trace-editor-flow')
+    g.name = 'Status pipeline'
+    const trigId = Object.keys(g.nodes)[0]
+    g = updateNode(
+      g,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: STATUS_PROP },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      MOCK_EXPRESSION_VALUES,
+    )
+    const cond = addNode(g, 'condition', {
+      afterNodeId: trigId,
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!cond) throw new Error('expected condition')
+    g = updateNode(
+      cond.graph,
+      cond.nodeId,
+      (n) =>
+        n.kind === 'condition'
+          ? {
+              ...n,
+              left: {
+                kind: 'ref',
+                ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+              },
+              operator: 'equals',
+              right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+            }
+          : n,
+      MOCK_EXPRESSION_VALUES,
+    )
+    const setThen = addNode(g, 'set', {
+      afterNodeId: cond.nodeId,
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!setThen) throw new Error('expected setThen')
+    g = updateNode(
+      setThen.graph,
+      setThen.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: { kind: 'literal', valueType: 'string', value: 'Shipped' },
+            }
+          : n,
+      MOCK_EXPRESSION_VALUES,
+    )
+    const setElse = addNode(g, 'set', { values: MOCK_EXPRESSION_VALUES })
+    if (!setElse) throw new Error('expected setElse')
+    g = connectPorts(
+      setElse.graph,
+      cond.nodeId,
+      'else',
+      setElse.nodeId,
+      'gate',
+      MOCK_EXPRESSION_VALUES,
+    )
+    g = updateNode(
+      g,
+      setElse.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: { kind: 'literal', valueType: 'string', value: 'Pending' },
+            }
+          : n,
+      MOCK_EXPRESSION_VALUES,
+    )
+
+    const compiledDraft = compileFlowToRules(g, MOCK_EXPRESSION_VALUES)
+    const latestRun: AutomationTrace = {
+      v: 1,
+      run_id: '01950000-0000-7000-8000-000000000101',
+      automation_id: compiledDraft.id,
+      origin: 'client',
+      trigger_kind: 'change',
+      status: 'failed',
+      started_at: Date.now() - 10_000,
+      duration_us: 3_500,
+      error: 'property write failed',
+      steps: [
+        {
+          index: 0,
+          node_id: trigId,
+          kind: 'trigger',
+          label: 'Status changed',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 200,
+          input: { Status: 'Ready' },
+        },
+        {
+          index: 1,
+          node_id: cond.nodeId,
+          kind: 'condition',
+          label: 'Status == "Ready"',
+          status: 'ok',
+          branch: 'then',
+          started_offset_us: 200,
+          duration_us: 800,
+          input: { Status: 'Ready' },
+          output: true,
+        },
+        {
+          index: 2,
+          node_id: setThen.nodeId,
+          kind: 'set',
+          label: 'Set Summary',
+          status: 'error',
+          started_offset_us: 1_000,
+          duration_us: 2_500,
+          input: { value: 'Shipped' },
+          error: 'property write failed',
+        },
+      ],
+    }
+    const olderRun: AutomationTrace = {
+      v: 1,
+      run_id: '01950000-0000-7000-8000-000000000100',
+      automation_id: compiledDraft.id,
+      origin: 'server',
+      trigger_kind: 'schedule',
+      status: 'ran',
+      started_at: Date.now() - 60_000,
+      duration_us: 1_100,
+      steps: [
+        {
+          index: 0,
+          node_id: trigId,
+          kind: 'trigger',
+          label: 'Trigger',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 100,
+        },
+        {
+          index: 1,
+          node_id: cond.nodeId,
+          kind: 'condition',
+          label: 'Status == "Ready"',
+          status: 'ok',
+          branch: 'else',
+          started_offset_us: 100,
+          duration_us: 400,
+          output: false,
+        },
+        {
+          index: 2,
+          node_id: setElse.nodeId,
+          kind: 'set',
+          label: 'Set Summary (else)',
+          status: 'ok',
+          started_offset_us: 500,
+          duration_us: 600,
+          output: 'Pending',
+        },
+      ],
+    }
+    const traceSummary: AutomationTraceSummary = {
+      automation_id: compiledDraft.id,
+      last_run_at: latestRun.started_at,
+      last_run_errored: true,
+      last_status: 'failed',
+      last_error: latestRun.error ?? null,
+      traces: [latestRun, olderRun],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: compiledDraft,
+        traceSummary,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // FR-AUTO-288: Topbar shows concise clickable Failed pill with full ISO timestamp in title
+    const lastRunPill = screen.getByRole('button', { name: /^Failed\b/i })
+    expect(lastRunPill).toBeInTheDocument()
+    expect(lastRunPill.getAttribute('title')).toContain('Last run failed')
+    await fireEvent.click(lastRunPill)
+
+    // FR-AUTO-291: Bottom dock opens on Runs & Timeline with resize handle, roving tabindex, and no dangling aria-controls
+    const runsToggle = screen.getByRole('button', { name: /Runs & Timeline/i })
+    const diagToggle = screen.getByRole('button', { name: /Rhai & Diagnostics/i })
+    const collapseBtn = screen.getByRole('button', { name: 'Collapse bottom panel' })
+    expect(runsToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(runsToggle).toHaveAttribute('tabindex', '0')
+    expect(runsToggle).not.toHaveAttribute('aria-controls')
+    expect(diagToggle).toHaveAttribute('tabindex', '-1')
+    expect(diagToggle).not.toHaveAttribute('aria-controls')
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true')
+    const separator = screen.getByRole('separator', { name: 'Resize bottom panel' })
+    expect(separator).toHaveAttribute('aria-valuenow', '280')
+    await fireEvent.keyDown(separator, { key: 'ArrowUp' })
+    expect(Number(separator.getAttribute('aria-valuenow'))).toBeGreaterThan(280)
+    await fireEvent.keyDown(separator, { key: 'Home' })
+    expect(separator).toHaveAttribute('aria-valuenow', '180')
+    await fireEvent.keyDown(separator, { key: 'Enter' })
+    expect(separator).toHaveAttribute('aria-valuenow', '280')
+
+    // FR-AUTO-290: Latest failed run highlights visited/errored nodes & dims untaken else node
+    const thenCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${setThen.nodeId}"]`,
+    )
+    const elseCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${setElse.nodeId}"]`,
+    )
+    const condCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${cond.nodeId}"]`,
+    )
+    expect(thenCard).toHaveClass('trace-visited', 'trace-error', 'trace-focused')
+    expect(elseCard).toHaveClass('trace-dimmed')
+
+    // Bidirectional sync: clicking visited canvas node jumps timeline selection to that block's step
+    if (!condCard) throw new Error('expected condition card')
+    await fireEvent.click(condCard)
+    const condStepRow = container.querySelector('[data-step-index="1"]')
+    expect(condStepRow).toHaveAttribute('aria-selected', 'true')
+    expect(condCard).toHaveClass('trace-focused')
+
+    // Switching to older run flips path highlighting to the else branch
+    const olderRunBtn = container.querySelector<HTMLElement>(
+      `[data-run-id="${olderRun.run_id}"]`,
+    )
+    if (!olderRunBtn) throw new Error('expected older run item')
+    await fireEvent.click(olderRunBtn)
+    expect(elseCard).toHaveClass('trace-visited', 'trace-ok')
+    expect(thenCard).toHaveClass('trace-dimmed')
+
+    // Switching dock tabs to Rhai & Diagnostics works cleanly, and Exit trace clears overlay
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Rhai & Diagnostics/i }),
+    )
+    expect(screen.getByText('Generated Rhai')).toBeInTheDocument()
+    await fireEvent.click(screen.getByRole('button', { name: 'Exit trace' }))
+    expect(elseCard).not.toHaveClass('trace-visited')
+    expect(thenCard).not.toHaveClass('trace-dimmed')
+  })
+
+  // FR-AUTO-290: selecting a timeline step whose block lives inside a nested Map List opens that sub-canvas and focuses the block
+  it('opens nested Map List sub-canvas when selecting a nested trace step in Runs & Timeline', async () => {
+    let g = createEmptyFlowGraph('auto-map-trace')
+    g.name = 'Map Trace'
+    const trigId = Object.keys(g.nodes)[0]
+    g = updateNode(
+      g,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, block: TABLE_EXPENSES },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      MOCK_EXPRESSION_VALUES,
+    )
+    const vExpenses = addNode(g, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!vExpenses) throw new Error('expected value_source')
+    const mapRes = addNode(vExpenses.graph, 'map_list', {
+      afterNodeId: trigId,
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!mapRes) throw new Error('expected map_list')
+    g = connectPorts(
+      mapRes.graph,
+      vExpenses.nodeId,
+      'out',
+      mapRes.nodeId,
+      'list',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const mStart = findLoopStartNode(g, mapRes.nodeId)
+    const mEnd = findLoopEndNode(g, mapRes.nodeId)
+    if (!mStart || !mEnd) throw new Error('expected map anchors')
+    const innerTx = addNode(g, 'math', {
+      parentLoopId: mapRes.nodeId,
+      values: MOCK_EXPRESSION_VALUES,
+    })
+    if (!innerTx) throw new Error('expected inner transform')
+    g = connectPorts(
+      innerTx.graph,
+      mStart.id,
+      `col_out:${COL_AMOUNT}`,
+      innerTx.nodeId,
+      'left',
+      MOCK_EXPRESSION_VALUES,
+    )
+    g = connectPorts(
+      g,
+      innerTx.nodeId,
+      'out',
+      mEnd.id,
+      'result',
+      MOCK_EXPRESSION_VALUES,
+    )
+    const draft = compileFlowToRules(g, MOCK_EXPRESSION_VALUES)
+    const traceSummary: AutomationTraceSummary = {
+      automation_id: draft.id,
+      last_run_at: Date.now() - 2_000,
+      last_run_errored: false,
+      last_status: 'ran',
+      last_error: null,
+      traces: [
+        {
+          v: 1,
+          run_id: 'run-map-1',
+          automation_id: draft.id,
+          origin: 'client',
+          trigger_kind: 'change',
+          status: 'ran',
+          started_at: Date.now() - 2_000,
+          duration_us: 1_500,
+          steps: [
+            {
+              index: 0,
+              node_id: trigId,
+              kind: 'trigger',
+              label: 'Expenses changed',
+              status: 'ok',
+              started_offset_us: 0,
+              duration_us: 200,
+            },
+            {
+              index: 1,
+              node_id: innerTx.nodeId,
+              kind: 'transform',
+              label: 'Inner Math',
+              status: 'ok',
+              started_offset_us: 200,
+              duration_us: 900,
+              input: { Amount: 10 },
+              output: 20,
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft,
+        traceSummary,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Open Runs & Timeline from topbar pill -> initially on root canvas
+    await fireEvent.click(screen.getByRole('button', { name: /^Ran\b/i }))
+    expect(
+      container.querySelector(`[data-node-id="${innerTx.nodeId}"]`),
+    ).toBeNull()
+
+    // Click the nested Map List step row -> automatically enters Map List sub-canvas and focuses inner block
+    const nestedStepRow = container.querySelector<HTMLButtonElement>(
+      '[data-step-index="1"]',
+    )
+    if (!nestedStepRow) throw new Error('expected nested step row')
+    await fireEvent.click(nestedStepRow)
+    const focusedInner = container.querySelector<HTMLElement>(
+      `[data-node-id="${innerTx.nodeId}"]`,
+    )
+    expect(focusedInner).not.toBeNull()
+    expect(focusedInner).toHaveClass('trace-focused')
   })
 })

@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use planrs_automation::ConcurrencyPolicy;
+use planrs_automation::{AutomationTrace, ConcurrencyPolicy};
 use serde_json::Value;
 
 use super::{DocumentId, RepositoryResult, UserId};
@@ -399,6 +399,20 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         installation_id: &str,
     ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>>;
+    /// Records an automation execution trace into the document's CRDT trace
+    /// ledger (`map:automation-traces`) under the server's CRDT client as
+    /// `actor_id` (`DR-0096`, `FR-AUTO-287`). Used for authorized server runs
+    /// that fail outside `run_*_automation_with` (for example `PLUGINS_OFF`,
+    /// `PAGE_CHANGED`, `MAX_PLUGIN_CALLS`, or caught panics). Returns `None`
+    /// when the document does not exist, and `UpdateOutcome::Unchanged` when
+    /// `automation_id` is no longer present on the document (`FR-AUTO-285`).
+    async fn record_automation_trace(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        automation_id: &str,
+        trace: &AutomationTrace,
+    ) -> RepositoryResult<Option<UpdateOutcome>>;
     /// Records what the server's run of a scheduled automation at `at` came
     /// to; nothing when the document no longer schedules it
     /// (`FR-AUTO-022`, `FR-AUTO-025`).

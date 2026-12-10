@@ -57,3 +57,7 @@ export {
   type FlowPaletteGroup,
 } from './flowGraphWireDrop'
 export { nodeSummary, summarizeMapListChain } from './flowSummaries'
+export {
+  buildFlowTraceOverlay,
+  type FlowTraceOverlay,
+} from './flowTraceOverlay'

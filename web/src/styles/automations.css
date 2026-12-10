@@ -81,6 +81,18 @@
   min-width: 0;
 }
 
+.automation-entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.automation-last-run {
+  font-variant-numeric: tabular-nums;
+}
+
 .automation-entry-actions {
   display: flex;
   flex-wrap: wrap;
@@ -542,6 +554,180 @@ button.automation-add:hover:not(:disabled) {
   font-size: var(--text-sm);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Legacy editor collapsible Run History disclosure (`accordion` guide, FR-AUTO-291) */
+.automation-history {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.automation-header-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.automation-history > summary,
+.automation-history-run > summary {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+}
+
+.automation-history > summary:focus-visible,
+.automation-history-run > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.automation-history > summary::-webkit-details-marker,
+.automation-history-run > summary::-webkit-details-marker {
+  display: none;
+}
+
+.automation-history > summary::before,
+.automation-history-run > summary::before {
+  content: "";
+  inline-size: 0.45em;
+  block-size: 0.45em;
+  flex-shrink: 0;
+  border-inline-end: 1.5px solid currentColor;
+  border-block-end: 1.5px solid currentColor;
+  rotate: -45deg;
+  margin-inline-end: 2px;
+}
+
+.automation-history[open] > summary::before,
+.automation-history-run[open] > summary::before {
+  rotate: 45deg;
+}
+
+.automation-history::details-content,
+.automation-history-run::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.automation-history:not([open])::details-content,
+.automation-history-run:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .automation-history > summary::before,
+  .automation-history-run > summary::before {
+    transition: rotate 0.18s ease;
+  }
+
+  .automation-history::details-content,
+  .automation-history-run::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.22s;
+    transition-timing-function: ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+.automation-history-body {
+  padding-top: 8px;
+}
+
+.automation-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.automation-history-run {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 6px 10px;
+}
+
+.automation-history-run > summary {
+  font-weight: 500;
+}
+
+.automation-history-run-status {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+
+.automation-history-run-status[data-status="ran"] {
+  color: var(--good);
+}
+
+.automation-history-run-status[data-status="failed"] {
+  color: var(--bad);
+}
+
+.automation-history-run-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.automation-history-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.automation-history-step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--border-strong);
+}
+
+.automation-history-step[data-status="error"] {
+  border-inline-start-color: var(--bad);
+}
+
+.automation-history-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--text-sm);
+}
+
+.automation-history-io pre {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  max-block-size: 120px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-sm);
+  background: var(--code);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 /* Always in reach: the form scrolls under it. */

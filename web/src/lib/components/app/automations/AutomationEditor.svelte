@@ -5,10 +5,12 @@
   import ValueTreePicker from './ValueTreePicker.svelte'
   import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
+  import { pageAutomationTraceSummary } from '@/lib/app/automations/automations.svelte'
   import { pageBlock } from '@/lib/app/automations/automationValues'
   import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import { hasPluginCommands, refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
   import { referencesState } from '@/lib/app/page/references.svelte'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import {
@@ -16,6 +18,8 @@
     type AutomationDraft,
     type AutomationProblem,
     type AutomationReport,
+    type AutomationTrace,
+    type AutomationTraceSummary,
     type ChangeKind,
     type Checked,
     type Completion,
@@ -31,11 +35,14 @@
     draftPaths,
     forEachEnv,
     forEachPaths,
+    formatRunTime,
+    formatTraceDuration,
     newScheduleBlock,
     partLabel,
     problemsOf,
     renameInExpression,
     renameVariable,
+    safeIsoTimestamp,
     scheduleDescription,
     variableDescription,
     variableKey,
@@ -72,6 +79,8 @@
     restored?: AutomationDraft | null
     /** The id of the heading that names the automation. */
     labelledby?: string
+    /** Optional CRDT-projected trace summary override (defaults to live CRDT projection, `FR-AUTO-291`). */
+    traceSummary?: AutomationTraceSummary
     /** Told whether the editor holds unsaved changes. */
     ondirty?: (dirty: boolean) => void
     /** Told the changed draft at every change, or `null` when it holds none. */
@@ -90,6 +99,7 @@
     preview,
     restored = null,
     labelledby,
+    traceSummary,
     ondirty,
     onchange,
     onsave,
@@ -132,6 +142,34 @@
   const report = $derived(analyze(edited))
   const env = $derived(draftEnv(edited))
   const paths = $derived(draftPaths(edited))
+  const resolvedTraceSummary = $derived<AutomationTraceSummary>(
+    traceSummary ?? pageAutomationTraceSummary(draft.id),
+  )
+  const recentTraces = $derived<readonly AutomationTrace[]>(
+    resolvedTraceSummary.traces,
+  )
+  let now = $state(Date.now())
+
+  $effect(() => {
+    const refreshNow = () => {
+      if (!document.hidden) now = Date.now()
+    }
+    const timer = setInterval(refreshNow, 60_000)
+    document.addEventListener('visibilitychange', refreshNow)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshNow)
+    }
+  })
+
+  function formatTraceJson(value: unknown): string {
+    if (typeof value === 'string') return JSON.stringify(value)
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch {
+      return String(value)
+    }
+  }
 
   let reportedDirty: boolean | null = null
   let reportedChanges = false
@@ -795,6 +833,94 @@
     <summary>Rhai</summary>
     <pre><code>{report.listing ?? ''}</code></pre>
   </details>
+
+  {#if recentTraces.length > 0}
+    <details class="automation-history">
+      <summary>
+        <span>Recent runs ({recentTraces.length})</span>
+        {#if resolvedTraceSummary.last_run_errored}
+          <Chip tone="bad" size="sm" icon="alert-circle">Failed</Chip>
+        {/if}
+      </summary>
+      <div class="automation-history-body">
+        <ol class="automation-history-list">
+          {#each recentTraces as run (run.run_id)}
+            {@const iso = safeIsoTimestamp(run.started_at)}
+            <li class="automation-history-item">
+              <details class="automation-history-run">
+                <summary>
+                  <span class="automation-history-run-status" data-status={run.status}>
+                    <Icon
+                      name={run.status === 'failed'
+                        ? 'alert-circle'
+                        : run.status === 'ran'
+                          ? 'check'
+                          : 'clock'}
+                      size={12}
+                    />
+                  </span>
+                  <time class="tabular" datetime={iso || undefined} title={iso || undefined}>
+                    {iso ? formatRunTime(iso, null, now) : 'Unknown time'}
+                  </time>
+                  <span class="muted small">
+                    {run.origin === 'server' ? 'Server' : 'Client'}
+                  </span>
+                  <span class="muted small tabular">
+                    {formatTraceDuration(run.duration_us)}
+                  </span>
+                  {#if run.status === 'failed'}
+                    <Chip tone="bad" size="sm">Failed</Chip>
+                  {:else if run.status === 'skipped'}
+                    <Chip tone="neutral" size="sm">Skipped</Chip>
+                  {/if}
+                </summary>
+                <div class="automation-history-run-body">
+                  {#if run.error}
+                    <p class="automation-problem">{run.error}</p>
+                  {/if}
+                  {#if run.steps.length === 0}
+                    <p class="muted small">No steps recorded.</p>
+                  {:else}
+                    <ol class="automation-history-steps">
+                      {#each run.steps as step (step.index)}
+                        <li class="automation-history-step" data-status={step.status}>
+                          <div class="automation-history-step-head">
+                            <strong>{step.label}</strong>
+                            <span class="muted small">{step.kind}</span>
+                            {#if step.branch}
+                              <span class="muted small">({step.branch})</span>
+                            {/if}
+                            <span class="muted small tabular">
+                              {formatTraceDuration(step.duration_us)}
+                            </span>
+                          </div>
+                          {#if step.error}
+                            <p class="automation-problem">{step.error}</p>
+                          {/if}
+                          {#if step.input !== undefined}
+                            <div class="automation-history-io">
+                              <span class="muted small">Input</span>
+                              <pre><code>{formatTraceJson(step.input)}</code></pre>
+                            </div>
+                          {/if}
+                          {#if step.output !== undefined}
+                            <div class="automation-history-io">
+                              <span class="muted small">Output</span>
+                              <pre><code>{formatTraceJson(step.output)}</code></pre>
+                            </div>
+                          {/if}
+                        </li>
+                      {/each}
+                    </ol>
+                  {/if}
+                </div>
+              </details>
+            </li>
+          {/each}
+        </ol>
+      </div>
+    </details>
+  {/if}
 
   <div class="automation-editor-actions">
     {#if canEdit}

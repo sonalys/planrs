@@ -14,6 +14,11 @@ import type {
   PagePropertyById,
   Snapshot,
 } from '@/lib/models/types'
+import {
+  type AutomationTrace,
+  type AutomationTraceSummary,
+  parseAutomationTraces,
+} from '@/lib/models/automations/automations'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -89,6 +94,8 @@ export {
   importExpressionText,
   resolveAutomation,
   runAutomation,
+  type AutomationWrite,
+  type RunAutomationReport,
   scheduleNextRuns,
   setPluginCatalog,
   type ExpressionCaretPlace,
@@ -300,6 +307,66 @@ export function setBlocksFields(
   updates: readonly BlockFieldsUpdate[],
 ): Uint8Array {
   return document.setBlocksFields(JSON.stringify(updates))
+}
+
+/**
+ * DR-0096 (`FR-AUTO-284`, `FR-AUTO-287`): reads the projected automation trace
+ * summaries (`{ [automationId]: AutomationTraceSummary }`) from
+ * `map:automation-traces`.
+ */
+export function readAutomationTraces(
+  document: WasmCrdtDocument,
+): Record<string, AutomationTraceSummary> {
+  return parseAutomationTraces(document.automationTraces())
+}
+
+/**
+ * DR-0096 (`FR-AUTO-284`, `FR-AUTO-286`): records one bounded execution trace
+ * into `map:automation-traces` and prunes older entries beyond 10 without
+ * triggering automations.
+ */
+export function recordAutomationTrace(
+  document: WasmCrdtDocument,
+  automationId: string,
+  trace: AutomationTrace,
+): Uint8Array {
+  return document.recordAutomationTrace(automationId, JSON.stringify(trace))
+}
+
+/**
+ * DR-0096 (`FR-AUTO-286`): applies `writes` and records `trace` for
+ * `automationId` atomically in a single CRDT update without triggering
+ * automations. Throws without recording a trace if any write fails.
+ */
+export function applyAutomationWritesWithTrace(
+  document: WasmCrdtDocument,
+  writes: readonly unknown[],
+  automationId: string,
+  trace: AutomationTrace,
+): Uint8Array {
+  return document.applyAutomationWritesWithTrace(
+    JSON.stringify(writes),
+    automationId,
+    JSON.stringify(trace),
+  )
+}
+
+/**
+ * DR-0096 (`NFR-AUTO-004`): whether `map:automation-traces` changed since the
+ * last check (clearing the flag).
+ */
+export function takeAutomationTracesChanged(
+  document: WasmCrdtDocument,
+): boolean {
+  return document.takeAutomationTracesChanged()
+}
+
+/**
+ * DR-0096 (`FR-AUTO-285`): removes every entry in `map:automation-traces`
+ * (for cloned pages), returning an empty update when already empty.
+ */
+export function clearAutomationTraces(document: WasmCrdtDocument): Uint8Array {
+  return document.clearAutomationTraces()
 }
 
 export function errorText(error: unknown): string {

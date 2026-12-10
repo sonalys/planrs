@@ -168,6 +168,35 @@ describe('PageMeta', () => {
       screen.getByRole('button', { name: 'Copy link to page' }),
     ).toBeVisible()
   })
+
+  // FR-AUTO-288
+  it('shows a failed-run error indicator on the Automations action when any page automation errored', () => {
+    const { container, rerender } = render(
+      PageMeta,
+      metaProps({
+        automationsErrored: false,
+        onopenautomations: vi.fn(),
+      }),
+    )
+
+    const okBtn = screen.getByRole('button', { name: 'Automations' })
+    expect(okBtn).not.toHaveClass('has-error')
+    expect(container.querySelector('.page-action-error-dot')).toBeNull()
+
+    rerender(
+      metaProps({
+        automationsErrored: true,
+        onopenautomations: vi.fn(),
+      }),
+    )
+
+    const errBtn = screen.getByRole('button', {
+      name: 'Automations — last run failed',
+    })
+    expect(errBtn).toHaveClass('has-error')
+    expect(errBtn).toHaveAttribute('title', 'Automations — last run failed')
+    expect(container.querySelector('.page-action-error-dot')).not.toBeNull()
+  })
 })
 
 type PropertyProps = ComponentProps<typeof PageProperties>
