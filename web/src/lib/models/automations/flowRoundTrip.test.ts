@@ -1579,11 +1579,13 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(emptyTplXml).toBe('<expression v="1"><template/></expression>')
   })
 
-  it('round-trips first-class Plugin Queries (weather.current(city).temperature) + Plugin Commands (slack.post) with real Rust WASM (FR-AUTO-130–FR-AUTO-138)', () => {
+  it('round-trips first-class Plugin Queries (Weather.current(city).temperature) + Plugin Commands (Slack.post) with real Rust WASM (FR-AUTO-130–FR-AUTO-138, FR-AUTO-282, FR-AUTO-283)', () => {
+    const weatherId = '0190f5c2-0000-7000-8000-000000000501'
+    const slackId = '0190f5c2-0000-7000-8000-000000000502'
     const catalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: weatherId,
           name: 'Weather',
           functions: [
             {
@@ -1604,7 +1606,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           triggers: [],
         },
         {
-          alias: 'slack',
+          id: slackId,
           name: 'Slack',
           functions: [
             {
@@ -1659,7 +1661,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       addNode(cityVal.graph, 'plugin_query', {
         transformConfig: {
           kind: 'plugin_query',
-          pluginAlias: 'weather',
+          pluginInstallationId: weatherId,
           functionName: 'current',
           args: [{ kind: 'empty' }],
           field: 'temperature',
@@ -1694,7 +1696,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         n.kind === 'call'
           ? {
               ...n,
-              pluginAlias: 'slack',
+              pluginInstallationId: slackId,
               functionName: 'post',
               args: [
                 { kind: 'literal', valueType: 'string', value: '#ops' },
@@ -1789,11 +1791,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const compiled = compileFlowToRules(g, values, catalog)
     assertAllDraftXmlCanonical(compiled)
     expect(compiled.rules[0].if[0]).toContain(
-      `weather.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature &gt;= 25`,
+      `<plugin id="${weatherId}"/>.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature &gt;= 25`,
     )
     expect(compiled.rules[0].actions[1]).toMatchObject({
       kind: 'set',
-      value: `<expression v="1">weather.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature</expression>`,
+      value: `<expression v="1"><plugin id="${weatherId}"/>.current(<value doc="${DOC}" property="${PROP_STATUS}"/>).temperature</expression>`,
     })
 
     const report = analyzeWithPageHandles(compiled)
@@ -1801,6 +1803,29 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(report.problems).toEqual([])
     expect(report.analysis?.needs_server).toBe(true)
     expect(report.analysis?.runs_offline).toBe(false)
+
+    // FR-AUTO-282: Renaming the plugin keeps compiled automation valid and updates listing live.
+    const renamedCatalog: PluginCatalog = {
+      plugins: catalog.plugins.map((p) =>
+        p.id === weatherId ? { ...p, name: 'Office Weather' } : p,
+      ),
+    }
+    setPluginCatalog(JSON.stringify(renamedCatalog))
+    const renamedReport = analyzeWithPageHandles(compiled)
+    expect(renamedReport.problems).toEqual([])
+    expect(renamedReport.listing).toContain('Office Weather.current')
+
+    // FR-AUTO-283: Uninstalling the plugin produces a clear missing-plugin diagnostic without leaking v_plugin_.
+    const emptyCatalog: PluginCatalog = { plugins: [] }
+    setPluginCatalog(JSON.stringify(emptyCatalog))
+    const missingFlowProblems = graphProblems(g, values, emptyCatalog)
+    expect(missingFlowProblems.some((p) => /not installed or is turned off/i.test(p.message))).toBe(true)
+    const missingReport = analyzeWithPageHandles(compiled)
+    expect(missingReport.problems.length).toBeGreaterThan(0)
+    expect(missingReport.problems[0]?.message).not.toContain('v_plugin_')
+
+    // Restore original catalog for subsequent assertions.
+    setPluginCatalog(JSON.stringify(catalog))
 
     // Both `flow` hydration (migrating legacy `set` onto reference write gates) AND legacy import preserve `plugin_query`!
     const fromFlow = hydrateFlowGraph(compiled, values, [], catalog)
@@ -3614,7 +3639,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const weatherCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: '0190f5c2-0000-7000-8000-000000000503',
           name: 'Weather',
           functions: [
             {
@@ -4605,10 +4630,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
   // FR-AUTO-257 & FR-AUTO-258: Real WASM verification + CRDT round-trip for
   // guarded `When -> Plugin Query` and dynamic-input Text templates (`input:__add__` + `#Reference`).
   it('compiles and round-trips guarded Plugin Query (When) and dynamic-input Text templates through real WASM and WasmCrdtDocument (FR-AUTO-257, FR-AUTO-258)', () => {
+    const weatherId = '0190f5c2-0000-7000-8000-000000000504'
     const weatherCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: weatherId,
           name: 'Weather',
           functions: [
             {
@@ -4763,7 +4789,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         addNode(cond.graph, 'plugin_query', {
           transformConfig: {
             kind: 'plugin_query',
-            pluginAlias: 'weather',
+            pluginInstallationId: weatherId,
             functionName: 'current',
             args: [{ kind: 'empty' }],
           },
@@ -4898,7 +4924,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       expect(reportAction.kind).toBe('set')
       if (reportAction.kind === 'set') {
         expect(reportAction.value).toContain('<template>')
-        expect(reportAction.value).toContain('weather.current')
+        expect(reportAction.value).toContain(`<plugin id="${weatherId}"/>.current`)
       }
 
       const stored = automationFromRulesDraft(compiled)
@@ -4916,7 +4942,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         ),
       ) as AutomationReport
       expect(report.problems).toEqual([])
-      expect(report.listing).toContain('weather.current')
+      expect(report.listing).toContain('Weather.current')
 
       // Persist in WasmCrdtDocument and hydrate losslessly
       page.setAutomation(g.id, JSON.stringify(stored))
@@ -5550,10 +5576,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ],
     }
 
+    const weatherId = '0190f5c2-0000-7000-8000-000000000505'
     const weatherCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: weatherId,
           name: 'Weather',
           functions: [
             {
@@ -5626,7 +5653,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           data: {
             config: {
               kind: 'plugin_query',
-              pluginAlias: 'weather',
+              pluginInstallationId: weatherId,
               functionName: 'current',
               args: [{ kind: 'literal', valueType: 'string', value: 'Paris' }],
               field: 'summary',
@@ -6372,10 +6399,12 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ],
       columns: [],
     }
+    const hcId = '0190f5c2-0000-7000-8000-000000000506'
+    const slackId = '0190f5c2-0000-7000-8000-000000000507'
     const hcCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'healthcheck',
+          id: hcId,
           name: 'Healthcheck Monitor',
           summary: 'Monitors HTTP endpoints',
           functions: [
@@ -6410,7 +6439,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           ],
         },
         {
-          alias: 'slack',
+          id: slackId,
           name: 'Slack',
           functions: [
             {
@@ -6440,7 +6469,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
                 events: [
                   {
                     kind: 'plugin_trigger',
-                    pluginAlias: 'healthcheck',
+                    pluginInstallationId: hcId,
                     triggerName: 'health_changed',
                   },
                 ],
@@ -6507,11 +6536,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         hcCatalog,
       )
 
-      // Action 2: Plugin Call `slack.post(trigger.target)` allowed on plugin-triggered branch (FR-AUTO-133)
+      // Action 2: Plugin Call `Slack.post(trigger.target)` allowed on plugin-triggered branch (FR-AUTO-133)
       const callAdded = must(
         addNode(g, 'call', {
           afterNodeId: setStatus.nodeId,
-          pluginAlias: 'slack',
+          pluginInstallationId: slackId,
           functionName: 'post',
           values,
           catalog: hcCatalog,
@@ -6532,7 +6561,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       const compiled = compileFlowToRules(g, values, hcCatalog)
       expect(compiled.rules).toHaveLength(1)
       expect(compiled.rules[0]?.on).toBe(
-        '<expression v="1">healthcheck.health_changed</expression>',
+        `<expression v="1"><plugin id="${hcId}"/>.health_changed</expression>`,
       )
       expect(compiled.rules[0]?.if).toEqual([
         '<expression v="1">trigger.healthy == false</expression>',
@@ -6576,7 +6605,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ).toEqual([
         {
           kind: 'plugin_trigger',
-          pluginAlias: 'healthcheck',
+          pluginInstallationId: hcId,
           triggerName: 'health_changed',
         },
       ])
@@ -6651,10 +6680,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       ],
     }
 
+    const hcId = '0190f5c2-0000-7000-8000-000000000508'
     const hcCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'healthcheck',
+          id: hcId,
           name: 'Healthcheck Monitor',
           summary: 'Monitors HTTP endpoints',
           functions: [],
@@ -6685,7 +6715,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     setPluginCatalog(JSON.stringify(hcCatalog))
     try {
-      // Case A: Wired own-page property `#ServiceURL` -> `healthcheck.health_changed(target)`
+      // Case A: Wired own-page property `#ServiceURL` -> `<plugin id="..."/>.health_changed(target)`
       let g = createEmptyFlowGraph('hc-param-flow', 'rules')
       g = { ...g, name: 'Healthcheck Parameterized' }
       g = updateNode(
@@ -6698,7 +6728,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
                 events: [
                   {
                     kind: 'plugin_trigger',
-                    pluginAlias: 'healthcheck',
+                    pluginInstallationId: hcId,
                     triggerName: 'health_changed',
                     args: [{ kind: 'empty' }],
                   },
@@ -6784,7 +6814,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       const compiled = compileFlowToRules(g, values, hcCatalog)
       expect(compiled.rules).toHaveLength(1)
       expect(compiled.rules[0]?.on).toBe(
-        `<expression v="1">healthcheck.health_changed(<value doc="${DOC}" property="${props.ServiceURL}"/>)</expression>`,
+        `<expression v="1"><plugin id="${hcId}"/>.health_changed(<value doc="${DOC}" property="${props.ServiceURL}"/>)</expression>`,
       )
 
       const stored = automationFromRulesDraft(compiled)
@@ -6842,7 +6872,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
                 events: [
                   {
                     kind: 'plugin_trigger',
-                    pluginAlias: 'healthcheck',
+                    pluginInstallationId: hcId,
                     triggerName: 'health_changed',
                     args: [
                       {
@@ -6885,7 +6915,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       )
       const compiledInline = compileFlowToRules(gInline, values, hcCatalog)
       expect(compiledInline.rules[0]?.on).toBe(
-        '<expression v="1">healthcheck.health_changed(&quot;https://example.com&quot;)</expression>',
+        `<expression v="1"><plugin id="${hcId}"/>.health_changed(&quot;https://example.com&quot;)</expression>`,
       )
       const hydratedInline = hydrateFlowGraph(
         { ...compiledInline, flow: undefined },

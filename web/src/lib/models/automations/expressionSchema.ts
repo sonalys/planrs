@@ -23,14 +23,14 @@ import { UserMentionNode } from '@/lib/editor/userMentionNode'
 const VALUE_ATTRS = ['block', 'column', 'doc', 'field', 'of', 'property', 'row'] as const
 /** An `item`'s attributes. */
 const ITEM_ATTRS = ['column', 'field', 'of'] as const
-/** A `column`'s and a `user`'s attribute. */
+/** A `column`'s, `user`'s, and `plugin`'s attribute. */
 const ID_ATTRS = ['id'] as const
 
 /** The inline atoms of the format. */
-type AtomName = 'value' | 'column' | 'user' | 'item'
+type AtomName = 'value' | 'column' | 'user' | 'plugin' | 'item'
 
 /** What a paragraph and a template's `code` hold. */
-const CODE_CONTENT = '(text | value | column | user | item)*'
+const CODE_CONTENT = '(text | value | column | user | plugin | item)*'
 /** What a template holds. */
 const TEMPLATE_CONTENT = '(text | value | item | code)*'
 
@@ -44,6 +44,8 @@ export interface ExpressionNames {
   column(id: string): string | null
   /** A user's username, or null. */
   user(id: string): string | null
+  /** A plugin installation's display name, or null when uninstalled/disabled (DR-0095). */
+  plugin?(id: string): string | null
   /** The For each's item name; empty outside one. */
   item(): string
 }
@@ -53,6 +55,7 @@ export const NO_NAMES: ExpressionNames = {
   value: () => null,
   column: () => null,
   user: () => null,
+  plugin: () => null,
   item: () => '',
 }
 
@@ -76,6 +79,8 @@ export function atomLabel(type: string, attrs: NodeAttrs, names: ExpressionNames
       return `#${names.column(text(attrs, 'id') ?? '') ?? 'missing column'}`
     case 'user':
       return `@${names.user(text(attrs, 'id') ?? '') ?? 'unknown user'}`
+    case 'plugin':
+      return names.plugin?.(text(attrs, 'id') ?? '') ?? 'Missing plugin'
     case 'item': {
       const column = text(attrs, 'column')
       const field = column
@@ -147,7 +152,13 @@ export function expressionExtensions(options: ExpressionSchemaOptions): AnyExten
       dom.dataset.expression = type
       let current: ProseMirrorNode = node as ProseMirrorNode
       const draw = (): void => {
-        dom.textContent = atomLabel(type, current.attrs, options.names())
+        const currentNames = options.names()
+        dom.textContent = atomLabel(type, current.attrs, currentNames)
+        if (type === 'plugin') {
+          const resolved = currentNames.plugin?.(text(current.attrs, 'id') ?? '') ?? null
+          if (resolved === null) dom.dataset.missing = 'true'
+          else delete dom.dataset.missing
+        }
       }
       draw()
       drawn.add(draw)
@@ -237,6 +248,7 @@ export function expressionExtensions(options: ExpressionSchemaOptions): AnyExten
     atom('value', VALUE_ATTRS),
     atom('column', ID_ATTRS),
     User,
+    atom('plugin', ID_ATTRS),
     atom('item', ITEM_ATTRS),
   ]
 }

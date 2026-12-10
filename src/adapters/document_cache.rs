@@ -315,7 +315,7 @@ struct Applied {
 enum AutomationTrigger<'a> {
     Schedule,
     Plugin {
-        alias: &'a str,
+        installation_id: &'a str,
         trigger: &'a str,
         inputs_json: &'a str,
         payload: &'a Value,
@@ -410,13 +410,13 @@ fn run_automation(
     let outcome = document.edit_and_encode_delta(|document| match trigger {
         AutomationTrigger::Schedule => document.run_scheduled_automation_with(id, now, plugins),
         AutomationTrigger::Plugin {
-            alias,
+            installation_id,
             trigger,
             inputs_json,
             payload,
         } => document.run_plugin_triggered_automation_with(
             id,
-            alias,
+            installation_id,
             trigger,
             inputs_json,
             payload,
@@ -768,7 +768,7 @@ impl<S: DocumentStore> DocumentCache<S> {
             Change::Automation {
                 id: automation_id,
                 trigger: AutomationTrigger::Plugin {
-                    alias: event.alias,
+                    installation_id: event.installation_id,
                     trigger: event.trigger,
                     inputs_json: event.inputs_json,
                     payload: event.payload,

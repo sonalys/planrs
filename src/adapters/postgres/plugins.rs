@@ -25,7 +25,7 @@ use crate::ports::{
 macro_rules! select_installations {
     ($rest:literal) => {
         concat!(
-            "SELECT i.id, i.alias, i.index_id, i.plugin_id, i.version, i.artifact_sha256, \
+            "SELECT i.id, i.name, i.index_id, i.plugin_id, i.version, i.artifact_sha256, \
                 i.public_key, i.manifest, i.functions, i.triggers, i.settings, i.grants, i.limits, \
                 i.enabled, i.disabled_reason, i.load_error, i.revision, i.created_by, \
                 i.created_at, i.updated_at, \
@@ -89,7 +89,7 @@ fn installation_from_row(row: &PgRow) -> RepositoryResult<Installation> {
     let storage_used = u64::try_from(column::<i64>(row, "storage_used")?).unwrap_or(0);
     Ok(Installation {
         id: column(row, "id")?,
-        alias: column(row, "alias")?,
+        name: column(row, "name")?,
         index_id: column(row, "index_id")?,
         plugin_id: column(row, "plugin_id")?,
         version: column(row, "version")?,
@@ -277,12 +277,14 @@ impl PluginRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_installations(&self) -> RepositoryResult<Vec<Installation>> {
-        let rows = sqlx::query(select_installations!("ORDER BY i.alias"))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to list plugin installations",
-            ))?;
+        let rows = sqlx::query(select_installations!(
+            "ORDER BY lower(i.name), i.created_at, i.id"
+        ))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list plugin installations",
+        ))?;
         rows.iter().map(installation_from_row).collect()
     }
 
@@ -290,21 +292,6 @@ impl PluginRepository for PostgresRepository {
     async fn get_installation(&self, id: Uuid) -> RepositoryResult<Option<Installation>> {
         let row = sqlx::query(select_installations!("WHERE i.id = $1"))
             .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to load a plugin installation",
-            ))?;
-        row.as_ref().map(installation_from_row).transpose()
-    }
-
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn get_installation_by_alias(
-        &self,
-        alias: &str,
-    ) -> RepositoryResult<Option<Installation>> {
-        let row = sqlx::query(select_installations!("WHERE i.alias = $1"))
-            .bind(alias)
             .fetch_optional(&self.pool)
             .await
             .map_err(RepositoryError::storage(
@@ -324,14 +311,14 @@ impl PluginRepository for PostgresRepository {
         ))?;
         sqlx::query(
             "INSERT INTO plugin_installations \
-                (id, alias, index_id, plugin_id, version, artifact_sha256, public_key, manifest, \
+                (id, name, index_id, plugin_id, version, artifact_sha256, public_key, manifest, \
                  functions, triggers, settings, grants, limits, enabled, disabled_reason, \
                  load_error, revision, created_by, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
                      $17, $18, $19, $20)",
         )
         .bind(installation.id)
-        .bind(&installation.alias)
+        .bind(&installation.name)
         .bind(installation.index_id)
         .bind(&installation.plugin_id)
         .bind(&installation.version)
@@ -352,13 +339,7 @@ impl PluginRepository for PostgresRepository {
         .bind(installation.updated_at)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| {
-            if is_unique_violation(&error) {
-                RepositoryError::PluginAliasTaken
-            } else {
-                RepositoryError::storage("Failed to install a plugin")(error)
-            }
-        })?;
+        .map_err(RepositoryError::storage("Failed to install a plugin"))?;
         for (key, sealed) in secrets {
             sqlx::query(
                 "INSERT INTO plugin_secrets (installation_id, key, nonce, ciphertext) \
@@ -388,12 +369,13 @@ impl PluginRepository for PostgresRepository {
             "Failed to start changing a plugin installation",
         ))?;
         let done = sqlx::query(
-            "UPDATE plugin_installations SET settings = $2, grants = $3, limits = $4, \
-                enabled = $5, disabled_reason = $6, load_error = $7, \
+            "UPDATE plugin_installations SET name = $2, settings = $3, grants = $4, limits = $5, \
+                enabled = $6, disabled_reason = $7, load_error = $8, \
                 revision = revision + 1, updated_at = now() \
              WHERE id = $1",
         )
         .bind(installation.id)
+        .bind(&installation.name)
         .bind(to_json(&installation.settings)?)
         .bind(to_json(&installation.grants)?)
         .bind(to_json(&installation.limits)?)
@@ -597,17 +579,41 @@ impl PluginRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn revision_and_state(&self, alias: &str) -> RepositoryResult<Option<InstallationState>> {
-        let row =
-            sqlx::query("SELECT id, revision, enabled FROM plugin_installations WHERE alias = $1")
-                .bind(alias)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(RepositoryError::storage("Failed to read a plugin's state"))?;
+    async fn rename_installation(
+        &self,
+        id: Uuid,
+        name: &str,
+    ) -> RepositoryResult<Option<Installation>> {
+        let done = sqlx::query(
+            "UPDATE plugin_installations SET name = $2, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .bind(name)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to rename a plugin installation",
+        ))?;
+        if done.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_installation(id).await
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn revision_and_state(&self, id: Uuid) -> RepositoryResult<Option<InstallationState>> {
+        let row = sqlx::query(
+            "SELECT id, name, revision, enabled FROM plugin_installations WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to read a plugin's state"))?;
         row.as_ref()
             .map(|row| {
                 Ok(InstallationState {
                     id: column(row, "id")?,
+                    name: column(row, "name")?,
                     revision: column(row, "revision")?,
                     enabled: column(row, "enabled")?,
                 })

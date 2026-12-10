@@ -560,9 +560,11 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
     }
 
     with_database(|database| async move {
+        let hc_id = uuid::Uuid::now_v7();
+        let hc_id_str = hc_id.to_string();
         let catalog: planrs_automation::plugins::PluginCatalog = serde_json::from_value(json!({
             "plugins": [{
-                "alias": "healthcheck",
+                "id": hc_id_str,
                 "name": "Healthcheck Monitor",
                 "functions": [],
                 "triggers": [{
@@ -604,7 +606,7 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
             "name": "Health Monitor",
             "enabled": true,
             "rules": [{
-                "on": "<expression v=\"1\">healthcheck.health_changed(\"https://example.com\")</expression>",
+                "on": format!("<expression v=\"1\"><plugin id=\"{hc_id}\"/>.health_changed(\"https://example.com\")</expression>"),
                 "if": ["<expression v=\"1\">trigger.healthy == false</expression>"],
                 "then": [{
                     "kind": "set",
@@ -625,7 +627,7 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
         assert_eq!(listed.len(), 1);
         assert_eq!(
             listed[0].plugin_triggers,
-            vec!["healthcheck.health_changed"]
+            vec![format!("{hc_id}.health_changed")]
         );
         assert_eq!(listed[0].next_run_at, None);
         assert_eq!(listed[0].schedule_error, None);
@@ -637,12 +639,12 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
             .unwrap()
             .unwrap();
         let matches = repository
-            .list_plugin_triggered_automations("healthcheck", "health_changed", expected_inputs, 64)
+            .list_plugin_triggered_automations(&hc_id_str, "health_changed", expected_inputs, 64)
             .await
             .unwrap();
         assert_eq!(matches.len(), 2);
         let subs = repository
-            .list_plugin_trigger_subscriptions("healthcheck")
+            .list_plugin_trigger_subscriptions(&hc_id_str)
             .await
             .unwrap();
         assert_eq!(
@@ -656,7 +658,7 @@ async fn plugin_triggered_automations_project_clone_and_query_on_postgres() {
         // Trashing the original excludes it from trigger dispatch lookup.
         repository.delete_document(doc.id, ann).await.unwrap();
         let live_matches = repository
-            .list_plugin_triggered_automations("healthcheck", "health_changed", expected_inputs, 64)
+            .list_plugin_triggered_automations(&hc_id_str, "health_changed", expected_inputs, 64)
             .await
             .unwrap();
         assert_eq!(live_matches.len(), 1);

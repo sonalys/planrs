@@ -31,6 +31,7 @@ import {
   type LoopStartNode,
   loopContainerItemName,
   type MapInputNode,
+  pluginDisplayName,
   recordShapeOf,
   type SetNode,
   type SlotValue,
@@ -1538,7 +1539,7 @@ export function resolveValueRefType(
       )
       if (!callNode) return { type: 'any' }
       const plugin = catalog.plugins.find(
-        (p) => p.alias === callNode.pluginAlias,
+        (p) => p.id === callNode.pluginInstallationId,
       )
       const fn = plugin?.functions.find((f) => f.name === callNode.functionName)
       if (!fn) return { type: 'any' }
@@ -1972,10 +1973,12 @@ function computeTransformOutputType(
     case 'string_op':
       return stringOpSpec(config.op).resultType
     case 'plugin_query': {
-      if (!catalog || !config.pluginAlias || !config.functionName) {
+      if (!catalog || !config.pluginInstallationId || !config.functionName) {
         return { type: 'any' }
       }
-      const plugin = catalog.plugins.find((p) => p.alias === config.pluginAlias)
+      const plugin = catalog.plugins.find(
+        (p) => p.id === config.pluginInstallationId,
+      )
       const fn = plugin?.functions.find(
         (f) => f.name === config.functionName && f.kind === 'query',
       )
@@ -2308,7 +2311,9 @@ export function resolvePortExpectedType(
       if (cfg.kind === 'plugin_query') {
         const m = /^arg:(\d+)$/.exec(portId)
         if (!m || !catalog) return null
-        const plugin = catalog.plugins.find((p) => p.alias === cfg.pluginAlias)
+        const plugin = catalog.plugins.find(
+          (p) => p.id === cfg.pluginInstallationId,
+        )
         const fn = plugin?.functions.find(
           (f) => f.name === cfg.functionName && f.kind === 'query',
         )
@@ -2382,7 +2387,9 @@ export function resolvePortExpectedType(
     case 'call': {
       const m = /^arg:(\d+)$/.exec(portId)
       if (!m || !catalog) return null
-      const plugin = catalog.plugins.find((p) => p.alias === node.pluginAlias)
+      const plugin = catalog.plugins.find(
+        (p) => p.id === node.pluginInstallationId,
+      )
       const fn = plugin?.functions.find((f) => f.name === node.functionName)
       return fn?.params[Number.parseInt(m[1], 10)]?.type ?? null
     }
@@ -2514,16 +2521,18 @@ export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
 export function resolvePluginTriggerPayload(
   node: TriggerNode,
   catalog?: PluginCatalog | null,
-): { pluginAlias: string; trigger: PluginTrigger } | null {
+): { pluginInstallationId: string; pluginName: string; trigger: PluginTrigger } | null {
   if (node.events.length !== 1) return null
   const ev = node.events[0]
   if (ev.kind !== 'plugin_trigger') return null
-  const alias = ev.pluginAlias.trim()
+  const id = ev.pluginInstallationId.trim()
   const name = ev.triggerName.trim()
-  if (!alias || !name || !catalog) return null
-  const plugin = catalog.plugins.find((p) => p.alias === alias)
+  if (!id || !name || !catalog) return null
+  const plugin = catalog.plugins.find((p) => p.id === id)
   const trigger = plugin?.triggers.find((t) => t.name === name)
-  return trigger ? { pluginAlias: alias, trigger } : null
+  return plugin && trigger
+    ? { pluginInstallationId: id, pluginName: plugin.name, trigger }
+    : null
 }
 
 /** Returns typed `field_out:<field>` ports for a plugin-trigger `TriggerNode`'s record payload (`FR-AUTO-278`). */
@@ -3075,6 +3084,7 @@ export function transformDefaultLabel(
   values?: ExpressionValues,
   graph?: FlowGraph,
   visited: ReadonlySet<string> = new Set(),
+  catalog?: PluginCatalog | null,
 ): string {
   const cfg = node.config
   const nextVisited = visited.has(node.id)
@@ -3149,8 +3159,9 @@ export function transformDefaultLabel(
   if (cfg.kind === 'string_op') return stringOpSpec(cfg.op).label
   if (cfg.kind === 'conditional') return 'If / Else'
   if (cfg.kind === 'plugin_query') {
-    if (!cfg.pluginAlias || !cfg.functionName) return 'Plugin query'
-    return `${cfg.pluginAlias}.${cfg.functionName}(…)${cfg.field ? `.${cfg.field}` : ''}`
+    if (!cfg.pluginInstallationId || !cfg.functionName) return 'Plugin query'
+    const label = pluginDisplayName(cfg.pluginInstallationId, catalog)
+    return `${label}.${cfg.functionName}(…)${cfg.field ? `.${cfg.field}` : ''}`
   }
   return 'Expression'
 }

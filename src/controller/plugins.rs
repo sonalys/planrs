@@ -127,8 +127,9 @@ pub(super) async fn list_plugins(
     answer(StatusCode::OK, plugins.installations().await)
 }
 
-/// `POST /api/admin/plugins`: installs a plugin version (`FR-PLUGIN-014`–
-/// `016`); 201 and the installation, off with why when it failed to load.
+/// `POST /api/admin/plugins`: installs a plugin version (`FR-PLUGIN-015`,
+/// `FR-PLUGIN-016`, `FR-PLUGIN-101`); 201 and the installation, off with why
+/// when it failed to load.
 #[tracing::instrument(name = "http.install_plugin", skip_all)]
 pub(super) async fn install_plugin(
     State(state): State<Arc<AppState>>,
@@ -149,8 +150,8 @@ pub(super) async fn install_plugin(
     )
 }
 
-/// `PATCH /api/admin/plugins/{id}`: changes an installation
-/// (`FR-PLUGIN-018`, `FR-PLUGIN-022`).
+/// `PATCH /api/admin/plugins/{id}`: changes or renames an installation
+/// (`FR-PLUGIN-018`, `FR-PLUGIN-022`, `FR-PLUGIN-102`).
 #[tracing::instrument(name = "http.update_plugin", skip_all)]
 pub(super) async fn update_plugin(
     State(state): State<Arc<AppState>>,

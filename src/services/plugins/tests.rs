@@ -233,18 +233,18 @@ impl World {
             .unwrap()
     }
 
-    /// Installs the test plugin as `alias`, with `extra` fields.
+    /// Installs the test plugin with display `name`, with `extra` fields.
     async fn install(
         &self,
         index: &IndexView,
-        alias: &str,
+        name: &str,
         extra: Value,
     ) -> Result<InstallationView, PluginError> {
         let mut request = json!({
             "index_id": index.id,
             "plugin_id": "planrs-test.fixture",
             "version": "0.1.0",
-            "alias": alias,
+            "name": name,
         });
         for (key, value) in extra.as_object().unwrap() {
             request[key] = value.clone();
@@ -254,9 +254,9 @@ impl World {
             .await
     }
 
-    async fn installed(&self, alias: &str) -> (IndexView, InstallationView) {
+    async fn installed(&self, name: &str) -> (IndexView, InstallationView) {
         let index = self.add_index().await;
-        let installation = self.install(&index, alias, json!({})).await.unwrap();
+        let installation = self.install(&index, name, json!({})).await.unwrap();
         (index, installation)
     }
 
@@ -364,16 +364,22 @@ async fn a_file_index_is_read_only_when_allowed() {
 
 // FR-PLUGIN-004, FR-PLUGIN-005
 #[tokio::test]
-async fn the_store_lists_each_plugin_and_the_aliases_installing_it() {
+async fn the_store_lists_each_plugin_and_its_installations() {
     let world = World::new(true, false);
-    let (index, _) = world.installed("fixture").await;
+    let (index, installation) = world.installed("Fixture").await;
 
     let store = world.plugins.store().await.unwrap();
     assert_eq!(store.indexes.len(), 1);
     let listed = &store.indexes[0];
     assert_eq!(listed.error, None);
     assert_eq!(listed.plugins[0].id, "planrs-test.fixture");
-    assert_eq!(listed.plugins[0].installed, ["fixture"]);
+    assert_eq!(
+        listed.plugins[0].installed,
+        [StoreInstalledView {
+            id: installation.id,
+            name: "Fixture".to_owned(),
+        }]
+    );
     assert_eq!(listed.plugins[0].versions[0].sha256, sha256_hex(FIXTURE));
 
     world.transport.remove(INDEX_URL);
@@ -535,43 +541,94 @@ async fn an_index_url_with_a_query_is_fetched_directly() {
     assert_eq!(world.transport.asked(), [url]);
 }
 
-// FR-PLUGIN-014, FR-PLUGIN-015, FR-PLUGIN-016
+// FR-PLUGIN-015, FR-PLUGIN-016, FR-PLUGIN-101, FR-PLUGIN-102
 #[tokio::test]
-async fn installing_checks_the_alias_settings_and_grants() {
+async fn installing_checks_the_display_name_settings_and_grants_and_renaming_preserves_revision() {
     let world = World::new(true, false);
-    let (index, installed) = world.installed("fixture").await;
-    assert_eq!(installed.limits.memory_mib, 16, "the manifest's request");
+    let index = world.add_index().await;
+    // Omitting `name` defaults to the manifest's plugin name (FR-PLUGIN-101).
+    let defaulted = world
+        .plugins
+        .install(
+            serde_json::from_value(json!({
+                "index_id": index.id,
+                "plugin_id": "planrs-test.fixture",
+                "version": "0.1.0",
+            }))
+            .unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(defaulted.name, "Fixture");
+    assert_eq!(defaulted.plugin_name, "Fixture");
+    assert_eq!(defaulted.limits.memory_mib, 16, "the manifest's request");
 
-    for alias in ["Fixture", "9lives", "a-b", "", &"x".repeat(33)] {
-        let error = world.install(&index, alias, json!({})).await.unwrap_err();
-        assert_eq!(fields(error), ["alias"], "{alias}");
+    // Multiple installations may share human-readable names, spaces, punctuation,
+    // or words that used to be reserved aliases (FR-PLUGIN-101).
+    let second = world
+        .install(&index, "  Office Weather (EU)  ", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(second.name, "Office Weather (EU)");
+    assert_ne!(second.id, defaulted.id);
+    let duplicate_name = world.install(&index, "Fixture", json!({})).await.unwrap();
+    assert_eq!(duplicate_name.name, "Fixture");
+    assert_ne!(duplicate_name.id, defaulted.id);
+
+    // Invalid display names are rejected on `name` (empty, > 80 chars, control chars).
+    for bad in ["", "   ", &"x".repeat(81), "bad\nname"] {
+        let error = world.install(&index, bad, json!({})).await.unwrap_err();
+        assert_eq!(fields(error), ["name"], "{bad:?}");
     }
-    for reserved in ["now", "time", "if", "trigger", "contains"] {
-        let error = world
-            .install(&index, reserved, json!({}))
-            .await
-            .unwrap_err();
-        let found = problems(error);
-        assert!(
-            found[0].message.contains("reserves"),
-            "{reserved}: {found:?}"
-        );
-    }
-    let taken = problems(
-        world
-            .install(&index, "fixture", json!({}))
-            .await
-            .unwrap_err(),
+
+    // Renaming updates display name, refreshes catalog, writes host log, and
+    // keeps `id` and `revision` unchanged (FR-PLUGIN-102).
+    let renamed = world
+        .plugins
+        .update(
+            defaulted.id,
+            UpdateRequest {
+                name: Some("  Primary Fixture  ".to_owned()),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.id, defaulted.id);
+    assert_eq!(renamed.name, "Primary Fixture");
+    assert_eq!(renamed.revision, defaulted.revision);
+    let catalog = world.plugins.catalog_from_db().await.unwrap();
+    assert_eq!(
+        catalog.plugin(&defaulted.id.to_string()).unwrap().name,
+        "Primary Fixture"
     );
+    let log = world.log(defaulted.id).await;
     assert!(
-        taken[0].message.contains("Another installation"),
-        "{taken:?}"
+        log.iter().any(|line| {
+            line.source == LogSource::Host
+                && line.message == "Renamed from \"Fixture\" to \"Primary Fixture\"."
+        }),
+        "{log:?}"
     );
+    // Reject invalid rename without mutating.
+    let bad_rename = world
+        .plugins
+        .update(
+            defaulted.id,
+            UpdateRequest {
+                name: Some("   ".to_owned()),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(fields(bad_rename), ["name"]);
 
     let error = world
         .install(
             &index,
-            "backup",
+            "Backup",
             json!({ "settings": { "level": 9, "nope": 1, "greeting": "HI" } }),
         )
         .await
@@ -586,7 +643,7 @@ async fn installing_checks_the_alias_settings_and_grants() {
     let error = world
         .install(
             &index,
-            "backup",
+            "Backup",
             json!({ "grants": [{ "scheme": "ftp", "host": "x.test" }] }),
         )
         .await
@@ -596,7 +653,7 @@ async fn installing_checks_the_alias_settings_and_grants() {
     let capped = world
         .install(
             &index,
-            "backup",
+            "Backup",
             json!({ "limits": { "memory_mib": 4096, "call_timeout_ms": 1000 } }),
         )
         .await
@@ -633,7 +690,7 @@ async fn secrets_are_encrypted_never_answered_and_hidden_in_logs() {
 
     let answer = world
         .plugins
-        .call("fixture", "leak", Vec::new(), &none())
+        .call(installed.id, "leak", Vec::new(), &none())
         .await
         .unwrap_err();
     assert!(
@@ -706,7 +763,7 @@ async fn a_plugin_that_cannot_load_is_turned_off_and_on_again() {
             .is_empty()
     );
     let refused = restarted
-        .call("fixture", "count", Vec::new(), &none())
+        .call(installed.id, "count", Vec::new(), &none())
         .await
         .unwrap_err();
     assert_eq!(refused, "fixture is off");
@@ -741,7 +798,7 @@ async fn a_plugin_that_cannot_load_is_turned_off_and_on_again() {
     assert_eq!(on.load_error, None);
     assert_eq!(
         restarted
-            .call("fixture", "count", Vec::new(), &none())
+            .call(installed.id, "count", Vec::new(), &none())
             .await,
         Ok(json!(1))
     );
@@ -773,7 +830,7 @@ async fn a_panic_while_loading_turns_off_that_installation_only() {
     );
     assert!(restarted.installation(other.id).await.unwrap().enabled);
     assert_eq!(
-        restarted.call("other", "count", Vec::new(), &none()).await,
+        restarted.call(other.id, "count", Vec::new(), &none()).await,
         Ok(json!(1))
     );
 }
@@ -811,7 +868,7 @@ async fn a_failed_load_turns_off_only_the_revision_that_failed() {
     assert_eq!(
         world
             .plugins
-            .call("fixture", "setting", vec![json!("level")], &none())
+            .call(installed.id, "setting", vec![json!("level")], &none())
             .await,
         Ok(json!("integer 4"))
     );
@@ -845,7 +902,7 @@ async fn a_change_raises_the_revision_and_every_server_uses_it() {
     assert_eq!(
         world
             .plugins
-            .call("fixture", "setting", vec![json!("level")], &none())
+            .call(installed.id, "setting", vec![json!("level")], &none())
             .await,
         Ok(json!("integer 3"))
     );
@@ -860,7 +917,7 @@ async fn a_change_raises_the_revision_and_every_server_uses_it() {
     assert_eq!(
         world
             .plugins
-            .call("fixture", "setting", vec![json!("level")], &none())
+            .call(installed.id, "setting", vec![json!("level")], &none())
             .await,
         Ok(json!("integer 4")),
         "the first server reloads the newer revision"
@@ -879,7 +936,7 @@ async fn a_change_raises_the_revision_and_every_server_uses_it() {
     assert_eq!(
         world
             .plugins
-            .call("fixture", "setting", vec![json!("level")], &none())
+            .call(installed.id, "setting", vec![json!("level")], &none())
             .await,
         Err("fixture is off".to_owned())
     );
@@ -900,7 +957,7 @@ async fn a_call_keeps_its_writes_and_is_logged() {
         assert_eq!(
             world
                 .plugins
-                .call("fixture", "count", Vec::new(), &from)
+                .call(installed.id, "count", Vec::new(), &from)
                 .await,
             Ok(json!(expected))
         );
@@ -916,13 +973,13 @@ async fn a_call_keeps_its_writes_and_is_logged() {
     // A failing call keeps nothing it wrote.
     let failed = world
         .plugins
-        .call("fixture", "fail", vec![json!("broken")], &from)
+        .call(installed.id, "fail", vec![json!("broken")], &from)
         .await;
     assert!(failed.is_err());
     assert_eq!(
         world
             .plugins
-            .call("fixture", "stored", vec![json!("failed")], &from)
+            .call(installed.id, "stored", vec![json!("failed")], &from)
             .await,
         Ok(Value::Null)
     );
@@ -941,7 +998,7 @@ async fn a_call_keeps_its_writes_and_is_logged() {
     assert_eq!(
         world
             .plugins
-            .call("fixture", "count", Vec::new(), &from)
+            .call(installed.id, "count", Vec::new(), &from)
             .await,
         Ok(json!(1))
     );
@@ -955,7 +1012,7 @@ async fn a_request_without_a_grant_is_denied_and_logged_without_its_path() {
     let answer = world
         .plugins
         .call(
-            "fixture",
+            installed.id,
             "fetch",
             vec![json!("https://elsewhere.test/private/path?key=1")],
             &none(),
@@ -987,16 +1044,17 @@ async fn a_request_without_a_grant_is_denied_and_logged_without_its_path() {
 #[tokio::test]
 async fn the_catalog_lists_the_enabled_installations() {
     let world = World::new(true, false);
-    let (index, installed) = world.installed("fixture").await;
+    let (index, installed) = world.installed("My Fixture").await;
     world
-        .install(&index, "spare", json!({ "enabled": false }))
+        .install(&index, "Spare", json!({ "enabled": false }))
         .await
         .unwrap();
     let catalog = world.plugins.refresh_catalog().await.unwrap();
     assert_eq!(catalog.plugins.len(), 1);
-    let plugin = catalog.plugin("fixture").unwrap();
-    assert_eq!(plugin.name, "Fixture");
-    assert!(catalog.function("fixture", "count").is_some());
+    let installed_id = installed.id.to_string();
+    let plugin = catalog.plugin(&installed_id).unwrap();
+    assert_eq!(plugin.name, "My Fixture");
+    assert!(catalog.function(&installed_id, "count").is_some());
     let text = serde_json::to_string(&catalog).unwrap();
     assert!(
         !text.contains("grants") && !text.contains("settings"),
@@ -1033,7 +1091,7 @@ async fn removing_an_installation_removes_its_store_and_log() {
     for _ in 0..3 {
         world
             .plugins
-            .call("fixture", "count", Vec::new(), &none())
+            .call(installed.id, "count", Vec::new(), &none())
             .await
             .unwrap();
     }
@@ -1078,9 +1136,9 @@ async fn removing_an_installation_removes_its_store_and_log() {
     assert_eq!(
         world
             .plugins
-            .call("fixture", "count", Vec::new(), &none())
+            .call(installed.id, "count", Vec::new(), &none())
             .await,
-        Err("fixture is not installed".to_owned())
+        Err("this plugin is not installed".to_owned())
     );
     assert!(matches!(
         world.plugins.remove(installed.id).await,
@@ -1146,16 +1204,16 @@ async fn developer_signature_and_expected_key_are_enforced_on_inspect_and_instal
 
 // FR-PLUGIN-082, FR-PLUGIN-083, FR-PLUGIN-084: update detection, pinned
 // developer key enforcement, breaking-change alert & acknowledgement, and
-// in-place upgrade preserving alias/storage/logs/key.
+// in-place upgrade preserving id/name/storage/logs/key.
 #[tokio::test]
 async fn updates_detect_breaking_changes_enforce_pinned_key_and_upgrade_in_place() {
     let world = World::new(true, false);
-    let (index, installed) = world.installed("fixture").await;
+    let (index, installed) = world.installed("Office Fixture").await;
     assert_eq!(installed.public_key, EXAMPLE_KEY);
     // Write to storage so we can prove upgrade preserves storage.
     world
         .plugins
-        .call("fixture", "count", Vec::new(), &none())
+        .call(installed.id, "count", Vec::new(), &none())
         .await
         .unwrap();
     let before_storage = world.repository.storage_used(installed.id).await.unwrap();
@@ -1313,7 +1371,7 @@ required = true
         .await
         .unwrap();
     assert_eq!(upgraded.id, installed.id);
-    assert_eq!(upgraded.alias, "fixture");
+    assert_eq!(upgraded.name, "Office Fixture");
     assert_eq!(upgraded.version, "2.0.0");
     assert_eq!(upgraded.public_key, EXAMPLE_KEY);
     assert_eq!(upgraded.revision, installed.revision + 1);
@@ -1325,7 +1383,7 @@ required = true
     // Still callable after upgrade, preserving storage counter!
     let next_count = world
         .plugins
-        .call("fixture", "count", Vec::new(), &none())
+        .call(installed.id, "count", Vec::new(), &none())
         .await
         .unwrap();
     assert_eq!(next_count, json!(2));
@@ -1333,7 +1391,7 @@ required = true
 
 #[derive(Default)]
 struct RecordingDispatcher {
-    events: Mutex<Vec<(String, planrs_plugins::EmittedTrigger)>>,
+    events: Mutex<Vec<(Uuid, planrs_plugins::EmittedTrigger)>>,
     notify: tokio::sync::Notify,
 }
 
@@ -1360,8 +1418,8 @@ impl RecordingDispatcher {
 
 #[async_trait]
 impl TriggerDispatcher for RecordingDispatcher {
-    async fn dispatch(&self, alias: String, event: planrs_plugins::EmittedTrigger) {
-        self.events.lock().unwrap().push((alias, event));
+    async fn dispatch(&self, installation_id: Uuid, event: planrs_plugins::EmittedTrigger) {
+        self.events.lock().unwrap().push((installation_id, event));
         self.notify.notify_waiters();
     }
 }
@@ -1447,7 +1505,7 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
                 index_id: index.id,
                 plugin_id: "planrs-test.fixture-background".to_owned(),
                 version: "0.1.0".to_owned(),
-                alias: "bg".to_owned(),
+                name: Some("Background Monitor".to_owned()),
                 expected_public_key: None,
                 settings: json!({ "mode": "normal", "sleep_ms": 20 })
                     .as_object()
@@ -1501,6 +1559,34 @@ async fn background_supervisor_enforces_single_lease_catalog_gating_circuit_brea
     assert_eq!(bg.status, BackgroundStatus::Running);
     assert!(bg.events_emitted >= 2);
     assert!(bg.last_event_at.is_some());
+
+    // FR-PLUGIN-102: renaming while background activity is running keeps the
+    // revision unchanged and does not restart or interrupt the background task.
+    let renamed = node_a
+        .update(
+            installed.id,
+            UpdateRequest {
+                name: Some("Primary Monitor".to_owned()),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "Primary Monitor");
+    assert_eq!(renamed.revision, installed.revision);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let after_rename_bg = node_a
+        .installation(installed.id)
+        .await
+        .unwrap()
+        .background
+        .unwrap();
+    assert_eq!(after_rename_bg.status, BackgroundStatus::Running);
+    assert_eq!(after_rename_bg.started_at, bg.started_at);
+    assert_eq!(
+        after_rename_bg.restarts, 0,
+        "pure rename must not restart the running background activity"
+    );
 
     // Stop node A cleanly -> lease is released immediately and node B takes over (FR-PLUGIN-094).
     sup_a.stop().await;
@@ -1654,7 +1740,7 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
                 index_id: index.id,
                 plugin_id: "planrs-examples.healthcheck".to_owned(),
                 version: "0.1.0".to_owned(),
-                alias: "healthcheck".to_owned(),
+                name: Some("Healthcheck".to_owned()),
                 expected_public_key: None,
                 settings: json!({ "expected_status": "200, nope" })
                     .as_object()
@@ -1695,7 +1781,7 @@ async fn plugin_validation_hook_blocks_invalid_settings_on_install_and_update() 
                 index_id: index.id,
                 plugin_id: "planrs-examples.healthcheck".to_owned(),
                 version: "0.1.0".to_owned(),
-                alias: "healthcheck".to_owned(),
+                name: Some("Healthcheck".to_owned()),
                 expected_public_key: None,
                 settings: json!({ "expected_status": "200, 204" })
                     .as_object()

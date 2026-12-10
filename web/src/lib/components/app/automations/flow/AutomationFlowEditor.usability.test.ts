@@ -293,10 +293,13 @@ function buildPageExpressionValues(forEach: string | null): ExpressionValues {
   })
 }
 
+const SLACK_ID = '0190f5c2-0000-7000-8000-000000000401'
+const WEATHER_ID = '0190f5c2-0000-7000-8000-000000000402'
+
 const TEST_PLUGIN_CATALOG: PluginCatalog = {
   plugins: [
     {
-      alias: 'slack',
+      id: SLACK_ID,
       name: 'Slack',
       functions: [
         {
@@ -1491,7 +1494,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       plugins: [
         ...TEST_PLUGIN_CATALOG.plugins,
         {
-          alias: 'weather',
+          id: WEATHER_ID,
           name: 'Weather',
           functions: [
             {
@@ -1560,10 +1563,10 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
     const palette = screen.getByRole('dialog', { name: 'Add step' })
     expect(
-      within(palette).queryByRole('button', { name: /slack\.post/ }),
+      within(palette).queryByRole('button', { name: /Slack\.post/ }),
     ).toBeNull()
     expect(
-      within(palette).getByRole('button', { name: /weather\.current/ }),
+      within(palette).getByRole('button', { name: /Weather\.current/ }),
     ).not.toHaveAttribute('aria-disabled', 'true')
   })
 
@@ -1831,7 +1834,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       clientY: 150,
     })
     const pal = screen.getByRole('dialog', { name: 'Connect new block' })
-    const callOpt = within(pal).getByRole('button', { name: /slack\.post/ })
+    const callOpt = within(pal).getByRole('button', { name: /Slack\.post/ })
     expect(callOpt).toHaveAttribute('aria-disabled', 'true')
     expect(callOpt.textContent ?? '').toMatch(/FR-AUTO-133|scheduled/i)
     unmount()
@@ -1848,8 +1851,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
           actions: [
             {
               kind: 'call',
-              value:
-                '<expression v="1">slack.post(&quot;#ops&quot;, &quot;Morning&quot;)</expression>',
+              value: `<expression v="1"><plugin id="${SLACK_ID}"/>.post(&quot;#ops&quot;, &quot;Morning&quot;)</expression>`,
               as: 'msg',
             },
           ],
@@ -2102,7 +2104,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
-        { name: /slack\.post/ },
+        { name: /Slack\.post/ },
       ),
     )
     const schedTrigId = nodeIdOf(
@@ -6266,7 +6268,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       plugins: [
         ...TEST_PLUGIN_CATALOG.plugins,
         {
-          alias: 'weather',
+          id: WEATHER_ID,
           name: 'Weather',
           functions: [
             {
@@ -6328,23 +6330,23 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
       },
     })
 
-    // 1. Add direct installed Plugin Query (`weather.current`) via `+ Value` -> Weather section (FR-AUTO-281)!
+    // 1. Add direct installed Plugin Query (`Weather.current`) via `+ Value` -> Weather section (FR-AUTO-281)!
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
     const valueDialog = screen.getByRole('dialog', { name: 'Add step' })
     expect(
       within(valueDialog).getByRole('group', { name: 'Weather' }),
     ).toBeInTheDocument()
     expect(
-      within(valueDialog).getByRole('button', { name: /weather\.current/ }),
+      within(valueDialog).getByRole('button', { name: /Weather\.current/ }),
     ).toBeInTheDocument()
     await fireEvent.click(
-      within(valueDialog).getByRole('button', { name: /weather\.current/ }),
+      within(valueDialog).getByRole('button', { name: /Weather\.current/ }),
     )
 
     const pqCard = firstNodeEl(container, '[data-category="plugin"]')
     const pqId = nodeIdOf(pqCard)
     const pqInspector = screen.getByRole('complementary', {
-      name: /Inspector: weather\.current/,
+      name: /Inspector: Weather\.current/,
     })
     expect(pqInspector.textContent ?? '').toContain(
       'Fetch current city weather',
@@ -6383,12 +6385,12 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     await clickPort(container, pqId, 'out', 'out')
     await clickPort(container, setId, 'in', 'set')
 
-    // 2. Also add a direct Plugin Call (`slack.post`) after Set #Summary via `+ Action` -> Slack section and wire Set.then -> Call.gate
+    // 2. Also add a direct Plugin Call (`Slack.post`) after Set #Summary via `+ Action` -> Slack section and wire Set.then -> Call.gate
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
-        { name: /slack\.post/ },
+        { name: /Slack\.post/ },
       ),
     )
     const callCard = [
@@ -6420,14 +6422,14 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     expect(analyzeDraft(saved).problems).toEqual([])
     expect(saved.rules[0].actions[0]).toMatchObject({
       kind: 'set',
-      value: expect.stringContaining('weather.current('),
+      value: expect.stringContaining(`<plugin id="${WEATHER_ID}"/>.current(`),
     })
     expect(saved.rules[0].actions[0]).toMatchObject({
       value: expect.stringContaining('.summary'),
     })
     expect(saved.rules[0].actions[1]).toMatchObject({
       kind: 'call',
-      value: expect.stringContaining('slack.post('),
+      value: expect.stringContaining(`<plugin id="${SLACK_ID}"/>.post(`),
     })
     const reloaded = roundTripThroughCrdt(saved)
     expect(reloaded.rules[0].actions).toEqual(saved.rules[0].actions)

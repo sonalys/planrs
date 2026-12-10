@@ -5,7 +5,7 @@
     "empty": "an element without children is spelled <x/>, the empty expression <expression v=\"1\"/>",
     "texts": "adjacent texts are one, and no text is empty"
   },
-  "code": "Rhai source text and the elements value, column, user, and item, in any order",
+  "code": "Rhai source text and the elements value, column, user, plugin, and item, in any order",
   "elements": {
     "code": {
       "attributes": {},
@@ -51,6 +51,18 @@
       "combinations": "exactly one of field and column; of optional",
       "holds": "nothing",
       "where": "code, a template, inside a For each's actions"
+    },
+    "plugin": {
+      "attributes": {
+        "id": {
+          "holds": "a plugin installation id",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "holds": "nothing",
+      "where": "code"
     },
     "template": {
       "attributes": {},
@@ -143,7 +155,7 @@
     "newer": "a well-formed expression of another version, or one holding an element or an attribute version 1 does not list",
     "rule": "what is not understood is kept and spelled back as it was, never generated, and its automation is not run; nothing of it is read"
   },
-  "positions": "as ProseMirror counts the field's document: the content of the root (a paragraph) or of its template starts at 1; a character of text counts its UTF-16 units; a value, a column, a user, and an item count one each; a code counts one at each edge and its content between; positions are those of the canonical document",
+  "positions": "as ProseMirror counts the field's document: the content of the root (a paragraph) or of its template starts at 1; a character of text counts its UTF-16 units; a value, a column, a user, a plugin, and an item count one each; a code counts one at each edge and its content between; positions are those of the canonical document",
   "root": {
     "attributes": {
       "v": {

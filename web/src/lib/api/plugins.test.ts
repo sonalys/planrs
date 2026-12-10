@@ -24,7 +24,7 @@ describe('plugins API client', () => {
   it('maps a 422 with problems to PluginProblemsError, field by field', async () => {
     const problems = [
       { field: 'settings.units', message: 'not one of its choices' },
-      { field: 'alias', message: 'is taken' },
+      { field: 'name', message: 'cannot be empty' },
     ]
     vi.stubGlobal('fetch', vi.fn(async () => answer(422, { problems })))
     const error = await pluginsApi
@@ -66,14 +66,19 @@ describe('plugins API client', () => {
     expect(fetch.mock.calls[1][0]).toBe('/api/admin/plugins/a%2Fb/logs?before=7')
   })
 
-  it('sends a patch as JSON, a cleared secret as null', async () => {
+  // FR-PLUGIN-102
+  it('sends a patch as JSON, including display name renames and cleared secrets as null', async () => {
     const fetch = vi.fn(async (_path: string, _init?: RequestInit) => answer(200, { id: 'i' }))
     vi.stubGlobal('fetch', fetch)
-    await pluginsApi.update('i', { secrets: { api_key: null }, enabled: false })
+    await pluginsApi.update('i', { name: 'Office Weather', secrets: { api_key: null }, enabled: false })
     const [path, init] = fetch.mock.calls[0]
     expect(path).toBe('/api/admin/plugins/i')
     expect(init?.method).toBe('PATCH')
-    expect(JSON.parse(String(init?.body))).toEqual({ secrets: { api_key: null }, enabled: false })
+    expect(JSON.parse(String(init?.body))).toEqual({
+      name: 'Office Weather',
+      secrets: { api_key: null },
+      enabled: false,
+    })
     expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
   })
 
@@ -95,7 +100,7 @@ describe('plugins API client', () => {
           updates: [
             {
               installation_id: 'inst-1',
-              alias: 'weather',
+              name: 'Weather',
               plugin_id: 'acme.weather',
               current_version: '0.1.0',
               latest_version: '0.2.0',

@@ -7,7 +7,7 @@
 //! accepted, untyped.
 
 use super::parser::parse;
-use super::scan::{column_chip, value_chip};
+use super::scan::{column_chip, plugin_chip, value_chip};
 use super::scope::{CHANGES, Rule, time_warnings};
 use super::tokens::Chars;
 use crate::dsl::{Checked, Diagnostic, Env, Severity, Type};
@@ -30,9 +30,9 @@ pub(super) use typing::{Of, Typed, builtin, fits, fits_param, members, result};
 
 const NOT_CHECKED: &str = "Not type-checked: this uses Rhai beyond what the checker reads";
 
-/// Whether `name` is a chip, of a value or of a column (DR-0070).
+/// Whether `name` is a chip, of a value, a column, or a plugin (DR-0070, DR-0095).
 pub(super) fn is_chip(name: &str) -> bool {
-    value_chip(name).is_some() || column_chip(name).is_some()
+    value_chip(name).is_some() || column_chip(name).is_some() || plugin_chip(name).is_some()
 }
 
 /// What a chip whose value the documents no longer hold is told
@@ -53,14 +53,14 @@ pub(crate) struct Plugins<'a> {
     pub(crate) lenient: bool,
 }
 
-/// One plugin call an expression makes, `alias.function(…)` (DR-0073).
+/// One plugin call an expression makes, `<plugin id="<uuid>"/>.function(…)` (DR-0073, DR-0095).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginUse {
-    pub(crate) alias: String,
+    pub(crate) installation_id: String,
     pub(crate) function: String,
     /// What the catalog holds it as; none when it lacks it.
     pub(crate) kind: Option<PluginFunctionKind>,
-    /// Where it is, in UTF-16 code units: from its alias, past its
+    /// Where it is, in UTF-16 code units: from its plugin node, past its
     /// function's name, and past its `)`.
     from: usize,
     name_to: usize,
@@ -79,8 +79,7 @@ pub(crate) struct Read {
 pub(super) const OWN_NAME: &str = "Names starting with __ are the language's own";
 
 /// What a Call action's value must be (FR-AUTO-131).
-const ONE_COMMAND: &str =
-    "A Call action's value is one call of a plugin's command: alias.function(…)";
+const ONE_COMMAND: &str = "A Call action's value is one call of a plugin's command";
 
 /// Checks `expression` against `env`, with the catalog set last
 /// ([`crate::plugins::catalog`]); `expected` is the type it must give.
@@ -231,11 +230,12 @@ fn read_in(
     if action {
         checker.call_action(&tree);
     }
-    // A plugin's alias is a name Rhai reads `alias.function(…)` after.
-    let aliases: Vec<String> = checker
+    // Generated plugin chip names (`v_plugin_<uuid>`) remain bound in case a
+    // partial expression was not rewritten.
+    let plugin_names: Vec<String> = checker
         .calls
         .iter()
-        .map(|call| call.alias.clone())
+        .map(|call| super::document::plugin_name(&call.installation_id))
         .collect();
     // What runs is compiled, its refusal placed on the written text: Rhai
     // refuses a literal that is no boolean where it needs one (`if 0`),
@@ -258,7 +258,7 @@ fn read_in(
         &Bindings::names(
             names
                 .into_iter()
-                .chain(aliases.iter().map(String::as_str))
+                .chain(plugin_names.iter().map(String::as_str))
                 .chain(hidden.iter().map(String::as_str)),
         ),
         &run.text,

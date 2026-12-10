@@ -49,6 +49,7 @@ import {
   MAX_RULES,
   nodeHasUpstreamFlowRoot,
   operatorSpec,
+  pluginDisplayName,
   referenceWriteActionKind,
   resolvePluginTriggerPayload,
   resolvePortExpectedType,
@@ -344,17 +345,21 @@ function causalProducerLabel(
   node: FlowNode,
   graph: FlowGraph,
   values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
 ): string {
   if (node.kind === 'transform') {
-    return node.label?.trim() || transformDefaultLabel(node, values, graph)
+    return (
+      node.label?.trim() ||
+      transformDefaultLabel(node, values, graph, undefined, catalog)
+    )
   }
   if (isLoopContainerNode(node)) {
     return node.label?.trim() || mapListDefaultLabel(node, values, graph)
   }
   if (node.kind === 'call') {
     if (node.as.trim()) return node.as.trim()
-    if (node.pluginAlias.trim() && node.functionName.trim()) {
-      return `${node.pluginAlias}.${node.functionName}`
+    if (node.pluginInstallationId.trim() && node.functionName.trim()) {
+      return `${pluginDisplayName(node.pluginInstallationId, catalog)}.${node.functionName}`
     }
     return 'Plugin Call'
   }
@@ -771,7 +776,7 @@ export function graphProblems(
           0,
           ruleNodeMap.findIndex((r) => r.triggerIds.includes(node.id)),
         )
-        if (!ev.pluginAlias.trim() || !ev.triggerName.trim()) {
+        if (!ev.pluginInstallationId.trim() || !ev.triggerName.trim()) {
           problems.push({
             part: 'header',
             rule: ruleIdx,
@@ -779,9 +784,22 @@ export function graphProblems(
             incomplete: true,
             message: 'Pick a plugin trigger',
           })
+        } else if (
+          catalog &&
+          !catalog.plugins.some((p) => p.id === ev.pluginInstallationId.trim())
+        ) {
+          problems.push({
+            part: 'header',
+            rule: ruleIdx,
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message: 'This plugin is not installed or is turned off',
+          })
         } else {
           // FR-AUTO-280: validate parameterized plugin trigger inputs (`arg:0..N`).
           const info = resolvePluginTriggerPayload(node, catalog)
+          const pluginLabel = pluginDisplayName(ev.pluginInstallationId, catalog)
           const params = info?.trigger.params ?? []
           for (let i = 0; i < params.length; i += 1) {
             const param = params[i]
@@ -837,7 +855,7 @@ export function graphProblems(
                   nodeId: node.id,
                   live: true,
                   incomplete: false,
-                  message: `${ev.pluginAlias}.${ev.triggerName}: "${param.name}" must start with http:// or https://`,
+                  message: `${pluginLabel}.${ev.triggerName}: "${param.name}" must start with http:// or https://`,
                 })
               } else if (!isSlotComplete(slot, graph)) {
                 problems.push({
@@ -845,7 +863,7 @@ export function graphProblems(
                   rule: ruleIdx,
                   nodeId: node.id,
                   incomplete: true,
-                  message: `${ev.pluginAlias}.${ev.triggerName}: connect or enter "${param.name}"`,
+                  message: `${pluginLabel}.${ev.triggerName}: connect or enter "${param.name}"`,
                 })
               }
             }
@@ -1322,7 +1340,7 @@ export function graphProblems(
           break
         }
         case 'plugin_query': {
-          if (!cfg.pluginAlias.trim() || !cfg.functionName.trim()) {
+          if (!cfg.pluginInstallationId.trim() || !cfg.functionName.trim()) {
             problems.push({
               part: 'definition',
               nodeId: node.id,
@@ -1331,8 +1349,17 @@ export function graphProblems(
             })
           } else {
             const plugin = catalog?.plugins.find(
-              (p) => p.alias === cfg.pluginAlias,
+              (p) => p.id === cfg.pluginInstallationId,
             )
+            if (catalog && !plugin) {
+              problems.push({
+                part: 'definition',
+                nodeId: node.id,
+                live: true,
+                incomplete: false,
+                message: 'This plugin is not installed or is turned off',
+              })
+            }
             const fn = plugin?.functions.find(
               (f) => f.name === cfg.functionName && f.kind === 'query',
             )
@@ -1430,7 +1457,7 @@ export function graphProblems(
     } else if (node.kind === 'call') {
       if (
         node.rawXml === undefined &&
-        (!node.pluginAlias.trim() || !node.functionName.trim())
+        (!node.pluginInstallationId.trim() || !node.functionName.trim())
       ) {
         problems.push({
           part: 'action',
@@ -1441,8 +1468,18 @@ export function graphProblems(
         })
       } else if (node.rawXml === undefined) {
         const plugin = catalog?.plugins.find(
-          (p) => p.alias === node.pluginAlias,
+          (p) => p.id === node.pluginInstallationId,
         )
+        if (catalog && !plugin) {
+          problems.push({
+            part: 'action',
+            index: 0,
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message: 'This plugin is not installed or is turned off',
+          })
+        }
         const fn = plugin?.functions.find((f) => f.name === node.functionName)
         let maxWiredArg = -1
         for (const e of graph.edges) {
@@ -1541,7 +1578,7 @@ export function graphProblems(
             !canReachControlFlow(graph, producer.id, node.id)
           ) {
             pushCausalityProblem(
-              `Connect When after ${causalProducerLabel(producer, graph, values)} before using its output`,
+              `Connect When after ${causalProducerLabel(producer, graph, values, catalog)} before using its output`,
             )
           }
         }

@@ -35,6 +35,7 @@
     isLoopContainerNode,
     isTypeCompatible,
     mapListDefaultLabel,
+    pluginDisplayName,
     resolvePortOutputType,
     resolveSlotValueType,
     type SetNode,
@@ -98,11 +99,15 @@
     if (fromNode.kind === 'value_source') {
       label = valueSourceDisplayLabel(fromNode, values, graph)
     } else if (fromNode.kind === 'transform') {
-      label = fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+      label =
+        fromNode.label?.trim() ||
+        transformDefaultLabel(fromNode, values, graph, undefined, catalog)
     } else if (isLoopContainerNode(fromNode)) {
       label = mapListDefaultLabel(fromNode, values, graph)
     } else if (fromNode.kind === 'call') {
-      label = fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`
+      label =
+        fromNode.as.trim() ||
+        `${pluginDisplayName(fromNode.pluginInstallationId, catalog)}.${fromNode.functionName}`
     } else if (slot) {
       label = slotShortSummary(slot, values, graph)
     } else {
@@ -116,8 +121,16 @@
     }
   }
 
+  function escapeXmlAttr(value: string): string {
+    return value
+      .replaceAll('&', '&amp;')
+      .replaceAll('"', '&quot;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+  }
+
   function seedCallXml(callNode: CallNode): string {
-    if (!callNode.pluginAlias || !callNode.functionName) return ''
+    if (!callNode.pluginInstallationId || !callNode.functionName) return ''
     const compiled = compileFlowWithMap(graph, values, catalog)
     for (let r = 0; r < compiled.ruleNodeMap.length; r += 1) {
       const idx = compiled.ruleNodeMap[r].actionIds.indexOf(callNode.id)
@@ -132,10 +145,11 @@
       const m = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(xml.trim())
       return m ? m[1] : ''
     })
+    const pluginRef = `<plugin id="${escapeXmlAttr(callNode.pluginInstallationId)}"/>`
     if (renderedArgs.some((a) => a === '')) {
-      return `<expression v="1">${callNode.pluginAlias}.${callNode.functionName}()</expression>`
+      return `<expression v="1">${pluginRef}.${callNode.functionName}()</expression>`
     }
-    return `<expression v="1">${callNode.pluginAlias}.${callNode.functionName}(${renderedArgs.join(', ')})</expression>`
+    return `<expression v="1">${pluginRef}.${callNode.functionName}(${renderedArgs.join(', ')})</expression>`
   }
 
   const commandPlugins = $derived(
@@ -147,17 +161,25 @@
       .filter((p) => p.commands.length > 0),
   )
 
+  const commandPluginNameCounts = $derived.by(() => {
+    const counts = new Map<string, number>()
+    for (const plugin of commandPlugins) {
+      counts.set(plugin.name, (counts.get(plugin.name) ?? 0) + 1)
+    }
+    return counts
+  })
+
   function simplifyConditionalValue(targetNode: SetNode | AppendNode): void {
     if (disabled || targetNode.value.kind !== 'conditional') return
     onchange({ ...targetNode, value: { kind: 'empty' } })
   }
 
-  function selectPlugin(callNode: CallNode, alias: string): void {
-    const plugin = commandPlugins.find((p) => p.alias === alias)
+  function selectPlugin(callNode: CallNode, installationId: string): void {
+    const plugin = commandPlugins.find((p) => p.id === installationId)
     const fn = plugin?.commands[0]
     onchange({
       ...callNode,
-      pluginAlias: alias,
+      pluginInstallationId: installationId,
       functionName: fn?.name ?? '',
       args: (fn?.params ?? []).map(() => ({ kind: 'empty' as const })),
       rawXml: undefined,
@@ -165,7 +187,7 @@
   }
 
   function selectPluginFunction(callNode: CallNode, fnName: string): void {
-    const plugin = commandPlugins.find((p) => p.alias === callNode.pluginAlias)
+    const plugin = commandPlugins.find((p) => p.id === callNode.pluginInstallationId)
     const fn = plugin?.commands.find((f) => f.name === fnName)
     onchange({
       ...callNode,
@@ -482,8 +504,9 @@
     </div>
   </div>
 {:else}
-  {@const activePlugin = commandPlugins.find((p) => p.alias === node.pluginAlias)}
+  {@const activePlugin = commandPlugins.find((p) => p.id === node.pluginInstallationId)}
   {@const activeFn = activePlugin?.commands.find((f) => f.name === node.functionName)}
+  {@const missingPlugin = Boolean(node.pluginInstallationId && !activePlugin)}
   <div class="flow-inspector-section">
     {#if !disabled}
       <div class="flow-inspector-section-head">
@@ -524,11 +547,11 @@
           currentUser={authState.currentUserSummary}
           {disabled}
           ariaLabel="Plugin call expression"
-          placeholder="slack.post(&quot;#team&quot;, &quot;Hello&quot;)"
+          placeholder="Choose a plugin with Ctrl+Space"
           onchange={(rawXml) => onchange({ ...node, rawXml })}
         />
       </div>
-    {:else if commandPlugins.length === 0}
+    {:else if commandPlugins.length === 0 && !missingPlugin}
       <p class="muted small" style="margin: 0;">
         No installed plugins offer commands yet. Install a plugin or switch to Expression mode.
       </p>
@@ -539,16 +562,32 @@
           id={`${uid}-call-plugin`}
           ariaLabel="Plugin"
           {disabled}
-          value={node.pluginAlias}
+          value={node.pluginInstallationId}
           options={[
             { value: '', label: 'Choose a plugin' },
+            ...(missingPlugin
+              ? [
+                  {
+                    value: node.pluginInstallationId,
+                    label: `${pluginDisplayName(node.pluginInstallationId, catalog)} (unavailable)`,
+                  },
+                ]
+              : []),
             ...commandPlugins.map((plugin) => ({
-              value: plugin.alias,
-              label: `${plugin.name} (${plugin.alias})`,
+              value: plugin.id,
+              label:
+                (commandPluginNameCounts.get(plugin.name) ?? 0) > 1
+                  ? `${plugin.name} (${plugin.id.slice(0, 8)})`
+                  : plugin.name,
             })),
           ]}
           onchange={(v) => selectPlugin(node, v)}
         />
+        {#if missingPlugin}
+          <p class="muted small" style="margin: 0;">
+            This plugin is not installed or is turned off.
+          </p>
+        {/if}
       </div>
 
       {#if activePlugin}

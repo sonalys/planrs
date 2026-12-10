@@ -1963,6 +1963,9 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
 
     let catalog = plugins::fixture();
 
+    let notes_id = plugins::NOTES_ID;
+    let notes_node = format!("<plugin id=\"{notes_id}\"/>");
+
     // 1. Valid scheduled shape-2 rule with Call + `as` answer read by subsequent Set.
     let scheduled = parse_with(
         &json!({
@@ -1973,7 +1976,7 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
                 "then": [
                     {
                         "kind": "call",
-                        "value": "<expression v=\"1\">notes.add(&quot;Daily check&quot;)</expression>",
+                        "value": format!("<expression v=\"1\">{notes_node}.add(&quot;Daily check&quot;)</expression>"),
                         "as": "note",
                     },
                     {
@@ -1995,7 +1998,7 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
     assert!(
         analysis
             .plugins
-            .contains(&("notes".to_owned(), "add".to_owned()))
+            .contains(&(notes_id.to_owned(), "add".to_owned()))
     );
 
     // 2. Stored-mode analysis stays lenient when catalog is empty (FR-AUTO-021).
@@ -2012,7 +2015,7 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
                 "if": [],
                 "then": [{
                     "kind": "call",
-                    "value": "<expression v=\"1\">notes.add(&quot;Nope&quot;)</expression>",
+                    "value": format!("<expression v=\"1\">{notes_node}.add(&quot;Nope&quot;)</expression>"),
                 }],
             }],
         }),
@@ -2037,7 +2040,7 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
                 "then": [{
                     "kind": "set",
                     "target": { "value": { "doc": DOC, "property": REPORT } },
-                    "value": "<expression v=\"1\">notes.add(&quot;Nope&quot;).id</expression>",
+                    "value": format!("<expression v=\"1\">{notes_node}.add(&quot;Nope&quot;).id</expression>"),
                 }],
             }],
         }),
@@ -2062,7 +2065,7 @@ fn rules_call_action_checks_plugin_command_and_binds_answer() {
                     "if": [],
                     "then": [{
                         "kind": "call",
-                        "value": "<expression v=\"1\">notes.add(&quot;Hi&quot;)</expression>",
+                        "value": format!("<expression v=\"1\">{notes_node}.add(&quot;Hi&quot;)</expression>"),
                         "as": "note",
                     }],
                 },

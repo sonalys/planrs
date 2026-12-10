@@ -370,11 +370,11 @@ pub(super) fn trigger(event: &Event) -> Trigger {
         },
         Event::Schedule(timing) => Trigger::Schedule(schedule(timing)),
         Event::Plugin {
-            alias,
+            installation_id,
             trigger,
             args,
         } => Trigger::Plugin {
-            alias: alias.clone(),
+            installation_id: installation_id.clone(),
             trigger: trigger.clone(),
             args: args.clone(),
         },

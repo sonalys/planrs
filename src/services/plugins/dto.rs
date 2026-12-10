@@ -23,7 +23,7 @@ use crate::ports::{
 // ---------------------------------------------------------------------------
 
 /// A problem with what an administrator sent, by field (`settings.level`,
-/// `secrets.token`, `alias`, `grants[0]`, `acknowledge_breaking`).
+/// `secrets.token`, `name`, `grants[0]`, `acknowledge_breaking`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
     pub field: String,
@@ -121,7 +121,10 @@ pub struct InstallRequest {
     pub index_id: Uuid,
     pub plugin_id: String,
     pub version: String,
-    pub alias: String,
+    /// Editable human-readable display name (`FR-PLUGIN-101`, `DR-0095`);
+    /// defaults to the plugin manifest's `plugin.name` when omitted.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Optional developer public key the administrator wants verified
     /// (`FR-PLUGIN-080`).
     #[serde(default)]
@@ -141,9 +144,12 @@ pub struct InstallRequest {
 }
 
 /// `PATCH /api/admin/plugins/{id}`: each field sent replaces the current
-/// one; a secret sent as `null` or empty is cleared.
+/// one; a secret sent as `null` or empty is cleared; sending `name` renames
+/// the installation without breaking existing automations (`FR-PLUGIN-102`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateRequest {
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub settings: Option<Map<String, Value>>,
     #[serde(default)]
@@ -219,10 +225,12 @@ pub struct BackgroundStatusView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InstallationView {
     pub id: Uuid,
-    pub alias: String,
+    /// Editable display name of this installation (`FR-PLUGIN-101`, `FR-PLUGIN-102`).
+    pub name: String,
+    /// Original plugin name declared in the manifest.
+    pub plugin_name: String,
     pub index_id: Option<Uuid>,
     pub plugin_id: String,
-    pub name: String,
     pub summary: String,
     pub version: String,
     pub sha256: String,
@@ -298,10 +306,10 @@ impl InstallationView {
         });
         Self {
             id: installation.id,
-            alias: installation.alias,
+            name: installation.name,
+            plugin_name: installation.manifest.plugin.name.clone(),
             index_id: installation.index_id,
             plugin_id: installation.plugin_id,
-            name: installation.manifest.plugin.name.clone(),
             summary: installation.manifest.plugin.summary.clone(),
             version: installation.version,
             sha256: installation.sha256,
@@ -377,8 +385,15 @@ pub struct StoreVersionView {
     pub signature: String,
 }
 
+/// One existing installation of a store plugin (`FR-PLUGIN-004`, `DR-0095`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoreInstalledView {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// One plugin in the store, with its developer key, bundled icon,
-/// capabilities, and installed aliases.
+/// capabilities, and installed instances.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StorePluginView {
     pub id: String,
@@ -392,7 +407,7 @@ pub struct StorePluginView {
     pub icon: Option<String>,
     pub capabilities: Vec<String>,
     pub versions: Vec<StoreVersionView>,
-    pub installed: Vec<String>,
+    pub installed: Vec<StoreInstalledView>,
 }
 
 /// One index in the store: its plugins, or why it cannot be read.
@@ -406,12 +421,12 @@ pub struct StoreIndexView {
     pub plugins: Vec<StorePluginView>,
 }
 
-/// A newer version detected for an installed plugin (`FR-PLUGIN-082`).
+/// A newer version detected for an installed plugin (`FR-PLUGIN-082`, `DR-0095`).
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AvailableUpdateView {
     pub installation_id: Uuid,
-    pub alias: String,
+    pub name: String,
     pub plugin_id: String,
     pub current_version: String,
     pub latest_version: String,

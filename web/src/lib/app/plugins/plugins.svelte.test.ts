@@ -27,20 +27,23 @@ import { dialogsState, runConfirm } from '@/lib/app/core/dialogs.svelte'
 import { refreshPluginCatalog } from './pluginCatalog.svelte'
 import {
   LOG_POLL_MS,
+  MAX_PLUGIN_NAME_CHARS,
   PluginLogFeed,
-  aliasFor,
   backgroundStatusLabel,
   capabilityLabel,
   installPlugin,
   installationStatus,
   isSafeBundledIcon,
+  pluginsState,
   removeInstallation,
+  renameInstallation,
   requestedDestinations,
   requestedLimits,
   restartBackground,
   saveInstallation,
   setEnabled,
   settingsPayload,
+  validatePluginName,
 } from './plugins.svelte'
 
 /*
@@ -263,11 +266,13 @@ describe('installation state and the install form', () => {
     ])
   })
 
-  // FR-PLUGIN-014
-  it('suggests a free lower-case alias', () => {
-    expect(aliasFor('planrs-examples.weather', [])).toBe('weather')
-    expect(aliasFor('planrs-examples.weather', ['weather'])).toBe('weather_2')
-    expect(aliasFor('Acme.9-Chat Bot', [])).toBe('chat_bot')
+  // FR-PLUGIN-101, FR-PLUGIN-102
+  it('validates human-readable installation display names', () => {
+    expect(validatePluginName('Weather')).toBeNull()
+    expect(validatePluginName('Office Weather (HQ) — Floor 3')).toBeNull()
+    expect(validatePluginName('   ')).toMatch(/display name/i)
+    expect(validatePluginName('a'.repeat(MAX_PLUGIN_NAME_CHARS + 1))).toMatch(/at most 80/i)
+    expect(validatePluginName('Bad\nName')).toMatch(/control characters/i)
   })
 
   // FR-PLUGIN-030, FR-PLUGIN-031
@@ -294,49 +299,70 @@ describe('installation state and the install form', () => {
 describe("the members' catalog after an administrator's change", () => {
   const refresh = vi.mocked(refreshPluginCatalog)
   const installation = {
-    id: 'inst',
-    alias: 'weather',
+    id: '0190f5c2-0000-7000-8000-000000000011',
+    plugin_id: 'planrs-examples.weather',
+    plugin_name: 'Weather',
     name: 'Weather',
     enabled: true,
     disabled_reason: null,
     load_error: null,
     storage: { used: 0, limit: 1024 },
   } as unknown as Installation
-  const request = { index_id: 'idx', plugin_id: 'x', version: '1', alias: 'weather' } as InstallRequest
+  const request = {
+    index_id: 'idx',
+    plugin_id: 'planrs-examples.weather',
+    version: '1',
+    name: 'Weather',
+  } as InstallRequest
 
   beforeEach(() => {
     refresh.mockClear()
+    pluginsState.installations = []
+    pluginsState.updates = []
+    pluginsState.store = null
+    pluginsState.notice = ''
     vi.mocked(pluginsApi.install).mockReset()
     vi.mocked(pluginsApi.update).mockReset()
     vi.mocked(pluginsApi.remove).mockReset()
   })
 
-  // FR-AUTO-134, FR-PLUGIN-070: this tab's catalog follows what was done in it.
-  it('reads the catalog again once an install, a save, a switch, or a removal succeeds', async () => {
+  // FR-AUTO-134, FR-PLUGIN-070, FR-PLUGIN-102: this tab's catalog follows what was done in it.
+  it('reads the catalog again once an install, a rename, a save, a switch, or a removal succeeds', async () => {
     vi.mocked(pluginsApi.install).mockResolvedValueOnce(installation)
     expect((await installPlugin(request)).ok).toBe(true)
     expect(refresh).toHaveBeenCalledTimes(1)
 
-    vi.mocked(pluginsApi.update).mockResolvedValueOnce(installation)
-    expect((await saveInstallation('inst', { settings: {} })).ok).toBe(true)
+    vi.mocked(pluginsApi.update).mockResolvedValueOnce({
+      ...installation,
+      name: 'Office Weather',
+    })
+    const renamed = await renameInstallation(installation.id, '  Office Weather  ')
+    expect(renamed.ok).toBe(true)
+    expect(pluginsApi.update).toHaveBeenCalledWith(installation.id, { name: 'Office Weather' })
+    expect(pluginsState.installations[0]?.name).toBe('Office Weather')
+    expect(pluginsState.notice).toBe('Renamed plugin to Office Weather.')
     expect(refresh).toHaveBeenCalledTimes(2)
+
+    vi.mocked(pluginsApi.update).mockResolvedValueOnce(installation)
+    expect((await saveInstallation(installation.id, { settings: {} })).ok).toBe(true)
+    expect(refresh).toHaveBeenCalledTimes(3)
 
     vi.mocked(pluginsApi.update).mockResolvedValueOnce({ ...installation, enabled: false })
     await setEnabled(installation, false)
-    expect(refresh).toHaveBeenCalledTimes(3)
+    expect(refresh).toHaveBeenCalledTimes(4)
 
     vi.mocked(pluginsApi.remove).mockResolvedValueOnce(undefined)
     removeInstallation(installation)
     expect(dialogsState.confirmDialog).not.toBeNull()
     await runConfirm()
-    expect(pluginsApi.remove).toHaveBeenCalledWith('inst')
-    expect(refresh).toHaveBeenCalledTimes(4)
+    expect(pluginsApi.remove).toHaveBeenCalledWith(installation.id)
+    expect(refresh).toHaveBeenCalledTimes(5)
   })
 
   // FR-AUTO-134
   it('keeps the catalog when the server refuses the change', async () => {
     vi.mocked(pluginsApi.install).mockRejectedValueOnce(
-      new PluginProblemsError([{ field: 'alias', message: 'taken' }]),
+      new PluginProblemsError([{ field: 'name', message: 'cannot be blank' }]),
     )
     expect((await installPlugin(request)).ok).toBe(false)
     expect(refresh).not.toHaveBeenCalled()
@@ -371,7 +397,7 @@ describe('bundled icons and capabilities', () => {
   it('calls restartBackground and updates the installation in state', async () => {
     const inst = {
       id: 'hc-1',
-      alias: 'healthcheck',
+      plugin_name: 'Healthcheck',
       name: 'Healthcheck',
       enabled: true,
       disabled_reason: null,

@@ -117,10 +117,13 @@ const VALUES: ExpressionValues = {
   ],
 }
 
+const SLACK_ID = '0190f5c2-0000-7000-8000-000000000201'
+const WEATHER_ID = '0190f5c2-0000-7000-8000-000000000202'
+
 const CATALOG: PluginCatalog = {
   plugins: [
     {
-      alias: 'slack',
+      id: SLACK_ID,
       name: 'Slack',
       functions: [
         {
@@ -383,7 +386,7 @@ describe('FlowCanvas', () => {
     })
     const dialog = screen.getByRole('dialog', { name: 'Connect new block' })
     const pluginBtn = within(dialog).getByRole('button', {
-      name: /slack\.post/,
+      name: /Slack\.post/,
     })
     expect(pluginBtn).toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(pluginBtn)
@@ -1163,13 +1166,13 @@ describe('FlowCanvas', () => {
       name: 'Slack',
     })
     expect(
-      within(slackQueryGroup).getByRole('button', { name: /slack\.status/ }),
+      within(slackQueryGroup).getByRole('button', { name: /Slack\.status/ }),
     ).not.toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(
-      within(slackQueryGroup).getByRole('button', { name: /slack\.status/ }),
+      within(slackQueryGroup).getByRole('button', { name: /Slack\.status/ }),
     )
     expect(handlers.onaddstep).toHaveBeenCalledWith(
-      { pluginAlias: 'slack', functionName: 'status' },
+      { pluginInstallationId: SLACK_ID, functionName: 'status' },
       'plugin_query',
     )
 
@@ -1181,7 +1184,7 @@ describe('FlowCanvas', () => {
       name: 'Slack',
     })
     expect(
-      within(slackActionGroup).getByRole('button', { name: /slack\.post/ }),
+      within(slackActionGroup).getByRole('button', { name: /Slack\.post/ }),
     ).not.toHaveAttribute('aria-disabled', 'true')
     await fireEvent.keyDown(document, { key: 'Escape' })
 
@@ -1451,7 +1454,7 @@ describe('FlowCanvas', () => {
     const WEATHER_CATALOG: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: WEATHER_ID,
           name: 'Weather',
           functions: [
             {
@@ -2371,10 +2374,10 @@ describe('FlowCanvas', () => {
       .map((el) => el.getAttribute('aria-label'))
     expect(actionGroups).toEqual(['Write Page Value', 'Slack'])
     await fireEvent.click(
-      within(actionMenu).getByRole('button', { name: /slack\.post/ }),
+      within(actionMenu).getByRole('button', { name: /Slack\.post/ }),
     )
     expect(handlers.onaddstep).toHaveBeenCalledWith(
-      { pluginAlias: 'slack', functionName: 'post' },
+      { pluginInstallationId: SLACK_ID, functionName: 'post' },
       'call',
     )
   })

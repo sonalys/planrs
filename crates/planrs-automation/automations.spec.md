@@ -1574,13 +1574,14 @@ text value typed as text. The Rhai the system checks and runs is
 changes change with it, each carrying a note naming that package; until
 then they stand as written.
 
-- **FR-AUTO-206** (proposed, DR-0074) The system shall store each
+- **FR-AUTO-206** (proposed, DR-0074; amended by DR-0095) The system shall store each
   expression of an automation (a rule's header, each condition, each
   written value, a For each's list, a Call action's value) as an
   expression document of Rhai text and nodes (values by their ids, with
   `old`, `added`, `removed`, or `edited` of one; a row's fields; a For each
-  item's fields; users), never a value's or a user's name, nor the Rhai
-  generated from it.
+  item's fields; users; and plugin installations by their immutable UUID
+  `<plugin id="…"/>`), never a value's, a user's, or a plugin installation's
+  mutable display name, nor the Rhai generated from it.
 - **FR-AUTO-207** (proposed, DR-0074) The system shall check and run an
   expression document as the Rhai it stands for, each node read as the
   value, the field, the user, or the change's value it names, with the
@@ -2337,15 +2338,17 @@ then they stand as written.
 
 The functions of the plugins an administrator installed
 ([`plugins.spec.md`](../../src/controller/plugins.spec.md), DR-0072), called
-by their installation's alias.
+by their installation's immutable UUID (`DR-0095`).
 
-- **FR-AUTO-130** (DR-0073) The system shall read
-  `<alias>.<function>(<arguments>)` as a call of that installation's
-  function, checked and typed by the catalog (`FR-PLUGIN-070`) as any other
-  function: an alias or function the catalog lacks, or an argument of a type
-  its parameter does not take, is a problem where it is written, and the
-  completer offers the aliases, an alias's functions after its `.`, and a
-  result's fields after a call's `.`.
+- **FR-AUTO-130** (DR-0073; amended by DR-0095) The system shall read
+  `<plugin id="<uuid>"/>.<function>(<arguments>)` as a call of that
+  installation's function, checked and typed by the catalog (`FR-PLUGIN-070`)
+  as any other function: a missing or turned-off installation id, a function
+  the catalog lacks, or an argument of a type its parameter does not take is a
+  problem where it is written (naming the installation by its live display
+  name, or as a missing plugin when absent), and the completer offers installed
+  plugins by display name, a plugin's functions after its `.`, and a result's
+  fields after a call's `.`.
 - **FR-AUTO-131** (DR-0073) The system shall accept a plugin's
   command only as the whole value of a Call action, and elsewhere say at the
   call that it acts and belongs in a Call action.
@@ -2368,17 +2371,19 @@ by their installation's alias.
 - **FR-AUTO-136** (DR-0073) The system shall make at most 8 distinct
   plugin calls in one run, failing it past that, and make a call with the same
   arguments once, so a command is made at most once a run.
-- **FR-AUTO-137** (DR-0073) When a plugin call fails or its
-  installation is off or gone, the system shall fail the run with
-  `<alias>.<function>:` and why, and write nothing of it.
+- **FR-AUTO-137** (DR-0073; amended by DR-0095) When a plugin call fails or its
+  installation is off or gone, the system shall fail the run naming the
+  installation's current display name (or `"a missing plugin"` when absent),
+  the function, and why, and write nothing of it.
 - **FR-AUTO-138** (DR-0073) When a run made a command and a later
   round finds a condition no longer holds, the system shall skip the run and
   say in its result which commands were made.
-- **FR-AUTO-275** (DR-0093) The system shall accept `<alias>.<trigger>` in a
-  shape-2 rule header as a server-only plugin trigger (`Trigger::Plugin`),
-  checking `<alias>` and `<trigger>` against the active `PluginCatalog` when
-  editing (and accepting valid identifier pairs leniently when reading stored
-  automations so disabled plugins never corrupt stored definitions) and
+- **FR-AUTO-275** (DR-0093; amended by DR-0095) The system shall accept
+  `<plugin id="<uuid>"/>.<trigger>` in a shape-2 rule header as a server-only
+  plugin trigger (`Trigger::Plugin`), checking the installation UUID and
+  `<trigger>` against the active `PluginCatalog` when editing (and accepting
+  valid plugin UUID/trigger pairs leniently when reading stored automations so
+  disabled or uninstalled plugins never corrupt stored definitions) and
   enforcing own-page value restrictions (`FR-AUTO-042`).
 - **FR-AUTO-276** (DR-0093) Inside a rule or shared helper function triggered
   by a plugin trigger, the system shall type the `trigger` variable as that
@@ -2386,35 +2391,37 @@ by their installation's alias.
   converging plugin triggers, and a dictionary in lenient mode), providing DSL
   type checking, field completion, and typed Rhai runtime values for conditions
   and actions.
-- **FR-AUTO-277** (DR-0093) The server shall project each enabled
-  plugin-triggered automation's `<alias>.<trigger>` keys into
+- **FR-AUTO-277** (DR-0093; amended by DR-0095) The server shall project each
+  enabled plugin-triggered automation's `<installation_id>.<trigger>` keys into
   `document_automations.plugin_triggers` alongside scheduled automations on
   document writes and clones; when a plugin's background activity emits an
   event, the server shall run every subscribed live document's automation with
   `Fired::Plugin` through the author-access, `concurrency` policy
   (`FR-AUTO-274`), multi-round plugin call (`FR-AUTO-135`), WebSocket relay,
   and `last_run_at`/`last_result` recording pipeline.
-- **FR-AUTO-278** (DR-0093) On the visual flow canvas, the system shall
-  support plugin triggers on Trigger nodes (`plugin_trigger`, selectable from
-  the Trigger inspector and the Plugin toolbar/palette under `Plugin Triggers`),
-  exposing the trigger's typed payload output ports alongside `Then` so authors
-  can wire payload fields directly into Condition, Transform, Set Value, and
-  Plugin Call/Query blocks (`Healthiness change -> condition -> action`) with
-  lossless shape-2 compilation and decompilation.
+- **FR-AUTO-278** (DR-0093; amended by DR-0095) On the visual flow canvas, the
+  system shall support plugin triggers on Trigger nodes (`plugin_trigger`,
+  keyed by immutable `pluginInstallationId` and selectable from the Trigger
+  inspector and `+ Trigger` palette), exposing the trigger's typed payload
+  output ports alongside `Then` so authors can wire payload fields directly
+  into Condition, Transform, Set Value, and Plugin Call/Query blocks
+  (`Healthiness change -> condition -> action`) with lossless shape-2
+  compilation and decompilation.
 - **FR-AUTO-279** (DR-0093) On the visual flow canvas and automation checker,
   branches triggered by a plugin trigger shall be treated as server-run
   branches eligible to connect downstream `Plugin Query` and `Plugin Call`
   nodes while refusing cross-page value references (`FR-AUTO-042`) and
   restricting `trigger_payload` data wires to downstream nodes of that trigger.
-- **FR-AUTO-280** (DR-0093) When a plugin trigger declares typed input
-  parameters (`FR-PLUGIN-090`, `FR-PLUGIN-099`), the system shall accept
-  `<alias>.<trigger>(<arg>, …)` in shape-2 rule headers, type-checking each
-  argument as a pure own-page expression (allowing literals and own-page values,
-  and refusing `old`/`added`/`removed`/`edited`, `trigger`, other-page values,
-  and plugin calls), exposing typed left-hand data input ports (`arg:0..N`) on
-  the visual flow Trigger block so authors can wire literal or page Value
-  blocks directly into the trigger (`Value -> Trigger -> Condition -> Action`),
-  projecting evaluated canonical subscriptions into
+- **FR-AUTO-280** (DR-0093; amended by DR-0095) When a plugin trigger declares
+  typed input parameters (`FR-PLUGIN-090`, `FR-PLUGIN-099`), the system shall
+  accept `<plugin id="<uuid>"/>.<trigger>(<arg>, …)` in shape-2 rule headers,
+  type-checking each argument as a pure own-page expression (allowing literals
+  and own-page values, and refusing `old`/`added`/`removed`/`edited`,
+  `trigger`, other-page values, and plugin calls), exposing typed left-hand
+  data input ports (`arg:0..N`) on the visual flow Trigger block so authors can
+  wire literal or page Value blocks directly into the trigger
+  (`Value -> Trigger -> Condition -> Action`), projecting evaluated canonical
+  subscriptions keyed by immutable `installation_id` into
   `document_automations.plugin_trigger_subscriptions` whenever automations or
   referenced page values change (preserving author and schedule metadata when
   only page values change), and executing only rules whose live evaluated
@@ -2424,6 +2431,18 @@ by their installation's alias.
   integrate installed plugin blocks by concept—offering plugin triggers under
   `+ Trigger`, plugin queries under `+ Value`, and plugin commands under
   `+ Action`—each separated into dedicated per-plugin sections.
+- **FR-AUTO-282** (DR-0095) When an administrator renames an installed plugin
+  (`FR-PLUGIN-102`), every existing automation referencing that installation's
+  UUID (in expressions, rule headers, visual flow triggers/queries/calls,
+  trigger subscriptions, and listings) shall immediately reflect the updated
+  display name in the UI, diagnostics, and listings while continuing to check,
+  subscribe, and execute identically with zero document rewrites.
+- **FR-AUTO-283** (DR-0095) When an automation references a plugin installation
+  UUID that is disabled or no longer installed, the system shall keep the
+  stored automation intact and unreadable-free, render a clear missing-plugin
+  indicator in expression chips, listings, and visual flow cards/inspectors,
+  and report a clear missing-plugin diagnostic at the reference node during
+  checking without exposing raw internal identifiers (`v_plugin_…`).
 
 ## Non-functional requirements
 
@@ -2450,14 +2469,16 @@ by their installation's alias.
 
 ## Acceptance criteria
 
-- `FR-AUTO-130`–`FR-AUTO-138` (DR-0073) — the plugin tests of
+- `FR-AUTO-130`–`FR-AUTO-138`, `FR-AUTO-275`–`FR-AUTO-283` (DR-0073, DR-0093, DR-0095) — the plugin tests of
   `crates/planrs-automation` (`src/lib.rs`, `src/dsl/check.rs`,
-  `src/dsl/complete.rs`), `a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer`
-  in `crates/planrs-crdt/src/tests/automations.rs`, the scheduled-run rounds in
-  `src/controller/automations_tests.rs`, `pluginCatalog.svelte.test.ts`,
-  `plugins.svelte.test.ts`, and `AutomationsPage.test.ts` (the catalog fetched
-  and kept for offline editing, `FR-AUTO-134`), and
-  `automationCalls.test.ts` (the Call action against the core); running-app
+  `src/dsl/complete.rs`, `src/dsl/header.rs`, `src/dsl/document/tests.rs`),
+  `crates/planrs-richtext/tests/expression.rs` and `expression_fixtures.rs`
+  (`<plugin id="…"/>` nodes), `a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer`
+  in `crates/planrs-crdt/src/tests/automations.rs`, the scheduled-run and
+  rename-invariance rounds in `src/controller/automations_tests.rs`,
+  `pluginCatalog.svelte.test.ts`, `plugins.svelte.test.ts`, `flowGraph.test.ts`,
+  `flowRoundTrip.test.ts`, `AutomationsPage.test.ts`, and
+  `automationCalls.test.ts`; running-app
   check in [`plugins.spec.md`](../../src/controller/plugins.spec.md).
 - `FR-AUTO-002`–`FR-AUTO-008`, `FR-AUTO-011`, `FR-AUTO-017`, `FR-AUTO-018` —
   the tests of `crates/planrs-automation` (`src/lib.rs`, `src/values.rs`):

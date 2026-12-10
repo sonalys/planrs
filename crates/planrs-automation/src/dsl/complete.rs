@@ -244,11 +244,11 @@ fn complete_in(
                 .unwrap_or_default()
                 .iter()
                 .collect();
-            match plugin_alias(receiver.trim(), env, catalog) {
+            match plugin_receiver(receiver.trim(), catalog) {
                 Some(plugin) => plugin_members(plugin),
                 None => members(
                     &type_of_in(&receiver, env, catalog, rule),
-                    &field_docs(&receiver, env, catalog, rule),
+                    &field_docs(&receiver, catalog, rule),
                     labels,
                 ),
             }
@@ -849,12 +849,10 @@ fn names(
         from_dot: false,
         gives: Type::Any,
     });
-    // FR-AUTO-130 (DR-0073): each plugin by its alias, as a package.
-    for plugin in catalog
-        .plugins
-        .iter()
-        .filter(|plugin| !env.contains_key(&plugin.alias) && builtin(&plugin.alias).is_none())
-    {
+    // FR-AUTO-130 (DR-0073, DR-0095): each installed plugin by display name,
+    // inserting its generated UUID chip `v_plugin_<uuid>` which the document
+    // field lifts into `<plugin id="<uuid>"/>`.
+    for plugin in &catalog.plugins {
         let members_summary: Vec<&str> = plugin
             .functions
             .iter()
@@ -862,19 +860,19 @@ fn names(
             .chain(plugin.triggers.iter().map(|trigger| trigger.name.as_str()))
             .collect();
         offers.push(Offer {
-            label: plugin.alias.clone(),
+            label: plugin.name.clone(),
             kind: CompletionKind::Keyword,
             detail: if members_summary.is_empty() {
-                plugin.name.clone()
+                "plugin".to_owned()
             } else {
-                format!("{}: {}", plugin.name, members_summary.join(", "))
+                members_summary.join(", ")
             },
             info: if plugin.summary.is_empty() {
                 format!("The plugin {}.", plugin.name)
             } else {
                 plugin.summary.clone()
             },
-            insert: plugin.alias.clone(),
+            insert: super::document::plugin_name(&plugin.id),
             from_dot: false,
             gives: Type::Any,
         });
@@ -911,17 +909,11 @@ fn names(
     offers
 }
 
-/// The plugin `receiver` names, when it is an alias of `catalog` and no
-/// name of `env` (DR-0073).
-fn plugin_alias<'a>(
-    receiver: &str,
-    env: &Env,
-    catalog: &'a PluginCatalog,
-) -> Option<&'a CatalogPlugin> {
-    if env.contains_key(receiver) || builtin(receiver).is_some() || receiver == TIME {
-        return None;
-    }
-    catalog.plugin(receiver)
+/// The plugin `receiver` names, when it is a plugin UUID chip (`v_plugin_<uuid>`)
+/// present in `catalog` (`DR-0095`).
+fn plugin_receiver<'a>(receiver: &str, catalog: &'a PluginCatalog) -> Option<&'a CatalogPlugin> {
+    let installation_id = super::scan::plugin_chip(receiver)?;
+    catalog.plugin(&installation_id)
 }
 
 /// After `alias.`: the plugin's functions, each with its types and what
@@ -988,7 +980,6 @@ fn brief(ty: &Type) -> String {
 /// one (DR-0072, DR-0093).
 fn field_docs(
     receiver: &str,
-    env: &Env,
     catalog: &PluginCatalog,
     rule: Option<&Rule>,
 ) -> BTreeMap<String, String> {
@@ -1002,19 +993,25 @@ fn field_docs(
             _ => None,
         }
     }
-    fn path(expr: &Expr, env: &Env, catalog: &PluginCatalog) -> Option<(String, String, String)> {
+    fn path(expr: &Expr, catalog: &PluginCatalog) -> Option<(String, String, String)> {
         match &expr.kind {
             Kind::Field { receiver, field } => {
-                let (alias, function, prefix) = path(receiver, env, catalog)?;
-                Some((alias, function, format!("{prefix}{}.", field.text)))
+                let (installation_id, function, prefix) = path(receiver, catalog)?;
+                Some((
+                    installation_id,
+                    function,
+                    format!("{prefix}{}.", field.text),
+                ))
             }
             Kind::Call {
                 function,
                 args,
                 method: true,
             } => match args.first().map(|first| &first.kind) {
-                Some(Kind::Name(alias)) if plugin_alias(&alias.text, env, catalog).is_some() => {
-                    Some((alias.text.clone(), function.text.clone(), String::new()))
+                Some(Kind::Name(ident)) => {
+                    let installation_id = super::scan::plugin_chip(&ident.text)?;
+                    catalog.plugin(&installation_id)?;
+                    Some((installation_id, function.text.clone(), String::new()))
                 }
                 _ => None,
             },
@@ -1028,8 +1025,8 @@ fn field_docs(
         && let Some(rule) = rule
     {
         let mut docs = BTreeMap::new();
-        for (alias, trigger) in &rule.plugin_triggers {
-            if let Some(found) = catalog.trigger(alias, trigger) {
+        for (installation_id, trigger) in &rule.plugin_triggers {
+            if let Some(found) = catalog.trigger(installation_id, trigger) {
                 for (field_path, doc) in &found.fields {
                     if let Some(field) = field_path.strip_prefix(&prefix)
                         && !field.contains('.')
@@ -1041,11 +1038,11 @@ fn field_docs(
         }
         return docs;
     }
-    let Some((alias, function, prefix)) = path(&tree, env, catalog) else {
+    let Some((installation_id, function, prefix)) = path(&tree, catalog) else {
         return BTreeMap::new();
     };
     catalog
-        .function(&alias, &function)
+        .function(&installation_id, &function)
         .map_or_default(|function| {
             function
                 .fields
@@ -1793,7 +1790,8 @@ mod tests {
 #[cfg(test)]
 mod plugin_tests {
     use super::*;
-    use crate::plugins::fixture;
+    use crate::dsl::document::plugin_name;
+    use crate::plugins::{WEATHER_ID, fixture};
 
     fn at_end(expression: &str) -> Vec<Completion> {
         let env = BTreeMap::from([("home".to_owned(), Type::Coordinates)]);
@@ -1806,18 +1804,20 @@ mod plugin_tests {
         )
     }
 
-    // FR-AUTO-130
+    // FR-AUTO-130, FR-AUTO-282
     #[test]
-    fn plugins_are_offered_by_alias_then_their_functions_then_their_results_fields() {
+    fn plugins_are_offered_by_display_name_then_their_functions_then_their_results_fields() {
+        let weather_chip = plugin_name(WEATHER_ID);
         let offered = at_end("wea");
         let weather = offered
             .iter()
-            .find(|offer| offer.label == "weather")
+            .find(|offer| offer.label == "Weather")
             .unwrap();
-        assert_eq!(weather.detail, "Weather: current, forecast, since");
+        assert_eq!(weather.detail, "current, forecast, since");
         assert_eq!(weather.info, "The weather where a place is.");
+        assert_eq!(weather.insert, weather_chip);
 
-        let offered = at_end("weather.");
+        let offered = at_end(&format!("{weather_chip}."));
         let labels: Vec<&str> = offered.iter().map(|offer| offer.label.as_str()).collect();
         assert_eq!(labels, ["current", "forecast", "since"]);
         assert_eq!(
@@ -1831,7 +1831,7 @@ mod plugin_tests {
             "place, whole number → []{ high: number, low: number }"
         );
 
-        let offered = at_end("weather.current(home).");
+        let offered = at_end(&format!("{weather_chip}.current(home)."));
         let temperature = offered
             .iter()
             .find(|offer| offer.label == "temperature")

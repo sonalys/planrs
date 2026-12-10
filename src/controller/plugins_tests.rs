@@ -151,8 +151,8 @@ impl Workspace {
             .await
     }
 
-    /// Adds the test index and installs the test plugin as `fixture`, with
-    /// `extra` fields; the installation's answer.
+    /// Adds the test index and installs the test plugin with display name
+    /// `"Fixture"`, with `extra` fields; the installation's answer.
     async fn install(&self, extra: Value) -> Answer {
         let index = self
             .admin(
@@ -166,7 +166,7 @@ impl Workspace {
             "index_id": index.json()["id"],
             "plugin_id": "planrs-test.fixture",
             "version": "0.1.0",
-            "alias": "fixture",
+            "name": "Fixture",
         });
         for (key, value) in extra.as_object().unwrap() {
             request[key] = value.clone();
@@ -262,7 +262,7 @@ async fn only_administrators_manage_plugins_and_read_their_logs() {
         .admin(Method::GET, "/api/admin/plugins", None)
         .await
         .json();
-    assert_eq!(still["installations"][0]["alias"], "fixture");
+    assert_eq!(still["installations"][0]["name"], "Fixture");
 }
 
 // FR-PLUGIN-002, FR-PLUGIN-004, FR-PLUGIN-010, FR-PLUGIN-023, FR-PLUGIN-031,
@@ -318,7 +318,7 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
                 "index_id": index_id,
                 "plugin_id": "planrs-test.fixture",
                 "version": "0.1.0",
-                "alias": "fixture",
+                "name": "Office Fixture",
                 "settings": { "level": 2 },
                 "secrets": { "token": SECRET },
             })),
@@ -326,6 +326,8 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
         .await;
     assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
     let installed = installed.json();
+    assert_eq!(installed["name"], "Office Fixture");
+    assert_eq!(installed["plugin_name"], "Fixture");
     assert_eq!(installed["enabled"], true);
     assert_eq!(installed["disabled_reason"], Value::Null);
     assert_eq!(installed["secrets"], json!({ "token": true }));
@@ -341,23 +343,28 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
         listed["installations"][0]["secrets"],
         json!({ "token": true })
     );
+    let id_str = installed["id"].as_str().unwrap();
+    let id = Uuid::parse_str(id_str).unwrap();
     let store = workspace
         .admin(Method::GET, "/api/admin/plugins/store", None)
         .await
         .json();
     assert_eq!(
         store["indexes"][0]["plugins"][0]["installed"],
-        json!(["fixture"])
+        json!([{ "id": id_str, "name": "Office Fixture" }])
     );
 
     let answer = workspace
         .plugins()
-        .call("fixture", "leak", Vec::new(), &CallContext::default())
+        .call(id, "leak", Vec::new(), &CallContext::default())
         .await;
     assert!(answer.is_err());
-    let id = installed["id"].as_str().unwrap();
     let logs = workspace
-        .admin(Method::GET, &format!("/api/admin/plugins/{id}/logs"), None)
+        .admin(
+            Method::GET,
+            &format!("/api/admin/plugins/{id_str}/logs"),
+            None,
+        )
         .await;
     assert_eq!(logs.status, StatusCode::OK);
     assert!(logs.text.contains("[secret]"), "{}", logs.text);
@@ -371,20 +378,47 @@ async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
         )
         .await
         .json();
-    assert_eq!(catalog["plugins"][0]["alias"], "fixture");
+    assert_eq!(catalog["plugins"][0]["id"], id_str);
+    assert_eq!(catalog["plugins"][0]["name"], "Office Fixture");
     assert!(catalog["plugins"][0].get("settings").is_none());
+
+    // FR-PLUGIN-102: renaming via PATCH updates installation, store, and
+    // member catalog immediately without bumping revision.
+    let renamed = workspace
+        .admin(
+            Method::PATCH,
+            &format!("/api/admin/plugins/{id_str}"),
+            Some(json!({ "name": "Renamed Fixture" })),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.text);
+    let renamed = renamed.json();
+    assert_eq!(renamed["id"], id_str);
+    assert_eq!(renamed["name"], "Renamed Fixture");
+    assert_eq!(renamed["revision"], installed["revision"]);
+    let catalog_after = workspace
+        .send(
+            Method::GET,
+            "/api/plugins/catalog",
+            Some(&workspace.member),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(catalog_after["plugins"][0]["id"], id_str);
+    assert_eq!(catalog_after["plugins"][0]["name"], "Renamed Fixture");
 
     for body in workspace.bodies.lock().unwrap().iter() {
         assert!(!body.contains(SECRET), "a secret was answered: {body}");
     }
 }
 
-// FR-PLUGIN-014, FR-PLUGIN-015
+// FR-PLUGIN-015, FR-PLUGIN-101
 #[tokio::test]
 async fn what_cannot_be_saved_is_422_with_its_problems_by_field() {
     let workspace = Workspace::new(true).await;
     let refused = workspace
-        .install(json!({ "alias": "Bad Alias", "settings": { "level": 9 } }))
+        .install(json!({ "name": "   ", "settings": { "level": 9 } }))
         .await;
     assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
     let problems = refused.json()["problems"].as_array().unwrap().clone();
@@ -392,7 +426,7 @@ async fn what_cannot_be_saved_is_422_with_its_problems_by_field() {
         .iter()
         .map(|problem| problem["field"].as_str().unwrap())
         .collect();
-    assert_eq!(fields, ["alias", "settings.level"]);
+    assert_eq!(fields, ["name", "settings.level"]);
     assert!(
         problems
             .iter()
@@ -413,7 +447,7 @@ async fn what_cannot_be_saved_is_422_with_its_problems_by_field() {
         .admin(
             Method::POST,
             "/api/admin/plugins",
-            Some(json!({ "alias": 3 })),
+            Some(json!({ "name": 3 })),
         )
         .await;
     assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
@@ -475,10 +509,11 @@ async fn the_log_is_paged_oldest_first_and_the_store_can_be_emptied() {
     let workspace = Workspace::new(true).await;
     let installed = workspace.install(json!({})).await.json();
     let id = installed["id"].as_str().unwrap().to_owned();
+    let id_uuid = Uuid::parse_str(&id).unwrap();
     for _ in 0..3 {
         workspace
             .plugins()
-            .call("fixture", "count", Vec::new(), &CallContext::default())
+            .call(id_uuid, "count", Vec::new(), &CallContext::default())
             .await
             .unwrap();
     }
@@ -788,7 +823,7 @@ async fn background_restart_endpoint_and_catalog_visibility_enforce_admin_and_gr
                 "index_id": index_id,
                 "plugin_id": "planrs-test.fixture-background",
                 "version": "0.1.0",
-                "alias": "bg",
+                "name": "Background Monitor",
                 "settings": { "mode": "normal" }
             })),
         )

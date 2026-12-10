@@ -295,7 +295,7 @@
 
 <form
   class="inline-sandbox-form"
-  aria-label={`Sandbox of ${installation.alias}`}
+  aria-label={`Sandbox of ${installation.name}`}
   novalidate
   bind:this={form}
   onsubmit={(event) => void submit(event)}
@@ -546,7 +546,7 @@
           disabled={installation.storage.used === 0 || !online}
           onclick={onEmptyStorage}
         >
-          Empty storage{' '}<span class="visually-hidden">of {installation.alias}</span>
+          Empty storage{' '}<span class="visually-hidden">of {installation.name}</span>
         </button>
       </div>
 
@@ -562,7 +562,7 @@
             class="storage-meter"
             value={installation.storage.used}
             max={Math.max(1, installation.storage.limit)}
-            aria-label={`Storage used by ${installation.alias}`}
+            aria-label={`Storage used by ${installation.name}`}
           ></progress>
         </div>
 

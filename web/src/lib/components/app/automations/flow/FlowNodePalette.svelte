@@ -65,7 +65,7 @@
       ref?: ValueRef
       value?: SlotValue
       connectGate?: boolean
-      pluginAlias?: string
+      pluginInstallationId?: string
       functionName?: string
       triggerName?: string
       events?: TriggerEvent[]
@@ -73,12 +73,12 @@
   }
 
   function pluginSectionTitle(
-    plugin: { alias: string; name: string },
+    plugin: { id: string; name: string },
     catalog: PluginCatalog | null,
   ): string {
     const dup =
       (catalog?.plugins.filter((p) => p.name === plugin.name).length ?? 0) > 1
-    return dup ? `${plugin.name} (${plugin.alias})` : plugin.name
+    return dup ? `${plugin.name} (${plugin.id.slice(0, 8)})` : plugin.name
   }
 
   function groupItemsIntoSections<T extends { group: FlowPaletteGroup; section?: string }>(
@@ -397,25 +397,25 @@
         .sort(
           (a, b) =>
             a.plugin.name.localeCompare(b.plugin.name) ||
-            a.plugin.alias.localeCompare(b.plugin.alias) ||
+            a.plugin.id.localeCompare(b.plugin.id) ||
             a.trigger.name.localeCompare(b.trigger.name),
         )
       for (const { plugin, trigger } of triggers) {
         const paramList = trigger.params.map((p) => p.name).join(', ')
         out.push({
-          id: `plugin-trigger:${plugin.alias}:${trigger.name}`,
+          id: `plugin-trigger:${plugin.id}:${trigger.name}`,
           kind: 'trigger',
           group: 'Plugin Triggers',
           section: pluginSectionTitle(plugin, opts.catalog),
           category: 'trigger',
           icon: 'plugin',
           title: paramList
-            ? `${plugin.alias}.${trigger.name}(${paramList})`
-            : `${plugin.alias}.${trigger.name}`,
+            ? `${plugin.name}.${trigger.name}(${paramList})`
+            : `${plugin.name}.${trigger.name}`,
           description:
             trigger.about?.trim() || `Trigger when ${plugin.name} emits ${trigger.name}`,
           disabledReason: triggerCheck.allowed ? null : triggerCheck.reason,
-          preset: { pluginAlias: plugin.alias, triggerName: trigger.name },
+          preset: { pluginInstallationId: plugin.id, triggerName: trigger.name },
         })
       }
     }
@@ -436,23 +436,23 @@
         .sort(
           (a, b) =>
             a.plugin.name.localeCompare(b.plugin.name) ||
-            a.plugin.alias.localeCompare(b.plugin.alias) ||
+            a.plugin.id.localeCompare(b.plugin.id) ||
             a.fn.name.localeCompare(b.fn.name),
         )
       for (const { plugin, fn } of queries) {
         out.push({
-          id: `plugin-query:${plugin.alias}:${fn.name}`,
+          id: `plugin-query:${plugin.id}:${fn.name}`,
           kind: 'plugin_query',
           group: 'Plugin Queries',
           section: pluginSectionTitle(plugin, opts.catalog),
           category: 'plugin',
           icon: 'plugin',
-          title: `${plugin.alias}.${fn.name}`,
+          title: `${plugin.name}.${fn.name}`,
           description:
             fn.about?.trim() ||
             `Query ${plugin.name} → ${flowTypeLabel(fn.returns)}`,
           disabledReason: queryCheck.allowed ? null : queryCheck.reason,
-          preset: { pluginAlias: plugin.alias, functionName: fn.name },
+          preset: { pluginInstallationId: plugin.id, functionName: fn.name },
         })
       }
     }
@@ -473,23 +473,23 @@
         .sort(
           (a, b) =>
             a.plugin.name.localeCompare(b.plugin.name) ||
-            a.plugin.alias.localeCompare(b.plugin.alias) ||
+            a.plugin.id.localeCompare(b.plugin.id) ||
             a.fn.name.localeCompare(b.fn.name),
         )
       for (const { plugin, fn } of commands) {
         out.push({
-          id: `plugin-call:${plugin.alias}:${fn.name}`,
+          id: `plugin-call:${plugin.id}:${fn.name}`,
           kind: 'call',
           group: 'Plugin Calls',
           section: pluginSectionTitle(plugin, opts.catalog),
           category: 'plugin',
           icon: 'plugin',
-          title: `${plugin.alias}.${fn.name}`,
+          title: `${plugin.name}.${fn.name}`,
           description:
             fn.about?.trim() ||
             `Run ${plugin.name} command → ${flowTypeLabel(fn.returns)}`,
           disabledReason: callCheck.allowed ? null : callCheck.reason,
-          preset: { pluginAlias: plugin.alias, functionName: fn.name },
+          preset: { pluginInstallationId: plugin.id, functionName: fn.name },
         })
       }
     }

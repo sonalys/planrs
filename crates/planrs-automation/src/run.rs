@@ -32,9 +32,9 @@ pub enum Fired {
     /// their index, in order (DR-0071 decision 5, `FR-AUTO-171`).
     Rules { rules: Vec<usize> },
     /// A plugin's persistent background activity emitted a typed trigger event
-    /// (`FR-AUTO-275`, `FR-AUTO-276`, `FR-AUTO-280`, DR-0093).
+    /// (`FR-AUTO-275`, `FR-AUTO-276`, `FR-AUTO-280`, DR-0093, DR-0095).
     Plugin {
-        alias: String,
+        installation_id: String,
         trigger: String,
         /// Canonical JSON object of the emitted trigger's input parameters
         /// (`"{}"` for 0-input triggers).

@@ -3,7 +3,7 @@
 //! upgrade operations (DR-0072, DR-0084).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -24,8 +24,9 @@ use uuid::Uuid;
 use super::{
     AddIndexRequest, AvailableUpdateView, IndexView, InspectRequest, InspectUpdateRequest,
     InspectUpdateView, InspectView, InstallRequest, InstallationView, InstallationsView,
-    LogsRequest, MAX_ALIAS_CHARS, MAX_LOG_PAGE, MAX_PLUGIN_BYTES, PluginError, Plugins, Problem,
-    StoreIndexView, StorePluginView, StoreVersionView, StoreView, UpdateRequest, UpgradeRequest,
+    LogsRequest, MAX_LOG_PAGE, MAX_NAME_CHARS, MAX_PLUGIN_BYTES, PluginError, Plugins, Problem,
+    StoreIndexView, StoreInstalledView, StorePluginView, StoreVersionView, StoreView,
+    UpdateRequest, UpgradeRequest,
 };
 use crate::ports::{
     error::RepositoryError,
@@ -38,28 +39,23 @@ use crate::ports::{
 /// How long one download may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Names an alias may not be: Rhai's keywords and the names every
-/// expression already has (as the automation language's own list).
-const RESERVED_NAMES: &[&str] = &[
-    "time", "old", "true", "false", "let", "const", "if", "else", "switch", "do", "while", "loop",
-    "until", "for", "in", "continue", "break", "return", "throw", "try", "catch", "fn", "private",
-    "import", "export", "as", "global", "this", "Fn", "call", "curry", "eval", "now", "today",
-    "trigger", "user", "null", "nothing",
-];
-
-/// The names of the automation language's built-in functions, and the first
-/// part of each dotted one (`time` of `time.since`).
-static BUILT_IN_NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    planrs_automation::dsl::functions()
-        .iter()
-        .filter_map(|function| serde_json::to_value(function).ok())
-        .filter_map(|function| function.get("name")?.as_str().map(str::to_owned))
-        .flat_map(|name| {
-            let first = name.split('.').next().unwrap_or_default().to_owned();
-            [name, first]
-        })
-        .collect()
-});
+/// Validates and trims an installation's editable human-readable display name
+/// (`FR-PLUGIN-101`, `FR-PLUGIN-102`, `DR-0095`).
+fn validate_display_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a display name for this plugin installation.".to_owned());
+    }
+    if trimmed.chars().count() > MAX_NAME_CHARS {
+        return Err(format!(
+            "A display name is at most {MAX_NAME_CHARS} characters."
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("A display name cannot contain control characters.".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
 
 /// A plugin file downloaded and cryptographically verified against its
 /// developer's ed25519 key and index entry, or why it was refused.
@@ -175,7 +171,10 @@ impl Plugins {
                                     installed: installations
                                         .iter()
                                         .filter(|installation| installation.plugin_id == plugin.id)
-                                        .map(|installation| installation.alias.clone())
+                                        .map(|installation| StoreInstalledView {
+                                            id: installation.id,
+                                            name: installation.name.clone(),
+                                        })
                                         .collect(),
                                     versions,
                                     id: plugin.id,
@@ -591,37 +590,8 @@ impl Plugins {
         }
     }
 
-    /// Why `alias` cannot be an installation's, if it cannot
-    /// (`FR-PLUGIN-014`).
-    async fn alias_problem(&self, alias: &str) -> Result<Option<String>, PluginError> {
-        let identifier = alias.chars().count() <= MAX_ALIAS_CHARS
-            && alias.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-            && alias
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        if !identifier {
-            return Ok(Some(format!(
-                "An alias is a lower-case identifier of at most {MAX_ALIAS_CHARS} characters: \
-                 a letter, then letters, digits, or `_`."
-            )));
-        }
-        if RESERVED_NAMES.contains(&alias) || BUILT_IN_NAMES.contains(alias) {
-            return Ok(Some(format!(
-                "`{alias}` is a name the automation language reserves."
-            )));
-        }
-        if self
-            .repository
-            .get_installation_by_alias(alias)
-            .await?
-            .is_some()
-        {
-            return Ok(Some("Another installation has this alias.".to_owned()));
-        }
-        Ok(None)
-    }
-
-    /// Installs a plugin version under an alias, verifies and pins its
+    /// Installs a plugin version with an immutable UUID and an editable
+    /// display name (`FR-PLUGIN-101`, `DR-0095`), verifies and pins its
     /// developer key (`FR-PLUGIN-080`), saves settings, secrets (encrypted,
     /// `FR-PLUGIN-032`), grants, and limits (capped, `FR-PLUGIN-016`), and
     /// loads it when enabled. One that fails to load is kept, off, with why
@@ -632,9 +602,16 @@ impl Plugins {
         created_by: Option<Uuid>,
     ) -> Result<InstallationView, PluginError> {
         let mut problems = Vec::new();
-        if let Some(why) = self.alias_problem(&request.alias).await? {
-            problems.push(Problem::new("alias", why));
-        }
+        let explicit_name = match request.name.as_deref() {
+            Some(raw) => match validate_display_name(raw) {
+                Ok(valid) => Some(valid),
+                Err(why) => {
+                    problems.push(Problem::new("name", why));
+                    None
+                }
+            },
+            None => None,
+        };
         let (bytes, sha256, public_key) = match self
             .download(
                 request.index_id,
@@ -663,6 +640,19 @@ impl Plugins {
             }
         };
         let manifest = inspected.manifest;
+        let name = if let Some(valid) = explicit_name {
+            valid
+        } else if request.name.is_some() {
+            // Already recorded an invalid-name problem above.
+            String::new()
+        } else {
+            let default_name = manifest.plugin.name.trim();
+            if default_name.is_empty() {
+                "Plugin".to_owned()
+            } else {
+                default_name.chars().take(MAX_NAME_CHARS).collect()
+            }
+        };
         let settings = without_nulls(request.settings);
         let secrets: BTreeMap<String, String> = request
             .secrets
@@ -714,7 +704,7 @@ impl Plugins {
         let now = Utc::now();
         let installation = Installation {
             id,
-            alias: request.alias,
+            name,
             index_id: Some(request.index_id),
             plugin_id: manifest.plugin.id.clone(),
             version: manifest.plugin.version.clone(),
@@ -736,28 +726,17 @@ impl Plugins {
             secret_keys: Vec::new(),
             storage_used: 0,
         };
-        match self
-            .repository
+        self.repository
             .create_installation(&installation, &sealed)
-            .await
-        {
-            Ok(()) => {}
-            Err(RepositoryError::PluginAliasTaken) => {
-                return Err(PluginError::Invalid(vec![Problem::new(
-                    "alias",
-                    "Another installation has this alias.",
-                )]));
-            }
-            Err(error) => return Err(error.into()),
-        }
+            .await?;
         self.host_line(
             &installation,
             LogLevel::Info,
             format!(
-                "Installed {} {} as {}{}.",
+                "Installed {} {} as \"{}\"{}.",
                 installation.plugin_id,
                 installation.version,
-                installation.alias,
+                installation.name,
                 if installation.enabled {
                     ""
                 } else {
@@ -1163,10 +1142,11 @@ impl Plugins {
         Ok(InstallationView::from_installation(installation, state))
     }
 
-    /// Changes an installation's settings, secrets, grants, limits, or
-    /// state, raising its revision (`FR-PLUGIN-018`); turning one on loads
-    /// it and keeps it off with the new reason when that fails
-    /// (`FR-PLUGIN-022`).
+    /// Changes an installation's display name, settings, secrets, grants,
+    /// limits, or state. Runtime configuration changes raise its revision and
+    /// reload (`FR-PLUGIN-018`, `FR-PLUGIN-022`); a pure display-name rename
+    /// persists immediately and refreshes the catalog without bumping its
+    /// revision or interrupting a running background activity (`FR-PLUGIN-102`).
     pub async fn update(
         &self,
         id: Uuid,
@@ -1180,7 +1160,41 @@ impl Plugins {
         let mut next = current.clone();
         let mut problems = Vec::new();
         let mut lines = Vec::new();
+        let runtime_changed = request.settings.is_some()
+            || request.secrets.is_some()
+            || request.grants.is_some()
+            || request.limits.is_some()
+            || request.enabled.is_some();
         let settings_or_secrets_changed = request.settings.is_some() || request.secrets.is_some();
+        if let Some(raw_name) = request.name {
+            match validate_display_name(&raw_name) {
+                Ok(valid) => {
+                    if valid != current.name {
+                        lines.push(format!(
+                            "Renamed from \"{}\" to \"{}\".",
+                            current.name, valid
+                        ));
+                        next.name = valid;
+                    }
+                }
+                Err(why) => problems.push(Problem::new("name", why)),
+            }
+        }
+        if !runtime_changed {
+            if !problems.is_empty() {
+                return Err(PluginError::Invalid(problems));
+            }
+            let saved = self
+                .repository
+                .rename_installation(id, &next.name)
+                .await?
+                .ok_or(PluginError::NotFound)?;
+            for message in lines {
+                self.host_line(&saved, LogLevel::Info, message).await;
+            }
+            self.refresh_catalog().await?;
+            return self.installation(id).await;
+        }
         if let Some(settings) = request.settings {
             next.settings = without_nulls(settings);
             lines.push("Its settings were changed.".to_owned());
@@ -1433,7 +1447,7 @@ fn detect_updates(
                 && installation.public_key.trim() != plugin.public_key.trim();
             updates.push(AvailableUpdateView {
                 installation_id: installation.id,
-                alias: installation.alias.clone(),
+                name: installation.name.clone(),
                 plugin_id: installation.plugin_id.clone(),
                 current_version: installation.version.clone(),
                 latest_version: latest.version.clone(),

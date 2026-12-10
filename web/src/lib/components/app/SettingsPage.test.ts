@@ -434,9 +434,9 @@ describe('SettingsPage', () => {
     pluginsState.updates = []
     pluginsState.installations = [
       {
-        id: 'inst-1',
-        alias: 'healthcheck',
+        id: '0190a000-0000-7000-8000-000000000010',
         plugin_id: 'planrs-examples.healthcheck',
+        plugin_name: 'Healthcheck Monitor',
         name: 'Healthcheck Monitor',
         summary: 'Monitors HTTP endpoints.',
         version: '0.1.0',
@@ -477,7 +477,7 @@ describe('SettingsPage', () => {
       const { onClose } = setup({ isAdmin: true, settingsTab: 'plugins' })
       expect(screen.getAllByRole('button', { name: /Back/ })).toHaveLength(1)
 
-      await user.click(screen.getByRole('button', { name: 'Manage healthcheck' }))
+      await user.click(screen.getByRole('button', { name: 'Manage Healthcheck Monitor' }))
       const backButtons = screen.getAllByRole('button', { name: /Back/ })
       expect(backButtons).toHaveLength(1)
       expect(backButtons[0]).toHaveTextContent('Back')
@@ -485,7 +485,7 @@ describe('SettingsPage', () => {
 
       await user.click(backButtons[0])
       expect(onClose).not.toHaveBeenCalled()
-      expect(screen.getByRole('button', { name: 'Manage healthcheck' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Manage Healthcheck Monitor' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
     } finally {
       pluginsState.installations = []

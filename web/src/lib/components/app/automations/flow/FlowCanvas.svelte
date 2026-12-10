@@ -162,7 +162,7 @@
         ref?: ValueRef
         value?: SlotValue
         connectGate?: boolean
-        pluginAlias?: string
+        pluginInstallationId?: string
         functionName?: string
         triggerName?: string
         events?: TriggerEvent[]
@@ -808,8 +808,8 @@
       const steps = canEdit
         ? insertableStepsBetween(graph, laid.edge.id, values, catalog)
         : []
-      const fromName = edgeEndLabel(graph, values, fromNode)
-      const toName = edgeEndLabel(graph, values, toNode)
+      const fromName = edgeEndLabel(graph, values, fromNode, catalog)
+      const toName = edgeEndLabel(graph, values, toNode, catalog)
       return {
         id: laid.edge.id,
         kind: laid.edge.kind,
@@ -1725,8 +1725,8 @@
             heroTransitionName={heroCardNodeId === node.id ? 'map-scope-hero' : null}
             icon={cardIcon(graph, node, values)}
             kindLabel={nodeKindLabel(graph, node, values)}
-            title={nodeTitle(graph, values, node)}
-            summary={cardSummary(graph, values, node)}
+            title={nodeTitle(graph, values, node, catalog)}
+            summary={cardSummary(graph, values, node, catalog)}
             outputTypeLabel={cardOutputTypeLabel(graph, values, catalog, node)}
             outputTypeTitle={cardOutputTypeTitle(graph, values, catalog, node)}
             valueTypeName={cardValueTypeName(graph, values, catalog, node)}

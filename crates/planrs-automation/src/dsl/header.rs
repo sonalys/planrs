@@ -40,7 +40,7 @@ use planrs_richtext::expression::{Expression, Piece};
 use super::check::{Plugins, is_chip};
 use super::document::{Generated, generate, within_limits};
 use super::parser::{Expr, Kind, parse};
-use super::scan::{column_chip, value_chip};
+use super::scan::{column_chip, plugin_chip, value_chip};
 use super::scope::{Parts, Rule};
 use super::times::parse_duration;
 use crate::analysis::is_identifier;
@@ -74,9 +74,9 @@ pub enum Event {
     /// A schedule.
     Schedule(Timing),
     /// A trigger emitted by a plugin's persistent background activity
-    /// (`DR-0093`, `FR-AUTO-275`, `FR-AUTO-280`).
+    /// (`DR-0093`, `DR-0095`, `FR-AUTO-275`, `FR-AUTO-280`).
     Plugin {
-        alias: String,
+        installation_id: String,
         trigger: String,
         /// Generated Rhai expressions for each declared trigger input
         /// parameter, in parameter order (`FR-AUTO-280`).
@@ -168,10 +168,15 @@ impl Header {
     fn plugin_payload(&self, plugins: Plugins<'_>) -> Type {
         let mut common: Option<BTreeMap<String, Type>> = None;
         for event in &self.events {
-            let Event::Plugin { alias, trigger, .. } = event else {
+            let Event::Plugin {
+                installation_id,
+                trigger,
+                ..
+            } = event
+            else {
                 return Type::Dict;
             };
-            let Some(found) = plugins.catalog.trigger(alias, trigger) else {
+            let Some(found) = plugins.catalog.trigger(installation_id, trigger) else {
                 return Type::Dict;
             };
             let Type::Record { fields } = &found.payload else {
@@ -197,7 +202,11 @@ impl Header {
             .events
             .iter()
             .filter_map(|event| match event {
-                Event::Plugin { alias, trigger, .. } => Some((alias.clone(), trigger.clone())),
+                Event::Plugin {
+                    installation_id,
+                    trigger,
+                    ..
+                } => Some((installation_id.clone(), trigger.clone())),
                 _ => None,
             })
             .collect();
@@ -423,7 +432,7 @@ pub fn check_header(document: &Expression, context: HeaderContext<'_>) -> Header
                 }),
                 Piece::User(_) => Some(format!("A header names no user: {FORMS}")),
                 Piece::Item(_) => Some(format!("A header names no item's field: {FORMS}")),
-                Piece::Text(_) | Piece::Column(_) => None,
+                Piece::Text(_) | Piece::Column(_) | Piece::Plugin(_) => None,
             };
             if let Some(message) = refused {
                 diagnostics.push(Diagnostic {
@@ -454,8 +463,16 @@ pub fn check_header_with(
     labels: &super::document::Labels,
 ) -> HeaderCheck {
     let checked = check_header(document, context);
+    let global;
+    let catalog = if let Some(catalog) = context.plugins {
+        catalog
+    } else {
+        global = crate::plugins::catalog();
+        global.as_ref()
+    };
+    let merged = super::document::with_catalog_labels(labels, catalog);
     HeaderCheck {
-        diagnostics: super::document::labelled_diagnostics(checked.diagnostics, labels),
+        diagnostics: super::document::labelled_diagnostics(checked.diagnostics, &merged),
         ..checked
     }
 }
@@ -561,21 +578,19 @@ fn check_trigger_arg_expr(expr: &Expr, page: &str) -> Result<(), Refusal> {
     }
 }
 
-/// Resolves `<alias>.<trigger>` or `<alias>.<trigger>(<arg>, …)` against the
-/// active `PluginCatalog` (`FR-AUTO-275`, `FR-AUTO-280`).
+/// Resolves `<plugin id="<uuid>"/>.<trigger>` or
+/// `<plugin id="<uuid>"/>.<trigger>(<arg>, …)` against the active
+/// `PluginCatalog` (`FR-AUTO-275`, `FR-AUTO-280`, `DR-0095`).
 fn plugin_trigger_event(
     wrapped: &str,
-    alias: &super::parser::Ident,
+    plugin_ident: &super::parser::Ident,
     trigger: &super::parser::Ident,
     call_args: &[Expr],
-    has_parens: bool,
+    _has_parens: bool,
     context: HeaderContext<'_>,
 ) -> Option<Result<(Event, Option<String>), Refusal>> {
-    if value_chip(&alias.text).is_some()
-        || alias.text == "time"
-        || !is_identifier(&alias.text)
-        || !is_identifier(&trigger.text)
-    {
+    let installation_id = plugin_chip(&plugin_ident.text)?;
+    if !is_identifier(&trigger.text) {
         return None;
     }
     let global;
@@ -591,13 +606,13 @@ fn plugin_trigger_event(
             .map(|arg| slice_utf16(wrapped, arg.from..arg.to).trim().to_owned())
             .collect()
     };
-    if let Some(plugin) = catalog.plugin(&alias.text) {
+    if let Some(plugin) = catalog.plugin(&installation_id) {
         if let Some(found) = plugin.triggers.iter().find(|t| t.name == trigger.text) {
             if !lenient && call_args.len() != found.params.len() {
                 let message = if found.params.is_empty() {
                     format!(
                         "The trigger ‘{}.{}’ takes no arguments",
-                        alias.text, trigger.text
+                        plugin.name, trigger.text
                     )
                 } else {
                     let sig = found
@@ -608,7 +623,7 @@ fn plugin_trigger_event(
                         .join(", ");
                     format!(
                         "The trigger ‘{}.{}’ expects {} argument(s) ({sig}), got {}",
-                        alias.text,
+                        plugin.name,
                         trigger.text,
                         found.params.len(),
                         call_args.len()
@@ -664,7 +679,7 @@ fn plugin_trigger_event(
             }
             return Some(Ok((
                 Event::Plugin {
-                    alias: alias.text.clone(),
+                    installation_id,
                     trigger: trigger.text.clone(),
                     args: arg_sources,
                 },
@@ -676,12 +691,12 @@ fn plugin_trigger_event(
             let message = if available.is_empty() {
                 format!(
                     "The plugin ‘{}’ has no triggers (only plugins with an allowed background activity emit triggers)",
-                    alias.text
+                    plugin.name
                 )
             } else {
                 format!(
                     "The plugin ‘{}’ has no trigger ‘{}’; it has {}",
-                    alias.text,
+                    plugin.name,
                     trigger.text,
                     available.join(", ")
                 )
@@ -690,31 +705,27 @@ fn plugin_trigger_event(
         }
         return Some(Ok((
             Event::Plugin {
-                alias: alias.text.clone(),
+                installation_id,
                 trigger: trigger.text.clone(),
                 args: raw_args(),
             },
             None,
         )));
     }
-    if lenient && (has_parens || !matches!(trigger.text.as_str(), "changed" | "added" | "removed"))
-    {
+    if lenient {
         return Some(Ok((
             Event::Plugin {
-                alias: alias.text.clone(),
+                installation_id,
                 trigger: trigger.text.clone(),
                 args: raw_args(),
             },
             None,
         )));
     }
-    if has_parens || !matches!(trigger.text.as_str(), "changed" | "added" | "removed") {
-        return Some(Err((
-            Some(alias.from..alias.to),
-            format!("‘{}’ is not an installed plugin: {FORMS}", alias.text),
-        )));
-    }
-    None
+    Some(Err((
+        Some(plugin_ident.from..plugin_ident.to),
+        "This plugin is not installed or is turned off".to_owned(),
+    )))
 }
 
 /// One event of a header, with a warning when it has one.

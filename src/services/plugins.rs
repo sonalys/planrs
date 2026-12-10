@@ -28,8 +28,8 @@ pub use self::dto::{
     AddIndexRequest, AvailableUpdateView, BackgroundStatusView, CallContext, IndexView,
     InspectRequest, InspectUpdateRequest, InspectUpdateView, InspectView, InstallRequest,
     InstallationView, InstallationsView, LimitsRequest, LoadSummary, LogsRequest, PluginError,
-    Problem, StorageView, StoreIndexView, StorePluginView, StoreVersionView, StoreView,
-    UpdateRequest, UpgradeRequest,
+    Problem, StorageView, StoreIndexView, StoreInstalledView, StorePluginView, StoreVersionView,
+    StoreView, UpdateRequest, UpgradeRequest,
 };
 
 use std::collections::{BTreeMap, HashMap};
@@ -61,8 +61,8 @@ pub const LOG_TARGET: &str = "planrs::plugin";
 pub const LOAD_CONCURRENCY: usize = 4;
 /// The most log lines one page gives (`FR-PLUGIN-064`).
 pub const MAX_LOG_PAGE: usize = 500;
-/// The longest alias (`FR-PLUGIN-014`).
-pub const MAX_ALIAS_CHARS: usize = 32;
+/// The longest installation display name (`FR-PLUGIN-101`, `DR-0095`).
+pub const MAX_NAME_CHARS: usize = 80;
 /// The largest plugin file downloaded.
 pub const MAX_PLUGIN_BYTES: usize = 32 * 1024 * 1024;
 
@@ -169,12 +169,12 @@ impl Plugins {
                 self.turn_off_failed(installation, &error).await;
                 Err(format!(
                     "{} failed to load at the {} step: {}",
-                    installation.alias, error.step, error.message
+                    installation.name, error.step, error.message
                 ))
             }
             Err(LoadFailure::Storage(error)) => Err(format!(
                 "Failed to read {} from storage: {error}",
-                installation.alias
+                installation.name
             )),
         }
     }
@@ -225,7 +225,8 @@ impl Plugins {
                     loaded.unwrap_or_else(|_| {
                         tracing::error!(
                             target: LOG_TARGET,
-                            plugin = installation.alias,
+                            installation_id = %installation.id,
+                            plugin = installation.name,
                             "A plugin installation stopped unexpectedly while loading"
                         );
                         false
@@ -245,7 +246,7 @@ impl Plugins {
 
     /// The catalog of the enabled installations, from what the store keeps
     /// of their functions and granted background triggers (`FR-PLUGIN-070`,
-    /// `FR-PLUGIN-092`, `FR-PLUGIN-097`).
+    /// `FR-PLUGIN-092`, `FR-PLUGIN-097`, `DR-0095`).
     pub async fn catalog_from_db(&self) -> Result<PluginCatalog, PluginError> {
         let installations = self.repository.list_installations().await?;
         Ok(PluginCatalog {
@@ -253,8 +254,8 @@ impl Plugins {
                 .into_iter()
                 .filter(|installation| installation.enabled)
                 .map(|installation| CatalogPlugin {
-                    alias: installation.alias,
-                    name: installation.manifest.plugin.name,
+                    id: installation.id.to_string(),
+                    name: installation.name,
                     summary: installation.manifest.plugin.summary,
                     functions: installation.functions,
                     triggers: if installation.limits.background_allowed {
@@ -303,7 +304,8 @@ impl Plugins {
             Err(LoadFailure::Storage(error)) => {
                 tracing::error!(
                     target: LOG_TARGET,
-                    plugin = installation.alias,
+                    installation_id = %installation.id,
+                    plugin = installation.name,
                     error = &error as &dyn std::error::Error,
                     "Failed to read a plugin installation to load it"
                 );
@@ -404,7 +406,8 @@ impl Plugins {
             Err(failure) => {
                 tracing::error!(
                     target: LOG_TARGET,
-                    plugin = installation.alias,
+                    installation_id = %installation.id,
+                    plugin = installation.name,
                     error = &failure as &dyn std::error::Error,
                     "Failed to turn off a plugin that cannot load"
                 );
@@ -467,70 +470,73 @@ impl Plugins {
             automation_id: None,
             document_id: None,
         };
-        self.append(installation.id, &installation.alias, &[line])
+        self.append(installation.id, &installation.name, &[line])
             .await;
     }
 
     /// Appends `lines` to the log of `id` and traces them; a failure to
     /// write is traced, never the caller's.
-    async fn append(&self, id: Uuid, alias: &str, lines: &[NewLogLine]) {
+    async fn append(&self, id: Uuid, plugin_name: &str, lines: &[NewLogLine]) {
         for line in lines {
-            trace_line(alias, line);
+            trace_line(id, plugin_name, line);
         }
         if let Err(error) = self.repository.append_logs(id, lines).await {
             tracing::error!(
                 target: LOG_TARGET,
-                plugin = alias,
+                installation_id = %id,
+                plugin = plugin_name,
                 error = &error as &dyn std::error::Error,
                 "Failed to write a plugin's log"
             );
         }
     }
 
-    // Calls (FR-PLUGIN-024, FR-PLUGIN-050–061).
+    // Calls (FR-PLUGIN-024, FR-PLUGIN-050–061, DR-0095).
 
-    /// Calls `alias.function(args)`: reads the installation's revision and
-    /// state first, loads a newer revision, refuses one that is off
-    /// (`FR-PLUGIN-024`), gives the call its store, keeps the call's writes
-    /// only when it succeeds (`FR-PLUGIN-057`), and writes its log lines and
-    /// one line of the server's about it (`FR-PLUGIN-060`). Never fails the
-    /// server (`NFR-PLUGIN-001`): every failure is the answer's, with its
-    /// secrets replaced (`FR-PLUGIN-034`).
+    /// Calls `<installation_id>.function(args)`: reads the installation's
+    /// revision and state first, loads a newer revision, refuses one that is
+    /// off (`FR-PLUGIN-024`), gives the call its store, keeps the call's
+    /// writes only when it succeeds (`FR-PLUGIN-057`), and writes its log
+    /// lines and one line of the server's about it (`FR-PLUGIN-060`). Never
+    /// fails the server (`NFR-PLUGIN-001`): every failure is the answer's,
+    /// with its secrets replaced (`FR-PLUGIN-034`).
     pub async fn call(
         &self,
-        alias: &str,
+        installation_id: Uuid,
         function: &str,
         args: Vec<Value>,
         context: &CallContext,
     ) -> PluginAnswer {
-        let unreachable = |error: &RepositoryError| {
+        let unreachable = |label: &str, error: &RepositoryError| {
             tracing::error!(
                 target: LOG_TARGET,
-                plugin = alias,
+                installation_id = %installation_id,
+                plugin = label,
                 error = error as &dyn std::error::Error,
                 "Failed to read a plugin installation for a call"
             );
-            format!("{alias} cannot be reached now")
+            format!("{label} cannot be reached now")
         };
-        let state = match self.repository.revision_and_state(alias).await {
+        let state = match self.repository.revision_and_state(installation_id).await {
             Ok(Some(state)) => state,
-            Ok(None) => return Err(format!("{alias} is not installed")),
-            Err(error) => return Err(unreachable(&error)),
+            Ok(None) => return Err("this plugin is not installed".to_owned()),
+            Err(error) => return Err(unreachable("this plugin", &error)),
         };
+        let label = state.name.clone();
         if !state.enabled {
             self.forget(state.id);
-            return Err(format!("{alias} is off"));
+            return Err(format!("{label} is off"));
         }
         let loaded = if let Some(loaded) = self.current(state.id, state.revision) {
             loaded
         } else {
             let installation = match self.repository.get_installation(state.id).await {
                 Ok(Some(installation)) => installation,
-                Ok(None) => return Err(format!("{alias} is not installed")),
-                Err(error) => return Err(unreachable(&error)),
+                Ok(None) => return Err(format!("{label} is not installed")),
+                Err(error) => return Err(unreachable(&label, &error)),
             };
             if !installation.enabled {
-                return Err(format!("{alias} is off"));
+                return Err(format!("{label} is off"));
             }
             match self.load(&installation).await {
                 Ok(loaded) => {
@@ -545,19 +551,19 @@ impl Plugins {
                 Err(LoadFailure::Load(error)) => {
                     return Err(if self.turn_off_failed(&installation, &error).await {
                         format!(
-                            "{alias} is off: it failed to load at the {} step",
+                            "{label} is off: it failed to load at the {} step",
                             error.step
                         )
                     } else {
-                        format!("{alias} failed to load at the {} step", error.step)
+                        format!("{label} failed to load at the {} step", error.step)
                     });
                 }
-                Err(LoadFailure::Storage(error)) => return Err(unreachable(&error)),
+                Err(LoadFailure::Storage(error)) => return Err(unreachable(&label, &error)),
             }
         };
         let before = match self.repository.storage(state.id).await {
             Ok(storage) => storage,
-            Err(error) => return Err(unreachable(&error)),
+            Err(error) => return Err(unreachable(&label, &error)),
         };
         let outcome = loaded
             .call(
@@ -604,7 +610,8 @@ impl Plugins {
                 Err(error) => {
                     tracing::error!(
                         target: LOG_TARGET,
-                        plugin = alias,
+                        installation_id = %state.id,
+                        plugin = label,
                         error = &error as &dyn std::error::Error,
                         "Failed to write a plugin's store"
                     );
@@ -632,13 +639,13 @@ impl Plugins {
                 outcome.duration.as_millis()
             ),
         }));
-        self.append(state.id, alias, &lines).await;
+        self.append(state.id, &label, &lines).await;
         answer
     }
 }
 
 /// Traces a log line under [`LOG_TARGET`].
-fn trace_line(alias: &str, line: &NewLogLine) {
+fn trace_line(installation_id: Uuid, plugin_name: &str, line: &NewLogLine) {
     let source = match line.source {
         LogSource::Plugin => "plugin",
         LogSource::Host => "host",
@@ -648,16 +655,16 @@ fn trace_line(alias: &str, line: &NewLogLine) {
     let automation_id = line.automation_id.as_deref();
     match line.level {
         LogLevel::Debug => {
-            tracing::debug!(target: LOG_TARGET, plugin = alias, source, call_id, automation_id, "{message}");
+            tracing::debug!(target: LOG_TARGET, installation_id = %installation_id, plugin = plugin_name, source, call_id, automation_id, "{message}");
         }
         LogLevel::Info => {
-            tracing::info!(target: LOG_TARGET, plugin = alias, source, call_id, automation_id, "{message}");
+            tracing::info!(target: LOG_TARGET, installation_id = %installation_id, plugin = plugin_name, source, call_id, automation_id, "{message}");
         }
         LogLevel::Warn => {
-            tracing::warn!(target: LOG_TARGET, plugin = alias, source, call_id, automation_id, "{message}");
+            tracing::warn!(target: LOG_TARGET, installation_id = %installation_id, plugin = plugin_name, source, call_id, automation_id, "{message}");
         }
         LogLevel::Error => {
-            tracing::error!(target: LOG_TARGET, plugin = alias, source, call_id, automation_id, "{message}");
+            tracing::error!(target: LOG_TARGET, installation_id = %installation_id, plugin = plugin_name, source, call_id, automation_id, "{message}");
         }
     }
 }

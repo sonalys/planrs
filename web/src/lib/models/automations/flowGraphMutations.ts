@@ -829,8 +829,8 @@ interface AddNodeOptions {
   recordType?: DslType
   /** When true alongside `afterNodeId`, auto-wires `When` into a writable reference block (`FR-AUTO-268`). */
   connectGate?: boolean
-  /** Optional initial plugin alias & function/trigger for pre-configured plugin blocks (`FR-AUTO-271`, `FR-AUTO-278`). */
-  pluginAlias?: string
+  /** Optional initial plugin installation UUID & function/trigger for pre-configured plugin blocks (`FR-AUTO-271`, `FR-AUTO-278`, `DR-0095`). */
+  pluginInstallationId?: string
   functionName?: string
   triggerName?: string
   gateOp?: LogicGateOp
@@ -882,15 +882,15 @@ export function addNode(
       let initialEvents: TriggerEvent[]
       if (opts?.events) {
         initialEvents = opts.events.slice(0, 1)
-      } else if (opts?.pluginAlias && opts?.triggerName) {
+      } else if (opts?.pluginInstallationId && opts?.triggerName) {
         const triggerDef = opts.catalog?.plugins
-          .find((p) => p.alias === opts.pluginAlias)
+          .find((p) => p.id === opts.pluginInstallationId)
           ?.triggers.find((t) => t.name === opts.triggerName)
         const paramCount = triggerDef?.params.length ?? 0
         initialEvents = [
           {
             kind: 'plugin_trigger',
-            pluginAlias: opts.pluginAlias,
+            pluginInstallationId: opts.pluginInstallationId,
             triggerName: opts.triggerName,
             ...(paramCount > 0
               ? {
@@ -1092,8 +1092,8 @@ export function addNode(
       }
       break
     case 'plugin_query': {
-      const targetPlugin = opts?.pluginAlias
-        ? opts.catalog?.plugins.find((p) => p.alias === opts.pluginAlias)
+      const targetPlugin = opts?.pluginInstallationId
+        ? opts.catalog?.plugins.find((p) => p.id === opts.pluginInstallationId)
         : opts?.catalog?.plugins.find((p) =>
             p.functions.some((f) => f.kind === 'query'),
           )
@@ -1104,7 +1104,8 @@ export function addNode(
         : targetPlugin?.functions.find((f) => f.kind === 'query')
       const config: TransformConfig = opts?.transformConfig ?? {
         kind: 'plugin_query',
-        pluginAlias: opts?.pluginAlias ?? targetPlugin?.alias ?? '',
+        pluginInstallationId:
+          opts?.pluginInstallationId ?? targetPlugin?.id ?? '',
         functionName: opts?.functionName ?? targetQuery?.name ?? '',
         args: (targetQuery?.params ?? []).map(() => ({
           kind: 'empty' as const,
@@ -1160,8 +1161,8 @@ export function addNode(
       }
       break
     case 'call': {
-      const targetPlugin = opts?.pluginAlias
-        ? opts.catalog?.plugins.find((p) => p.alias === opts.pluginAlias)
+      const targetPlugin = opts?.pluginInstallationId
+        ? opts.catalog?.plugins.find((p) => p.id === opts.pluginInstallationId)
         : opts?.catalog?.plugins.find((p) =>
             p.functions.some((f) => f.kind === 'command'),
           )
@@ -1176,7 +1177,8 @@ export function addNode(
         kind: 'call',
         pos,
         ...(parentLoopId ? { parentLoopId } : {}),
-        pluginAlias: opts?.pluginAlias ?? targetPlugin?.alias ?? '',
+        pluginInstallationId:
+          opts?.pluginInstallationId ?? targetPlugin?.id ?? '',
         functionName: opts?.functionName ?? targetCmd?.name ?? '',
         args: (targetCmd?.params ?? []).map(() => ({ kind: 'empty' as const })),
         as: '',

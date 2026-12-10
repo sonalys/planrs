@@ -473,11 +473,13 @@ fn a_scheduled_run_writes_and_triggers_nothing() {
     ));
 }
 
-/// A catalog of one plugin, `weather`, whose query is `current(at:
-/// place) -> { temperature: number, summary: text }` (DR-0073).
+const WEATHER_ID: &str = "0190a000-0000-7000-8000-00000000f001";
+
+/// A catalog of one plugin, `Weather` ([`WEATHER_ID`]), whose query is
+/// `current(at: place) -> { temperature: number, summary: text }` (DR-0073, DR-0095).
 fn weather_catalog() -> planrs_automation::plugins::PluginCatalog {
     serde_json::from_value(json!({ "plugins": [{
-        "alias": "weather",
+        "id": WEATHER_ID,
         "name": "Weather",
         "functions": [{
             "name": "current",
@@ -494,13 +496,15 @@ fn weather_catalog() -> planrs_automation::plugins::PluginCatalog {
     .unwrap()
 }
 
-// FR-AUTO-021, FR-AUTO-133, FR-AUTO-135: the server schedules an
+// FR-AUTO-021, FR-AUTO-133, FR-AUTO-135, FR-AUTO-282: the server schedules an
 // automation that calls a plugin whatever plugins it loaded; its run
 // stops at the call, writing nothing, then writes with the answer.
 #[test]
 fn a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer() {
+    use planrs_automation::dsl::document::plugin_name;
     use planrs_automation::plugins::PluginCall;
     let catalog = weather_catalog();
+    let weather = plugin_name(WEATHER_ID);
     let mut document = CrdtDocument::new();
     document
         .set_property(
@@ -518,8 +522,8 @@ fn a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer() {
                     "report": { "kind": "property", "name": "Report", "type": "string" }
                 },
                 "when": [{ "kind": "schedule", "every_minutes": 60 }],
-                "if": ["weather.current(home).temperature > 20"],
-                "then": [{ "kind": "set", "handle": "report", "value": "weather.current(home).summary" }]
+                "if": [format!("{weather}.current(home).temperature > 20")],
+                "then": [{ "kind": "set", "handle": "report", "value": format!("{weather}.current(home).summary") }]
             }),
             &catalog,
         )
@@ -533,7 +537,7 @@ fn a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer() {
     let analysis = planrs_automation::analyze_stored(&automation).unwrap();
     assert!(automation.enabled && analysis.needs_server);
     let call = PluginCall {
-        alias: "weather".into(),
+        installation_id: WEATHER_ID.into(),
         function: "current".into(),
         args: vec![json!({ "lat": 1.5, "lng": 2.5 })],
     };

@@ -186,7 +186,13 @@ impl PluginRepository for InMemoryPluginRepository {
             .iter()
             .map(|installation| tables.read(installation))
             .collect();
-        installations.sort_by(|a, b| a.alias.cmp(&b.alias));
+        installations.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(installations)
     }
 
@@ -199,31 +205,12 @@ impl PluginRepository for InMemoryPluginRepository {
             .map(|installation| tables.read(installation)))
     }
 
-    async fn get_installation_by_alias(
-        &self,
-        alias: &str,
-    ) -> RepositoryResult<Option<Installation>> {
-        let tables = self.tables.lock().unwrap();
-        Ok(tables
-            .installations
-            .iter()
-            .find(|installation| installation.alias == alias)
-            .map(|installation| tables.read(installation)))
-    }
-
     async fn create_installation(
         &self,
         installation: &Installation,
         secrets: &[(String, Sealed)],
     ) -> RepositoryResult<()> {
         let mut tables = self.tables.lock().unwrap();
-        if tables
-            .installations
-            .iter()
-            .any(|kept| kept.alias == installation.alias)
-        {
-            return Err(RepositoryError::PluginAliasTaken);
-        }
         tables.installations.push(installation.clone());
         for (key, sealed) in secrets {
             tables
@@ -242,6 +229,7 @@ impl PluginRepository for InMemoryPluginRepository {
         let Some(kept) = tables.installation_mut(installation.id) else {
             return Ok(None);
         };
+        kept.name.clone_from(&installation.name);
         kept.settings.clone_from(&installation.settings);
         kept.grants.clone_from(&installation.grants);
         kept.limits = installation.limits;
@@ -266,6 +254,25 @@ impl PluginRepository for InMemoryPluginRepository {
             .installations
             .iter()
             .find(|kept| kept.id == installation.id)
+            .unwrap();
+        Ok(Some(tables.read(kept)))
+    }
+
+    async fn rename_installation(
+        &self,
+        id: Uuid,
+        name: &str,
+    ) -> RepositoryResult<Option<Installation>> {
+        let mut tables = self.tables.lock().unwrap();
+        let Some(kept) = tables.installation_mut(id) else {
+            return Ok(None);
+        };
+        name.clone_into(&mut kept.name);
+        kept.updated_at = Utc::now();
+        let kept = tables
+            .installations
+            .iter()
+            .find(|kept| kept.id == id)
             .unwrap();
         Ok(Some(tables.read(kept)))
     }
@@ -382,16 +389,17 @@ impl PluginRepository for InMemoryPluginRepository {
         Ok(())
     }
 
-    async fn revision_and_state(&self, alias: &str) -> RepositoryResult<Option<InstallationState>> {
+    async fn revision_and_state(&self, id: Uuid) -> RepositoryResult<Option<InstallationState>> {
         Ok(self
             .tables
             .lock()
             .unwrap()
             .installations
             .iter()
-            .find(|installation| installation.alias == alias)
+            .find(|installation| installation.id == id)
             .map(|installation| InstallationState {
                 id: installation.id,
+                name: installation.name.clone(),
                 revision: installation.revision,
                 enabled: installation.enabled,
             }))

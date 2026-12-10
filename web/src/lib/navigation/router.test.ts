@@ -64,20 +64,21 @@ describe('settings routes', () => {
   })
 
   // FR-NAV-012
-  it('round-trips Plugins sub-tabs, installed plugin detail, inline settings, and rejects malformed subpaths', () => {
+  it('round-trips Plugins sub-tabs, installed plugin detail by UUID, inline settings, and rejects malformed subpaths', () => {
+    const hcId = '0190a000-0000-7000-8000-000000000010'
     expect(settingsRouteHash('plugins', { tab: 'installed' })).toBe('#/settings/plugins')
     expect(settingsRouteHash('plugins', { tab: 'store' })).toBe('#/settings/plugins/store')
     expect(settingsRouteHash('plugins', { tab: 'sources' })).toBe('#/settings/plugins/sources')
     expect(
-      settingsRouteHash('plugins', { tab: 'installed', alias: 'healthcheck' }),
-    ).toBe('#/settings/plugins/installed/healthcheck')
+      settingsRouteHash('plugins', { tab: 'installed', id: hcId }),
+    ).toBe(`#/settings/plugins/installed/${hcId}`)
     expect(
       settingsRouteHash('plugins', {
         tab: 'installed',
-        alias: 'healthcheck',
+        id: hcId,
         settings: true,
       }),
-    ).toBe('#/settings/plugins/installed/healthcheck/settings')
+    ).toBe(`#/settings/plugins/installed/${hcId}/settings`)
 
     expect(parseRoute('#/settings/plugins/installed')).toEqual({
       folderKey: null,
@@ -100,40 +101,41 @@ describe('settings routes', () => {
       settingsTab: 'plugins',
       plugins: { tab: 'sources' },
     })
-    expect(parseRoute('#/settings/plugins/installed/healthcheck')).toEqual({
+    expect(parseRoute(`#/settings/plugins/installed/${hcId}`)).toEqual({
       folderKey: null,
       pageId: null,
       focus: null,
       settingsTab: 'plugins',
-      plugins: { tab: 'installed', alias: 'healthcheck' },
+      plugins: { tab: 'installed', id: hcId },
     })
     expect(
-      parseRoute('#/settings/plugins/installed/healthcheck/settings'),
+      parseRoute(`#/settings/plugins/installed/${hcId}/settings`),
     ).toEqual({
       folderKey: null,
       pageId: null,
       focus: null,
       settingsTab: 'plugins',
-      plugins: { tab: 'installed', alias: 'healthcheck', settings: true },
+      plugins: { tab: 'installed', id: hcId, settings: true },
     })
-    // Encoded slashes stay inside the alias segment.
+    // Encoded slashes stay inside the id segment.
     expect(parseRoute('#/settings/plugins/installed/a%2Fb')).toEqual({
       folderKey: null,
       pageId: null,
       focus: null,
       settingsTab: 'plugins',
-      plugins: { tab: 'installed', alias: 'a/b' },
+      plugins: { tab: 'installed', id: 'a/b' },
     })
 
     expect(parseRoute('#/settings/plugins/unknown')).toBeNull()
     expect(parseRoute('#/settings/plugins/store/extra')).toBeNull()
     expect(parseRoute('#/settings/plugins/installed/')).toBeNull()
-    expect(parseRoute('#/settings/plugins/installed/healthcheck/other')).toBeNull()
+    expect(parseRoute(`#/settings/plugins/installed/${hcId}/other`)).toBeNull()
     expect(parseRoute('#/settings/user/extra')).toBeNull()
   })
 
   // FR-NAV-013
   it('round-trips plugin install and update review screens and rejects malformed paths', () => {
+    const weatherId = '0190a000-0000-7000-8000-000000000020'
     expect(
       settingsRouteHash('plugins', {
         tab: 'store',
@@ -147,10 +149,10 @@ describe('settings routes', () => {
     expect(
       settingsRouteHash('plugins', {
         tab: 'installed',
-        alias: 'weather',
+        id: weatherId,
         update: true,
       }),
-    ).toBe('#/settings/plugins/installed/weather/update')
+    ).toBe(`#/settings/plugins/installed/${weatherId}/update`)
 
     expect(
       parseRoute('#/settings/plugins/store/install/idx-1/planrs-examples.weather/0.1.0'),
@@ -182,12 +184,12 @@ describe('settings routes', () => {
         },
       },
     })
-    expect(parseRoute('#/settings/plugins/installed/weather/update')).toEqual({
+    expect(parseRoute(`#/settings/plugins/installed/${weatherId}/update`)).toEqual({
       folderKey: null,
       pageId: null,
       focus: null,
       settingsTab: 'plugins',
-      plugins: { tab: 'installed', alias: 'weather', update: true },
+      plugins: { tab: 'installed', id: weatherId, update: true },
     })
 
     expect(parseRoute('#/settings/plugins/store/install')).toBeNull()

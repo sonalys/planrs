@@ -223,7 +223,8 @@
       fromNode.kind === 'value_source'
         ? valueSourceDisplayLabel(fromNode, values, graph)
         : fromNode.kind === 'transform'
-          ? fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+          ? fromNode.label?.trim() ||
+            transformDefaultLabel(fromNode, values, graph, undefined, catalog)
           : slot
             ? slotShortSummary(slot, values, graph)
             : edge.fromNodeId

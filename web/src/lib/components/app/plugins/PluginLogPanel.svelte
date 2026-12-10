@@ -19,11 +19,11 @@
 
   interface Props {
     installationId: string
-    /** How the heading names it: its alias. */
-    alias: string
+    /** How the heading names it: its display name. */
+    pluginName: string
   }
 
-  let { installationId, alias }: Props = $props()
+  let { installationId, pluginName }: Props = $props()
 
   const uid = $props.id()
   // svelte-ignore state_referenced_locally
@@ -79,7 +79,7 @@
   }
 </script>
 
-<section class="plugin-log" aria-label={`Logs of ${alias}`}>
+<section class="plugin-log" aria-label={`Logs of ${pluginName}`}>
   <div class="plugin-log-head">
     <div class="plugin-log-level-filter">
       <label for={`${uid}-level`}>Level</label>
@@ -107,7 +107,7 @@
     bind:this={list}
     tabindex="0"
     role="region"
-    aria-label={`Lines of ${alias}'s log`}
+    aria-label={`Lines of ${pluginName}'s log`}
   >
     {#if feed.hasEarlier}
       <button

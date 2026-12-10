@@ -74,6 +74,11 @@ pub fn names_json() -> Value {
                 "attributes": { "id": id(true, "a user id") },
                 "holds": "nothing",
             },
+            "plugin": {
+                "where": "code",
+                "attributes": { "id": id(true, "a plugin installation id") },
+                "holds": "nothing",
+            },
             "item": {
                 "where": "code, a template, inside a For each's actions",
                 "attributes": {
@@ -85,7 +90,7 @@ pub fn names_json() -> Value {
                 "holds": "nothing",
             },
         },
-        "code": "Rhai source text and the elements value, column, user, and item, in any order",
+        "code": "Rhai source text and the elements value, column, user, plugin, and item, in any order",
         "text": "text is content everywhere inside the root, whitespace and line breaks included: code text is Rhai, a template's text is the text itself; Rhai's comments are text like any other",
         "listed": "no name the format lists is ever stored by a writer without its meaning, and no attribute it does not list",
         "canonical": {
@@ -109,7 +114,7 @@ pub fn names_json() -> Value {
             "damaged": "anything else that does not fit: malformed XML, a plain string (Rhai included), an element where the format does not allow it (a template beside code, a code outside a template), or an attribute missing, extra in its combination, or wrong (an id that is no UUID in lower case, an of not listed)",
             "rule": "what is not understood is kept and spelled back as it was, never generated, and its automation is not run; nothing of it is read",
         },
-        "positions": "as ProseMirror counts the field's document: the content of the root (a paragraph) or of its template starts at 1; a character of text counts its UTF-16 units; a value, a column, a user, and an item count one each; a code counts one at each edge and its content between; positions are those of the canonical document",
+        "positions": "as ProseMirror counts the field's document: the content of the root (a paragraph) or of its template starts at 1; a character of text counts its UTF-16 units; a value, a column, a user, a plugin, and an item count one each; a code counts one at each edge and its content between; positions are those of the canonical document",
         "maxInputBytes": MAX_INPUT_BYTES,
         "size": "maxInputBytes bounds the input, in UTF-8 bytes: longer input is refused before it is read",
     })

@@ -90,7 +90,7 @@ pub(super) fn fits_plugin(arg: &Typed, ty: &Type) -> bool {
     }
 }
 
-/// "The plugin ‘weather’ has no ‘x’; it has current, forecast".
+/// "The plugin ‘Weather’ has no ‘x’; it has current, forecast".
 pub(super) fn no_function(plugin: &CatalogPlugin, name: &str) -> String {
     let names: Vec<&str> = plugin
         .functions
@@ -100,12 +100,12 @@ pub(super) fn no_function(plugin: &CatalogPlugin, name: &str) -> String {
     if names.is_empty() {
         format!(
             "The plugin ‘{}’ has no ‘{name}’; it has no functions",
-            plugin.alias
+            plugin.name
         )
     } else {
         format!(
             "The plugin ‘{}’ has no ‘{name}’; it has {}",
-            plugin.alias,
+            plugin.name,
             names.join(", ")
         )
     }

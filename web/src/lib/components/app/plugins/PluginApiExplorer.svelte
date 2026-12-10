@@ -17,13 +17,13 @@
   import { flowTypeLabel } from '@/lib/models/automations/flowTypes'
 
   interface Props {
-    alias: string
+    pluginName: string
     triggers: PluginTrigger[]
     functions: PluginFunction[]
     backgroundAllowed: boolean
   }
 
-  let { alias, triggers, functions, backgroundAllowed }: Props = $props()
+  let { pluginName, triggers, functions, backgroundAllowed }: Props = $props()
 
   type ApiKind = 'trigger' | 'query' | 'action'
   type KindFilter = 'all' | ApiKind
@@ -171,7 +171,7 @@
       }))
       const paramSig =
         params.length > 0 ? `(${params.map((p) => `${p.name}: ${p.type}`).join(', ')})` : ''
-      const signature = `${alias}.${trigger.name}${paramSig}`
+      const signature = `${pluginName}.${trigger.name}${paramSig}`
       const schemaLines = prettySchemaLines(trigger.payload, trigger.fields)
       const searchParts = [
         trigger.name,
@@ -207,7 +207,7 @@
       const schemaLines = prettySchemaLines(fn.returns, fn.fields)
       const inlineReturn = schemaLines.length > 0 ? null : flowTypeLabel(fn.returns)
       const paramSig = params.map((p) => `${p.name}: ${p.type}`).join(', ')
-      const signature = `${alias}.${fn.name}(${paramSig})`
+      const signature = `${pluginName}.${fn.name}(${paramSig})`
       const searchParts = [
         fn.name,
         signature,

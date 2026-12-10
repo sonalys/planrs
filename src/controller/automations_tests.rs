@@ -848,25 +848,25 @@ async fn installed() -> Installed {
         )
         .await
         .unwrap();
-    let request = |index: Uuid, plugin: &str, alias: &str| -> InstallRequest {
+    let request = |index: Uuid, plugin: &str, name: &str| -> InstallRequest {
         serde_json::from_value(json!({
             "index_id": index,
             "plugin_id": plugin,
             "version": "0.1.0",
-            "alias": alias,
+            "name": name,
         }))
         .unwrap()
     };
     let weather = plugins
         .install(
-            request(example.id, "planrs-examples.weather", "weather"),
+            request(example.id, "planrs-examples.weather", "Weather"),
             None,
         )
         .await
         .unwrap();
     assert!(weather.enabled, "{:?}", weather.load_error);
     let fixture = plugins
-        .install(request(tests.id, "planrs-test.fixture", "fixture"), None)
+        .install(request(tests.id, "planrs-test.fixture", "Fixture"), None)
         .await
         .unwrap();
     assert!(fixture.enabled, "{:?}", fixture.load_error);
@@ -936,7 +936,8 @@ impl Workspace {
 }
 
 /// Every hour, the weather at home: its summary and its temperature.
-fn weather_report() -> Value {
+fn weather_report(weather_id: Uuid) -> Value {
+    let chip = planrs_automation::dsl::document::plugin_name(&weather_id.to_string());
     json!({
         "name": "Weather report",
         "context": {
@@ -946,15 +947,16 @@ fn weather_report() -> Value {
         },
         "when": [{ "kind": "schedule", "every_minutes": 60 }],
         "then": [
-            { "kind": "set", "handle": "report", "value": "weather.current(home).summary" },
-            { "kind": "set", "handle": "temperature", "value": "weather.current(home).temperature" }
+            { "kind": "set", "handle": "report", "value": format!("{chip}.current(home).summary") },
+            { "kind": "set", "handle": "temperature", "value": format!("{chip}.current(home).temperature") }
         ]
     })
 }
 
-// FR-AUTO-135, FR-AUTO-136, FR-PLUGIN-060: one tick makes the call, runs
-// again with its answer, and stores both values; the same call written
-// twice is made once.
+// FR-AUTO-135, FR-AUTO-136, FR-AUTO-282, FR-PLUGIN-060, FR-PLUGIN-102: one tick
+// makes the call, runs again with its answer, and stores both values; the same
+// call written twice is made once; renaming the installed plugin keeps the
+// automation working without rewriting it.
 #[tokio::test]
 async fn a_scheduled_run_calls_a_plugin_once_and_writes_its_answer() {
     let installed = installed().await;
@@ -962,7 +964,12 @@ async fn a_scheduled_run_calls_a_plugin_once_and_writes_its_answer() {
     let author = workspace.member("ann", Some("editor")).await;
     workspace.home(author).await;
     workspace
-        .save_calling(author, "w", &weather_report(), &installed.plugins.catalog())
+        .save_calling(
+            author,
+            "w",
+            &weather_report(installed.weather),
+            &installed.plugins.catalog(),
+        )
         .await;
     let next_run = workspace.next_run().await;
 
@@ -1002,6 +1009,32 @@ async fn a_scheduled_run_calls_a_plugin_once_and_writes_its_answer() {
     let result = workspace.schedule("w").await.last_result.unwrap();
     assert_eq!(result["result"], "ran", "{result}");
     assert_eq!(result["changed"], json!(["Report", "Temperature"]));
+
+    // FR-AUTO-282, FR-PLUGIN-102: renaming the installed plugin updates the
+    // catalog immediately while the stored automation keeps working on the next tick.
+    let renamed = installed
+        .plugins
+        .update(
+            installed.weather,
+            UpdateRequest {
+                name: Some("Office Weather".to_owned()),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "Office Weather");
+    assert_eq!(
+        installed
+            .plugins
+            .catalog()
+            .plugin(&installed.weather.to_string())
+            .unwrap()
+            .name,
+        "Office Weather"
+    );
+    let second_run = workspace.next_run().await;
+    assert_eq!(workspace.tick(second_run).await.failed, 0);
 }
 
 // FR-AUTO-132, FR-AUTO-136, FR-AUTO-138: a Call action makes its command
@@ -1012,12 +1045,14 @@ async fn a_command_is_made_once_a_run_and_read_by_its_name() {
     let installed = installed().await;
     let workspace = Workspace::with_plugins(Some(installed.plugins.clone())).await;
     let author = workspace.member("ann", Some("editor")).await;
+    let fixture_chip =
+        planrs_automation::dsl::document::plugin_name(&installed.fixture.to_string());
     let counter = json!({
         "name": "Counter",
         "context": { "count": { "kind": "property", "name": "Count", "type": "integer" } },
         "when": [{ "kind": "schedule", "every_minutes": 60 }],
         "then": [
-            { "kind": "call", "value": "fixture.count()", "as": "n" },
+            { "kind": "call", "value": format!("{fixture_chip}.count()"), "as": "n" },
             { "kind": "set", "handle": "count", "value": "n" }
         ]
     });
@@ -1034,7 +1069,7 @@ async fn a_command_is_made_once_a_run_and_read_by_its_name() {
     let result = workspace.schedule("c").await.last_result.unwrap();
     assert_eq!(
         result["made"],
-        json!([{ "alias": "fixture", "function": "count", "args": [] }]),
+        json!([{ "installation_id": installed.fixture.to_string(), "function": "count", "args": [] }]),
         "{result}"
     );
     assert_eq!(
@@ -1064,7 +1099,7 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
     workspace.home(author).await;
     let before = installed.plugins.catalog();
     workspace
-        .save_calling(author, "w", &weather_report(), &before)
+        .save_calling(author, "w", &weather_report(installed.weather), &before)
         .await;
     let next_run = workspace.next_run().await;
     installed
@@ -1095,7 +1130,7 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
         result["message"]
             .as_str()
             .unwrap()
-            .ends_with("weather.current: weather is not installed or is off"),
+            .ends_with("a missing plugin.current: this plugin is not installed or is off"),
         "{result}"
     );
 
@@ -1108,8 +1143,8 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
     let AutomationResult::Failed { message } = run.result else {
         panic!("the run fails: {:?}", run.result);
     };
-    assert_eq!(message, "Action(0): weather.current: weather is off");
-    assert_eq!(message.matches("weather.current").count(), 1, "named once");
+    assert_eq!(message, "Action(0): Weather.current: Weather is off");
+    assert_eq!(message.matches("Weather.current").count(), 1, "named once");
     assert_eq!(workspace.property("Report").await, None);
     assert!(
         installed
@@ -1123,12 +1158,13 @@ async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
 // naming the call, and writes nothing.
 #[tokio::test]
 async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
-    let catalog = installed().await.plugins.catalog();
+    let installed = installed().await;
+    let catalog = installed.plugins.catalog();
     let workspace = Workspace::new().await;
     let author = workspace.member("ann", Some("editor")).await;
     workspace.home(author).await;
     workspace
-        .save_calling(author, "w", &weather_report(), &catalog)
+        .save_calling(author, "w", &weather_report(installed.weather), &catalog)
         .await;
     let next_run = workspace.next_run().await;
     let due = workspace.claim(next_run).await;
@@ -1139,7 +1175,7 @@ async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
     assert_eq!(
         run.result,
         AutomationResult::Failed {
-            message: format!("weather.current: {PLUGINS_OFF}")
+            message: format!("Weather.current: {PLUGINS_OFF}")
         }
     );
     assert_eq!(workspace.property("Report").await, None);
@@ -1199,7 +1235,7 @@ impl planrs_plugins::Transport for GateTransport {
     }
 }
 
-async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTransport>) {
+async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTransport>, Uuid) {
     let fallback = Arc::new(FakeTransport::default());
     let index = index_bytes(&sha256_hex(FIXTURE));
     fallback.put(INDEX_URL, index);
@@ -1241,7 +1277,7 @@ async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTran
                 "index_id": example.id,
                 "plugin_id": "planrs-examples.weather",
                 "version": "0.1.0",
-                "alias": "weather",
+                "name": "Weather",
                 "settings": { "cache_minutes": 0 },
             }))
             .unwrap(),
@@ -1249,12 +1285,11 @@ async fn installed_with_gate(bodies: Vec<String>) -> (Arc<Plugins>, Arc<GateTran
         )
         .await
         .unwrap();
-    let _ = weather;
-    (plugins, gate)
+    (plugins, gate, weather.id)
 }
 
-fn weather_with_concurrency(policy: &str) -> Value {
-    let mut def = weather_report();
+fn weather_with_concurrency(weather_id: Uuid, policy: &str) -> Value {
+    let mut def = weather_report(weather_id);
     def["concurrency"] = json!(policy);
     def
 }
@@ -1262,7 +1297,7 @@ fn weather_with_concurrency(policy: &str) -> Value {
 // FR-AUTO-274
 #[tokio::test]
 async fn server_concurrency_single_queues_overlapping_runs_fifo() {
-    let (plugins, gate) = installed_with_gate(vec![
+    let (plugins, gate, weather_id) = installed_with_gate(vec![
         OPEN_METEO.to_owned(),
         OPEN_METEO.replace("21.5", "24.5"),
     ])
@@ -1274,7 +1309,7 @@ async fn server_concurrency_single_queues_overlapping_runs_fifo() {
         .save_calling(
             author,
             "w",
-            &weather_with_concurrency("single"),
+            &weather_with_concurrency(weather_id, "single"),
             &plugins.catalog(),
         )
         .await;
@@ -1316,7 +1351,7 @@ async fn server_concurrency_single_queues_overlapping_runs_fifo() {
 // FR-AUTO-274
 #[tokio::test]
 async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() {
-    let (plugins, gate) = installed_with_gate(vec![
+    let (plugins, gate, weather_id) = installed_with_gate(vec![
         format!("HOLD{OPEN_METEO}"),
         format!("HOLD{}", OPEN_METEO.replace("21.5", "28.0")),
     ])
@@ -1328,7 +1363,7 @@ async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() 
         .save_calling(
             author,
             "w",
-            &weather_with_concurrency("parallel"),
+            &weather_with_concurrency(weather_id, "parallel"),
             &plugins.catalog(),
         )
         .await;
@@ -1359,7 +1394,7 @@ async fn server_concurrency_parallel_runs_overlapping_executions_concurrently() 
 // FR-AUTO-274
 #[tokio::test]
 async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_stale_writes() {
-    let (plugins, gate) = installed_with_gate(vec![
+    let (plugins, gate, weather_id) = installed_with_gate(vec![
         OPEN_METEO.replace("21.5", "11.0"),
         OPEN_METEO.replace("21.5", "33.5"),
     ])
@@ -1371,7 +1406,7 @@ async fn server_concurrency_abort_previous_cancels_in_flight_run_and_prevents_st
         .save_calling(
             author,
             "w",
-            &weather_with_concurrency("abort_previous"),
+            &weather_with_concurrency(weather_id, "abort_previous"),
             &plugins.catalog(),
         )
         .await;
@@ -1409,9 +1444,11 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     use planrs_automation::plugins::{CatalogPlugin, PluginTrigger};
     use std::collections::BTreeMap;
 
+    let hc_id = Uuid::now_v7();
+    let hc_id_str = hc_id.to_string();
     let catalog = PluginCatalog {
         plugins: vec![CatalogPlugin {
-            alias: "healthcheck".to_owned(),
+            id: hc_id_str.clone(),
             name: "Healthcheck Monitor".to_owned(),
             summary: "Monitors endpoints".to_owned(),
             functions: Vec::new(),
@@ -1473,7 +1510,7 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
         .await;
 
     let on_header = format!(
-        "<expression v=\"1\">healthcheck.health_changed(<value doc=\"{page}\" property=\"{url_id}\"/>)</expression>"
+        "<expression v=\"1\"><plugin id=\"{hc_id}\"/>.health_changed(<value doc=\"{page}\" property=\"{url_id}\"/>)</expression>"
     );
     let down_definition = json!({
         "name": "Mark Degraded",
@@ -1529,14 +1566,17 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
 
     // Projected into document_automations with plugin_triggers, dynamic subscription, and NO schedule_error.
     let schedule = workspace.schedule("hc_down").await;
-    assert_eq!(schedule.plugin_triggers, vec!["healthcheck.health_changed"]);
+    assert_eq!(
+        schedule.plugin_triggers,
+        vec![format!("{hc_id}.health_changed")]
+    );
     assert_eq!(schedule.next_run_at, None);
     assert_eq!(schedule.schedule_error, None);
     let active_subs = workspace
         .state
         .dependencies
         .document_repository
-        .list_plugin_trigger_subscriptions("healthcheck")
+        .list_plugin_trigger_subscriptions(&hc_id_str)
         .await
         .unwrap();
     assert_eq!(
@@ -1558,7 +1598,7 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     // 0. Unrelated target URL claims zero automations (FR-AUTO-280).
     let unrelated = dispatch_plugin_trigger_now(
         &workspace.state,
-        "healthcheck",
+        &hc_id_str,
         "health_changed",
         r#"{"target":"https://other.example.com/health"}"#,
         &json!({
@@ -1575,7 +1615,7 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     let target_inputs = r#"{"target":"https://api.example.com/health"}"#;
     let down = dispatch_plugin_trigger_now(
         &workspace.state,
-        "healthcheck",
+        &hc_id_str,
         "health_changed",
         target_inputs,
         &json!({
@@ -1605,10 +1645,13 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     assert!(recorded.last_run_at.is_some());
     assert_eq!(recorded.last_result.unwrap()["result"], json!("rules"));
 
-    // 2. Endpoint recovers -> hc_up fires and writes; hc_down condition is false.
+    // 2. Endpoint recovers after plugin rename -> hc_up still fires and writes (FR-AUTO-282).
+    let mut renamed_catalog = catalog.clone();
+    renamed_catalog.plugins[0].name = "Production Health Monitor".to_owned();
+    planrs_automation::plugins::set_catalog(renamed_catalog);
     let up = dispatch_plugin_trigger_now(
         &workspace.state,
-        "healthcheck",
+        &hc_id_str,
         "health_changed",
         target_inputs,
         &json!({
@@ -1645,7 +1688,7 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
         .state
         .dependencies
         .document_repository
-        .list_plugin_trigger_subscriptions("healthcheck")
+        .list_plugin_trigger_subscriptions(&hc_id_str)
         .await
         .unwrap();
     assert_eq!(
@@ -1660,7 +1703,7 @@ async fn plugin_trigger_healthiness_change_condition_action_runs_end_to_end() {
     workspace.grant(author, "viewer").await;
     let denied = dispatch_plugin_trigger_now(
         &workspace.state,
-        "healthcheck",
+        &hc_id_str,
         "health_changed",
         r#"{"target":"https://v2.example.com/health"}"#,
         &json!({

@@ -30,6 +30,7 @@ import {
   loopItemFieldOutputs,
   mapInputFieldOutputs,
   mapListDefaultLabel,
+  pluginDisplayName,
   precedingCallNodes,
   recordShapeOf,
   resolveLoopItemType,
@@ -181,7 +182,7 @@ export function availableDataPills(
     const ev = pluginTriggerNode.events[0]
     const trigLabel =
       ev.kind === 'plugin_trigger'
-        ? `${ev.pluginAlias}.${ev.triggerName}`
+        ? `${info?.pluginName ?? 'Missing plugin'}.${ev.triggerName}`
         : 'Plugin trigger'
     const payloadType = info?.trigger.payload ?? { type: 'any' as const }
     pills.push({
@@ -486,11 +487,12 @@ export function availableDataPills(
       values,
       catalog,
     )
+    const owner = pluginDisplayName(call.pluginInstallationId, catalog)
     pills.push({
       id: `call:${call.id}`,
       label: alias,
       group: 'upstream',
-      detail: `${call.pluginAlias}.${call.functionName}() result`,
+      detail: `${owner}.${call.functionName}() result`,
       type: retType,
       typeLabel: flowTypeLabel(retType),
       ref: { kind: 'call_result', alias },
@@ -502,7 +504,7 @@ export function availableDataPills(
           id: `call:${call.id}:${field}`,
           label: `${alias}.${field}`,
           group: 'upstream',
-          detail: `${call.pluginAlias}.${call.functionName}() field`,
+          detail: `${owner}.${call.functionName}() field`,
           type: fieldTy,
           typeLabel: flowTypeLabel(fieldTy),
           ref: { kind: 'call_result', alias, field },

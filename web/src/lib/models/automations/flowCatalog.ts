@@ -140,6 +140,7 @@ export {
   mapNestingDepth,
   type NodePort,
   type ObjectTransformField,
+  pluginDisplayName,
   type PortConnectionCheck,
   type PortKind,
   recordShapeOf,

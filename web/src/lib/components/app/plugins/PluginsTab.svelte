@@ -38,6 +38,7 @@
     pluginsState,
     removeIndex,
     removeInstallation,
+    renameInstallation,
     restartBackground,
     setEnabled,
   } from '@/lib/app/plugins/plugins.svelte'
@@ -66,15 +67,15 @@
   let localRoute = $state<PluginsRoute>({ tab: 'installed' })
   const currentRoute = $derived<PluginsRoute>(pluginsRoute ?? localRoute)
   const activeTab = $derived<SubTab>(currentRoute.tab)
-  const selectedAlias = $derived<string | null>(
-    currentRoute.tab === 'installed' ? (currentRoute.alias ?? null) : null,
+  const selectedId = $derived<string | null>(
+    currentRoute.tab === 'installed' ? (currentRoute.id ?? null) : null,
   )
   const detailSettingsOpen = $derived<boolean>(
     currentRoute.tab === 'installed' ? Boolean(currentRoute.settings) : false,
   )
-  const updatingAlias = $derived<boolean>(
+  const updatingInstallation = $derived<boolean>(
     currentRoute.tab === 'installed' &&
-      Boolean(currentRoute.alias) &&
+      Boolean(currentRoute.id) &&
       Boolean(currentRoute.update),
   )
   const installRoute = $derived(
@@ -112,11 +113,9 @@
 
   const timeFormatter = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
 
-  const takenAliases = $derived(pluginsState.installations.map((entry) => entry.alias))
-
   const selectedInstallation = $derived(
-    selectedAlias
-      ? (pluginsState.installations.find((entry) => entry.alias === selectedAlias) ?? null)
+    selectedId
+      ? (pluginsState.installations.find((entry) => entry.id === selectedId) ?? null)
       : null,
   )
 
@@ -141,7 +140,7 @@
       }
       return null
     }
-    if (updatingAlias && selectedInstallation) {
+    if (updatingInstallation && selectedInstallation) {
       const update = updatesByInstallation.get(selectedInstallation.id)
       if (update) {
         return { kind: 'update', installation: selectedInstallation, update }
@@ -150,10 +149,10 @@
     return null
   })
 
-  // FR-NAV-012: canonicalize an unknown or removed deep-linked alias back to `#/settings/plugins`.
+  // FR-NAV-012: canonicalize an unknown or removed deep-linked id back to `#/settings/plugins`.
   $effect(() => {
     if (
-      selectedAlias !== null &&
+      selectedId !== null &&
       !selectedInstallation &&
       pluginsState.loaded &&
       !pluginsState.loading
@@ -165,13 +164,13 @@
   // FR-NAV-013: canonicalize an unavailable update target back to the installation detail view.
   $effect(() => {
     if (
-      updatingAlias &&
+      updatingInstallation &&
       selectedInstallation &&
       pluginsState.store !== null &&
       !pluginsState.storeLoading &&
       !updatesByInstallation.has(selectedInstallation.id)
     ) {
-      navigatePlugins({ tab: 'installed', alias: selectedInstallation.alias }, { replace: true })
+      navigatePlugins({ tab: 'installed', id: selectedInstallation.id }, { replace: true })
     }
   })
 
@@ -187,30 +186,35 @@
     }
   })
 
+  function returnBackLabel(): string {
+    if (returnAfterInstall?.tab === 'installed' && returnAfterInstall.id) {
+      const targetId = returnAfterInstall.id
+      const match = pluginsState.installations.find((entry) => entry.id === targetId)
+      return match ? `Back to ${match.name}` : 'Back to plugin'
+    }
+    return 'Back to store'
+  }
+
   $effect(() => {
     if (!onDetailBack) return
     if (installRoute) {
-      const label =
-        returnAfterInstall?.tab === 'installed' && returnAfterInstall.alias
-          ? `Back to ${returnAfterInstall.alias}`
-          : 'Back to store'
       onDetailBack({
-        label,
+        label: returnBackLabel(),
         action: () => {
           if (installView) void installView.requestClose()
           else leaveInstallView()
         },
       })
-    } else if (updatingAlias && selectedInstallation) {
+    } else if (updatingInstallation && selectedInstallation) {
       const inst = selectedInstallation
       onDetailBack({
         label: `Back to ${inst.name}`,
         action: () => {
           if (installView) void installView.requestClose()
-          else navigatePlugins({ tab: 'installed', alias: inst.alias })
+          else navigatePlugins({ tab: 'installed', id: inst.id })
         },
       })
-    } else if (selectedAlias) {
+    } else if (selectedId) {
       onDetailBack({
         label: 'Back to plugins',
         action: () => navigatePlugins({ tab: 'installed' }),
@@ -297,7 +301,7 @@
       if (!query) return true
       return (
         entry.name.toLowerCase().includes(query) ||
-        entry.alias.toLowerCase().includes(query) ||
+        entry.plugin_name.toLowerCase().includes(query) ||
         entry.plugin_id.toLowerCase().includes(query) ||
         (entry.summary ?? '').toLowerCase().includes(query)
       )
@@ -513,8 +517,8 @@
     if (focus) tabList?.focusTab(tab)
   }
 
-  function openInstallationDetail(alias: string, settings = false): void {
-    navigatePlugins(settings ? { tab: 'installed', alias, settings: true } : { tab: 'installed', alias })
+  function openInstallationDetail(id: string, settings = false): void {
+    navigatePlugins(settings ? { tab: 'installed', id, settings: true } : { tab: 'installed', id })
   }
 
   function showUpdatesOnly(): void {
@@ -539,7 +543,7 @@
   function manageFromStore(plugin: StorePlugin): void {
     const matches = pluginsState.installations.filter((entry) => entry.plugin_id === plugin.id)
     if (matches.length === 1) {
-      openInstallationDetail(matches[0].alias)
+      openInstallationDetail(matches[0].id)
       return
     }
     installedQuery = plugin.name
@@ -600,12 +604,12 @@
   }
 
   function openUpdate(installation: Installation): void {
-    navigatePlugins({ tab: 'installed', alias: installation.alias, update: true })
+    navigatePlugins({ tab: 'installed', id: installation.id, update: true })
   }
 
   function leaveInstallView(): void {
-    if (updatingAlias && selectedAlias) {
-      navigatePlugins({ tab: 'installed', alias: selectedAlias })
+    if (updatingInstallation && selectedId) {
+      navigatePlugins({ tab: 'installed', id: selectedId })
       return
     }
     const target = returnAfterInstall ?? { tab: 'store' }
@@ -617,11 +621,11 @@
     pluginsState.notice =
       kind === 'install'
         ? installation.enabled
-          ? `Installed ${installation.name} as ${installation.alias}.`
-          : `Installed ${installation.name} as ${installation.alias}; it is off.`
-        : `Updated ${installation.alias} to v${installation.version}.`
+          ? `Installed ${installation.name}.`
+          : `Installed ${installation.name}; it is off.`
+        : `Updated ${installation.name} to v${installation.version}.`
     returnAfterInstall = null
-    navigatePlugins({ tab: 'installed', alias: installation.alias })
+    navigatePlugins({ tab: 'installed', id: installation.id })
   }
 </script>
 
@@ -673,15 +677,10 @@
           target={installTarget}
           {online}
           secretKey={pluginsState.secretKey}
-          takenAliases={installTarget.kind === 'update'
-            ? takenAliases.filter((a) => a !== installTarget.installation.alias)
-            : takenAliases}
           showBackButton={!onDetailBack}
           backLabel={installTarget.kind === 'update'
             ? `Back to ${installTarget.installation.name}`
-            : returnAfterInstall?.tab === 'installed' && returnAfterInstall.alias
-              ? `Back to ${returnAfterInstall.alias}`
-              : 'Back to store'}
+            : returnBackLabel()}
           onSelectVersion={installTarget.kind === 'install'
             ? (nextVersion) =>
                 navigatePlugins(
@@ -702,7 +701,7 @@
       {/key}
     {:else if installRoute && (pluginsState.storeLoading || pluginsState.store === null)}
       <p class="muted small" role="status">Loading plugin</p>
-    {:else if updatingAlias && (pluginsState.loading || !pluginsState.loaded || pluginsState.storeLoading || pluginsState.store === null)}
+    {:else if updatingInstallation && (pluginsState.loading || !pluginsState.loaded || pluginsState.storeLoading || pluginsState.store === null)}
       <p class="muted small" role="status">Loading plugin update</p>
     {:else if selectedInstallation}
       {@const detailUpdate = updatesByInstallation.get(selectedInstallation.id) ?? null}
@@ -717,10 +716,11 @@
         storeEntry={selectedStoreEntry}
         showBackButton={!onDetailBack}
         onBack={() => navigatePlugins({ tab: 'installed' })}
+        onRename={(nextName) => renameInstallation(selectedInstallation.id, nextName)}
         onToggle={(input) => void toggle(selectedInstallation, input)}
-        onToggleSettings={(open) => openInstallationDetail(selectedInstallation.alias, open)}
+        onToggleSettings={(open) => openInstallationDetail(selectedInstallation.id, open)}
         onSavedSettings={(updated) => {
-          pluginsState.notice = `Saved ${updated.alias}'s settings.`
+          pluginsState.notice = `Saved ${updated.name}'s settings.`
         }}
         onReviewUpdate={() => {
           if (detailUpdate) openUpdate(selectedInstallation)
@@ -728,18 +728,18 @@
         onRestartBackground={() => void restartBackground(selectedInstallation)}
         onEmptyStorage={() => emptyStorage(selectedInstallation)}
         onRemove={() => removeInstallation(selectedInstallation)}
-        onAddAlias={() => {
+        onInstallAnother={() => {
           if (selectedStoreEntry) {
             openInstall(
               selectedStoreEntry.indexId,
               selectedStoreEntry.plugin,
               selectedStoreEntry.version,
-              { tab: 'installed', alias: selectedInstallation.alias },
+              { tab: 'installed', id: selectedInstallation.id },
             )
           }
         }}
       />
-    {:else if selectedAlias && (pluginsState.loading || !pluginsState.loaded)}
+    {:else if selectedId && (pluginsState.loading || !pluginsState.loaded)}
       <p class="muted small" role="status">Loading plugin</p>
     {:else}
       <!-- FR-PLUGIN-087: always make update status explicit (checking, up to date, or available updates) -->
@@ -790,7 +790,7 @@
             {#each pluginsState.updates as update (update.installation_id)}
               <li class="updates-summary-item">
                 <span class="updates-item-label">
-                  <code>{update.alias}</code>
+                  <strong>{update.name}</strong>
                   <span class="small">
                     v{update.current_version} → v{update.latest_version}
                   </span>
@@ -809,7 +809,7 @@
                     disabled={!online}
                     onclick={() => openUpdateByInfo(update)}
                   >
-                    Review{' '}<span class="visually-hidden">{update.alias}</span>
+                    Review{' '}<span class="visually-hidden">{update.name}</span>
                   </button>
                 {/if}
               </li>
@@ -904,7 +904,7 @@
                     id={`${uid}-installed-search`}
                     type="search"
                     name="installed_q"
-                    placeholder="Filter installed plugins by name, alias, or description"
+                    placeholder="Filter installed plugins by name or description"
                     autocomplete="off"
                     autocapitalize="none"
                     autocorrect="off"
@@ -955,7 +955,7 @@
                       updateChecked={updateCheckedCleanly}
                       busy={pluginsState.busy === installation.id}
                       {online}
-                      onOpenDetail={() => openInstallationDetail(installation.alias)}
+                      onOpenDetail={() => openInstallationDetail(installation.id)}
                       onToggle={(input) => void toggle(installation, input)}
                       onReviewUpdate={() => {
                         if (update) openUpdate(installation)
@@ -1323,12 +1323,8 @@
     gap: 0.45rem;
   }
 
-  .updates-item-label code {
-    font-size: 0.8rem;
-    padding: 0.06rem 0.32rem;
-    border-radius: 4px;
-    background: var(--page);
-    border: 1px solid var(--border);
+  .updates-item-label strong {
+    font-size: 0.84rem;
   }
 
   /* `tabs` + `search-hidden-content` guides: avoid gap between hidden="until-found" panels

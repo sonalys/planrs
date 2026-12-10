@@ -54,6 +54,7 @@ fn tree_pieces(pieces: &[Piece]) -> Value {
                 Piece::Value(value) => tagged("value", attrs_object(&value_attrs(value))),
                 Piece::Column(id) => tagged("column", attrs_object(&[("id", id)])),
                 Piece::User(id) => tagged("user", attrs_object(&[("id", id)])),
+                Piece::Plugin(id) => tagged("plugin", attrs_object(&[("id", id)])),
                 Piece::Item(item) => tagged("item", attrs_object(&item_attrs(item))),
             })
             .collect(),
@@ -117,6 +118,7 @@ fn node(kind: &str, attrs: &[(&str, &str)]) -> Result<Piece, JsonError> {
         "value" => value_node(attrs).map(Piece::Value),
         "column" => id_node(kind, attrs).map(Piece::Column),
         "user" => id_node(kind, attrs).map(Piece::User),
+        "plugin" => id_node(kind, attrs).map(Piece::Plugin),
         "item" => item_node(attrs).map(Piece::Item),
         _ => return Err(JsonError),
     }
@@ -236,6 +238,11 @@ fn pm_pieces(pieces: &[Piece]) -> Vec<Value> {
                 Vec::new(),
             ),
             Piece::User(id) => pm_node("user", Some(pm_attrs("user", &[("id", id)])), Vec::new()),
+            Piece::Plugin(id) => pm_node(
+                "plugin",
+                Some(pm_attrs("plugin", &[("id", id)])),
+                Vec::new(),
+            ),
             Piece::Item(item) => pm_item(item),
         })
         .collect()

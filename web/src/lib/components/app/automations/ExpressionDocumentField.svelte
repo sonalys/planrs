@@ -8,6 +8,7 @@
     expressionPmFromXml,
   } from '@/lib/api/wasm'
   import { announceStatus, clearStatus } from '@/lib/app/core/notices.svelte'
+  import { pluginCatalogState } from '@/lib/app/plugins/pluginCatalog.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import type { Completion, Diagnostic, DslType } from '@/lib/models/automations/automations'
   import {
@@ -46,8 +47,8 @@
     item?: string
     /** Each generated name to the name the writer knows it by, for messages. */
     labels?: ExpressionLabels
-    /** The current names of values and columns, which nodes are drawn with. */
-    names?: Partial<Pick<ExpressionNames, 'value' | 'column'>>
+    /** The current names of values, columns, and plugins, which nodes are drawn with. */
+    names?: Partial<Pick<ExpressionNames, 'value' | 'column' | 'plugin'>>
     ariaLabel: string
     placeholder?: string
     disabled?: boolean
@@ -160,6 +161,10 @@
     value: (attrs: NodeAttrs) => names.value?.(attrs) ?? null,
     column: (id: string) => names.column?.(id) ?? null,
     user: (id: string) => users.find((user) => user.id === id)?.username ?? null,
+    plugin: (id: string) =>
+      names.plugin?.(id) ??
+      pluginCatalogState.catalog?.plugins.find((entry) => entry.id === id)?.name ??
+      null,
     item: () => item,
   })
 
@@ -225,10 +230,10 @@
       findings = target.findings().diagnostics
     })
   })
-  // Types, item, labels, or the rule it is of changed: checked again.
+  // Types, item, labels, catalog, or the rule it is of changed: checked again.
   $effect(() => {
     const target = field
-    void [env, expected, item, labels, rule]
+    void [env, expected, item, labels, rule, pluginCatalogState.catalog]
     untrack(() => {
       target?.recheck()
       if (target) findings = target.findings().diagnostics
@@ -236,7 +241,7 @@
   })
   $effect(() => {
     const target = field
-    void [users, names, item]
+    void [users, names, item, pluginCatalogState.catalog]
     untrack(() => target?.redraw())
   })
   $effect(() => {

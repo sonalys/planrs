@@ -49,9 +49,6 @@ pub enum RepositoryError {
     /// stored.
     #[error("The update writes under another editing session's identity")]
     ForeignClient,
-    /// Another plugin installation has the alias (`FR-PLUGIN-014`).
-    #[error("Another installation has this alias")]
-    PluginAliasTaken,
     /// The plugin index is already added (`FR-PLUGIN-002`).
     #[error("This index is already added")]
     PluginIndexTaken,
@@ -110,7 +107,6 @@ impl RepositoryError {
                 | Self::InvalidCommand(_)
                 | Self::DocumentTooLarge
                 | Self::ForeignClient
-                | Self::PluginAliasTaken
                 | Self::PluginIndexTaken
                 | Self::PluginStorageFull
         )
@@ -171,7 +167,6 @@ mod tests {
             RepositoryError::InvalidUpdate("truncated".to_string()),
             RepositoryError::DocumentTooLarge,
             RepositoryError::ForeignClient,
-            RepositoryError::PluginAliasTaken,
             RepositoryError::PluginIndexTaken,
             RepositoryError::PluginStorageFull,
             RepositoryError::MissingPredecessors,

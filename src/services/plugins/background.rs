@@ -46,13 +46,13 @@ pub const DEFAULT_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 /// Receives typed trigger events emitted by running plugin background activities
 /// and supplies deduplicated active subscriptions to them
-/// (`FR-PLUGIN-099`, `FR-AUTO-277`, `FR-AUTO-280`).
+/// (`FR-PLUGIN-099`, `FR-AUTO-277`, `FR-AUTO-280`, `DR-0095`).
 #[async_trait::async_trait]
 pub trait TriggerDispatcher: Send + Sync {
-    async fn dispatch(&self, alias: String, event: EmittedTrigger);
-    /// Returns deduplicated active trigger subscriptions for `alias`.
-    async fn subscriptions(&self, alias: &str) -> Vec<TriggerSubscription> {
-        let _ = alias;
+    async fn dispatch(&self, installation_id: Uuid, event: EmittedTrigger);
+    /// Returns deduplicated active trigger subscriptions for `installation_id`.
+    async fn subscriptions(&self, installation_id: Uuid) -> Vec<TriggerSubscription> {
+        let _ = installation_id;
         Vec::new()
     }
 }
@@ -490,7 +490,8 @@ async fn reconcile(
             Err(why) => {
                 tracing::warn!(
                     target: LOG_TARGET,
-                    plugin = installation.alias,
+                    installation_id = %installation.id,
+                    plugin = installation.name,
                     "{why}"
                 );
                 continue;
@@ -510,7 +511,8 @@ async fn reconcile(
             Err(error) => {
                 tracing::warn!(
                     target: LOG_TARGET,
-                    plugin = installation.alias,
+                    installation_id = %installation.id,
+                    plugin = installation.name,
                     error = &error as &dyn std::error::Error,
                     "Failed to claim plugin background lease"
                 );
@@ -530,7 +532,7 @@ async fn reconcile(
         let handle = tokio::spawn(run_background_task(BackgroundTaskContext {
             run_id,
             installation_id: installation.id,
-            alias: installation.alias.clone(),
+            plugin_name: installation.name.clone(),
             revision: installation.revision,
             owner_id,
             current_failures,
@@ -558,7 +560,7 @@ async fn reconcile(
 struct BackgroundTaskContext {
     run_id: Uuid,
     installation_id: Uuid,
-    alias: String,
+    plugin_name: String,
     revision: i64,
     owner_id: Uuid,
     current_failures: u32,
@@ -579,7 +581,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
     append_host_log(
         &repository,
         ctx.installation_id,
-        &ctx.alias,
+        &ctx.plugin_name,
         LogLevel::Info,
         format!("Started background activity (revision {}).", ctx.revision),
     )
@@ -611,7 +613,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
     let hb_lost = Arc::clone(&lost_lease);
     let hb_installation = ctx.installation_id;
     let hb_owner = ctx.owner_id;
-    let hb_alias = ctx.alias.clone();
+    let hb_name = ctx.plugin_name.clone();
     let hb_config = ctx.config;
     let mut hb_stop_rx = runner_stop_rx.clone();
     let heartbeat = tokio::spawn(async move {
@@ -644,7 +646,8 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
                                 {
                                     tracing::warn!(
                                         target: LOG_TARGET,
-                                        plugin = hb_alias,
+                                        installation_id = %hb_installation,
+                                        plugin = hb_name,
                                         error = &error as &dyn std::error::Error,
                                         "Failed to clear background restart counter"
                                     );
@@ -659,7 +662,8 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
                         Err(error) => {
                             tracing::warn!(
                                 target: LOG_TARGET,
-                                plugin = hb_alias,
+                                installation_id = %hb_installation,
+                                plugin = hb_name,
                                 error = &error as &dyn std::error::Error,
                                 "Failed to renew plugin background lease"
                             );
@@ -672,7 +676,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
 
     let host = Arc::new(ServerBackgroundHost {
         installation_id: ctx.installation_id,
-        alias: ctx.alias.clone(),
+        plugin_name: ctx.plugin_name.clone(),
         repository: repository.clone(),
         dispatcher: ctx.dispatcher,
     });
@@ -697,7 +701,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
         append_host_log(
             &repository,
             ctx.installation_id,
-            &ctx.alias,
+            &ctx.plugin_name,
             LogLevel::Warn,
             "Background activity stopped after losing its cluster lease.".to_owned(),
         )
@@ -716,7 +720,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
         append_host_log(
             &repository,
             ctx.installation_id,
-            &ctx.alias,
+            &ctx.plugin_name,
             LogLevel::Info,
             "Background activity stopped.".to_owned(),
         )
@@ -739,7 +743,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
                 append_host_log(
                     &repository,
                     ctx.installation_id,
-                    &ctx.alias,
+                    &ctx.plugin_name,
                     LogLevel::Info,
                     "Background activity exited cleanly.".to_owned(),
                 )
@@ -771,7 +775,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
                 append_host_log(
                     &repository,
                     ctx.installation_id,
-                    &ctx.alias,
+                    &ctx.plugin_name,
                     LogLevel::Error,
                     format!("Background activity failed: {message}"),
                 )
@@ -780,7 +784,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
                     append_host_log(
                         &repository,
                         ctx.installation_id,
-                        &ctx.alias,
+                        &ctx.plugin_name,
                         LogLevel::Error,
                         format!(
                             "Background activity stopped after {next_failures} consecutive \
@@ -807,7 +811,7 @@ async fn run_background_task(ctx: BackgroundTaskContext) {
 
 struct ServerBackgroundHost {
     installation_id: Uuid,
-    alias: String,
+    plugin_name: String,
     repository: Arc<dyn PluginRepository>,
     dispatcher: Arc<dyn TriggerDispatcher>,
 }
@@ -820,7 +824,8 @@ impl BackgroundHost for ServerBackgroundHost {
             Err(error) => {
                 tracing::error!(
                     target: LOG_TARGET,
-                    plugin = self.alias,
+                    installation_id = %self.installation_id,
+                    plugin = self.plugin_name,
                     error = &error as &dyn std::error::Error,
                     "Failed to read plugin background storage"
                 );
@@ -849,7 +854,8 @@ impl BackgroundHost for ServerBackgroundHost {
             Err(error) => {
                 tracing::error!(
                     target: LOG_TARGET,
-                    plugin = self.alias,
+                    installation_id = %self.installation_id,
+                    plugin = self.plugin_name,
                     error = &error as &dyn std::error::Error,
                     "Failed to write plugin background storage"
                 );
@@ -870,7 +876,8 @@ impl BackgroundHost for ServerBackgroundHost {
         {
             tracing::error!(
                 target: LOG_TARGET,
-                plugin = self.alias,
+                installation_id = %self.installation_id,
+                plugin = self.plugin_name,
                 error = &error as &dyn std::error::Error,
                 "Failed to remove key from plugin background storage"
             );
@@ -883,7 +890,8 @@ impl BackgroundHost for ServerBackgroundHost {
             Err(error) => {
                 tracing::error!(
                     target: LOG_TARGET,
-                    plugin = self.alias,
+                    installation_id = %self.installation_id,
+                    plugin = self.plugin_name,
                     error = &error as &dyn std::error::Error,
                     "Failed to list plugin background storage keys"
                 );
@@ -901,7 +909,7 @@ impl BackgroundHost for ServerBackgroundHost {
             automation_id: None,
             document_id: None,
         };
-        trace_line(&self.alias, &new_line);
+        trace_line(self.installation_id, &self.plugin_name, &new_line);
         if let Err(error) = self
             .repository
             .append_logs(self.installation_id, &[new_line])
@@ -909,7 +917,8 @@ impl BackgroundHost for ServerBackgroundHost {
         {
             tracing::error!(
                 target: LOG_TARGET,
-                plugin = self.alias,
+                installation_id = %self.installation_id,
+                plugin = self.plugin_name,
                 error = &error as &dyn std::error::Error,
                 "Failed to persist plugin background log line"
             );
@@ -924,24 +933,25 @@ impl BackgroundHost for ServerBackgroundHost {
         {
             tracing::warn!(
                 target: LOG_TARGET,
-                plugin = self.alias,
+                installation_id = %self.installation_id,
+                plugin = self.plugin_name,
                 trigger = event.trigger,
                 error = &error as &dyn std::error::Error,
                 "Failed to record emitted plugin trigger telemetry"
             );
         }
-        self.dispatcher.dispatch(self.alias.clone(), event).await;
+        self.dispatcher.dispatch(self.installation_id, event).await;
     }
 
     async fn subscriptions(&self) -> Vec<TriggerSubscription> {
-        self.dispatcher.subscriptions(&self.alias).await
+        self.dispatcher.subscriptions(self.installation_id).await
     }
 }
 
 async fn append_host_log(
     repository: &Arc<dyn PluginRepository>,
     installation_id: Uuid,
-    alias: &str,
+    plugin_name: &str,
     level: LogLevel,
     message: String,
 ) {
@@ -953,11 +963,12 @@ async fn append_host_log(
         automation_id: None,
         document_id: None,
     };
-    trace_line(alias, &line);
+    trace_line(installation_id, plugin_name, &line);
     if let Err(error) = repository.append_logs(installation_id, &[line]).await {
         tracing::error!(
             target: LOG_TARGET,
-            plugin = alias,
+            installation_id = %installation_id,
+            plugin = plugin_name,
             error = &error as &dyn std::error::Error,
             "Failed to write a plugin background host log line"
         );

@@ -218,6 +218,9 @@ fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
             What::Column { column } if !taken.contains(&each.bytes.start) => {
                 lifts.push((each.bytes.clone(), Piece::Column(column.clone())));
             }
+            What::Plugin { plugin } => {
+                lifts.push((each.bytes.clone(), Piece::Plugin(plugin.clone())));
+            }
             What::User { user: Some(id) } => {
                 let start = each.bytes.start;
                 lifts.push((start..start + USER_CALL, Piece::User(id.clone())));

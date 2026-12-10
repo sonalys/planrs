@@ -15,6 +15,7 @@ export type XmlPiece =
   | { kind: 'value'; attrs: Record<string, string> }
   | { kind: 'column'; id: string }
   | { kind: 'user'; id: string }
+  | { kind: 'plugin'; id: string }
   | { kind: 'item'; attrs: Record<string, string> }
 
 type XmlTemplatePart =
@@ -86,6 +87,8 @@ function parseCodePieces(inner: string): XmlPiece[] | null {
       pieces.push({ kind: 'column', id: attrs.id })
     } else if (name === 'user' && attrs.id) {
       pieces.push({ kind: 'user', id: attrs.id })
+    } else if (name === 'plugin' && attrs.id) {
+      pieces.push({ kind: 'plugin', id: attrs.id })
     } else if (name === 'item') pieces.push({ kind: 'item', attrs })
     else return null
     i = gt + 2
@@ -165,6 +168,7 @@ export function serializePiecesToXml(pieces: readonly XmlPiece[]): string {
       if (p.kind === 'value') return tag('value', p.attrs)
       if (p.kind === 'column') return tag('column', { id: p.id })
       if (p.kind === 'user') return tag('user', { id: p.id })
+      if (p.kind === 'plugin') return tag('plugin', { id: p.id })
       return tag('item', p.attrs)
     })
     .join('')
@@ -514,31 +518,36 @@ function decompileSingleEvent(
     }
   }
 
-  const pluginCallMatch = /^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\(([\s\S]*)\)$/.exec(
-    s,
-  )
+  const pluginCallMatch =
+    /^(\uE000\d+\uE001)\.([a-z][a-z0-9_]*)\(([\s\S]*)\)$/.exec(s)
   if (pluginCallMatch) {
-    const argsText = pluginCallMatch[3].trim()
-    const args =
-      argsText === ''
-        ? []
-        : splitTopLevel(argsText, ',').map((part) =>
-            decompileTriggerArg(part, nodes),
-          )
-    return {
-      kind: 'plugin_trigger',
-      pluginAlias: pluginCallMatch[1],
-      triggerName: pluginCallMatch[2],
-      ...(args.length > 0 ? { args } : {}),
+    const head = singleNode(pluginCallMatch[1], nodes)
+    if (head?.kind === 'plugin') {
+      const argsText = pluginCallMatch[3].trim()
+      const args =
+        argsText === ''
+          ? []
+          : splitTopLevel(argsText, ',').map((part) =>
+              decompileTriggerArg(part, nodes),
+            )
+      return {
+        kind: 'plugin_trigger',
+        pluginInstallationId: head.id,
+        triggerName: pluginCallMatch[2],
+        ...(args.length > 0 ? { args } : {}),
+      }
     }
   }
 
-  const pluginMatch = /^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$/.exec(s)
+  const pluginMatch = /^(\uE000\d+\uE001)\.([a-z][a-z0-9_]*)$/.exec(s)
   if (pluginMatch) {
-    return {
-      kind: 'plugin_trigger',
-      pluginAlias: pluginMatch[1],
-      triggerName: pluginMatch[2],
+    const head = singleNode(pluginMatch[1], nodes)
+    if (head?.kind === 'plugin') {
+      return {
+        kind: 'plugin_trigger',
+        pluginInstallationId: head.id,
+        triggerName: pluginMatch[2],
+      }
     }
   }
 

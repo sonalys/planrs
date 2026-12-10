@@ -1379,7 +1379,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const weatherCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: '0190f5c2-0000-7000-8000-000000000101',
           name: 'Weather',
           functions: [
             {
@@ -1727,7 +1727,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const weatherCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: '0190f5c2-0000-7000-8000-000000000102',
           name: 'Weather',
           functions: [
             {

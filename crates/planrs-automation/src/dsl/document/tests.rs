@@ -364,6 +364,7 @@ fn problem_kind(kind: ProblemKind) -> String {
         ProblemKind::Spelled(Spelled::Value) => "spelled-value".to_owned(),
         ProblemKind::Spelled(Spelled::Column) => "spelled-column".to_owned(),
         ProblemKind::Spelled(Spelled::User) => "spelled-user".to_owned(),
+        ProblemKind::Spelled(Spelled::Plugin) => "spelled-plugin".to_owned(),
         ProblemKind::Spelled(Spelled::Call(call)) => format!("spelled-call-{call}"),
     }
 }
@@ -373,6 +374,7 @@ fn node_kind(kind: NodeKind) -> &'static str {
         NodeKind::Value => "value",
         NodeKind::Column => "column",
         NodeKind::User => "user",
+        NodeKind::Plugin => "plugin",
         NodeKind::Item => "item",
     }
 }

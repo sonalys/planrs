@@ -20,7 +20,7 @@ use crate::dsl::Type;
 /// The most distinct plugin calls one run makes (FR-AUTO-136).
 pub const MAX_PLUGIN_CALLS: usize = 8;
 
-/// The function a run calls in place of `alias.function(arguments)`
+/// The function a run calls in place of `<plugin>.function(arguments)`
 /// (`crate::dsl::to_run`): a name no expression may write, as the checker
 /// and the analysis refuse every name starting with `__`.
 pub(crate) const CALL: &str = "__plugin";
@@ -67,7 +67,7 @@ pub struct PluginParam {
 }
 
 /// One function of an installation, as automations call it:
-/// `<alias>.<name>(<params>)`.
+/// `<plugin id="<uuid>"/>.<name>(<params>)` (`DR-0095`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginFunction {
     /// Its name in automations, in `snake_case`: `current`, `get_issue`.
@@ -88,8 +88,8 @@ pub struct PluginFunction {
 }
 
 /// One typed trigger event emitted by a plugin's persistent background
-/// activity (`DR-0093`, `FR-PLUGIN-090`, `FR-AUTO-275`, `FR-AUTO-280`):
-/// `<alias>.<name>` or `<alias>.<name>(<params>)`.
+/// activity (`DR-0093`, `DR-0095`, `FR-PLUGIN-090`, `FR-AUTO-275`, `FR-AUTO-280`):
+/// `<plugin id="<uuid>"/>.<name>` or `<plugin id="<uuid>"/>.<name>(<params>)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginTrigger {
     /// Its name in automations, in `snake_case`: `health_changed`.
@@ -117,10 +117,10 @@ pub fn canonical_trigger_inputs(inputs: &BTreeMap<String, Value>) -> String {
 }
 
 /// Canonical projection entry stored in `document_automations.plugin_trigger_subscriptions`
-/// (`DR-0093`, `FR-PLUGIN-099`, `FR-AUTO-280`).
+/// (`DR-0093`, `DR-0095`, `FR-PLUGIN-099`, `FR-AUTO-280`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PluginTriggerSubscriptionKey {
-    pub alias: String,
+    pub installation_id: String,
     pub trigger: String,
     /// Canonical JSON object string produced by [`canonical_trigger_inputs`].
     pub inputs_json: String,
@@ -141,12 +141,12 @@ impl PluginTriggerSubscriptionKey {
     }
 }
 
-/// One enabled installation of a plugin.
+/// One enabled installation of a plugin (`DR-0095`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogPlugin {
-    /// The name automations write: `weather`.
-    pub alias: String,
-    /// The plugin's name: "Weather".
+    /// The installation's immutable UUID (`DR-0095`, `FR-PLUGIN-101`).
+    pub id: String,
+    /// The installation's editable human-readable display name: "Weather".
     pub name: String,
     /// One sentence on the plugin.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -158,51 +158,44 @@ pub struct CatalogPlugin {
     pub triggers: Vec<PluginTrigger>,
 }
 
-/// Every installation automations may call, by alias.
+/// Every installation automations may call, keyed by immutable UUID (`DR-0095`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCatalog {
     pub plugins: Vec<CatalogPlugin>,
 }
 
 impl PluginCatalog {
-    /// The installation named `alias`.
+    /// The installation identified by UUID `id`.
     #[must_use]
-    pub fn plugin(&self, alias: &str) -> Option<&CatalogPlugin> {
-        self.plugins.iter().find(|plugin| plugin.alias == alias)
+    pub fn plugin(&self, id: &str) -> Option<&CatalogPlugin> {
+        self.plugins.iter().find(|plugin| plugin.id == id)
     }
 
-    /// The function `alias.name`.
+    /// The function `<installation_id>.<name>`.
     #[must_use]
-    pub fn function(&self, alias: &str, name: &str) -> Option<&PluginFunction> {
-        self.plugin(alias)?
+    pub fn function(&self, installation_id: &str, name: &str) -> Option<&PluginFunction> {
+        self.plugin(installation_id)?
             .functions
             .iter()
             .find(|function| function.name == name)
     }
 
-    /// The trigger `alias.name` (`DR-0093`, `FR-AUTO-275`).
+    /// The trigger `<installation_id>.<name>` (`DR-0093`, `DR-0095`, `FR-AUTO-275`).
     #[must_use]
-    pub fn trigger(&self, alias: &str, name: &str) -> Option<&PluginTrigger> {
-        self.plugin(alias)?
+    pub fn trigger(&self, installation_id: &str, name: &str) -> Option<&PluginTrigger> {
+        self.plugin(installation_id)?
             .triggers
             .iter()
             .find(|trigger| trigger.name == name)
     }
-
-    /// Whether `name` is an installation's alias, which an expression may
-    /// not use for anything else.
-    #[must_use]
-    pub fn is_alias(&self, name: &str) -> bool {
-        self.plugin(name).is_some()
-    }
 }
 
-/// One call a run makes: the installation, the function (its automation
+/// One call a run makes: the installation UUID, the function (its automation
 /// name), and the arguments as JSON values (a time as milliseconds since the
 /// Unix epoch, a place as `{ lat, lng }`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCall {
-    pub alias: String,
+    pub installation_id: String,
     pub function: String,
     pub args: Vec<Value>,
 }
@@ -265,7 +258,7 @@ impl PluginAnswers {
         self.calls()
             .filter(|call| {
                 catalog
-                    .function(&call.alias, &call.function)
+                    .function(&call.installation_id, &call.function)
                     .is_some_and(|function| function.kind == PluginFunctionKind::Command)
             })
             .cloned()
@@ -274,10 +267,20 @@ impl PluginAnswers {
 }
 
 impl PluginCall {
-    /// How a writer reads it: `weather.current`.
+    /// How a writer reads it using `catalog`'s live installation name (e.g.
+    /// `Weather.current`), falling back to `a missing plugin.<function>`.
+    #[must_use]
+    pub fn display_name(&self, catalog: &PluginCatalog) -> String {
+        let label = catalog
+            .plugin(&self.installation_id)
+            .map_or("a missing plugin", |plugin| plugin.name.as_str());
+        format!("{label}.{}", self.function)
+    }
+
+    /// How a writer reads it against the global catalog (`DR-0095`).
     #[must_use]
     pub fn name(&self) -> String {
-        format!("{}.{}", self.alias, self.function)
+        self.display_name(&catalog())
     }
 }
 
@@ -367,15 +370,15 @@ pub(crate) fn in_call_action<T>(body: impl FnOnce() -> T) -> T {
     body()
 }
 
-/// Registers the function a run calls in place of `alias.function(…)`.
+/// Registers the function a run calls in place of `<plugin>.function(…)`.
 pub(crate) fn register(engine: &mut Engine) {
     engine.register_fn(
         CALL,
-        |alias: ImmutableString,
+        |installation_id: ImmutableString,
          function: ImmutableString,
          args: Array|
          -> Result<Dynamic, Box<EvalAltResult>> {
-            call(&alias, &function, &args).map_err(|why| {
+            call(&installation_id, &function, &args).map_err(|why| {
                 Box::new(EvalAltResult::ErrorTerminated(
                     Dynamic::from(why),
                     Position::NONE,
@@ -385,36 +388,53 @@ pub(crate) fn register(engine: &mut Engine) {
     );
 }
 
-/// The answer to `alias.function(args)` in the run on this thread, typed
+/// The answer to `<plugin>.function(args)` in the run on this thread, typed
 /// as the function's result; why the run stops there otherwise.
-fn call(alias: &str, function: &str, args: &[Dynamic]) -> Result<Dynamic, String> {
+fn call(installation_id: &str, function: &str, args: &[Dynamic]) -> Result<Dynamic, String> {
     SESSION.with_borrow_mut(|session| {
         let Some(session) = session.as_mut() else {
+            let label = catalog().plugin(installation_id).map_or_else(
+                || "a missing plugin".to_owned(),
+                |plugin| plugin.name.clone(),
+            );
             return Err(format!(
-                "{alias}.{function}: a plugin is called only in a run"
+                "{label}.{function}: a plugin is called only in a run"
             ));
         };
         if let Some(stop) = &session.stop {
             return Err(stop.message());
         }
-        session.answer(alias, function, args).map_err(|stop| {
-            let message = stop.message();
-            session.stop = Some(stop);
-            message
-        })
+        session
+            .answer(installation_id, function, args)
+            .map_err(|stop| {
+                let message = stop.message();
+                session.stop = Some(stop);
+                message
+            })
     })
 }
 
 impl Session {
-    fn answer(&mut self, alias: &str, function: &str, args: &[Dynamic]) -> Result<Dynamic, Stop> {
-        let named = format!("{alias}.{function}");
-        let failed = |why: String| Stop::Failed(format!("{named}: {why}"));
-        // FR-AUTO-137: an installation turned off or removed fails the run.
-        let Some(plugin) = self.catalog.plugin(alias) else {
-            return Err(failed(format!("{alias} is not installed or is off")));
+    fn answer(
+        &mut self,
+        installation_id: &str,
+        function: &str,
+        args: &[Dynamic],
+    ) -> Result<Dynamic, Stop> {
+        // FR-AUTO-137 (DR-0095): an installation turned off or removed fails
+        // the run without leaking internal UUIDs.
+        let Some(plugin) = self.catalog.plugin(installation_id) else {
+            return Err(Stop::Failed(format!(
+                "a missing plugin.{function}: this plugin is not installed or is off"
+            )));
         };
+        let named = format!("{}.{function}", plugin.name);
+        let failed = |why: String| Stop::Failed(format!("{named}: {why}"));
         let Some(found) = plugin.functions.iter().find(|found| found.name == function) else {
-            return Err(failed(format!("{alias} has no function {function}")));
+            return Err(failed(format!(
+                "{} has no function {function}",
+                plugin.name
+            )));
         };
         // FR-AUTO-131: a command only as a Call action's value.
         if found.kind == PluginFunctionKind::Command && !self.in_call {
@@ -436,7 +456,7 @@ impl Session {
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
         let call = PluginCall {
-            alias: alias.to_owned(),
+            installation_id: installation_id.to_owned(),
             function: function.to_owned(),
             args,
         };
@@ -462,13 +482,20 @@ impl Session {
     }
 }
 
-/// A catalog for tests: `weather`, whose queries are `current(at: place)`,
-/// `forecast(at: place, days: whole number)`, and `since(at: place, from:
-/// time)`; and `notes`, whose command is `add(text)`.
+/// Test installation UUIDs for [`fixture`].
+#[cfg(test)]
+pub(crate) const WEATHER_ID: &str = "0190a000-0000-7000-8000-00000000f001";
+#[cfg(test)]
+pub(crate) const NOTES_ID: &str = "0190a000-0000-7000-8000-00000000f002";
+
+/// A catalog for tests: `Weather` ([`WEATHER_ID`]), whose queries are
+/// `current(at: place)`, `forecast(at: place, days: whole number)`, and
+/// `since(at: place, from: time)`; and `Notes` ([`NOTES_ID`]), whose command
+/// is `add(text)`.
 #[cfg(test)]
 pub(crate) fn fixture() -> PluginCatalog {
     let weather = serde_json::json!({
-        "alias": "weather",
+        "id": WEATHER_ID,
         "name": "Weather",
         "summary": "The weather where a place is.",
         "functions": [
@@ -506,7 +533,7 @@ pub(crate) fn fixture() -> PluginCatalog {
         "triggers": []
     });
     let notes = serde_json::json!({
-        "alias": "notes",
+        "id": NOTES_ID,
         "name": "Notes",
         "functions": [{
             "name": "add", "wit_name": "add", "kind": "command",

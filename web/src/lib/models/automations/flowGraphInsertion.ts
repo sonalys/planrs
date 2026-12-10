@@ -457,14 +457,14 @@ export function insertableStepsForTypes(
         if (!isTypeCompatible(sourceType, fn.params[0].type)) continue
         if (fitsRight(fn.returns)) {
           steps.push({
-            id: `plugin_query:${plugin.alias}.${fn.name}`,
+            id: `plugin_query:${plugin.id}.${fn.name}`,
             category: 'plugin',
             kind: 'plugin_query',
             label: `${plugin.name}: ${fn.name}`,
-            detail: fn.about ?? `${plugin.alias}.${fn.name}`,
+            detail: fn.about ?? `${plugin.name}.${fn.name}`,
             inputType: fn.params[0].type,
             outputType: fn.returns,
-            preset: { pluginAlias: plugin.alias, functionName: fn.name },
+            preset: { pluginInstallationId: plugin.id, functionName: fn.name },
           })
         }
         if (fn.returns.type === 'record') {
@@ -473,18 +473,18 @@ export function insertableStepsForTypes(
           )) {
             if (fitsRight(fieldType)) {
               steps.push({
-                id: `plugin_query:${plugin.alias}.${fn.name}.${fieldName}`,
+                id: `plugin_query:${plugin.id}.${fn.name}.${fieldName}`,
                 category: 'plugin',
                 kind: 'plugin_query',
                 label: `${plugin.name}: ${fn.name}.${fieldName}`,
                 detail:
                   fn.fields?.[fieldName] ??
                   fn.about ??
-                  `${plugin.alias}.${fn.name}.${fieldName}`,
+                  `${plugin.name}.${fn.name}.${fieldName}`,
                 inputType: fn.params[0].type,
                 outputType: fieldType,
                 preset: {
-                  pluginAlias: plugin.alias,
+                  pluginInstallationId: plugin.id,
                   functionName: fn.name,
                   field: fieldName,
                 },
@@ -764,20 +764,20 @@ export function insertableStepsBetween(
                 .map((fn) => ({ plugin, fn })),
             )
             .sort((a, b) =>
-              `${a.plugin.alias}.${a.fn.name}`.localeCompare(
-                `${b.plugin.alias}.${b.fn.name}`,
-              ),
+              `${a.plugin.name}.${a.fn.name}`.localeCompare(
+                `${b.plugin.name}.${b.fn.name}`,
+              ) || a.plugin.id.localeCompare(b.plugin.id),
             )
           for (const { plugin, fn } of queries) {
             steps.push({
-              id: `bool:pq:${plugin.alias}.${fn.name}`,
+              id: `bool:pq:${plugin.id}.${fn.name}`,
               category: 'plugin',
               kind: 'plugin_query',
-              label: `${plugin.alias}.${fn.name}`,
+              label: `${plugin.name}.${fn.name}`,
               detail: fn.about || `Fetch data from ${plugin.name} query`,
               inputType: null,
               outputType: null,
-              preset: { pluginAlias: plugin.alias, functionName: fn.name },
+              preset: { pluginInstallationId: plugin.id, functionName: fn.name },
             })
           }
         }
@@ -794,21 +794,21 @@ export function insertableStepsBetween(
                 .map((fn) => ({ plugin, fn })),
             )
             .sort((a, b) =>
-              `${a.plugin.alias}.${a.fn.name}`.localeCompare(
-                `${b.plugin.alias}.${b.fn.name}`,
-              ),
+              `${a.plugin.name}.${a.fn.name}`.localeCompare(
+                `${b.plugin.name}.${b.fn.name}`,
+              ) || a.plugin.id.localeCompare(b.plugin.id),
             )
           if (commands.length > 0) {
             for (const { plugin, fn } of commands) {
               steps.push({
-                id: `bool:call:${plugin.alias}.${fn.name}`,
+                id: `bool:call:${plugin.id}.${fn.name}`,
                 category: 'plugin',
                 kind: 'call',
-                label: `${plugin.alias}.${fn.name}`,
+                label: `${plugin.name}.${fn.name}`,
                 detail: fn.about || `Run ${plugin.name} command`,
                 inputType: null,
                 outputType: null,
-                preset: { pluginAlias: plugin.alias, functionName: fn.name },
+                preset: { pluginInstallationId: plugin.id, functionName: fn.name },
               })
             }
           } else {
@@ -1018,7 +1018,7 @@ function buildSplicedTransformConfig(
         primaryInPortId: 'arg:0',
         config: {
           kind: 'plugin_query',
-          pluginAlias: step.preset?.pluginAlias ?? '',
+          pluginInstallationId: step.preset?.pluginInstallationId ?? '',
           functionName: step.preset?.functionName ?? '',
           args: [{ kind: 'empty' }],
           ...(step.preset?.field ? { field: step.preset.field } : {}),
@@ -1204,8 +1204,8 @@ export function insertStepOnEdge(
         pos: mid,
         afterNodeId: undefined,
         ...(step.preset?.ref ? { ref: step.preset.ref } : {}),
-        ...(step.preset?.pluginAlias
-          ? { pluginAlias: step.preset.pluginAlias }
+        ...(step.preset?.pluginInstallationId
+          ? { pluginInstallationId: step.preset.pluginInstallationId }
           : {}),
         ...(step.preset?.functionName
           ? { functionName: step.preset.functionName }

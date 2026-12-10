@@ -1744,13 +1744,13 @@ impl DocumentRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_plugin_triggered_automations(
         &self,
-        alias: &str,
+        installation_id: &str,
         trigger: &str,
         inputs_json: &str,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>> {
         let subscription_key = planrs_automation::plugins::PluginTriggerSubscriptionKey {
-            alias: alias.to_owned(),
+            installation_id: installation_id.to_owned(),
             trigger: trigger.to_owned(),
             inputs_json: inputs_json.to_owned(),
         }
@@ -1790,9 +1790,9 @@ impl DocumentRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_plugin_trigger_subscriptions(
         &self,
-        alias: &str,
+        installation_id: &str,
     ) -> RepositoryResult<Vec<planrs_plugins::TriggerSubscription>> {
-        let prefix = format!("{alias}.%");
+        let prefix = format!("{installation_id}.%");
         let rows = sqlx::query(
             "SELECT DISTINCT sub \
              FROM document_automations automation \
@@ -1815,7 +1815,7 @@ impl DocumentRepository for PostgresRepository {
             let raw: String = column(row, "sub")?;
             if let Some(key) =
                 planrs_automation::plugins::PluginTriggerSubscriptionKey::decode(&raw)
-                && key.alias == alias
+                && key.installation_id == installation_id
             {
                 dedup.insert(planrs_plugins::TriggerSubscription {
                     trigger: key.trigger,

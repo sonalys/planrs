@@ -16,11 +16,11 @@ const PLUGIN_FIXTURE: &[u8] = include_bytes!(concat!(
     "/plugins/fixture/dist/fixture.wasm"
 ));
 
-/// Keeps the test plugin's file and installs it as `alias`, with a store of
-/// `storage_bytes` at most.
+/// Keeps the test plugin's file and installs it with display `name`, with a
+/// store of `storage_bytes` at most.
 async fn plugin_installation(
     database: &Database,
-    alias: &str,
+    name: &str,
     storage_bytes: u64,
 ) -> planrs::ports::plugins::Installation {
     use planrs::ports::plugins::PluginRepository;
@@ -33,7 +33,7 @@ async fn plugin_installation(
     let now = Utc::now();
     let installation = planrs::ports::plugins::Installation {
         id: uuid::Uuid::now_v7(),
-        alias: alias.to_owned(),
+        name: name.to_owned(),
         index_id: None,
         plugin_id: inspected.manifest.plugin.id.clone(),
         version: inspected.manifest.plugin.version.clone(),
@@ -224,8 +224,9 @@ async fn plugin_logs_are_trimmed_by_age_and_by_count() {
     .await;
 }
 
-// FR-PLUGIN-005, FR-PLUGIN-014, FR-PLUGIN-017, FR-PLUGIN-018: an alias is
-// one installation's; a change raises the revision; removing an
+// FR-PLUGIN-005, FR-PLUGIN-017, FR-PLUGIN-018, FR-PLUGIN-101, FR-PLUGIN-102:
+// multiple installations may share a display name; renaming keeps id and
+// revision unchanged; runtime changes raise the revision; removing an
 // installation removes its secrets, store, and log; a file nothing uses is
 // deleted, and an index removed keeps what was installed from it.
 #[tokio::test]
@@ -248,26 +249,39 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             repository.add_index(&index).await,
             Err(RepositoryError::PluginIndexTaken)
         ));
-        let mut installation = plugin_installation(&database, "fixture", 1024).await;
+        let installation = plugin_installation(&database, "Fixture", 1024).await;
         sqlx::query("UPDATE plugin_installations SET index_id = $2 WHERE id = $1")
             .bind(installation.id)
             .bind(index.id)
             .execute(&database.pool)
             .await
             .unwrap();
-        installation.id = uuid::Uuid::now_v7();
-        assert!(matches!(
-            repository.create_installation(&installation, &[]).await,
-            Err(RepositoryError::PluginAliasTaken)
-        ));
+        // Multiple installations may share the same human-readable display name (FR-PLUGIN-101).
+        let mut duplicate = installation.clone();
+        duplicate.id = uuid::Uuid::now_v7();
+        repository
+            .create_installation(&duplicate, &[])
+            .await
+            .unwrap();
+        assert!(repository.delete_installation(duplicate.id).await.unwrap());
+
         let installation = repository
-            .get_installation_by_alias("fixture")
+            .get_installation(installation.id)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(installation.index_id, Some(index.id));
 
-        let mut changed = installation.clone();
+        // FR-PLUGIN-102: renaming updates display name without bumping revision.
+        let renamed = repository
+            .rename_installation(installation.id, "Office Fixture")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed.name, "Office Fixture");
+        assert_eq!(renamed.revision, installation.revision);
+
+        let mut changed = renamed.clone();
         changed.settings.insert("level".to_owned(), json!(4));
         let saved = repository
             .update_installation(&changed, &[("token".to_owned(), None)])
@@ -279,7 +293,7 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
         assert!(saved.secret_keys.is_empty());
 
         // FR-PLUGIN-084: in-place upgrade updates version/manifest/artifact
-        // while keeping alias and pinned developer public key.
+        // while keeping id, display name, and pinned developer public key.
         let mut upgraded_in = saved.clone();
         upgraded_in.version = "0.2.0".to_owned();
         upgraded_in.manifest.plugin.version = "0.2.0".to_owned();
@@ -288,6 +302,7 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(upgraded.name, "Office Fixture");
         assert_eq!(upgraded.version, "0.2.0");
         assert_eq!(upgraded.public_key, installation.public_key);
         assert_eq!(upgraded.revision, installation.revision + 2);
@@ -310,13 +325,13 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
                 .unwrap()
         );
         let state = repository
-            .revision_and_state("fixture")
+            .revision_and_state(installation.id)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(
-            (state.revision, state.enabled),
-            (installation.revision + 3, false)
+            (state.revision, state.enabled, state.name.as_str()),
+            (installation.revision + 3, false, "Office Fixture")
         );
 
         assert!(repository.delete_index(index.id).await.unwrap());
@@ -422,7 +437,7 @@ async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
 
         // Record emitted trigger telemetry without bumping installation revision.
         let before_rev = repository
-            .revision_and_state("bg_pg")
+            .revision_and_state(installation.id)
             .await
             .unwrap()
             .unwrap()
@@ -432,7 +447,7 @@ async fn plugin_background_leases_enforce_single_owner_and_cascade_on_delete() {
             .await
             .unwrap();
         let after_rev = repository
-            .revision_and_state("bg_pg")
+            .revision_and_state(installation.id)
             .await
             .unwrap()
             .unwrap()

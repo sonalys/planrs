@@ -383,10 +383,15 @@ function sampleValues(): ExpressionValues {
   }
 }
 
+const SLACK_ID = '0190f5c2-0000-7000-8000-000000000601'
+const WEATHER_ID = '0190f5c2-0000-7000-8000-000000000602'
+const STATUS_ID = '0190f5c2-0000-7000-8000-000000000603'
+const HC_ID = '0190f5c2-0000-7000-8000-000000000604'
+
 const SAMPLE_CATALOG: PluginCatalog = {
   plugins: [
     {
-      alias: 'slack',
+      id: SLACK_ID,
       name: 'Slack',
       functions: [
         {
@@ -418,7 +423,7 @@ const SAMPLE_CATALOG: PluginCatalog = {
       triggers: [],
     },
     {
-      alias: 'weather',
+      id: WEATHER_ID,
       name: 'Weather',
       functions: [
         {
@@ -1370,7 +1375,12 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
       pingCall.nodeId,
       (n) =>
         n.kind === 'call'
-          ? { ...n, pluginAlias: 'slack', functionName: 'ping', as: 'ignored' }
+          ? {
+              ...n,
+              pluginInstallationId: SLACK_ID,
+              functionName: 'ping',
+              as: 'ignored',
+            }
           : n,
       values,
       SAMPLE_CATALOG,
@@ -1433,15 +1443,15 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
       SAMPLE_CATALOG,
     )
     expect(schedSteps.map((s) => s.id)).toContain(
-      'plugin_query:weather.current.summary',
+      `plugin_query:${WEATHER_ID}.current.summary`,
     )
     expect(schedSteps.map((s) => s.id)).not.toContain(
-      'plugin_query:weather.current.temperature',
+      `plugin_query:${WEATHER_ID}.current.temperature`,
     )
 
-    // Splicing `weather.current.summary` wires `#Status -> weather.current.summary (arg:0) -> Set #Title`!
+    // Splicing `Weather.current.summary` wires `#Status -> Weather.current.summary (arg:0) -> Set #Title`!
     const summaryStep = must(
-      schedSteps.find((s) => s.id === 'plugin_query:weather.current.summary'),
+      schedSteps.find((s) => s.id === `plugin_query:${WEATHER_ID}.current.summary`),
     )
     const splicedPQ = must(
       insertStepOnEdge(
@@ -2111,7 +2121,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       plugins: [
         ...SAMPLE_CATALOG.plugins,
         {
-          alias: 'status',
+          id: STATUS_ID,
           name: 'Status',
           functions: [
             {
@@ -2251,7 +2261,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
               ...n,
               config: {
                 kind: 'plugin_query',
-                pluginAlias: 'weather',
+                pluginInstallationId: WEATHER_ID,
                 functionName: 'current',
                 args: [{ kind: 'empty' }],
               },
@@ -2281,7 +2291,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
               ...n,
               config: {
                 kind: 'plugin_query',
-                pluginAlias: 'status',
+                pluginInstallationId: STATUS_ID,
                 functionName: 'ok',
                 args: [],
               },
@@ -2348,7 +2358,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
               ...n,
               config: {
                 kind: 'plugin_query',
-                pluginAlias: 'status',
+                pluginInstallationId: STATUS_ID,
                 functionName: 'ok',
                 args: [],
               },
@@ -2437,7 +2447,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         n.kind === 'call'
           ? {
               ...n,
-              pluginAlias: 'slack',
+              pluginInstallationId: SLACK_ID,
               functionName: 'post',
               args: [{ kind: 'empty' }, { kind: 'empty' }],
               as: 'msg',
@@ -2680,7 +2690,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       strDrops.some(
         (s) =>
           s.kind === 'plugin_query' &&
-          s.pluginAlias === 'weather' &&
+          s.pluginInstallationId === WEATHER_ID &&
           s.functionName === 'current',
       ),
     ).toBe(true)
@@ -3270,7 +3280,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     const customCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: WEATHER_ID,
           name: 'Weather',
           functions: [
             {
@@ -3491,7 +3501,7 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         catalog: customCatalog,
         transformConfig: {
           kind: 'plugin_query',
-          pluginAlias: 'weather',
+          pluginInstallationId: WEATHER_ID,
           functionName: 'connect',
           args: [{ kind: 'empty' }, { kind: 'empty' }, { kind: 'empty' }],
         },
@@ -4831,7 +4841,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
   const weatherCatalog: PluginCatalog = {
     plugins: [
       {
-        alias: 'weather',
+        id: WEATHER_ID,
         name: 'Weather',
         functions: [
           {
@@ -4891,7 +4901,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const pqStep = boolSteps.find(
       (s) =>
         s.kind === 'plugin_query' &&
-        s.pluginAlias === 'weather' &&
+        s.pluginInstallationId === WEATHER_ID &&
         s.functionName === 'current',
     )
     expect(pqStep).toBeDefined()
@@ -5860,7 +5870,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const weatherCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'weather',
+          id: WEATHER_ID,
           name: 'Weather',
           functions: [
             {
@@ -6053,7 +6063,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         afterNodeId: 'n1',
         transformConfig: {
           kind: 'plugin_query',
-          pluginAlias: 'weather',
+          pluginInstallationId: WEATHER_ID,
           functionName: 'current',
           args: [{ kind: 'literal', valueType: 'string', value: 'Berlin' }],
           field: 'temp',
@@ -7091,7 +7101,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const hcCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'healthcheck',
+          id: HC_ID,
           name: 'Healthcheck Monitor',
           functions: [
             {
@@ -7119,7 +7129,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
           ],
         },
         {
-          alias: 'slack',
+          id: SLACK_ID,
           name: 'Slack',
           functions: [
             {
@@ -7146,7 +7156,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
               events: [
                 {
                   kind: 'plugin_trigger',
-                  pluginAlias: 'healthcheck',
+                  pluginInstallationId: HC_ID,
                   triggerName: 'health_changed',
                 },
               ],
@@ -7255,7 +7265,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const hcCatalog: PluginCatalog = {
       plugins: [
         {
-          alias: 'healthcheck',
+          id: HC_ID,
           name: 'Healthcheck Monitor',
           functions: [
             {
@@ -7296,7 +7306,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     let g = createEmptyFlowGraph('param-trig', 'rules')
     const addedTrig = must(
       addNode(g, 'trigger', {
-        pluginAlias: 'healthcheck',
+        pluginInstallationId: HC_ID,
         triggerName: 'health_changed',
         values,
         catalog: hcCatalog,
@@ -7307,7 +7317,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const trigNode = g.nodes[trigId]
     expect(trigNode.kind === 'trigger' && trigNode.events[0]).toEqual({
       kind: 'plugin_trigger',
-      pluginAlias: 'healthcheck',
+      pluginInstallationId: HC_ID,
       triggerName: 'health_changed',
       args: [{ kind: 'empty' }],
     })
@@ -7348,7 +7358,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
 
     const pqRes = must(
       addNode(clockRes.graph, 'plugin_query', {
-        pluginAlias: 'healthcheck',
+        pluginInstallationId: HC_ID,
         functionName: 'check_now',
         values,
         catalog: hcCatalog,
@@ -7459,7 +7469,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const trigDrop = dropSteps.find(
       (s) =>
         s.kind === 'trigger' &&
-        s.pluginAlias === 'healthcheck' &&
+        s.pluginInstallationId === HC_ID &&
         s.triggerName === 'health_changed',
     )
     expect(trigDrop).toBeDefined()

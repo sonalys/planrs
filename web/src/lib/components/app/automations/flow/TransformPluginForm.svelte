@@ -16,6 +16,7 @@
     flowTypeLabel,
     incomingBoolEdges,
     isTypeCompatible,
+    pluginDisplayName,
     type TransformConfig,
   } from '@/lib/models/automations/flowGraph'
   import FlowRefText from './FlowRefText.svelte'
@@ -61,8 +62,33 @@
   }: Props = $props()
 
   const uid = $props.id()
-  const activePlugin = $derived(queryPlugins.find((p) => p.alias === config.pluginAlias))
+  const activePlugin = $derived(queryPlugins.find((p) => p.id === config.pluginInstallationId))
   const activeFn = $derived(activePlugin?.queries.find((f) => f.name === config.functionName))
+  const missingPlugin = $derived(Boolean(config.pluginInstallationId && !activePlugin))
+  const queryPluginOptions = $derived.by(() => {
+    const nameCounts = new Map<string, number>()
+    for (const plugin of queryPlugins) {
+      nameCounts.set(plugin.name, (nameCounts.get(plugin.name) ?? 0) + 1)
+    }
+    return [
+      { value: '', label: 'Choose a plugin' },
+      ...(missingPlugin
+        ? [
+            {
+              value: config.pluginInstallationId,
+              label: `${pluginDisplayName(config.pluginInstallationId, catalog)} (unavailable)`,
+            },
+          ]
+        : []),
+      ...queryPlugins.map((plugin) => ({
+        value: plugin.id,
+        label:
+          (nameCounts.get(plugin.name) ?? 0) > 1
+            ? `${plugin.name} (${plugin.id.slice(0, 8)})`
+            : plugin.name,
+      })),
+    ]
+  })
   const queryNode = $derived(graph.nodes[nodeId])
   const showWhenSection = $derived(
     Boolean(queryNode && !queryNode.parentLoopId && graph.mode !== 'formula'),
@@ -74,28 +100,28 @@
       .map((edge) => ({
         edgeId: edge.id,
         fromNodeId: edge.fromNodeId,
-        label: edgeEndLabel(graph, values, graph.nodes[edge.fromNodeId]),
+        label: edgeEndLabel(graph, values, graph.nodes[edge.fromNodeId], catalog),
       }))
   })
 
-  function selectQueryPlugin(alias: string): void {
-    const plugin = queryPlugins.find((p) => p.alias === alias)
+  function selectQueryPlugin(installationId: string): void {
+    const plugin = queryPlugins.find((p) => p.id === installationId)
     const fn = plugin?.queries[0]
     onchange({
       kind: 'plugin_query',
-      pluginAlias: alias,
+      pluginInstallationId: installationId,
       functionName: fn?.name ?? '',
       args: (fn?.params ?? []).map(() => ({ kind: 'empty' as const })),
       field: undefined,
     })
   }
 
-  function selectQueryFunction(alias: string, fnName: string): void {
-    const plugin = queryPlugins.find((p) => p.alias === alias)
+  function selectQueryFunction(installationId: string, fnName: string): void {
+    const plugin = queryPlugins.find((p) => p.id === installationId)
     const fn = plugin?.queries.find((f) => f.name === fnName)
     onchange({
       kind: 'plugin_query',
-      pluginAlias: alias,
+      pluginInstallationId: installationId,
       functionName: fnName,
       args: (fn?.params ?? []).map(() => ({ kind: 'empty' as const })),
       field: undefined,
@@ -139,7 +165,7 @@
   </div>
 {/if}
 
-{#if queryPlugins.length === 0}
+{#if queryPlugins.length === 0 && !missingPlugin}
   <p class="muted small" style="margin: 0;">
     No installed plugins expose queries yet. Install a plugin or switch to Expression.
   </p>
@@ -150,16 +176,15 @@
       id={`${uid}-pq-plugin`}
       ariaLabel="Plugin"
       {disabled}
-      value={config.pluginAlias}
-      options={[
-        { value: '', label: 'Choose a plugin' },
-        ...queryPlugins.map((plugin) => ({
-          value: plugin.alias,
-          label: `${plugin.name} (${plugin.alias})`,
-        })),
-      ]}
+      value={config.pluginInstallationId}
+      options={queryPluginOptions}
       onchange={(v) => selectQueryPlugin(v)}
     />
+    {#if missingPlugin}
+      <p class="muted small" style="margin: 0;">
+        This plugin is not installed or is turned off.
+      </p>
+    {/if}
   </div>
 
   {#if activePlugin}
@@ -174,7 +199,7 @@
           value: fn.name,
           label: fn.about ? `${fn.name} — ${fn.about}` : fn.name,
         }))}
-        onchange={(v) => selectQueryFunction(activePlugin.alias, v)}
+        onchange={(v) => selectQueryFunction(activePlugin.id, v)}
       />
       {#if activeFn?.about}
         <span class="muted small">{activeFn.about}</span>

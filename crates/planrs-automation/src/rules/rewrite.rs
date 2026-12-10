@@ -94,6 +94,9 @@ pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
         };
         labels.insert(name.clone(), label);
     }
+    labels.extend(crate::dsl::document::catalog_labels(
+        &crate::plugins::catalog(),
+    ));
     labels
 }
 

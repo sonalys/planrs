@@ -1104,6 +1104,11 @@
   white-space: nowrap;
 }
 
+.expression-text .expression-chip[data-missing='true'] {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
 .rich-text-content .user-mention {
   text-underline-offset: 2px;
   cursor: pointer;

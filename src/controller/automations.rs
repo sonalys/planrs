@@ -237,7 +237,7 @@ async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResul
 enum RunTrigger<'a> {
     Schedule,
     Plugin {
-        alias: &'a str,
+        installation_id: &'a str,
         trigger: &'a str,
         inputs_json: &'a str,
         payload: &'a Value,
@@ -332,7 +332,7 @@ async fn run_one_cancellable(
                             .await
                     }
                     RunTrigger::Plugin {
-                        alias,
+                        installation_id,
                         trigger,
                         inputs_json,
                         payload,
@@ -344,7 +344,7 @@ async fn run_one_cancellable(
                                 due.document_id,
                                 &due.automation_id,
                                 crate::ports::repository::PluginTriggerInvocation {
-                                    alias,
+                                    installation_id,
                                     trigger,
                                     inputs_json,
                                     payload,
@@ -372,12 +372,12 @@ async fn run_one_cancellable(
             return Some((run, stored));
         };
         // The run wrote nothing; the call is made with the document free.
-        let named = call.name();
+        let named = call.display_name(catalog);
         let Some(plugins) = &state.dependencies.plugins else {
             return Some((failed(format!("{named}: {PLUGINS_OFF}")), false));
         };
         let command = catalog
-            .function(&call.alias, &call.function)
+            .function(&call.installation_id, &call.function)
             .is_some_and(|function| function.kind == PluginFunctionKind::Command);
         if command {
             if commands
@@ -393,17 +393,22 @@ async fn run_one_cancellable(
             automation_id: Some(due.automation_id.clone()),
             document_id: Some(due.document_id.as_uuid()),
         };
-        let answer = tokio::select! {
-            biased;
-            () = wait_cancelled(&mut cancel) => {
-                return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+        let answer = match uuid::Uuid::parse_str(&call.installation_id) {
+            Ok(installation_uuid) => {
+                tokio::select! {
+                    biased;
+                    () = wait_cancelled(&mut cancel) => {
+                        return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
+                    }
+                    res = plugins.call(
+                        installation_uuid,
+                        &call.function,
+                        call.args.clone(),
+                        &call_ctx,
+                    ) => res,
+                }
             }
-            res = plugins.call(
-                &call.alias,
-                &call.function,
-                call.args.clone(),
-                &call_ctx,
-            ) => res,
+            Err(_) => Err("this plugin is not installed".to_owned()),
         };
         answers.insert(call, answer);
     }
@@ -547,13 +552,13 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
     ticked
 }
 
-/// Dispatches an emitted plugin trigger (`alias.trigger`) to every live
-/// document automation subscribed to `(alias, trigger, inputs_json)`
-/// (`FR-AUTO-277`, `FR-AUTO-280`).
+/// Dispatches an emitted plugin trigger (`<installation_id>.<trigger>`) to
+/// every live document automation subscribed to `(installation_id, trigger,
+/// inputs_json)` (`FR-AUTO-277`, `FR-AUTO-280`, `DR-0095`).
 #[cfg(test)]
 pub(super) async fn dispatch_plugin_trigger_now(
     state: &AppState,
-    alias: &str,
+    installation_id: &str,
     trigger: &str,
     inputs_json: &str,
     payload: &Value,
@@ -562,14 +567,19 @@ pub(super) async fn dispatch_plugin_trigger_now(
     let subscribed = match state
         .dependencies
         .document_repository
-        .list_plugin_triggered_automations(alias, trigger, inputs_json, MAX_TRIGGERED_AUTOMATIONS)
+        .list_plugin_triggered_automations(
+            installation_id,
+            trigger,
+            inputs_json,
+            MAX_TRIGGERED_AUTOMATIONS,
+        )
         .await
     {
         Ok(list) => list,
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
-                plugin = %alias,
+                installation_id = %installation_id,
                 trigger = %trigger,
                 "Failed to list plugin-triggered automations"
             );
@@ -591,7 +601,7 @@ pub(super) async fn dispatch_plugin_trigger_now(
                 state,
                 item,
                 RunTrigger::Plugin {
-                    alias,
+                    installation_id,
                     trigger,
                     inputs_json,
                     payload,
@@ -612,15 +622,16 @@ pub(super) async fn dispatch_plugin_trigger_now(
 
 async fn dispatch_plugin_trigger(
     state: Arc<AppState>,
-    alias: String,
+    installation_id: uuid::Uuid,
     event: EmittedTrigger,
     semaphore: Arc<Semaphore>,
 ) {
+    let installation_id_str = installation_id.to_string();
     let subscribed = match state
         .dependencies
         .document_repository
         .list_plugin_triggered_automations(
-            &alias,
+            &installation_id_str,
             &event.trigger,
             &event.inputs_json,
             MAX_TRIGGERED_AUTOMATIONS,
@@ -631,7 +642,7 @@ async fn dispatch_plugin_trigger(
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
-                plugin = %alias,
+                installation_id = %installation_id,
                 trigger = %event.trigger,
                 "Failed to list plugin-triggered automations"
             );
@@ -646,13 +657,13 @@ async fn dispatch_plugin_trigger(
     let payload = Arc::new(event.payload);
     let inputs_json = Arc::new(event.inputs_json);
     let trigger_name = Arc::new(event.trigger);
-    let alias = Arc::new(alias);
+    let installation_id_arc = Arc::new(installation_id_str);
     stream::iter(subscribed)
         .for_each_concurrent(CONCURRENT_RUNS, |item| {
             let state = Arc::clone(&state);
             let catalog = Arc::clone(&catalog);
             let semaphore = Arc::clone(&semaphore);
-            let alias = Arc::clone(&alias);
+            let installation_id_arc = Arc::clone(&installation_id_arc);
             let trigger_name = Arc::clone(&trigger_name);
             let inputs_json = Arc::clone(&inputs_json);
             let payload = Arc::clone(&payload);
@@ -660,7 +671,7 @@ async fn dispatch_plugin_trigger(
                 "automations.plugin_trigger_run",
                 document_id = %item.document_id,
                 automation = %item.automation_id,
-                plugin = %alias,
+                installation_id = %installation_id_arc,
                 trigger = %trigger_name,
             );
             async move {
@@ -671,7 +682,7 @@ async fn dispatch_plugin_trigger(
                     &state,
                     item,
                     RunTrigger::Plugin {
-                        alias: alias.as_str(),
+                        installation_id: installation_id_arc.as_str(),
                         trigger: trigger_name.as_str(),
                         inputs_json: inputs_json.as_str(),
                         payload: payload.as_ref(),
@@ -690,31 +701,35 @@ async fn dispatch_plugin_trigger(
 }
 
 struct ChannelTriggerDispatcher {
-    tx: mpsc::Sender<(String, EmittedTrigger)>,
+    tx: mpsc::Sender<(uuid::Uuid, EmittedTrigger)>,
     document_repository: Arc<dyn crate::ports::repository::DocumentRepository>,
 }
 
 #[async_trait::async_trait]
 impl TriggerDispatcher for ChannelTriggerDispatcher {
-    async fn dispatch(&self, alias: String, event: EmittedTrigger) {
-        if self.tx.send((alias, event)).await.is_err() {
+    async fn dispatch(&self, installation_id: uuid::Uuid, event: EmittedTrigger) {
+        if self.tx.send((installation_id, event)).await.is_err() {
             tracing::debug!(
                 "Dropped plugin trigger event because the automation scheduler stopped"
             );
         }
     }
 
-    async fn subscriptions(&self, alias: &str) -> Vec<planrs_plugins::TriggerSubscription> {
+    async fn subscriptions(
+        &self,
+        installation_id: uuid::Uuid,
+    ) -> Vec<planrs_plugins::TriggerSubscription> {
+        let installation_id_str = installation_id.to_string();
         match self
             .document_repository
-            .list_plugin_trigger_subscriptions(alias)
+            .list_plugin_trigger_subscriptions(&installation_id_str)
             .await
         {
             Ok(list) => list,
             Err(error) => {
                 tracing::warn!(
                     error = &error as &dyn std::error::Error,
-                    plugin = alias,
+                    installation_id = %installation_id,
                     "Failed to list active plugin trigger subscriptions"
                 );
                 Vec::new()
@@ -756,7 +771,7 @@ impl AutomationScheduler {
 /// `FR-AUTO-277`).
 pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> AutomationScheduler {
     let (trigger_tx, mut trigger_rx) =
-        mpsc::channel::<(String, EmittedTrigger)>(TRIGGER_QUEUE_CAPACITY);
+        mpsc::channel::<(uuid::Uuid, EmittedTrigger)>(TRIGGER_QUEUE_CAPACITY);
     let background = state.dependencies.plugins.clone().map(|plugins| {
         PluginBackgroundSupervisor::spawn(
             plugins,
@@ -847,11 +862,14 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                 received = trigger_rx.recv(), if trigger_channel_open => {
                     while active_runs.try_join_next().is_some() {}
                     match received {
-                        Some((alias, event)) => {
+                        Some((installation_id, event)) => {
                             let state = Arc::clone(&state);
                             let semaphore = Arc::clone(&semaphore);
                             active_runs.spawn(dispatch_plugin_trigger(
-                                state, alias, event, semaphore,
+                                state,
+                                installation_id,
+                                event,
+                                semaphore,
                             ));
                         }
                         None => {
@@ -861,11 +879,14 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                 }
                 // Asked to stop, or the handle is gone: drain queued triggers and in-flight runs cleanly.
                 _ = stopped.changed() => {
-                    while let Ok((alias, event)) = trigger_rx.try_recv() {
+                    while let Ok((installation_id, event)) = trigger_rx.try_recv() {
                         let state = Arc::clone(&state);
                         let semaphore = Arc::clone(&semaphore);
                         active_runs.spawn(dispatch_plugin_trigger(
-                            state, alias, event, semaphore,
+                            state,
+                            installation_id,
+                            event,
+                            semaphore,
                         ));
                     }
                     while active_runs.join_next().await.is_some() {}

@@ -137,7 +137,7 @@ function serializeNodeData(node: FlowNode): Record<string, unknown> {
       }
     case 'call':
       return {
-        pluginAlias: node.pluginAlias,
+        pluginInstallationId: node.pluginInstallationId,
         functionName: node.functionName,
         args: node.args,
         as: node.as,
@@ -347,7 +347,10 @@ function deserializeNode(entry: StoredFlowNode): FlowNode | null {
         ...base,
         category: 'plugin',
         kind: 'call',
-        pluginAlias: typeof d.pluginAlias === 'string' ? d.pluginAlias : '',
+        pluginInstallationId:
+          typeof d.pluginInstallationId === 'string'
+            ? d.pluginInstallationId
+            : '',
         functionName: typeof d.functionName === 'string' ? d.functionName : '',
         args: Array.isArray(d.args) ? (d.args as SlotValue[]) : [],
         as: typeof d.as === 'string' ? d.as : '',

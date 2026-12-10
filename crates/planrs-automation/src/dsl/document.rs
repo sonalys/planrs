@@ -39,9 +39,10 @@ use std::ops::Range;
 
 use planrs_richtext::expression::{Expression, ItemField, Of, ValueAt, ValueNode, is_field_name};
 
-use super::scan::{Edge, column_chip, value_chip};
+use super::scan::{Edge, column_chip, plugin_chip, value_chip};
 use super::tokens::is_name_char;
 use crate::dsl::Diagnostic;
+use crate::plugins::PluginCatalog;
 
 mod generate;
 mod import;
@@ -150,6 +151,32 @@ pub fn column_name(id: &str) -> String {
     format!("v_col_{}", underscored(id))
 }
 
+/// DR-0095's generated Rhai name of a plugin installation by its immutable UUID.
+#[must_use]
+pub fn plugin_name(id: &str) -> String {
+    format!("v_plugin_{}", underscored(id))
+}
+
+/// Display labels (`v_plugin_<uuid>` -> current display `name`) derived from
+/// `catalog` (`DR-0095`).
+#[must_use]
+pub fn catalog_labels(catalog: &PluginCatalog) -> Labels {
+    catalog
+        .plugins
+        .iter()
+        .map(|plugin| (plugin_name(&plugin.id), plugin.name.clone()))
+        .collect()
+}
+
+/// Combines `catalog`'s live plugin display names with explicit `labels`
+/// (explicit labels take precedence if present).
+#[must_use]
+pub fn with_catalog_labels(labels: &Labels, catalog: &PluginCatalog) -> Labels {
+    let mut merged = catalog_labels(catalog);
+    merged.extend(labels.iter().map(|(k, v)| (k.clone(), v.clone())));
+    merged
+}
+
 /// Whether `name` can be a For each's item name in the Rhai generation
 /// writes and import reads: an ASCII name the scanner reads as one
 /// (`[A-Za-z_][A-Za-z0-9_]*`), at most 64 bytes, as a field's name. Any
@@ -179,6 +206,7 @@ pub enum NodeKind {
     Value,
     Column,
     User,
+    Plugin,
     Item,
 }
 
@@ -198,6 +226,7 @@ enum Expect {
     Value(Option<Of>),
     Column,
     User,
+    Plugin,
     /// The item's name (its UTF-16 length), a `.`, and the field.
     Item {
         name: usize,
@@ -306,9 +335,10 @@ pub fn labelled(text: &str, labels: &Labels) -> String {
 }
 
 /// The lengths a generated name of ids may have: a cell's, a row's, a
-/// property's, a block's, and a column's. A block's field's name runs to
-/// the end of its word, so it is a word whole or nothing.
-const GENERATED_LENGTHS: [usize; 5] = [161, 120, 80, 79, 42];
+/// property's, a block's, a plugin's (`v_plugin_<uuid>`), and a column's.
+/// A block's field's name runs to the end of its word, so it is a word whole
+/// or nothing.
+const GENERATED_LENGTHS: [usize; 6] = [161, 120, 80, 79, 45, 42];
 
 /// The generated name `word` is or starts with, and how a missing one is
 /// told; none when it is no generated name and starts with none.
@@ -316,6 +346,8 @@ fn generated_prefix(word: &str) -> Option<(&str, &'static str)> {
     let told = |name: &str| {
         if value_chip(name).is_some() {
             Some("a missing value")
+        } else if plugin_chip(name).is_some() {
+            Some("a missing plugin")
         } else if column_chip(name).is_some() {
             Some("a missing column")
         } else {

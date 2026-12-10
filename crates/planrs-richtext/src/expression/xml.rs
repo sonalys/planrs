@@ -114,7 +114,7 @@ enum Kind {
     Template,
     /// A template's `code`.
     Code,
-    /// A `value`, `column`, `user`, or `item`, which hold nothing.
+    /// A `value`, `column`, `user`, `plugin`, or `item`, which hold nothing.
     Leaf,
     /// An element the format does not list, or one where it does not
     /// allow it: only checked to be well-formed.
@@ -295,7 +295,7 @@ impl Reader<'_> {
                 built.open_code = Some(Vec::new());
                 Kind::Code
             }
-            (Kind::Root | Kind::Code, "value" | "column" | "user" | "item") => {
+            (Kind::Root | Kind::Code, "value" | "column" | "user" | "plugin" | "item") => {
                 if parent == Kind::Root && built.template.is_some() {
                     self.damaged = true;
                 }
@@ -334,6 +334,7 @@ impl Reader<'_> {
             "value" => value_node(attrs).map(Piece::Value),
             "column" => id_node(name, attrs).map(Piece::Column),
             "user" => id_node(name, attrs).map(Piece::User),
+            "plugin" => id_node(name, attrs).map(Piece::Plugin),
             "item" => item_node(attrs).map(Piece::Item),
             _ => Err(Bad::Wrong),
         };
@@ -412,6 +413,7 @@ fn write_pieces(out: &mut String, pieces: &[Piece]) {
             Piece::Value(value) => write_value(out, value),
             Piece::Column(id) => write_leaf(out, "column", &[("id", id)]),
             Piece::User(id) => write_leaf(out, "user", &[("id", id)]),
+            Piece::Plugin(id) => write_leaf(out, "plugin", &[("id", id)]),
             Piece::Item(item) => write_item(out, item),
         }
     }

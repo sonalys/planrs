@@ -99,6 +99,10 @@ function userTag(id: string): string {
   return leafTag('user', { id })
 }
 
+export function pluginTag(id: string): string {
+  return leafTag('plugin', { id })
+}
+
 function itemTag(opts: {
   column?: string
   field?: string
@@ -349,10 +353,10 @@ function compileTriggerEvent(
   if (event.kind === 'expr') return unwrapExpressionInner(event.xml)
   if (event.kind === 'schedule') return compileScheduleEvent(event.schedule)
   if (event.kind === 'plugin_trigger') {
-    const alias = event.pluginAlias.trim()
+    const id = event.pluginInstallationId.trim()
     const name = event.triggerName.trim()
-    if (!alias || !name) return ''
-    const plugin = ctx?.catalog?.plugins.find((p) => p.alias === alias)
+    if (!id || !name) return ''
+    const plugin = ctx?.catalog?.plugins.find((p) => p.id === id)
     const trigger = plugin?.triggers.find((t) => t.name === name)
     let maxWiredArg = -1
     if (ctx && triggerNodeId) {
@@ -365,8 +369,9 @@ function compileTriggerEvent(
     const argCount = trigger
       ? trigger.params.length
       : Math.max(event.args?.length ?? 0, maxWiredArg + 1)
+    const target = `${pluginTag(id)}.${escapeXmlText(name)}`
     if (argCount === 0) {
-      return escapeXmlText(`${alias}.${name}`)
+      return target
     }
     const slotCtx: CompileCtx = ctx
       ? { ...ctx, visited: new Set() }
@@ -396,11 +401,11 @@ function compileTriggerEvent(
       const compiled = compileSlotInner(slot, slotCtx)
       if (!compiled) {
         // Keep unparameterized so Rust header validator reports the missing argument(s).
-        return escapeXmlText(`${alias}.${name}`)
+        return target
       }
       renderedArgs.push(compiled)
     }
-    return `${escapeXmlText(`${alias}.${name}`)}(${renderedArgs.join(', ')})`
+    return `${target}(${renderedArgs.join(', ')})`
   }
   let out = valueTag(event.attrs)
   if (event.column) out += `.${columnTag(event.column)}`
@@ -1031,10 +1036,9 @@ function compileTransformNodeInner(
       return `if ${condXml} { ${thenXml} } else { ${elseXml} }`
     }
     case 'plugin_query': {
-      if (!config.pluginAlias || !config.functionName) return ''
-      const plugin = ctx.catalog?.plugins.find(
-        (p) => p.alias === config.pluginAlias,
-      )
+      const id = config.pluginInstallationId.trim()
+      if (!id || !config.functionName) return ''
+      const plugin = ctx.catalog?.plugins.find((p) => p.id === id)
       const fn = plugin?.functions.find(
         (f) => f.name === config.functionName && f.kind === 'query',
       )
@@ -1054,7 +1058,7 @@ function compileTransformNodeInner(
         if (!compiled) return ''
         renderedArgs.push(compiled)
       }
-      const call = `${escapeXmlText(config.pluginAlias)}.${escapeXmlText(config.functionName)}(${renderedArgs.join(', ')})`
+      const call = `${pluginTag(id)}.${escapeXmlText(config.functionName)}(${renderedArgs.join(', ')})`
       return config.field ? `${call}.${escapeXmlText(config.field)}` : call
     }
   }

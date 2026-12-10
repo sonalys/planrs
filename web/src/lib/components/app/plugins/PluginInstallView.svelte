@@ -41,9 +41,8 @@
     type UpdateInspection,
   } from '@/lib/api/plugins'
   import {
-    ALIAS_PATTERN,
+    MAX_PLUGIN_NAME_CHARS,
     type SaveOutcome,
-    aliasFor,
     capabilityLabel,
     grantFromUrl,
     grantLabel,
@@ -57,6 +56,7 @@
     sameGrant,
     settingsPayload,
     upgradePlugin,
+    validatePluginName,
   } from '@/lib/app/plugins/plugins.svelte'
   import { positionFloatingPanel } from '@/lib/utils/floatingPanel'
   import { formatBytes } from '@/lib/utils/format'
@@ -123,8 +123,6 @@
     online?: boolean
     /** Whether the server can store secrets (FR-PLUGIN-032). */
     secretKey: boolean
-    /** Aliases other installations have. */
-    takenAliases: readonly string[]
     /** Renders an inline back button only when no outer Settings back button is wired. */
     showBackButton?: boolean
     backLabel?: string
@@ -137,7 +135,6 @@
     target,
     online = true,
     secretKey,
-    takenAliases,
     showBackButton = true,
     backLabel,
     onSelectVersion,
@@ -300,7 +297,8 @@
           : 'accent',
   )
 
-  let alias = $state('')
+  let displayName = $state('')
+  let nameInput = $state<HTMLInputElement | null>(null)
   let enabled = $state(true)
   let expectedPublicKey = $state('')
   let acknowledgeBreaking = $state(false)
@@ -360,7 +358,7 @@
 
   function snapshot(): string {
     return JSON.stringify({
-      alias,
+      displayName,
       enabled,
       expectedPublicKey,
       acknowledgeBreaking,
@@ -412,7 +410,7 @@
             ? askedLimits.background_events_per_minute
             : current.limits.background_events_per_minute,
       }
-      alias = current.alias
+      displayName = current.name
       enabled = current.enabled
     } else {
       granted = asked.map(() => true)
@@ -425,7 +423,8 @@
         background_requests_per_minute: askedLimits.background_requests_per_minute,
         background_events_per_minute: askedLimits.background_events_per_minute,
       }
-      alias = target.kind === 'install' ? aliasFor(target.plugin.id, takenAliases) : ''
+      displayName =
+        manifest?.plugin.name ?? (target.kind === 'install' ? target.plugin.name : '')
     }
     acknowledgeBreaking = false
     expectedPublicKey = ''
@@ -433,13 +432,19 @@
     ready = true
   }
 
+  function syncNameValidity(input?: HTMLInputElement | null): void {
+    const targetInput = input ?? nameInput
+    if (!targetInput) return
+    targetInput.setCustomValidity(validatePluginName(displayName) ?? '')
+  }
+
   /**
-   * Move focus to the Alias input on install, or to the heading on update
+   * Move focus to the Display name input on install, or to the heading on update
    * so breaking-change alerts are read before jumping down (`forms` guide).
    */
   function focusInitialTarget(): void {
     if (installing) {
-      form?.querySelector<HTMLElement>('input[name="alias"]')?.focus()
+      form?.querySelector<HTMLElement>('input[name="name"]')?.focus()
     } else {
       headingEl?.focus()
     }
@@ -623,7 +628,7 @@
       const key = field.replace(/^(settings|secrets)\./, '')
       if (keys.has(key)) settingsProblems[key] = message
       else if (
-        field === 'alias' ||
+        field === 'name' ||
         field === 'expected_public_key' ||
         field === 'acknowledge_breaking' ||
         field.startsWith('limits.')
@@ -638,7 +643,7 @@
 
   /** Whether the server's problem at `field` is about the control named `name`. */
   function problemAt(field: string, name: string): boolean {
-    if (name === 'alias' || name === 'expected_public_key' || name === 'acknowledge_breaking') {
+    if (name === 'name' || name === 'expected_public_key' || name === 'acknowledge_breaking') {
       return field === name
     }
     if (name.startsWith('setting:')) {
@@ -747,6 +752,7 @@
       form.querySelector<HTMLElement>('[name="expected_public_key"]')?.focus()
       return
     }
+    if (installing) syncNameValidity()
     if (!limitsOpen && hasInvalidHiddenLimit()) {
       limitsOpen = true
       await tick()
@@ -764,7 +770,7 @@
         index_id: target.indexId,
         plugin_id: target.plugin.id,
         version: target.version,
-        alias: alias.trim(),
+        name: displayName.trim(),
         ...(trimmedExpected ? { expected_public_key: trimmedExpected } : {}),
         settings: settingsPayload(settings, values),
         secrets,
@@ -1014,8 +1020,8 @@
             </div>
 
             <div class="detail-meta-line muted small">
-              {#if target.kind === 'update'}
-                <code class="detail-alias">{target.installation.alias}</code>
+              {#if target.kind === 'update' && target.installation.name !== target.installation.plugin_name}
+                <span>{target.installation.plugin_name}</span>
                 <span class="meta-dot" aria-hidden="true">·</span>
               {/if}
               <code class="detail-plugin-id">{pluginId}</code>
@@ -1201,40 +1207,37 @@
           </div>
 
           {#if installing}
-            <div class="inline-field alias-field">
-              <label for={`${uid}-alias`}>
-                Alias <span aria-hidden="true">*</span>
+            <div class="inline-field name-field">
+              <label for={`${uid}-name`}>
+                Display name <span aria-hidden="true">*</span>
               </label>
-              <span id={`${uid}-alias-help`} class="muted small">
-                How automations call it: <code>{alias || 'alias'}.function(args)</code>.
-                Lower-case letters, digits, and _, at most 32.
+              <span id={`${uid}-name-help`} class="muted small">
+                Shown in Settings and automations. You can rename it anytime without breaking
+                existing automations.
               </span>
               <input
-                id={`${uid}-alias`}
-                name="alias"
-                data-label="the alias"
-                data-hint="The alias starts with a lower-case letter, then lower-case letters, digits, or _, at most 32."
+                bind:this={nameInput}
+                id={`${uid}-name`}
+                name="name"
+                data-label="the display name"
                 required
-                pattern={ALIAS_PATTERN}
-                maxlength="32"
+                maxlength={MAX_PLUGIN_NAME_CHARS}
                 autocomplete="off"
-                autocapitalize="none"
-                autocorrect="off"
-                spellcheck="false"
-                bind:value={alias}
-                aria-invalid={fieldErrors.shown.alias || problemsByField.others.alias
+                bind:value={displayName}
+                oninput={(event) => syncNameValidity(event.currentTarget)}
+                aria-invalid={fieldErrors.shown.name || problemsByField.others.name
                   ? 'true'
                   : 'false'}
                 aria-describedby={[
-                  `${uid}-alias-help`,
-                  fieldErrors.shown.alias || problemsByField.others.alias
-                    ? `${uid}-alias-error`
+                  `${uid}-name-help`,
+                  fieldErrors.shown.name || problemsByField.others.name
+                    ? `${uid}-name-error`
                     : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
               />
-              {@render fieldError('alias', `${uid}-alias-error`, problemsByField.others.alias)}
+              {@render fieldError('name', `${uid}-name-error`, problemsByField.others.name)}
             </div>
           {/if}
 
@@ -1559,7 +1562,7 @@
               />
               <label for={`${uid}-ack-breaking`}>
                 I have reviewed these breaking changes and want to update
-                <code>{target.kind === 'update' ? target.installation.alias : ''}</code> to
+                <strong>{target.kind === 'update' ? target.installation.name : ''}</strong> to
                 v{target.kind === 'update' ? target.update.latest_version : ''}
               </label>
             </div>
@@ -1632,7 +1635,7 @@
 
   {#if ready && (triggers.length > 0 || functions.length > 0)}
     <PluginApiExplorer
-      alias={alias.trim() || 'alias'}
+      pluginName={displayName.trim() || pluginName}
       {triggers}
       {functions}
       backgroundAllowed={backgroundRequest ? backgroundAllowed : false}
@@ -1729,15 +1732,6 @@
     align-items: center;
     gap: 0.35rem;
     line-height: 1.4;
-  }
-
-  .detail-alias {
-    font-size: 0.78rem;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    font-weight: 500;
   }
 
   .detail-plugin-id {
@@ -2393,7 +2387,7 @@
     font-weight: 500;
   }
 
-  .alias-field {
+  .name-field {
     max-inline-size: 28rem;
   }
 
