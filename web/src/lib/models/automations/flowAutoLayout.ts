@@ -31,6 +31,7 @@ import {
 import {
   computeNodePorts,
   cubicBezierPath,
+  type EdgeDetourChannel,
   FLOW_GRID_SIZE,
   GATE_HEADER_HEIGHT,
   GATE_NODE_HEIGHT,
@@ -76,6 +77,8 @@ interface LaidOutEdge {
   d: string
   /** Midpoint on the curve for the inline `+` insert button or data wire badge. */
   mid: Point
+  /** Preferred side of `mid` for the hover type tooltip so it avoids nearby cards. */
+  tooltipPlacement?: 'above' | 'below'
   /** Derived display metadata for wire badges and per-type color tinting. */
   label?: string
   dataType?: string
@@ -286,6 +289,8 @@ export function computeFlowLayout(
   }
 
   // Route every explicit `FlowEdge` within `scopeId` between exact port coordinates (0px drift!)
+  const allNodeRects = Object.values(rects)
+  const usedDetourChannels: EdgeDetourChannel[] = []
   const laidEdges: LaidOutEdge[] = []
   for (const edge of graph.edges) {
     const fromRect = rects[edge.fromNodeId]
@@ -308,7 +313,15 @@ export function computeFlowLayout(
       x: r(toRect.x),
       y: r(toRect.y + (toPort?.offsetY ?? toRect.portY)),
     }
-    const { d, mid } = cubicBezierPath(from, to)
+    const obstacles = allNodeRects.filter(
+      (rect) => rect.id !== edge.fromNodeId && rect.id !== edge.toNodeId,
+    )
+    const { d, mid, tooltipPlacement } = cubicBezierPath(
+      from,
+      to,
+      obstacles,
+      usedDetourChannels,
+    )
     const meta = edgeDisplayMeta(edge, graph, values, catalog)
     laidEdges.push({
       edge,
@@ -318,6 +331,7 @@ export function computeFlowLayout(
       to,
       d,
       mid,
+      tooltipPlacement,
       ...meta,
     })
   }

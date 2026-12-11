@@ -399,6 +399,7 @@ export type MathOp =
 export interface MathOpSpec {
   id: MathOp
   label: string
+  shortLabel: string
   symbol: string
   about: string
   arity: 'unary' | 'binary' | 'ternary'
@@ -415,6 +416,7 @@ export type DateOp =
 export interface DateOpSpec {
   id: DateOp
   label: string
+  shortLabel?: string
   about: string
   takesAmount: boolean
   resultType: DslType
@@ -888,6 +890,11 @@ export type PortConnectionCheck =
  */
 export type FlowProblem = AutomationProblem & {
   incomplete?: boolean
+  /** Optional port ID(s) on `nodeId` directly responsible for this diagnostic (`FR-AUTO-295`). */
+  portId?: string
+  portIds?: readonly string[]
+  /** Port side (`'in'` by default) when `portId`/`portIds` is set (`FR-AUTO-295`). */
+  portSide?: 'in' | 'out'
 }
 
 /** One write site executed by a rule or helper function (DR-0078, FR-AUTO-198). */

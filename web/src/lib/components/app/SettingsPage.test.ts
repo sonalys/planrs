@@ -152,16 +152,64 @@ describe('SettingsPage', () => {
     )
   })
 
-  it('refreshes offline storage from the offline tab', async () => {
+  // FR-SYNC-045
+  it('refreshes offline storage and omits Rotate pages from Offline page rules', async () => {
     const user = userEvent.setup()
     const { onLoadOfflineStorage } = setup({
       settingsTab: 'offline',
-      offlineStorageRows: [],
+      offlineStorageRows: [
+        {
+          id: alice,
+          title: 'Rotated Page',
+          bytes: 512,
+          cached: true,
+          cachedAt: Date.now(),
+          policy: 'auto',
+          dirty: false,
+          isIndex: false,
+          isCurrent: false,
+        },
+      ],
     })
 
-    expect(screen.getByText('No pages cached offline yet.')).toBeVisible()
+    // Pages on Rotate (`auto`) are omitted from Offline page rules.
+    expect(screen.getByText('No custom page rules set yet.')).toBeVisible()
+    expect(screen.queryByText('Rotated Page')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(onLoadOfflineStorage).toHaveBeenCalledOnce()
+  })
+
+  // FR-SYNC-045
+  it('lists Always keep and Never cache pages while hiding Rotate pages', () => {
+    setup({
+      settingsTab: 'offline',
+      offlineStorageRows: [
+        {
+          id: alice,
+          title: 'Rotated Page',
+          bytes: 512,
+          cached: true,
+          cachedAt: Date.now(),
+          policy: 'auto',
+          dirty: false,
+          isIndex: false,
+          isCurrent: false,
+        },
+        {
+          id: bob,
+          title: 'Pinned Page',
+          bytes: 1024,
+          cached: true,
+          cachedAt: Date.now(),
+          policy: 'pinned',
+          dirty: false,
+          isIndex: false,
+          isCurrent: false,
+        },
+      ],
+    })
+    expect(screen.queryByText('Rotated Page')).toBeNull()
+    expect(screen.getByText('Pinned Page')).toBeVisible()
   })
 
   it('lists members and starts an edit from the members tab', async () => {
@@ -532,6 +580,7 @@ describe('SettingsPage', () => {
         limits: {
           memory_mib: 16,
           call_timeout_ms: 10000,
+          request_timeout_ms: 5000,
           requests_per_call: 2,
           storage_bytes: 16384,
           background_allowed: false,

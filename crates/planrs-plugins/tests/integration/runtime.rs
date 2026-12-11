@@ -5,11 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use planrs_plugins::{
-    CallOutcome, Limits, LoadError, LoadSpec, LoadStep, Loaded, LogLevel, LogSource, Runtime,
+    CallContext, CallOutcome, Grant, HttpFailure, HttpRequest, HttpResponse, Limits, LoadError,
+    LoadSpec, LoadStep, Loaded, LogLevel, LogSource, Runtime, Transport, TransportLimits,
     sha256_hex,
 };
 use serde_json::{Value, json};
@@ -796,4 +797,86 @@ async fn an_answer_larger_than_a_plugin_may_hand_over_fails_the_call_only() {
             .unwrap(),
         json!(42)
     );
+}
+
+// FR-PLUGIN-103
+#[tokio::test]
+async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
+    struct CaptureTimeoutTransport {
+        seen_timeout: Mutex<Option<Duration>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for CaptureTimeoutTransport {
+        async fn send(
+            &self,
+            _request: HttpRequest,
+            _grant: &Grant,
+            limits: &TransportLimits,
+        ) -> Result<HttpResponse, HttpFailure> {
+            *self.seen_timeout.lock().unwrap() = Some(limits.timeout);
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: b"ok".to_vec(),
+            })
+        }
+    }
+
+    // Clamping enforces both MIN and MAX across every sandbox parameter.
+    let low = Limits {
+        memory_mib: 0,
+        call_timeout_ms: 1,
+        request_timeout_ms: 5,
+        requests_per_call: 0,
+        storage_bytes: 0,
+        background_allowed: false,
+        background_requests_per_minute: 0,
+        background_events_per_minute: 0,
+    }
+    .clamped();
+    assert_eq!(low.memory_mib, Limits::MIN.memory_mib);
+    assert_eq!(low.call_timeout_ms, Limits::MIN.call_timeout_ms);
+    assert_eq!(low.request_timeout_ms, Limits::MIN.request_timeout_ms);
+
+    let high = Limits {
+        memory_mib: 9999,
+        call_timeout_ms: 999_999,
+        request_timeout_ms: 999_999,
+        requests_per_call: 999,
+        storage_bytes: 999_999_999,
+        background_allowed: true,
+        background_requests_per_minute: 9999,
+        background_events_per_minute: 9999,
+    }
+    .clamped();
+    assert_eq!(high, Limits::MAX);
+
+    // Foreground HTTP timeout is capped by request_timeout_ms even when call_timeout_ms is larger.
+    let runtime = Runtime::new().unwrap();
+    let loaded = fixture(
+        &runtime,
+        Limits {
+            call_timeout_ms: 10_000,
+            request_timeout_ms: 350,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let transport = Arc::new(CaptureTimeoutTransport {
+        seen_timeout: Mutex::new(None),
+    });
+    let outcome = loaded
+        .call(
+            "fetch",
+            vec![json!("https://api.example.com/slow")],
+            CallContext {
+                transport: transport.clone(),
+                storage: BTreeMap::new(),
+            },
+        )
+        .await;
+    assert_eq!(outcome.answer.unwrap(), json!(200));
+    let seen = transport.seen_timeout.lock().unwrap().unwrap();
+    assert_eq!(seen, Duration::from_millis(350));
 }

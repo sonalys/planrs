@@ -2862,6 +2862,31 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     const steep = cubicBezierPath({ x: 100, y: 0 }, { x: 120, y: 500 })
     expect(steep.d).toMatch(/ 102 500 L 120 500$/)
 
+    // 2b. Wires crossing intermediate cards route smoothly around them with
+    // unobstructed midpoints, distinct parallel lanes, and non-overlapping tooltip side (`FR-AUTO-292`).
+    const blockingCard = { x: 260, y: 40, width: 220, height: 140 }
+    const usedChannels: Array<{ minX: number; maxX: number; y: number }> = []
+    const routed1 = cubicBezierPath(
+      { x: 120, y: 120 },
+      { x: 640, y: 120 },
+      [blockingCard],
+      usedChannels,
+    )
+    const routed2 = cubicBezierPath(
+      { x: 120, y: 148 },
+      { x: 640, y: 148 },
+      [blockingCard],
+      usedChannels,
+    )
+    expect(routed1.d).toMatch(/ L 640 120$/)
+    expect(routed2.d).toMatch(/ L 640 148$/)
+    expect(routed1.mid.y).toBeGreaterThanOrEqual(
+      blockingCard.y + blockingCard.height + 24,
+    )
+    expect(routed2.mid.y).toBeGreaterThanOrEqual(routed1.mid.y + 20)
+    expect(routed1.tooltipPlacement).toBe('below')
+    expect(routed2.tooltipPlacement).toBe('below')
+
     // 3. Targeted red highlights on incompatible data wire (`#Status` text -> `Set #Total` float)
     const vTotal = must(
       spawnValueForPort(
@@ -5116,9 +5141,23 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
+    // FR-AUTO-293: Plugin Query exposes a single typed object `out` port;
+    // decompose fields via an explicit `Unpack Fields` (`object_extract`) block.
+    const unpackPq = must(
+      addNode(g, 'object_transform', { values, catalog: weatherCatalog }),
+    )
+    g = connectPorts(
+      unpackPq.graph,
+      pqId,
+      'out',
+      unpackPq.nodeId,
+      'source',
+      values,
+      weatherCatalog,
+    )
     g = connectPorts(
       g,
-      pqId,
+      unpackPq.nodeId,
       'field_out:summary',
       setAct.nodeId,
       'value',
@@ -5126,14 +5165,15 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       weatherCatalog,
     )
 
-    // FR-AUTO-269: connecting data from causal `PQ` into `Set` automatically
-    // wires `PQ.then -> Set.gate`. Disconnecting that explicit `When` wire
-    // proves FR-AUTO-267 still performs zero implicit data-wire execution propagation!
+    // FR-AUTO-269: connecting data from causal `PQ` through `Unpack Fields` into
+    // `Set` automatically wires `PQ.then -> Unpack.gate` and `Unpack.then -> Set.gate`.
+    // Disconnecting `Unpack.then -> Set.gate` proves FR-AUTO-267 still performs zero
+    // implicit data-wire execution propagation!
     const autoWhenEdge = must(
       g.edges.find(
         (e) =>
           e.kind === 'bool' &&
-          e.fromNodeId === pqId &&
+          e.fromNodeId === unpackPq.nodeId &&
           e.fromPortId === 'then' &&
           e.toNodeId === setAct.nodeId &&
           e.toPortId === 'gate',
@@ -5145,10 +5185,10 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         .actions,
     ).toEqual([])
 
-    // Re-wiring `PQ.then -> Set.gate` completes the explicit causality chain!
+    // Re-wiring `Unpack.then -> Set.gate` completes the explicit causality chain!
     g = connectPorts(
       withoutWhen,
-      pqId,
+      unpackPq.nodeId,
       'then',
       setAct.nodeId,
       'gate',
@@ -5167,6 +5207,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       expr: expect.stringContaining('&quot;Open&quot;'),
     })
     expect(compiled.draft.rules[0].actions.map((a) => a.kind)).toEqual([
+      'let',
       'let',
       'set',
     ])
@@ -7246,13 +7287,11 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       hcCatalog,
     )
 
-    // 1. Trigger node exposes `When` (`bool`) + `trigger` payload + typed record field ports
+    // 1. FR-AUTO-293: Trigger node exposes `When` (`bool`) + single `trigger` object payload port
     const trigPorts = computeNodePorts(g.nodes.n1, g, values, hcCatalog)
     expect(trigPorts.map((p) => `${p.id}:${p.kind}:${p.label}`)).toEqual([
       'out:bool:When',
       'payload:data:trigger',
-      'field_out:target:data:target',
-      'field_out:healthy:data:healthy',
     ])
 
     // 2. Plugin Calls & Queries are allowed on a plugin-triggered branch (FR-AUTO-133)
@@ -7264,32 +7303,55 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         .allowed,
     ).toBe(true)
 
-    // 3. Wiring `field_out:healthy` -> Condition `left` auto-wires `n1:out -> cond:gate`
+    // 3. Decomposing `payload` through `Unpack Fields` exposes typed fields and auto-wires `n1:out -> cond:gate`
+    const unpackTrig = must(
+      addNode(g, 'object_transform', { values, catalog: hcCatalog }),
+    )
+    g = connectPorts(
+      unpackTrig.graph,
+      'n1',
+      'payload',
+      unpackTrig.nodeId,
+      'source',
+      values,
+      hcCatalog,
+    )
     const cond1 = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
     g = connectPorts(
       cond1.graph,
-      'n1',
+      unpackTrig.nodeId,
       'field_out:healthy',
       cond1.nodeId,
       'left',
       values,
       hcCatalog,
     )
+    // Auto-wired causality chains `n1:out -> unpackTrig:gate` and `unpackTrig:then -> cond1:gate`
     expect(
       g.edges.some(
         (e) =>
           e.kind === 'bool' &&
           e.fromNodeId === 'n1' &&
           e.fromPortId === 'out' &&
+          e.toNodeId === unpackTrig.nodeId &&
+          e.toPortId === 'gate',
+      ),
+    ).toBe(true)
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === unpackTrig.nodeId &&
+          e.fromPortId === 'then' &&
           e.toNodeId === cond1.nodeId &&
           e.toPortId === 'gate',
       ),
     ).toBe(true)
 
-    // Data pills downstream of `n1` include `trigger`, `trigger.target`, `trigger.healthy`
+    // Data pills downstream of `n1` include `trigger` (single object pill per FR-AUTO-293)
     const downstreamPills = availableDataPills(g, cond1.nodeId, values, hcCatalog)
     expect(downstreamPills.map((p) => p.label)).toEqual(
-      expect.arrayContaining(['trigger', 'trigger.target', 'trigger.healthy']),
+      expect.arrayContaining(['trigger']),
     )
 
     // 4. FR-AUTO-279: Another trigger's branch CANNOT wire `n1`'s payload ports
@@ -7316,7 +7378,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     const crossCheck = canConnectPorts(
       otherCond.graph,
       'n1',
-      'field_out:healthy',
+      'payload',
       otherCond.nodeId,
       'left',
       values,
@@ -7407,8 +7469,6 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       'arg:0:in:data:target',
       'out:out:bool:When',
       'payload:out:data:trigger',
-      'field_out:target:out:data:target',
-      'field_out:healthy:out:data:healthy',
     ])
 
     // 2. Empty required input is flagged by live diagnostics
@@ -7578,10 +7638,22 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     ).toBe(true)
 
     // 6. Tidy layout places upstream Value to the left of the parameterized Trigger
+    const unpackTidy = must(
+      addNode(g, 'object_transform', { values, catalog: hcCatalog }),
+    )
+    g = connectPorts(
+      unpackTidy.graph,
+      trigId,
+      'payload',
+      unpackTidy.nodeId,
+      'source',
+      values,
+      hcCatalog,
+    )
     const cond = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
     g = connectPorts(
       cond.graph,
-      trigId,
+      unpackTidy.nodeId,
       'field_out:healthy',
       cond.nodeId,
       'left',
@@ -7760,9 +7832,22 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
       values,
       weatherCatalog,
     )
+    // Decompose `pq.out` via `Unpack Fields` (`FR-AUTO-293`)
+    const unpackSummary = must(
+      addNode(g, 'object_transform', { values, catalog: weatherCatalog }),
+    )
+    g = connectPorts(
+      unpackSummary.graph,
+      pq.nodeId,
+      'out',
+      unpackSummary.nodeId,
+      'source',
+      values,
+      weatherCatalog,
+    )
     g = connectPorts(
       g,
-      pq.nodeId,
+      unpackSummary.nodeId,
       'field_out:summary',
       c2.nodeId,
       'left',
@@ -7814,7 +7899,7 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     )
     g = connectPorts(
       g,
-      pq.nodeId,
+      unpackSummary.nodeId,
       'field_out:summary',
       setTitle.nodeId,
       'set',
@@ -7833,8 +7918,10 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     expect(JSON.stringify(rule.if[0])).not.toContain(andGate.nodeId)
     expect(rule.actions[0]?.kind).toBe('let')
     expect(rule.actions[0]?.trace?.node_id).toBe(pq.nodeId)
-    expect(rule.actions[1]?.kind).toBe('if')
-    expect(rule.actions[1]?.trace?.node_id).toBe(andGate.nodeId)
+    expect(rule.actions[1]?.kind).toBe('let')
+    expect(rule.actions[1]?.trace?.node_id).toBe(unpackSummary.nodeId)
+    expect(rule.actions[2]?.kind).toBe('if')
+    expect(rule.actions[2]?.trace?.node_id).toBe(andGate.nodeId)
 
     // Case 2 (multi-branch rule where outer `if` cannot lift into `rule.if`):
     // add an unguarded sibling write off `trigId`; `pureGuard` MUST remain an
@@ -7875,8 +7962,109 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
     if (guardIf?.kind === 'if') {
       expect(guardIf.actions[0]?.kind).toBe('let')
       expect(guardIf.actions[0]?.trace?.node_id).toBe(pq.nodeId)
-      expect(guardIf.actions[1]?.kind).toBe('if')
-      expect(guardIf.actions[1]?.trace?.node_id).toBe(andGate.nodeId)
+      expect(guardIf.actions[1]?.kind).toBe('let')
+      expect(guardIf.actions[1]?.trace?.node_id).toBe(unpackSummary.nodeId)
+      expect(guardIf.actions[2]?.kind).toBe('if')
+      expect(guardIf.actions[2]?.trace?.node_id).toBe(andGate.nodeId)
     }
+  })
+
+  // FR-AUTO-293, FR-AUTO-294, FR-AUTO-296
+  it('converts unwired Read Value to Trigger on When pull, suppresses draft plugin trigger errors, and formats readable math/date names', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('read-to-trigger', 'rules')
+    const rv = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    g = rv.graph
+    // Unwired Read Value exposes a `When` bool output port (`then`).
+    const ports = computeNodePorts(g.nodes[rv.nodeId], g, values)
+    expect(ports.find((p) => p.id === 'then')?.label).toBe('When')
+
+    // Connecting `When` output to a Condition converts the Read Value into a Trigger.
+    const cond = must(addNode(g, 'condition', { values }))
+    g = connectPorts(cond.graph, rv.nodeId, 'then', cond.nodeId, 'gate', values)
+    const converted = g.nodes[rv.nodeId]
+    expect(converted.kind).toBe('trigger')
+    if (converted.kind === 'trigger') {
+      expect(converted.events).toHaveLength(1)
+      expect(converted.events[0]?.kind).toBe('value_change')
+    }
+
+    // Human-readable math/date transform default labels (`FR-AUTO-296`).
+    const mulNode = must(
+      addNode(g, 'math', {
+        transformConfig: {
+          kind: 'math',
+          op: 'mul',
+          left: { kind: 'empty' },
+          right: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    expect(nodeSummary(mulNode.graph.nodes[mulNode.nodeId], values, mulNode.graph)).toBe('Multiply')
+    const dateNode = must(
+      addNode(mulNode.graph, 'date_calc', {
+        transformConfig: {
+          kind: 'date_calc',
+          op: 'add_days',
+          base: { kind: 'empty' },
+          amount: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    expect(nodeSummary(dateNode.graph.nodes[dateNode.nodeId], values, dateNode.graph)).toBe('Add days')
+
+    // Draft plugin trigger suppresses missing-argument error until confirmed (`FR-AUTO-293`).
+    const hcCatalog: PluginCatalog = {
+      plugins: [
+        {
+          id: '0190f5c2-0000-7000-8000-000000000599',
+          name: 'Healthcheck',
+          functions: [],
+          triggers: [
+            {
+              name: 'changed',
+              wit_name: 'changed',
+              about: 'Fires on health change',
+              params: [{ name: 'target', type: { type: 'url' } }],
+              payload: { type: 'record', fields: { ok: { type: 'boolean' } } },
+            },
+          ],
+        },
+      ],
+    }
+    const trigDraft = must(
+      addNode(createEmptyFlowGraph('draft-trig', 'rules'), 'trigger', {
+        events: [
+          {
+            kind: 'plugin_trigger',
+            pluginInstallationId: '0190f5c2-0000-7000-8000-000000000599',
+            triggerName: 'changed',
+            args: [{ kind: 'empty' }],
+          },
+        ],
+        values,
+        catalog: hcCatalog,
+      }),
+    )
+    const rawDraftProblems = graphProblems(trigDraft.graph, values, hcCatalog)
+    expect(
+      visibleFlowProblems(rawDraftProblems, {
+        isNew: false,
+        saveAttempted: false,
+        draftNodeIds: new Set([trigDraft.nodeId]),
+      }).filter((p) => p.nodeId === trigDraft.nodeId),
+    ).toEqual([])
+    expect(
+      rawDraftProblems.filter(
+        (p) => p.nodeId === trigDraft.nodeId && p.portId === 'arg:0',
+      ).length,
+    ).toBeGreaterThan(0)
   })
 })

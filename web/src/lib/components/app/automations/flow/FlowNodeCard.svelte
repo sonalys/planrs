@@ -17,7 +17,7 @@
     formatTraceDuration,
     type TraceStepStatus,
   } from '@/lib/models/automations/automations'
-  import { compactTypeLabel, flowTypeLabel, type NodePort } from '@/lib/models/automations/flowGraph'
+  import { compactTypeLabel, type NodePort } from '@/lib/models/automations/flowGraph'
   import {
     GATE_HEADER_HEIGHT,
     MAP_SUMMARY_HEIGHT,
@@ -158,7 +158,10 @@
     const parts = [`${kindLabel}: ${title}`]
     if (summary && summary !== title) parts.push(summary)
     if (outputTypeLabel) parts.push(`type ${outputTypeLabel}`)
-    if (errorCount > 0) parts.push(errorCount === 1 ? '1 error' : `${errorCount} errors`)
+    if (errorCount > 0) {
+      const countText = errorCount === 1 ? '1 error' : `${errorCount} errors`
+      parts.push(errorSummary ? `${countText}: ${errorSummary}` : countText)
+    }
     if (collisionText) parts.push(collisionText)
     else if (warningText) parts.push(warningText)
     if (remoteSelectors.length > 0) {
@@ -208,7 +211,7 @@
   $effect(() => () => cancelTouchHold())
 
   function handleCardPointerDown(event: PointerEvent): void {
-    if (!canEdit || !deletable || !ondelete) return
+    if (!canEdit || !deletable || !ondelete || traceActive) return
     if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
     const target = event.target as HTMLElement | null
     if (target?.closest('.flow-port, button, input, .flow-node-floating-actions')) return
@@ -354,7 +357,7 @@
       {:else if traceStatus === 'skipped'}
         <Icon name="clock" size={10} />
       {:else}
-        <Icon name="check" size={10} />
+        <Icon name="timer" size={10} />
       {/if}
       <span>
         {traceDurationUs !== null
@@ -393,7 +396,7 @@
     </div>
   {/if}
 
-  {#if canEdit && deletable && ondelete}
+  {#if canEdit && deletable && ondelete && !traceActive}
     <div class="flow-node-floating-actions">
       <div class="flow-node-floating-trail">
         <button
@@ -457,17 +460,12 @@
               {outputTypeLabel}
             </span>
           {/if}
-          {#if errorCount > 0}
-            <span
-              class="flow-status-badge error"
-              title={errorSummary || (errorCount === 1 ? '1 issue' : `${errorCount} issues`)}
-            >
-              <Icon name="alert-circle" size={10} />
-              <span>{errorCount === 1 ? '1 issue' : `${errorCount} issues`}</span>
-            </span>
-          {/if}
         </span>
-        <span class="flow-node-title" title={summary || title}>
+        <span
+          class="flow-node-title"
+          class:has-error={errorCount > 0 && Object.keys(errorPorts).length === 0}
+          title={summary || title}
+        >
           <FlowRefText text={summary || title} />
         </span>
       </span>
@@ -485,16 +483,13 @@
       }}
     >
       <span class="flow-gate-badge">{kindLabel}</span>
-      <span class="flow-gate-title" title={title}>{title}</span>
-      {#if errorCount > 0}
-        <span
-          class="flow-status-badge error"
-          title={errorSummary || (errorCount === 1 ? '1 issue' : `${errorCount} issues`)}
-        >
-          <Icon name="alert-circle" size={10} />
-          <span>{errorCount}</span>
-        </span>
-      {/if}
+      <span
+        class="flow-gate-title"
+        class:has-error={errorCount > 0 && Object.keys(errorPorts).length === 0}
+        title={title}
+      >
+        {title}
+      </span>
     </div>
 
     <div
@@ -503,11 +498,18 @@
     >
       {#each inPorts as inPort, idx (inPort.id)}
         <div class="flow-port-row" style:height={`${PORT_ROW_HEIGHT}px`}>
-          <span class="flow-port-label flow-port-label-in" class:is-add={inPort.id === 'in:add'}>
+          <span
+            class="flow-port-label flow-port-label-in"
+            class:is-add={inPort.id === 'in:add'}
+            class:has-error={Boolean(errorPorts[portStateKey(inPort)])}
+          >
             {inPort.id === 'in:add' ? '+ Add' : inPort.label}
           </span>
           {#if idx === Math.floor(inPorts.length / 2) && outPorts[0]}
-            <span class="flow-port-label flow-port-label-out">
+            <span
+              class="flow-port-label flow-port-label-out"
+              class:has-error={Boolean(errorPorts[portStateKey(outPorts[0])])}
+            >
               {outPorts[0].label}
             </span>
           {/if}
@@ -542,15 +544,7 @@
               {outputTypeLabel}
             </span>
           {/if}
-          {#if errorCount > 0}
-            <span
-              class="flow-status-badge error"
-              title={errorSummary || (errorCount === 1 ? '1 issue' : `${errorCount} issues`)}
-            >
-              <Icon name="alert-circle" size={10} />
-              <span>{errorCount === 1 ? '1 issue' : `${errorCount} issues`}</span>
-            </span>
-          {:else if collisionText}
+          {#if collisionText}
             <span class="flow-status-badge warning" title={collisionText}>
               <Icon name="alert-triangle" size={10} />
               <span>Conflict</span>
@@ -562,7 +556,11 @@
             </span>
           {/if}
         </span>
-        <span class="flow-node-title" title={summary || title}>
+        <span
+          class="flow-node-title"
+          class:has-error={errorCount > 0 && Object.keys(errorPorts).length === 0}
+          title={summary || title}
+        >
           <FlowRefText text={summary || title} />
         </span>
       </span>
@@ -611,8 +609,13 @@
         {@const rightPort = outPorts[idx]}
         <div class="flow-port-row" style:height={`${PORT_ROW_HEIGHT}px`}>
           {#if leftPort}
+            {@const leftPortError = Boolean(errorPorts[portStateKey(leftPort)])}
             {#if leftPort.editable && canEdit && onrenameport}
-              <span class="flow-port-label flow-port-label-in" data-port-kind={leftPort.kind}>
+              <span
+                class="flow-port-label flow-port-label-in"
+                class:has-error={leftPortError}
+                data-port-kind={leftPort.kind}
+              >
                 <input
                   type="text"
                   class="flow-port-name-input"
@@ -640,7 +643,7 @@
                     onrenameport(id, leftPort.id, event.currentTarget.value)}
                 />
                 {#if !rightPort && leftPort.kind === 'data' && leftPort.valueType && leftPort.valueType.type !== 'any'}
-                  <span class="flow-port-type" title={flowTypeLabel(leftPort.valueType)}>{compactTypeLabel(leftPort.valueType)}</span>
+                  <span class="flow-port-type">{compactTypeLabel(leftPort.valueType)}</span>
                 {/if}
               </span>
             {:else}
@@ -649,11 +652,12 @@
                 class:is-add={leftPort.id === 'field:__add__' ||
                   leftPort.id === 'input:__add__' ||
                   leftPort.id === 'pass:__add__'}
+                class:has-error={leftPortError}
                 data-port-kind={leftPort.kind}
               >
                 <span>{leftPort.label}</span>
                 {#if leftPort.kind === 'data' && leftPort.valueType && leftPort.valueType.type !== 'any'}
-                  <span class="flow-port-type" title={flowTypeLabel(leftPort.valueType)}>{compactTypeLabel(leftPort.valueType)}</span>
+                  <span class="flow-port-type">{compactTypeLabel(leftPort.valueType)}</span>
                 {/if}
               </span>
             {/if}
@@ -664,10 +668,11 @@
             <span
               class="flow-port-label flow-port-label-out"
               class:solo={!leftPort}
+              class:has-error={Boolean(errorPorts[portStateKey(rightPort)])}
               data-port-kind={rightPort.kind}
             >
               {#if rightPort.kind === 'data' && rightPort.valueType && rightPort.valueType.type !== 'any'}
-                <span class="flow-port-type" title={flowTypeLabel(rightPort.valueType)}>{compactTypeLabel(rightPort.valueType)}</span>
+                <span class="flow-port-type">{compactTypeLabel(rightPort.valueType)}</span>
               {/if}
               <span>{rightPort.label}</span>
             </span>

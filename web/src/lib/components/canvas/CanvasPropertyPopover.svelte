@@ -7,7 +7,7 @@
     dot?: { arrow: DocumentId; index: number; at: Point }
   }
 
-  export type PanelTab = 'style' | 'text' | 'image' | 'link' | 'data'
+  export type PanelTab = 'card' | 'text' | 'image' | 'link' | 'position'
 </script>
 
 <script lang="ts">
@@ -15,9 +15,13 @@
   import type { IconName } from '@/lib/components/common/icons'
   import {
     arrowLineStyle,
+    CANVAS_ARROW_STYLES,
+    CANVAS_FONT_SIZES,
     CANVAS_INKS,
+    CANVAS_MIN_SIZE,
     CANVAS_PROPERTY_LABELS,
     CANVAS_STROKE_WIDTHS,
+    type CanvasArrowStyle,
     type CanvasChange,
     type CanvasInk,
     type CanvasLayerMove,
@@ -31,6 +35,7 @@
   } from '@/lib/models/canvas/canvas'
   import {
     CANVAS_BLOCK_LABELS,
+    CANVAS_BLOCK_MIN_SIZE,
     CANVAS_IMAGE_FITS,
     type CanvasImageFit,
     type CanvasLinkConfig,
@@ -139,6 +144,7 @@
     onUnlink,
   }: Props = $props()
 
+  const uid = $props.id()
   let panelEl = $state<HTMLDivElement | null>(null)
   let menuEl = $state<HTMLDivElement | null>(null)
 
@@ -175,8 +181,13 @@
   const onlyArrows = $derived(
     menuOpen ? selectedShapes.length === 0 : tool === 'arrow',
   )
-  // FR-CANVAS-209: text has only stroke colour in Style; only rectangles and
-  // block objects have corners.
+  const hasArrows = $derived(
+    menuOpen
+      ? selected.some((object) => object.shape === 'arrow')
+      : tool === 'arrow',
+  )
+  // FR-CANVAS-209, FR-CANVAS-230: text objects have no card border/fill; only
+  // rectangles and block objects have corners.
   const onlyText = $derived(
     menuOpen
       ? selected.length > 0 && selected.every((object) => object.shape === 'text')
@@ -192,6 +203,9 @@
   // FR-CANVAS-195: block objects have no text of their own to align.
   const onlyBlocks = $derived(
     menuOpen && selected.length > 0 && selected.every(isBlockObject),
+  )
+  const canLinkSingle = $derived(
+    menuOpen && single !== null && single.shape !== 'arrow',
   )
   // FR-CANVAS-195, FR-CANVAS-196: one image object's fit, where it may be changed.
   const panelImage = $derived.by(() => {
@@ -227,13 +241,27 @@
       ? ((selectedShapes[0] ?? selected[0]) as CanvasStyle)
       : style,
   )
-  // FR-CANVAS-195: the alignment shown is a shape's with text, not a block
-  // object's, which the alignment does not change.
+  const arrowStyleValue = $derived<CanvasArrowStyle>(
+    menuOpen
+      ? (selected.find((object) => object.shape === 'arrow')?.arrow_style ??
+          style.arrow_style)
+      : style.arrow_style,
+  )
+  // FR-CANVAS-195, FR-CANVAS-229: the text style shown is a shape's with text,
+  // not a block object's or arrow's.
   const textStyle = $derived(
     menuOpen
       ? ((selectedShapes.find((object) => !isBlockObject(object)) ??
           panelStyle) as CanvasStyle)
       : style,
+  )
+  const showBlockValueLink = $derived(
+    canLinkSingle &&
+      single !== null &&
+      isBlockObject(single) &&
+      (Boolean(single.links.text) ||
+        single.block?.type === 'list' ||
+        single.block?.type === 'dict'),
   )
 
   /** FR-CANVAS-195, FR-CANVAS-196: the panel's fit choice; the same is none. */
@@ -267,6 +295,30 @@
     ])
   }
 
+  /** FR-CANVAS-230, FR-CANVAS-232: commit an edited numeric position or size. */
+  function commitPositionValue(
+    property: 'x' | 'y' | 'width' | 'height',
+    raw: string,
+  ): void {
+    if (!single || single.shape === 'arrow') return
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return
+    let next = roundCanvas(parsed)
+    if (property === 'width') {
+      const min = isBlockObject(single)
+        ? CANVAS_BLOCK_MIN_SIZE.width * single.scale
+        : CANVAS_MIN_SIZE
+      next = Math.max(min, next)
+    } else if (property === 'height') {
+      const min = isBlockObject(single)
+        ? CANVAS_BLOCK_MIN_SIZE.height * single.scale
+        : CANVAS_MIN_SIZE
+      next = Math.max(min, next)
+    }
+    if (next === roundCanvas(single[property])) return
+    onChange([{ id: single.id, values: { [property]: next } }])
+  }
+
   const LAYERS: Array<{ move: CanvasLayerMove; label: string; glyph: string }> =
     [
       { move: 'back', label: 'Send to back', glyph: '⤓' },
@@ -275,14 +327,14 @@
       { move: 'front', label: 'Bring to front', glyph: '⤒' },
     ]
 
-  const DATA_PROPERTIES: CanvasProperty[] = [
-    'text',
-    'x',
-    'y',
-    'width',
-    'height',
-    'fill',
-    'stroke',
+  const POSITION_PROPERTIES: ReadonlyArray<{
+    key: 'x' | 'y' | 'width' | 'height'
+    label: string
+  }> = [
+    { key: 'x', label: 'X' },
+    { key: 'y', label: 'Y' },
+    { key: 'width', label: 'Width' },
+    { key: 'height', label: 'Height' },
   ]
 
   /** One choice of a style property, and the icon that draws what it does. */
@@ -297,6 +349,12 @@
     { value: 'dashed', label: 'Dashed border', icon: 'border-dashed' },
     { value: 'dotted', label: 'Dotted border', icon: 'border-dotted' },
   ]
+  const ARROW_BENDS: ReadonlyArray<Choice & { value: CanvasArrowStyle }> =
+    CANVAS_ARROW_STYLES.map((entry) => ({
+      value: entry.value,
+      label: entry.label,
+      icon: entry.icon,
+    }))
   const CORNERS: ReadonlyArray<Choice> = [
     { value: 'round', label: 'Rounded corners', icon: 'corner-round' },
     { value: 'sharp', label: 'Straight corners', icon: 'corner-sharp' },
@@ -323,7 +381,7 @@
     { value: 'side', label: 'Image beside text', icon: 'layout-side' },
     { value: 'stacked', label: 'Image on top', icon: 'layout-stacked' },
   ]
-  // FR-CANVAS-146: the stroke offers every ink; the background also none.
+  // FR-CANVAS-146: stroke & text colour offer every ink; background also none.
   const STROKE_CHOICES: ReadonlyArray<{ name: CanvasInk; label: string }> =
     CANVAS_INKS
   const FILL_CHOICES: ReadonlyArray<{
@@ -363,26 +421,97 @@
     return { page: label.slice(0, index), property: label.slice(index + 3) }
   }
 
-  function valueText(object: CanvasObject, property: CanvasProperty): string {
-    const value = object[property]
-    if (typeof value === 'number') return String(Math.round(value))
-    // An ink by the name its swatch shows (FR-CANVAS-146).
-    if (property === 'stroke' || property === 'fill') {
-      return (
-        FILL_CHOICES.find((choice) => choice.name === value)?.label ??
-        String(value)
-      )
-    }
-    return value === '' ? '—' : String(value)
+  function handleTablistKeydown(
+    event: KeyboardEvent,
+    tabs: ReadonlyArray<{ id: string }>,
+  ): void {
+    if (tabs.length < 2) return
+    const target = event.currentTarget as HTMLElement
+    const buttons = [...target.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    const currentIndex = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    if (currentIndex < 0) return
+    let nextIndex = -1
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % buttons.length
+    else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + buttons.length) % buttons.length
+    } else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = buttons.length - 1
+    if (nextIndex < 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const nextTab = tabs[nextIndex]
+    if (nextTab) onSelectTab(nextTab.id as PanelTab)
+    buttons[nextIndex]?.focus({ preventScroll: true })
   }
 </script>
 
-<!-- FR-CANVAS-146: every ink as a swatch, and no background for a fill. -->
-{#snippet inks(part: 'stroke' | 'fill')}
-  {@const field = part === 'stroke' ? 'Stroke' : 'Background'}
+<!-- FR-CANVAS-231: inline page-property link control alongside a colour picker. -->
+{#snippet inlineLink(property: 'stroke' | 'fill' | 'text_color')}
+  {#if canLinkSingle && single}
+    {@const link = single.links[property]}
+    {@const formattedLink = link ? linkLabel(link) : null}
+    {@const splitLink = formattedLink ? splitLinkLabel(formattedLink) : null}
+    <span class="canvas-field-link" class:linked={Boolean(link)}>
+      {#if formattedLink}
+        <span
+          class="canvas-inline-link-label"
+          class:split={Boolean(splitLink)}
+          title={formattedLink}
+        >
+          {#if splitLink}
+            <span class="canvas-data-page">{splitLink.page}</span><span
+              class="canvas-data-prop">{` · ${splitLink.property}`}</span
+            >
+          {:else}
+            {formattedLink}
+          {/if}
+        </span>
+      {/if}
+      <button
+        type="button"
+        class="canvas-data-link"
+        class:active={Boolean(link)}
+        aria-label={`Link ${CANVAS_PROPERTY_LABELS[property]} to a page property`}
+        title={link
+          ? `Linked to ${formattedLink} — click to change`
+          : `Link ${CANVAS_PROPERTY_LABELS[property].toLowerCase()} to a page property`}
+        data-canvas-link={property}
+        onclick={() =>
+          onLink(single.id, property, linkAnchor(property), {
+            x: single.x,
+            y: single.y,
+          })}
+      >
+        <Icon name="link" size={12} />
+      </button>
+      {#if link}
+        <button
+          type="button"
+          class="canvas-data-link"
+          aria-label={`Unlink ${CANVAS_PROPERTY_LABELS[property]}`}
+          title="Unlink and keep the value"
+          onclick={() => onUnlink(single.id, property)}
+        >
+          <Icon name="close" size={12} />
+        </button>
+      {/if}
+    </span>
+  {/if}
+{/snippet}
+
+<!-- FR-CANVAS-146, FR-CANVAS-229: every ink as a swatch, and no background for a fill. -->
+{#snippet inks(part: 'stroke' | 'fill' | 'text_color')}
+  {@const field =
+    part === 'stroke'
+      ? 'Stroke'
+      : part === 'fill'
+        ? 'Background'
+        : 'Text colour'}
+  {@const paintPart = part === 'fill' ? 'fill' : 'stroke'}
+  {@const currentInk = part === 'text_color' ? textStyle.text_color : panelStyle[part]}
   <div class="canvas-swatches" role="group" aria-label={field}>
     {#each part === 'fill' ? FILL_CHOICES : STROKE_CHOICES as choice (choice.name)}
-      {@const current = panelStyle[part] === choice.name}
+      {@const current = currentInk === choice.name}
       <button
         type="button"
         class="canvas-swatch color-swatch"
@@ -390,22 +519,31 @@
         aria-label={`${field} ${choice.label.toLowerCase()}`}
         title={choice.label}
         data-ink={choice.name}
-        style:--swatch={canvasPaint(choice.name, part)}
+        style:--swatch={canvasPaint(choice.name, paintPart)}
         onclick={() =>
           onApplyStyle(
             part === 'stroke'
               ? { stroke: choice.name as CanvasInk }
-              : { fill: choice.name },
+              : part === 'fill'
+                ? { fill: choice.name }
+                : { text_color: choice.name as CanvasInk },
           )}
       ></button>
     {/each}
   </div>
 {/snippet}
 
-<!-- FR-CANVAS-160: each choice shows what it does, as an icon or, for the
-     text alignments, as lines of text drawn in `app.css`. -->
+<!-- FR-CANVAS-160, FR-CANVAS-228: each choice shows what it does, as an icon or
+     CSS-drawn alignment bars. -->
 {#snippet choices(
-  property: 'stroke_style' | 'corner' | 'text_align' | 'text_valign' | 'fit' | 'layout',
+  property:
+    | 'stroke_style'
+    | 'arrow_style'
+    | 'corner'
+    | 'text_align'
+    | 'text_valign'
+    | 'fit'
+    | 'layout',
   options: ReadonlyArray<Choice>,
   current: string,
   choose?: (value: string) => void,
@@ -432,6 +570,65 @@
         {/if}
       </button>
     {/each}
+  </div>
+{/snippet}
+
+{#snippet textLinkBlock(target: CanvasObject)}
+  {@const link = target.links.text}
+  {@const formattedLink = link ? linkLabel(link) : null}
+  {@const splitLink = formattedLink ? splitLinkLabel(formattedLink) : null}
+  <div class="canvas-field wide canvas-link-section">
+    <div class="canvas-field-head">
+      <span class="canvas-field-name">Link</span>
+      <span class="canvas-field-link" class:linked={Boolean(link)}>
+        <button
+          type="button"
+          class="canvas-data-link"
+          class:active={Boolean(link)}
+          aria-label="Link Text to a page property"
+          title={link
+            ? 'Change the linked property'
+            : 'Link to a page property'}
+          data-canvas-link="text"
+          onclick={() =>
+            onLink(target.id, 'text', linkAnchor('text'), {
+              x: target.x,
+              y: target.y,
+            })}
+        >
+          <Icon name="link" size={12} />
+        </button>
+        {#if link}
+          <button
+            type="button"
+            class="canvas-data-link"
+            aria-label="Unlink Text"
+            title="Unlink and keep the value"
+            onclick={() => onUnlink(target.id, 'text')}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        {/if}
+      </span>
+    </div>
+    <div class="canvas-data-row" class:linked={Boolean(link)}>
+      <span
+        class="canvas-data-value"
+        class:split={Boolean(splitLink)}
+        title={formattedLink ?? undefined}
+      >
+        {#if splitLink}
+          <span class="canvas-data-page">{splitLink.page}</span><span
+            class="canvas-data-prop">{` · ${splitLink.property}`}</span
+          >
+        {:else}
+          {formattedLink ?? 'Not linked'}
+        {/if}
+      </span>
+    </div>
+    <p class="canvas-panel-note">
+      Stays in sync with the page — edits update the page when writable.
+    </p>
   </div>
 {/snippet}
 
@@ -564,18 +761,21 @@
 
 {#if canWrite && (menuOpen || ((shapeTool || tool === 'arrow') && !nextPanelCollapsed))}
   {@const tabs = [
-    { id: 'style', label: 'Style', show: true },
+    // FR-CANVAS-230: core tabs renamed to Card, Text, Position.
+    { id: 'card', label: 'Card', show: !onlyText },
     // FR-CANVAS-195: block objects alone have no text to align.
     { id: 'text', label: 'Text', show: !onlyArrows && !onlyBlocks },
     { id: 'image', label: 'Image', show: panelImage !== null },
     { id: 'link', label: 'Link', show: panelLink !== null },
     {
-      id: 'data',
-      label: 'Data',
+      id: 'position',
+      label: 'Position',
       show: menuOpen && single !== null && single.shape !== 'arrow',
     },
   ].filter((entry) => entry.show)}
-  {@const tab = tabs.some((entry) => entry.id === panelTab) ? panelTab : 'style'}
+  {@const tab = tabs.some((entry) => entry.id === panelTab)
+    ? panelTab
+    : ((tabs[0]?.id as PanelTab | undefined) ?? 'card')}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={panelEl}
@@ -602,12 +802,20 @@
       </button>
     </div>
     {#if tabs.length > 1}
-      <div class="canvas-tabs" role="tablist" aria-label="Properties">
+      <!-- svelte-ignore a11y_interactive_supports_focus -->
+      <div
+        class="canvas-tabs"
+        role="tablist"
+        aria-label="Properties"
+        onkeydown={(event) => handleTablistKeydown(event, tabs)}
+      >
         {#each tabs as entry (entry.id)}
           <button
             type="button"
+            id={`${uid}-tab-${entry.id}`}
             role="tab"
             aria-selected={tab === entry.id}
+            tabindex={tab === entry.id ? 0 : -1}
             class:active={tab === entry.id}
             onclick={() => onSelectTab(entry.id as PanelTab)}
           >
@@ -617,154 +825,177 @@
       </div>
     {/if}
 
-    {#if tab === 'style'}
-      <div class="canvas-field wide">
-        <span class="canvas-field-name">Stroke</span>
-        {@render inks('stroke')}
-      </div>
-      {#if !onlyArrows && !onlyText}
+    <div
+      class="canvas-tabpanel"
+      role="tabpanel"
+      aria-labelledby={tabs.length > 1 ? `${uid}-tab-${tab}` : undefined}
+    >
+      {#if tab === 'card'}
         <div class="canvas-field wide">
-          <span class="canvas-field-name">Background</span>
-          {@render inks('fill')}
+          <div class="canvas-field-head">
+            <span class="canvas-field-name">Stroke</span>
+            {@render inlineLink('stroke')}
+          </div>
+          {@render inks('stroke')}
         </div>
-      {/if}
-      {#if !onlyText}
+        {#if !onlyArrows && !onlyText}
+          <div class="canvas-field wide">
+            <div class="canvas-field-head">
+              <span class="canvas-field-name">Background</span>
+              {@render inlineLink('fill')}
+            </div>
+            {@render inks('fill')}
+          </div>
+        {/if}
+        {#if !onlyText}
+          <div class="canvas-field">
+            <span class="canvas-field-name">Width</span>
+            <div class="canvas-swatches">
+              {#each CANVAS_STROKE_WIDTHS as width (width)}
+                <button
+                  type="button"
+                  class="canvas-width"
+                  class:active={panelStyle.stroke_width === width}
+                  aria-pressed={panelStyle.stroke_width === width}
+                  aria-label={`Stroke width ${width}`}
+                  title={`Stroke width ${width}`}
+                  onclick={() => onApplyStyle({ stroke_width: width })}
+                >
+                  <span style:height={`${width}px`}></span>
+                </button>
+              {/each}
+            </div>
+          </div>
+          <div class="canvas-field">
+            <span class="canvas-field-name">Border</span>
+            <!-- FR-CANVAS-159: arrows alone are offered no None. -->
+            {@render choices(
+              'stroke_style',
+              onlyArrows
+                ? STROKE_STYLES.filter((choice) => choice.value !== 'none')
+                : STROKE_STYLES,
+              onlyArrows
+                ? arrowLineStyle(panelStyle.stroke_style)
+                : panelStyle.stroke_style,
+            )}
+          </div>
+        {/if}
+        {#if hasArrows}
+          <!-- FR-CANVAS-228: straight, curved, or elbow arrow bend. -->
+          <div class="canvas-field">
+            <span class="canvas-field-name">Bend</span>
+            {@render choices('arrow_style', ARROW_BENDS, arrowStyleValue)}
+          </div>
+        {/if}
+        {#if hasCorners}
+          <div class="canvas-field">
+            <span class="canvas-field-name">Corners</span>
+            {@render choices('corner', CORNERS, panelStyle.corner)}
+          </div>
+        {/if}
+        {#if showBlockValueLink && single}
+          {@render textLinkBlock(single)}
+        {/if}
+      {:else if tab === 'text'}
+        <!-- FR-CANVAS-229: independent text colour and text sizes. -->
+        <div class="canvas-field wide">
+          <div class="canvas-field-head">
+            <span class="canvas-field-name">Color</span>
+            {@render inlineLink('text_color')}
+          </div>
+          {@render inks('text_color')}
+        </div>
         <div class="canvas-field">
-          <span class="canvas-field-name">Width</span>
-          <div class="canvas-swatches">
-            {#each CANVAS_STROKE_WIDTHS as width (width)}
+          <span class="canvas-field-name">Size</span>
+          <div class="canvas-swatches" role="group" aria-label="Text size">
+            {#each CANVAS_FONT_SIZES as size (size.value)}
               <button
                 type="button"
-                class="canvas-width"
-                class:active={panelStyle.stroke_width === width}
-                aria-pressed={panelStyle.stroke_width === width}
-                aria-label={`Stroke width ${width}`}
-                title={`Stroke width ${width}`}
-                onclick={() => onApplyStyle({ stroke_width: width })}
+                class="canvas-width canvas-size-choice"
+                class:active={textStyle.font_size === size.value}
+                aria-pressed={textStyle.font_size === size.value}
+                aria-label={size.label}
+                title={size.label}
+                data-choice={`font_size:${size.value}`}
+                onclick={() => onApplyStyle({ font_size: size.value })}
               >
-                <span style:height={`${width}px`}></span>
+                {size.short}
               </button>
             {/each}
           </div>
         </div>
         <div class="canvas-field">
-          <span class="canvas-field-name">Border</span>
-          <!-- FR-CANVAS-159: arrows alone are offered no None. -->
+          <span class="canvas-field-name">Horizontal</span>
+          {@render choices('text_align', TEXT_ALIGNS, textStyle.text_align)}
+        </div>
+        <div class="canvas-field">
+          <span class="canvas-field-name">Vertical</span>
+          {@render choices('text_valign', TEXT_VALIGNS, textStyle.text_valign)}
+        </div>
+        {#if canLinkSingle && single}
+          <!-- FR-CANVAS-231: text linking directly in the Text tab. -->
+          {@render textLinkBlock(single)}
+        {/if}
+      {:else if tab === 'image' && panelImage}
+        <div class="canvas-field">
+          <span class="canvas-field-name">Image</span>
+          {@render choices('fit', IMAGE_FITS, panelImage.fit, chooseImageFit)}
+        </div>
+      {:else if tab === 'link' && panelLink}
+        <div class="canvas-field">
+          <span class="canvas-field-name">Card</span>
           {@render choices(
-            'stroke_style',
-            onlyArrows
-              ? STROKE_STYLES.filter((choice) => choice.value !== 'none')
-              : STROKE_STYLES,
-            onlyArrows
-              ? arrowLineStyle(panelStyle.stroke_style)
-              : panelStyle.stroke_style,
+            'layout',
+            LINK_LAYOUTS,
+            panelLink.layout,
+            chooseLinkLayout,
           )}
         </div>
-      {/if}
-      {#if hasCorners}
-        <div class="canvas-field">
-          <span class="canvas-field-name">Corners</span>
-          {@render choices('corner', CORNERS, panelStyle.corner)}
+      {:else if tab === 'position' && single}
+        <!-- FR-CANVAS-230, FR-CANVAS-232: editable position & size without linking. -->
+        <div class="canvas-position-grid">
+          {#each POSITION_PROPERTIES as field (field.key)}
+            <label class="canvas-pos-field">
+              <span class="canvas-field-name">{field.label}</span>
+              <input
+                type="number"
+                class="canvas-pos-input"
+                aria-label={field.label}
+                value={Math.round(single[field.key])}
+                disabled={isLocked(single, field.key)}
+                onchange={(event) =>
+                  commitPositionValue(field.key, event.currentTarget.value)}
+                onkeydown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    commitPositionValue(field.key, event.currentTarget.value)
+                    event.currentTarget.blur()
+                  }
+                }}
+              />
+            </label>
+          {/each}
         </div>
-      {/if}
-      {#if panelScale}
-        <!-- FR-CANVAS-201: a corner handle sets the scale (FR-CANVAS-200). -->
-        <div class="canvas-field">
-          <span class="canvas-field-name">Scale</span>
-          <div class="canvas-scale">
-            <span class="canvas-scale-value" data-canvas-scale>
-              {Math.round(panelScale.scale * 100)}%
-            </span>
-            <button
-              type="button"
-              class="canvas-scale-reset"
-              disabled={panelScale.fixed}
-              onclick={resetScale}
-            >
-              Reset to 100%
-            </button>
-          </div>
-        </div>
-      {/if}
-    {:else if tab === 'text'}
-      <div class="canvas-field">
-        <span class="canvas-field-name">Horizontal</span>
-        {@render choices('text_align', TEXT_ALIGNS, textStyle.text_align)}
-      </div>
-      <div class="canvas-field">
-        <span class="canvas-field-name">Vertical</span>
-        {@render choices('text_valign', TEXT_VALIGNS, textStyle.text_valign)}
-      </div>
-    {:else if tab === 'image' && panelImage}
-      <div class="canvas-field">
-        <span class="canvas-field-name">Image</span>
-        {@render choices('fit', IMAGE_FITS, panelImage.fit, chooseImageFit)}
-      </div>
-    {:else if tab === 'link' && panelLink}
-      <div class="canvas-field">
-        <span class="canvas-field-name">Card</span>
-        {@render choices(
-          'layout',
-          LINK_LAYOUTS,
-          panelLink.layout,
-          chooseLinkLayout,
-        )}
-      </div>
-    {:else if single}
-      <p class="canvas-panel-note">
-        Link a property to another page. Edits update the page when writable.
-      </p>
-      {#each DATA_PROPERTIES as property (property)}
-        {@const link = single.links[property]}
-        {@const formattedLink = link ? linkLabel(link) : null}
-        {@const splitLink = formattedLink ? splitLinkLabel(formattedLink) : null}
-        <div class="canvas-data-row" class:linked={Boolean(link)}>
-          <span class="canvas-data-name">
-            {CANVAS_PROPERTY_LABELS[property]}
-          </span>
-          <span
-            class="canvas-data-value"
-            class:split={Boolean(splitLink)}
-            title={formattedLink ?? undefined}
-          >
-            {#if splitLink}
-              <span class="canvas-data-page">{splitLink.page}</span><span
-                class="canvas-data-prop">{` · ${splitLink.property}`}</span
+        {#if panelScale}
+          <!-- FR-CANVAS-201: a corner handle sets the scale (FR-CANVAS-200). -->
+          <div class="canvas-field">
+            <span class="canvas-field-name">Scale</span>
+            <div class="canvas-scale">
+              <span class="canvas-scale-value" data-canvas-scale>
+                {Math.round(panelScale.scale * 100)}%
+              </span>
+              <button
+                type="button"
+                class="canvas-scale-reset"
+                disabled={panelScale.fixed}
+                onclick={resetScale}
               >
-            {:else}
-              {formattedLink ?? valueText(single, property)}
-            {/if}
-          </span>
-          <button
-            type="button"
-            class="canvas-data-link"
-            class:active={Boolean(link)}
-            aria-label={`Link ${CANVAS_PROPERTY_LABELS[property]} to a page property`}
-            title={link
-              ? 'Change the linked property'
-              : 'Link to a page property'}
-            data-canvas-link={property}
-            onclick={() =>
-              onLink(single.id, property, linkAnchor(property), {
-                x: single.x,
-                y: single.y,
-              })}
-          >
-            <Icon name="link" size={12} />
-          </button>
-          {#if link}
-            <button
-              type="button"
-              class="canvas-data-link"
-              aria-label={`Unlink ${CANVAS_PROPERTY_LABELS[property]}`}
-              title="Unlink and keep the value"
-              onclick={() => onUnlink(single.id, property)}
-            >
-              <Icon name="close" size={12} />
-            </button>
-          {/if}
-        </div>
-      {/each}
-    {/if}
+                Reset to 100%
+              </button>
+            </div>
+          </div>
+        {/if}
+      {/if}
+    </div>
   </div>
 {/if}

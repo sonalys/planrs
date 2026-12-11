@@ -8,30 +8,53 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
+    type AutomationTrace,
     formatTraceDuration,
     formatTraceOffset,
+    type PluginCatalog,
     type TraceStep,
   } from '@/lib/models/automations/automations'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
+  import {
+    type FlowGraph,
+    resolveTraceStepGates,
+    type TraceGateValue,
+  } from '@/lib/models/automations/flowGraph'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
 
   interface Props {
     step: TraceStep | null
+    trace?: AutomationTrace | null
+    origin?: 'client' | 'server'
+    graph?: FlowGraph | null
+    values?: ExpressionValues | null
+    catalog?: PluginCatalog | null
     stepIcon: FlowIconName
     stepKindLabel: string
     nodeMissing?: boolean
   }
 
-  let { step, stepIcon, stepKindLabel, nodeMissing = false }: Props = $props()
+  let {
+    step,
+    trace = null,
+    origin = 'client',
+    graph = null,
+    values = null,
+    catalog = null,
+    stepIcon,
+    stepKindLabel,
+    nodeMissing = false,
+  }: Props = $props()
 
-  let copiedField = $state<'input' | 'output' | null>(null)
-  let copyFailedField = $state<'input' | 'output' | null>(null)
+  let copiedKey = $state<string | null>(null)
+  let copyFailedKey = $state<string | null>(null)
   let copyAnnouncement = $state('')
   let copyTimer: ReturnType<typeof setTimeout> | null = null
 
   $effect(() => {
     void step?.index
-    copiedField = null
-    copyFailedField = null
+    copiedKey = null
+    copyFailedKey = null
     copyAnnouncement = ''
     if (copyTimer) {
       clearTimeout(copyTimer)
@@ -45,8 +68,15 @@
     }
   })
 
-  function formatPayload(value: unknown): string {
+  function isStructuredValue(value: unknown): boolean {
+    return value !== null && typeof value === 'object'
+  }
+
+  function formatGateValue(value: unknown): string {
+    if (value === null) return 'null'
+    if (value === undefined) return '—'
     if (typeof value === 'string') return JSON.stringify(value)
+    if (typeof value === 'boolean' || typeof value === 'number') return String(value)
     try {
       return JSON.stringify(value, null, 2)
     } catch {
@@ -54,46 +84,51 @@
     }
   }
 
-  const formattedInput = $derived(
-    step && step.input !== undefined ? formatPayload(step.input) : null,
-  )
-  const formattedOutput = $derived(
-    step && step.output !== undefined ? formatPayload(step.output) : null,
+  function valueKind(value: unknown): 'null' | 'bool' | 'number' | 'string' | 'structured' {
+    if (value === null || value === undefined) return 'null'
+    if (typeof value === 'boolean') return 'bool'
+    if (typeof value === 'number') return 'number'
+    if (typeof value === 'string') return 'string'
+    return 'structured'
+  }
+
+  const gates = $derived(
+    step ? resolveTraceStepGates(step, trace, graph, values, catalog) : null,
   )
 
   function scheduleCopyReset(): void {
     if (copyTimer) clearTimeout(copyTimer)
     copyTimer = setTimeout(() => {
-      copiedField = null
-      copyFailedField = null
+      copiedKey = null
+      copyFailedKey = null
       copyTimer = null
     }, 1600)
   }
 
-  async function copyPayload(field: 'input' | 'output', text: string): Promise<void> {
+  async function copyGateValue(key: string, label: string, text: string): Promise<void> {
     const clipboard = navigator.clipboard
     if (!clipboard || typeof clipboard.writeText !== 'function') {
-      copiedField = null
-      copyFailedField = field
-      copyAnnouncement = `Copy failed for ${field} JSON`
+      copiedKey = null
+      copyFailedKey = key
+      copyAnnouncement = `Copy failed for ${label}`
       scheduleCopyReset()
       return
     }
     try {
       await clipboard.writeText(text)
-      copyFailedField = null
-      copiedField = field
-      copyAnnouncement = `Copied ${field} JSON`
+      copyFailedKey = null
+      copiedKey = key
+      copyAnnouncement = `Copied ${label}`
     } catch {
-      copiedField = null
-      copyFailedField = field
-      copyAnnouncement = `Copy failed for ${field} JSON`
+      copiedKey = null
+      copyFailedKey = key
+      copyAnnouncement = `Copy failed for ${label}`
     }
     scheduleCopyReset()
   }
 
   function branchLabel(branch: TraceStep['branch']): string | null {
-    if (!branch) return null
+    if (!branch || branch === 'true' || branch === 'false') return null
     if (branch === 'already_ran') return 'already ran'
     return branch
   }
@@ -123,8 +158,17 @@
           {formatTraceOffset(step.started_offset_us)}
         </span>
         <span aria-hidden="true">·</span>
-        <span class="tabular" title="Block execution duration">
-          {formatTraceDuration(step.duration_us)}
+        <span
+          class="tabular"
+          title={step.duration_us <= 0
+            ? origin === 'server'
+              ? 'Completed in under 1 µs'
+              : 'Completed within one browser timer tick (browsers coarsen performance.now() to 0.1–1 ms for security)'
+            : 'Block execution duration'}
+        >
+          {step.duration_us <= 0 && origin === 'server'
+            ? '< 1 µs'
+            : formatTraceDuration(step.duration_us)}
         </span>
         {#if branch}
           <span
@@ -167,83 +211,92 @@
         {copyAnnouncement}
       </span>
 
+      {#snippet gateList(side: 'in' | 'out', list: readonly TraceGateValue[])}
+        <ul class="trace-gate-list">
+          {#each list as gate (`${side}:${gate.portId}`)}
+            {@const key = `${side}:${gate.portId}`}
+            {@const structured = gate.hasValue && isStructuredValue(gate.value)}
+            {@const formatted = gate.hasValue ? formatGateValue(gate.value) : null}
+            <li class="trace-gate-item" class:is-structured={structured}>
+              <div class="trace-gate-row">
+                <span class="trace-gate-meta">
+                  <span
+                    class="trace-gate-dot"
+                    data-gate-kind={gate.kind}
+                    data-gate-type={gate.valueType ?? 'any'}
+                    aria-hidden="true"
+                  ></span>
+                  <span class="trace-gate-name" title={gate.label}>{gate.label}</span>
+                  {#if gate.typeLabel}
+                    <span class="trace-gate-type">{gate.typeLabel}</span>
+                  {/if}
+                </span>
+
+                <span class="trace-gate-right">
+                  {#if !gate.hasValue}
+                    <span class="trace-gate-empty">not evaluated</span>
+                  {:else if !structured}
+                    <code
+                      class="trace-gate-primitive"
+                      data-val-kind={valueKind(gate.value)}
+                    >{formatted}</code>
+                  {/if}
+                  {#if formatted !== null}
+                    <button
+                      type="button"
+                      class="trace-copy-btn trace-gate-copy"
+                      class:is-failed={copyFailedKey === key}
+                      aria-label={copiedKey === key
+                        ? `Copied ${gate.label}`
+                        : copyFailedKey === key
+                          ? `Copy failed for ${gate.label}`
+                          : `Copy ${gate.label}`}
+                      onclick={() => void copyGateValue(key, gate.label, formatted)}
+                    >
+                      <Icon
+                        name={copiedKey === key
+                          ? 'check'
+                          : copyFailedKey === key
+                            ? 'alert-circle'
+                            : 'copy'}
+                        size={11}
+                      />
+                      {#if copiedKey === key}
+                        <span>Copied</span>
+                      {:else if copyFailedKey === key}
+                        <span>Failed</span>
+                      {/if}
+                    </button>
+                  {/if}
+                </span>
+              </div>
+              {#if structured && formatted !== null}
+                <pre class="trace-json-pre"><code>{formatted}</code></pre>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/snippet}
+
       <div class="trace-io-section">
         <div class="trace-io-head">
-          <span class="trace-io-label">Input</span>
-          {#if formattedInput !== null}
-            <button
-              type="button"
-              class="trace-copy-btn"
-              class:is-failed={copyFailedField === 'input'}
-              aria-label={copiedField === 'input'
-                ? 'Copied input JSON'
-                : copyFailedField === 'input'
-                  ? 'Copy failed for input JSON'
-                  : 'Copy input JSON'}
-              onclick={() => void copyPayload('input', formattedInput)}
-            >
-              <Icon
-                name={copiedField === 'input'
-                  ? 'check'
-                  : copyFailedField === 'input'
-                    ? 'alert-circle'
-                    : 'copy'}
-                size={11}
-              />
-              <span>
-                {copiedField === 'input'
-                  ? 'Copied'
-                  : copyFailedField === 'input'
-                    ? 'Copy failed'
-                    : 'Copy'}
-              </span>
-            </button>
-          {/if}
+          <span class="trace-io-label">Inputs</span>
         </div>
-        {#if formattedInput !== null}
-          <pre class="trace-json-pre"><code>{formattedInput}</code></pre>
+        {#if gates && gates.inputs.length > 0}
+          {@render gateList('in', gates.inputs)}
         {:else}
-          <p class="trace-detail-empty">No input recorded</p>
+          <p class="trace-detail-empty">No inputs recorded</p>
         {/if}
       </div>
 
       <div class="trace-io-section">
         <div class="trace-io-head">
-          <span class="trace-io-label">Output</span>
-          {#if formattedOutput !== null}
-            <button
-              type="button"
-              class="trace-copy-btn"
-              class:is-failed={copyFailedField === 'output'}
-              aria-label={copiedField === 'output'
-                ? 'Copied output JSON'
-                : copyFailedField === 'output'
-                  ? 'Copy failed for output JSON'
-                  : 'Copy output JSON'}
-              onclick={() => void copyPayload('output', formattedOutput)}
-            >
-              <Icon
-                name={copiedField === 'output'
-                  ? 'check'
-                  : copyFailedField === 'output'
-                    ? 'alert-circle'
-                    : 'copy'}
-                size={11}
-              />
-              <span>
-                {copiedField === 'output'
-                  ? 'Copied'
-                  : copyFailedField === 'output'
-                    ? 'Copy failed'
-                    : 'Copy'}
-              </span>
-            </button>
-          {/if}
+          <span class="trace-io-label">Outputs</span>
         </div>
-        {#if formattedOutput !== null}
-          <pre class="trace-json-pre"><code>{formattedOutput}</code></pre>
+        {#if gates && gates.outputs.length > 0}
+          {@render gateList('out', gates.outputs)}
         {:else}
-          <p class="trace-detail-empty">No output recorded</p>
+          <p class="trace-detail-empty">No outputs recorded</p>
         {/if}
       </div>
     </div>

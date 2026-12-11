@@ -193,6 +193,7 @@
   class:auth-mode={authState.authMode}
   class:sidebar-resizing={layoutState.sidebarResizing}
   class:sidebar-open={layoutState.mobileSidebarOpen}
+  class:toc-open={layoutState.tocAvailable && layoutState.tocOpen}
   class:page-dragging={pageDragActive()}
   style={`--sidebar-width: ${layoutState.sidebarWidth}px`}
 >

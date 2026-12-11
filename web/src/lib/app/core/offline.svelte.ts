@@ -144,6 +144,12 @@ class OfflineState {
               ? pageTitle(entry.id)
               : entry.id,
       }))
+      // FR-SYNC-045: omit default Rotate (`auto`) documents and internal index from Settings > Offline list.
+      .filter(
+        (entry) =>
+          !entry.isIndex &&
+          (entry.policy === 'pinned' || entry.policy === 'excluded'),
+      )
       .sort((left, right) => right.accessedAt - left.accessedAt)
   })
   offlineStoragePageCount = $derived(

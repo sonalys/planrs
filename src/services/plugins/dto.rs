@@ -83,6 +83,7 @@ pub struct InspectUpdateRequest {
 pub struct LimitsRequest {
     pub memory_mib: Option<u32>,
     pub call_timeout_ms: Option<u64>,
+    pub request_timeout_ms: Option<u64>,
     pub requests_per_call: Option<u32>,
     pub storage_bytes: Option<u64>,
     pub background_allowed: Option<bool>,
@@ -91,12 +92,13 @@ pub struct LimitsRequest {
 }
 
 impl LimitsRequest {
-    /// `base` with the limits sent, capped at the server's maximum
-    /// (`FR-PLUGIN-016`, `FR-PLUGIN-092`).
+    /// `base` with the limits sent, clamped to server bounds
+    /// (`FR-PLUGIN-016`, `FR-PLUGIN-092`, `FR-PLUGIN-103`).
     pub fn over(self, base: Limits) -> Limits {
         Limits {
             memory_mib: self.memory_mib.unwrap_or(base.memory_mib),
             call_timeout_ms: self.call_timeout_ms.unwrap_or(base.call_timeout_ms),
+            request_timeout_ms: self.request_timeout_ms.unwrap_or(base.request_timeout_ms),
             requests_per_call: self.requests_per_call.unwrap_or(base.requests_per_call),
             storage_bytes: self.storage_bytes.unwrap_or(base.storage_bytes),
             background_allowed: self.background_allowed.unwrap_or(base.background_allowed),

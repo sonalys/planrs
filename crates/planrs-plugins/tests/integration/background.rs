@@ -152,6 +152,7 @@ fn fixture_spec(mode: &str) -> LoadSpec {
     load.limits = Limits {
         memory_mib: 16,
         call_timeout_ms: 400,
+        request_timeout_ms: 250,
         requests_per_call: 2,
         storage_bytes: 512,
         background_allowed: true,

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 
 /*
@@ -113,5 +113,30 @@ describe('app shell', () => {
 
     expect(main.scrollHeight).toBeGreaterThan(main.clientHeight)
     expect(document.documentElement.scrollHeight).toBeLessThanOrEqual(window.innerHeight)
+  })
+
+  // FR-SECTION-150
+  it('pushes both topbar and main inward by 260px when TOC opens on desktop, keeping full width on mobile', async () => {
+    await page.viewport(1280, 800)
+    const { topbar, main } = renderShell()
+    const shell = topbar.parentElement
+    if (!shell) throw new Error('shell missing')
+
+    const closedTopbarRight = topbar.getBoundingClientRect().right
+    const closedMainRight = main.getBoundingClientRect().right
+    expect(closedTopbarRight).toBeCloseTo(1280, 0)
+    expect(closedMainRight).toBeCloseTo(1280, 0)
+
+    shell.classList.add('toc-open')
+    await vi.waitFor(() => {
+      expect(topbar.getBoundingClientRect().right).toBeCloseTo(1280 - 260, 0)
+      expect(main.getBoundingClientRect().right).toBeCloseTo(1280 - 260, 0)
+    })
+
+    await page.viewport(390, 800)
+    await vi.waitFor(() => {
+      expect(topbar.getBoundingClientRect().right).toBeCloseTo(390, 0)
+      expect(main.getBoundingClientRect().right).toBeCloseTo(390, 0)
+    })
   })
 })

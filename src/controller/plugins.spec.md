@@ -229,18 +229,22 @@ without holding the document, is
 - **FR-PLUGIN-051** The system shall give a plugin no arguments, environment,
   directory, or socket, an empty standard input, and its standard output and
   error as log lines.
-- **FR-PLUGIN-052** The system shall stop a call whose memories together
-  pass its limit (32 MiB unless set, at most 64 MiB), or that makes more
-  instances, memories, or tables than a plugin needs.
-- **FR-PLUGIN-053** The system shall stop a call that runs longer than its
-  limit (10 seconds unless set, at most 30).
-- **FR-PLUGIN-054** The system shall refuse a call's web requests past its
-  limit (4 unless set, at most 16) with the `too-many-requests` error.
+- **FR-PLUGIN-052** (amended by `FR-PLUGIN-103`) The system shall stop a call
+  whose memories together pass its limit (32 MiB unless set, min 1 MiB, at most
+  256 MiB), or that makes more instances, memories, or tables than a plugin
+  needs.
+- **FR-PLUGIN-053** (amended by `FR-PLUGIN-103`) The system shall stop a call
+  that runs longer than its limit (10 seconds unless set, min 100 ms, at most
+  60 seconds).
+- **FR-PLUGIN-054** (amended by `FR-PLUGIN-103`) The system shall refuse a
+  call's web requests past its limit (4 unless set, at most 32) with the
+  `too-many-requests` error.
 - **FR-PLUGIN-055** The system shall run at most 8 plugin calls at a time on a
   server, the others waiting their turn within their own time limit.
-- **FR-PLUGIN-056** The system shall keep for each installation a store of at
-  most its limit (64 KiB unless set, at most 1 MiB), counting key and value
-  bytes, and refuse a write past it with `quota-exceeded`.
+- **FR-PLUGIN-056** (amended by `FR-PLUGIN-103`) The system shall keep for each
+  installation a store of at most its limit (64 KiB unless set, at most 10 MiB),
+  counting key and value bytes, and refuse a write past it with
+  `quota-exceeded`.
 - **FR-PLUGIN-057** The system shall give a call the store as it was when the
   call started, and keep the call's writes only when the call succeeds, all
   together.
@@ -364,14 +368,15 @@ without holding the document, is
   be refused unless the component exports `background.run`; effective
   capabilities shall always surface `background` when `[sandbox.background]` is
   declared and `triggers` when trigger functions are declared.
-- **FR-PLUGIN-092** (DR-0093) When an administrator inspects, installs, edits,
-  or updates a plugin declaring `[sandbox.background]`, the system shall display
-  the background activity's manifest `summary`, its declared typed triggers and
-  payload fields, an explicit `background_allowed` toggle (defaulting to on for
-  plugins that declare one; off omits its triggers from the member catalog and
-  runs no background task), and editable `background_requests_per_minute`
-  (default 30, max 120) and `background_events_per_minute` (default 30, max
-  120) limits clamped to server maxima.
+- **FR-PLUGIN-092** (DR-0093; amended by `FR-PLUGIN-103`) When an administrator
+  inspects, installs, edits, or updates a plugin declaring `[sandbox.background]`,
+  the system shall display the background activity's manifest `summary`, its
+  declared typed triggers and payload fields, an explicit `background_allowed`
+  toggle (defaulting to on for plugins that declare one; off omits its triggers
+  from the member catalog and runs no background task), and editable
+  `background_requests_per_minute` (default 30, max 300) and
+  `background_events_per_minute` (default 30, max 300) limits clamped to server
+  maxima.
 - **FR-PLUGIN-093** (DR-0093) During update compatibility inspection
   (`FR-PLUGIN-083`), the system shall classify a newly added
   `[sandbox.background]` (`background_added`), removed `[sandbox.background]`
@@ -431,6 +436,31 @@ without holding the document, is
   call shall trap, and emitted trigger events shall carry canonical
   `inputs_json` matching the trigger's declared input parameters so the server
   routes each event only to automations subscribed to those exact inputs.
+- **FR-PLUGIN-103** The plugin sandbox shall support a configurable per-request
+  HTTP timeout (`request_timeout_ms`, default 5,000 ms, min 100 ms, max
+  30,000 ms) in manifest `[sandbox]` declarations, installation `Limits`,
+  `LimitsRequest`, update compatibility diffs (warning on increases), and
+  administrator install and sandbox editors, capping each outbound HTTP request
+  to `min(request_timeout_ms, remaining call_timeout_ms)` in foreground calls
+  and `request_timeout_ms` in background activities (including connection
+  establishment); server and UI sandbox defaults, minima, and maxima shall match
+  across all parameters (`memory_mib`: default 32, 1–256; `call_timeout_ms`:
+  default 10,000, 100–60,000; `request_timeout_ms`: default 5,000, 100–30,000;
+  `requests_per_call`: default 4, 0–32; `storage_bytes`: default 64 KiB,
+  0–10 MiB; `background_requests_per_minute`: default 30, 0–300;
+  `background_events_per_minute`: default 30, 0–300).
+- **FR-PLUGIN-104** On the plugin install and update review screen, the system
+  shall place the primary Install/Update and Cancel actions (alongside
+  breaking-change acknowledgement and save feedback) inside the top summary card
+  rather than between sandbox settings and the Automation API explorer, and the
+  Automation API explorer's kind chips (`Trigger`, `Query`, `Action`) shall use
+  theme-aligned subtle surface tints and low-contrast borders.
+- **FR-PLUGIN-105** When an administrator opens Settings → Plugins while offline
+  or when an HTTP gateway or reverse proxy answers with an HTML error page (such
+  as HTTP 502/503/504), the client shall not render raw HTML markup in error
+  banners and shall not misreport an unloaded list as having no plugins
+  installed; instead it shall show a plain-language offline or unreachable
+  message with a retry affordance and skip unnecessary fetches while offline.
 
 ## Non-functional requirements
 
@@ -496,10 +526,10 @@ without holding the document, is
   `plugin_background_state` leases), and
   `web/src/lib/components/app/plugins/*.test.ts` (transparent background
   manifest/sandbox/status UI and wildcard grant disclosure).
-- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`102` —
+- `FR-PLUGIN-002`, `004`, `023`, `030`, `031`, `058`, `064`, `080`–`087`, `092`, `097`, `100`–`105` —
   `web/src/lib/components/app/plugins/*.test.ts`,
   `web/src/lib/app/plugins/plugins.svelte.test.ts`,
-  `web/src/lib/api/plugins.test.ts`; running-app check: add the example index
+  `web/src/lib/api/plugins.test.ts`, `web/src/lib/api/client.test.ts`, `crates/planrs-plugins/tests/integration/{runtime,background,compat,manifest}.rs`, and `src/services/plugins/tests.rs`; running-app check: add the example index
   by URL only, verify auto-loaded store with bundled Weather icon and generic
   default icon, inspect developer key fingerprint and install on the dedicated
   full-page install screen with an editable display name, rename the installed

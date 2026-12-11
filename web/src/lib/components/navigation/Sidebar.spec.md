@@ -194,6 +194,10 @@ for the folder dialog actions.
 - **FR-SIDEBAR-087** The sidebar shall not render a standalone "New page"
   action button above the search bar; page creation remains available from the
   folder landing and context menus.
+- **FR-SIDEBAR-088** When the sidebar footer connection status popover opens,
+  its horizontal position shall stay within the viewport and never clip past
+  the left edge even when the sidebar is resized narrower than the popover, and
+  it shall dismiss when focus leaves the control or the user clicks outside it.
 
 ### Sync indicator
 
@@ -319,6 +323,10 @@ the server has not stored yet.
   same left edge for both signed-in and guest views.
 - `FR-SIDEBAR-087` — `Sidebar.test.ts` asserts that the sidebar renders no
   standalone "New page" button.
+- `FR-SIDEBAR-088` — `Sidebar.browser.test.ts` opens the connection status
+  popover in a narrow sidebar (`180px`) and verifies its left edge remains
+  non-negative inside the viewport without clipping, and dismisses when blurred
+  or clicked outside.
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

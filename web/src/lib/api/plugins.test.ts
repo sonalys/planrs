@@ -190,4 +190,26 @@ describe('plugins API client', () => {
     expect(fetch.mock.calls[1][0]).toBe('/api/admin/plugins/inst-1/background/restart')
     expect(fetch.mock.calls[1][1]?.method).toBe('POST')
   })
+
+  // FR-PLUGIN-105
+  it('replaces reverse-proxy HTML 502 error pages with a plain message instead of raw markup', async () => {
+    const proxyHtml =
+      '<!doctype html> <html lang="en" class="dark"> <head><title>NetBird Service</title></head><body><script>window.__DATA__ = {"error":{"code":502}}</script></body></html>'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(proxyHtml, {
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: { 'Content-Type': 'text/html' },
+          }),
+      ),
+    )
+    const error = await pluginsApi.installations().catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).status).toBe(502)
+    expect((error as ApiError).message).toBe('Could not reach the server (HTTP 502).')
+    expect((error as ApiError).message).not.toContain('<!doctype')
+  })
 })

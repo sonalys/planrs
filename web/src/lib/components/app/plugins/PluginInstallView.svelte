@@ -32,7 +32,9 @@
     type FieldProblem,
     type Grant,
     type Inspection,
+    LIMIT_DEFAULTS,
     LIMIT_MAXIMA,
+    LIMIT_MINIMA,
     type Limits,
     type NumericLimitKey,
     type PluginFunction,
@@ -75,25 +77,31 @@
     {
       key: 'memory_mib',
       label: 'Memory per call (MiB)',
-      min: 1,
-      hint: `At most ${LIMIT_MAXIMA.memory_mib} MiB.`,
+      min: LIMIT_MINIMA.memory_mib,
+      hint: `${LIMIT_MINIMA.memory_mib}–${LIMIT_MAXIMA.memory_mib} MiB.`,
     },
     {
       key: 'call_timeout_ms',
       label: 'Time per call (milliseconds)',
-      min: 1,
-      hint: `At most ${LIMIT_MAXIMA.call_timeout_ms.toLocaleString()} ms.`,
+      min: LIMIT_MINIMA.call_timeout_ms,
+      hint: `${LIMIT_MINIMA.call_timeout_ms}–${LIMIT_MAXIMA.call_timeout_ms.toLocaleString()} ms.`,
+    },
+    {
+      key: 'request_timeout_ms',
+      label: 'HTTP request timeout (milliseconds)',
+      min: LIMIT_MINIMA.request_timeout_ms,
+      hint: `Max duration per outbound HTTP request (${LIMIT_MINIMA.request_timeout_ms}–${LIMIT_MAXIMA.request_timeout_ms.toLocaleString()} ms).`,
     },
     {
       key: 'requests_per_call',
       label: 'Web requests per call',
-      min: 0,
+      min: LIMIT_MINIMA.requests_per_call,
       hint: `At most ${LIMIT_MAXIMA.requests_per_call}.`,
     },
     {
       key: 'storage_bytes',
       label: 'Storage (bytes)',
-      min: 0,
+      min: LIMIT_MINIMA.storage_bytes,
       hint: `At most ${formatBytes(LIMIT_MAXIMA.storage_bytes)} (${LIMIT_MAXIMA.storage_bytes.toLocaleString()} bytes).`,
     },
   ]
@@ -107,13 +115,13 @@
     {
       key: 'background_requests_per_minute',
       label: 'Background web requests per minute',
-      min: 0,
+      min: LIMIT_MINIMA.background_requests_per_minute,
       hint: `Rolling 60-second budget for background HTTP requests. At most ${LIMIT_MAXIMA.background_requests_per_minute}.`,
     },
     {
       key: 'background_events_per_minute',
       label: 'Background trigger events per minute',
-      min: 0,
+      min: LIMIT_MINIMA.background_events_per_minute,
       hint: `Rolling 60-second budget for emitted automation triggers. At most ${LIMIT_MAXIMA.background_events_per_minute}.`,
     },
   ]
@@ -319,6 +327,7 @@
   let limits = $state<Record<NumericLimitKey, number | ''>>({
     memory_mib: '',
     call_timeout_ms: '',
+    request_timeout_ms: '',
     requests_per_call: '',
     storage_bytes: '',
     background_requests_per_minute: '',
@@ -345,15 +354,18 @@
     const mem = limits.memory_mib === '' ? fallback.memory_mib : Number(limits.memory_mib)
     const timeout =
       limits.call_timeout_ms === '' ? fallback.call_timeout_ms : Number(limits.call_timeout_ms)
+    const reqTimeout =
+      limits.request_timeout_ms === ''
+        ? fallback.request_timeout_ms
+        : Number(limits.request_timeout_ms)
     const reqs =
       limits.requests_per_call === ''
         ? fallback.requests_per_call
         : Number(limits.requests_per_call)
     const storage =
       limits.storage_bytes === '' ? fallback.storage_bytes : Number(limits.storage_bytes)
-    const timeoutLabel =
-      timeout >= 1000 && timeout % 1000 === 0 ? `${timeout / 1000} s` : `${timeout} ms`
-    return `${mem} MiB · ${timeoutLabel} · ${reqs} req/call · ${formatBytes(storage)}`
+    const fmtMs = (ms: number) => (ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`)
+    return `${mem} MiB · ${fmtMs(timeout)} call · ${fmtMs(reqTimeout)} HTTP · ${reqs} req/call · ${formatBytes(storage)}`
   })
 
   function snapshot(): string {
@@ -399,6 +411,8 @@
       limits = {
         memory_mib: current.limits.memory_mib,
         call_timeout_ms: current.limits.call_timeout_ms,
+        request_timeout_ms:
+          current.limits.request_timeout_ms ?? LIMIT_DEFAULTS.request_timeout_ms,
         requests_per_call: current.limits.requests_per_call,
         storage_bytes: current.limits.storage_bytes,
         background_requests_per_minute:
@@ -418,6 +432,7 @@
       limits = {
         memory_mib: askedLimits.memory_mib,
         call_timeout_ms: askedLimits.call_timeout_ms,
+        request_timeout_ms: askedLimits.request_timeout_ms,
         requests_per_call: askedLimits.requests_per_call,
         storage_bytes: askedLimits.storage_bytes,
         background_requests_per_minute: askedLimits.background_requests_per_minute,
@@ -708,11 +723,14 @@
     const fallback = requestedLimits(manifest?.sandbox)
     const pick = (key: NumericLimitKey): number => {
       const value = limits[key]
-      return value === '' ? fallback[key] : Math.min(Number(value), LIMIT_MAXIMA[key])
+      return value === ''
+        ? fallback[key]
+        : Math.max(LIMIT_MINIMA[key], Math.min(Number(value), LIMIT_MAXIMA[key]))
     }
     return {
       memory_mib: pick('memory_mib'),
       call_timeout_ms: pick('call_timeout_ms'),
+      request_timeout_ms: pick('request_timeout_ms'),
       requests_per_call: pick('requests_per_call'),
       storage_bytes: pick('storage_bytes'),
       background_allowed: backgroundRequest ? backgroundAllowed : false,
@@ -806,6 +824,7 @@
         ({ field }) =>
           field === 'limits.memory_mib' ||
           field === 'limits.call_timeout_ms' ||
+          field === 'limits.request_timeout_ms' ||
           field === 'limits.requests_per_call' ||
           field === 'limits.storage_bytes',
       )
@@ -1190,7 +1209,98 @@
         {/if}
       {/if}
 
-      {#if !ready && !loading && showBackButton}
+      {#if ready}
+        <div class="detail-hero-footer" aria-label="Confirm action">
+          {#if updating && compatibility?.has_breaking}
+            <div class="breaking-ack-box">
+              <div class="inline-checkbox-row">
+                <input
+                  id={`${uid}-ack-breaking`}
+                  name="acknowledge_breaking"
+                  data-label="breaking changes confirmation"
+                  type="checkbox"
+                  required
+                  bind:checked={acknowledgeBreaking}
+                  aria-invalid={fieldErrors.shown.acknowledge_breaking ||
+                  problemsByField.others.acknowledge_breaking
+                    ? 'true'
+                    : 'false'}
+                  aria-describedby={fieldErrors.shown.acknowledge_breaking ||
+                  problemsByField.others.acknowledge_breaking
+                    ? `${uid}-ack-breaking-error`
+                    : undefined}
+                />
+                <label for={`${uid}-ack-breaking`}>
+                  I have reviewed these breaking changes and want to update
+                  <strong>{target.kind === 'update' ? target.installation.name : ''}</strong> to
+                  v{target.kind === 'update' ? target.update.latest_version : ''}
+                </label>
+              </div>
+              {@render fieldError(
+                'acknowledge_breaking',
+                `${uid}-ack-breaking-error`,
+                problemsByField.others.acknowledge_breaking,
+              )}
+            </div>
+          {/if}
+
+          {#if problemsByField.general.length > 0 || saveError}
+            <div class="error small plugin-save-error" role="alert" tabindex="-1">
+              {#if saveError}<p>{saveError}</p>{/if}
+              {#if problemsByField.general.length > 0}
+                <ul>
+                  {#each problemsByField.general as problem, index (index)}
+                    <li>{problem}</li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          {/if}
+
+          <!-- One polite live region for errors that appear on leaving a field (`accessible-error-announcement`). -->
+          <p class="visually-hidden" aria-live="polite">{fieldErrors.announcement}</p>
+
+          {#if confirmingDiscard}
+            <p id={discardNoteId} class="small plugin-discard-note">
+              You have changes that are not saved. Discard them, or keep editing.
+            </p>
+          {/if}
+
+          <div class="install-actions">
+            <button type="submit" disabled={saving || !online}>
+              {saving
+                ? updating
+                  ? 'Updating'
+                  : 'Installing'
+                : installing
+                  ? 'Install'
+                  : compatibility?.has_breaking
+                    ? 'Update with breaking changes'
+                    : 'Update plugin'}
+            </button>
+            <button
+              type="button"
+              class="secondary"
+              disabled={saving}
+              onclick={() =>
+                confirmingDiscard ? (confirmingDiscard = false) : void requestClose()}
+            >
+              {confirmingDiscard ? 'Keep editing' : 'Cancel'}
+            </button>
+            {#if confirmingDiscard}
+              <button
+                bind:this={discardButton}
+                type="button"
+                class="danger"
+                aria-describedby={discardNoteId}
+                onclick={oncancel}
+              >
+                Discard changes
+              </button>
+            {/if}
+          </div>
+        </div>
+      {:else if !loading && showBackButton}
         <div class="install-actions">
           <button type="button" class="secondary small" onclick={oncancel}>
             {resolvedBackLabel}
@@ -1537,97 +1647,6 @@
               </div>
             </fieldset>
           </div>
-        </div>
-      </section>
-
-      <section class="card detail-card install-footer-card" aria-label="Confirm action">
-        {#if updating && compatibility?.has_breaking}
-          <div class="breaking-ack-box">
-            <div class="inline-checkbox-row">
-              <input
-                id={`${uid}-ack-breaking`}
-                name="acknowledge_breaking"
-                data-label="breaking changes confirmation"
-                type="checkbox"
-                required
-                bind:checked={acknowledgeBreaking}
-                aria-invalid={fieldErrors.shown.acknowledge_breaking ||
-                problemsByField.others.acknowledge_breaking
-                  ? 'true'
-                  : 'false'}
-                aria-describedby={fieldErrors.shown.acknowledge_breaking ||
-                problemsByField.others.acknowledge_breaking
-                  ? `${uid}-ack-breaking-error`
-                  : undefined}
-              />
-              <label for={`${uid}-ack-breaking`}>
-                I have reviewed these breaking changes and want to update
-                <strong>{target.kind === 'update' ? target.installation.name : ''}</strong> to
-                v{target.kind === 'update' ? target.update.latest_version : ''}
-              </label>
-            </div>
-            {@render fieldError(
-              'acknowledge_breaking',
-              `${uid}-ack-breaking-error`,
-              problemsByField.others.acknowledge_breaking,
-            )}
-          </div>
-        {/if}
-
-        {#if problemsByField.general.length > 0 || saveError}
-          <div class="error small plugin-save-error" role="alert" tabindex="-1">
-            {#if saveError}<p>{saveError}</p>{/if}
-            {#if problemsByField.general.length > 0}
-              <ul>
-                {#each problemsByField.general as problem, index (index)}
-                  <li>{problem}</li>
-                {/each}
-              </ul>
-            {/if}
-          </div>
-        {/if}
-
-        <!-- One polite live region for errors that appear on leaving a field (`accessible-error-announcement`). -->
-        <p class="visually-hidden" aria-live="polite">{fieldErrors.announcement}</p>
-
-        {#if confirmingDiscard}
-          <p id={discardNoteId} class="small plugin-discard-note">
-            You have changes that are not saved. Discard them, or keep editing.
-          </p>
-        {/if}
-
-        <div class="install-actions">
-          <button type="submit" disabled={saving || !online}>
-            {saving
-              ? updating
-                ? 'Updating'
-                : 'Installing'
-              : installing
-                ? 'Install'
-                : compatibility?.has_breaking
-                  ? 'Update with breaking changes'
-                  : 'Update plugin'}
-          </button>
-          <button
-            type="button"
-            class="secondary"
-            disabled={saving}
-            onclick={() =>
-              confirmingDiscard ? (confirmingDiscard = false) : void requestClose()}
-          >
-            {confirmingDiscard ? 'Keep editing' : 'Cancel'}
-          </button>
-          {#if confirmingDiscard}
-            <button
-              bind:this={discardButton}
-              type="button"
-              class="danger"
-              aria-describedby={discardNoteId}
-              onclick={oncancel}
-            >
-              Discard changes
-            </button>
-          {/if}
         </div>
       </section>
     {/if}
@@ -2422,6 +2441,14 @@
   .plugin-discard-note {
     margin: 0;
     color: var(--warn);
+  }
+
+  .detail-hero-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding-block-start: 0.8rem;
+    border-block-start: 1px solid var(--border);
   }
 
   .install-actions {

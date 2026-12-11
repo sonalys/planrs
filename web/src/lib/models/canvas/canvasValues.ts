@@ -22,6 +22,7 @@ import {
   clampCanvasScale,
   isCanvasAnchor,
   isCanvasInk,
+  isLinkableCanvasProperty,
   type Point,
   roundCanvas,
 } from './canvasTypes'
@@ -69,18 +70,21 @@ const NUMERIC = new Set<CanvasProperty>([
 ])
 
 /**
- * FR-CANVAS-211: whether a document property of `fieldType` can be linked to
- * canvas `property` without breaking how the canvas reads or writes it.
+ * FR-CANVAS-211, FR-CANVAS-231, FR-CANVAS-232: whether a document property of
+ * `fieldType` can be linked to canvas `property` without breaking how the
+ * canvas reads or writes it. Position and size properties cannot be linked.
  */
 export function isCompatibleCanvasPropertyType(
   property: CanvasProperty,
   fieldType: string,
 ): boolean {
+  if (!isLinkableCanvasProperty(property)) return false
   if (property === 'text') return true
-  if (NUMERIC.has(property)) {
-    return fieldType === 'integer' || fieldType === 'float'
-  }
-  if (property === 'fill' || property === 'stroke') {
+  if (
+    property === 'fill' ||
+    property === 'stroke' ||
+    property === 'text_color'
+  ) {
     return fieldType === 'string' || fieldType === 'color'
   }
   return fieldType === 'string'
@@ -354,6 +358,15 @@ export function resolveCanvasObject(
     ) {
       locked.push(property)
     }
+  }
+  // FR-CANVAS-229: a text object without an explicit `text_color` falls back
+  // to its stored `stroke` ink if one was written (e.g. older text objects).
+  if (
+    values.shape === 'text' &&
+    properties.text_color === undefined &&
+    properties.stroke !== undefined
+  ) {
+    values.text_color = values.stroke
   }
   // FR-CANVAS-165: an arrow always has a line.
   if (values.shape === 'arrow') {

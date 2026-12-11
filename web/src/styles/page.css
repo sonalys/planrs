@@ -29,6 +29,12 @@
   padding-right: calc(var(--toc-edge) + 260px);
 }
 
+/* FR-SECTION-150: when the app shell expands its third column for the desktop
+   TOC, `.main` is already narrowed by 260px so `.page-shell` adds no extra pad. */
+.app-shell.toc-open .page-shell.toc-open {
+  padding-right: 0;
+}
+
 .page-shell > .page {
   width: min(760px, 100%);
   margin: 0 auto;
@@ -129,7 +135,7 @@
   align-self: stretch;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 24px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }

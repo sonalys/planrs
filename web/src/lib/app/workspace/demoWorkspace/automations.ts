@@ -189,14 +189,24 @@ function buildConditionsGatesTransformsFlow(
         id: 'row-0',
         left: { kind: 'empty' },
         operator: 'gte',
-        right: { kind: 'literal', valueType: 'integer', value: 80 },
+        right: { kind: 'empty' },
       },
       values,
     }),
     'cScore',
   )
+  const scoreThreshold = mustStep(
+    spawnConstantForPort(
+      cScore.graph,
+      cScore.nodeId,
+      'right',
+      { kind: 'literal', valueType: 'integer', value: 80 },
+      { values },
+    ),
+    'scoreThreshold',
+  )
   const cApproved = mustStep(
-    addNode(cScore.graph, 'condition', {
+    addNode(scoreThreshold.graph, 'condition', {
       row: {
         kind: 'compare',
         id: 'row-0',
@@ -582,14 +592,24 @@ function buildChecklistMapReplaceFlow(
         id: 'row-0',
         left: { kind: 'empty' },
         operator: 'eq',
-        right: { kind: 'literal', valueType: 'string', value: 'Complete' },
+        right: { kind: 'empty' },
       },
       values,
     }),
     'cStatus',
   )
+  const statusComplete = mustStep(
+    spawnConstantForPort(
+      cStatus.graph,
+      cStatus.nodeId,
+      'right',
+      { kind: 'literal', valueType: 'string', value: 'Complete' },
+      { values },
+    ),
+    'statusComplete',
+  )
   const vChecklist = mustStep(
-    addNode(cStatus.graph, 'value_source', {
+    addNode(statusComplete.graph, 'value_source', {
       ref: {
         kind: 'page_value',
         attrs: { doc: galleryId, block: checklistId },

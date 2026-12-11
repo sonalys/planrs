@@ -4,6 +4,7 @@ import {
   CANVAS_MIN_SCALE,
   CANVAS_MIN_SIZE,
   type CanvasAnchor,
+  type CanvasArrowStyle,
   type CanvasHandle,
   type CanvasObject,
   type CanvasShape,
@@ -243,7 +244,7 @@ const ANCHOR_SIDES: Record<CanvasAnchor, readonly Side[]> = {
 }
 
 /** Which way an anchor faces: -1, 0, or 1 along each axis. */
-export function anchorFacing(anchor: CanvasAnchor): Point {
+function anchorFacing(anchor: CanvasAnchor): Point {
   return {
     x: anchor.endsWith('e') ? 1 : anchor.endsWith('w') ? -1 : 0,
     y: anchor.startsWith('s') ? 1 : anchor.startsWith('n') ? -1 : 0,
@@ -297,6 +298,73 @@ export function nearestAnchor<T extends Outline & { id: string }>(
     }
   }
   return found
+}
+
+/**
+ * FR-CANVAS-227: when hovering near the outline of an unselected shape with
+ * the selection tool, proposes the nearest connection point directly on the
+ * shape's border without getting in the way of clicking/dragging the shape's
+ * interior.
+ */
+export function nearestBorderHover<T extends Outline & { id: string }>(
+  objects: readonly T[],
+  point: Point,
+  reach: number,
+): { object: T; anchor: CanvasAnchor } | null {
+  let winner: { object: T; anchor: CanvasAnchor; dist: number } | null = null
+  for (let index = objects.length - 1; index >= 0; index -= 1) {
+    const object = objects[index]
+    if (!object || object.shape === 'arrow') continue
+    if (
+      point.x < object.x - reach ||
+      point.x > object.x + object.width + reach ||
+      point.y < object.y - reach ||
+      point.y > object.y + object.height + reach
+    ) {
+      continue
+    }
+    const inside = shapeContains(object, point)
+    // Inside a shape, only trigger near the outer border so the interior
+    // stays free for selecting, dragging, and text editing.
+    const innerReach = inside
+      ? Math.min(reach, Math.max(8, Math.min(object.width, object.height) * 0.28))
+      : reach
+    let bestAnchor: CanvasAnchor | null = null
+    let bestDist = Number.POSITIVE_INFINITY
+    for (const anchor of CANVAS_ANCHORS) {
+      const at = anchorPoint(object, anchor)
+      const dist = Math.hypot(at.x - point.x, at.y - point.y)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestAnchor = anchor
+      }
+    }
+    if (!bestAnchor) continue
+    let candidateDist: number | null = null
+    if (bestDist <= innerReach) {
+      candidateDist = bestDist
+    } else if (!inside) {
+      // Hovering just outside a shape's edge (e.g. halfway between corners)
+      // still proposes the nearest border connection point when close to the edge.
+      const clampedX = Math.max(
+        object.x,
+        Math.min(point.x, object.x + object.width),
+      )
+      const clampedY = Math.max(
+        object.y,
+        Math.min(point.y, object.y + object.height),
+      )
+      const edgeDist = Math.hypot(point.x - clampedX, point.y - clampedY)
+      if (edgeDist <= reach) candidateDist = edgeDist
+    }
+    if (
+      candidateDist !== null &&
+      (!winner || candidateDist < winner.dist)
+    ) {
+      winner = { object, anchor: bestAnchor, dist: candidateDist }
+    }
+  }
+  return winner ? { object: winner.object, anchor: winner.anchor } : null
 }
 
 /** One end of an arrow: an object and its point, or a free point. */
@@ -474,6 +542,13 @@ function bestRoute(
   return best ?? [from, tos[0]?.point ?? from]
 }
 
+/** One draggable midpoint on a routed arrow leg/stretch. */
+interface ArrowMidpoint {
+  point: Point
+  leg: number
+  span: number
+}
+
 /**
  * The line of an arrow, and for each of its stretches the index of the dot
  * it runs to (the number of dots for the stretches after the last one), so a
@@ -482,17 +557,253 @@ function bestRoute(
 export interface ArrowRoute {
   path: Point[]
   legs: number[]
+  /** Smooth SVG path string for curved arrows; omitted for straight/elbow arrows. */
+  svgPath?: string
+  /** Draggable midpoints for adding waypoints. */
+  midpoints: ArrowMidpoint[]
+}
+
+function directAnchorPort(end: ArrowEnd, toward: Point): {
+  point: Point
+  dir: Point | null
+} {
+  if (!('object' in end)) return { point: end, dir: null }
+  if (end.anchor) {
+    const facing = anchorFacing(end.anchor)
+    const len = Math.hypot(facing.x, facing.y) || 1
+    return {
+      point: anchorPoint(end.object, end.anchor),
+      dir: { x: facing.x / len, y: facing.y / len },
+    }
+  }
+  const candidates = (['n', 'e', 's', 'w'] as const).map((anchor) => ({
+    anchor,
+    point: anchorPoint(end.object, anchor),
+  }))
+  let best = candidates[0] as { anchor: Side; point: Point }
+  let bestDist = Number.POSITIVE_INFINITY
+  for (const candidate of candidates) {
+    const dist = Math.hypot(
+      candidate.point.x - toward.x,
+      candidate.point.y - toward.y,
+    )
+    if (dist < bestDist) {
+      bestDist = dist
+      best = candidate
+    }
+  }
+  const facing = SIDE_STEP[best.anchor]
+  return { point: best.point, dir: facing }
+}
+
+function endReferencePoint(end: ArrowEnd): Point {
+  if (!('object' in end)) return end
+  if (end.anchor) return anchorPoint(end.object, end.anchor)
+  return centerOf(end.object)
+}
+
+function cubicPoint(
+  p0: Point,
+  c1: Point,
+  c2: Point,
+  p3: Point,
+  t: number,
+): Point {
+  const u = 1 - t
+  const tt = t * t
+  const uu = u * u
+  const uuu = uu * u
+  const ttt = tt * t
+  return {
+    x:
+      uuu * p0.x +
+      3 * uu * t * c1.x +
+      3 * u * tt * c2.x +
+      ttt * p3.x,
+    y:
+      uuu * p0.y +
+      3 * uu * t * c1.y +
+      3 * u * tt * c2.y +
+      ttt * p3.y,
+  }
+}
+
+function routeStraightArrow(
+  start: ArrowEnd,
+  dots: readonly Point[],
+  end: ArrowEnd,
+): ArrowRoute {
+  const firstTarget = dots[0] ?? endReferencePoint(end)
+  const lastTarget = dots[dots.length - 1] ?? endReferencePoint(start)
+  let a = directAnchorPort(start, firstTarget).point
+  let b = directAnchorPort(end, lastTarget).point
+  // When both ends are unanchored with no dots, pick the shortest cardinal pair.
+  if (
+    dots.length === 0 &&
+    'object' in start &&
+    !start.anchor &&
+    'object' in end &&
+    !end.anchor
+  ) {
+    let bestDist = Number.POSITIVE_INFINITY
+    for (const sa of ['n', 'e', 's', 'w'] as const) {
+      const sp = anchorPoint(start.object, sa)
+      for (const ea of ['n', 'e', 's', 'w'] as const) {
+        const ep = anchorPoint(end.object, ea)
+        const dist = Math.hypot(ep.x - sp.x, ep.y - sp.y)
+        if (dist < bestDist) {
+          bestDist = dist
+          a = sp
+          b = ep
+        }
+      }
+    }
+  }
+  const raw = [a, ...dots, b]
+  const path: Point[] = []
+  const legs: number[] = []
+  const midpoints: ArrowMidpoint[] = []
+  for (let index = 0; index < raw.length; index += 1) {
+    const pt = raw[index] as Point
+    const prev = path[path.length - 1]
+    if (prev && prev.x === pt.x && prev.y === pt.y) continue
+    if (prev) {
+      const leg = index - 1
+      legs.push(leg)
+      midpoints.push({
+        point: { x: (prev.x + pt.x) / 2, y: (prev.y + pt.y) / 2 },
+        leg,
+        span: Math.hypot(pt.x - prev.x, pt.y - prev.y),
+      })
+    }
+    path.push(pt)
+  }
+  if (path.length === 1) path.push(b)
+  return { path, legs, midpoints }
+}
+
+function routeCurvedArrow(
+  start: ArrowEnd,
+  dots: readonly Point[],
+  end: ArrowEnd,
+): ArrowRoute {
+  const firstTarget = dots[0] ?? endReferencePoint(end)
+  const lastTarget = dots[dots.length - 1] ?? endReferencePoint(start)
+  let startPort = directAnchorPort(start, firstTarget)
+  let endPort = directAnchorPort(end, lastTarget)
+  if (
+    dots.length === 0 &&
+    'object' in start &&
+    !start.anchor &&
+    'object' in end &&
+    !end.anchor
+  ) {
+    let bestDist = Number.POSITIVE_INFINITY
+    for (const sa of ['n', 'e', 's', 'w'] as const) {
+      const sp = anchorPoint(start.object, sa)
+      for (const ea of ['n', 'e', 's', 'w'] as const) {
+        const ep = anchorPoint(end.object, ea)
+        const dist = Math.hypot(ep.x - sp.x, ep.y - sp.y)
+        if (dist < bestDist) {
+          bestDist = dist
+          startPort = { point: sp, dir: SIDE_STEP[sa] }
+          endPort = { point: ep, dir: SIDE_STEP[ea] }
+        }
+      }
+    }
+  }
+
+  const pts = [startPort.point, ...dots, endPort.point]
+  const path: Point[] = [startPort.point]
+  const legs: number[] = []
+  const midpoints: ArrowMidpoint[] = []
+  const commands: string[] = [
+    `M ${roundCanvas(startPort.point.x)} ${roundCanvas(startPort.point.y)}`,
+  ]
+  const STEPS = 16
+
+  if (dots.length === 0) {
+    const p0 = startPort.point
+    const p3 = endPort.point
+    const dist = Math.hypot(p3.x - p0.x, p3.y - p0.y)
+    const offset = Math.max(36, Math.min(140, dist * 0.42))
+    const fallbackDir =
+      dist > 0
+        ? { x: (p3.x - p0.x) / dist, y: (p3.y - p0.y) / dist }
+        : { x: 1, y: 0 }
+    const d0 = startPort.dir ?? fallbackDir
+    const d3 = endPort.dir ?? { x: -fallbackDir.x, y: -fallbackDir.y }
+    const c1 = { x: p0.x + d0.x * offset, y: p0.y + d0.y * offset }
+    const c2 = { x: p3.x + d3.x * offset, y: p3.y + d3.y * offset }
+    commands.push(
+      `C ${roundCanvas(c1.x)} ${roundCanvas(c1.y)}, ${roundCanvas(c2.x)} ${roundCanvas(c2.y)}, ${roundCanvas(p3.x)} ${roundCanvas(p3.y)}`,
+    )
+    for (let step = 1; step <= STEPS; step += 1) {
+      path.push(cubicPoint(p0, c1, c2, p3, step / STEPS))
+      legs.push(0)
+    }
+    midpoints.push({
+      point: cubicPoint(p0, c1, c2, p3, 0.5),
+      leg: 0,
+      span: dist,
+    })
+  } else {
+    // Catmull-Rom to cubic Bézier spline passing through every waypoint.
+    for (let leg = 0; leg < pts.length - 1; leg += 1) {
+      const p0 = pts[Math.max(0, leg - 1)] as Point
+      const p1 = pts[leg] as Point
+      const p2 = pts[leg + 1] as Point
+      const p3 = pts[Math.min(pts.length - 1, leg + 2)] as Point
+      const segDist = Math.hypot(p2.x - p1.x, p2.y - p1.y)
+      const c1 =
+        leg === 0 && startPort.dir
+          ? {
+              x: p1.x + startPort.dir.x * Math.min(segDist * 0.35, 80),
+              y: p1.y + startPort.dir.y * Math.min(segDist * 0.35, 80),
+            }
+          : {
+              x: p1.x + (p2.x - p0.x) / 6,
+              y: p1.y + (p2.y - p0.y) / 6,
+            }
+      const c2 =
+        leg === pts.length - 2 && endPort.dir
+          ? {
+              x: p2.x + endPort.dir.x * Math.min(segDist * 0.35, 80),
+              y: p2.y + endPort.dir.y * Math.min(segDist * 0.35, 80),
+            }
+          : {
+              x: p2.x - (p3.x - p1.x) / 6,
+              y: p2.y - (p3.y - p1.y) / 6,
+            }
+      commands.push(
+        `C ${roundCanvas(c1.x)} ${roundCanvas(c1.y)}, ${roundCanvas(c2.x)} ${roundCanvas(c2.y)}, ${roundCanvas(p2.x)} ${roundCanvas(p2.y)}`,
+      )
+      for (let step = 1; step <= STEPS; step += 1) {
+        path.push(cubicPoint(p1, c1, c2, p2, step / STEPS))
+        legs.push(leg)
+      }
+      midpoints.push({
+        point: cubicPoint(p1, c1, c2, p2, 0.5),
+        leg,
+        span: segDist,
+      })
+    }
+  }
+  return { path, legs, svgPath: commands.join(' '), midpoints }
 }
 
 /**
- * FR-CANVAS-097, FR-CANVAS-098: the route of an arrow from one end, through
- * its dots, to the other, as horizontal and vertical stretches.
+ * FR-CANVAS-097, FR-CANVAS-098, FR-CANVAS-228: the route of an arrow from one
+ * end, through its dots, to the other (`elbow`, `straight`, or `curved`).
  */
 export function routeArrow(
   start: ArrowEnd,
   dots: readonly Point[],
   end: ArrowEnd,
+  arrowStyle: CanvasArrowStyle = 'elbow',
 ): ArrowRoute {
+  if (arrowStyle === 'straight') return routeStraightArrow(start, dots, end)
+  if (arrowStyle === 'curved') return routeCurvedArrow(start, dots, end)
   const obstacles = [start, end].flatMap((entry) =>
     'object' in entry ? [entry.object] : [],
   )
@@ -515,12 +826,22 @@ export function routeArrow(
     incoming = sideOf(route[route.length - 2] ?? last, last) ?? incoming
     froms = [{ point: last, side: null, owner: null }]
   })
-  return { path, legs }
+  const midpoints: ArrowMidpoint[] = []
+  for (let index = 0; index + 1 < path.length; index += 1) {
+    const from = path[index] as Point
+    const to = path[index + 1] as Point
+    midpoints.push({
+      point: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 },
+      leg: legs[index] ?? index,
+      span: Math.abs(to.x - from.x) + Math.abs(to.y - from.y),
+    })
+  }
+  return { path, legs, midpoints }
 }
 
 /**
- * FR-CANVAS-090: the route an arrow draws between its two objects. Null
- * while either object is not on the canvas.
+ * FR-CANVAS-090, FR-CANVAS-228: the route an arrow draws between its two
+ * objects. Null while either object is not on the canvas.
  */
 export function arrowRoute(
   arrow: {
@@ -529,6 +850,7 @@ export function arrowRoute(
     points: readonly Point[]
     start_anchor?: CanvasAnchor | null
     end_anchor?: CanvasAnchor | null
+    arrow_style?: CanvasArrowStyle
   },
   objects: ReadonlyMap<string, Outline>,
 ): ArrowRoute | null {
@@ -541,6 +863,7 @@ export function arrowRoute(
     { object: start, anchor: arrow.start_anchor ?? null },
     arrow.points,
     { object: end, anchor: arrow.end_anchor ?? null },
+    arrow.arrow_style ?? 'elbow',
   )
 }
 
@@ -567,6 +890,7 @@ interface ArrowRouteDeps {
   end: CachedEndDeps | null
   startAnchor: CanvasAnchor | null
   endAnchor: CanvasAnchor | null
+  arrowStyle: CanvasArrowStyle
   points: readonly Point[]
 }
 
@@ -611,11 +935,15 @@ function sameArrowRouteDeps(
   prev: ArrowRouteDeps,
   start: Outline | undefined,
   end: Outline | undefined,
-  object: Pick<CanvasObject, 'start_anchor' | 'end_anchor' | 'points'>,
+  object: Pick<
+    CanvasObject,
+    'start_anchor' | 'end_anchor' | 'points' | 'arrow_style'
+  >,
 ): boolean {
   return (
     prev.startAnchor === object.start_anchor &&
     prev.endAnchor === object.end_anchor &&
+    prev.arrowStyle === object.arrow_style &&
     sameEndDeps(prev.start, start) &&
     sameEndDeps(prev.end, end) &&
     sameRoutePoints(prev.points, object.points)
@@ -643,7 +971,14 @@ export function resolveCachedArrowRoutes(
   cache: ArrowRouteCache,
   objects: readonly Pick<
     CanvasObject,
-    'id' | 'shape' | 'start' | 'end' | 'start_anchor' | 'end_anchor' | 'points'
+    | 'id'
+    | 'shape'
+    | 'start'
+    | 'end'
+    | 'start_anchor'
+    | 'end_anchor'
+    | 'arrow_style'
+    | 'points'
   >[],
   outlines: ReadonlyMap<string, Outline>,
 ): Map<string, ArrowRoute> {
@@ -662,6 +997,7 @@ export function resolveCachedArrowRoutes(
           end: snapshotEndDeps(end),
           startAnchor: object.start_anchor,
           endAnchor: object.end_anchor,
+          arrowStyle: object.arrow_style,
           points: object.points.map((point) => ({ x: point.x, y: point.y })),
         },
         route: arrowRoute(object, outlines),

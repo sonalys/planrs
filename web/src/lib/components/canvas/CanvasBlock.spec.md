@@ -104,9 +104,9 @@ style panel for the selection, and zoom controls in a corner.
   a frame with a top bar (the handle it is selected and moved by) above the
   block's content.
 - **Canvas property** — one of `shape`, `x`, `y`, `width`, `height`, `text`,
-  `fill`, `stroke`, `stroke_width`, `stroke_style`, `corner`, `text_align`,
-  and `text_valign`, stored as a property of that name in the object's
-  document.
+  `fill`, `stroke`, `text_color`, `font_size`, `stroke_width`, `stroke_style`,
+  `arrow_style`, `corner`, `text_align`, `text_valign`, and `scale`, stored as a
+  property of that name in the object's document.
 - **Arrow** — an object that joins two other objects of the same canvas. Its
   document names them in `start` and `end`, may name the connection point it
   is attached at on each in `start_anchor` and `end_anchor`, and keeps the
@@ -267,9 +267,9 @@ style panel for the selection, and zoom controls in a corner.
   with one object selected, the system shall open its text for editing in
   place, and shall store the text when the editor loses focus or the writer
   presses Escape or Ctrl+Enter.
-- **FR-CANVAS-035** While a writer has a drawing tool, the system shall show
+- **FR-CANVAS-035** *(amended by `FR-CANVAS-228`–`FR-CANVAS-231`)* While a writer has a drawing tool, the system shall show
   a panel with the stroke colour, background colour, stroke width, border,
-  corners, and text alignment the next object will get; in the property editor
+  corners, arrow bend (for arrows), text colour, text size, and text alignment the next object will get; in the property editor
   the same controls shall apply a choice to every selected object.
 - **FR-CANVAS-101** When a writer right-clicks an object, presses and holds it
   on a touch screen without moving, or presses the context-menu key (or
@@ -280,11 +280,13 @@ style panel for the selection, and zoom controls in a corner.
   the frame drawn around the selection, and the keyboard, shall open the menu
   for the selection as it is. Choosing an action, Escape, or a press on the canvas shall close
   the menu and keep the selection.
-- **FR-CANVAS-100** When a writer chooses Properties from that menu, the system
+- **FR-CANVAS-100** *(amended by `FR-CANVAS-230`, `FR-CANVAS-231`, `FR-CANVAS-232`)* When a writer chooses Properties from that menu, the system
   shall open the property editor in its place: a title naming the selection, a
-  Style tab (stroke, background, width, border, corners), a Text tab
-  (horizontal and vertical alignment), and, for a single object that is not an
-  arrow, a Data tab with the linked properties. Selecting an object by itself
+  **Card** tab (stroke, background, width, border, corners, arrow bend, with
+  inline colour linking), a **Text** tab (text colour with inline linking, text
+  size, horizontal and vertical alignment, and linked text), and, for a single
+  object that is not an arrow, a **Position** tab (editable coordinates, size,
+  and block scale, without linking). Selecting an object by itself
   shall open no panel, and the editor shall close when the selection is
   removed.
 
@@ -395,7 +397,7 @@ style panel for the selection, and zoom controls in a corner.
   without a point shall be drawn at the middle of whichever side of the object
   gives the best route under `FR-CANVAS-098`: shorter, with fewer turns, and
   clear of both objects.
-- **FR-CANVAS-098** The system shall draw every stretch of an arrow
+- **FR-CANVAS-098** *(amended by `FR-CANVAS-228`)* For an elbow arrow, the system shall draw every stretch of the arrow
   horizontally or vertically, turning at right angles only where its ends and
   dots are not in line; the line shall leave and reach each object straight
   out of the side its end is on and, wherever such a path exists, shall
@@ -405,10 +407,12 @@ style panel for the selection, and zoom controls in a corner.
   selection tool; a press within reach of a connection point (`FR-CANVAS-099`)
   shall start the arrow at that point. A click, or a drag that does not start
   and end on two different objects, shall create nothing.
-- **FR-CANVAS-096** While one shape is selected by a writer, the system shall
-  show a dot outside each of its connection points; dragging from a dot to
-  another object shall create an arrow from the shape that starts at that
-  dot's connection point.
+- **FR-CANVAS-096** *(amended by `FR-CANVAS-227`)* A selected shape's selection
+  frame shall show resize handles only and no arrow connector dots; instead,
+  hovering near the outline of an unselected shape with the selection tool shall
+  propose a connector dot directly on the shape's border at the nearest
+  connection point, and dragging from that dot to another object shall create an
+  arrow starting at that connection point.
 - **FR-CANVAS-099** While a writer drags an end of an arrow, new or existing,
   or moves the pointer with the arrow tool, the system shall show the
   connection points of the shape under or nearest the pointer; while an end
@@ -527,8 +531,7 @@ style panel for the selection, and zoom controls in a corner.
 
 ### Values from other documents
 
-- **FR-CANVAS-050** When a writer uses the link control of the text, position,
-  size, background, or stroke of the single selected object, the system shall
+- **FR-CANVAS-050** *(amended by `FR-CANVAS-231`, `FR-CANVAS-232`)* When a writer uses the link control of the text, background, stroke, or text colour of the single selected object, the system shall
   open a form to choose a readable
   page and one of its properties.
 - **FR-CANVAS-051** When the writer confirms that form, the system shall store
@@ -892,6 +895,44 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-218** When a writer adds an object from a page (`FR-CANVAS-054`,
   `FR-CANVAS-170`), the system shall select the newly created object on the
   canvas once it is drawn.
+- **FR-CANVAS-227** When a writer hovers near the outline of an unselected shape
+  with the selection tool, the system shall propose an interactive connector dot
+  placed directly on the shape's border at the nearest connection point (never
+  floating on a selection frame), and dragging from that dot to another shape
+  shall create an arrow starting at that connection point; a selected shape's
+  selection frame shall display resize handles only.
+- **FR-CANVAS-228** Arrows shall support **straight**, **curved**, and **elbow**
+  bend styles stored in `arrow_style` (remembered as part of the next-object
+  style and editable in the arrow's **Card** tab); clicking the Arrow toolbar
+  button a second time while active shall open a bend-type chooser (`Straight`,
+  `Curved`, `Elbow`), and pressing the Arrow shortcut key (`A` or `5`) shall
+  select the Arrow tool and open the bend-type chooser with numeric shortcuts
+  (`1` Straight, `2` Curved, `3` Elbow).
+- **FR-CANVAS-229** Canvas shapes and text objects shall store an independent
+  text colour (`text_color`, defaulting to `ink`, drawn separately from border
+  `stroke`) and a text size (`font_size`: `s`, `m`, `l`, `xl`, defaulting to
+  `m`), both editable in the **Text** tab and applied to rendered text and
+  auto-fitted text boxes.
+- **FR-CANVAS-230** The canvas property editor shall name its core tabs
+  **Card**, **Text**, and **Position** (omitting **Card** for text-only
+  selections/tools, **Text** for arrow-only or block-only selections/tools, and
+  **Position** when not editing a single non-arrow object).
+- **FR-CANVAS-231** For a single non-arrow object, colour linking (`stroke` and
+  `fill` in the **Card** tab, and `text_color` in the **Text** tab) shall appear
+  inline alongside each colour picker, and text linking (`text`) shall appear in
+  the **Text** tab (or in **Card** for a single list/dictionary block object
+  that has no **Text** tab).
+- **FR-CANVAS-232** The canvas shall not offer or allow linking object position
+  or size (`x`, `y`, `width`, `height`); the **Position** tab shall display
+  editable position, dimension, and (for block objects) scale controls without
+  property-link actions.
+- **FR-CANVAS-233** While a writer edits a canvas (`canWrite` is true and
+  history handlers are provided, omitting read-only canvas views), the canvas
+  shall display shared **Undo** and **Redo** controls stacked directly above
+  its **Zoom** (`−`, reset percentage, `+`) controls, reflecting live page
+  undo/redo availability (`FR-CANVAS-037`) and stepping page history when
+  clicked; both controls shall be shared reusable components also used in the
+  visual automation flow editor (`FR-AUTO-292`).
 
 ## Non-functional requirements
 
@@ -1381,3 +1422,14 @@ style panel for the selection, and zoom controls in a corner.
   empty Link objects, narrow `@container` stacking of the `Edit link` form
   down to `126px` width without clipping, mobile `390×844` scrollable toolbar
   touch target sizes (`>= 36px`), and initial narrow-viewport diagram fitting.
+- `FR-CANVAS-227`, `FR-CANVAS-228`, `FR-CANVAS-229`, `FR-CANVAS-230`,
+  `FR-CANVAS-231`, `FR-CANVAS-232`, `FR-CANVAS-233` — `canvas.test.ts`,
+  `canvas.svelte.test.ts`, `CanvasLinkPanel.test.ts`, `ZoomControl.test.ts`,
+  `HistoryControls.test.ts`, `CanvasBlock.test.ts`, and
+  `CanvasBlock.browser.test.ts` verify hover-border arrow connector dots without
+  selection (and resize-only selection frames), straight/curved/elbow arrow
+  routing and SVG curve rendering, Arrow toolbar double-click and `A`/`5` ->
+  `1`/`2`/`3` bend-style selection, independent `text_color` and `font_size`
+  rendering/sizing, **Card** / **Text** / **Position** tab layout, inline colour
+  and text linking, removal of position/size linking, and shared bottom-left
+  Zoom and Undo/Redo controls synced with live page history.

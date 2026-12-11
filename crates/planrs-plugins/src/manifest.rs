@@ -196,6 +196,8 @@ pub struct SandboxRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests_per_call: Option<u32>,
     /// Singular optional persistent background activity declaration
     /// (DR-0093, `FR-PLUGIN-090`, `FR-PLUGIN-091`).

@@ -254,8 +254,11 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    // Shows live Runs offline badge from WASM analysis
-    expect(screen.getByText('Runs offline')).toBeInTheDocument()
+    // Shows concise neutral Offline badge with device tooltip and keeps inspector closed on load (FR-AUTO-292)
+    const offlinePill = screen.getByText('Offline').closest('.flow-pill-offline')
+    expect(offlinePill).not.toBeNull()
+    expect(offlinePill?.getAttribute('title')).toMatch(/device/i)
+    expect(container.querySelector('.flow-inspector')).toBeNull()
 
     // Select the `#Summary` write-gate reference block -> opens Inspector with NO Available Data wall and NO If/Else toggle
     const actionCell = container.querySelector<HTMLElement>(
@@ -294,14 +297,12 @@ describe('AutomationFlowEditor', () => {
       within(valInspector).getByRole('button', { name: 'Remove #status' }),
     ).toBeInTheDocument()
 
-    // Open collapsible Rhai & Diagnostics drawer (FR-AUTO-008, FR-AUTO-230)
-    const drawerToggle = screen.getByRole('button', {
-      name: /Rhai & Diagnostics/,
-    })
-    expect(drawerToggle).toHaveAttribute('aria-expanded', 'false')
-    await fireEvent.click(drawerToggle)
-    expect(drawerToggle).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByText('Generated Rhai')).toBeInTheDocument()
+    // FR-AUTO-292: Rhai & Diagnostics tab is removed; bottom dock shows Runs & Timeline only,
+    // and topbar shows Unsaved changes indicator when edits are pending.
+    expect(screen.queryByRole('button', { name: /Rhai & Diagnostics/ })).toBeNull()
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+    const runsToggle = screen.getByRole('button', { name: /Runs & Timeline/ })
+    expect(runsToggle).toHaveAttribute('aria-expanded', 'false')
 
     // Zero redundant Tidy buttons: strictly ONE Tidy button (in bottom Canvas Controls island)
     const tidyButtons = screen.getAllByRole('button', { name: 'Tidy layout' })
@@ -359,20 +360,14 @@ describe('AutomationFlowEditor', () => {
     expect(container.querySelector('.flow-name-error')).toHaveTextContent(
       'Give it a name',
     )
-    // First affected node is focused/selected with contextual error badge
+    // First affected node is focused/selected with contextual error state (FR-AUTO-292: no Rhai & Diagnostics drawer)
     expect(container.querySelector('[data-category="trigger"]')).toHaveClass(
       'has-error',
     )
     expect(
       container.querySelector('[data-category="trigger"]'),
     ).toHaveAttribute('aria-selected', 'true')
-    // Consolidated Rhai & Diagnostics drawer includes Name: give it a name
-    await fireEvent.click(
-      screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
-    )
-    expect(
-      screen.getByRole('button', { name: 'Name: give it a name' }),
-    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Rhai & Diagnostics/ })).toBeNull()
   })
 
   // FR-AUTO-195, FR-AUTO-196
@@ -568,11 +563,23 @@ describe('AutomationFlowEditor', () => {
     const callInspector = screen.getByRole('complementary', {
       name: /Inspector: Plugin Call/,
     })
-    expect(within(callInspector).getByLabelText('Plugin')).toHaveValue(slackId)
-    expect(within(callInspector).getByLabelText('Command')).toHaveValue('post')
-    await fireEvent.input(within(callInspector).getByLabelText('message'), {
-      target: { value: 'Daily total ready' },
-    })
+    // FR-AUTO-295: configured Plugin Call card locks its plugin/command (no sidebar type/plugin switcher)
+    // and wires arguments from visible canvas blocks rather than hidden inline textboxes or Expression mode.
+    expect(within(callInspector).queryByLabelText('Plugin')).toBeNull()
+    expect(within(callInspector).queryByLabelText('Command')).toBeNull()
+    expect(
+      within(callInspector).getByText(/Slack\.post/),
+    ).toBeInTheDocument()
+    expect(
+      within(callInspector).getByRole('button', { name: /Connect a value to message/i }),
+    ).toBeInTheDocument()
+    await fireEvent.click(
+      within(callInspector).getByRole('button', { name: /Connect a value to message/i }),
+    )
+    const argPicker = screen.getByRole('dialog', { name: 'Connect a value' })
+    await fireEvent.click(
+      within(argPicker).getByRole('button', { name: /^#Summary\b/ }),
+    )
     await fireEvent.input(
       within(callInspector).getByLabelText('Save result as (optional)'),
       {
@@ -585,20 +592,8 @@ describe('AutomationFlowEditor', () => {
       kind: 'call',
       as: 'posted',
     })
-
-    // Switching Plugin Call to Expression mode seeds rawXml from the compiled call
-    await fireEvent.click(
-      within(callInspector).getByRole('button', {
-        name: 'Expression (plugin call)',
-      }),
-    )
-    const afterToggle = onchange.mock.calls.at(-1)?.[0]
-    expect(afterToggle?.rules[0].actions[0]).toMatchObject({
-      kind: 'call',
-      as: 'posted',
-    })
-    if (afterToggle?.rules[0].actions[0]?.kind === 'call') {
-      expect(afterToggle.rules[0].actions[0].value).toContain(`<plugin id="${slackId}"/>.post(`)
+    if (latest?.rules[0].actions[0]?.kind === 'call') {
+      expect(latest.rules[0].actions[0].value).toContain(`<plugin id="${slackId}"/>.post(`)
     }
 
     pluginCatalogState.catalog = null
@@ -619,7 +614,7 @@ describe('AutomationFlowEditor', () => {
       ],
     }
 
-    render(AutomationFlowEditor, {
+    const { container } = render(AutomationFlowEditor, {
       props: {
         draft: scheduled,
         page: DOC,
@@ -631,6 +626,11 @@ describe('AutomationFlowEditor', () => {
         oncancel: vi.fn(),
       },
     })
+
+    // Open the scheduled Trigger card to inspect its read-only ScheduleField controls
+    const trigCard = container.querySelector<HTMLElement>('[data-category="trigger"]')
+    if (!trigCard) throw new Error('expected trigger card')
+    await fireEvent.click(trigCard)
 
     expect(
       screen.getByRole('combobox', { name: 'When 1: repeats' }),
@@ -714,18 +714,16 @@ describe('AutomationFlowEditor', () => {
       container.querySelector(`[data-node-id="${firstId}"]`),
     ).toHaveAttribute('aria-selected', 'true')
 
-    // Jump to the wired Value block and switch to Expr mode -> preserves compiled literal `"First"`
+    // Jump to the wired Constant Value block -> FR-AUTO-295 locks card kind (no Kind switcher or hidden Expression mode)
     await fireEvent.click(
       within(inspector).getByRole('button', { name: /^"?First"? string/ }),
     )
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
-    await fireEvent.change(within(valInspector).getByLabelText('Kind'), {
-      target: { value: 'expr' },
-    })
-    const afterSlotToggle = onchange.mock.calls.at(-1)?.[0]
-    const movedAct = afterSlotToggle?.rules[0].actions[1]
+    expect(within(valInspector).queryByLabelText('Kind')).toBeNull()
+    const afterMove = onchange.mock.calls.at(-1)?.[0]
+    const movedAct = afterMove?.rules[0].actions[1]
     expect(movedAct?.kind).toBe('set')
     if (movedAct?.kind === 'set') {
       expect(movedAct.value).toContain('&quot;First&quot;')
@@ -841,7 +839,11 @@ describe('AutomationFlowEditor', () => {
         },
       })
 
-      // Local selection & view are published immediately even in read-only mode (without mutating draft)
+      // Local view is published immediately even in read-only mode (without mutating draft);
+      // clicking a block publishes local selection too.
+      const trigNode = container.querySelector<HTMLElement>('[data-node-id="n1"]')
+      if (!trigNode) throw new Error('expected trigger card n1')
+      await fireEvent.click(trigNode)
       expect(localState[FLOW_SELECTION_FIELD]).toEqual({
         automation: 'flow-aware',
         nodeIds: ['n1'],
@@ -1218,14 +1220,12 @@ describe('AutomationFlowEditor', () => {
       screen.getByRole('complementary', { name: /Inspector: Trigger/ }),
     ).toBeInTheDocument()
 
-    // Zero red error badges or .has-error cards; calm neutral status instead
+    // Zero red error badges or .has-error cards; Trigger card shows calm hint instead
     expect(container.querySelectorAll('.has-error').length).toBe(0)
     expect(container.querySelectorAll('.flow-status-badge.error').length).toBe(
       0,
     )
-    expect(
-      container.querySelector('.flow-status-badge.neutral'),
-    ).toHaveTextContent('Pick a trigger to start')
+    expect(container.textContent).toContain('Pick a trigger to start')
 
     // Attempting Save illuminates incomplete node errors in place without a redundant save banner
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
@@ -1382,7 +1382,7 @@ describe('AutomationFlowEditor', () => {
     ).toBeNull()
     expect(within(condInspector).queryByText('Available Data')).toBeNull()
     await fireEvent.click(
-      within(condInspector).getByRole('button', { name: 'Connect a value' }),
+      within(condInspector).getByRole('button', { name: /Connect a value to Input/i }),
     )
     const picker1 = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
@@ -1390,9 +1390,16 @@ describe('AutomationFlowEditor', () => {
         name: /#Status string Triggered value/,
       }),
     )
-    await fireEvent.input(
-      within(condInspector).getByRole('textbox', { name: 'Compare to' }),
-      { target: { value: 'Ready' } },
+    // FR-AUTO-295: Compare-to input connects via visible block rather than hidden inline textbox
+    expect(
+      within(condInspector).getByRole('button', { name: /Connect a value to Compare to/i }),
+    ).toBeInTheDocument()
+    await fireEvent.click(
+      within(condInspector).getByRole('button', { name: /Connect a value to Compare to/i }),
+    )
+    const rightPicker = screen.getByRole('dialog', { name: 'Connect a value' })
+    await fireEvent.click(
+      within(rightPicker).getByRole('button', { name: /#Summary/ }),
     )
 
     await fireEvent.click(
@@ -1407,7 +1414,7 @@ describe('AutomationFlowEditor', () => {
       name: /Inspector: Condition/,
     })
     await fireEvent.click(
-      within(cond2Inspector).getByRole('button', { name: 'Connect a value' }),
+      within(cond2Inspector).getByRole('button', { name: /Connect a value to Input/i }),
     )
     const picker2 = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
@@ -1494,15 +1501,36 @@ describe('AutomationFlowEditor', () => {
       expect(branchAction.actions[0]?.kind).toBe('set')
     }
 
-    // 6. Add a converging trigger on the same branch -> shared-trigger info note shown & old(#Status) hidden!
+    // 6. Add a 2nd Trigger block via `+ Trigger` and wire it onto the same branch (FR-AUTO-294 removed inline Add converging trigger)
+    //    -> shared-trigger info note shown & old(#Status) hidden!
     const triggerCard = container.querySelector<HTMLElement>(
       '[data-category="trigger"]',
     )
-    if (!triggerCard) throw new Error('expected trigger card')
+    if (!triggerCard?.dataset.nodeId) throw new Error('expected trigger card')
+    const firstTrigId = triggerCard.dataset.nodeId
     await fireEvent.click(triggerCard)
+    expect(
+      screen.queryByRole('button', { name: /Add converging trigger/i }),
+    ).toBeNull()
     await fireEvent.click(
-      screen.getByRole('button', { name: /Add converging trigger/i }),
+      within(blockBar).getByRole('button', { name: 'Add Trigger' }),
     )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Schedule/i },
+      ),
+    )
+    const allTriggers = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="trigger"]'),
+    ]
+    const trig2Id =
+      allTriggers.find((el) => el.dataset.nodeId !== firstTrigId)?.dataset
+        .nodeId ?? ''
+    if (!trig2Id) throw new Error('expected 2nd trigger card')
+    await clickPort(trig2Id, 'out', 'out')
+    await clickPort(trimId, 'in', 'gate')
+    await fireEvent.click(triggerCard)
     expect(screen.getByText(/Shared trigger branch:/i)).toBeInTheDocument()
     await fireEvent.click(setNode)
     const sharedSetInspector = screen.getByRole('complementary', {
@@ -1531,10 +1559,15 @@ describe('AutomationFlowEditor', () => {
       within(mathInspector).getByLabelText('Math operation'),
       { target: { value: 'clamp' } },
     )
-    expect(within(mathInspector).getByLabelText('Minimum')).toBeInTheDocument()
-    expect(within(mathInspector).getByLabelText('Maximum')).toBeInTheDocument()
+    // FR-AUTO-295: Clamp exposes wired Minimum and Maximum value connectors (no hidden inline inputs)
+    expect(
+      within(mathInspector).getByRole('button', { name: /Connect a value to Min/i }),
+    ).toBeInTheDocument()
+    expect(
+      within(mathInspector).getByRole('button', { name: /Connect a value to Max/i }),
+    ).toBeInTheDocument()
 
-    // 8. Picking Value Input twice from `+ Value` palette creates two distinct Value blocks
+    // 8. Picking Page Value twice from `+ Value` palette creates two distinct Value blocks
     const valueCountBefore = container.querySelectorAll(
       '[data-category="value_source"]',
     ).length
@@ -1544,7 +1577,7 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
-        { name: /Value Input/ },
+        { name: /Page Value/ },
       ),
     )
     await fireEvent.click(
@@ -1553,7 +1586,7 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
-        { name: /Value Input/ },
+        { name: /Page Value/ },
       ),
     )
     expect(
@@ -1650,54 +1683,72 @@ describe('AutomationFlowEditor', () => {
       expect(
         within(pqInspector).getByText('Look up current weather for a city'),
       ).toBeInTheDocument()
-      await fireEvent.input(
-        within(pqInspector).getByRole('textbox', { name: /city/ }),
-        {
-          target: { value: 'Lisbon' },
-        },
+      // FR-AUTO-293, FR-AUTO-295: Plugin Query renders formatted return schema (no Field picker)
+      // and wires parameters from visible canvas blocks (`Connect a value to city`).
+      expect(within(pqInspector).queryByLabelText('Field (optional)')).toBeNull()
+      expect(within(pqInspector).getByText(/Short sky description/)).toBeInTheDocument()
+      await fireEvent.click(
+        within(pqInspector).getByRole('button', { name: /Connect a value to city/i }),
       )
-      await fireEvent.change(
-        within(pqInspector).getByLabelText('Field (optional)'),
-        {
-          target: { value: 'summary' },
-        },
+      const cityPicker = screen.getByRole('dialog', { name: 'Connect a value' })
+      await fireEvent.click(
+        within(cityPicker).getByRole('button', { name: /^#Status\b/ }),
       )
-      expect(
-        within(pqInspector).getByText('Short sky description'),
-      ).toBeInTheDocument()
-      expect(
-        within(pqInspector).getByText('returns string'),
-      ).toBeInTheDocument()
 
-      // Wire Plugin Query output -> Set #Summary.value
+      // Decompose returned record object via `Unpack Fields` (`FR-AUTO-293`), then wire `.summary` -> Set #Summary
+      await fireEvent.click(
+        within(blockBar).getByRole('button', { name: 'Add Transform' }),
+      )
+      await fireEvent.click(
+        within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+          'button',
+          { name: /Unpack Fields/ },
+        ),
+      )
       const pqCard = container.querySelector<HTMLElement>(
         '[data-category="plugin"]',
+      )
+      const unpackCard = container.querySelector<HTMLElement>(
+        '[data-category="transform"]',
       )
       const setCard = container.querySelector<HTMLElement>(
         '[data-category="action"]',
       )
-      if (!pqCard?.dataset.nodeId || !setCard?.dataset.nodeId) {
-        throw new Error('expected plugin query and set cards')
+      if (
+        !pqCard?.dataset.nodeId ||
+        !unpackCard?.dataset.nodeId ||
+        !setCard?.dataset.nodeId
+      ) {
+        throw new Error('expected plugin query, unpack, and set cards')
       }
       const pqOut = container.querySelector<HTMLButtonElement>(
         `[data-port-node-id="${pqCard.dataset.nodeId}"][data-port-side="out"][data-port-id="out"]`,
       )
+      const unpackIn = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${unpackCard.dataset.nodeId}"][data-port-side="in"][data-port-id="source"]`,
+      )
+      if (!pqOut || !unpackIn)
+        throw new Error('expected pq out and unpack source ports')
+      await fireEvent.click(pqOut)
+      await fireEvent.click(unpackIn)
+
+      const summaryOut = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${unpackCard.dataset.nodeId}"][data-port-side="out"][data-port-id="field_out:summary"]`,
+      )
       const setVal = container.querySelector<HTMLButtonElement>(
         `[data-port-node-id="${setCard.dataset.nodeId}"][data-port-side="in"][data-port-id="set"]`,
       )
-      if (!pqOut || !setVal)
-        throw new Error('expected pq out and set value ports')
-      await fireEvent.click(pqOut)
+      if (!summaryOut || !setVal)
+        throw new Error('expected unpack summary out and set value ports')
+      await fireEvent.click(summaryOut)
       await fireEvent.click(setVal)
 
-      // Compiled action contains <plugin id="..."/>.current("Lisbon").summary!
+      // Compiled rule contains `<plugin id="..."/>.current(...)` and `.summary`!
       const latest = onchange.mock.calls.at(-1)?.[0]
-      expect(latest?.rules[0].actions[0]?.kind).toBe('set')
-      if (latest?.rules[0].actions[0]?.kind === 'set') {
-        expect(latest.rules[0].actions[0].value).toContain(
-          `<plugin id="${weatherId}"/>.current(&quot;Lisbon&quot;).summary`,
-        )
-      }
+      expect(JSON.stringify(latest?.rules[0]?.actions ?? [])).toContain(
+        `<plugin id=\\"${weatherId}\\"/>.current(`,
+      )
+      expect(JSON.stringify(latest?.rules[0]?.actions ?? [])).toContain('.summary')
     } finally {
       pluginCatalogState.catalog = null
     }
@@ -1828,15 +1879,15 @@ describe('AutomationFlowEditor', () => {
     expect(errSaveBtn.textContent).toMatch(/Fix \d+ issue/)
     expect(screen.queryByRole('alert')).toBeNull()
 
-    // Hovering the specific error button inside Rhai & Diagnostics focuses its block & wire!
-    await fireEvent.click(
-      screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
-    )
-    const diagBody = errContainer.querySelector<HTMLElement>(
-      '.flow-diagnostics-body',
-    )
-    if (!diagBody) throw new Error('expected diagnostics body')
-    const diagBtn = within(diagBody).getAllByRole('button')[0]
+    // Hovering the contextual error item inside the affected node's inspector focuses its block & wire!
+    const errInspector = errContainer.querySelector<HTMLElement>('.flow-inspector')
+    if (!errInspector) throw new Error('expected inspector for errored node')
+    const diagBtn =
+      within(errInspector).queryAllByRole('button', {
+        name: /Type mismatch|compatible|expect/i,
+      })[0] ??
+      errInspector.querySelector<HTMLButtonElement>('.flow-validation-item-btn')
+    if (!diagBtn) throw new Error('expected contextual error button')
     await fireEvent.pointerEnter(diagBtn)
     expect(
       errContainer.querySelectorAll('.flow-node.error-focused').length,
@@ -1954,15 +2005,16 @@ describe('AutomationFlowEditor', () => {
       expect(badges.some((b) => b.textContent?.includes('[]{ checked:'))).toBe(
         false,
       )
-      expect(
-        badges.some((b) =>
-          (b.getAttribute('title') ?? '').includes(
-            '[]{ checked: bool, label: string }',
-          ),
+      // FR-AUTO-295: input/output gates and port type badges omit native `title` tooltips.
+      const gateEls = [
+        ...container.querySelectorAll<HTMLElement>(
+          '.flow-node .flow-port, .flow-node .flow-port-type',
         ),
-      ).toBe(true)
+      ]
+      expect(gateEls.length).toBeGreaterThan(0)
+      expect(gateEls.every((el) => el.getAttribute('title') === null)).toBe(true)
 
-      // 2. Inspector panels are simplified (Kind <select>, no Outgoing Wires wall)
+      // 2. Inspector panels are simplified (no Kind card-type switcher, no Outgoing Wires wall)
       const checklistCard = [
         ...container.querySelectorAll<HTMLElement>(
           '.flow-node[data-category="value_source"]',
@@ -1973,7 +2025,7 @@ describe('AutomationFlowEditor', () => {
       const valInspector = screen.getByRole('complementary', {
         name: /Inspector: #Checklist: Checklist 1/,
       })
-      expect(within(valInspector).getByLabelText('Kind')).toHaveValue('ref')
+      expect(within(valInspector).queryByLabelText('Kind')).toBeNull()
       expect(
         valInspector.querySelectorAll('.select-control .select-chevron').length,
       ).toBeGreaterThanOrEqual(1)
@@ -2068,20 +2120,18 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    // Add a standalone Value block via `+ Value` -> `Value Input` and switch Kind to Object -> unlocked, zero forced checklist fields!
+    // Add a standalone Object Value block directly via `+ Value` -> `Object` (FR-AUTO-295: no Kind switcher)
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
-        { name: /Value Input/ },
+        { name: /^Object\b/ },
       ),
     )
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
-    await fireEvent.change(within(valInspector).getByLabelText('Kind'), {
-      target: { value: 'record' },
-    })
+    expect(within(valInspector).queryByLabelText('Kind')).toBeNull()
 
     expect(within(valInspector).queryByLabelText('Field name label')).toBeNull()
     expect(within(valInspector).queryByText('Checklist Item Fields')).toBeNull()
@@ -2305,10 +2355,8 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    // Close inspector first so we verify clicking Save / Fix N issues selects & opens it on the offending Set node
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Close inspector' }),
-    )
+    // Existing automation starts with the inspector closed (`FR-AUTO-292`);
+    // clicking Save / Fix N issues selects & opens it directly on the offending Set node
     expect(container.querySelector('.flow-inspector')).toBeNull()
 
     const saveBtn = screen.getByRole('button', { name: 'Save automation' })
@@ -2345,18 +2393,11 @@ describe('AutomationFlowEditor', () => {
       screen.getByRole('complementary', { name: /Inspector: Set #/ }),
     ).toBeInTheDocument()
 
-    // Rhai & Diagnostics holds a single deduplicated list
-    const diagToggle = screen.getByRole('button', {
-      name: /Rhai & Diagnostics/,
-    })
-    await fireEvent.click(diagToggle)
-    const diagItems = container.querySelectorAll(
-      '.flow-diagnostics-body .flow-validation-item-btn',
-    )
-    expect(diagItems).toHaveLength(1)
+    // FR-AUTO-292: Rhai & Diagnostics drawer is removed; errored gate label turns red in place.
+    expect(screen.queryByRole('button', { name: /Rhai & Diagnostics/ })).toBeNull()
     unmount()
 
-    // Unanchored automation-level issue (no node owns it): activating Save / Fix N issues opens Rhai & Diagnostics!
+    // Unanchored automation-level issue (no node owns it): Save button reports deduplicated Fix 1 issue and announces it!
     const validShapeDraft: RulesDraft = {
       id: 'global-error-flow',
       name: 'Global error flow',
@@ -2391,7 +2432,7 @@ describe('AutomationFlowEditor', () => {
       listing: '// conflict',
     })
 
-    const { container: globalContainer } = render(AutomationFlowEditor, {
+    render(AutomationFlowEditor, {
       props: {
         draft: validShapeDraft,
         page: DOC,
@@ -2404,21 +2445,13 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    const globalDiagToggle = screen.getByRole('button', {
-      name: /Rhai & Diagnostics/,
-    })
-    expect(globalDiagToggle).toHaveAttribute('aria-expanded', 'false')
-
     const globalSave = screen.getByRole('button', { name: 'Save automation' })
     await fireEvent.click(globalSave)
     expect(globalSave).toHaveClass('save-error')
     expect(globalSave.textContent).toContain('Fix 1 issue')
-    expect(globalDiagToggle).toHaveAttribute('aria-expanded', 'true')
-    expect(
-      globalContainer.querySelectorAll(
-        '.flow-diagnostics-body .flow-validation-item-btn',
-      ),
-    ).toHaveLength(1)
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Conflicts with another automation',
+    )
   })
 
   // FR-AUTO-256: Undo/Redo history toolbar buttons, keyboard shortcuts (Ctrl/Cmd+Z,
@@ -3903,24 +3936,30 @@ describe('AutomationFlowEditor', () => {
       if (!trigCard) throw new Error('expected trigger card n1')
       await fireEvent.click(trigCard)
 
+      // FR-AUTO-293: selecting Plugin trigger enters draft state without prematurely
+      // auto-selecting a parameterized trigger or showing an immediate error.
       const pluginTrigBtn = screen.getByRole('button', { name: /Plugin trigger/ })
       await fireEvent.click(pluginTrigBtn)
 
       const select = screen.getByRole('combobox', { name: 'Plugin trigger' }) as HTMLSelectElement
+      expect(select.value).toBe('')
+      expect(trigCard).not.toHaveClass('has-error')
+
+      await fireEvent.change(select, { target: { value: `${hcId}.health_changed` } })
       expect(select.value).toBe(`${hcId}.health_changed`)
       expect(
         screen.getByText('Emitted when an endpoint changes health status.'),
       ).toBeInTheDocument()
-      expect(screen.getByText('trigger.healthy')).toBeInTheDocument()
-
-      // FR-AUTO-280: Trigger card renders left-hand `arg:0` (`target`) port and URL input in inspector
-      const targetInput = screen.getByRole('textbox', { name: /target/i }) as HTMLInputElement
-      expect(targetInput.type).toBe('url')
+      // FR-AUTO-293: formatted schema block displays payload fields cleanly; card exposes single `trigger` object port.
+      expect(screen.getByText(/healthy/)).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: /Connect a value to target/i }),
+      ).toBeInTheDocument()
       expect(
         trigCard.querySelector('[data-port-side="in"][data-port-id="arg:0"]'),
       ).not.toBeNull()
       expect(trigCard.textContent).toContain('Healthcheck Monitor.health_changed')
-      expect(trigCard.textContent).toContain('healthy')
+      expect(trigCard.textContent).toContain('trigger')
       expect(trigCard.textContent).toContain('target')
 
       // FR-AUTO-281: `+ Trigger` shows `Triggers` + `Healthcheck Monitor` section
@@ -4177,22 +4216,25 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    // FR-AUTO-288: Topbar shows concise clickable Failed pill with full ISO timestamp in title
-    const lastRunPill = screen.getByRole('button', { name: /^Failed\b/i })
-    expect(lastRunPill).toBeInTheDocument()
-    expect(lastRunPill.getAttribute('title')).toContain('Last run failed')
-    await fireEvent.click(lastRunPill)
-
-    // FR-AUTO-291: Bottom dock opens on Runs & Timeline with resize handle, roving tabindex, and no dangling aria-controls
+    // FR-AUTO-292, FR-AUTO-296: Topbar omits the last-run chip; bottom dock holds
+    // Runs & Timeline (with Failed badge + run count) and expands without auto-entering a trace.
+    expect(container.querySelector('.flow-pill-lastrun')).toBeNull()
     const runsToggle = screen.getByRole('button', { name: /Runs & Timeline/i })
-    const diagToggle = screen.getByRole('button', { name: /Rhai & Diagnostics/i })
-    const collapseBtn = screen.getByRole('button', { name: 'Collapse bottom panel' })
+    expect(screen.queryByRole('button', { name: /Rhai & Diagnostics/i })).toBeNull()
+    expect(runsToggle.textContent).toContain('Failed')
+    expect(runsToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(runsToggle.querySelector('.flow-dock-chevron')).not.toBeNull()
+    await fireEvent.click(runsToggle)
     expect(runsToggle).toHaveAttribute('aria-expanded', 'true')
-    expect(runsToggle).toHaveAttribute('tabindex', '0')
-    expect(runsToggle).not.toHaveAttribute('aria-controls')
-    expect(diagToggle).toHaveAttribute('tabindex', '-1')
-    expect(diagToggle).not.toHaveAttribute('aria-controls')
-    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true')
+    // Expanding the tab does not auto-enter a trace until a run is clicked
+    expect(screen.queryByRole('button', { name: 'Exit trace' })).toBeNull()
+
+    const latestRunBtn = container.querySelector<HTMLElement>(
+      `[data-run-id="${latestRun.run_id}"]`,
+    )
+    if (!latestRunBtn) throw new Error('expected latest failed run item')
+    await fireEvent.click(latestRunBtn)
+
     const separator = screen.getByRole('separator', { name: 'Resize bottom panel' })
     expect(separator).toHaveAttribute('aria-valuenow', '280')
     await fireEvent.keyDown(separator, { key: 'ArrowUp' })
@@ -4202,7 +4244,7 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.keyDown(separator, { key: 'Enter' })
     expect(separator).toHaveAttribute('aria-valuenow', '280')
 
-    // FR-AUTO-290: Latest failed run highlights visited/errored nodes & dims untaken else node
+    // FR-AUTO-290, FR-AUTO-296: Latest failed run highlights visited/errored nodes & dims untaken else node
     const thenCard = container.querySelector<HTMLElement>(
       `[data-node-id="${setThen.nodeId}"]`,
     )
@@ -4215,12 +4257,14 @@ describe('AutomationFlowEditor', () => {
     expect(thenCard).toHaveClass('trace-visited', 'trace-error', 'trace-focused')
     expect(elseCard).toHaveClass('trace-dimmed')
 
-    // Bidirectional sync: clicking visited canvas node jumps timeline selection to that block's step
+    // FR-AUTO-296: clicking visited canvas node jumps timeline selection without opening inspector or delete tray
     if (!condCard) throw new Error('expected condition card')
     await fireEvent.click(condCard)
     const condStepRow = container.querySelector('[data-step-index="1"]')
     expect(condStepRow).toHaveAttribute('aria-selected', 'true')
     expect(condCard).toHaveClass('trace-focused')
+    expect(container.querySelector('.flow-inspector')).toBeNull()
+    expect(condCard.querySelector('.flow-node-hover-tray')).toBeNull()
 
     // Switching to older run flips path highlighting to the else branch
     const olderRunBtn = container.querySelector<HTMLElement>(
@@ -4231,14 +4275,14 @@ describe('AutomationFlowEditor', () => {
     expect(elseCard).toHaveClass('trace-visited', 'trace-ok')
     expect(thenCard).toHaveClass('trace-dimmed')
 
-    // Switching dock tabs to Rhai & Diagnostics works cleanly, and Exit trace clears overlay
-    await fireEvent.click(
-      screen.getByRole('button', { name: /Rhai & Diagnostics/i }),
-    )
-    expect(screen.getByText('Generated Rhai')).toBeInTheDocument()
+    // Exit trace clears overlay and minimizes the trace dock
     await fireEvent.click(screen.getByRole('button', { name: 'Exit trace' }))
     expect(elseCard).not.toHaveClass('trace-visited')
     expect(thenCard).not.toHaveClass('trace-dimmed')
+    expect(container.querySelector('.flow-dock-collapse')).not.toHaveClass(
+      'expanded',
+    )
+    expect(container.querySelector('.flow-pill-lastrun')).toBeNull()
   })
 
   // FR-AUTO-290: selecting a timeline step whose block lives inside a nested Map List opens that sub-canvas and focuses the block
@@ -4363,8 +4407,11 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    // Open Runs & Timeline from topbar pill -> initially on root canvas
-    await fireEvent.click(screen.getByRole('button', { name: /^Ran\b/i }))
+    // Open Runs & Timeline dock and pick the run -> initially on root canvas
+    await fireEvent.click(screen.getByRole('button', { name: /Runs & Timeline/i }))
+    const runItem = container.querySelector<HTMLElement>('[data-run-id="run-map-1"]')
+    if (!runItem) throw new Error('expected map run item')
+    await fireEvent.click(runItem)
     expect(
       container.querySelector(`[data-node-id="${innerTx.nodeId}"]`),
     ).toBeNull()

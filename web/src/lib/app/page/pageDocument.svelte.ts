@@ -63,6 +63,7 @@ import { routingState } from '@/lib/app/core/routing.svelte'
 import { arrangeState } from './arrange.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
 import { endChecklistDrag } from './checklistReorder.svelte'
+import { clearPageHistory } from './pageHistory'
 import {
   applyRemoteAwarenessUpdate,
   cancelMentionReconcile,
@@ -435,6 +436,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   pageTitleState.titleDraft.value = ''
   pageTitleState.titleEditing = false
   if (routingState.selectedId !== id) {
+    clearPageHistory()
     routingState.focusedSectionKey = null
     arrangeState.pageReorderMode = false
     arrangeState.arrangeActiveSection = null
@@ -758,6 +760,7 @@ export function closeSelectedPage(): void {
   if (closedId && offlinePolicyFor(closedId) === 'excluded') {
     void forgetSyncedDocument(closedId)
   }
+  clearPageHistory()
   routingState.selectedId = null
   routingState.focusedSectionKey = null
   arrangeState.pageReorderMode = false

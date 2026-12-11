@@ -421,10 +421,10 @@ pub(crate) struct Network {
     pub(crate) transport: Arc<dyn Transport>,
     pub(crate) grants: Arc<[Grant]>,
     pub(crate) requests_per_call: u32,
-    /// When the call's time runs out (unused in background mode, which uses
-    /// per-request `call_timeout`).
+    /// When the foreground call's time runs out.
     pub(crate) deadline: Instant,
-    pub(crate) call_timeout: Duration,
+    /// Maximum duration of a single outbound HTTP request (`FR-PLUGIN-103`).
+    pub(crate) request_timeout: Duration,
 }
 
 /// Live state attached only when executing the plugin's persistent
@@ -717,11 +717,12 @@ impl CallState {
             }
         };
         let timeout = if self.background.is_some() {
-            self.network.call_timeout
+            self.network.request_timeout
         } else {
             self.network
                 .deadline
                 .saturating_duration_since(Instant::now())
+                .min(self.network.request_timeout)
         };
         if timeout.is_zero() {
             return Err(SharedHttpError::Timeout);

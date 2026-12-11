@@ -31,6 +31,8 @@ export interface UndoTimeline {
   forget: (owner: object) => void
   /** True while the timeline itself is stepping an owner. */
   readonly replaying: boolean
+  /** Subscribe to stack changes (`can('undo')` / `can('redo')`). */
+  subscribe: (listener: () => void) => () => void
   clear: () => void
 }
 
@@ -39,6 +41,11 @@ export function createUndoTimeline(limit = UNDO_TIMELINE_LIMIT): UndoTimeline {
   let done: Marker[] = []
   let replaying = false
   let queue: Promise<unknown> = Promise.resolve()
+  const listeners = new Set<() => void>()
+
+  function notify(): void {
+    for (const listener of listeners) listener()
+  }
 
   function take(stack: Marker[], owner: object): Marker | null {
     const index = stack.findLastIndex((marker) => marker.owner === owner)
@@ -56,6 +63,7 @@ export function createUndoTimeline(limit = UNDO_TIMELINE_LIMIT): UndoTimeline {
       done.push({ owner, step })
       if (done.length > limit) done = done.slice(-limit)
       undone = []
+      notify()
     },
     moved(owner, direction) {
       if (replaying) return
@@ -64,6 +72,7 @@ export function createUndoTimeline(limit = UNDO_TIMELINE_LIMIT): UndoTimeline {
       if (!marker) return
       if (direction === 'undo') undone.push(marker)
       else done.push(marker)
+      notify()
     },
     can(direction) {
       return (direction === 'undo' ? done : undone).length > 0
@@ -81,18 +90,32 @@ export function createUndoTimeline(limit = UNDO_TIMELINE_LIMIT): UndoTimeline {
         }
         if (direction === 'undo') undone.push(marker)
         else done.push(marker)
+        notify()
         return true
       })
       queue = run.catch(() => undefined)
       return run
     },
     forget(owner) {
+      const prevDone = done.length
+      const prevUndone = undone.length
       done = done.filter((marker) => marker.owner !== owner)
       undone = undone.filter((marker) => marker.owner !== owner)
+      if (done.length !== prevDone || undone.length !== prevUndone) {
+        notify()
+      }
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
     },
     clear() {
+      if (done.length === 0 && undone.length === 0) return
       done = []
       undone = []
+      notify()
     },
   }
 }

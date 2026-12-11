@@ -1,8 +1,16 @@
 @media (max-width: 860px) {
   /* The sidebar is a drawer here, so the page column is the only column;
-     the top bar still lies over the scroller's top (FR-NAV-005). */
-  .app-shell {
+     the top bar still lies over the scroller's top (FR-NAV-005) and TOC opens
+     as an overlay drawer below the top bar (FR-SECTION-104, FR-SECTION-105). */
+  .app-shell,
+  .app-shell.toc-open {
+    --toc-width: 0px;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-shell > .topbar,
+  .app-shell > .main {
+    grid-column: 1;
   }
 
   .sidebar {

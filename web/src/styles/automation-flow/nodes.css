@@ -594,6 +594,26 @@
   max-width: 100%;
 }
 
+.flow-node-title.has-error,
+.flow-gate-title.has-error {
+  color: var(--bad);
+}
+
+.flow-port-label.has-error {
+  color: var(--bad);
+  font-weight: 650;
+}
+
+.flow-port-label.has-error .flow-port-type {
+  color: var(--bad);
+  opacity: 0.9;
+}
+
+.flow-port-label.has-error .flow-port-name-input {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
 .flow-port-type {
   font-family: var(--mono);
   font-size: 10px;

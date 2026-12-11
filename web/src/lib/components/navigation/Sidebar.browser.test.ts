@@ -401,4 +401,46 @@ describe('sidebar footer icon and avatar alignment', () => {
       ).toBeLessThanOrEqual(0.5)
     }
   })
+
+  // FR-SIDEBAR-088
+  it('clamps the footer connection popover within the sidebar and viewport at narrow widths and dismisses on blur or outside click', async () => {
+    host.style.gridTemplateColumns = '180px'
+    const onToggle = vi.fn()
+    const { container } = show({
+      sidebarWidth: 180,
+      connectionOnline: false,
+      connectionLabel: 'Offline',
+      connectionDetail: 'Everything is synced.',
+      transportDetail: 'Code 1006',
+      connectionMenuOpen: true,
+      handleConnectionToggle: onToggle,
+      sidebarRows: [pageRow(PAGE, 0)],
+    })
+    const details = container.querySelector<HTMLDetailsElement>('.connection-menu')
+    const summary = container.querySelector<HTMLElement>('.connection-trigger')
+    const popover = container.querySelector<HTMLElement>('.connection-popover')
+    expect(details).not.toBeNull()
+    expect(summary).not.toBeNull()
+    expect(popover).not.toBeNull()
+    const rect = (popover as HTMLElement).getBoundingClientRect()
+    expect(rect.left).toBeGreaterThanOrEqual(0)
+    expect(rect.right).toBeLessThanOrEqual(window.innerWidth)
+
+    // Blurring the connection trigger closes the popover.
+    ;(summary as HTMLElement).focus()
+    expect(details?.open).toBe(true)
+    ;(summary as HTMLElement).blur()
+    await vi.waitFor(() => expect(details?.open).toBe(false))
+
+    // Clicking outside while open also closes the popover.
+    ;(details as HTMLDetailsElement).open = true
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    await vi.waitFor(() => expect(details?.open).toBe(false))
+
+    // Pressing Escape while open also closes the popover.
+    ;(details as HTMLDetailsElement).open = true
+    ;(summary as HTMLElement).focus()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await vi.waitFor(() => expect(details?.open).toBe(false))
+  })
 })

@@ -294,6 +294,9 @@ name = "Demo"
 version = "1.2.0"
 host = "planrs:plugin@0.1.0"
 
+[sandbox]
+request_timeout_ms = 12000
+
 [sandbox.background]
 summary = "Polls target health faster."
 requests_per_minute = 90

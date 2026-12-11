@@ -5,7 +5,12 @@
  * diffing, in-place upgrades, installations, logs, and the member catalog
  * (FR-PLUGIN-070).
  */
-import { ApiError, NetworkError, UnexpectedResponseError } from './client'
+import {
+  ApiError,
+  httpErrorMessage,
+  NetworkError,
+  UnexpectedResponseError,
+} from './client'
 import type {
   PluginCatalog,
   PluginFunction,
@@ -62,6 +67,7 @@ export interface SandboxRequest {
   storage_bytes?: number
   memory_mib?: number
   call_timeout_ms?: number
+  request_timeout_ms?: number
   requests_per_call?: number
   background?: BackgroundRequest | null
 }
@@ -100,6 +106,7 @@ export interface Grant {
 export interface Limits {
   memory_mib: number
   call_timeout_ms: number
+  request_timeout_ms: number
   requests_per_call: number
   storage_bytes: number
   background_allowed: boolean
@@ -109,21 +116,34 @@ export interface Limits {
 
 export type NumericLimitKey = Exclude<keyof Limits, 'background_allowed'>
 
-/** The servers' maxima (FR-PLUGIN-052–056, FR-PLUGIN-092). */
-export const LIMIT_MAXIMA: Limits = {
-  memory_mib: 64,
-  call_timeout_ms: 30_000,
-  requests_per_call: 16,
-  storage_bytes: 1024 * 1024,
-  background_allowed: true,
-  background_requests_per_minute: 120,
-  background_events_per_minute: 120,
+/** The server's minima (FR-PLUGIN-103). */
+export const LIMIT_MINIMA: Record<NumericLimitKey, number> = {
+  memory_mib: 1,
+  call_timeout_ms: 100,
+  request_timeout_ms: 100,
+  requests_per_call: 0,
+  storage_bytes: 0,
+  background_requests_per_minute: 0,
+  background_events_per_minute: 0,
 }
 
-/** What a limit is when neither the plugin nor the administrator sets it. */
+/** The server's maxima (FR-PLUGIN-052–056, FR-PLUGIN-092, FR-PLUGIN-103). */
+export const LIMIT_MAXIMA: Limits = {
+  memory_mib: 256,
+  call_timeout_ms: 60_000,
+  request_timeout_ms: 30_000,
+  requests_per_call: 32,
+  storage_bytes: 10 * 1024 * 1024,
+  background_allowed: true,
+  background_requests_per_minute: 300,
+  background_events_per_minute: 300,
+}
+
+/** What a limit is when neither the plugin nor the administrator sets it (FR-PLUGIN-103). */
 export const LIMIT_DEFAULTS: Limits = {
   memory_mib: 32,
   call_timeout_ms: 10_000,
+  request_timeout_ms: 5_000,
   requests_per_call: 4,
   storage_bytes: 64 * 1024,
   background_allowed: false,
@@ -404,13 +424,13 @@ async function pluginFailure(response: Response): Promise<ApiError> {
     }
   }
   if (response.status === 404 && text.trim() === '') return new PluginsOffError()
-  let message = text || response.statusText
+  let message = httpErrorMessage(response, text)
   try {
     const body = JSON.parse(text) as { error?: unknown; message?: unknown }
     if (typeof body.error === 'string') message = body.error
     else if (typeof body.message === 'string') message = body.message
   } catch {
-    // Plain text.
+    // Plain text or sanitized HTML error fallback from `httpErrorMessage`.
   }
   return new ApiError(response.status, message)
 }

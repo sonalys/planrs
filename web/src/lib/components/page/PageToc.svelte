@@ -353,6 +353,19 @@
     border-right: 1px solid var(--border);
   }
 
+  /* FR-SECTION-150: inside the desktop app shell, the open TOC occupies the
+     full-height right column beside the pushed topbar and scroller. */
+  :global(.app-shell.toc-open) .page-toc {
+    top: 0;
+    right: 0;
+    height: 100vh;
+  }
+
+  :global(.app-shell.toc-open) .page-toc-panel {
+    border-top: 0;
+    border-right: 0;
+  }
+
   @media (prefers-reduced-motion: no-preference) {
     .page-toc-panel {
       animation: page-toc-fade 160ms ease-out;
@@ -451,9 +464,16 @@
   /* Over the page and its popovers (30), under the sidebar drawer and its
      backdrop (35), which cover the contents too. */
   @media (max-width: 860px) {
-    .page-toc {
+    .page-toc,
+    :global(.app-shell.toc-open) .page-toc {
       --toc-panel-width: min(300px, 85vw);
+      top: 44px;
+      height: calc(100vh - 44px);
       z-index: 34;
+    }
+
+    :global(.app-shell.toc-open) .page-toc-panel {
+      border-top: 1px solid var(--border);
     }
 
     /* FR-SECTION-105: the open drawer covers the page's scrollbar too. */

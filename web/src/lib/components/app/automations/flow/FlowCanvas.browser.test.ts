@@ -376,19 +376,18 @@ function buildPostmanMultiPortGraph() {
   }
 }
 
-/** Parses start `(x0, y0)` and end `(x1, y1)` points from an SVG cubic bezier `d` path (with optional horizontal lead-in `L` stub). */
+/** Parses start `(x0, y0)` and end `(x1, y1)` points from an SVG cubic bezier `d` path (including multi-segment detours and horizontal lead-in `L` stubs). */
 function parseCubicEndpoints(d: string): {
   start: { x: number; y: number }
   end: { x: number; y: number }
 } {
-  const m =
-    /^M\s*(-?[\d.]+)\s+(-?[\d.]+)\s+C\s*-?[\d.]+\s+-?[\d.]+,\s*-?[\d.]+\s+-?[\d.]+,\s*(-?[\d.]+)\s+(-?[\d.]+)(?:\s+L\s*(-?[\d.]+)\s+(-?[\d.]+))?$/.exec(
-      d.trim(),
-    )
-  if (!m) throw new Error(`unexpected cubic path: ${d}`)
+  const trimmed = d.trim()
+  const startMatch = /^M\s*(-?[\d.]+)\s+(-?[\d.]+)\s+C\b/.exec(trimmed)
+  const endMatch = /(-?[\d.]+)\s+(-?[\d.]+)$/.exec(trimmed)
+  if (!startMatch || !endMatch) throw new Error(`unexpected cubic path: ${d}`)
   return {
-    start: { x: Number(m[1]), y: Number(m[2]) },
-    end: { x: Number(m[5] ?? m[3]), y: Number(m[6] ?? m[4]) },
+    start: { x: Number(startMatch[1]), y: Number(startMatch[2]) },
+    end: { x: Number(endMatch[1]), y: Number(endMatch[2]) },
   }
 }
 
@@ -451,7 +450,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
   it('renders distinct text vs number data colors and aligns every multi-port SVG wire, + splice button, and toolbar icon within <= 1.5px', async () => {
     await page.viewport(1400, 860)
 
-    const { graph, triggerId, textValueId, numberValueId } =
+    const { graph, textValueId, numberValueId } =
       buildPostmanMultiPortGraph()
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
 
@@ -465,7 +464,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         catalog: CATALOG,
         problemsByNode: {},
         collisionNodeIds: new Set<string>(),
-        selectedNodeId: triggerId,
+        selectedNodeId: null,
         canEdit: true,
         ...defaultCanvasHandlers(),
       },
@@ -553,7 +552,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(restR).toBeGreaterThan(restG)
     expect(restR).toBeGreaterThan(restB)
 
-    // Hovering this arrow reveals ONLY this arrow's `+`/`×` controls AND highlights the wire in amber (NOT green!)
+    // FR-AUTO-292: Hovering this arrow highlights it in amber WITHOUT popping up `+`/`×`;
+    // clicking the wire (mouse or touch) or focusing either connected card reveals `+`/`×`!
     const actionPills = [
       ...container.querySelectorAll<HTMLElement>('.flow-edge-actions'),
     ]
@@ -583,6 +583,19 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const [hiR, hiG, hiB] = parseRgb(resolveEdgeColor(boolEdge))
     expect(hiR).toBeGreaterThan(hiG)
     expect(hiR).toBeGreaterThan(hiB)
+    expect(targetActions.classList.contains('visible')).toBe(false)
+    expect(getComputedStyle(targetActions).pointerEvents).toBe('none')
+
+    // Clicking the wire reveals ONLY that wire's `+`/`×` controls, and clicking outside dismisses it
+    hitPath.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        pointerType: 'mouse',
+      }),
+    )
+    await nextFrame()
     expect(targetActions.classList.contains('visible')).toBe(true)
     expect(getComputedStyle(targetActions).pointerEvents).toBe('auto')
     for (const other of actionPills) {
@@ -590,13 +603,16 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(other.classList.contains('visible')).toBe(false)
       expect(getComputedStyle(other).pointerEvents).toBe('none')
     }
-    // Touching another wire reveals ONLY that wire's controls and tapping outside dismisses it!
+    window.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }),
+    )
+    await nextFrame()
+    expect(targetActions.classList.contains('visible')).toBe(false)
+
+    // Touching a wire also reveals ONLY that wire's controls and tapping outside dismisses it!
     hitPath.dispatchEvent(
       new PointerEvent('pointerleave', { bubbles: true, pointerType: 'mouse' }),
     )
-    await new Promise((r) => setTimeout(r, 160))
-    await nextFrame()
-    expect(targetActions.classList.contains('visible')).toBe(false)
     hitPath.dispatchEvent(
       new PointerEvent('pointerdown', {
         bubbles: true,
@@ -609,6 +625,19 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     window.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
     )
+    await nextFrame()
+    expect(targetActions.classList.contains('visible')).toBe(false)
+
+    // Focusing either connected card reveals its arrow's `+`/`×` controls
+    const fromCardId = boolEdge.dataset.fromNode
+    const fromCard = fromCardId
+      ? container.querySelector<HTMLElement>(`[data-node-id="${fromCardId}"]`)
+      : null
+    if (!fromCard) throw new Error('expected connected source card')
+    fromCard.focus()
+    await nextFrame()
+    expect(targetActions.classList.contains('visible')).toBe(true)
+    fromCard.blur()
     await nextFrame()
     expect(targetActions.classList.contains('visible')).toBe(false)
 
@@ -640,11 +669,12 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     expect(edgePaths.length).toBe(layout.edges.length)
     expect(edgePaths.length).toBeGreaterThanOrEqual(6)
 
-    for (let i = 0; i < layout.edges.length; i += 1) {
-      const laid = layout.edges[i]
-      const { start, end } = parseCubicEndpoints(
-        edgePaths[i].getAttribute('d') ?? '',
+    for (const laid of layout.edges) {
+      const path = container.querySelector<SVGPathElement>(
+        `path.flow-edge-path[data-edge-id="${CSS.escape(laid.edge.id)}"]`,
       )
+      if (!path) throw new Error(`missing SVG path for ${laid.edge.id}`)
+      const { start, end } = parseCubicEndpoints(path.getAttribute('d') ?? '')
       const screenStart = svgPointToClient(svg, start)
       const screenEnd = svgPointToClient(svg, end)
 
@@ -752,11 +782,12 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     ]
     expect(edgePaths.length).toBe(layout.edges.length)
 
-    for (let i = 0; i < layout.edges.length; i += 1) {
-      const laid = layout.edges[i]
-      const { start, end } = parseCubicEndpoints(
-        edgePaths[i].getAttribute('d') ?? '',
+    for (const laid of layout.edges) {
+      const path = container.querySelector<SVGPathElement>(
+        `path.flow-edge-path[data-edge-id="${CSS.escape(laid.edge.id)}"]`,
       )
+      if (!path) throw new Error(`missing SVG path for ${laid.edge.id}`)
+      const { start, end } = parseCubicEndpoints(path.getAttribute('d') ?? '')
       const screenStart = svgPointToClient(svg, start)
       const screenEnd = svgPointToClient(svg, end)
 
@@ -861,9 +892,16 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const card = container.querySelector<HTMLElement>('.flow-node-card')
     const header = card?.querySelector<HTMLElement>('.flow-node-header')
     const blockBar = container.querySelector<HTMLElement>('.flow-block-bar')
+    // Existing automations keep the side inspector closed on load (`FR-AUTO-292`); click a card to open it.
+    expect(container.querySelector('.flow-inspector')).toBeNull()
+    if (!shell || !surface || !card || !header || !blockBar) {
+      throw new Error('expected canvas chrome elements')
+    }
+    await userEvent.click(card)
+    await nextFrame()
     const inspector = container.querySelector<HTMLElement>('.flow-inspector')
-    if (!shell || !surface || !card || !header || !blockBar || !inspector) {
-      throw new Error('expected canvas chrome and inspector elements')
+    if (!inspector) {
+      throw new Error('expected inspector after selecting card')
     }
 
     // CSS user-select enforcement on canvas elements vs selectable inspector
@@ -933,14 +971,10 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await nextFrame()
     expect(window.getSelection()?.toString() ?? '').toBe('')
 
-    // Open Rhai drawer and confirm generated code block remains selectable
-    await userEvent.click(
-      screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
-    )
-    await nextFrame()
-    const rhaiPre = container.querySelector<HTMLElement>('.flow-rhai-code')
-    if (!rhaiPre) throw new Error('expected .flow-rhai-code')
-    expect(getComputedStyle(rhaiPre).userSelect).toBe('text')
+    // FR-AUTO-292: Rhai & Diagnostics tab is removed while inspector inputs remain selectable.
+    expect(
+      screen.queryByRole('button', { name: /Rhai & Diagnostics/ }),
+    ).toBeNull()
   })
 
   // FR-AUTO-234 + User request: Calm new-automation onboarding (Trigger inspector open immediately,
@@ -982,14 +1016,14 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       inspector.getBoundingClientRect().left + 1,
     )
 
-    // 2. ZERO red error badges or .has-error cards on mount; calm neutral onboarding status
+    // 2. ZERO red error badges or .has-error cards on mount; calm onboarding copy in Trigger inspector.
     expect(container.querySelectorAll('.has-error').length).toBe(0)
     expect(container.querySelectorAll('.flow-status-badge.error').length).toBe(
       0,
     )
-    expect(
-      container.querySelector('.flow-status-badge.neutral'),
-    ).toHaveTextContent('Pick a trigger to start')
+    expect(inspector).toHaveTextContent(
+      'Watch a value change or run on a schedule.',
+    )
 
     // 2a. Pressing Enter in the focused Name input renames calmly without submitting or showing errors!
     const nameInput = screen.getByLabelText('Name') as HTMLInputElement
@@ -1002,27 +1036,48 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     await userEvent.clear(nameInput)
     await nextFrame()
 
-    // 2b. DR-0077: Empty unconfigured Trigger hides `+ Add step`, strictly 1 Tidy button in DOM,
-    // and topbar buttons (`Back`, `Fullscreen`, `Cancel`, `Save automation`) align on the same vertical center!
+    // 2b. DR-0077 + FR-AUTO-292: Empty unconfigured Trigger hides `+ Add step`, strictly 1 Tidy button in DOM,
+    // Back sits right-aligned on the row above Name + Cancel/Save, Enabled/Parallelism sit below,
+    // and Fullscreen floats at top-right inside `.flow-canvas-shell` matching Diagram Canvas!
     expect(container.querySelectorAll('.flow-add-step-btn').length).toBe(0)
     expect(
       container.querySelectorAll('button[aria-label="Tidy layout"]').length,
     ).toBe(1)
-    const topbarButtons = [
+    const backBtn = container.querySelector<HTMLButtonElement>(
+      '.flow-topbar-back-row > button.settings-back',
+    )
+    const actionButtons = [
       ...container.querySelectorAll<HTMLButtonElement>(
-        '.flow-topbar-left > button, .flow-topbar-right > button',
+        '.flow-topbar-actions > button',
       ),
     ]
-    expect(topbarButtons.length).toBe(4)
-    const refRect = topbarButtons[0].getBoundingClientRect()
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '.flow-canvas-shell > button.flow-expand-btn',
+    )
+    expect(backBtn).not.toBeNull()
+    expect(actionButtons.length).toBe(2)
+    expect(expandBtn).not.toBeNull()
+    const refRect = actionButtons[0].getBoundingClientRect()
     const refCenterY = refRect.top + refRect.height / 2
-    for (const btn of topbarButtons) {
+    for (const btn of actionButtons) {
       const r = btn.getBoundingClientRect()
       expect(Math.abs(r.height - refRect.height)).toBeLessThanOrEqual(1.5)
       expect(Math.abs(r.top + r.height / 2 - refCenterY)).toBeLessThanOrEqual(
         1.5,
       )
     }
+    const backRect = (backBtn as HTMLButtonElement).getBoundingClientRect()
+    const saveRect = actionButtons[actionButtons.length - 1].getBoundingClientRect()
+    // Back sits one row above Name + Save, right-aligned directly above Save
+    expect(backRect.bottom).toBeLessThanOrEqual(saveRect.top + 1)
+    expect(Math.abs(backRect.right - saveRect.right)).toBeLessThanOrEqual(2)
+    // Expand button floats near top-right of the flow canvas shell
+    const canvasShellRect = (
+      container.querySelector('.flow-canvas-shell') as HTMLElement
+    ).getBoundingClientRect()
+    const expandRect = (expandBtn as HTMLButtonElement).getBoundingClientRect()
+    expect(Math.abs(expandRect.right - canvasShellRect.right)).toBeLessThanOrEqual(16)
+    expect(Math.abs(expandRect.top - canvasShellRect.top)).toBeLessThanOrEqual(16)
 
     // 2c. DR-0077 regression check (P1-1): Inspector `.secondary.small` icon+text buttons
     // keep SVG and text horizontally side-by-side AND vertically centered (never stacked vertically!)
@@ -2021,12 +2076,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
             saveBtn.getBoundingClientRect().height,
         ),
       ).toBeLessThanOrEqual(1)
-      expect(
-        Math.abs(
-          parallelism.getBoundingClientRect().top -
-            saveBtn.getBoundingClientRect().top,
-        ),
-      ).toBeLessThanOrEqual(1.5)
+      expect(parallelism.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        saveBtn.getBoundingClientRect().bottom - 1,
+      )
 
       // Open Filter List sub-canvas -> verify 0px gap between .flow-topbar bottom and .flow-map-scope-bar top
       const openBtn = container.querySelector<HTMLButtonElement>(
@@ -2251,29 +2303,45 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await nextFrame()
       await nextFrame()
 
-      // Desktop 1280px (1040px main pane beside 240px sidebar): .flow-topbar stays single-row even with long title + Last run pill
+      // FR-AUTO-292: Back sits right-aligned above the stretching Name + Cancel/Save row,
+      // Enabled/Parallelism/Offline sit on the row below, and NO topbar last-run chip!
       const topbar = container.querySelector<HTMLElement>('.flow-topbar')
       const nameInput = container.querySelector<HTMLInputElement>(
         'input.flow-name-input',
       )
-      const lastRunBtn = container.querySelector<HTMLButtonElement>(
-        '.flow-pill-lastrun',
+      const backBtn = container.querySelector<HTMLButtonElement>(
+        '.flow-topbar-back-row > button.settings-back',
       )
       const saveBtn = container.querySelector<HTMLButtonElement>(
         'button.flow-save-btn',
       )
-      if (!topbar || !nameInput || !lastRunBtn || !saveBtn) {
+      const secondaryRow = container.querySelector<HTMLElement>(
+        '.flow-topbar-secondary',
+      )
+      expect(container.querySelector('.flow-pill-lastrun')).toBeNull()
+      if (!topbar || !nameInput || !backBtn || !saveBtn || !secondaryRow) {
         throw new Error('expected topbar controls')
       }
       const nameBox = nameInput.getBoundingClientRect()
-      const lastRunBox = lastRunBtn.getBoundingClientRect()
+      const backBox = backBtn.getBoundingClientRect()
       const saveBox = saveBtn.getBoundingClientRect()
-      expect(Math.abs(lastRunBox.top - nameBox.top)).toBeLessThanOrEqual(8)
-      expect(Math.abs(saveBox.top - nameBox.top)).toBeLessThanOrEqual(8)
-      expect(topbar.getBoundingClientRect().height).toBeLessThanOrEqual(60)
+      const secondaryBox = secondaryRow.getBoundingClientRect()
+      expect(backBox.bottom).toBeLessThanOrEqual(nameBox.top + 1)
+      expect(Math.abs(backBox.right - saveBox.right)).toBeLessThanOrEqual(2)
+      expect(Math.abs(nameBox.top - saveBox.top)).toBeLessThanOrEqual(8)
+      expect(nameBox.width).toBeGreaterThan(topbar.getBoundingClientRect().width * 0.55)
+      expect(secondaryBox.top).toBeGreaterThanOrEqual(nameBox.bottom - 1)
 
-      // Click topbar last-run pill -> opens bottom dock on Runs & Timeline
-      await userEvent.click(lastRunBtn)
+      // Expand Runs & Timeline dock, then pick the run to inspect its trace
+      const runsTabBtn = container.querySelector<HTMLElement>('[data-dock-tab="runs"]')
+      if (!runsTabBtn) throw new Error('expected Runs & Timeline tab')
+      await userEvent.click(runsTabBtn)
+      await nextFrame()
+      const runBtn = container.querySelector<HTMLElement>(
+        `[data-run-id="${runOk.run_id}"]`,
+      )
+      if (!runBtn) throw new Error('expected run option')
+      await userEvent.click(runBtn)
       await nextFrame()
       await nextFrame()
 
@@ -2391,39 +2459,35 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(mobileTimeBox.top).toBeGreaterThanOrEqual(mobileRunsBox.bottom - 2)
       expect(mobileRunsBox.width).toBeLessThanOrEqual(416)
 
-      const dockTabs = container.querySelector<HTMLElement>('.flow-dock-tabs')
       const dockActions = container.querySelector<HTMLElement>(
         '.flow-dock-header-actions',
       )
-      const diagTab = container.querySelector<HTMLButtonElement>(
-        '[data-dock-tab="diagnostics"]',
-      )
-      const validBadge = container.querySelector<HTMLElement>(
-        '.flow-dock-valid-badge',
+      const runsTabLabel = container.querySelector<HTMLElement>(
+        '.flow-dock-tab-label',
       )
       const exitBtn = screen.getByRole('button', { name: 'Exit trace' })
-      if (!dockTabs || !dockActions || !diagTab) {
+      if (!dockActions || !runsTabLabel) {
         throw new Error('expected mobile dock header elements')
       }
-      if (validBadge) {
-        expect(getComputedStyle(validBadge).display).toBe('none')
-      }
-      const tabsBox = dockTabs.getBoundingClientRect()
-      const actionsBox = dockActions.getBoundingClientRect()
-      const diagTabBox = diagTab.getBoundingClientRect()
-      const exitBox = exitBtn.getBoundingClientRect()
-      expect(tabsBox.right).toBeLessThanOrEqual(actionsBox.left + 1)
-      expect(exitBox.right).toBeLessThanOrEqual(416)
-      // Rhai & Diagnostics tab stays substantially visible inside the dock tabs strip on 414px
       expect(
-        Math.min(diagTabBox.right, tabsBox.right) - diagTabBox.left,
-      ).toBeGreaterThanOrEqual(80)
+        container.querySelector('[data-dock-tab="diagnostics"]'),
+      ).toBeNull()
+      const actionsBox = dockActions.getBoundingClientRect()
+      const runsLabelBox = runsTabLabel.getBoundingClientRect()
+      const exitBox = exitBtn.getBoundingClientRect()
+      expect(runsLabelBox.right).toBeLessThanOrEqual(actionsBox.left + 1)
+      expect(exitBox.right).toBeLessThanOrEqual(416)
+      // Runs & Timeline tab label stays substantially visible beside Exit trace on 414px
+      expect(runsLabelBox.width).toBeGreaterThanOrEqual(80)
 
-      // Exit trace clears canvas overlay
+      // Exit trace clears canvas overlay and minimizes the trace panel
       await userEvent.click(exitBtn)
       await vi.waitFor(() => {
         expect(thenCard.querySelector('.flow-trace-badge')).toBeNull()
         expect(Number(getComputedStyle(elseCard).opacity)).toBeCloseTo(1, 1)
+        expect(container.querySelector('.flow-dock-collapse')).not.toHaveClass(
+          'expanded',
+        )
       })
     } finally {
       if (schemeMeta) {
@@ -2433,6 +2497,478 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         document.querySelector('meta[name="color-scheme"]')?.remove()
       }
       host.remove()
+    }
+  })
+
+  // FR-AUTO-292, FR-AUTO-296, FR-CANVAS-233:
+  // Shared HistoryControls stacked directly above ZoomControl, responsive + Add collapse
+  // inside `.flow-canvas-shell` container when narrow or inspector is docked (zero right overflow),
+  // and non-overlapping trace timeline axis ticks.
+  it('stacks Undo/Redo above Zoom, collapses Add blocks cleanly into + Add without overflow when tight, and keeps trace ruler ticks non-overlapping', async () => {
+    await page.viewport(1280, 800)
+    const host = createHost(1020, 760)
+    const draft = newRulesDraft('tight-toolbar')
+    draft.name = 'Tight layout check'
+    const sampleTrace: AutomationTrace = {
+      v: 1,
+      run_id: 'run-tight-01',
+      automation_id: draft.id,
+      origin: 'client',
+      trigger_kind: 'change',
+      started_at: Date.parse('2026-12-10T18:58:00.000Z'),
+      duration_us: 7800,
+      status: 'ran',
+      steps: [
+        {
+          index: 0,
+          kind: 'trigger',
+          label: 'Trigger fired',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 1200,
+        },
+        {
+          index: 1,
+          kind: 'set',
+          label: 'Write value',
+          status: 'ok',
+          started_offset_us: 1200,
+          duration_us: 6600,
+        },
+      ],
+    }
+    const traceSummary: AutomationTraceSummary = {
+      automation_id: draft.id,
+      last_run_at: sampleTrace.started_at,
+      last_run_errored: false,
+      last_status: 'ran',
+      last_error: null,
+      traces: [sampleTrace],
+    }
+    try {
+      const { container } = render(AutomationFlowEditor, {
+        target: host,
+        props: {
+          draft,
+          traceSummary,
+          page: DOC,
+          pageTitle: 'Launch plan',
+          creating: true,
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          oncancel: vi.fn(),
+        },
+      })
+      await nextFrame()
+      await nextFrame()
+
+      const shell = container.querySelector<HTMLElement>('.flow-canvas-shell')
+      const historyGroup = screen.getByRole('group', { name: 'History' })
+      const zoomGroup = screen.getByRole('group', { name: 'Zoom' })
+      if (!shell) throw new Error('expected .flow-canvas-shell')
+
+      // Undo/Redo sits directly above Zoom (aligned on left edge)
+      const histRect = historyGroup.getBoundingClientRect()
+      const zoomRect = zoomGroup.getBoundingClientRect()
+      expect(histRect.bottom).toBeLessThanOrEqual(zoomRect.top + 1)
+      expect(Math.abs(histRect.left - zoomRect.left)).toBeLessThanOrEqual(8)
+
+      // At 1020px host with 390px docked inspector open, `.flow-canvas-shell` is ~630px (> 590px):
+      // full Add blocks bar stays EXPANDED cleanly on a second row UNDER the Zoom/Fit/Tidy toolbar
+      // with ZERO right overflow!
+      const shellRect = shell.getBoundingClientRect()
+      const controlsBar = screen.getByRole('toolbar', { name: 'Canvas controls' })
+      const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
+      const controlsRect = controlsBar.getBoundingClientRect()
+      const blockBarRect = blockBar.getBoundingClientRect()
+      expect(blockBarRect.width).toBeGreaterThan(0)
+      expect(blockBarRect.top).toBeGreaterThanOrEqual(controlsRect.bottom - 1)
+      expect(blockBarRect.right).toBeLessThanOrEqual(shellRect.right + 1)
+
+      // No visible bottom-bar button overflows past the canvas shell's right edge
+      const bottomButtons = [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          '.flow-canvas-bottom-bar button',
+        ),
+      ].filter((btn) => btn.getBoundingClientRect().width > 0)
+      for (const btn of bottomButtons) {
+        expect(btn.getBoundingClientRect().right).toBeLessThanOrEqual(
+          shellRect.right + 1,
+        )
+      }
+
+      // Narrow / mobile width (390px): close the mobile inspector drawer first, then verify
+      // `+ Add` (A) sits cleanly beside controls with 0 inner padding and zero right overflow
+      const closeInspectorBtn = container.querySelector<HTMLButtonElement>(
+        '.flow-inspector-header button[aria-label="Close inspector"]',
+      )
+      if (closeInspectorBtn) {
+        await userEvent.click(closeInspectorBtn)
+        await nextFrame()
+      }
+      host.style.width = '390px'
+      await page.viewport(390, 844)
+      await nextFrame()
+      await nextFrame()
+      const mobileShellRect = shell.getBoundingClientRect()
+      const compactIsland = container.querySelector<HTMLElement>(
+        '.flow-block-add-compact',
+      )
+      const compactTrigger = screen.getByRole('button', { name: 'Add block' })
+      expect(getComputedStyle(compactIsland as HTMLElement).paddingTop).toBe('0px')
+      expect(compactTrigger.getBoundingClientRect().width).toBeGreaterThan(0)
+      for (const btn of [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          '.flow-canvas-bottom-bar button',
+        ),
+      ].filter((b) => b.getBoundingClientRect().width > 0)) {
+        expect(btn.getBoundingClientRect().right).toBeLessThanOrEqual(
+          mobileShellRect.right + 1,
+        )
+      }
+
+      // Clicking `+ Add` opens the block list popover cleanly
+      await userEvent.click(compactTrigger)
+      await nextFrame()
+      const compactPopover = container.querySelector<HTMLElement>(
+        '.flow-compact-add-popover',
+      )
+      expect(compactPopover?.getBoundingClientRect().height).toBeGreaterThan(80)
+      await userEvent.keyboard('{Escape}')
+      await nextFrame()
+
+      // Pressing `A` on the canvas surface also opens the compact `+ Add` menu
+      const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+      surface?.focus()
+      await nextFrame()
+      await userEvent.keyboard('a')
+      await nextFrame()
+      expect(compactPopover?.getBoundingClientRect().height).toBeGreaterThan(80)
+      await userEvent.keyboard('{Escape}')
+      await nextFrame()
+
+      // Trace header bar stretches 100% width (including chevron) so clicking anywhere
+      // expands/collapses it WITHOUT auto-entering a trace until a run is clicked, and
+      // timeline axis ticks never overlap in 3-pane desktop layout (1020px)
+      host.style.width = '1020px'
+      await page.viewport(1280, 800)
+      await nextFrame()
+      const runsTab = container.querySelector<HTMLElement>('[data-dock-tab="runs"]')
+      const dockHeader = container.querySelector<HTMLElement>('.flow-dock-header')
+      const dockCollapse = container.querySelector<HTMLElement>('.flow-dock-collapse')
+      if (!runsTab || !dockHeader || !dockCollapse) {
+        throw new Error('expected dock header elements')
+      }
+      expect(Math.abs(runsTab.getBoundingClientRect().width - dockHeader.getBoundingClientRect().width)).toBeLessThanOrEqual(1)
+      expect(runsTab.querySelector('.flow-dock-chevron')).not.toBeNull()
+      expect(dockCollapse).not.toHaveClass('expanded')
+      await userEvent.click(runsTab)
+      await nextFrame()
+      await nextFrame()
+      expect(dockCollapse).toHaveClass('expanded')
+      // Expanding the tab must NOT auto-enter trace mode
+      expect(screen.queryByRole('button', { name: 'Exit trace' })).toBeNull()
+      expect(container.querySelector('.flow-canvas-shell')).not.toHaveClass(
+        'trace-active',
+      )
+      // Selecting a run enters trace mode and shows non-overlapping ruler ticks
+      const runOption = container.querySelector<HTMLElement>(
+        `[data-run-id="${sampleTrace.run_id}"]`,
+      )
+      if (!runOption) throw new Error('expected run option')
+      await userEvent.click(runOption)
+      await nextFrame()
+      await nextFrame()
+      expect(screen.getByRole('button', { name: 'Exit trace' })).toBeInTheDocument()
+      const visibleTicks = [
+        ...container.querySelectorAll<HTMLElement>('.trace-axis-tick'),
+      ]
+        .filter((el) => getComputedStyle(el).display !== 'none')
+        .map((el) => el.getBoundingClientRect())
+      expect(visibleTicks.length).toBeGreaterThanOrEqual(2)
+      for (let i = 1; i < visibleTicks.length; i += 1) {
+        expect(visibleTicks[i - 1].right).toBeLessThan(visibleTicks[i].left)
+      }
+      // Clicking the trace tab again collapses it smoothly
+      await userEvent.click(runsTab)
+      await nextFrame()
+      expect(dockCollapse).not.toHaveClass('expanded')
+    } finally {
+      host.remove()
+    }
+  })
+
+  // FR-AUTO-292: multiple object arrows spanning intermediate cards route cleanly
+  // around every obstructing card in distinct non-overlapping lanes so BOTH
+  // hover tooltips and `+`/`×` wire buttons never collide with any card.
+  it('routes multiple object arrows around intermediate cards with clear hover tooltips and +/x buttons', async () => {
+    await page.viewport(1400, 860)
+
+    let graph = createEmptyFlowGraph('object-arrows-detour', 'rules')
+    graph = updateNode(graph, 'n1', (node) =>
+      node.kind === 'trigger'
+        ? {
+            ...node,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: STATUS_PROP },
+                event: 'changed',
+              },
+            ],
+          }
+        : node,
+    )
+
+    const composeA = addNode(graph, 'compose', {
+      transformConfig: {
+        kind: 'object_transform',
+        source: null,
+        itemName: 'entry',
+        mode: 'object',
+        fields: [
+          { id: 'f1', key: 'score', value: { kind: 'empty' } },
+          { id: 'f2', key: 'approved', value: { kind: 'empty' } },
+        ],
+      },
+      values: VALUES,
+    })
+    if (!composeA) throw new Error('expected composeA')
+    const composeB = addNode(composeA.graph, 'compose', {
+      transformConfig: {
+        kind: 'object_transform',
+        source: null,
+        itemName: 'entry',
+        mode: 'object',
+        fields: [
+          { id: 'f1', key: 'status', value: { kind: 'empty' } },
+          { id: 'f2', key: 'count', value: { kind: 'empty' } },
+        ],
+      },
+      values: VALUES,
+    })
+    if (!composeB) throw new Error('expected composeB')
+    const middleCard = addNode(composeB.graph, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: SUMMARY_PROP } },
+      values: VALUES,
+    })
+    if (!middleCard) throw new Error('expected middleCard')
+    const targetCard = addNode(middleCard.graph, 'compose', {
+      transformConfig: {
+        kind: 'object_transform',
+        source: null,
+        itemName: 'entry',
+        mode: 'object',
+        fields: [
+          { id: 'f1', key: 'first', value: { kind: 'empty' } },
+          { id: 'f2', key: 'second', value: { kind: 'empty' } },
+        ],
+      },
+      values: VALUES,
+    })
+    if (!targetCard) throw new Error('expected targetCard')
+
+    graph = targetCard.graph
+    // Wire scalar fields so both compose nodes have full record types `{ score: int, ... }`
+    const numConst = addNode(graph, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: CONF_PROP } },
+      values: VALUES,
+    })
+    if (!numConst) throw new Error('expected numConst')
+    const strConst = addNode(numConst.graph, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      values: VALUES,
+    })
+    if (!strConst) throw new Error('expected strConst')
+    graph = strConst.graph
+
+    graph = connectPorts(graph, 'n1', 'out', composeA.nodeId, 'gate', VALUES)
+    graph = connectPorts(graph, composeA.nodeId, 'then', middleCard.nodeId, 'gate', VALUES)
+    graph = connectPorts(graph, middleCard.nodeId, 'then', targetCard.nodeId, 'gate', VALUES)
+    graph = connectPorts(graph, numConst.nodeId, 'out', composeA.nodeId, 'field:f1', VALUES)
+    graph = connectPorts(graph, strConst.nodeId, 'out', composeA.nodeId, 'field:f2', VALUES)
+    graph = connectPorts(graph, strConst.nodeId, 'out', composeB.nodeId, 'field:f1', VALUES)
+    graph = connectPorts(graph, numConst.nodeId, 'out', composeB.nodeId, 'field:f2', VALUES)
+    // Two object arrows crossing directly over `middleCard` on the same horizontal row!
+    graph = connectPorts(graph, composeA.nodeId, 'out', targetCard.nodeId, 'field:f1', VALUES)
+    graph = connectPorts(graph, composeB.nodeId, 'out', targetCard.nodeId, 'field:f2', VALUES)
+
+    // Place composeA, middleCard, targetCard on y = 80 and composeB right beneath composeA
+    graph = {
+      ...graph,
+      nodes: {
+        ...graph.nodes,
+        n1: { ...graph.nodes.n1, pos: { x: 40, y: 80 } },
+        [composeA.nodeId]: { ...graph.nodes[composeA.nodeId], pos: { x: 400, y: 80 } },
+        [middleCard.nodeId]: { ...graph.nodes[middleCard.nodeId], pos: { x: 760, y: 80 } },
+        [targetCard.nodeId]: { ...graph.nodes[targetCard.nodeId], pos: { x: 1120, y: 80 } },
+        [composeB.nodeId]: { ...graph.nodes[composeB.nodeId], pos: { x: 400, y: 360 } },
+        [numConst.nodeId]: { ...graph.nodes[numConst.nodeId], pos: { x: 40, y: 360 } },
+        [strConst.nodeId]: { ...graph.nodes[strConst.nodeId], pos: { x: 40, y: 540 } },
+      },
+    }
+    // Also place a 2nd intermediate card right across composeB -> targetCard!
+    const middleCard2 = addNode(graph, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      values: VALUES,
+    })
+    if (!middleCard2) throw new Error('expected middleCard2')
+    graph = {
+      ...middleCard2.graph,
+      nodes: {
+        ...middleCard2.graph.nodes,
+        [middleCard2.nodeId]: {
+          ...middleCard2.graph.nodes[middleCard2.nodeId],
+          pos: { x: 760, y: 320 },
+        },
+      },
+    }
+
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const host = createHost(1400, 860)
+
+    const { container } = render(FlowCanvas, {
+      target: host,
+      props: {
+        graph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        ...defaultCanvasHandlers(),
+      },
+    })
+    await nextFrame()
+    await nextFrame()
+
+    const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
+    if (!svg) throw new Error('expected svg')
+
+    const objectEdgeIds = [
+      `data:${composeA.nodeId}:out->${targetCard.nodeId}:field:f1`,
+      `data:${composeB.nodeId}:out->${targetCard.nodeId}:field:f2`,
+    ]
+    const intermediateIds = [middleCard.nodeId, middleCard2.nodeId]
+    const cardRects = [
+      ...container.querySelectorAll<HTMLElement>('.flow-node-card'),
+    ].map((el) => ({
+      id: el.dataset.nodeId ?? '',
+      rect: el.getBoundingClientRect(),
+    }))
+    const rectsOverlap = (a: DOMRect, b: DOMRect) =>
+      a.left < b.right - 1 &&
+      a.right > b.left + 1 &&
+      a.top < b.bottom - 1 &&
+      a.bottom > b.top + 1
+
+    for (const edgeId of objectEdgeIds) {
+      const laid = layout.edges.find((e) => e.edge.id === edgeId)
+      if (!laid) throw new Error(`missing laid edge ${edgeId}`)
+      const pathEl = container.querySelector<SVGPathElement>(
+        `path.flow-edge-path[data-edge-id="${CSS.escape(edgeId)}"]`,
+      )
+      const hitEl = container.querySelector<SVGPathElement>(
+        `path.flow-edge-hit[data-edge-hit-id="${CSS.escape(edgeId)}"]`,
+      )
+      const actionsEl = container.querySelector<HTMLElement>(
+        `[data-edge-actions-id="${CSS.escape(edgeId)}"]`,
+      )
+      if (!pathEl || !hitEl || !actionsEl) {
+        throw new Error(`missing DOM elements for ${edgeId}`)
+      }
+
+      // 1. Sampled curve points must NEVER pass behind intermediate cards
+      const total = pathEl.getTotalLength()
+      for (let i = 2; i < 40; i += 1) {
+        const pt = svgPointToClient(svg, pathEl.getPointAtLength((total * i) / 40))
+        for (const card of cardRects) {
+          if (!intermediateIds.includes(card.id)) continue
+          const inside =
+            pt.x > card.rect.left + 1 &&
+            pt.x < card.rect.right - 1 &&
+            pt.y > card.rect.top + 1 &&
+            pt.y < card.rect.bottom - 1
+          expect(
+            inside,
+            `${edgeId} curve sample ${i} passed behind ${card.id}`,
+          ).toBe(false)
+        }
+      }
+
+      // 2. Hovering the wire shows the object tooltip cleanly outside every card
+      hitEl.dispatchEvent(
+        new PointerEvent('pointerenter', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      )
+      await nextFrame()
+      const tooltipEl = container.querySelector<HTMLElement>(
+        `[data-edge-tooltip-id="${CSS.escape(edgeId)}"]`,
+      )
+      expect(tooltipEl, `expected tooltip for ${edgeId}`).not.toBeNull()
+      if (tooltipEl) {
+        const tipRect = tooltipEl.getBoundingClientRect()
+        expect(tipRect.width).toBeGreaterThan(40)
+        for (const card of cardRects) {
+          expect(
+            rectsOverlap(tipRect, card.rect),
+            `${edgeId} tooltip overlapped card ${card.id}`,
+          ).toBe(false)
+        }
+      }
+
+      // 3. Clicking the wire shows `+`/`×` cleanly outside every card and centered on `mid`
+      hitEl.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          pointerType: 'mouse',
+        }),
+      )
+      await nextFrame()
+      expect(actionsEl).toHaveClass('visible')
+      const actionsRect = actionsEl.getBoundingClientRect()
+      for (const card of cardRects) {
+        expect(
+          rectsOverlap(actionsRect, card.rect),
+          `${edgeId} +/x actions overlapped card ${card.id}`,
+        ).toBe(false)
+      }
+      const insertBtn = actionsEl.querySelector<HTMLButtonElement>(
+        '.flow-edge-insert-btn',
+      )
+      if (insertBtn) {
+        const btnRect = insertBtn.getBoundingClientRect()
+        const midScreen = svgPointToClient(svg, laid.mid)
+        expect(
+          Math.abs(btnRect.left + btnRect.width / 2 - midScreen.x),
+        ).toBeLessThanOrEqual(2)
+        expect(
+          Math.abs(btnRect.top + btnRect.height / 2 - midScreen.y),
+        ).toBeLessThanOrEqual(2)
+      }
+
+      // Dismiss before testing the second object arrow
+      hitEl.dispatchEvent(
+        new PointerEvent('pointerleave', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      )
+      window.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      )
+      await nextFrame()
     }
   })
 })

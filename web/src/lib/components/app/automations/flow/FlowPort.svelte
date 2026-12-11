@@ -47,20 +47,6 @@
     const errSuffix = hasError && errorText ? `. Error: ${errorText}` : ''
     return `${nodeTitle} ${dir}: ${port.label}${typeText}${errSuffix}`
   })
-
-  const tooltip = $derived.by(() => {
-    const typeText = port.valueType ? ` (${flowTypeLabel(port.valueType)})` : ''
-    if (hasError && errorText) {
-      return `${port.label}${typeText} — ${errorText}`
-    }
-    const hint =
-      port.side === 'out'
-        ? ' — drag or click to connect'
-        : port.kind === 'data'
-          ? ' — drop, click, or drag left to connect a value'
-          : ' — drop or click to connect here'
-    return `${port.label}${typeText}${canEdit ? hint : ''}`
-  })
 </script>
 
 <button
@@ -81,7 +67,6 @@
   data-port-type={port.valueType?.type ?? ''}
   style:--flow-port-y={`${port.offsetY}px`}
   aria-label={ariaLabel}
-  title={tooltip}
   tabindex={canEdit && tabbable ? 0 : -1}
   disabled={!canEdit}
   onpointerdown={(event) => {

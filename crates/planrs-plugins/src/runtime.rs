@@ -59,6 +59,8 @@ pub const STOPPED_WHILE_LOADING: &str = "The plugin stopped unexpectedly while l
 /// the arguments of one host call (`http.send`'s headers and body, a
 /// `storage.set`, or a trigger payload) or the answer of the function called.
 pub const HOSTCALL_FUEL: usize = 4 * 1024 * 1024;
+/// Default per-request HTTP timeout in milliseconds (`FR-PLUGIN-103`).
+pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 5_000;
 /// Default rolling HTTP request limit per minute for a background activity
 /// (`FR-PLUGIN-092`).
 pub const DEFAULT_BACKGROUND_REQUESTS_PER_MINUTE: u32 = 30;
@@ -66,19 +68,26 @@ pub const DEFAULT_BACKGROUND_REQUESTS_PER_MINUTE: u32 = 30;
 /// (`FR-PLUGIN-092`).
 pub const DEFAULT_BACKGROUND_EVENTS_PER_MINUTE: u32 = 30;
 /// Maximum rolling HTTP request limit per minute for a background activity
-/// (`FR-PLUGIN-092`).
-pub const MAX_BACKGROUND_REQUESTS_PER_MINUTE: u32 = 120;
+/// (`FR-PLUGIN-092`, `FR-PLUGIN-103`).
+pub const MAX_BACKGROUND_REQUESTS_PER_MINUTE: u32 = 300;
 /// Maximum rolling trigger event limit per minute for a background activity
-/// (`FR-PLUGIN-092`).
-pub const MAX_BACKGROUND_EVENTS_PER_MINUTE: u32 = 120;
+/// (`FR-PLUGIN-092`, `FR-PLUGIN-103`).
+pub const MAX_BACKGROUND_EVENTS_PER_MINUTE: u32 = 300;
 /// Default minimum cooperative sleep interval in production (`NFR-PLUGIN-003`).
 pub const DEFAULT_MIN_BACKGROUND_SLEEP: Duration = Duration::from_millis(100);
 
-/// An installation's sandbox limits (FR-PLUGIN-052–056, FR-PLUGIN-092).
+fn default_request_timeout_ms() -> u64 {
+    DEFAULT_REQUEST_TIMEOUT_MS
+}
+
+/// An installation's sandbox limits (FR-PLUGIN-052–056, FR-PLUGIN-092, FR-PLUGIN-103).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub memory_mib: u32,
     pub call_timeout_ms: u64,
+    /// Per-request outbound HTTP timeout in milliseconds (`FR-PLUGIN-103`).
+    #[serde(default = "default_request_timeout_ms")]
+    pub request_timeout_ms: u64,
     pub requests_per_call: u32,
     pub storage_bytes: u64,
     /// Whether the administrator allows this installation to run its declared
@@ -95,6 +104,7 @@ impl Default for Limits {
         Self {
             memory_mib: 32,
             call_timeout_ms: 10_000,
+            request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
             requests_per_call: 4,
             storage_bytes: 64 * 1024,
             background_allowed: false,
@@ -105,33 +115,58 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// The most an administrator may set.
+    /// The least an administrator may set (`FR-PLUGIN-103`).
+    pub const MIN: Self = Self {
+        memory_mib: 1,
+        call_timeout_ms: 100,
+        request_timeout_ms: 100,
+        requests_per_call: 0,
+        storage_bytes: 0,
+        background_allowed: false,
+        background_requests_per_minute: 0,
+        background_events_per_minute: 0,
+    };
+
+    /// The most an administrator may set (`FR-PLUGIN-103`).
     pub const MAX: Self = Self {
-        memory_mib: 64,
-        call_timeout_ms: 30_000,
-        requests_per_call: 16,
-        storage_bytes: 1024 * 1024,
+        memory_mib: 256,
+        call_timeout_ms: 60_000,
+        request_timeout_ms: 30_000,
+        requests_per_call: 32,
+        storage_bytes: 10 * 1024 * 1024,
         background_allowed: true,
         background_requests_per_minute: MAX_BACKGROUND_REQUESTS_PER_MINUTE,
         background_events_per_minute: MAX_BACKGROUND_EVENTS_PER_MINUTE,
     };
 
-    /// Each limit within what the server allows: memory and time at least
-    /// 1, none above [`Limits::MAX`].
+    /// Each limit within what the server allows (`Limits::MIN`..=`Limits::MAX`).
     #[must_use]
     pub fn clamped(self) -> Self {
         Self {
-            memory_mib: self.memory_mib.clamp(1, Self::MAX.memory_mib),
-            call_timeout_ms: self.call_timeout_ms.clamp(1, Self::MAX.call_timeout_ms),
-            requests_per_call: self.requests_per_call.min(Self::MAX.requests_per_call),
-            storage_bytes: self.storage_bytes.min(Self::MAX.storage_bytes),
+            memory_mib: self
+                .memory_mib
+                .clamp(Self::MIN.memory_mib, Self::MAX.memory_mib),
+            call_timeout_ms: self
+                .call_timeout_ms
+                .clamp(Self::MIN.call_timeout_ms, Self::MAX.call_timeout_ms),
+            request_timeout_ms: self
+                .request_timeout_ms
+                .clamp(Self::MIN.request_timeout_ms, Self::MAX.request_timeout_ms),
+            requests_per_call: self
+                .requests_per_call
+                .clamp(Self::MIN.requests_per_call, Self::MAX.requests_per_call),
+            storage_bytes: self
+                .storage_bytes
+                .clamp(Self::MIN.storage_bytes, Self::MAX.storage_bytes),
             background_allowed: self.background_allowed,
-            background_requests_per_minute: self
-                .background_requests_per_minute
-                .min(Self::MAX.background_requests_per_minute),
-            background_events_per_minute: self
-                .background_events_per_minute
-                .min(Self::MAX.background_events_per_minute),
+            background_requests_per_minute: self.background_requests_per_minute.clamp(
+                Self::MIN.background_requests_per_minute,
+                Self::MAX.background_requests_per_minute,
+            ),
+            background_events_per_minute: self.background_events_per_minute.clamp(
+                Self::MIN.background_events_per_minute,
+                Self::MAX.background_events_per_minute,
+            ),
         }
     }
 
@@ -143,6 +178,9 @@ impl Limits {
         Self {
             memory_mib: request.memory_mib.unwrap_or(defaults.memory_mib),
             call_timeout_ms: request.call_timeout_ms.unwrap_or(defaults.call_timeout_ms),
+            request_timeout_ms: request
+                .request_timeout_ms
+                .unwrap_or(defaults.request_timeout_ms),
             requests_per_call: request
                 .requests_per_call
                 .unwrap_or(defaults.requests_per_call),
@@ -160,6 +198,10 @@ impl Limits {
 
     fn call_timeout(self) -> Duration {
         Duration::from_millis(self.call_timeout_ms)
+    }
+
+    fn request_timeout(self) -> Duration {
+        Duration::from_millis(self.request_timeout_ms)
     }
 }
 
@@ -835,7 +877,7 @@ impl Loaded {
                 grants: self.grants.clone(),
                 requests_per_call: self.limits.requests_per_call,
                 deadline,
-                call_timeout: self.limits.call_timeout(),
+                request_timeout: self.limits.request_timeout(),
             },
             record,
             background: None,
@@ -887,7 +929,7 @@ impl Loaded {
                 grants: self.grants.clone(),
                 requests_per_call: self.limits.requests_per_call,
                 deadline: Instant::now() + call_timeout,
-                call_timeout,
+                request_timeout: self.limits.request_timeout(),
             },
             record,
             background: Some(BackgroundRuntime {
@@ -1271,7 +1313,7 @@ async fn run_validation_call(
                 grants: Arc::from([]),
                 requests_per_call: 0,
                 deadline,
-                call_timeout: timeout,
+                request_timeout: timeout,
             },
             record,
             background: None,

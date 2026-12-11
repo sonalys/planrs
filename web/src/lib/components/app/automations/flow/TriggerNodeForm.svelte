@@ -1,23 +1,21 @@
 <!--
   @component
   Trigger Node Inspector form (DR-0076, DR-0077, FR-AUTO-229, FR-AUTO-230,
-  FR-AUTO-236): strictly one structured trigger per block (Value/Table/Column
-  change builder with `ValueTreePicker` and Stage 3 `#Table.#Col.changed`, or
-  embedded `ScheduleField` with live next-runs preview; lossless fallback only
-  when opening a pre-existing unrecognized hand-written header expression).
+  FR-AUTO-236, FR-AUTO-293, FR-AUTO-294): strictly one structured trigger per
+  block. Once configured, the trigger type is fixed (create a new Trigger card
+  to switch types). Plugin trigger inputs are wired via visible canvas blocks,
+  and event payload outputs render with the shared `SchemaBlock` formatter.
 -->
 <script lang="ts">
   import type { PluginCatalog, PluginTrigger } from '@/lib/api/plugins'
-  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
-  import { authState } from '@/lib/app/core/auth.svelte'
   import { pageBlock } from '@/lib/app/automations/automationValues'
+  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
   import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import { referencesState } from '@/lib/app/page/references.svelte'
-  import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
-  import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import ScheduleField from '@/lib/components/app/automations/ScheduleField.svelte'
   import ValueTreePicker from '@/lib/components/app/automations/ValueTreePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SchemaBlock, { prettySchemaLines } from '@/lib/components/common/SchemaBlock.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import {
     type DslType,
@@ -26,12 +24,10 @@
     type SchedulePreview,
     type ScheduleTrigger,
   } from '@/lib/models/automations/automations'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
-    type DataPill,
     findVariableByAttrs,
     type FlowGraph,
-    flowTypeLabel,
-    isTriggerSpecificRef,
     isTypeCompatible,
     MAX_EVENTS,
     pluginDisplayName,
@@ -42,29 +38,23 @@
     valuePartsOf,
   } from '@/lib/models/automations/flowGraph'
   import FlowRefText from './FlowRefText.svelte'
-  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
-  import TransformWiredPortPill from './TransformWiredPortPill.svelte'
+  import WiredPortField from './WiredPortField.svelte'
   import { resolveWiredTransformPort } from './transformFormHelpers'
 
   interface Props {
     node: TriggerNode
     graph: FlowGraph
     values: ExpressionValues
-    pills?: readonly DataPill[]
     catalog?: PluginCatalog | null
-    headerContext: FlowExpressionContext
-    exprContext?: FlowExpressionContext
     hasPluginCall: boolean
     isSharedBranch?: boolean
     branchEventCount?: number
-    canAddSharedTrigger?: boolean
     disabled?: boolean
     preview?: (trigger: ScheduleTrigger) => SchedulePreview
     onchange: (next: TriggerNode) => void
     ondisconnect?: (edgeId: string) => void
     onselectnode?: (nodeId: string) => void
     onrequestvalue?: (portId: string, anchor?: HTMLElement) => void
-    onaddsharedtrigger?: () => void
     onsplittrigger?: () => void
   }
 
@@ -72,26 +62,20 @@
     node,
     graph,
     values,
-    pills = [],
     catalog = null,
-    headerContext,
-    exprContext,
     hasPluginCall,
     isSharedBranch = false,
     branchEventCount,
-    canAddSharedTrigger = true,
     disabled = false,
     preview,
     onchange,
     ondisconnect,
     onselectnode,
     onrequestvalue,
-    onaddsharedtrigger,
     onsplittrigger,
   }: Props = $props()
 
   const uid = $props.id()
-  const names = $derived(valueNames(values))
   const valueLook = $derived({
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,
@@ -101,6 +85,16 @@
 
   const activeEvent = $derived(node.events[0] ?? null)
   const activeKind = $derived(activeEvent?.kind ?? null)
+  // FR-AUTO-293, FR-AUTO-294: allow choosing a trigger type only while the
+  // card is unconfigured (empty or awaiting initial plugin trigger selection).
+  const isUnconfiguredPluginTrigger = $derived(
+    activeEvent?.kind === 'plugin_trigger' &&
+      (!activeEvent.pluginInstallationId || !activeEvent.triggerName),
+  )
+  const canChooseTriggerType = $derived(
+    !activeEvent || isUnconfiguredPluginTrigger,
+  )
+
   const availablePluginTriggers = $derived.by(
     (): Array<{
       pluginInstallationId: string
@@ -127,8 +121,6 @@
   )
   const totalBranchEvents = $derived(branchEventCount ?? node.events.length)
   const branchAtLimit = $derived(totalBranchEvents >= MAX_EVENTS)
-  // On a 1-trigger-per-block canvas, editing an already-configured Trigger stays allowed at MAX_EVENTS;
-  // only adding another trigger or configuring an empty Trigger beyond MAX_EVENTS is blocked.
   const emptyAtLimit = $derived(!activeEvent && branchAtLimit)
 
   let picker = $state<ValueTreePicker | null>(null)
@@ -154,50 +146,16 @@
     setSingleEvent({ kind: 'schedule', schedule: newScheduleBlock() })
   }
 
-  const triggerInputPills = $derived(
-    pills.filter(
-      (pill) =>
-        pill.group !== 'time' &&
-        pill.ref.kind !== 'clock' &&
-        pill.ref.kind !== 'trigger_payload' &&
-        pill.ref.kind !== 'call_result' &&
-        !isTriggerSpecificRef(pill.ref) &&
-        !(pill.ref.kind === 'page_value' && Boolean(pill.ref.attrs.document)),
-    ),
-  )
-
+  // FR-AUTO-293: leave plugin trigger unpicked instead of auto-selecting an
+  // arbitrary parameterized plugin trigger that immediately errors.
   function selectPluginTriggerEvent(): void {
     if (disabled || emptyAtLimit) return
     if (activeEvent?.kind === 'plugin_trigger') return
-    const first = availablePluginTriggers[0]
-    const paramCount = first?.trigger.params.length ?? 0
     setSingleEvent({
       kind: 'plugin_trigger',
-      pluginInstallationId: first?.pluginInstallationId ?? '',
-      triggerName: first?.trigger.name ?? '',
-      ...(paramCount > 0
-        ? {
-            args: Array.from({ length: paramCount }, () => ({
-              kind: 'empty' as const,
-            })),
-          }
-        : {}),
+      pluginInstallationId: '',
+      triggerName: '',
     })
-  }
-
-  function pluginTriggerPayloadFields(
-    trigger: PluginTrigger | null,
-  ): Array<{ name: string; type: string; about?: string }> {
-    if (trigger?.payload.type !== 'record') return []
-    return Object.entries(trigger.payload.fields).map(([name, fieldType]) => ({
-      name,
-      type: flowTypeLabel(fieldType),
-      about: trigger.fields?.[name],
-    }))
-  }
-
-  function clearEvent(): void {
-    setSingleEvent(null)
   }
 
   function patchEvent(next: TriggerEvent): void {
@@ -248,7 +206,7 @@
     </p>
   {/if}
 
-  {#if !disabled}
+  {#if !disabled && canChooseTriggerType}
     <div class="flow-field-row" role="group" aria-label="Trigger type">
       <button
         type="button"
@@ -268,7 +226,7 @@
         disabled={emptyAtLimit}
         onclick={selectScheduleEvent}
       >
-        <Icon name="clock" size={12} /> {activeEvent ? 'Schedule' : 'Add schedule'}
+        <Icon name="clock" size={12} /> Add schedule
       </button>
       {#if showPluginTriggerButton}
         <button
@@ -279,18 +237,6 @@
           onclick={selectPluginTriggerEvent}
         >
           <Icon name="bolt" size={12} /> Plugin trigger
-        </button>
-      {/if}
-      {#if activeEvent}
-        <button
-          type="button"
-          class="flow-node-action-btn danger"
-          style="margin-inline-start: auto;"
-          aria-label="Remove trigger"
-          title="Clear trigger"
-          onclick={clearEvent}
-        >
-          <Icon name="close" size={13} />
         </button>
       {/if}
     </div>
@@ -418,14 +364,7 @@
         return map
       }, new Map<string, number>())}
       {@const triggerOptions = [
-        ...(currentValue && !matchedEntry
-          ? [
-              {
-                value: currentValue,
-                label: `${pluginDisplayName(event.pluginInstallationId, catalog)}.${event.triggerName} (unavailable)`,
-              },
-            ]
-          : []),
+        { value: '', label: 'Choose a plugin trigger' },
         ...availablePluginTriggers.map((entry) => {
           const pNames = entry.trigger.params.map((p) => p.name).join(', ')
           const ownerLabel =
@@ -442,10 +381,22 @@
         }),
       ]}
       {@const triggerParams = matchedEntry?.trigger.params ?? []}
-      {@const payloadFields = pluginTriggerPayloadFields(matchedEntry?.trigger ?? null)}
+      {@const payloadLines =
+        matchedEntry && matchedEntry.trigger.payload.type !== 'nothing'
+          ? prettySchemaLines(matchedEntry.trigger.payload, matchedEntry.trigger.fields)
+          : []}
       <div class="flow-field">
-        <label for={`${uid}-plugin-trig`}>Plugin trigger</label>
-        {#if triggerOptions.length > 0}
+        {#if currentValue}
+          <span class="flow-field-label">Plugin trigger</span>
+          <div class="flow-wired-pill-row">
+            <span class="flow-ref-summary">
+              {matchedEntry
+                ? `${matchedEntry.pluginName}.${matchedEntry.trigger.name}`
+                : `${pluginDisplayName(event.pluginInstallationId, catalog)}.${event.triggerName} (unavailable)`}
+            </span>
+          </div>
+        {:else if availablePluginTriggers.length > 0}
+          <label for={`${uid}-plugin-trig`}>Plugin trigger</label>
           <Select
             id={`${uid}-plugin-trig`}
             ariaLabel="Plugin trigger"
@@ -469,15 +420,16 @@
                 triggerName: nextName,
                 ...(nextParamCount > 0
                   ? {
-                      args: Array.from({ length: nextParamCount }, (_, i) =>
-                        event.args?.[i] ?? ({ kind: 'empty' as const } as SlotValue),
-                      ),
+                      args: Array.from({ length: nextParamCount }, () => ({
+                        kind: 'empty' as const,
+                      }) as SlotValue),
                     }
                   : {}),
               })
             }}
           />
         {:else}
+          <span class="flow-field-label">Plugin trigger</span>
           <p class="muted small" style="margin: 0;">
             No installed plugins currently expose background triggers.
           </p>
@@ -492,107 +444,57 @@
       {/if}
       {#if triggerParams.length > 0}
         {#each triggerParams as param, paramIdx (param.name)}
-          {@const wiredArg = graph
-            ? resolveWiredTransformPort(graph, node.id, `arg:${paramIdx}`, values, catalog)
-            : null}
-          {#if wiredArg}
-            {@const compat = isTypeCompatible(wiredArg.type, param.type)}
-            <div class="flow-field">
-              <span class="flow-field-label">
-                {param.about ? `${param.name} — ${param.about}` : param.name}
-              </span>
-              <TransformWiredPortPill
-                wired={wiredArg}
-                portLabel={param.name}
-                incompatible={!compat}
-                {disabled}
-                {onselectnode}
-                {ondisconnect}
-              />
-            </div>
-          {:else}
-            <SlotValueField
-              value={event.args?.[paramIdx] ?? { kind: 'empty' }}
-              label={param.about ? `${param.name} — ${param.about}` : param.name}
-              expectedType={param.type}
-              {values}
-              {graph}
-              pills={triggerInputPills}
-              exprContext={exprContext ?? headerContext}
-              {disabled}
-              allowTemplate={param.type.type === 'string'}
-              onconnectvalue={onrequestvalue
-                ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor)
-                : undefined}
-              onchange={(slot) => {
-                const args = triggerParams.map(
-                  (_, i) => event.args?.[i] ?? ({ kind: 'empty' as const } as SlotValue),
-                )
-                args[paramIdx] = slot
-                patchEvent({ ...event, args })
-              }}
-            />
-          {/if}
+          {@const wiredArg = resolveWiredTransformPort(
+            graph,
+            node.id,
+            `arg:${paramIdx}`,
+            values,
+            catalog,
+          )}
+          <WiredPortField
+            label={param.name}
+            description={param.about}
+            portLabel={param.name}
+            wired={wiredArg}
+            expectedType={param.type}
+            incompatible={Boolean(wiredArg && !isTypeCompatible(wiredArg.type, param.type))}
+            {disabled}
+            {onselectnode}
+            {ondisconnect}
+            onconnect={onrequestvalue
+              ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor)
+              : undefined}
+          />
         {/each}
       {/if}
-      {#if payloadFields.length > 0}
+      {#if payloadLines.length > 0}
         <div class="flow-field">
-          <span class="flow-field-label">Event payload outputs</span>
-          <ul class="flow-event-chips" aria-label="Trigger payload fields">
-            {#each payloadFields as field (field.name)}
-              <li class="flow-event-chip" title={field.about}>
-                <code>trigger.{field.name}</code>
-                <span class="muted small">: {field.type}</span>
-              </li>
-            {/each}
-          </ul>
+          <span class="flow-field-label">Event payload output</span>
+          <SchemaBlock lines={payloadLines} ariaLabel="Event payload output schema" />
           <p class="muted small" style="margin: 0;">
-            Wire any payload field port directly from this Trigger card into downstream conditions
-            or actions.
+            Wire the <code>trigger</code> output into an <strong>Unpack Fields</strong> block to
+            access individual fields.
           </p>
         </div>
       {/if}
     {:else}
-      <ExpressionDocumentField
-        value={event.xml}
-        env={headerContext.env}
-        expected={null}
-        labels={headerContext.labels}
-        rule={headerContext.rule}
-        {values}
-        {names}
-        users={pagePropertiesState.propertyUserOptions}
-        currentUser={authState.currentUserSummary}
-        {disabled}
-        ariaLabel="Trigger expression"
-        placeholder="#Status.changed"
-        onchange={(xml) => patchEvent({ kind: 'expr', xml })}
-      />
+      <p class="muted small" style="margin: 0;">
+        Legacy trigger expression — replace this block with a Watch a value, Schedule, or Plugin
+        trigger block.
+      </p>
     {/if}
   {/if}
 
   {#if !disabled}
-    {#if activeEvent || isSharedBranch}
+    {#if isSharedBranch && onsplittrigger}
       <div class="flow-field-row">
-        {#if onaddsharedtrigger && activeEvent}
-          <button
-            type="button"
-            class="secondary small"
-            disabled={branchAtLimit || !canAddSharedTrigger}
-            onclick={onaddsharedtrigger}
-          >
-            <Icon name="plus" size={12} /> Add converging trigger
-          </button>
-        {/if}
-        {#if isSharedBranch && onsplittrigger}
-          <button
-            type="button"
-            class="secondary small"
-            onclick={onsplittrigger}
-          >
-            Split into own branch
-          </button>
-        {/if}
+        <button
+          type="button"
+          class="secondary small"
+          onclick={onsplittrigger}
+        >
+          Split into own branch
+        </button>
       </div>
     {/if}
 

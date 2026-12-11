@@ -29,6 +29,7 @@ import {
   canvasLinkValue,
   canvasStoredValue,
   isCompatibleCanvasPropertyType,
+  isLinkableCanvasProperty,
   readCanvasValue,
 } from '@/lib/models/canvas/canvas'
 import {
@@ -183,6 +184,8 @@ export function openCanvasLinkEditor(
   init: Partial<CanvasStyle> = {},
 ): void {
   if (!requirePageWrite()) return
+  // FR-CANVAS-232: position and size properties cannot be linked.
+  if (!isLinkableCanvasProperty(property)) return
   const current = canvasLinkState.editor
   if (
     current &&

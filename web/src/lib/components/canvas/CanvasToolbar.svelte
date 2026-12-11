@@ -1,5 +1,9 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
+  import {
+    CANVAS_ARROW_STYLES,
+    type CanvasArrowStyle,
+  } from '@/lib/models/canvas/canvas'
   import type { CanvasBlockKind } from '@/lib/models/canvas/canvasBlock'
   import type { Tool } from './canvasGestures'
   import { ADD_PAGE_KEY, TOOLS } from './canvasKeyboard'
@@ -9,8 +13,12 @@
     uid: string
     canWrite: boolean
     tool: Tool
+    arrowStyle: CanvasArrowStyle
+    arrowBendOpen: boolean
     hasInsert: boolean
     onChooseTool: (tool: Tool) => void
+    onChooseArrowStyle: (style: CanvasArrowStyle) => void
+    onCloseArrowBend: () => void
     onAddFromPage: () => void
     onInsert: (kind: CanvasBlockKind) => void
     onFocusSurface: () => void
@@ -20,39 +28,127 @@
     uid,
     canWrite,
     tool,
+    arrowStyle,
+    arrowBendOpen,
     hasInsert,
     onChooseTool,
+    onChooseArrowStyle,
+    onCloseArrowBend,
     onAddFromPage,
     onInsert,
     onFocusSurface,
   }: Props = $props()
 
+  const POPOVER =
+    typeof HTMLElement !== 'undefined' && 'popover' in HTMLElement.prototype
+  const ANCHOR_POS =
+    typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-end')
+
+  const arrowAnchorName = $derived(
+    `--canvas-arrow-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+  )
+  const activeArrowMeta = $derived(
+    CANVAS_ARROW_STYLES.find((entry) => entry.value === arrowStyle) ??
+      CANVAS_ARROW_STYLES[2],
+  )
+
   let insertMenuRef = $state<CanvasInsertMenu | null>(null)
+  let arrowBtnEl = $state<HTMLButtonElement | null>(null)
+  let arrowMenuEl = $state<HTMLDivElement | null>(null)
 
   export function openInsertMenu(fromKey: boolean): void {
     insertMenuRef?.openFromKeyboard(fromKey)
   }
+
+  function placeArrowMenu(): void {
+    if (ANCHOR_POS || !arrowMenuEl || !arrowBtnEl) return
+    const rect = arrowBtnEl.getBoundingClientRect()
+    const width = arrowMenuEl.offsetWidth || 156
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+    const top = rect.bottom + 6
+    arrowMenuEl.style.left = `${left}px`
+    arrowMenuEl.style.top = `${top}px`
+  }
+
+  // Sync top-layer popover visibility with `arrowBendOpen` so `.canvas-toolbar`'s
+  // horizontal scroll clipping never cuts off the bend chooser (FR-CANVAS-228).
+  $effect(() => {
+    const node = arrowMenuEl
+    if (!node) return
+    if (POPOVER) {
+      const el = node as HTMLDivElement & {
+        showPopover?: () => void
+        hidePopover?: () => void
+      }
+      try {
+        if (arrowBendOpen) {
+          el.showPopover?.()
+          placeArrowMenu()
+        } else {
+          el.hidePopover?.()
+        }
+      } catch {
+        // Already open/closed in this environment.
+      }
+    } else if (arrowBendOpen) {
+      placeArrowMenu()
+    }
+  })
+
+  $effect(() => {
+    if (!arrowBendOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (arrowMenuEl?.contains(target) || arrowBtnEl?.contains(target)) return
+      onCloseArrowBend()
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => window.removeEventListener('pointerdown', onPointerDown, true)
+  })
 </script>
 
 <div class="canvas-toolbar" role="toolbar" aria-label="Canvas tools">
   {#each TOOLS as entry (entry.tool)}
     {#if canWrite || entry.tool === 'hand' || entry.tool === 'select'}
-      <button
-        type="button"
-        class="canvas-tool"
-        class:active={tool === entry.tool}
-        aria-pressed={tool === entry.tool}
-        aria-label={entry.label}
-        title={`${entry.label} — ${entry.key.toUpperCase()}${entry.digit ? ` or ${entry.digit}` : ''}`}
-        data-canvas-tool={entry.tool}
-        onclick={() => onChooseTool(entry.tool)}
-      >
-        <Icon name={entry.tool === 'select' ? 'pointer' : entry.tool} />
-        <!-- FR-CANVAS-169: the key that chooses it; the hand has no number. -->
-        <span class="canvas-tool-key" aria-hidden="true">
-          {entry.digit ?? entry.key.toUpperCase()}
-        </span>
-      </button>
+      {#if entry.tool === 'arrow'}
+        <button
+          bind:this={arrowBtnEl}
+          type="button"
+          class="canvas-tool canvas-tool-arrow"
+          class:active={tool === 'arrow'}
+          aria-pressed={tool === 'arrow'}
+          aria-haspopup="menu"
+          aria-expanded={arrowBendOpen}
+          aria-label="Arrow"
+          title={`Arrow (${activeArrowMeta.shortLabel}) — A or 5 · Click again for bend style`}
+          data-canvas-tool="arrow"
+          style:anchor-name={arrowAnchorName}
+          onclick={() => onChooseTool('arrow')}
+        >
+          <Icon name={activeArrowMeta.icon} />
+          <!-- FR-CANVAS-169: the key that chooses it. -->
+          <span class="canvas-tool-key" aria-hidden="true">
+            {entry.digit ?? entry.key.toUpperCase()}
+          </span>
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="canvas-tool"
+          class:active={tool === entry.tool}
+          aria-pressed={tool === entry.tool}
+          aria-label={entry.label}
+          title={`${entry.label} — ${entry.key.toUpperCase()}${entry.digit ? ` or ${entry.digit}` : ''}`}
+          data-canvas-tool={entry.tool}
+          onclick={() => onChooseTool(entry.tool)}
+        >
+          <Icon name={entry.tool === 'select' ? 'pointer' : entry.tool} />
+          <!-- FR-CANVAS-169: the key that chooses it; the hand has no number. -->
+          <span class="canvas-tool-key" aria-hidden="true">
+            {entry.digit ?? entry.key.toUpperCase()}
+          </span>
+        </button>
+      {/if}
     {/if}
   {/each}
   {#if canWrite}
@@ -78,3 +174,30 @@
     {/if}
   {/if}
 </div>
+
+{#if canWrite && arrowBendOpen}
+  <!-- FR-CANVAS-228: bend style chooser opened by clicking Arrow twice or pressing A/5. -->
+  <div
+    bind:this={arrowMenuEl}
+    class="canvas-arrow-bend-menu"
+    role="menu"
+    aria-label="Arrow bend"
+    popover={POPOVER ? 'manual' : undefined}
+    style:position-anchor={arrowAnchorName}
+  >
+    {#each CANVAS_ARROW_STYLES as bend (bend.value)}
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={arrowStyle === bend.value}
+        class:active={arrowStyle === bend.value}
+        data-canvas-arrow-style={bend.value}
+        onclick={() => onChooseArrowStyle(bend.value)}
+      >
+        <Icon name={bend.icon} size={16} />
+        <span>{bend.shortLabel}</span>
+        <kbd>{bend.key}</kbd>
+      </button>
+    {/each}
+  </div>
+{/if}

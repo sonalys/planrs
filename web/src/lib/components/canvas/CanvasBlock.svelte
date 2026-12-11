@@ -17,14 +17,17 @@
     AwarenessPointer,
     AwarenessPresence,
   } from '@/lib/collab/awareness'
+  import HistoryControls from '@/lib/components/common/HistoryControls.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
+  import ZoomControl from '@/lib/components/common/ZoomControl.svelte'
   import PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
   import {
     type ArrowRouteCache,
     boundsOf,
     CANVAS_DEFAULTS,
+    type CanvasArrowStyle,
     type CanvasChange,
     type CanvasLayerMove,
     type CanvasLink,
@@ -195,6 +198,11 @@
      * canvas; it leaves out objects that are not drawn once loading is done.
      */
     selectRequest?: { ids: DocumentId[]; key: number; reveal?: boolean } | null
+    /** FR-CANVAS-233: live page undo/redo availability and actions. */
+    canUndo?: boolean
+    canRedo?: boolean
+    onundo?: () => void
+    onredo?: () => void
   }
 
   let {
@@ -236,6 +244,10 @@
     onpastefiles,
     onpastelink,
     selectRequest = null,
+    canUndo = false,
+    canRedo = false,
+    onundo,
+    onredo,
   }: Props = $props()
 
   const uid = $props.id()
@@ -253,7 +265,8 @@
   let gesture = $state<Gesture | null>(null)
   let drafts = $state<Record<string, Draft>>({})
   let menu = $state<CanvasMenuState | null>(null)
-  let panelTab = $state<PanelTab>('style')
+  let arrowBendOpen = $state(false)
+  let panelTab = $state<PanelTab>('card')
   let animating = false
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
   let editing = $state<CanvasEditingState | null>(null)
@@ -627,6 +640,7 @@
     commitEditing,
     clearOverlays: () => {
       menu = null
+      arrowBendOpen = false
       editingValue = null
     },
     bumpCreateGeneration: () => {
@@ -690,6 +704,11 @@
     closeMenu: () => {
       menu = null
     },
+    hasArrowBend: () => arrowBendOpen,
+    closeArrowBend: () => {
+      arrowBendOpen = false
+    },
+    chooseArrowStyle,
     hasEditing: () => editing !== null,
     cancelEditing: () => {
       editing = null
@@ -780,17 +799,32 @@
     return withGroups(shown, ids)
   }
 
-  function chooseTool(next: Tool): void {
+  function chooseTool(next: Tool, opts?: { fromKey?: boolean }): void {
     if (next !== 'hand' && next !== 'select' && !canWrite) return
     gestures.clearPendingMove()
     createGeneration += 1
     if (editing) commitEditing()
     menu = null
     editingValue = null
+    const wasArrow = tool === 'arrow'
     tool = next
     hover = null
     if (next !== 'select') selection = []
+    // FR-CANVAS-228: clicking Arrow twice toggles the bend chooser; pressing
+    // the Arrow key (A / 5) selects Arrow and opens the bend chooser so 1/2/3
+    // can pick Straight / Curved / Elbow immediately.
+    if (next === 'arrow') {
+      arrowBendOpen = opts?.fromKey ? !arrowBendOpen : wasArrow ? !arrowBendOpen : false
+    } else {
+      arrowBendOpen = false
+    }
     entered = true
+    surface?.focus({ preventScroll: true })
+  }
+
+  function chooseArrowStyle(nextStyle: CanvasArrowStyle): void {
+    arrowBendOpen = false
+    applyStyle({ arrow_style: nextStyle })
     surface?.focus({ preventScroll: true })
   }
 
@@ -845,7 +879,7 @@
     if (shape === 'text') {
       const box = fitTextBox(
         { ...start, width: 0, height: 0 },
-        { width: 120, height: measureCanvasText('', surface).height },
+        { width: 120, height: measureCanvasText('', surface, style.font_size).height },
         style.text_align,
         style.text_valign,
       )
@@ -853,7 +887,9 @@
         {
           shape,
           ...rounded(box),
-          stroke: style.stroke,
+          stroke: style.text_color,
+          text_color: style.text_color,
+          font_size: style.font_size,
           fill: 'transparent',
           stroke_width: 0,
           text_align: style.text_align,
@@ -959,7 +995,9 @@
       }
       y = Math.max(minTop, Math.min(Math.max(minTop, selTop), menu.y))
     }
-    panelTab = 'style'
+    const allText =
+      selected.length > 0 && selected.every((object) => object.shape === 'text')
+    panelTab = allText ? 'text' : 'card'
     menu = {
       view: 'properties',
       x: Math.round(x),
@@ -1075,7 +1113,7 @@
     const nextValues: Partial<CanvasValues> = {}
     if (nextText !== object.text) nextValues.text = nextText
     if (object.shape === 'text') {
-      const measured = measureCanvasText(nextText, surface)
+      const measured = measureCanvasText(nextText, surface, object.font_size)
       const keepWidth =
         isLocked(object, 'width') ||
         (isLocked(object, 'x') && object.text_align !== 'left')
@@ -1123,13 +1161,36 @@
     onstyle?.(next)
     if (!menuOpen) return
     const changes = selected.flatMap((object): CanvasChange[] => {
-      const rest = { ...nextStyleValues }
-      if (object.shape === 'arrow' && rest.stroke_style === 'none') {
-        delete rest.stroke_style
-      }
-      if (isBlockObject(object)) {
+      const rest: Partial<CanvasValues> = { ...nextStyleValues }
+      if (object.shape === 'arrow') {
+        if (rest.stroke_style === 'none') delete rest.stroke_style
+        delete rest.text_color
+        delete rest.font_size
         delete rest.text_align
         delete rest.text_valign
+      } else {
+        delete rest.arrow_style
+      }
+      if (isBlockObject(object)) {
+        delete rest.text_color
+        delete rest.font_size
+        delete rest.text_align
+        delete rest.text_valign
+      }
+      // FR-CANVAS-229: resizing a text object's font refits its box around its alignment anchor.
+      if (object.shape === 'text' && rest.font_size) {
+        const measured = measureCanvasText(object.text, surface, rest.font_size)
+        const box = rounded(
+          fitTextBox(
+            object,
+            measured,
+            rest.text_align ?? object.text_align,
+            rest.text_valign ?? object.text_valign,
+          ),
+        )
+        for (const key of ['x', 'y', 'width', 'height'] as const) {
+          if (box[key] !== object[key]) rest[key] = box[key]
+        }
       }
       return Object.keys(rest).length > 0 ? [{ id: object.id, values: rest }] : []
     })
@@ -1317,6 +1378,7 @@
           {sectionId}
           {shown}
           {paths}
+          {routes}
           {selection}
           {selections}
           hiddenArrowId={gesture?.kind === 'end' && gesture.moved
@@ -1336,7 +1398,6 @@
           {selectionBounds}
           {selectedGroup}
           {selectedShapes}
-          {single}
           onEditInput={(value) => {
             if (editing) editing.value = value
           }}
@@ -1353,6 +1414,8 @@
           {outlines}
           {paths}
           {routes}
+          {selection}
+          {canWrite}
           {gesture}
           {tool}
           {hover}
@@ -1407,8 +1470,14 @@
       {uid}
       {canWrite}
       {tool}
+      arrowStyle={style.arrow_style}
+      {arrowBendOpen}
       hasInsert={Boolean(oninsert)}
       onChooseTool={chooseTool}
+      onChooseArrowStyle={chooseArrowStyle}
+      onCloseArrowBend={() => {
+        arrowBendOpen = false
+      }}
       onAddFromPage={addFromPage}
       onInsert={(kind) =>
         oninsert?.(kind, toCanvasPoint(viewport, gestures.viewCenter()))}
@@ -1505,33 +1574,24 @@
       onUnlink={onunlink}
     />
 
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-    <div class="canvas-zoom" role="group" aria-label="Zoom" onclick={refocus}>
-      <button
-        type="button"
-        aria-label="Zoom out"
-        title="Zoom out"
-        onclick={() => zoomBy(-1)}
-      >
-        −
-      </button>
-      <button
-        type="button"
-        class="canvas-zoom-value"
-        aria-label="Reset zoom"
-        title="Reset zoom"
-        onclick={resetZoom}
-      >
-        {Math.round(viewport.zoom * 100)}%
-      </button>
-      <button
-        type="button"
-        aria-label="Zoom in"
-        title="Zoom in"
-        onclick={() => zoomBy(1)}
-      >
-        +
-      </button>
+    <div class="canvas-bottom-controls">
+      {#if canWrite && onundo && onredo}
+        <HistoryControls
+          class="canvas-history"
+          {canUndo}
+          {canRedo}
+          {onundo}
+          {onredo}
+          onclick={refocus}
+        />
+      {/if}
+      <ZoomControl
+        class="canvas-zoom"
+        zoom={viewport.zoom}
+        onzoomstep={zoomBy}
+        onresetzoom={resetZoom}
+        onclick={refocus}
+      />
     </div>
 
     {#if canWrite && !expanded}

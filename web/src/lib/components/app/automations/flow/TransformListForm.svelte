@@ -1,10 +1,10 @@
 <!--
   @component
-  List transform category subform (`filter_rows`, `column_aggregate`, `list_item`).
+  List transform category subform (`filter_rows`, `column_aggregate`, `list_item`, `FR-AUTO-294`).
+  Source list and index inputs are strictly wired from visible canvas blocks.
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
-  import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import type { DslType } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -13,7 +13,6 @@
     aggregateOpSpec,
     aggregateOpsForType,
     compactTypeLabel,
-    type DataPill,
     effectiveTransformSource,
     type FlowGraph,
     fieldTypeOnListOrRecord,
@@ -21,14 +20,8 @@
     type TransformConfig,
     type TransformNode,
   } from '@/lib/models/automations/flowGraph'
-  import ConditionGroupForm from './ConditionGroupForm.svelte'
-  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
-  import TransformWiredPortPill from './TransformWiredPortPill.svelte'
-  import {
-    fieldsOfTransformSource,
-    pillValueKey,
-    resolveWiredTransformPort,
-  } from './transformFormHelpers'
+  import WiredPortField from './WiredPortField.svelte'
+  import { fieldsOfTransformSource, resolveWiredTransformPort } from './transformFormHelpers'
 
   type ListConfig = Extract<
     TransformConfig,
@@ -40,10 +33,7 @@
     config: ListConfig
     graph: FlowGraph
     values: ExpressionValues
-    pills: readonly DataPill[]
-    listPills: readonly DataPill[]
     catalog: PluginCatalog | null
-    exprContext: FlowExpressionContext
     disabled?: boolean
     onchange: (next: ListConfig) => void
     ondisconnect?: (edgeId: string) => void
@@ -56,10 +46,7 @@
     config,
     graph,
     values,
-    pills,
-    listPills,
     catalog,
-    exprContext,
     disabled = false,
     onchange,
     ondisconnect,
@@ -70,80 +57,22 @@
   const uid = $props.id()
   const wiredSrc = $derived(resolveWiredTransformPort(graph, node.id, 'source', values, catalog))
   const wiredIdx = $derived(resolveWiredTransformPort(graph, node.id, 'index', values, catalog))
-  const uniqueListPills = $derived.by(() => {
-    const seen = new Set<string>()
-    const out: DataPill[] = []
-    for (const pill of listPills) {
-      const key = JSON.stringify(pill.ref)
-      if (seen.has(key)) continue
-      seen.add(key)
-      out.push(pill)
-    }
-    return out
-  })
 </script>
 
 {#if config.kind === 'filter_rows'}
-  {@const cfg = config}
-  {@const filterFields = fieldsOfTransformSource(
-    effectiveTransformSource(graph, node),
-    graph,
-    values,
-    catalog,
-  )}
-  <div class="flow-field">
-    <label for={`${uid}-tx-filter-src`}>List</label>
-    {#if wiredSrc}
-      <TransformWiredPortPill
-        wired={wiredSrc}
-        portLabel="List"
-        {disabled}
-        {onselectnode}
-        {ondisconnect}
-      />
-    {:else if cfg.source}
-      <Select
-        id={`${uid}-tx-filter-src`}
-        ariaLabel="List"
-        {disabled}
-        value={pillValueKey(cfg.source)}
-        options={[
-          { value: '', label: 'Pick a table, checklist, or list' },
-          ...uniqueListPills.map((pill) => ({
-            value: JSON.stringify(pill.ref),
-            label: `${pill.label} (${compactTypeLabel(pill.type)})`,
-          })),
-        ]}
-        onchange={(v) => {
-          const picked = listPills.find((p) => JSON.stringify(p.ref) === v)
-          onchange({ ...cfg, source: picked?.ref ?? null })
-        }}
-      />
-    {:else if !disabled && onrequestvalue}
-      <div>
-        <button
-          type="button"
-          class="secondary small"
-          onclick={(event) => onrequestvalue('source', event.currentTarget)}
-        >
-          <Icon name="plus" size={12} /> Connect a value
-        </button>
-      </div>
-    {/if}
-  </div>
-
-  <ConditionGroupForm
-    group={cfg.predicate}
-    {graph}
-    {values}
-    {pills}
-    rowFields={filterFields}
-    {catalog}
-    exprContext={{ ...exprContext, item: cfg.itemName || 'row' }}
+  <WiredPortField
+    label="List"
+    wired={wiredSrc}
+    expectedType={{ type: 'list' }}
     {disabled}
-    heading="Keep rows matching"
-    onchange={(predicate) => onchange({ ...cfg, predicate })}
+    {onselectnode}
+    {ondisconnect}
+    onconnect={onrequestvalue ? (anchor) => onrequestvalue('source', anchor) : undefined}
   />
+  <p class="muted small" style="margin: 0;">
+    Legacy inline row filter — replace with a <strong>Filter List</strong> block to filter items
+    visually on the canvas.
+  </p>
 {:else if config.kind === 'column_aggregate'}
   {@const cfg = config}
   {@const effectiveSource = effectiveTransformSource(graph, node)}
@@ -161,51 +90,15 @@
   {@const activeOp = ops.some((o) => o.id === cfg.op) ? cfg.op : (ops[0]?.id ?? 'count')}
   {@const spec = aggregateOpSpec(activeOp)}
 
-  <div class="flow-field">
-    <label for={`${uid}-tx-agg-src`}>List</label>
-    {#if wiredSrc}
-      <TransformWiredPortPill
-        wired={wiredSrc}
-        portLabel="List"
-        {disabled}
-        {onselectnode}
-        {ondisconnect}
-      />
-    {:else if cfg.source}
-      <Select
-        id={`${uid}-tx-agg-src`}
-        ariaLabel="List"
-        {disabled}
-        value={pillValueKey(cfg.source)}
-        options={[
-          { value: '', label: 'Pick source list or table' },
-          ...uniqueListPills.map((pill) => ({
-            value: JSON.stringify(pill.ref),
-            label: `${pill.label} (${compactTypeLabel(pill.type)})`,
-          })),
-        ]}
-        onchange={(v) => {
-          const picked = listPills.find((p) => JSON.stringify(p.ref) === v)
-          onchange({
-            ...cfg,
-            source: picked?.ref ?? null,
-            column: undefined,
-            field: undefined,
-          })
-        }}
-      />
-    {:else if !disabled && onrequestvalue}
-      <div>
-        <button
-          type="button"
-          class="secondary small"
-          onclick={(event) => onrequestvalue('source', event.currentTarget)}
-        >
-          <Icon name="plus" size={12} /> Connect a value
-        </button>
-      </div>
-    {/if}
-  </div>
+  <WiredPortField
+    label="List"
+    wired={wiredSrc}
+    expectedType={{ type: 'list' }}
+    {disabled}
+    {onselectnode}
+    {ondisconnect}
+    onconnect={onrequestvalue ? (anchor) => onrequestvalue('source', anchor) : undefined}
+  />
 
   {#if fields.length > 0}
     <div class="flow-field">
@@ -289,28 +182,16 @@
   {/if}
 {:else}
   {@const cfg = config}
-  <div class="flow-field">
-    <span class="flow-field-label">List</span>
-    {#if wiredSrc}
-      <TransformWiredPortPill
-        wired={wiredSrc}
-        portLabel="List"
-        {disabled}
-        {onselectnode}
-        {ondisconnect}
-      />
-    {:else if !disabled && onrequestvalue}
-      <div>
-        <button
-          type="button"
-          class="secondary small"
-          onclick={(event) => onrequestvalue('source', event.currentTarget)}
-        >
-          <Icon name="plus" size={12} /> Connect a list
-        </button>
-      </div>
-    {/if}
-  </div>
+  <WiredPortField
+    label="List"
+    wired={wiredSrc}
+    expectedType={{ type: 'list' }}
+    {disabled}
+    buttonLabel="Connect a list"
+    {onselectnode}
+    {ondisconnect}
+    onconnect={onrequestvalue ? (anchor) => onrequestvalue('source', anchor) : undefined}
+  />
 
   <div class="flow-field">
     <label for={`${uid}-tx-list-item-mode`}>Item to get</label>
@@ -332,30 +213,15 @@
   </div>
 
   {#if cfg.mode === 'index'}
-    {#if wiredIdx}
-      <div class="flow-field">
-        <span class="flow-field-label">Index (0 = first)</span>
-        <TransformWiredPortPill
-          wired={wiredIdx}
-          portLabel="Index"
-          {disabled}
-          {onselectnode}
-          {ondisconnect}
-        />
-      </div>
-    {:else}
-      <SlotValueField
-        value={cfg.index}
-        label="Index (0 = first)"
-        expectedType={{ type: 'integer' }}
-        {values}
-        {graph}
-        {pills}
-        {exprContext}
-        {disabled}
-        onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('index', anchor) : undefined}
-        onchange={(index) => onchange({ ...cfg, index })}
-      />
-    {/if}
+    <WiredPortField
+      label="Index (0 = first)"
+      portLabel="Index"
+      wired={wiredIdx}
+      expectedType={{ type: 'integer' }}
+      {disabled}
+      {onselectnode}
+      {ondisconnect}
+      onconnect={onrequestvalue ? (anchor) => onrequestvalue('index', anchor) : undefined}
+    />
   {/if}
 {/if}

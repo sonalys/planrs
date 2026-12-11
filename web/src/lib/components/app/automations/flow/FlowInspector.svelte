@@ -12,7 +12,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import type { PluginCatalog } from '@/lib/api/plugins'
-  import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type {
@@ -39,8 +38,6 @@
     type LogicGateOp,
     loopContainerItemName,
     loopItemFieldOutputs,
-    MAX_EVENTS,
-    MAX_FLOW_NODES,
     mapInputFieldOutputs,
     mapListDefaultLabel,
     pluginDisplayName,
@@ -63,20 +60,16 @@
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
   import FlowRefText from './FlowRefText.svelte'
   import LogicGateNodeForm from './LogicGateNodeForm.svelte'
-  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
   import TransformNodeForm from './TransformNodeForm.svelte'
   import TriggerNodeForm from './TriggerNodeForm.svelte'
   import ValueSourceNodeForm from './ValueSourceNodeForm.svelte'
+  import WiredPortField from './WiredPortField.svelte'
 
   interface Props {
     node: FlowNode | null
     graph: FlowGraph
     values: ExpressionValues
     catalog: PluginCatalog | null
-    env: Record<string, DslType>
-    labels: ExpressionLabels
-    headerRule: ExpressionRule
-    bodyRule: ExpressionRule
     problems: readonly AutomationProblem[]
     onhoverproblem?: (problem: AutomationProblem | null) => void
     canEdit: boolean
@@ -98,7 +91,6 @@
     ) => void
     ondisconnectedge: (edgeId: string) => void
     onaddconditiontogate: (gateNodeId: string) => void
-    onaddsharedtrigger: (triggerNodeId: string) => void
     onsplittrigger: (triggerNodeId: string) => void
     onselectnode: (nodeId: string) => void
     onconvertformula?: () => void
@@ -112,10 +104,6 @@
     graph,
     values,
     catalog,
-    env,
-    labels,
-    headerRule,
-    bodyRule,
     problems,
     onhoverproblem,
     canEdit,
@@ -133,7 +121,6 @@
     onrequestvalue,
     ondisconnectedge,
     onaddconditiontogate,
-    onaddsharedtrigger,
     onsplittrigger,
     onselectnode,
     onconvertformula,
@@ -263,7 +250,6 @@
       return {
         hasPluginCall: false,
         branchEventCount: 0,
-        canAddSharedTrigger: false,
         canSplit: false,
         isShared: false,
         sharedSingleValue: false,
@@ -324,19 +310,15 @@
     }
 
     let branchEventCount = 0
-    let occupiedSlots = 0
     for (const tid of peerTriggerIds) {
       const tn = graph.nodes[tid]
       if (tn?.kind === 'trigger') {
         branchEventCount += tn.events.length
-        occupiedSlots += Math.max(1, tn.events.length)
       }
     }
     const hasOutgoingWhen = graph.edges.some(
       (e) => isControlFlowEdge(graph, e) && e.fromNodeId === node.id,
     )
-    const canAddSharedTrigger =
-      occupiedSlots < MAX_EVENTS && Object.keys(graph.nodes).length < MAX_FLOW_NODES
     const canSplit = peerTriggerIds.size > 1 && hasOutgoingWhen
     let sharedSingleValue = false
     if (peerTriggerIds.size > 1 && downstream.size > 0) {
@@ -348,7 +330,6 @@
     return {
       hasPluginCall,
       branchEventCount,
-      canAddSharedTrigger,
       canSplit,
       isShared: peerTriggerIds.size > 1,
       sharedSingleValue,
@@ -372,26 +353,6 @@
       return rootCount > 1
     }
     return true
-  })
-
-  const loopItemName = $derived.by(() => {
-    if (!node?.parentLoopId) return ''
-    const parent = graph.nodes[node.parentLoopId]
-    return isLoopContainerNode(parent) ? loopContainerItemName(parent) : ''
-  })
-
-  const exprContext = $derived<FlowExpressionContext>({
-    env,
-    labels,
-    rule: bodyRule,
-    item: loopItemName,
-  })
-
-  const headerContext = $derived<FlowExpressionContext>({
-    env,
-    labels,
-    rule: headerRule,
-    item: '',
   })
 
   const moveState = $derived.by(() => {
@@ -698,14 +659,10 @@
           {node}
           {graph}
           {values}
-          {pills}
           {catalog}
-          {headerContext}
-          {exprContext}
           hasPluginCall={triggerBranchMeta.hasPluginCall}
           isSharedBranch={sharedBranch}
           branchEventCount={triggerBranchMeta.branchEventCount}
-          canAddSharedTrigger={triggerBranchMeta.canAddSharedTrigger}
           disabled={!canEdit}
           {preview}
           onchange={(next: TriggerNode) => onupdate(node.id, () => next)}
@@ -713,9 +670,6 @@
           {onselectnode}
           onrequestvalue={onrequestvalue
             ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
-            : undefined}
-          onaddsharedtrigger={graph.mode === 'rules'
-            ? () => onaddsharedtrigger(node.id)
             : undefined}
           onsplittrigger={triggerBranchMeta.canSplit
             ? () => onsplittrigger(node.id)
@@ -750,7 +704,6 @@
           {values}
           {pills}
           {catalog}
-          {exprContext}
           disabled={!canEdit}
           onrebind={(ref) => onrebindvalue(node.id, ref)}
           onchange={(next) => onupdate(node.id, () => next)}
@@ -765,9 +718,7 @@
           {node}
           {graph}
           {values}
-          {pills}
           {catalog}
-          {exprContext}
           disabled={!canEdit}
           onchange={(row) => onupdate(node.id, (n) => (n.kind === 'condition' ? { ...n, row } : n))}
           ondisconnect={ondisconnectedge}
@@ -793,9 +744,7 @@
           {node}
           {graph}
           {values}
-          {pills}
           {catalog}
-          {exprContext}
           disabled={!canEdit}
           onchange={(next) => onupdate(node.id, () => next)}
           ondisconnect={ondisconnectedge}
@@ -837,67 +786,17 @@
             </div>
           {/if}
 
-          {#if wiredList}
-            <div class="flow-field">
-              <span class="flow-field-label">List</span>
-              <div class="flow-wired-pill-row">
-                <button
-                  type="button"
-                  class="flow-wire-target-btn"
-                  onclick={() => onselectnode(wiredList.fromNodeId)}
-                >
-                  <FlowRefText text={wiredList.label} />
-                  {#if wiredList.type.type !== 'any'}
-                    <span class="flow-type-badge" title={flowTypeLabel(wiredList.type)}>
-                      {compactTypeLabel(wiredList.type)}
-                    </span>
-                  {/if}
-                </button>
-                {#if canEdit}
-                  <button
-                    type="button"
-                    class="flow-node-action-btn danger"
-                    aria-label={`Disconnect ${wiredList.label} from List`}
-                    title="Disconnect"
-                    onclick={() => ondisconnectedge(wiredList.edgeId)}
-                  >
-                    <Icon name="close" size={13} />
-                  </button>
-                {/if}
-              </div>
-            </div>
-          {:else if node.list.kind !== 'empty'}
-            <SlotValueField
-              value={node.list}
-              label="List"
-              expectedType={{ type: 'list' }}
-              {values}
-              {graph}
-              {pills}
-              {exprContext}
-              disabled={!canEdit}
-              onconnectvalue={onrequestvalue
-                ? (anchor) => onrequestvalue(node.id, 'list', anchor)
-                : undefined}
-              onchange={(list) =>
-                onupdate(node.id, (n) => (isLoopContainerNode(n) ? { ...n, list } : n))}
-            />
-          {:else}
-            <div class="flow-field">
-              <span class="flow-field-label">List</span>
-              {#if canEdit && onrequestvalue}
-                <div>
-                  <button
-                    type="button"
-                    class="secondary small"
-                    onclick={(event) => onrequestvalue(node.id, 'list', event.currentTarget)}
-                  >
-                    <Icon name="plus" size={12} /> Connect a value
-                  </button>
-                </div>
-              {/if}
-            </div>
-          {/if}
+          <WiredPortField
+            label="List"
+            wired={wiredList}
+            expectedType={{ type: 'list' }}
+            disabled={!canEdit}
+            {onselectnode}
+            ondisconnect={ondisconnectedge}
+            onconnect={onrequestvalue
+              ? (anchor) => onrequestvalue(node.id, 'list', anchor)
+              : undefined}
+          />
 
           <div class="flow-field">
             <div class="flow-inspector-section-head">
@@ -1293,67 +1192,16 @@
               Exit anchor for this Map List. Connect the transformed value for each item to
               <strong>Output</strong>.
             </p>
-            {#if wiredOutput}
-              <div class="flow-field">
-                <span class="flow-field-label">Output</span>
-                <div class="flow-wired-pill-row">
-                  <button
-                    type="button"
-                    class="flow-wire-target-btn"
-                    onclick={() => onselectnode(wiredOutput.fromNodeId)}
-                  >
-                    <FlowRefText text={wiredOutput.label} />
-                    {#if wiredOutput.type.type !== 'any'}
-                      <span class="flow-type-badge" title={flowTypeLabel(wiredOutput.type)}>
-                        {compactTypeLabel(wiredOutput.type)}
-                      </span>
-                    {/if}
-                  </button>
-                  {#if canEdit}
-                    <button
-                      type="button"
-                      class="flow-node-action-btn danger"
-                      aria-label={`Disconnect ${wiredOutput.label} from Output`}
-                      title="Disconnect"
-                      onclick={() => ondisconnectedge(wiredOutput.edgeId)}
-                    >
-                      <Icon name="close" size={13} />
-                    </button>
-                  {/if}
-                </div>
-              </div>
-            {:else if node.result && node.result.kind !== 'empty'}
-              <SlotValueField
-                value={node.result}
-                label="Output"
-                expectedType={{ type: 'any' }}
-                {values}
-                {graph}
-                {pills}
-                {exprContext}
-                disabled={!canEdit}
-                onconnectvalue={onrequestvalue
-                  ? (anchor) => onrequestvalue(node.id, 'result', anchor)
-                  : undefined}
-                onchange={(result) =>
-                  onupdate(node.id, (n) => (n.kind === 'loop_end' ? { ...n, result } : n))}
-              />
-            {:else}
-              <div class="flow-field">
-                <span class="flow-field-label">Output</span>
-                {#if canEdit && onrequestvalue}
-                  <div>
-                    <button
-                      type="button"
-                      class="secondary small"
-                      onclick={(event) => onrequestvalue(node.id, 'result', event.currentTarget)}
-                    >
-                      <Icon name="plus" size={12} /> Connect a value
-                    </button>
-                  </div>
-                {/if}
-              </div>
-            {/if}
+            <WiredPortField
+              label="Output"
+              wired={wiredOutput}
+              disabled={!canEdit}
+              {onselectnode}
+              ondisconnect={ondisconnectedge}
+              onconnect={onrequestvalue
+                ? (anchor) => onrequestvalue(node.id, 'result', anchor)
+                : undefined}
+            />
             {#if mapParent}
               <div>
                 <button
@@ -1375,9 +1223,7 @@
           {node}
           {graph}
           {values}
-          {pills}
           {catalog}
-          {exprContext}
           disabled={!canEdit}
           onchange={(next) => onupdate(node.id, () => next)}
           ondisconnect={ondisconnectedge}

@@ -110,6 +110,20 @@ export const miscIcons = {
       { type: 'path', d: 'M8 4.5V8l2.5 1.5' },
     ],
   },
+  timer: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M6.25 1.75h3.5' },
+      { type: 'path', d: 'M8 1.75v2' },
+      { type: 'circle', cx: 8, cy: 9.25, r: 5 },
+      { type: 'path', d: 'M8 9.25 10.25 7' },
+    ],
+  },
   'cloud-off': {
     viewBox: '0 0 16 16',
     width: 16,

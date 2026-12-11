@@ -495,12 +495,29 @@
     return null
   })
 
-  // FR-PLUGIN-004, FR-PLUGIN-082: automatically load all indexes and check
-  // updates whenever the Plugins page opens (unless already actively fetching).
+  // FR-PLUGIN-004, FR-PLUGIN-082, FR-PLUGIN-105: automatically load all indexes
+  // and check updates whenever the Plugins page opens (and reload once back online
+  // if the initial visit happened while offline).
   onMount(() => {
     if (!online || pluginsState.off) return
     if (!pluginsState.storeLoading && !pluginsState.store) {
       void loadStore()
+    }
+  })
+
+  let wasOffline = false
+  $effect(() => {
+    if (!online) {
+      wasOffline = true
+      return
+    }
+    if (wasOffline) {
+      wasOffline = false
+      if (!pluginsState.off && !pluginsState.loaded && !pluginsState.loading) {
+        void loadPluginsPage()
+      } else if (!pluginsState.off && !pluginsState.store && !pluginsState.storeLoading) {
+        void loadStore()
+      }
     }
   })
 
@@ -661,7 +678,7 @@
       </button>
     </header>
 
-    {#if pluginsState.error}
+    {#if pluginsState.error && (online || pluginsState.loaded || pluginsState.installations.length > 0)}
       <p class="error small" role="alert">{pluginsState.error}</p>
     {/if}
     <p class="muted small plugins-notice" role="status">{pluginsState.notice}</p>
@@ -868,6 +885,28 @@
           <div class="plugin-panel-body">
             {#if pluginsState.loading && pluginsState.installations.length === 0}
               <p class="muted small">Loading installed plugins</p>
+            {:else if !pluginsState.loaded && pluginsState.installations.length === 0 && (!online || pluginsState.error)}
+              <div class="card settings-card empty-state-card">
+                <div class="empty-state-icon">
+                  <Icon name="plugin" size={28} />
+                </div>
+                <h4>{!online ? 'Plugins need a connection' : 'Could not load plugins'}</h4>
+                <p class="muted small">
+                  {!online
+                    ? 'Reconnect to the server to view installed plugins, browse the store, and manage sources.'
+                    : 'Check your connection to the server and try again.'}
+                </p>
+                <div class="empty-state-actions">
+                  <button
+                    type="button"
+                    class="small"
+                    disabled={!online || pluginsState.loading}
+                    onclick={() => void loadPluginsPage()}
+                  >
+                    Try again
+                  </button>
+                </div>
+              </div>
             {:else if pluginsState.installations.length === 0}
               <div class="card settings-card empty-state-card">
                 <div class="empty-state-icon">
@@ -976,12 +1015,34 @@
           onbeforematch={() => handleBeforeMatch('store')}
         >
           <div class="plugin-panel-body">
-            {#if pluginsState.storeError}
+            {#if pluginsState.storeError && (online || pluginsState.store !== null)}
               <p class="error small" role="alert">{pluginsState.storeError}</p>
             {/if}
 
             {#if pluginsState.storeLoading && !pluginsState.store}
               <p class="muted small" role="status">Loading plugin store indexes</p>
+            {:else if pluginsState.store === null && (!online || pluginsState.storeError)}
+              <div class="card settings-card empty-state-card">
+                <div class="empty-state-icon">
+                  <Icon name="plugin" size={28} />
+                </div>
+                <h4>{!online ? 'Plugin store needs a connection' : 'Could not load the plugin store'}</h4>
+                <p class="muted small">
+                  {!online
+                    ? 'Reconnect to the server to browse store sources and check for updates.'
+                    : 'Check your connection to the server and try again.'}
+                </p>
+                <div class="empty-state-actions">
+                  <button
+                    type="button"
+                    class="small"
+                    disabled={!online || pluginsState.storeLoading}
+                    onclick={() => void loadStore()}
+                  >
+                    Try again
+                  </button>
+                </div>
+              </div>
             {:else if (pluginsState.store?.length ?? 0) === 0}
               <div class="card settings-card empty-state-card">
                 <div class="empty-state-icon">

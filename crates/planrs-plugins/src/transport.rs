@@ -25,8 +25,9 @@ use crate::egress::{Grant, address_allowed_with, header_allowed};
 
 /// The largest response body a plugin may read (FR-PLUGIN-047).
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-/// How long one connection attempt may take.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Upper bound on TCP/TLS connection establishment; each request is further
+/// bounded as a whole by `TransportLimits::timeout` (`FR-PLUGIN-103`).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Says honestly what is asking.
 const USER_AGENT: &str = "planrs-plugin/0.1";
 
@@ -82,7 +83,7 @@ pub struct TransportLimits {
 impl Default for TransportLimits {
     fn default() -> Self {
         Self {
-            timeout: Duration::from_secs(10),
+            timeout: Duration::from_millis(crate::runtime::DEFAULT_REQUEST_TIMEOUT_MS),
             max_body_bytes: MAX_RESPONSE_BYTES,
         }
     }

@@ -4,7 +4,13 @@ import type {
   AutomationTrace,
   TraceStep,
 } from '@/lib/models/automations/automations'
-import type { FlowTraceOverlay } from '@/lib/models/automations/flowGraph'
+import {
+  addNode,
+  connectPorts,
+  createEmptyFlowGraph,
+  type FlowTraceOverlay,
+} from '@/lib/models/automations/flowGraph'
+import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 import FlowTracePanel from './FlowTracePanel.svelte'
 
 function makeTrace(overrides: Partial<AutomationTrace> = {}): AutomationTrace {
@@ -207,25 +213,24 @@ describe('FlowTracePanel', () => {
     await fireEvent.keyDown(stepRows[1], { key: 'ArrowUp' })
     expect(onselectstep).toHaveBeenCalledWith(run1.steps[0] as TraceStep)
 
-    // Pane 3: Step Detail shows missing-block warning, error message, Input JSON + Copy, empty Output
+    // Pane 3: Step Detail shows missing-block warning, error message, per-gate Inputs + Copy, empty Outputs
     const detailPane = screen.getByRole('region', { name: 'Step details' })
     expect(detailPane).toHaveTextContent(
       'This block is no longer on the current canvas.',
     )
     expect(detailPane).toHaveTextContent('division by zero')
-    expect(detailPane).toHaveTextContent('"den": 0')
-    expect(detailPane).toHaveTextContent('No output recorded')
+    expect(detailPane).toHaveTextContent('den')
+    expect(detailPane).toHaveTextContent('0')
+    expect(detailPane).toHaveTextContent('No outputs recorded')
 
-    const copyInputBtn = within(detailPane).getByRole('button', {
-      name: 'Copy input JSON',
+    const copyDenBtn = within(detailPane).getByRole('button', {
+      name: 'Copy den',
     })
-    await fireEvent.click(copyInputBtn)
-    expect(writeText).toHaveBeenCalledWith(
-      JSON.stringify({ num: 1, den: 0 }, null, 2),
-    )
-    expect(copyInputBtn).toHaveTextContent('Copied')
+    await fireEvent.click(copyDenBtn)
+    expect(writeText).toHaveBeenCalledWith('0')
+    expect(copyDenBtn).toHaveTextContent('Copied')
 
-    // Switching to run2 & step 2 shows formatted Output JSON
+    // Switching to run2 & step 2 shows per-gate input and output values
     await rerender({
       id: 'runs-active',
       traces: [run1, run2],
@@ -300,14 +305,128 @@ describe('FlowTracePanel', () => {
 
     // Rejected clipboard write must NOT display "Copied"; announces copy failure
     const copyBtn = within(detailPane).getByRole('button', {
-      name: 'Copy input JSON',
+      name: 'Copy ok',
     })
     await fireEvent.click(copyBtn)
     expect(writeText).toHaveBeenCalledTimes(1)
     expect(copyBtn).not.toHaveTextContent('Copied')
-    expect(copyBtn).toHaveTextContent('Copy failed')
+    expect(copyBtn).toHaveTextContent('Failed')
     expect(within(detailPane).getByRole('status')).toHaveTextContent(
-      'Copy failed for input JSON',
+      'Copy failed for ok',
     )
+  })
+
+  // FR-AUTO-296
+  it('omits boolean True/False chips, displays < 1 µs on server zero-duration steps, and maps step inputs/outputs to exact flow editor gates', () => {
+    const values: ExpressionValues = { variables: [], values: [], columns: [] }
+    let g = createEmptyFlowGraph('gate-trace', 'rules')
+    const mul = addNode(g, 'math', {
+      transformConfig: {
+        kind: 'math',
+        op: 'mul',
+        left: { kind: 'empty' },
+        right: { kind: 'empty' },
+      },
+      values,
+    })
+    if (!mul) throw new Error('expected mul node')
+    const round = addNode(mul.graph, 'math', {
+      transformConfig: {
+        kind: 'math',
+        op: 'round',
+        left: { kind: 'empty' },
+        right: { kind: 'empty' },
+      },
+      values,
+    })
+    if (!round) throw new Error('expected round node')
+    g = connectPorts(round.graph, 'n1', 'out', mul.nodeId, 'gate', values)
+    g = connectPorts(g, mul.nodeId, 'then', round.nodeId, 'gate', values)
+    g = connectPorts(g, mul.nodeId, 'out', round.nodeId, 'left', values)
+
+    const trace: AutomationTrace = {
+      v: 1,
+      run_id: 'run-gates',
+      automation_id: 'auto-1',
+      origin: 'server',
+      trigger_kind: 'change',
+      status: 'ran',
+      started_at: 1_765_382_400_000,
+      duration_us: 120,
+      steps: [
+        {
+          index: 0,
+          node_id: 'n1',
+          kind: 'trigger',
+          label: 'When Score changes',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 0,
+        },
+        {
+          index: 1,
+          kind: 'condition',
+          label: '#Score >= 80',
+          status: 'ok',
+          branch: 'true',
+          started_offset_us: 10,
+          duration_us: 40,
+          output: true,
+        },
+        {
+          index: 2,
+          node_id: mul.nodeId,
+          kind: 'transform',
+          label: 'Multiply',
+          status: 'ok',
+          started_offset_us: 50,
+          duration_us: 35,
+          input: { Score: 90 },
+          output: 135,
+        },
+        {
+          index: 3,
+          node_id: round.nodeId,
+          kind: 'transform',
+          label: 'Round',
+          status: 'ok',
+          started_offset_us: 85,
+          duration_us: 35,
+          input: { Multiply: 135 },
+          output: 135,
+        },
+      ],
+    }
+
+    render(FlowTracePanel, {
+      id: 'runs-gates',
+      traces: [trace],
+      selectedRunId: trace.run_id,
+      selectedStepIndex: 3,
+      overlay: emptyOverlay(),
+      graphNodeIds: new Set(Object.keys(g.nodes)),
+      graph: g,
+      values,
+      now: 1_765_382_520_000,
+      onselectrun: vi.fn(),
+      onselectstep: vi.fn(),
+    })
+
+    // No random `true` chip on condition timeline row.
+    const stepRows = within(
+      screen.getByRole('listbox', { name: 'Execution steps' }),
+    ).getAllByRole('option')
+    expect(stepRows[1].querySelector('.trace-tag')).toBeNull()
+    // Server zero-duration step shows `< 1 µs`.
+    expect(stepRows[0]).toHaveTextContent('< 1 µs')
+
+    // Round step Detail shows exact canvas gate names (`When`, `Left` -> `Then`, `Result`), NOT `"Multiply": 135`.
+    const detailPane = screen.getByRole('region', { name: 'Step details' })
+    const gateNames = [...detailPane.querySelectorAll('.trace-gate-name')].map(
+      (el) => el.textContent?.trim(),
+    )
+    expect(gateNames).toEqual(['When', 'Left', 'Then', 'Result'])
+    expect(detailPane.textContent).not.toContain('"Multiply"')
+    expect(detailPane).toHaveTextContent('135')
   })
 })

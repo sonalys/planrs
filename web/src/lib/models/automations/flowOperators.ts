@@ -217,8 +217,6 @@ export function operatorsForType(type: DslType): readonly OperatorSpec[] {
         ALL_OPERATORS.is_empty,
         ALL_OPERATORS.is_set,
         ALL_OPERATORS.list_contains,
-        ALL_OPERATORS.list_any,
-        ALL_OPERATORS.list_all,
       ]
     case 'dict':
       return [
@@ -460,6 +458,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   add: {
     id: 'add',
     label: 'Add (+)',
+    shortLabel: 'Add',
     symbol: '+',
     about: 'Add two numbers',
     arity: 'binary',
@@ -469,6 +468,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   sub: {
     id: 'sub',
     label: 'Subtract (−)',
+    shortLabel: 'Subtract',
     symbol: '-',
     about: 'Subtract one number from another',
     arity: 'binary',
@@ -478,6 +478,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   mul: {
     id: 'mul',
     label: 'Multiply (×)',
+    shortLabel: 'Multiply',
     symbol: '*',
     about: 'Multiply two numbers',
     arity: 'binary',
@@ -487,6 +488,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   div: {
     id: 'div',
     label: 'Divide (÷)',
+    shortLabel: 'Divide',
     symbol: '/',
     about: 'Divide two numbers',
     arity: 'binary',
@@ -496,6 +498,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   round: {
     id: 'round',
     label: 'Round',
+    shortLabel: 'Round',
     symbol: 'round',
     about: 'Round to the nearest int',
     arity: 'unary',
@@ -504,6 +507,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   floor: {
     id: 'floor',
     label: 'Round down (Floor)',
+    shortLabel: 'Round down',
     symbol: 'floor',
     about: 'Largest int at most the value',
     arity: 'unary',
@@ -512,6 +516,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   ceil: {
     id: 'ceil',
     label: 'Round up (Ceil)',
+    shortLabel: 'Round up',
     symbol: 'ceil',
     about: 'Smallest int at least the value',
     arity: 'unary',
@@ -520,6 +525,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   abs: {
     id: 'abs',
     label: 'Absolute value',
+    shortLabel: 'Absolute value',
     symbol: 'abs',
     about: 'Number without its sign',
     arity: 'unary',
@@ -533,6 +539,7 @@ const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
   clamp: {
     id: 'clamp',
     label: 'Clamp (min–max)',
+    shortLabel: 'Clamp',
     symbol: 'clamp',
     about: 'Keep the number between two bounds',
     arity: 'ternary',
@@ -597,6 +604,7 @@ const DATE_OP_SPECS: Record<DateOp, DateOpSpec> = {
   format: {
     id: 'format',
     label: 'Format date as text',
+    shortLabel: 'Format date',
     about: 'Format the date using a layout string',
     takesAmount: false,
     resultType: { type: 'string' },

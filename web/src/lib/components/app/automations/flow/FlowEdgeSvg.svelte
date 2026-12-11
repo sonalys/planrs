@@ -26,6 +26,7 @@
     path: string
     midX: number
     midY: number
+    tooltipPlacement?: 'above' | 'below'
     label?: string
     valueTypeName?: string
     /** Whether this wire is directly involved in an active validation error (turns red). */
@@ -53,6 +54,8 @@
   interface Props {
     edges: readonly FlowEdgeRenderItem[]
     draftWire?: FlowDraftWire | null
+    selectedNodeId?: string | null
+    focusedNodeId?: string | null
     highlightedNodeId: string | null
     canEdit: boolean
     /** When true (and reduced motion is not active), slides wire luminosity gradients along flow direction (FR-AUTO-245). */
@@ -64,6 +67,8 @@
   let {
     edges,
     draftWire = null,
+    selectedNodeId = null,
+    focusedNodeId = null,
     highlightedNodeId,
     canEdit,
     animateFlow = true,
@@ -87,7 +92,7 @@
   const showAnimatedGradient = $derived(animateFlow && !prefersReducedMotion)
 
   let hoveredEdgeId = $state<string | null>(null)
-  let touchedEdgeId = $state<string | null>(null)
+  let selectedEdgeId = $state<string | null>(null)
   let focusedEdgeId = $state<string | null>(null)
   let leaveTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -111,11 +116,11 @@
     }, 120)
   }
 
-  // Clear stale hover/touch state if edges are removed or a wire drag begins.
+  // Clear stale hover/selection state if edges are removed or a wire drag begins.
   $effect(() => {
     const validIds = new Set(edges.map((e) => e.id))
     if (hoveredEdgeId && !validIds.has(hoveredEdgeId)) hoveredEdgeId = null
-    if (touchedEdgeId && !validIds.has(touchedEdgeId)) touchedEdgeId = null
+    if (selectedEdgeId && !validIds.has(selectedEdgeId)) selectedEdgeId = null
     if (focusedEdgeId && !validIds.has(focusedEdgeId)) focusedEdgeId = null
   })
 
@@ -123,13 +128,13 @@
     if (draftWire) {
       cancelLeaveTimer()
       hoveredEdgeId = null
-      touchedEdgeId = null
+      selectedEdgeId = null
     }
   })
 
-  // Dismiss touched wire actions when tapping anywhere outside that wire or pressing Escape.
+  // Dismiss clicked wire actions when clicking anywhere outside that wire or pressing Escape.
   $effect(() => {
-    const activeId = touchedEdgeId
+    const activeId = selectedEdgeId
     if (!activeId) return
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null
@@ -140,10 +145,10 @@
       ) {
         return
       }
-      touchedEdgeId = null
+      selectedEdgeId = null
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') touchedEdgeId = null
+      if (event.key === 'Escape') selectedEdgeId = null
     }
     window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown)
@@ -163,12 +168,30 @@
     )
   }
 
+  function isSelectedOrFocusedNodeEdge(edge: FlowEdgeRenderItem): boolean {
+    if (
+      selectedNodeId &&
+      (edge.fromId === selectedNodeId || edge.toId === selectedNodeId)
+    ) {
+      return true
+    }
+    if (
+      focusedNodeId &&
+      (edge.fromId === focusedNodeId || edge.toId === focusedNodeId)
+    ) {
+      return true
+    }
+    return false
+  }
+
+  // FR-AUTO-292: wire '+' and '×' actions appear only when the wire is clicked
+  // or one of its connected blocks is selected/focused (never on passive hover).
   function isActionsVisible(edge: FlowEdgeRenderItem): boolean {
     if (draftWire || !hasEdgeControls(edge)) return false
     return (
-      hoveredEdgeId === edge.id ||
-      touchedEdgeId === edge.id ||
-      focusedEdgeId === edge.id
+      selectedEdgeId === edge.id ||
+      focusedEdgeId === edge.id ||
+      isSelectedOrFocusedNodeEdge(edge)
     )
   }
 
@@ -176,28 +199,58 @@
     if (draftWire) return false
     return (
       hoveredEdgeId === edge.id ||
-      touchedEdgeId === edge.id ||
+      selectedEdgeId === edge.id ||
+      focusedEdgeId === edge.id
+    )
+  }
+
+  function isSelectedNodeEdge(edge: FlowEdgeRenderItem): boolean {
+    if (!selectedNodeId) return false
+    return edge.fromId === selectedNodeId || edge.toId === selectedNodeId
+  }
+
+  function isDirectEdgeActive(edge: FlowEdgeRenderItem): boolean {
+    return (
+      hoveredEdgeId === edge.id ||
+      selectedEdgeId === edge.id ||
       focusedEdgeId === edge.id
     )
   }
 
   function isHighlighted(edge: FlowEdgeRenderItem): boolean {
-    if (
-      hoveredEdgeId === edge.id ||
-      touchedEdgeId === edge.id ||
-      focusedEdgeId === edge.id
-    ) {
-      return true
-    }
+    if (isDirectEdgeActive(edge) || isSelectedOrFocusedNodeEdge(edge)) return true
     if (!highlightedNodeId) return false
     return edge.fromId === highlightedNodeId || edge.toId === highlightedNodeId
   }
 
+  // Paint order (`FR-AUTO-292`): keep regular edges below, trace/error edges above
+  // them, and the selected/highlighted block's arrows strictly above all other arrows.
+  const orderedEdges = $derived.by(() => {
+    const items = edges.map((edge, idx) => {
+      let rank = 0
+      if (edge.traceState === 'taken' || edge.traceState === 'error' || edge.error || edge.errorFocused) {
+        rank = 1
+      }
+      if (highlightedNodeId && (edge.fromId === highlightedNodeId || edge.toId === highlightedNodeId)) {
+        rank = 2
+      }
+      if (isSelectedNodeEdge(edge)) {
+        rank = 3
+      }
+      if (isDirectEdgeActive(edge)) {
+        rank = 4
+      }
+      return { edge, idx, rank }
+    })
+    items.sort((a, b) => a.rank - b.rank || a.idx - b.idx)
+    return items
+  })
+
   function handleEdgePointerDown(edge: FlowEdgeRenderItem, event: PointerEvent): void {
-    if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
+    if (event.button !== 0 && event.pointerType === 'mouse') return
     if (!hasEdgeControls(edge)) return
     event.stopPropagation()
-    touchedEdgeId = touchedEdgeId === edge.id ? null : edge.id
+    selectedEdgeId = selectedEdgeId === edge.id ? null : edge.id
   }
 
   type DataColorBucket =
@@ -434,7 +487,7 @@
     {/each}
   </defs>
 
-  {#each edges as edge, idx (edge.id)}
+  {#each orderedEdges as { edge, idx } (edge.id)}
     {@const active = isHighlighted(edge)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <g
@@ -500,10 +553,11 @@
           : 'var(--flow-edge-bool)'}
     <div
       class="flow-edge-type-tooltip"
+      class:below={edge.tooltipPlacement === 'below'}
       data-edge-tooltip-id={edge.id}
       style:--edge-data-color={edgeColor}
       style:left={`${edge.midX}px`}
-      style:top={`${edge.midY - 22}px`}
+      style:top={`${edge.tooltipPlacement === 'below' ? edge.midY + 22 : edge.midY - 22}px`}
       aria-hidden="true"
     >
       {edge.label}
@@ -570,7 +624,7 @@
               event.stopPropagation()
               cancelLeaveTimer()
               hoveredEdgeId = null
-              touchedEdgeId = null
+              selectedEdgeId = null
               oninsert(edge, event.currentTarget)
             }}
           >
@@ -589,7 +643,7 @@
               event.stopPropagation()
               cancelLeaveTimer()
               hoveredEdgeId = null
-              touchedEdgeId = null
+              selectedEdgeId = null
               ondisconnect(edge)
             }}
           >

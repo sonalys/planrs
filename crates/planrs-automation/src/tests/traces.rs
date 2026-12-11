@@ -1326,3 +1326,144 @@ fn shape1_foreach_and_call_early_errors_record_failed_trace_step() {
         last.error
     );
 }
+
+// FR-AUTO-296: Flow reference reads record timed `TraceStepKind::Read` steps
+// for references actually read along the taken path and omit unread references
+// from untaken branches.
+#[test]
+fn flow_reference_reads_emit_timed_read_steps_for_taken_branch_only() {
+    let props = BTreeMap::from([
+        (
+            P_TITLE,
+            ("Title", json!({ "type": "string", "value": "go" })),
+        ),
+        (P_OUT, ("Out", json!({ "type": "string", "value": "" }))),
+        (
+            P_COPY,
+            ("Copy", json!({ "type": "string", "value": "unused" })),
+        ),
+    ]);
+    let raw = json!({
+        "name": "Timed read flow",
+        "rules": [{
+            "on": code_xml(&format!("{}.changed", prop_xml(P_TITLE))),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [{
+                "op": "leaf",
+                "node_id": "c1",
+                "expr": code_xml(&format!("{} == \"go\"", prop_xml(P_TITLE)))
+            }],
+            "then": [{
+                "kind": "if",
+                "condition": {
+                    "op": "leaf",
+                    "node_id": "c2",
+                    "expr": code_xml("true")
+                },
+                "then": [{
+                    "kind": "set",
+                    "target": target_prop(P_OUT),
+                    "value": code_xml(&prop_xml(P_TITLE)),
+                    "trace": { "node_id": "a1", "label": "Write Out" }
+                }],
+                "else": [{
+                    "kind": "set",
+                    "target": target_prop(P_OUT),
+                    "value": code_xml(&prop_xml(P_COPY)),
+                    "trace": { "node_id": "a2", "label": "Write Fallback" }
+                }]
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                {
+                    "id": "v_title",
+                    "kind": "value_source",
+                    "pos": { "x": 40, "y": 40 },
+                    "data": {
+                        "ref": {
+                            "kind": "page_value",
+                            "attrs": { "doc": PAGE, "property": P_TITLE }
+                        }
+                    }
+                },
+                {
+                    "id": "v_copy",
+                    "kind": "value_source",
+                    "pos": { "x": 40, "y": 140 },
+                    "data": {
+                        "ref": {
+                            "kind": "page_value",
+                            "attrs": { "doc": PAGE, "property": P_COPY }
+                        }
+                    }
+                },
+                { "id": "t1", "kind": "trigger", "pos": { "x": 40, "y": 240 }, "data": {} },
+                { "id": "c1", "kind": "condition", "pos": { "x": 320, "y": 40 }, "data": {} },
+                { "id": "a1", "kind": "set", "pos": { "x": 600, "y": 40 }, "data": {} },
+                { "id": "a2", "kind": "set", "pos": { "x": 600, "y": 140 }, "data": {} }
+            ],
+            "edges": [
+                { "id": "e1", "kind": "data", "fromNodeId": "v_title", "fromPortId": "out", "toNodeId": "c1", "toPortId": "left" },
+                { "id": "e2", "kind": "data", "fromNodeId": "v_title", "fromPortId": "out", "toNodeId": "a1", "toPortId": "value" },
+                { "id": "e3", "kind": "data", "fromNodeId": "v_copy", "fromPortId": "out", "toNodeId": "a2", "toPortId": "value" }
+            ]
+        }
+    });
+    let automation = parse_with(&raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&automation).unwrap();
+    let labels = labels_of(&automation);
+    let stored = stored_map(&props);
+    let previous = BTreeMap::from([(
+        Location::property(None, "Title".to_owned()),
+        Some(json!({ "type": "string", "value": "stop" })),
+    )]);
+    let fired = fired(&automation, &stored, &previous).unwrap();
+
+    let ticks = Cell::new(100_u64);
+    let clock = || {
+        let now = ticks.get();
+        ticks.set(now + 7);
+        now
+    };
+    let traced = run_in_traced(
+        &automation,
+        &stored,
+        &previous,
+        &Members::new(),
+        &Members::new(),
+        &fired,
+        1_700_000_000_000,
+        Some(&clock),
+        Some(&labels),
+    )
+    .unwrap();
+
+    let read_steps: Vec<&TraceStep> = traced
+        .steps
+        .iter()
+        .filter(|s| s.kind == TraceStepKind::Read)
+        .collect();
+    assert_eq!(
+        read_steps.len(),
+        1,
+        "only taken-branch reference should emit a Read step: {read_steps:?}"
+    );
+    assert_eq!(read_steps[0].node_id.as_deref(), Some("v_title"));
+    assert_eq!(read_steps[0].status, TraceStepStatus::Ok);
+    assert!(
+        read_steps[0].duration_us >= 7,
+        "expected measured read duration, got {}",
+        read_steps[0].duration_us
+    );
+    assert_eq!(read_steps[0].output, Some(json!("go")));
+    assert!(
+        traced
+            .steps
+            .iter()
+            .all(|s| s.node_id.as_deref() != Some("v_copy")),
+        "unread reference from untaken else branch must not appear in trace"
+    );
+}

@@ -1,21 +1,20 @@
 <!--
   @component
-  Date/time calculation transform subform (`add_days`, `format`, etc.).
+  Date/time calculation transform subform (`add_days`, `format`, etc., `FR-AUTO-294`).
+  All date and amount inputs are strictly wired from visible canvas blocks.
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Select from '@/lib/components/forms/Select.svelte'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
-    type DataPill,
     type DateOp,
     dateOpSpec,
     dateOpsForType,
     type FlowGraph,
     type TransformConfig,
   } from '@/lib/models/automations/flowGraph'
-  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
-  import TransformWiredPortPill from './TransformWiredPortPill.svelte'
+  import WiredPortField from './WiredPortField.svelte'
   import { resolveWiredTransformPort } from './transformFormHelpers'
 
   type DateConfig = Extract<TransformConfig, { kind: 'date_calc' }>
@@ -25,9 +24,7 @@
     config: DateConfig
     graph: FlowGraph
     values: ExpressionValues
-    pills: readonly DataPill[]
     catalog: PluginCatalog | null
-    exprContext: FlowExpressionContext
     disabled?: boolean
     onchange: (next: DateConfig) => void
     ondisconnect?: (edgeId: string) => void
@@ -40,9 +37,7 @@
     config,
     graph,
     values,
-    pills,
     catalog,
-    exprContext,
     disabled = false,
     onchange,
     ondisconnect,
@@ -68,58 +63,30 @@
     onchange={(v) => onchange({ ...config, op: v as DateOp })}
   />
 </div>
-{#if wiredBase}
-  <div class="flow-field">
-    <span class="flow-field-label">Base date / time</span>
-    <TransformWiredPortPill
-      wired={wiredBase}
-      portLabel="Date"
-      {disabled}
-      {onselectnode}
-      {ondisconnect}
-    />
-  </div>
-{:else}
-  <SlotValueField
-    value={config.base}
-    label="Base date / time"
-    expectedType={{ type: 'time' }}
-    {values}
-    {graph}
-    {pills}
-    {exprContext}
+
+<WiredPortField
+  label="Base date / time"
+  portLabel="Date"
+  wired={wiredBase}
+  expectedType={{ type: 'time' }}
+  {disabled}
+  {onselectnode}
+  {ondisconnect}
+  onconnect={onrequestvalue ? (anchor) => onrequestvalue('base', anchor) : undefined}
+/>
+
+{#if opMeta.takesAmount}
+  <WiredPortField
+    label="Amount"
+    wired={wiredAmount}
+    expectedType={{ type: 'integer' }}
     {disabled}
-    onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('base', anchor) : undefined}
-    onchange={(base) => onchange({ ...config, base })}
+    {onselectnode}
+    {ondisconnect}
+    onconnect={onrequestvalue ? (anchor) => onrequestvalue('amount', anchor) : undefined}
   />
 {/if}
-{#if opMeta.takesAmount}
-  {#if wiredAmount}
-    <div class="flow-field">
-      <span class="flow-field-label">Amount</span>
-      <TransformWiredPortPill
-        wired={wiredAmount}
-        portLabel="Amount"
-        {disabled}
-        {onselectnode}
-        {ondisconnect}
-      />
-    </div>
-  {:else}
-    <SlotValueField
-      value={config.amount ?? { kind: 'literal', valueType: 'integer', value: 1 }}
-      label="Amount"
-      expectedType={{ type: 'integer' }}
-      {values}
-      {graph}
-      {pills}
-      {exprContext}
-      {disabled}
-      onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('amount', anchor) : undefined}
-      onchange={(amount) => onchange({ ...config, amount })}
-    />
-  {/if}
-{/if}
+
 {#if config.op === 'format'}
   <div class="flow-field">
     <label for={`${uid}-tx-date-fmt`}>Format layout</label>

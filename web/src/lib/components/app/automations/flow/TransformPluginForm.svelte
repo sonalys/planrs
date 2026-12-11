@@ -1,27 +1,27 @@
 <!--
   @component
-  First-class plugin query transform subform (plugin + query selector, typed
-  named parameters, optional record field extraction).
+  First-class plugin query transform subform (`FR-AUTO-292`, `FR-AUTO-294`):
+  - Configured plugin queries display plugin + query statically (create a new
+    block to call a different query).
+  - Parameters are strictly wired from visible canvas blocks (`WiredPortField`).
+  - Record outputs display their schema with the shared `SchemaBlock` formatter
+    and decompose via `Unpack Fields` blocks.
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SchemaBlock, { prettySchemaLines } from '@/lib/components/common/SchemaBlock.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
-  import type { DslType } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
-    compactTypeLabel,
-    type DataPill,
     type FlowGraph,
-    flowTypeLabel,
     incomingBoolEdges,
     isTypeCompatible,
     pluginDisplayName,
     type TransformConfig,
   } from '@/lib/models/automations/flowGraph'
   import FlowRefText from './FlowRefText.svelte'
-  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
-  import TransformWiredPortPill from './TransformWiredPortPill.svelte'
+  import WiredPortField from './WiredPortField.svelte'
   import { edgeEndLabel } from './flowCanvasPresentation'
   import { type QueryPluginOption, resolveWiredTransformPort } from './transformFormHelpers'
 
@@ -32,11 +32,8 @@
     config: PluginQueryConfig
     graph: FlowGraph
     values: ExpressionValues
-    pills: readonly DataPill[]
     catalog: PluginCatalog | null
     queryPlugins: readonly QueryPluginOption[]
-    resolvedOutputType: DslType
-    exprContext: FlowExpressionContext
     disabled?: boolean
     onchange: (next: PluginQueryConfig) => void
     ondisconnect?: (edgeId: string) => void
@@ -49,11 +46,8 @@
     config,
     graph,
     values,
-    pills,
     catalog,
     queryPlugins,
-    resolvedOutputType,
-    exprContext,
     disabled = false,
     onchange,
     ondisconnect,
@@ -65,6 +59,7 @@
   const activePlugin = $derived(queryPlugins.find((p) => p.id === config.pluginInstallationId))
   const activeFn = $derived(activePlugin?.queries.find((f) => f.name === config.functionName))
   const missingPlugin = $derived(Boolean(config.pluginInstallationId && !activePlugin))
+  const isConfiguredQuery = $derived(Boolean(config.pluginInstallationId && config.functionName))
   const queryPluginOptions = $derived.by(() => {
     const nameCounts = new Map<string, number>()
     for (const plugin of queryPlugins) {
@@ -72,14 +67,6 @@
     }
     return [
       { value: '', label: 'Choose a plugin' },
-      ...(missingPlugin
-        ? [
-            {
-              value: config.pluginInstallationId,
-              label: `${pluginDisplayName(config.pluginInstallationId, catalog)} (unavailable)`,
-            },
-          ]
-        : []),
       ...queryPlugins.map((plugin) => ({
         value: plugin.id,
         label:
@@ -103,6 +90,11 @@
         label: edgeEndLabel(graph, values, graph.nodes[edge.fromNodeId], catalog),
       }))
   })
+  const returnSchemaLines = $derived(
+    activeFn && activeFn.returns.type === 'record'
+      ? prettySchemaLines(activeFn.returns, activeFn.fields)
+      : [],
+  )
 
   function selectQueryPlugin(installationId: string): void {
     const plugin = queryPlugins.find((p) => p.id === installationId)
@@ -165,9 +157,27 @@
   </div>
 {/if}
 
-{#if queryPlugins.length === 0 && !missingPlugin}
+{#if isConfiguredQuery}
+  <div class="flow-field">
+    <span class="flow-field-label">Plugin query</span>
+    <div class="flow-wired-pill-row">
+      <span class="flow-ref-summary">
+        {activePlugin
+          ? `${activePlugin.name}.${config.functionName}`
+          : `${pluginDisplayName(config.pluginInstallationId, catalog)}.${config.functionName} (unavailable)`}
+      </span>
+    </div>
+    {#if missingPlugin}
+      <p class="muted small" style="margin: 0;">
+        This plugin is not installed or is turned off.
+      </p>
+    {:else if activeFn?.about}
+      <span class="muted small">{activeFn.about}</span>
+    {/if}
+  </div>
+{:else if queryPlugins.length === 0}
   <p class="muted small" style="margin: 0;">
-    No installed plugins expose queries yet. Install a plugin or switch to Expression.
+    No installed plugins expose queries yet.
   </p>
 {:else}
   <div class="flow-field">
@@ -180,11 +190,6 @@
       options={queryPluginOptions}
       onchange={(v) => selectQueryPlugin(v)}
     />
-    {#if missingPlugin}
-      <p class="muted small" style="margin: 0;">
-        This plugin is not installed or is turned off.
-      </p>
-    {/if}
   </div>
 
   {#if activePlugin}
@@ -206,91 +211,38 @@
       {/if}
     </div>
   {/if}
+{/if}
 
-  {#if activeFn}
-    {#each activeFn.params as param, paramIdx (param.name)}
-      {@const wiredArg = resolveWiredTransformPort(
-        graph,
-        nodeId,
-        `arg:${paramIdx}`,
-        values,
-        catalog,
-      )}
-      {#if wiredArg}
-        {@const compat = isTypeCompatible(wiredArg.type, param.type)}
-        <div class="flow-field">
-          <span class="flow-field-label">
-            {param.about ? `${param.name} — ${param.about}` : param.name}
-          </span>
-          <TransformWiredPortPill
-            wired={wiredArg}
-            portLabel={param.name}
-            incompatible={!compat}
-            {disabled}
-            {onselectnode}
-            {ondisconnect}
-          />
-        </div>
-      {:else}
-        <SlotValueField
-          value={config.args[paramIdx] ?? { kind: 'empty' }}
-          label={param.about ? `${param.name} — ${param.about}` : param.name}
-          expectedType={param.type}
-          {values}
-          {graph}
-          {pills}
-          {exprContext}
-          {disabled}
-          allowTemplate={param.type.type === 'string'}
-          onconnectvalue={onrequestvalue
-            ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor)
-            : undefined}
-          onchange={(slot) => {
-            const args = activeFn.params.map((_, i) => config.args[i] ?? { kind: 'empty' as const })
-            args[paramIdx] = slot
-            onchange({ ...config, args })
-          }}
-        />
-      {/if}
-    {/each}
+{#if activeFn}
+  {#each activeFn.params as param, paramIdx (param.name)}
+    {@const wiredArg = resolveWiredTransformPort(
+      graph,
+      nodeId,
+      `arg:${paramIdx}`,
+      values,
+      catalog,
+    )}
+    <WiredPortField
+      label={param.name}
+      description={param.about}
+      portLabel={param.name}
+      wired={wiredArg}
+      expectedType={param.type}
+      incompatible={Boolean(wiredArg && !isTypeCompatible(wiredArg.type, param.type))}
+      {disabled}
+      {onselectnode}
+      {ondisconnect}
+      onconnect={onrequestvalue ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor) : undefined}
+    />
+  {/each}
 
-    {#if activeFn.returns.type === 'record'}
-      {@const fieldEntries = Object.entries(activeFn.returns.fields)}
-      <div class="flow-field">
-        <label for={`${uid}-pq-field`}>Field (optional)</label>
-        <Select
-          id={`${uid}-pq-field`}
-          ariaLabel="Field (optional)"
-          {disabled}
-          value={config.field ?? ''}
-          options={[
-            { value: '', label: `Whole record (${compactTypeLabel(activeFn.returns)})` },
-            ...fieldEntries.map(([fieldName, fieldType]) => {
-              const fieldDoc = activeFn.fields?.[fieldName]
-              return {
-                value: fieldName,
-                label: `${fieldName} (${compactTypeLabel(fieldType)})${fieldDoc ? ` — ${fieldDoc}` : ''}`,
-              }
-            }),
-          ]}
-          onchange={(v) =>
-            onchange({
-              ...config,
-              field: v || undefined,
-            })}
-        />
-        {#if config.field && activeFn.fields?.[config.field]}
-          <span class="muted small">{activeFn.fields[config.field]}</span>
-        {/if}
-      </div>
-    {/if}
-
-    <span
-      class="flow-type-badge"
-      style="align-self: flex-start;"
-      title={flowTypeLabel(resolvedOutputType)}
-    >
-      returns {compactTypeLabel(resolvedOutputType)}
-    </span>
+  {#if returnSchemaLines.length > 0}
+    <div class="flow-field">
+      <span class="flow-field-label">Result output</span>
+      <SchemaBlock lines={returnSchemaLines} ariaLabel="Query result schema" />
+      <p class="muted small" style="margin: 0;">
+        Wire this output into an <strong>Unpack Fields</strong> block to access individual fields.
+      </p>
+    </div>
   {/if}
 {/if}

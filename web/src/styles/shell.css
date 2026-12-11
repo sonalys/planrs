@@ -1,16 +1,29 @@
 /* Shell */
 
-/* FR-NAV-005: the top bar and the page's scroller share the page column's
-   cell. The bar lies over the scroller's top, scrollbar included, so the
-   page scrolls under the blurred bar and its scrollbar shows only below
-   the bar. Column -2 is the page column with or without the sidebar. */
+/* FR-NAV-005, FR-SECTION-150: the top bar and the page's scroller share the
+   page column's cell (column 2). On desktop, opening the Contents panel expands
+   the third column, pushing both the top bar and page scroller inward. */
 .app-shell {
+  --toc-width: 0px;
   position: relative;
   display: grid;
-  grid-template-columns: min(var(--sidebar-width, 260px), 50vw) minmax(0, 1fr);
+  grid-template-columns:
+    min(var(--sidebar-width, 260px), 50vw)
+    minmax(0, 1fr)
+    var(--toc-width);
   grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell:not(.sidebar-resizing) {
+    transition: grid-template-columns 160ms ease;
+  }
+}
+
+.app-shell.toc-open {
+  --toc-width: 260px;
 }
 
 .app-shell > .sidebar {
@@ -19,18 +32,19 @@
 }
 
 .app-shell > .topbar {
-  grid-column: -2 / -1;
+  grid-column: 2;
   grid-row: 1;
   align-self: start;
 }
 
 .app-shell > .main {
-  grid-column: -2 / -1;
+  grid-column: 2;
   grid-row: 1;
   padding-top: 44px;
 }
 
 .app-shell.auth-mode > .main {
+  grid-column: 1;
   padding-top: 0;
 }
 
@@ -850,6 +864,7 @@ button.folder-icon {
 }
 
 .sidebar-user-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -863,7 +878,6 @@ button.folder-icon {
 }
 
 .connection-menu {
-  position: relative;
   flex: 0 0 auto;
 }
 
@@ -890,17 +904,24 @@ button.folder-icon {
   outline-offset: 1px;
 }
 
+/* FR-SIDEBAR-088: right-align above the status dot when room allows, but clamp
+   left to the sidebar row's start so narrow sidebars never clip off-screen left. */
 .connection-popover {
+  --connection-popover-width: min(220px, calc(100vw - 20px));
   position: absolute;
-  right: 0;
+  left: max(0px, calc(100% - var(--connection-popover-width)));
   bottom: calc(100% + 8px);
   z-index: var(--z-menu);
-  width: 220px;
+  width: var(--connection-popover-width);
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--page);
   box-shadow: var(--shadow);
+}
+
+.connection-popover:focus {
+  outline: none;
 }
 
 .connection-popover strong {

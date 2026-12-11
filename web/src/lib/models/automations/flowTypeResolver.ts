@@ -13,7 +13,13 @@ import {
   type PluginTrigger,
 } from './automations'
 import type { ExpressionValue, ExpressionValues } from './expressionValues'
-import { aggregateOpSpec, operatorSpec, stringOpSpec } from './flowOperators'
+import {
+  aggregateOpSpec,
+  dateOpSpec,
+  mathOpSpec,
+  operatorSpec,
+  stringOpSpec,
+} from './flowOperators'
 import {
   type AppendNode,
   type CallNode,
@@ -430,6 +436,30 @@ export function effectiveReferenceWriteSlot(
     )
   }
   return { kind: 'empty' }
+}
+
+/**
+ * True when a writable root-canvas page reference block (`Read Value`) has
+ * nothing wired on its input side (`When`, `Set`, `Add item`, or inline write)
+ * in `rules` mode so pulling its top-right `When` output gate converts it into
+ * a `value_change` Trigger (`FR-AUTO-294`).
+ */
+export function isUnwiredReadValueTriggerSource(
+  graph: FlowGraph,
+  node: FlowNode | undefined,
+  values?: ExpressionValues,
+): node is ValueSourceNode & { ref: Extract<ValueRef, { kind: 'page_value' }> } {
+  if (graph.mode !== 'rules') return false
+  if (!isWritableReferenceNode(node, values)) return false
+  if (node.ref.kind !== 'page_value' || node.ref.of !== undefined) return false
+  if (Object.keys(node.ref.attrs).length === 0) return false
+  if (referenceWriteActionKind(graph, node) !== null) return false
+  return !graph.edges.some(
+    (e) =>
+      isControlFlowEdge(graph, e) &&
+      e.toNodeId === node.id &&
+      e.toPortId === 'gate',
+  )
 }
 
 /**
@@ -2535,20 +2565,6 @@ export function resolvePluginTriggerPayload(
     : null
 }
 
-/** Returns typed `field_out:<field>` ports for a plugin-trigger `TriggerNode`'s record payload (`FR-AUTO-278`). */
-export function triggerPayloadFieldOutputs(
-  node: TriggerNode,
-  catalog?: PluginCatalog | null,
-): Array<{ portId: string; label: string; type: DslType }> {
-  const info = resolvePluginTriggerPayload(node, catalog)
-  if (info?.trigger.payload.type !== 'record') return []
-  return Object.entries(info.trigger.payload.fields).map(([field, type]) => ({
-    portId: `field_out:${field}`,
-    label: field,
-    type,
-  }))
-}
-
 /** Returns all `TriggerNode` blocks reaching `nodeId`. */
 export function reachingTriggers(
   graph: FlowGraph,
@@ -2757,10 +2773,12 @@ export function transformFieldOutputs(
   catalog?: PluginCatalog | null,
 ): TransformFieldOutput[] {
   const cfg = node.config
+  // FR-AUTO-293: plugin queries return a single typed object port (`Result`)
+  // rather than duplicating every record field as extra output ports; authors
+  // decompose fields via `Unpack Fields` (`object_transform` mode `extract`).
   const eligible =
     cfg.kind === 'filter_rows' ||
     cfg.kind === 'list_item' ||
-    (cfg.kind === 'plugin_query' && !cfg.field) ||
     (cfg.kind === 'object_transform' &&
       (cfg.mode === 'extract' || cfg.mode === 'merge'))
   if (!eligible) return []
@@ -3154,8 +3172,11 @@ export function transformDefaultLabel(
     }
     return isList ? `Map → ${keysText}` : `Object ${keysText}`
   }
-  if (cfg.kind === 'math') return `Math (${cfg.op})`
-  if (cfg.kind === 'date_calc') return `Date (${cfg.op.replaceAll('_', ' ')})`
+  if (cfg.kind === 'math') return mathOpSpec(cfg.op).shortLabel
+  if (cfg.kind === 'date_calc') {
+    const spec = dateOpSpec(cfg.op)
+    return spec.shortLabel ?? spec.label
+  }
   if (cfg.kind === 'string_op') return stringOpSpec(cfg.op).label
   if (cfg.kind === 'conditional') return 'If / Else'
   if (cfg.kind === 'plugin_query') {

@@ -14,6 +14,7 @@ import {
   isConditionBearingBoolNode,
   isLoopContainerNode,
   isTypeCompatible,
+  isUnwiredReadValueTriggerSource,
   type LogicGateOp,
   type NodePosition,
   resolvePortOutputType,
@@ -420,7 +421,10 @@ export function droppableStepsForPort(
           )
         }
 
-        if (graph.mode === 'rules') {
+        const convertingReadValueTrigger =
+          port.id === 'then' &&
+          isUnwiredReadValueTriggerSource(graph, anchorNode, values)
+        if (graph.mode === 'rules' && !convertingReadValueTrigger) {
           const queries = (catalog?.plugins ?? [])
             .flatMap((plugin) =>
               plugin.functions
@@ -1209,6 +1213,9 @@ export function createNodeFromWireDrop(
           anchorPortId,
           values,
           catalog,
+          step.kind === 'value_source' && step.connectPortId === 'then'
+            ? { convertReadValueToTrigger: false }
+            : undefined,
         )
 
   return { graph: wired, nodeId: created.nodeId }

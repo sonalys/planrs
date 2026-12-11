@@ -70,6 +70,51 @@
 
   const uid = $props.id()
   const signOutNoteId = `${uid}-sign-out-note`
+  let connectionMenuEl = $state<HTMLDetailsElement | null>(null)
+  let pointerInsideConnection = false
+
+  function closeConnectionMenu(): void {
+    if (connectionMenuEl?.open) {
+      connectionMenuEl.open = false
+    }
+  }
+
+  // FR-SIDEBAR-088: dismiss the connection status popover on outside click, Escape, or blur.
+  $effect(() => {
+    if (!connectionMenuOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && connectionMenuEl?.contains(target)) {
+        pointerInsideConnection = true
+        return
+      }
+      pointerInsideConnection = false
+      closeConnectionMenu()
+    }
+    const onPointerUp = () => {
+      pointerInsideConnection = false
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeConnectionMenu()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('pointerup', onPointerUp, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      pointerInsideConnection = false
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('pointerup', onPointerUp, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  })
+
+  function handleConnectionFocusOut(event: FocusEvent): void {
+    if (!connectionMenuEl?.open) return
+    const next = event.relatedTarget as Node | null
+    if (next && connectionMenuEl.contains(next)) return
+    if (next === null && pointerInsideConnection) return
+    closeConnectionMenu()
+  }
 
   /** FR-SESSION-002: an unavailable Sign out stays focusable but does nothing. */
   function handleSignOut(): void {
@@ -105,9 +150,11 @@
       </span>
     </button>
     <details
+      bind:this={connectionMenuEl}
       class="connection-menu"
       open={connectionMenuOpen}
       ontoggle={handleConnectionToggle}
+      onfocusout={handleConnectionFocusOut}
     >
       <summary
         class="connection-trigger"
@@ -125,7 +172,7 @@
           aria-hidden="true"
         ></span>
       </summary>
-      <div class="connection-popover" role="status" aria-live="polite">
+      <div class="connection-popover" role="status" aria-live="polite" tabindex="-1">
         <strong>{connectionLabel}</strong>
         <p>{pendingSyncStatus}</p>
         {#if transportDetail || connectionDetail}

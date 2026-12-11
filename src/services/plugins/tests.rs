@@ -654,12 +654,22 @@ async fn installing_checks_the_display_name_settings_and_grants_and_renaming_pre
         .install(
             &index,
             "Backup",
-            json!({ "limits": { "memory_mib": 4096, "call_timeout_ms": 1000 } }),
+            json!({
+                "limits": {
+                    "memory_mib": 4096,
+                    "call_timeout_ms": 1000,
+                    "request_timeout_ms": 999_999
+                }
+            }),
         )
         .await
         .unwrap();
     assert_eq!(capped.limits.memory_mib, Limits::MAX.memory_mib);
     assert_eq!(capped.limits.call_timeout_ms, 1000);
+    assert_eq!(
+        capped.limits.request_timeout_ms,
+        Limits::MAX.request_timeout_ms
+    );
 }
 
 // FR-PLUGIN-031, FR-PLUGIN-032, FR-PLUGIN-033, FR-PLUGIN-034

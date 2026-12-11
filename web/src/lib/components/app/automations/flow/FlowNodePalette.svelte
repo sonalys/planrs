@@ -22,6 +22,7 @@
     flowTypeLabel,
     type InsertableStep,
     type SlotValue,
+    type TransformConfig,
     type TriggerEvent,
     type ValueRef,
     valueRefToRuleTarget,
@@ -64,6 +65,7 @@
     preset?: {
       ref?: ValueRef
       value?: SlotValue
+      transformConfig?: TransformConfig
       connectGate?: boolean
       pluginInstallationId?: string
       functionName?: string
@@ -152,8 +154,44 @@
       group: 'Values',
       category: 'value_source',
       icon: 'value',
-      title: 'Value Input',
-      description: 'Place a typed page, constant, or clock value block on the canvas.',
+      title: 'Page Value',
+      description: 'Read a page property, checklist, table, or clock value on the canvas.',
+    },
+    {
+      id: 'value_constant',
+      kind: 'value_source',
+      group: 'Values',
+      category: 'value_source',
+      icon: 'value',
+      title: 'Constant',
+      description: 'Place a literal text, URL, number, boolean, date, or user value block.',
+      preset: {
+        value: { kind: 'literal', valueType: 'string', value: '' },
+      },
+    },
+    {
+      id: 'value_record',
+      kind: 'value_source',
+      group: 'Values',
+      category: 'value_source',
+      icon: 'value',
+      title: 'Object',
+      description: 'Build a structured object value block with typed or wired fields.',
+      preset: {
+        value: { kind: 'record', fields: {} },
+      },
+    },
+    {
+      id: 'value_clear',
+      kind: 'value_source',
+      group: 'Values',
+      category: 'value_source',
+      icon: 'value',
+      title: 'Clear ()',
+      description: 'Output empty () to clear a page property or cell when wired to Set.',
+      preset: {
+        value: { kind: 'clear' },
+      },
     },
     {
       kind: 'column_aggregate',
@@ -192,8 +230,44 @@
       group: 'Objects & Composition',
       category: 'transform',
       icon: 'transform',
-      title: 'Compose (Object / List)',
-      description: 'Drop any values into the top input to add named fields and output one object or list.',
+      title: 'Compose Object',
+      description: 'Drop values into the top input to add named fields and output one object.',
+    },
+    {
+      id: 'compose_list',
+      kind: 'compose',
+      group: 'Objects & Composition',
+      category: 'transform',
+      icon: 'transform',
+      title: 'Compose List',
+      description: 'Combine wired values into a single list output.',
+      preset: {
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'list',
+          fields: [],
+        },
+      },
+    },
+    {
+      id: 'compose_merge',
+      kind: 'compose',
+      group: 'Objects & Composition',
+      category: 'transform',
+      icon: 'transform',
+      title: 'Update Object',
+      description: 'Copy an existing object or table row and override specific fields.',
+      preset: {
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'merge',
+          fields: [],
+        },
+      },
     },
     {
       kind: 'object_transform',

@@ -507,13 +507,23 @@ of headings in a right-hand panel. `FR-SECTION-013` names what it lists.
   leave the page's vertical scrollbar unobstructed and unhandled by the page,
   so pointer clicks and drags along the scrollbar scroll the page natively
   without calling `preventDefault()` or moving focus or the caret.
-- **FR-SECTION-148** On a page view, the top bar's right side shall keep only
+- **FR-SECTION-148** (amended by `FR-SECTION-149`) On a page view, the top bar's right side shall keep only
   the **Contents** toggle (mirroring the sidebar menu button on the left), the
-  page action buttons (Share, Automations, Copy link, Offline cache, Move to
+  page action buttons (Copy link, Share, Automations, Offline cache, Move to
   trash) shall render in the page metadata area after the author/updated
   details and above the properties table, click-opened menus shall anchor below
   their triggering button instead of overlapping it, and on desktop the open
   **Contents** panel shall layer below menus (`--z-toc` < `--z-menu`).
+- **FR-SECTION-149** In the page metadata action row (`FR-SECTION-148`), the
+  **Copy link** action shall render in the first position before **Share**,
+  **Automations**, **Offline cache**, and **Move to trash**, with increased top
+  spacing (`24px`) separating the action row from the author/updated metadata
+  lines above it.
+- **FR-SECTION-150** On desktop viewports (wider than `860px`), opening the
+  **Contents** panel shall expand a full-height right column in the application
+  shell that pushes both the top bar and the page scroller inward, mirroring the
+  left sidebar, while narrow viewports (`<= 860px`) shall keep the overlay
+  drawer below the top bar (`FR-SECTION-104`, `FR-SECTION-105`).
 - **FR-SECTION-106** When a member presses Ctrl+] on a page that has headings,
   wherever focus is, the system shall open a collapsed contents panel and move
   focus to the entry for the current section: the section that holds the caret
@@ -1622,11 +1632,13 @@ block's text and labels as `FR-SECTION-124` says.
   wrapper such as `.page-shell`—are not `preventDefault()`ed and do not steal
   focus or place a caret (`PageToc.svelte`, `tocScanner.ts`,
   `pageSelectionBridge.ts`).
-- `FR-SECTION-148` — `Topbar.test.ts` verifies that page views show only the
+- `FR-SECTION-148`, `FR-SECTION-149`, `FR-SECTION-150` — `Topbar.test.ts` verifies that page views show only the
   **Contents** toggle in the top bar; `PageBlocks.test.ts` verifies that
-  `PageMeta` renders the page actions (Share, Automations, Copy link, Offline
-  cache, Move to trash) after the author/updated details; `PageToc.browser.test.ts`
-  and `dialogs.svelte.test.ts` verify desktop `--z-toc` < `--z-menu` stacking
-  and click-opened menu anchoring below the trigger (`Topbar.svelte`,
+  `PageMeta` renders the page actions with **Copy link** first (Copy link,
+  Share, Automations, Offline cache, Move to trash) after the author/updated
+  details; `appShell.browser.test.ts`, `PageToc.browser.test.ts`,
+  and `dialogs.svelte.test.ts` verify desktop TOC pushing the top bar and page
+  scroller inward, desktop `--z-toc` < `--z-menu` stacking,
+  and click-opened menu anchoring below the trigger (`App.svelte`, `Topbar.svelte`,
   `PageMeta.svelte`, `PageToc.svelte`, `dialogs.svelte.ts`, `ContextMenu.svelte`,
-  `tokens.css`).
+  `tokens.css`, `shell.css`, `responsive.css`, `page.css`).
