@@ -369,6 +369,10 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       ) {
         return
       }
+      // FR-SECTION-153, FR-SECTION-154: Alt+Arrow and Cmd/Ctrl+Arrow are not
+      // canvas nudge, pan, or exit gestures; outer Alt+Up/Down bubbles to the
+      // page block mover while entered canvases ignore it via data-canvas-entered.
+      if (command || event.altKey) return
       const active = ctx.getEntered() || ctx.getExpanded()
       if (selected.length > 0 && canWrite) {
         if (!active) ctx.setEntered(true)
@@ -383,7 +387,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       if (active) {
         // FR-CANVAS-225: while entered or full screen, arrow keys never escape
         // the canvas; without a movable selection they pan the viewport.
-        if (command || event.altKey) return
         const step = event.shiftKey
           ? CANVAS_KEY_PAN_SHIFT_STEP
           : CANVAS_KEY_PAN_STEP
@@ -395,7 +398,6 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
         return
       }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        if (command || event.altKey) return
         // FR-CANVAS-155: right is the caret position after the block, left
         // the end of the block above; with neither the canvas keeps focus.
         if (event.key === 'ArrowRight') ctx.getOnBlockEnd()?.()

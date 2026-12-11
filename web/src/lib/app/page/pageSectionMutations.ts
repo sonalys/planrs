@@ -513,6 +513,39 @@ export function confirmRemoveSection(id: PageSectionKey): void {
   })
 }
 
+/**
+ * FR-SECTION-153: called after keyboard block movement completes in the page
+ * editor. When `recorded` is true, the editor already updated `text:body` and
+ * `list:display-order` in one undo step (DR-0026); just mark the document
+ * touched.
+ */
+export function handleMovedPageBlocks(
+  ids: readonly string[],
+  direction: -1 | 1,
+  recorded: boolean,
+): void {
+  if (recorded) {
+    touchSelectedDocument()
+    return
+  }
+  const sections = pageSectionsState.pageSections
+  const firstId = ids[0]
+  const lastId = ids.at(-1)
+  if (!firstId || !lastId) return
+  const startIndex = sections.findIndex((section) => section.id === firstId)
+  const endIndex = sections.findIndex((section) => section.id === lastId)
+  if (startIndex < 0 || endIndex < startIndex) return
+  if (direction > 0) {
+    const after = sections[endIndex + 1]?.id
+    if (!after) return
+    void movePageSectionsTo(ids, after)
+    return
+  }
+  if (startIndex === 0) return
+  const after = startIndex > 1 ? (sections[startIndex - 2]?.id ?? null) : null
+  void movePageSectionsTo(ids, after)
+}
+
 export async function movePageSection(
   key: PageSectionKey,
   offset: number,

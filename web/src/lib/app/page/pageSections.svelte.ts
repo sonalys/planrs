@@ -331,6 +331,7 @@ export {
   addSectionBefore,
   confirmRemoveSection,
   forgetSectionState,
+  handleMovedPageBlocks,
   insertPageSection,
   insertPageSectionsAt,
   movePageSection,

@@ -20,8 +20,11 @@ import {
   pageBlockTypes,
   REMOTE_ORIGIN,
   removePageBlock,
+  setPageBlocks,
+  shownPageBlocks,
 } from '@/lib/collab/pageBlocks'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
+import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
 import RichTextEditor from './RichTextEditor.svelte'
 
 /*
@@ -364,5 +367,142 @@ describe('labels in text:labels with the Collaboration binding', () => {
     // Tiptap's undo plugin destroys the manager it was given.
     typeAtEnd(body, 'Hello')
     expect(page.undoStack).toHaveLength(0)
+  })
+})
+
+describe('RichTextEditor movePageBlocks CRDT sync and undo', () => {
+  // FR-SECTION-153, FR-SECTION-114
+  it('moves page blocks in both text:body and list:display-order as one undo/redo step and clamps at edges', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const idA = '0190a000-0000-7000-8000-000000000601'
+    const idB = '0190a000-0000-7000-8000-000000000602'
+    const idC = '0190a000-0000-7000-8000-000000000603'
+    const initial = [
+      { id: idA, type: 'text' as const, value: '<p>First block</p>' },
+      { id: idB, type: 'text' as const, value: '<p>Second block</p>' },
+      { id: idC, type: 'text' as const, value: '<p>Third block</p>' },
+    ]
+    const roots = pageBlockRoots(doc)
+    doc.transact(() => {
+      setPageBlocks(roots, initial)
+    }, REMOTE_ORIGIN)
+
+    const handleRef: { current: RichTextSelectionHandle | null } = {
+      current: null,
+    }
+    render(RichTextEditor, {
+      value: '',
+      ariaLabel: 'Page body',
+      flowSections: initial,
+      collaboration: { doc, section: PAGE_BODY_ROOT, awareness, user },
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+      onselectionhandle: (handle) => {
+        handleRef.current = handle
+      },
+    })
+
+    const body = await screen.findByRole('textbox', { name: 'Page body' })
+    await waitFor(() => {
+      expect(body).toHaveTextContent('First block')
+      expect(body).toHaveTextContent('Third block')
+      expect(handleRef.current?.movePageBlocks).toBeDefined()
+    })
+
+    const movePageBlocks = handleRef.current?.movePageBlocks
+    if (!movePageBlocks) throw new Error('movePageBlocks missing')
+
+    const bodyIds = () =>
+      doc
+        .getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
+        .toArray()
+        .map((node) =>
+          node instanceof Y.XmlElement ? String(node.getAttribute('id')) : '',
+        )
+    const orderIds = () =>
+      shownPageBlocks(roots).map((block) => String(block.id))
+
+    expect(bodyIds()).toEqual([idA, idB, idC])
+    expect(orderIds()).toEqual([idA, idB, idC])
+
+    // Clamping at top edge leaves both roots unchanged and records nothing.
+    const clampedTop = movePageBlocks([idA], -1)
+    expect(clampedTop).toEqual({
+      status: 'clamped',
+      ids: [idA],
+      recorded: false,
+    })
+    expect(bodyIds()).toEqual([idA, idB, idC])
+    expect(orderIds()).toEqual([idA, idB, idC])
+
+    // FR-SECTION-114: moving one block edits list:display-order with one delete
+    // and one insert rather than rewriting the whole list.
+    const listDeltas: Array<Array<{ delete?: number; insert?: unknown }>> = []
+    roots.order.observe((event) => {
+      listDeltas.push(
+        event.delta as Array<{ delete?: number; insert?: unknown }>,
+      )
+    })
+
+    const movedDown = movePageBlocks([idA], 1)
+    expect(movedDown).toEqual({
+      status: 'moved',
+      ids: [idA],
+      recorded: true,
+    })
+    expect(bodyIds()).toEqual([idB, idA, idC])
+    expect(orderIds()).toEqual([idB, idA, idC])
+    expect(listDeltas).toHaveLength(1)
+    expect(
+      listDeltas[0]?.filter((part) => typeof part.delete === 'number'),
+    ).toEqual([{ delete: 1 }])
+    expect(
+      listDeltas[0]?.filter((part) => Array.isArray(part.insert)),
+    ).toEqual([{ insert: [idA] }])
+
+    // Clamping at bottom edge leaves both roots unchanged.
+    const clampedBottom = movePageBlocks([idC], 1)
+    expect(clampedBottom).toEqual({
+      status: 'clamped',
+      ids: [idC],
+      recorded: false,
+    })
+
+    // Moving a contiguous two-block slice [idB, idA] down past idC.
+    const movedGroup = movePageBlocks([idB, idA], 1)
+    expect(movedGroup).toEqual({
+      status: 'moved',
+      ids: [idB, idA],
+      recorded: true,
+    })
+    expect(bodyIds()).toEqual([idC, idB, idA])
+    expect(orderIds()).toEqual([idC, idB, idA])
+
+    // Undo and redo each move in one step across both roots.
+    await userEvent.click(body)
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(bodyIds()).toEqual([idB, idA, idC])
+      expect(orderIds()).toEqual([idB, idA, idC])
+    })
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(bodyIds()).toEqual([idA, idB, idC])
+      expect(orderIds()).toEqual([idA, idB, idC])
+    })
+
+    await userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')
+    await waitFor(() => {
+      expect(bodyIds()).toEqual([idB, idA, idC])
+      expect(orderIds()).toEqual([idB, idA, idC])
+    })
+
+    await userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')
+    await waitFor(() => {
+      expect(bodyIds()).toEqual([idC, idB, idA])
+      expect(orderIds()).toEqual([idC, idB, idA])
+    })
   })
 })

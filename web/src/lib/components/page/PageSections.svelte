@@ -361,6 +361,12 @@
     ) => void
     /** Add one part of the cut in progress to the next undo. */
     registerPageCutUndo: (undo: () => void) => void
+    /** FR-SECTION-153: notified after keyboard block movement completes. */
+    onMovePageBlocks?: (
+      ids: readonly string[],
+      direction: -1 | 1,
+      recorded: boolean,
+    ) => void
     onRemoveBlockEnd: (id: PageSectionKey) => void
     saveHeadingSection: (id: string, value: string) => void
     saveSection: (id: string, html: string) => void
@@ -513,6 +519,7 @@
     removeChecklistItem,
     cutChecklistSelection,
     registerPageCutUndo,
+    onMovePageBlocks,
     onRemoveBlockEnd,
     saveHeadingSection,
     saveSection,
@@ -562,6 +569,8 @@
   const caretNav = createPageBlockCaretNav({
     getBridgeElement: () => selectionBridgeElement,
     isPageCanWrite: () => pageCanWrite,
+    isPageReorderMode: () => pageReorderMode,
+    isBridgeActive: () => bridge.isActive(),
     getPageSections: () => pageSections,
     getFlowSelectionHandles: () => flowSelectionHandles,
     focusAdjacentPageSection: (id, direction, options) =>
@@ -574,6 +583,8 @@
     removeEmptyTextSection: (id) => removeEmptyTextSection(id),
     onRemoveBlockEnd: (id) => onRemoveBlockEnd(id),
     registerPageCutUndo: (undo) => registerPageCutUndo(undo),
+    onMovePageBlocks: (ids, direction, recorded) =>
+      onMovePageBlocks?.(ids, direction, recorded),
   })
 
   const bridge = createPageSelectionBridge({
@@ -1171,6 +1182,7 @@
   ondropcapture={fileDrop.noteFileDrop}
 />
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="page-selection-bridge"
   bind:this={selectionBridgeElement}
@@ -1180,6 +1192,7 @@
   onmousedowncapture={bridge.activate}
   onpointermovecapture={bridge.extend}
   onbeforeinputcapture={bridge.protectBridgedSelection}
+  onkeydown={caretNav.movePageBlockKeydown}
 >
   {#if usePageRoot && pageFlowInputs.length > 0}
     {#if awaitCollaboration && !pageBodyCollaboration}

@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-09)
+Status: implemented (2026-12-11)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -476,6 +476,30 @@ caret back, wherever it was (DR-0085).
   it is already visible in that region and without scrolling the page downward
   when moving upward (or upward when moving downward) into an already visible
   target.
+
+### Moving blocks with the keyboard
+
+- **FR-SECTION-153** When a writer presses `Alt+ArrowUp` or `Alt+ArrowDown`
+  (without `Shift`, `Control`, or `Meta`, and with no dialog, menu, picker,
+  inline cell editor, or entered/expanded canvas active) while focus or the
+  caret is on a page block—a text or heading block (including a selection
+  spanning contiguous blocks), an opaque block's before/after caret, a focused
+  image, a link block, an outer-focused canvas, a view block, a placeholder
+  block, or a non-row control of a checklist or table block—the system shall
+  move that block (or the contiguous selected blocks) one position up or down
+  among the page's blocks in both the page body and the block order list
+  (`FR-SECTION-114`), shall keep keyboard focus and any caret or text
+  selection on the moved block(s) while revealing them below the top bar
+  (`FR-SECTION-152`), shall prevent browser default handling even at the first
+  or last block of the page, and shall record the move as one undoable and
+  redoable step of the page's history (`FR-SECTION-011`).
+- **FR-SECTION-154** When a writer presses `Alt+ArrowUp` or `Alt+ArrowDown`
+  inside a writable checklist entry row (`FR-CHECK-094`), a writable checklist
+  draft row, a writable table cell or row reorder grip (`FR-TABLE-024`), an
+  inline table cell editor, an entered or expanded canvas (`FR-SECTION-144`,
+  `FR-CANVAS-225`), or a block object inside a canvas, or when a reader
+  presses `Alt+ArrowUp` or `Alt+ArrowDown` on a read-only page, the system
+  shall not move the enclosing page block.
 
 ### Contents panel
 
@@ -1689,3 +1713,18 @@ block's text and labels as `FR-SECTION-124` says.
   `ArrowDown` (`focusNavigation.ts`, `caretScroll.ts`, `pageSectionFocus.ts`,
   `arrowTrail.ts`, `readOnlyCaret.ts`, `pageHeaderFocus.ts`, `flowSync.ts`,
   `RichTextEditor.svelte`, `shell.css`, `page-blocks.css`).
+- `FR-SECTION-153`, `FR-SECTION-154` — `PageSections.structure.browser.test.ts`
+  and `RichTextEditor.roots.collab.test.ts` move text blocks, heading blocks,
+  contiguous multi-block selections, opaque blocks via block-start/block-end
+  carets, images, link blocks, outer-focused canvases, views, and checklist/table
+  non-row controls up and down with `Alt+ArrowUp` and `Alt+ArrowDown`, assert
+  both `text:body` and `list:display-order` update with focus, caret offset,
+  whole-block image selection, and undo/redo preserved, assert clamping at the
+  top and bottom edges prevents browser default handling without pushing an
+  undo step, and assert writable checklist rows, checklist draft rows, writable
+  table cells/row grips, entered canvases, canvas-embedded blocks, and read-only
+  pages do not move the enclosing page block (`flowSync.ts`,
+  `pageBlockCaretNav.ts`, `PageSections.svelte`, `canvasKeyboard.ts`);
+  `CanvasBlock.test.ts` verifies `Alt+ArrowUp` / `Alt+ArrowDown` on an
+  outer-focused canvas does not call `onExit` and on an entered canvas does not
+  pan or nudge. Verified in the running app.

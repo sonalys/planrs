@@ -1281,4 +1281,365 @@ describe('ChecklistBlock', () => {
     })
     expect(document.querySelector('.checklist')).toHaveClass('is-dragging')
   })
+
+  // FR-CHECK-103
+  it('indents and outdents writable rows with Alt+ArrowRight and Alt+ArrowLeft from label, checkbox, or action button', async () => {
+    const first = item({ loaded: true, label: 'Parent task', index: 0, indent: 0 })
+    const second = item({
+      loaded: true,
+      label: 'Child task',
+      index: 1,
+      indent: 1,
+    })
+    const { onIndent } = setup({ items: [first, second] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(2)
+    })
+    const labels = document.querySelectorAll<HTMLElement>(
+      '.check-row .rich-text-content',
+    )
+    const checkboxes = screen.getAllByRole('checkbox')
+    const removeButtons = screen.getAllByRole('button', {
+      name: 'Remove checklist item',
+    })
+    const secondLabel = labels[1]
+    const secondCheckbox = checkboxes[1]
+    const secondRemove = removeButtons[1]
+    if (!secondLabel || !secondCheckbox || !secondRemove) {
+      throw new Error('expected second row controls')
+    }
+
+    // Outdent from the label editor.
+    const outdent = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    secondLabel.dispatchEvent(outdent)
+    expect(outdent.defaultPrevented).toBe(true)
+    expect(onIndent).toHaveBeenLastCalledWith(second, -1)
+
+    // Re-indent from the checkbox (unlike Tab which skips checkboxes, FR-CHECK-036).
+    const indentFromCheckbox = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    secondCheckbox.dispatchEvent(indentFromCheckbox)
+    expect(indentFromCheckbox.defaultPrevented).toBe(true)
+    expect(onIndent).toHaveBeenLastCalledWith(second, 1)
+
+    // Outdent from a row action button.
+    const outdentFromButton = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    secondRemove.dispatchEvent(outdentFromButton)
+    expect(outdentFromButton.defaultPrevented).toBe(true)
+    expect(onIndent).toHaveBeenLastCalledWith(second, -1)
+    expect(onIndent).toHaveBeenCalledTimes(3)
+
+    // Extra modifiers (Shift/Ctrl/Meta) do not trigger checklist indent.
+    for (const extra of [
+      { shiftKey: true },
+      { ctrlKey: true },
+      { metaKey: true },
+    ]) {
+      const ignored = new KeyboardEvent('keydown', {
+        key: 'ArrowRight',
+        altKey: true,
+        ...extra,
+        bubbles: true,
+        cancelable: true,
+      })
+      secondLabel.dispatchEvent(ignored)
+      expect(ignored.defaultPrevented).toBe(false)
+    }
+    expect(onIndent).toHaveBeenCalledTimes(3)
+  })
+
+  // FR-CHECK-103
+  it('suppresses default browser navigation at indent boundaries and handles rapid Alt+Arrow presses', async () => {
+    const first = item({ loaded: true, label: 'First', index: 0, indent: 0 })
+    const second = item({ loaded: true, label: 'Second', index: 1, indent: 1 })
+    const third = item({ loaded: true, label: 'Third', index: 2, indent: 2 })
+    const { onIndent } = setup({ items: [first, second, third] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(3)
+    })
+    const labels = document.querySelectorAll<HTMLElement>(
+      '.check-row .rich-text-content',
+    )
+    const firstLabel = labels[0]
+    const thirdLabel = labels[2]
+    if (!firstLabel || !thirdLabel) throw new Error('expected labels')
+
+    // At indent 0 and first item: neither outdent nor indent applies, but both
+    // still preventDefault() so Alt+Left/Right never triggers browser Back/Forward.
+    const clampLeft = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    firstLabel.dispatchEvent(clampLeft)
+    expect(clampLeft.defaultPrevented).toBe(true)
+
+    const clampRight = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    firstLabel.dispatchEvent(clampRight)
+    expect(clampRight.defaultPrevented).toBe(true)
+    expect(onIndent).not.toHaveBeenCalled()
+
+    // Rapid consecutive Alt+ArrowLeft before props refresh outdents twice, then clamps.
+    for (let press = 0; press < 3; press += 1) {
+      const ev = new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      thirdLabel.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(true)
+    }
+    expect(onIndent).toHaveBeenCalledTimes(2)
+    expect(onIndent).toHaveBeenNthCalledWith(1, third, -1)
+    expect(onIndent).toHaveBeenNthCalledWith(2, third, -1)
+  })
+
+  // FR-CHECK-103
+  it('indents and outdents a new-entry draft with Alt+ArrowRight and Alt+ArrowLeft', async () => {
+    const first = item({ loaded: true, label: 'Anchor', index: 0, indent: 0 })
+    const { onDraftIndent } = setup({
+      items: [first],
+      draft: {
+        key: 'draft:alt-indent',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: first.targetId,
+        sectionId: 'section-one',
+      },
+    })
+    const draftEditor = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '.checklist-draft .rich-text-content',
+      )
+      if (!el) throw new Error('draft editor missing')
+      return el
+    })
+
+    // Clamped at indent 0: still prevents default browser Back.
+    const clamped = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    draftEditor.dispatchEvent(clamped)
+    expect(clamped.defaultPrevented).toBe(true)
+    expect(onDraftIndent).not.toHaveBeenCalled()
+
+    const indent = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    draftEditor.dispatchEvent(indent)
+    expect(indent.defaultPrevented).toBe(true)
+    expect(onDraftIndent).toHaveBeenCalledWith(1)
+  })
+
+  // FR-CHECK-103, FR-CHECK-046, FR-CHECK-074
+  it('ignores Alt+ArrowLeft/Right on read-only rows, views, and foreign placeholder rows', async () => {
+    // Non-reorderable view
+    const view = setup({
+      items: [
+        item({ loaded: true, label: 'One', index: 0, indent: 0 }),
+        item({ loaded: true, label: 'Two', index: 1, indent: 1 }),
+      ],
+      reorderable: false,
+    })
+    const viewRows = document.querySelectorAll<HTMLElement>('.check-row')
+    const viewEvent = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    viewRows[1]?.dispatchEvent(viewEvent)
+    expect(view.onIndent).not.toHaveBeenCalled()
+    expect(viewEvent.defaultPrevented).toBe(false)
+    cleanup()
+
+    // Read-only item
+    const ro = setup({
+      items: [
+        item({ loaded: true, label: 'One', index: 0, indent: 0 }),
+        item({ loaded: true, label: 'Two', index: 1, indent: 1 }),
+      ],
+      itemCanWrite: false,
+    })
+    const roRows = document.querySelectorAll<HTMLElement>('.check-row')
+    roRows[1]?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    expect(ro.onIndent).not.toHaveBeenCalled()
+    cleanup()
+
+    // Foreign placeholder row
+    const foreign = setup({
+      items: [
+        item({ loaded: true, label: 'One', index: 0, indent: 0 }),
+        item({
+          loaded: true,
+          label: '',
+          index: 1,
+          indent: 0,
+          foreign: { type: 'gadget' },
+        }),
+      ],
+    })
+    const foreignRow = document.querySelector<HTMLElement>(
+      '.check-row-placeholder',
+    )
+    expect(foreignRow).not.toBeNull()
+    foreignRow?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowRight',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    expect(foreign.onIndent).not.toHaveBeenCalled()
+  })
+
+  // FR-CHECK-103
+  it('indents and outdents a parent with its indented subtree via Alt+ArrowRight and Alt+ArrowLeft', async () => {
+    const anchor = item({ loaded: true, label: 'Anchor', index: 0, indent: 0 })
+    const parent = item({ loaded: true, label: 'Parent', index: 1, indent: 0 })
+    const child = item({ loaded: true, label: 'Child', index: 2, indent: 1 })
+    const { onIndent } = setup({ items: [anchor, parent, child] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(3)
+    })
+    const parentLabel = document.querySelectorAll<HTMLElement>(
+      '.check-row .rich-text-content',
+    )[1]
+    if (!parentLabel) throw new Error('expected parent label')
+
+    const indentEv = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    parentLabel.dispatchEvent(indentEv)
+    expect(indentEv.defaultPrevented).toBe(true)
+    expect(onIndent).toHaveBeenNthCalledWith(1, parent, 1)
+
+    // Rapid Alt+ArrowLeft outdents the parent back to 0 using pendingIndents for the subtree.
+    const outdentEv = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    parentLabel.dispatchEvent(outdentEv)
+    expect(outdentEv.defaultPrevented).toBe(true)
+    expect(onIndent).toHaveBeenNthCalledWith(2, parent, -1)
+    expect(onIndent).toHaveBeenCalledTimes(2)
+  })
+
+  // FR-CHECK-103
+  it('ignores Alt+ArrowLeft/Right during IME composition and inside inline mention or reference pickers', async () => {
+    const first = item({ loaded: true, label: 'First', index: 0, indent: 0 })
+    const second = item({ loaded: true, label: 'Second', index: 1, indent: 1 })
+    const { onIndent } = setup({ items: [first, second] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(2)
+    })
+    const secondRow = document.querySelectorAll<HTMLElement>('.check-row')[1]
+    const secondLabel = secondRow?.querySelector<HTMLElement>(
+      '.rich-text-content',
+    )
+    if (!secondRow || !secondLabel) throw new Error('expected second row')
+
+    // IME composition via isComposing
+    const composingEv = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    secondLabel.dispatchEvent(composingEv)
+    expect(composingEv.defaultPrevented).toBe(false)
+
+    // Safari IME composition via keyCode 229
+    const keyCode229Ev = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      altKey: true,
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    })
+    secondLabel.dispatchEvent(keyCode229Ev)
+    expect(keyCode229Ev.defaultPrevented).toBe(false)
+
+    // Inline mention/reference picker mounted inside the checklist row
+    const picker = document.createElement('div')
+    picker.className = 'mention-picker'
+    picker.setAttribute('role', 'dialog')
+    const search = document.createElement('input')
+    picker.append(search)
+    secondRow.append(picker)
+    try {
+      const pickerInputEv = new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      search.dispatchEvent(pickerInputEv)
+      expect(pickerInputEv.defaultPrevented).toBe(false)
+
+      // Even if focus stays in the row label while an inline picker is open inside the row
+      const labelWhilePickerOpenEv = new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      secondLabel.dispatchEvent(labelWhilePickerOpenEv)
+      expect(labelWhilePickerOpenEv.defaultPrevented).toBe(false)
+    } finally {
+      picker.remove()
+    }
+
+    expect(onIndent).not.toHaveBeenCalled()
+  })
 })

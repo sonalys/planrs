@@ -14,12 +14,14 @@ import {
   addPageBlocks,
   insertPageBlock,
   insertPageBlocks,
+  movePageBlocksAfter,
   type NewPageBlock,
   pageBlockIndex,
   pageBlockRoots,
   removePageBlock,
   repairPageBlocks,
   setPageBlock,
+  shownPageBlocks,
 } from '@/lib/collab/pageBlocks'
 import { newSectionId } from '@/lib/models/ids'
 import {
@@ -43,6 +45,7 @@ import {
 } from './editorCollaboration'
 import { caretInsertPlace } from './imageDropPreview'
 import { isPlainEnter, isRichTextEmpty } from './richText'
+import type { MovePageBlocksResult } from './richTextSelection'
 import { SECTION_NODE, WIDGET_NODE } from './storedNames'
 import {
   deleteTextAcrossSections,
@@ -613,6 +616,10 @@ export interface FlowSyncController {
     inside?: readonly NewPageBlock[],
   ) => { replaced: boolean } | null
   writePageBlockValue: (id: string, block: object) => boolean
+  movePageBlocks: (
+    ids: readonly string[] | null,
+    direction: -1 | 1,
+  ) => MovePageBlocksResult
   focusBlockEndBefore: (view: EditorView, backspace: boolean) => boolean
   focusBlockStartAfter: (view: EditorView, del?: boolean) => boolean
   moveAcrossFlowSection: (view: EditorView, direction: -1 | 1) => boolean
@@ -1195,6 +1202,223 @@ export function createFlowSyncController(
   }
 
   /**
+   * Top-level page block ids covered by `selection` in `doc` (the single block
+   * under a collapsed caret, or every block overlapped by a range selection).
+   */
+  function selectedSectionIds(
+    doc: ProseMirrorNode,
+    selection: Selection,
+  ): string[] {
+    if (selection.empty) {
+      const id = sectionIdAt(doc, selection.from)
+      return id ? [id] : []
+    }
+    const ids: string[] = []
+    doc.forEach((child, offset) => {
+      if (
+        child.type.name !== SECTION_NODE &&
+        child.type.name !== WIDGET_NODE
+      ) {
+        return
+      }
+      const end = offset + child.nodeSize
+      if (offset < selection.to && end > selection.from) {
+        const id = String(child.attrs.id ?? '')
+        if (id) ids.push(id)
+      }
+    })
+    return ids
+  }
+
+  /**
+   * FR-SECTION-153, FR-SECTION-114, DR-0026: move contiguous page blocks one
+   * step up or down in both `text:body` and `list:display-order` as one undo
+   * step, preserving DOM focus on opaque blocks and caret/selection offsets
+   * inside text or heading blocks.
+   */
+  function movePageBlocks(
+    ids: readonly string[] | null,
+    direction: -1 | 1,
+  ): MovePageBlocksResult {
+    const editor = host.getEditor()
+    if (
+      !host.isFlowMode() ||
+      !editor ||
+      host.isReadOnly() ||
+      !editor.view.editable ||
+      host.isSchemaBlocked()
+    ) {
+      return { status: 'unavailable', ids: [], recorded: false }
+    }
+    const { view } = editor
+    const { doc, selection } = view.state
+    const targetIds = ids ? [...ids] : selectedSectionIds(doc, selection)
+    if (targetIds.length === 0) {
+      return { status: 'unavailable', ids: [], recorded: false }
+    }
+    const children: Array<{
+      id: string
+      node: ProseMirrorNode
+      from: number
+      to: number
+    }> = []
+    doc.forEach((node, offset) => {
+      if (node.type.name !== SECTION_NODE && node.type.name !== WIDGET_NODE) {
+        return
+      }
+      children.push({
+        id: String(node.attrs.id ?? ''),
+        node,
+        from: offset,
+        to: offset + node.nodeSize,
+      })
+    })
+    const startIndex = children.findIndex((entry) => entry.id === targetIds[0])
+    if (startIndex < 0 || startIndex + targetIds.length > children.length) {
+      return { status: 'unavailable', ids: targetIds, recorded: false }
+    }
+    for (let index = 0; index < targetIds.length; index += 1) {
+      if (children[startIndex + index]?.id !== targetIds[index]) {
+        return { status: 'unavailable', ids: targetIds, recorded: false }
+      }
+    }
+    const endIndex = startIndex + targetIds.length - 1
+    if (
+      (direction < 0 && startIndex === 0) ||
+      (direction > 0 && endIndex === children.length - 1)
+    ) {
+      return { status: 'clamped', ids: targetIds, recorded: false }
+    }
+    const firstMoved = children[startIndex]
+    const lastMoved = children[endIndex]
+    const neighbor = children[direction < 0 ? startIndex - 1 : endIndex + 1]
+    if (!firstMoved || !lastMoved || !neighbor) {
+      return { status: 'unavailable', ids: targetIds, recorded: false }
+    }
+    const movedFrom = firstMoved.from
+    const movedTo = lastMoved.to
+    const selectionInMoved =
+      selection.from >= movedFrom && selection.to <= movedTo
+    const shift =
+      direction < 0 ? -neighbor.node.nodeSize : neighbor.node.nodeSize
+    // Move the single moved flowSection itself when crossing an opaque widget
+    // so the widget stays mounted without flicker; otherwise move the neighbor
+    // around the moved block(s) so the focused block's DOM node never detaches
+    // and keeps focus synchronously across move, undo, and redo.
+    const moveSelf =
+      targetIds.length === 1 &&
+      firstMoved.node.type.name === SECTION_NODE &&
+      neighbor.node.type.name === WIDGET_NODE
+    const transaction = view.state.tr.setMeta(flowStructureUpdate, true)
+    if (moveSelf) {
+      if (direction < 0) {
+        transaction.delete(movedFrom, movedTo)
+        transaction.insert(neighbor.from, firstMoved.node)
+      } else {
+        transaction.insert(neighbor.to, firstMoved.node)
+        transaction.delete(movedFrom, movedTo)
+      }
+    } else if (direction < 0) {
+      transaction.insert(movedTo, neighbor.node)
+      transaction.delete(neighbor.from, neighbor.to)
+    } else {
+      transaction.delete(neighbor.from, neighbor.to)
+      transaction.insert(movedFrom, neighbor.node)
+    }
+    if (selectionInMoved) {
+      if (selection instanceof NodeSelection) {
+        try {
+          transaction.setSelection(
+            NodeSelection.create(transaction.doc, selection.from + shift),
+          )
+        } catch {
+          // Keep ProseMirror's mapped selection if rebuilding fails.
+        }
+      } else {
+        const nextAnchor = selection.anchor + shift
+        const nextHead = selection.head + shift
+        const from = Math.min(nextAnchor, nextHead)
+        const to = Math.max(nextAnchor, nextHead)
+        if (
+          from >= 0 &&
+          to <= transaction.doc.content.size &&
+          transaction.doc.resolve(from).parent.inlineContent &&
+          transaction.doc.resolve(to).parent.inlineContent
+        ) {
+          transaction.setSelection(
+            TextSelection.create(transaction.doc, nextAnchor, nextHead),
+          )
+        }
+      }
+    }
+    const revealMovedCaret = (): void => {
+      if (!selectionInMoved || !view.hasFocus()) return
+      try {
+        const head = view.state.selection.head
+        const domNode = view.domAtPos(head).node
+        const anchor =
+          domNode instanceof Element
+            ? domNode
+            : (domNode.parentElement ?? view.dom)
+        revealRectInView(anchor, view.coordsAtPos(head), direction)
+      } catch {
+        revealCaretInView(view.dom, direction)
+      }
+    }
+    const page = pageStructureHistory()
+    if (page) {
+      host.clearCommandUndo()
+      coveredSectionsUndo = null
+      page.manager.stopCapturing()
+      host.setSyncing(true)
+      try {
+        view.dispatch(transaction)
+      } finally {
+        host.setSyncing(false)
+      }
+      lastFlowSignature = JSON.stringify(currentFlowSections())
+      page.doc.transact(() => {
+        const roots = pageBlockRoots(page.doc)
+        if (direction > 0) {
+          movePageBlocksAfter(roots, targetIds, neighbor.id)
+        } else {
+          const blocks = shownPageBlocks(roots)
+          const neighborIndex = blocks.findIndex(
+            (block) => block.id === neighbor.id,
+          )
+          if (neighborIndex >= 0) {
+            const beforeNeighbor =
+              neighborIndex > 0 ? (blocks[neighborIndex - 1]?.id ?? null) : null
+            movePageBlocksAfter(roots, targetIds, beforeNeighbor)
+          }
+        }
+        repairPageBlocks(roots)
+      }, ySyncPluginKey)
+      page.manager.stopCapturing()
+      host.trackHistory(editor)
+      revealMovedCaret()
+      return { status: 'moved', ids: targetIds, recorded: true }
+    }
+    // Never write a Y-bound body fragment without the page structure history
+    // (e.g. during a brief reconnect window), or text:body and
+    // list:display-order would diverge.
+    if (editorIsYBound(editor)) {
+      return { status: 'unavailable', ids: [], recorded: false }
+    }
+    host.clearCommandUndo()
+    coveredSectionsUndo = null
+    host.setSyncing(true)
+    try {
+      view.dispatch(transaction)
+    } finally {
+      host.setSyncing(false)
+    }
+    lastFlowSignature = JSON.stringify(currentFlowSections())
+    revealMovedCaret()
+    return { status: 'moved', ids: targetIds, recorded: false }
+  }
+
+  /**
    * FR-SECTION-026: from the start of a text or heading section that follows
    * an opaque block, step onto the caret target after that block, where
    * Backspace removes it. An empty text section is left to its own Backspace
@@ -1729,6 +1953,7 @@ export function createFlowSyncController(
     cutPageRange,
     insertPageSections,
     writePageBlockValue,
+    movePageBlocks,
     focusBlockEndBefore,
     focusBlockStartAfter,
     moveAcrossFlowSection,

@@ -107,6 +107,95 @@ describe('ChecklistBlock row focus', () => {
 
     expect(getComputedStyle(row).outlineStyle).toBe('none')
   })
+
+  // FR-CHECK-103
+  it('indents and outdents with Alt+ArrowRight and Alt+ArrowLeft while keeping label focus and preventing browser navigation at indent 0', async () => {
+    const items = [
+      item('first checklist row', 'checklist:a'),
+      item('second checklist row', 'checklist:b'),
+    ]
+    const onIndent = vi.fn((target: ChecklistItemState, direction: -1 | 1) => {
+      const entry = items.find((candidate) => candidate.key === target.key)
+      if (!entry) return
+      entry.indent = Math.max(0, entry.indent + direction)
+    })
+    const result = render(ChecklistBlock, {
+      items,
+      draft: null,
+      supported: true,
+      labelName: 'Checklist item',
+      dragKey: null,
+      drop: null,
+      dropActive: false,
+      canWriteSource: () => true,
+      itemCanWrite: () => true,
+      collaborationFor: checklistDocument(items).collaborationFor,
+      remoteSelections: {},
+      linkOptions: [],
+      currentUser: null,
+      users: [],
+      referenceValues: {},
+      resolveReferenceValue: async () => '',
+      resolveReferencePropertyValue: async () => '',
+      openDocumentReference: vi.fn(),
+      openUser: vi.fn(),
+      loadReferenceTarget: async () => ({ properties: [], sections: [] }),
+      onToggle: vi.fn(),
+      onIndent,
+      onRemove: vi.fn(),
+      onEnterItem: vi.fn(),
+      onDraftEnter: vi.fn(),
+      onDraftLabel: vi.fn(),
+      onDraftBlur: vi.fn(),
+      onDraftNavigate: vi.fn(),
+      onDraftIndent: vi.fn(),
+      onReferencesChange: vi.fn(),
+      onPasteEntries: vi.fn(),
+      onFocusAdjacent: vi.fn(),
+      onDragStart: vi.fn(),
+      onDragEnd: vi.fn(),
+      onSlotDragOver: vi.fn(),
+      onSlotDrop: vi.fn(),
+      onReorderKeydown: vi.fn(),
+    })
+
+    const editors = () => [
+      ...result.container.querySelectorAll<HTMLElement>(
+        '.check-row .rich-text-content',
+      ),
+    ]
+    await waitFor(() => expect(editors()).toHaveLength(2))
+    const second = editors()[1]
+    if (!second) throw new Error('missing second editor')
+    await userEvent.click(second)
+    expect(second.contains(document.activeElement)).toBe(true)
+
+    // Alt+ArrowLeft at indent 0 prevents browser Back navigation and leaves indent unchanged.
+    const clampedEvents: KeyboardEvent[] = []
+    const recordKeydown = (event: KeyboardEvent) => clampedEvents.push(event)
+    window.addEventListener('keydown', recordKeydown)
+    try {
+      await userEvent.keyboard('{Alt>}{ArrowLeft}{/Alt}')
+      expect(onIndent).not.toHaveBeenCalled()
+      expect(second.contains(document.activeElement)).toBe(true)
+      // Stopped at the checklist before bubbling to window.
+      expect(
+        clampedEvents.filter((event) => event.key === 'ArrowLeft'),
+      ).toHaveLength(0)
+
+      await userEvent.keyboard('{Alt>}{ArrowRight}{/Alt}')
+      expect(onIndent).toHaveBeenCalledWith(items[1], 1)
+      expect(items[1]?.indent).toBe(1)
+      expect(second.contains(document.activeElement)).toBe(true)
+
+      await userEvent.keyboard('{Alt>}{ArrowLeft}{/Alt}')
+      expect(onIndent).toHaveBeenCalledWith(items[1], -1)
+      expect(items[1]?.indent).toBe(0)
+      expect(second.contains(document.activeElement)).toBe(true)
+    } finally {
+      window.removeEventListener('keydown', recordKeydown)
+    }
+  })
 })
 
 /*
