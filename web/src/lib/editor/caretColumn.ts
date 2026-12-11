@@ -150,7 +150,7 @@ export function leafPoint(
 }
 
 /** Bounding rect of the inline character or element immediately after `(node, offset)`. */
-function nextInlineRect(node: Node, offset: number): DOMRect | null {
+export function nextInlineRect(node: Node, offset: number): DOMRect | null {
   if (node.nodeType === Node.TEXT_NODE) {
     const text = node as Text
     if (offset < text.length) {

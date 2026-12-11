@@ -852,7 +852,9 @@
       if (
         hasBlockCarets(next) &&
         next &&
-        (direction > 0 ? focusBlockStart(next.id) : focusBlockEnd(next.id))
+        (direction > 0
+          ? focusBlockStart(next.id, 1)
+          : focusBlockEnd(next.id, -1))
       ) {
         return
       }

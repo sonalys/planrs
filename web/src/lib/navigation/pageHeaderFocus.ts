@@ -1,3 +1,4 @@
+import { revealCaretInView } from './caretScroll'
 import { focusSectionTarget } from './focusNavigation'
 
 /**
@@ -50,7 +51,7 @@ export function focusPageHeaderStop(
     return
   }
   stop.focus({ preventScroll: true })
-  stop.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  revealCaretInView(stop, direction)
 }
 
 /**

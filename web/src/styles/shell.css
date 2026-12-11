@@ -41,11 +41,15 @@
   grid-column: 2;
   grid-row: 1;
   padding-top: 44px;
+  scroll-padding-top: 52px;
+  scroll-padding-bottom: 16px;
 }
 
 .app-shell.auth-mode > .main {
   grid-column: 1;
   padding-top: 0;
+  scroll-padding-top: 0;
+  scroll-padding-bottom: 0;
 }
 
 /* FR-NAV-006: while a block, checklist entry, or table row is dragged, the

@@ -116,13 +116,15 @@ export function moveViewTableCellFocus(
     .pageSection
   const next = adjacentTableCell(config, rowRef, column.id, direction)
   if (next) {
-    focusTableCell(next.rowRef, next.columnId, sectionId)
+    const scrollDirection =
+      direction === 'up' ? -1 : direction === 'down' ? 1 : 0
+    focusTableCell(next.rowRef, next.columnId, sectionId, scrollDirection)
     return
   }
   if (!sectionId) return
   if (direction === 'up') focusAdjacentPageSection(sectionId, -1)
   else if (direction === 'down' && !focusAdjacentPageSection(sectionId, 1)) {
-    focusBlockEnd(sectionId)
+    focusBlockEnd(sectionId, 1)
   }
 }
 

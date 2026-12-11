@@ -398,7 +398,7 @@
         blocksOnly: sideways,
         columnX: null,
       })}
-    onblockend={() => focusBlockEnd(section.id)}
+    onblockend={() => focusBlockEnd(section.id, 1)}
   />
 {/snippet}
 {#snippet viewCanvasBlock(
@@ -424,7 +424,7 @@
         blocksOnly: sideways,
         columnX: null,
       })}
-    onblockend={() => focusBlockEnd(section.id)}
+    onblockend={() => focusBlockEnd(section.id, 1)}
   />
 {/snippet}
 

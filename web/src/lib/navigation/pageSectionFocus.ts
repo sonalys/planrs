@@ -1,11 +1,11 @@
 import type { PageSectionEntry } from '@/lib/models/types'
 import { caretColumnX } from '@/lib/editor/caretColumn'
+import { revealCaretInView } from './caretScroll'
 import {
   BLOCK_FIELD_SELECTOR,
   focusBlockEnd,
   focusBlockStart,
   focusSectionTarget,
-  scrollToTarget,
 } from './focusNavigation'
 
 /** Whether an arrow move stepped across lines (Up/Down) or characters (Left/Right). */
@@ -67,7 +67,6 @@ export function focusAdjacentPageSection(
     ? wrapper.closest<HTMLElement>('[data-flow-editor]')
     : null
   if (flowEditor) {
-    scrollToTarget(wrapper)
     flowEditor.dispatchEvent(
       new CustomEvent('planrs-focus-section', {
         bubbles: true,
@@ -93,11 +92,10 @@ export function focusAdjacentPageSection(
       `[data-block-end="${CSS.escape(next.id)}"]`,
     )
     if (!end) return false
-    scrollToTarget(wrapper)
-    end.focus()
+    end.focus({ preventScroll: true })
+    revealCaretInView(end, direction)
     return true
   }
-  scrollToTarget(wrapper)
   focusSectionTarget(target, direction, columnX)
   return true
 }
@@ -186,7 +184,9 @@ export function focusAdjacentChecklistEntry(
   if (!target) {
     if (axis === 'character') {
       if (
-        direction < 0 ? focusBlockStart(sectionId) : focusBlockEnd(sectionId)
+        direction < 0
+          ? focusBlockStart(sectionId, -1)
+          : focusBlockEnd(sectionId, 1)
       ) {
         return
       }
@@ -199,7 +199,7 @@ export function focusAdjacentChecklistEntry(
     if (focusAdjacentPageSection(sections, sectionId, direction)) return
     // FR-SECTION-029: an arrow key never adds a block. Past the last block
     // the caret stops after it, where Enter starts a new line.
-    if (direction > 0) focusBlockEnd(sectionId)
+    if (direction > 0) focusBlockEnd(sectionId, 1)
     return
   }
   const editor = checklistLabelEditor(sectionId, target.targetId)
@@ -212,6 +212,5 @@ export function focusAdjacentChecklistEntry(
     })
     return
   }
-  scrollToTarget(editor)
   focusSectionTarget(editor, direction, columnX)
 }

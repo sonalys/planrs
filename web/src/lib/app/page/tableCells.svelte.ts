@@ -309,7 +309,12 @@ export function handleTableCellEditorKeydown(
   if (!next) return
   event.preventDefault()
   if (!commitTableCellEditor()) return
-  focusTableCell(next.rowRef, next.columnId, targetSectionId ?? undefined)
+  focusTableCell(
+    next.rowRef,
+    next.columnId,
+    targetSectionId ?? undefined,
+    event.shiftKey ? -1 : 1,
+  )
 }
 
 export function focusAdjacentTableCell(
@@ -334,10 +339,17 @@ function moveTableCellFocus(
     ? blockTableConfig(targetSectionId)
     : tableDataState.tableConfig
   const next = adjacentTableCell(config, rowRef, column.id, direction)
+  const scrollDirection =
+    direction === 'up' ? -1 : direction === 'down' ? 1 : 0
   if (next) {
     // The same table can also be shown by a view elsewhere on the page; stay
     // in the table the key was pressed in.
-    focusTableCell(next.rowRef, next.columnId, targetSectionId)
+    focusTableCell(
+      next.rowRef,
+      next.columnId,
+      targetSectionId,
+      scrollDirection,
+    )
     return
   }
   if (direction === 'up') {
@@ -345,7 +357,7 @@ function moveTableCellFocus(
     // a reader's header is no control, so the key leaves the block.
     if (
       accessState.pageCanWrite &&
-      focusTableColumnHeader(column.id, targetSectionId)
+      focusTableColumnHeader(column.id, targetSectionId, -1)
     ) {
       return
     }
@@ -360,7 +372,7 @@ function moveTableCellFocus(
     // FR-SECTION-029: arrows never add a row or a block. Past the last row
     // the caret moves to the next block, or stops after the table.
     if (targetSectionId && !focusAdjacentPageSection(targetSectionId, 1)) {
-      focusBlockEnd(targetSectionId)
+      focusBlockEnd(targetSectionId, 1)
     }
   }
 }

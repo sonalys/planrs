@@ -1,4 +1,5 @@
 import { leafPoint } from '@/lib/editor/caretColumn'
+import { revealCaretInView, type ScrollDirection } from './caretScroll'
 import type { ArrowAxis } from './pageSectionFocus'
 
 /*
@@ -83,18 +84,22 @@ export function moveReadOnlyCaret(
   const step = STEPS[event.key]
   if (!step) return false
   event.preventDefault()
+  const scrollDirection: ScrollDirection =
+    step.axis === 'character' ? 0 : step.leave === 'previous' ? -1 : 1
   const selection = window.getSelection()
   const node = selection?.focusNode ?? null
   if (!selection || !node || !field.contains(node)) {
     // The field has focus without a caret (a press, or Tab): the key puts the
     // caret at the side it moves away from, as a first press into text does.
     placeReadOnlyCaret(field, step.direction === 'forward' ? 'start' : 'end')
+    revealCaretInView(field, scrollDirection)
     return true
   }
   if (!selection.isCollapsed) {
     // As in editable text, an arrow ends a selection at the side it names.
     if (step.direction === 'backward') selection.collapseToStart()
     else selection.collapseToEnd()
+    revealCaretInView(field, scrollDirection)
     return true
   }
   const offset = selection.focusOffset
@@ -109,6 +114,10 @@ export function moveReadOnlyCaret(
   if (!moved || stayed || !field.contains(moved)) {
     selection.collapse(node, offset)
     leave(step.leave, step.axis)
+  } else {
+    // FR-SECTION-152: the browser does not auto-scroll Selection.modify inside
+    // a non-editable view; reveal the landed caret synchronously.
+    revealCaretInView(field, scrollDirection)
   }
   return true
 }
