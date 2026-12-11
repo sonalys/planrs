@@ -390,7 +390,7 @@ describe('PageSections command menu binding', () => {
     ).toBe(true)
   })
 
-  // FR-SECTION-128
+  // FR-SECTION-128, FR-SECTION-151
   it('does not apply table-block class to non-table live views', async () => {
     const id = trySectionId(
       '0190a000-0000-7000-8000-000000000620',
@@ -424,9 +424,12 @@ describe('PageSections command menu binding', () => {
     })
     expect(section.classList.contains('view-block')).toBe(true)
     expect(section.classList.contains('table-block')).toBe(false)
-    expect(
-      screen.getByRole('button', { name: /Open source page/i }),
-    ).toBeInTheDocument()
+    const remap = screen.getByRole('button', { name: 'Change view source' })
+    const openSource = screen.getByRole('button', { name: /Open source page/i })
+    expect(remap.closest('.view-block-source')).toBe(
+      openSource.closest('.view-block-source'),
+    )
+    expect(openSource.querySelector('svg')).toBeNull()
   })
 
   // FR-SECTION-132

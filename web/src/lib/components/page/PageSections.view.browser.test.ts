@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import { cdp, page, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import { floatAnchoredPanel } from '@/lib/utils/actions'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId, trySectionId } from '@/lib/models/ids'
 import type {
@@ -13,9 +14,10 @@ import type {
 /*
  * Requirements: a view presents another page's content and is read-only for
  * everyone, including a writer of the source. It exposes no reorder slots or
- * grips, and a writer of the page re-binds it to another source from a chain
- * icon in the page gutter, outside the view's content. A pasted checklist is
- * a checklist block of the page, with a list of its own, and stays editable.
+ * grips, and a writer of the page re-binds it to another source from the
+ * leading chain icon in its inline source banner (no separate left-gutter
+ * control). A pasted checklist is a checklist block of the page, with a list
+ * of its own, and stays editable.
  */
 
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000402')
@@ -261,8 +263,8 @@ describe('PageSections checklist view', () => {
     ).toBeNull()
   })
 
-  // FR-SECTION-020
-  it('keeps the source control in the gutter as a chain icon', async () => {
+  // FR-SECTION-020, FR-SECTION-151
+  it('places the remap chain icon inline in the source banner without a left-gutter chain button', async () => {
     await page.viewport(1024, 768)
     try {
       const { container } = render(PageSectionsHarness, {
@@ -270,6 +272,8 @@ describe('PageSections checklist view', () => {
         sections: [view],
         newSectionAfterKey: null,
         pageCanWrite: true,
+        checklistItems: items,
+        checklistSupported: true,
       })
 
       const button = await waitFor(() => {
@@ -280,13 +284,41 @@ describe('PageSections checklist view', () => {
         return element
       })
       const block = button.closest<HTMLElement>('.checklist-block')
-      if (!block) throw new Error('checklist block missing')
+      const content = block?.querySelector<HTMLElement>(':scope > .page-block-content')
+      const banner = button.closest<HTMLElement>('.view-block-source')
+      const openSource = banner?.querySelector<HTMLButtonElement>('.view-open-source')
+      if (!block || !content || !banner || !openSource) {
+        throw new Error('view banner missing')
+      }
 
+      expect(button.dataset.viewRemap).toBe(view.id)
       expect(button.querySelector('svg')).not.toBeNull()
       expect(button.textContent?.trim()).toBe('')
-      expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(
+      expect(openSource.querySelector('svg')).toBeNull()
+      expect(block.querySelectorAll('.view-source-link')).toHaveLength(1)
+      // Inline inside the block banner immediately before the Open source page button, never in the left gutter.
+      const btnRect = button.getBoundingClientRect()
+      const openSourceRect = openSource.getBoundingClientRect()
+      expect(btnRect.width).toBeGreaterThanOrEqual(24)
+      expect(btnRect.height).toBeGreaterThanOrEqual(24)
+      expect(openSourceRect.height).toBeGreaterThanOrEqual(24)
+      expect(btnRect.left).toBeGreaterThanOrEqual(
         block.getBoundingClientRect().left,
       )
+      expect(btnRect.right).toBeLessThanOrEqual(openSourceRect.left + 1)
+
+      // Focusing the inline banner chain button does not trigger the whole-block checklist focus outline.
+      button.focus()
+      expect(getComputedStyle(content).outlineStyle).toBe('none')
+
+      // Focusing inside the checklist body itself still draws the checklist focus outline.
+      const rowFocusTarget = (await rows(container))[0]?.querySelector<HTMLElement>(
+        '.rich-text-content',
+      )
+      if (!rowFocusTarget) throw new Error('checklist row missing')
+      rowFocusTarget.setAttribute('tabindex', '0')
+      rowFocusTarget.focus()
+      expect(getComputedStyle(content).outlineStyle).toBe('solid')
     } finally {
       await page.viewport(414, 896)
     }
@@ -336,8 +368,8 @@ describe('PageSections checklist view', () => {
     }
   })
 
-  // FR-SECTION-054
-  it('opens the source picker for the view from the gutter control', async () => {
+  // FR-SECTION-054, FR-SECTION-151
+  it('opens the source picker for the view from the inline banner chain button', async () => {
     const opened: string[] = []
     const { container } = render(PageSectionsHarness, {
       resolveView,
@@ -346,8 +378,6 @@ describe('PageSections checklist view', () => {
       pageCanWrite: true,
       onOpenViewSource: (id) => opened.push(id),
     })
-    // The harness has no page padding; give the gutter room to be pressed.
-    container.style.paddingLeft = '48px'
 
     const buttons = await waitFor(() => {
       const found = [
@@ -359,17 +389,44 @@ describe('PageSections checklist view', () => {
       return found
     })
     for (const button of buttons) {
-      // The picker anchors to the block that owns the control.
+      // The remap button lives inside the view's inline source banner.
+      expect(button.closest('.view-block-source')).not.toBeNull()
       const block = button.closest<HTMLElement>('[data-view-link]')
       expect(block?.classList.contains('view-block')).toBe(true)
+      const sectionId = button.dataset.viewRemap
+      expect(sectionId).toBe(block?.dataset.viewLink)
+
+      // floatAnchoredPanel anchored with the viewSource selector positions right
+      // beneath the inline chain button (never at the bottom of the outer section).
+      const panel = document.createElement('div')
+      panel.style.position = 'fixed'
+      panel.style.width = '220px'
+      panel.style.height = '120px'
+      document.body.append(panel)
+      const floated = floatAnchoredPanel(
+        panel,
+        `[data-view-remap="${sectionId}"], [data-view-draft="${sectionId}"]`,
+      )
+      try {
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        const btnRect = button.getBoundingClientRect()
+        const panelTop = Number.parseFloat(panel.style.top)
+        const panelLeft = Number.parseFloat(panel.style.left)
+        expect(Math.abs(panelTop - (btnRect.bottom + 6))).toBeLessThanOrEqual(2)
+        expect(Math.abs(panelLeft - btnRect.left)).toBeLessThanOrEqual(2)
+      } finally {
+        floated.destroy()
+        panel.remove()
+      }
+
       await userEvent.click(button)
     }
 
     expect(opened).toEqual([view.id, tableView.id])
   })
 
-  // FR-SECTION-054
-  it('offers no source control to a reader of the page', async () => {
+  // FR-SECTION-054, FR-SECTION-151
+  it('offers no source remap button to a reader of the page and shows a static chain icon', async () => {
     const { container } = render(PageSectionsHarness, {
       resolveView,
       sections: [view, tableView],
@@ -383,6 +440,7 @@ describe('PageSections checklist view', () => {
     expect(
       container.querySelector('[aria-label="Change view source"]'),
     ).toBeNull()
+    expect(container.querySelectorAll('.view-source-icon')).toHaveLength(2)
   })
 
   // FR-SECTION-062
@@ -491,14 +549,14 @@ describe('PageSections checklist view', () => {
     }
   })
 
-  // FR-SECTION-081, FR-SECTION-020
+  // FR-SECTION-081, FR-SECTION-020, FR-SECTION-151
   it('says in its place that its block is gone and keeps the source control', async () => {
     const gone: PageSectionEntry = {
       id: blockId('23'),
       type: 'view',
       view: { $ref: SOURCE, block: blockId('99') },
     }
-    const { container } = render(PageSectionsHarness, {
+    const { container, unmount } = render(PageSectionsHarness, {
       resolveView,
       sections: [gone],
       newSectionAfterKey: null,
@@ -518,5 +576,28 @@ describe('PageSections checklist view', () => {
     expect(
       block?.querySelector('[aria-label="Change view source"]'),
     ).not.toBeNull()
+    const staticLabel = block?.querySelector('.view-source-static')
+    expect(staticLabel).not.toBeNull()
+    expect(staticLabel?.querySelector('svg')).toBeNull()
+    unmount()
+
+    const reader = render(PageSectionsHarness, {
+      resolveView,
+      sections: [gone],
+      newSectionAfterKey: null,
+      pageCanWrite: false,
+    })
+    await waitFor(() => {
+      if (!reader.container.querySelector('.view-block-message')) {
+        throw new Error('reader message missing')
+      }
+    })
+    expect(
+      reader.container.querySelector('[aria-label="Change view source"]'),
+    ).toBeNull()
+    expect(reader.container.querySelector('.view-source-icon')).not.toBeNull()
+    expect(
+      reader.container.querySelector('.view-source-static svg'),
+    ).toBeNull()
   })
 })

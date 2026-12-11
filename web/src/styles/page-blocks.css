@@ -133,64 +133,61 @@
 /* FR-SECTION-143: focused checklist block draws its focus outline on the
    block container so individual checklist rows keep outline: none
    (FR-CHECK-009) while remaining clearly distinct from selection tinting. */
-.checklist-block > .page-block-content:focus-within:not([data-in-selection]) {
+.checklist-block > .page-block-content:not([data-in-selection]):has(.checklist:focus-within) {
   border-radius: 6px;
   outline: 2px solid var(--accent);
   outline-offset: 4px;
 }
 
-/* Re-bind a view to another source (FR-SECTION-020, FR-SECTION-128).
-   Keep a subtle resting affordance so writers can spot live view controls
-   without hovering first. */
-.view-source-link {
-  position: absolute;
-  /* Keep the action in the page gutter, never over the view's content. The
-     left gutter is empty for a view: it has no row grips. */
-  top: 2px;
-  left: calc(-1 * (var(--rail-size) + var(--rail-gap)));
-  right: auto;
-  z-index: 3;
-  display: grid;
-  place-items: center;
-  width: var(--rail-size);
-  height: var(--rail-size);
+/* FR-SECTION-128, FR-SECTION-151: inline live-view source banner shown above
+   every live view's content. For writers, the leading chain icon acts as the
+   remap button (no separate left-gutter control); the adjacent source page
+   title opens the source page. */
+.view-block-source {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 4px;
+  min-width: 0;
+  user-select: none;
+}
+
+.view-source-link,
+.view-source-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
   padding: 0;
-  border: 1px solid transparent;
+  color: var(--muted);
+}
+
+.view-source-icon {
+  inline-size: 20px;
+  min-block-size: 24px;
+}
+
+.view-source-link {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--muted);
   cursor: pointer;
-  opacity: 0.55;
+  transition: background-color 120ms ease, color 120ms ease, transform 120ms ease;
 }
 
-.view-block:hover .view-source-link,
-.view-block:focus-within .view-source-link,
-.view-source-link:focus-visible {
-  opacity: 1;
+@media (hover: hover) {
+  .view-source-link:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 
-.view-source-link:hover {
-  color: var(--text);
+.view-source-link:active {
   background: var(--hover);
-}
-
-/* Touch has no hover to reveal the control. */
-@media (hover: none), (pointer: coarse) {
-  .view-source-link {
-    opacity: 1;
-  }
-}
-
-/* FR-SECTION-128: keep the view source button inside the block bounds on narrow
-   screens (390px mobile) so it never clips past the left viewport edge. */
-@media (max-width: 560px) {
-  .view-source-link {
-    top: 2px;
-    right: 2px;
-    left: auto;
-    border-color: var(--border);
-    background: var(--page);
-  }
+  color: var(--accent);
+  transform: scale(0.95);
 }
 
 .view-source-link:focus-visible {
@@ -198,19 +195,14 @@
   outline-offset: 1px;
 }
 
-/* FR-SECTION-128: subtle resting live-view source indicator and "Open source
-   page" link shown above every live view's content. */
-.view-block-source {
-  display: flex;
-  align-items: center;
-  margin-bottom: 4px;
-  min-width: 0;
-  user-select: none;
-}
+@media (prefers-reduced-motion: reduce) {
+  .view-source-link,
+  .view-open-source {
+    transition: none;
+  }
 
-@media (max-width: 560px) {
-  .view-block-source {
-    padding-inline-end: 30px;
+  .view-source-link:active {
+    transform: none;
   }
 }
 
@@ -221,6 +213,7 @@
   gap: 4px;
   max-inline-size: 100%;
   min-inline-size: 0;
+  min-block-size: 24px;
   padding: 1px 6px 1px 4px;
   border: 0;
   border-radius: 4px;
@@ -231,8 +224,25 @@
   line-height: 1.4;
 }
 
+@media (pointer: coarse) {
+  .view-block-source {
+    gap: 4px;
+  }
+
+  .view-source-link {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+
+  .view-open-source,
+  .view-source-static {
+    min-block-size: 32px;
+  }
+}
+
 .view-open-source {
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 @media (hover: hover) {
@@ -240,6 +250,11 @@
     background: var(--hover);
     color: var(--accent);
   }
+}
+
+.view-open-source:active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .view-open-source:focus-visible {
@@ -536,7 +551,7 @@
 }
 
 @media (forced-colors: active) {
-  .checklist-block > .page-block-content:focus-within:not([data-in-selection]),
+  .checklist-block > .page-block-content:not([data-in-selection]):has(.checklist:focus-within),
   .page-block-content:not([data-in-selection]) > .block-placeholder:focus-within,
   .block-placeholder-remove:focus-visible,
   .view-source-draft:focus-visible,

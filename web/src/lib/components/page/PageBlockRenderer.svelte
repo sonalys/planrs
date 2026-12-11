@@ -394,34 +394,35 @@
   {/if}
 {/snippet}
 
-{#snippet viewSourceControl(entry: PageSectionEntry)}
-  <!-- FR-SECTION-054: a writer of the page re-binds the view to another
-       source from the page gutter; the view's own content is read-only. -->
-  {#if pageCanWrite}
-    <button
-      type="button"
-      class="view-source-link"
-      title="Change this view's source"
-      aria-label="Change view source"
-      onclick={() => openViewSourceEditor(entry.id)}
-    >
-      <Icon name="clip" size={14} />
-    </button>
-  {/if}
-{/snippet}
-
 {#snippet viewSourceBanner(
   entry: PageSectionEntry,
   target: ViewTarget | null,
 )}
-  <!-- FR-SECTION-128: subtle resting live-view indicator with a direct
-       "Open source page" link whenever the view's source is readable. -->
-  {#if entry.type === 'view' && !entry.draft && entry.view?.$ref}
-    {@const sourceId = entry.view.$ref}
-    {@const sourceBlock = entry.view.block ?? null}
+  <!-- FR-SECTION-128, FR-SECTION-151: inline live-view source banner where the
+       leading chain icon acts as the remap control for writers (static icon for
+       readers) and the adjacent source page title opens the source page. -->
+  {#if entry.type === 'view' && !entry.draft && (entry.view?.$ref || target)}
+    {@const sourceId = entry.view?.$ref ?? null}
+    {@const sourceBlock = entry.view?.block ?? null}
     {@const sourceTitle = viewSourceTitle(entry)}
     <div class="view-block-source">
-      {#if target?.status !== 'error'}
+      {#if pageCanWrite}
+        <button
+          type="button"
+          class="view-source-link"
+          data-view-remap={entry.id}
+          title="Change this view's source"
+          aria-label="Change view source"
+          onclick={() => openViewSourceEditor(entry.id)}
+        >
+          <Icon name="clip" size={12} />
+        </button>
+      {:else}
+        <span class="view-source-icon" aria-hidden="true">
+          <Icon name="clip" size={12} />
+        </span>
+      {/if}
+      {#if sourceId && target?.status !== 'error'}
         <button
           type="button"
           class="view-open-source"
@@ -429,13 +430,11 @@
           aria-label={`Open source page: ${sourceTitle}`}
           onclick={() => openDocumentReference(sourceId, sourceBlock, null)}
         >
-          <Icon name="clip" size={11} />
           <span class="view-source-label">{sourceTitle}</span>
           <span class="view-source-open-hint" aria-hidden="true">↗</span>
         </button>
       {:else}
         <span class="view-source-static">
-          <Icon name="clip" size={11} />
           <span class="view-source-label">Live view</span>
         </span>
       {/if}
@@ -596,9 +595,6 @@
         {@render blockPlaceholder(section, 'failed')}
       {/snippet}
     </svelte:boundary>
-    {#if readOnlyView}
-      {@render viewSourceControl(section)}
-    {/if}
     {@render pageSectionArrangeChrome(section.id)}
     {@render blockStartCaret(section.id)}
     {@render blockEndCaret(section.id)}
@@ -713,9 +709,6 @@
         {@render blockPlaceholder(section, 'failed')}
       {/snippet}
     </svelte:boundary>
-    {#if viewTarget}
-      {@render viewSourceControl(section)}
-    {/if}
     {@render pageSectionArrangeChrome(section.id)}
     {#if !showsTextView}
       {@render blockStartCaret(section.id)}
