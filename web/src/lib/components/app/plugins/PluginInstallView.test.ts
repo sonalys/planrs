@@ -581,10 +581,10 @@ describe('installing a version on the full-page screen', () => {
     const turnOnSwitch = screen.getByRole('checkbox', { name: /Turn on/ })
     expect(turnOnSwitch).toHaveAttribute('switch')
     expect(turnOnSwitch).toBeChecked()
-    // FR-PLUGIN-103: primary Install button lives in the top detail hero card.
+    // FR-PLUGIN-104: primary Install button lives in the top detail hero card.
     const installBtn = screen.getByRole('button', { name: 'Install' })
     expect(installBtn.closest('.detail-hero')).not.toBeNull()
-    // Resource limits start collapsed with a concise live summary including HTTP timeout (FR-PLUGIN-104).
+    // Resource limits start collapsed with a concise live summary including HTTP timeout (FR-PLUGIN-103).
     const limitsToggle = screen.getByRole('button', { name: /Resource limits/ })
     expect(limitsToggle).toHaveAttribute('aria-expanded', 'false')
     expect(limitsToggle.textContent).toMatch(/32 MiB · 10 s call · 5 s HTTP · 4 req\/call · 64/)

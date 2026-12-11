@@ -1221,7 +1221,29 @@
               <div class="settings-card-head">
                 <h4 id={`${uid}-sources-list`}>Added store indexes</h4>
               </div>
-              {#if pluginsState.indexes.length === 0}
+              {#if !pluginsState.loaded && pluginsState.indexes.length === 0 && (!online || pluginsState.error)}
+                <div class="empty-state-card">
+                  <div class="empty-state-icon">
+                    <Icon name="plugin" size={28} />
+                  </div>
+                  <h4>{!online ? 'Plugin sources need a connection' : 'Could not load plugin sources'}</h4>
+                  <p class="muted small">
+                    {!online
+                      ? 'Reconnect to the server to view and manage store indexes.'
+                      : 'Check your connection to the server and try again.'}
+                  </p>
+                  <div class="empty-state-actions">
+                    <button
+                      type="button"
+                      class="small"
+                      disabled={!online || pluginsState.loading}
+                      onclick={() => void loadPluginsPage()}
+                    >
+                      Try again
+                    </button>
+                  </div>
+                </div>
+              {:else if pluginsState.indexes.length === 0}
                 <p class="settings-empty">No store indexes added yet.</p>
               {:else}
                 <ul class="source-list">

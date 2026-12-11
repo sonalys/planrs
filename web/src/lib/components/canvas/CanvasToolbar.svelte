@@ -64,10 +64,75 @@
     if (ANCHOR_POS || !arrowMenuEl || !arrowBtnEl) return
     const rect = arrowBtnEl.getBoundingClientRect()
     const width = arrowMenuEl.offsetWidth || 156
+    const height = arrowMenuEl.offsetHeight || 112
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
-    const top = rect.bottom + 6
+    const below = rect.bottom + 6
+    const top =
+      below + height > window.innerHeight - 8
+        ? Math.max(8, rect.top - 6 - height)
+        : below
     arrowMenuEl.style.left = `${left}px`
     arrowMenuEl.style.top = `${top}px`
+  }
+
+  function arrowMenuItems(): HTMLButtonElement[] {
+    if (!arrowMenuEl) return []
+    return [...arrowMenuEl.querySelectorAll<HTMLButtonElement>('button')]
+  }
+
+  function handleArrowTriggerKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'ArrowDown') return
+    if (!arrowBendOpen) return
+    event.preventDefault()
+    event.stopPropagation()
+    const items = arrowMenuItems()
+    const active = items.find((btn) => btn.getAttribute('aria-checked') === 'true')
+    ;(active ?? items[0])?.focus({ preventScroll: true })
+  }
+
+  function handleArrowMenuKeydown(event: KeyboardEvent): void {
+    const items = arrowMenuItems()
+    if (items.length === 0) return
+    const current = items.indexOf(document.activeElement as HTMLButtonElement)
+    if (
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      const last = items.length - 1
+      const next =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? last
+            : current < 0
+              ? 0
+              : (current + (event.key === 'ArrowUp' ? -1 : 1) + items.length) %
+                items.length
+      items[next]?.focus({ preventScroll: true })
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      onCloseArrowBend()
+      arrowBtnEl?.focus({ preventScroll: true })
+      return
+    }
+    if (event.key === 'Tab') {
+      onCloseArrowBend()
+    }
+  }
+
+  function handleArrowMenuFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null
+    if (!next || arrowMenuEl?.contains(next) || arrowBtnEl?.contains(next)) {
+      return
+    }
+    onCloseArrowBend()
   }
 
   // Sync top-layer popover visibility with `arrowBendOpen` so `.canvas-toolbar`'s
@@ -123,6 +188,7 @@
           title={`Arrow (${activeArrowMeta.shortLabel}) — A or 5 · Click again for bend style`}
           data-canvas-tool="arrow"
           style:anchor-name={arrowAnchorName}
+          onkeydown={handleArrowTriggerKeydown}
           onclick={() => onChooseTool('arrow')}
         >
           <Icon name={activeArrowMeta.icon} />
@@ -181,9 +247,12 @@
     bind:this={arrowMenuEl}
     class="canvas-arrow-bend-menu"
     role="menu"
+    tabindex="-1"
     aria-label="Arrow bend"
     popover={POPOVER ? 'manual' : undefined}
     style:position-anchor={arrowAnchorName}
+    onkeydown={handleArrowMenuKeydown}
+    onfocusout={handleArrowMenuFocusOut}
   >
     {#each CANVAS_ARROW_STYLES as bend (bend.value)}
       <button

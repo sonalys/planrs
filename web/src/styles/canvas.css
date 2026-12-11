@@ -1156,10 +1156,14 @@
   cursor: pointer;
 }
 
-.canvas-arrow-bend-menu button:hover,
+.canvas-arrow-bend-menu button:hover {
+  background: var(--canvas-island-hover);
+}
+
 .canvas-arrow-bend-menu button:focus-visible {
   background: var(--canvas-island-hover);
-  outline: none;
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
 }
 
 .canvas-arrow-bend-menu button.active {
@@ -1241,7 +1245,8 @@
 }
 
 @media (pointer: coarse) {
-  .canvas-toolbar .canvas-insert-items button {
+  .canvas-toolbar .canvas-insert-items button,
+  .canvas-arrow-bend-menu button {
     min-height: 44px;
   }
 }

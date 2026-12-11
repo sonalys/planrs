@@ -6771,11 +6771,28 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           triggerName: 'health_changed',
         },
       ])
+      const hydratedUnpack = Object.values(fromRules.nodes).find(
+        (n) =>
+          n.kind === 'transform' &&
+          n.config.kind === 'object_transform' &&
+          n.config.mode === 'extract',
+      )
+      expect(hydratedUnpack).toBeDefined()
       expect(
         fromRules.edges.some(
           (e) =>
             e.kind === 'data' &&
             e.fromNodeId === hydratedTrig.id &&
+            e.fromPortId === 'payload' &&
+            e.toNodeId === hydratedUnpack?.id &&
+            e.toPortId === 'source',
+        ),
+      ).toBe(true)
+      expect(
+        fromRules.edges.some(
+          (e) =>
+            e.kind === 'data' &&
+            e.fromNodeId === hydratedUnpack?.id &&
             e.fromPortId === 'field_out:healthy',
         ),
       ).toBe(true)

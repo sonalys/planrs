@@ -1696,6 +1696,7 @@
           class:has-exit={Boolean(selectedTrace)}
           data-dock-tab="runs"
           aria-expanded={dockOpen ? 'true' : 'false'}
+          aria-controls={`${uid}-runs-body`}
           onclick={toggleRunsDock}
         >
           <span class="flow-dock-tab-label">

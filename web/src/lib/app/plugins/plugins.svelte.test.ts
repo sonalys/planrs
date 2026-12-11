@@ -189,7 +189,7 @@ describe('installation state and the install form', () => {
     ).toEqual({ kind: 'failed', step: 'compile', message: 'bad magic', at: '2026-12-04T10:00:00Z' })
   })
 
-  // FR-PLUGIN-016, FR-PLUGIN-092, FR-PLUGIN-104
+  // FR-PLUGIN-016, FR-PLUGIN-092, FR-PLUGIN-103
   it('starts the limits from the request, capped at the maxima', () => {
     expect(
       requestedLimits({

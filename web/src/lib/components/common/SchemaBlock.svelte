@@ -121,6 +121,6 @@
 
   .schema-doc {
     color: var(--muted);
-    opacity: 0.8;
+    font-style: italic;
   }
 </style>

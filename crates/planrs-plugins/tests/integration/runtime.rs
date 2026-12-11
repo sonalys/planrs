@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use planrs_plugins::manifest::SandboxRequest;
 use planrs_plugins::{
     CallContext, CallOutcome, Grant, HttpFailure, HttpRequest, HttpResponse, Limits, LoadError,
     LoadSpec, LoadStep, Loaded, LogLevel, LogSource, Runtime, Transport, TransportLimits,
@@ -879,4 +880,71 @@ async fn request_timeout_caps_outbound_http_and_limits_clamp_to_bounds() {
     assert_eq!(outcome.answer.unwrap(), json!(200));
     let seen = transport.seen_timeout.lock().unwrap().unwrap();
     assert_eq!(seen, Duration::from_millis(350));
+
+    // When remaining call_timeout_ms is smaller than request_timeout_ms, foreground HTTP is
+    // bounded by the remaining call budget.
+    let loaded_short_call = fixture(
+        &runtime,
+        Limits {
+            call_timeout_ms: 400,
+            request_timeout_ms: 8_000,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let transport_short = Arc::new(CaptureTimeoutTransport {
+        seen_timeout: Mutex::new(None),
+    });
+    let outcome_short = loaded_short_call
+        .call(
+            "fetch",
+            vec![json!("https://api.example.com/short")],
+            CallContext {
+                transport: transport_short.clone(),
+                storage: BTreeMap::new(),
+            },
+        )
+        .await;
+    assert_eq!(outcome_short.answer.unwrap(), json!(200));
+    let seen_short = transport_short.seen_timeout.lock().unwrap().unwrap();
+    assert!(
+        seen_short <= Duration::from_millis(400),
+        "expected timeout capped by remaining call budget <= 400ms, got {seen_short:?}"
+    );
+
+    // Manifest SandboxRequest clamping and legacy JSON compatibility without request_timeout_ms.
+    let from_req_low = Limits::from_request(&SandboxRequest {
+        request_timeout_ms: Some(1),
+        call_timeout_ms: Some(10),
+        ..SandboxRequest::default()
+    });
+    assert_eq!(
+        from_req_low.request_timeout_ms,
+        Limits::MIN.request_timeout_ms
+    );
+    assert_eq!(from_req_low.call_timeout_ms, Limits::MIN.call_timeout_ms);
+
+    let from_req_high = Limits::from_request(&SandboxRequest {
+        request_timeout_ms: Some(999_999),
+        ..SandboxRequest::default()
+    });
+    assert_eq!(
+        from_req_high.request_timeout_ms,
+        Limits::MAX.request_timeout_ms
+    );
+
+    let legacy_limits: Limits = serde_json::from_value(json!({
+        "memory_mib": 16,
+        "call_timeout_ms": 5000,
+        "requests_per_call": 4,
+        "storage_bytes": 65536,
+        "background_allowed": false,
+        "background_requests_per_minute": 30,
+        "background_events_per_minute": 30
+    }))
+    .unwrap();
+    assert_eq!(
+        legacy_limits.request_timeout_ms,
+        Limits::default().request_timeout_ms
+    );
 }

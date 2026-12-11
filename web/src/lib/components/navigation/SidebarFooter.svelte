@@ -95,7 +95,16 @@
       pointerInsideConnection = false
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeConnectionMenu()
+      if (event.key !== 'Escape') return
+      const focusInside = Boolean(
+        document.activeElement && connectionMenuEl?.contains(document.activeElement),
+      )
+      closeConnectionMenu()
+      if (focusInside) {
+        connectionMenuEl
+          ?.querySelector<HTMLElement>('.connection-trigger')
+          ?.focus({ preventScroll: true })
+      }
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('pointerup', onPointerUp, true)

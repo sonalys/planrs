@@ -1000,5 +1000,25 @@ describe('the Plugins tab', () => {
     expect(screen.queryByRole('heading', { name: 'No plugins installed yet' })).toBeNull()
     expect(screen.getByRole('alert')).toHaveTextContent('Could not reach the server (HTTP 502).')
     expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+
+    // Store and Sources tabs also show calm offline/unreachable cards rather than empty-catalog copy.
+    await rerender({ online: false, pluginsRoute: { tab: 'store' } })
+    expect(
+      screen.getByRole('heading', { name: 'Plugin store needs a connection' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
+
+    await rerender({ online: false, pluginsRoute: { tab: 'sources' } })
+    expect(
+      screen.getByRole('heading', { name: 'Plugin sources need a connection' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('No store indexes added yet.')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
+
+    await rerender({ online: true, pluginsRoute: { tab: 'sources' } })
+    expect(
+      await screen.findByRole('heading', { name: 'Could not load plugin sources' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
   })
 })

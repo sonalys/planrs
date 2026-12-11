@@ -1210,7 +1210,7 @@
       {/if}
 
       {#if ready}
-        <div class="detail-hero-footer" aria-label="Confirm action">
+        <div class="detail-hero-footer" role="group" aria-label="Confirm action">
           {#if updating && compatibility?.has_breaking}
             <div class="breaking-ack-box">
               <div class="inline-checkbox-row">

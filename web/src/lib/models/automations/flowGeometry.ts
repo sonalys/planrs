@@ -564,6 +564,31 @@ export function computeNodePorts(
             offsetY: portRowCenter(rightPorts.length),
           })
         }
+        // Preserve already-wired legacy `field_out:*` edges so pre-existing saved
+        // graphs keep valid data ports rather than falling back to boolean `When`.
+        const seenLegacyFields = new Set<string>(rightPorts.map((p) => p.id))
+        for (const e of graph.edges) {
+          if (
+            e.kind !== 'data' ||
+            e.fromNodeId !== node.id ||
+            !e.fromPortId.startsWith('field_out:') ||
+            seenLegacyFields.has(e.fromPortId)
+          ) {
+            continue
+          }
+          seenLegacyFields.add(e.fromPortId)
+          rightPorts.push({
+            id: e.fromPortId,
+            side: 'out',
+            kind: 'data',
+            label: e.fromPortId.slice('field_out:'.length),
+            valueType:
+              resolvePortOutputType(node, e.fromPortId, graph, values, catalog) ?? {
+                type: 'any',
+              },
+            offsetY: portRowCenter(rightPorts.length),
+          })
+        }
       }
       return [...leftPorts, ...rightPorts]
     }
@@ -1233,6 +1258,33 @@ export function computeNodePorts(
           offsetY: portRowCenter(rightPorts.length),
         })
       })
+      if (cfg.kind === 'plugin_query') {
+        // Preserve already-wired legacy `field_out:*` edges on saved Plugin Query
+        // cards so they keep valid data ports rather than attaching to `Then`.
+        const seenLegacyFields = new Set<string>(rightPorts.map((p) => p.id))
+        for (const e of graph.edges) {
+          if (
+            e.kind !== 'data' ||
+            e.fromNodeId !== node.id ||
+            !e.fromPortId.startsWith('field_out:') ||
+            seenLegacyFields.has(e.fromPortId)
+          ) {
+            continue
+          }
+          seenLegacyFields.add(e.fromPortId)
+          rightPorts.push({
+            id: e.fromPortId,
+            side: 'out',
+            kind: 'data',
+            label: e.fromPortId.slice('field_out:'.length),
+            valueType:
+              resolvePortOutputType(node, e.fromPortId, graph, values, catalog) ?? {
+                type: 'any',
+              },
+            offsetY: portRowCenter(rightPorts.length),
+          })
+        }
+      }
       return [...leftPorts, ...rightPorts]
     }
 

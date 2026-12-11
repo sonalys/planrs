@@ -366,7 +366,7 @@
         bind:this={compactAddBtnEl}
         type="button"
         class="flow-tool-btn has-key flow-block-compact-trigger"
-        popovertarget={compactMenuId}
+        popovertarget={atNodeLimit ? undefined : compactMenuId}
         style:--flow-add-anchor={compactAnchorName}
         aria-label="Add block"
         aria-expanded={compactMenuOpen ? 'true' : 'false'}

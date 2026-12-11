@@ -284,17 +284,71 @@ fn failed(rule: usize, function: Option<&str>, part: Part, error: RunError) -> F
 #[derive(Debug, Clone)]
 struct FlowReadNode {
     node_id: String,
-    base_var: Option<String>,
+    base_var: String,
     of: Option<String>,
-    trigger_part: Option<&'static str>,
+    path: Vec<String>,
+    column: Option<String>,
+    field: Option<String>,
 }
 
-/// Flow-graph lookup of reference-read (`value_source`) nodes and incoming data edges.
+impl FlowReadNode {
+    fn matches(&self, base_var: &str, of: Option<&str>) -> bool {
+        self.base_var == base_var && self.of.as_deref() == of
+    }
+
+    /// Projects a full variable preview along any optional dict `path`,
+    /// table `column`, or checklist `field` projection declared on the card.
+    fn project_preview(&self, preview: Value) -> Value {
+        if !self.path.is_empty() {
+            let mut cur = &preview;
+            let mut ok = true;
+            for key in &self.path {
+                if let Some(next) = cur.as_object().and_then(|obj| obj.get(key)) {
+                    cur = next;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                return cur.clone();
+            }
+            return preview;
+        }
+        let key = self.column.as_deref().or(self.field.as_deref());
+        if let Some(key) = key {
+            match &preview {
+                Value::Array(items) => {
+                    let projected: Vec<Value> = items
+                        .iter()
+                        .map(|item| {
+                            item.as_object()
+                                .and_then(|obj| obj.get(key))
+                                .cloned()
+                                .unwrap_or(Value::Null)
+                        })
+                        .collect();
+                    return Value::Array(projected);
+                }
+                Value::Object(obj) => {
+                    if let Some(found) = obj.get(key) {
+                        return found.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+        preview
+    }
+}
+
+/// Flow-graph lookup of reference-read (`value_source`) nodes and incoming edges.
 #[derive(Debug, Default)]
 struct FlowReadIndex {
     nodes: Vec<FlowReadNode>,
     node_by_id: BTreeMap<String, usize>,
-    data_inputs_by_target: BTreeMap<String, Vec<(String, String)>>,
+    inputs_by_target: BTreeMap<String, Vec<(String, String)>>,
+    children_by_loop: BTreeMap<String, Vec<String>>,
 }
 
 impl FlowReadIndex {
@@ -302,9 +356,24 @@ impl FlowReadIndex {
         let Some(flow) = flow else {
             return Self::default();
         };
+        let mut read_source_ids: BTreeSet<&str> = BTreeSet::new();
+        for edge in &flow.edges {
+            if edge.kind == "data" && edge.from_port_id == "out" && edge.to_port_id != "target" {
+                read_source_ids.insert(edge.from_node_id.as_str());
+            }
+        }
         let mut index = Self::default();
+        let mut node_kinds: BTreeMap<&str, &str> = BTreeMap::new();
         for node in &flow.nodes {
-            if node.kind != "value_source" {
+            node_kinds.insert(node.id.as_str(), node.kind.as_str());
+            if let Some(parent_id) = node.parent_loop_id.as_deref().filter(|s| !s.is_empty()) {
+                index
+                    .children_by_loop
+                    .entry(parent_id.to_owned())
+                    .or_default()
+                    .push(node.id.clone());
+            }
+            if node.kind != "value_source" || !read_source_ids.contains(node.id.as_str()) {
                 continue;
             }
             if node.data.0.get("value").is_some_and(|v| !v.is_null()) {
@@ -313,109 +382,105 @@ impl FlowReadIndex {
             let Some(ref_obj) = node.data.0.get("ref").and_then(Value::as_object) else {
                 continue;
             };
-            let ref_kind = ref_obj.get("kind").and_then(Value::as_str).unwrap_or("");
-            let parsed = match ref_kind {
-                "page_value" => {
-                    let Some(attrs) = ref_obj.get("attrs").and_then(Value::as_object) else {
-                        continue;
-                    };
-                    let Some(doc) = attrs
-                        .get("doc")
-                        .or_else(|| attrs.get("document"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let at = if let Some(property) = attrs
-                        .get("property")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        ValueAt::Property {
-                            property: property.to_owned(),
-                        }
-                    } else if let Some(block) = attrs
-                        .get("block")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        match (
-                            attrs
-                                .get("row")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty()),
-                            attrs
-                                .get("column")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty()),
-                            attrs
-                                .get("field")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty()),
-                        ) {
-                            (Some(row), Some(column), _) => ValueAt::Cell {
-                                block: block.to_owned(),
-                                row: row.to_owned(),
-                                column: column.to_owned(),
-                            },
-                            (Some(row), None, _) => ValueAt::Row {
-                                block: block.to_owned(),
-                                row: row.to_owned(),
-                            },
-                            (None, None, Some(field)) => ValueAt::Field {
-                                block: block.to_owned(),
-                                field: field.to_owned(),
-                            },
-                            _ => ValueAt::Block {
-                                block: block.to_owned(),
-                            },
-                        }
-                    } else {
-                        continue;
-                    };
-                    let base = value_name(&ValueNode {
-                        doc: doc.to_owned(),
-                        at,
-                        of: None,
-                    });
-                    let of = ref_obj
-                        .get("of")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    FlowReadNode {
-                        node_id: node.id.clone(),
-                        base_var: Some(base),
-                        of,
-                        trigger_part: None,
-                    }
+            if ref_obj.get("kind").and_then(Value::as_str) != Some("page_value") {
+                continue;
+            }
+            let Some(attrs) = ref_obj.get("attrs").and_then(Value::as_object) else {
+                continue;
+            };
+            let Some(doc) = attrs
+                .get("doc")
+                .or_else(|| attrs.get("document"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let at = if let Some(property) = attrs
+                .get("property")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                ValueAt::Property {
+                    property: property.to_owned(),
                 }
-                "trigger_old" => FlowReadNode {
-                    node_id: node.id.clone(),
-                    base_var: None,
-                    of: None,
-                    trigger_part: Some("old"),
-                },
-                "trigger_added" => FlowReadNode {
-                    node_id: node.id.clone(),
-                    base_var: None,
-                    of: None,
-                    trigger_part: Some("added"),
-                },
-                "trigger_removed" => FlowReadNode {
-                    node_id: node.id.clone(),
-                    base_var: None,
-                    of: None,
-                    trigger_part: Some("removed"),
-                },
-                "trigger_edited" => FlowReadNode {
-                    node_id: node.id.clone(),
-                    base_var: None,
-                    of: None,
-                    trigger_part: Some("edited"),
-                },
-                _ => continue,
+            } else if let Some(block) = attrs
+                .get("block")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                match (
+                    attrs
+                        .get("row")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()),
+                    attrs
+                        .get("column")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()),
+                    attrs
+                        .get("field")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()),
+                ) {
+                    (Some(row), Some(column), _) => ValueAt::Cell {
+                        block: block.to_owned(),
+                        row: row.to_owned(),
+                        column: column.to_owned(),
+                    },
+                    (Some(row), None, _) => ValueAt::Row {
+                        block: block.to_owned(),
+                        row: row.to_owned(),
+                    },
+                    (None, None, Some(field)) => ValueAt::Field {
+                        block: block.to_owned(),
+                        field: field.to_owned(),
+                    },
+                    _ => ValueAt::Block {
+                        block: block.to_owned(),
+                    },
+                }
+            } else {
+                continue;
+            };
+            let base_var = value_name(&ValueNode {
+                doc: doc.to_owned(),
+                at,
+                of: None,
+            });
+            let of = ref_obj
+                .get("of")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let path = ref_obj
+                .get("path")
+                .and_then(Value::as_array)
+                .map_or_default(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                });
+            let column = ref_obj
+                .get("column")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let field = ref_obj
+                .get("field")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let parsed = FlowReadNode {
+                node_id: node.id.clone(),
+                base_var,
+                of,
+                path,
+                column,
+                field,
             };
             let idx = index.nodes.len();
             index.node_by_id.insert(parsed.node_id.clone(), idx);
@@ -425,9 +490,13 @@ impl FlowReadIndex {
             return index;
         }
         for edge in &flow.edges {
-            if edge.kind == "data" || (edge.kind == "bool" && edge.to_port_id == "when") {
+            let is_data_read = edge.kind == "data" && edge.to_port_id != "target";
+            let is_predicate_bool = edge.kind == "bool"
+                && (edge.to_port_id == "when"
+                    || node_kinds.get(edge.to_node_id.as_str()).copied() == Some("logic_gate"));
+            if is_data_read || is_predicate_bool {
                 index
-                    .data_inputs_by_target
+                    .inputs_by_target
                     .entry(edge.to_node_id.clone())
                     .or_default()
                     .push((edge.from_node_id.clone(), edge.from_port_id.clone()));
@@ -440,56 +509,45 @@ impl FlowReadIndex {
         self.nodes.is_empty()
     }
 
-    fn matches(
-        node: &FlowReadNode,
-        base_var: &str,
-        of: Option<&str>,
-        scope_var: Option<&str>,
-    ) -> bool {
-        if let Some(part) = node.trigger_part {
-            return of == Some(part) && scope_var == Some(base_var);
-        }
-        node.base_var.as_deref() == Some(base_var) && node.of.as_deref() == of
-    }
-
     fn matching_nodes(
         &self,
         step_node_id: Option<&str>,
         base_var: &str,
         of: Option<&str>,
-        scope_var: Option<&str>,
-    ) -> Vec<String> {
-        let mut matched = Vec::new();
-        if let Some(target_id) = step_node_id {
-            let mut visited = BTreeSet::new();
-            let mut queue = VecDeque::new();
-            visited.insert(target_id.to_owned());
-            queue.push_back(target_id.to_owned());
-            while let Some(cur) = queue.pop_front() {
-                if let Some(in_edges) = self.data_inputs_by_target.get(&cur) {
-                    for (from_id, from_port) in in_edges {
-                        if let Some(&idx) = self.node_by_id.get(from_id) {
-                            if from_port == "out"
-                                && Self::matches(&self.nodes[idx], base_var, of, scope_var)
-                                && !matched.contains(from_id)
-                            {
-                                matched.push(from_id.clone());
-                            }
-                            continue;
-                        }
-                        if visited.insert(from_id.clone()) {
-                            queue.push_back(from_id.clone());
-                        }
+    ) -> Vec<&FlowReadNode> {
+        let mut matched: Vec<&FlowReadNode> = Vec::new();
+        let mut matched_ids: BTreeSet<&str> = BTreeSet::new();
+        let Some(target_id) = step_node_id else {
+            return matched;
+        };
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
+        visited.insert(target_id.to_owned());
+        queue.push_back(target_id.to_owned());
+        while let Some(cur) = queue.pop_front() {
+            if let Some(children) = self.children_by_loop.get(&cur) {
+                for child_id in children {
+                    if visited.insert(child_id.clone()) {
+                        queue.push_back(child_id.clone());
                     }
                 }
             }
-        }
-        if !matched.is_empty() {
-            return matched;
-        }
-        for node in &self.nodes {
-            if Self::matches(node, base_var, of, scope_var) && !matched.contains(&node.node_id) {
-                matched.push(node.node_id.clone());
+            if let Some(in_edges) = self.inputs_by_target.get(&cur) {
+                for (from_id, from_port) in in_edges {
+                    if let Some(&idx) = self.node_by_id.get(from_id) {
+                        let node = &self.nodes[idx];
+                        if from_port == "out"
+                            && node.matches(base_var, of)
+                            && matched_ids.insert(node.node_id.as_str())
+                        {
+                            matched.push(node);
+                        }
+                        continue;
+                    }
+                    if visited.insert(from_id.clone()) {
+                        queue.push_back(from_id.clone());
+                    }
+                }
             }
         }
         matched
@@ -748,7 +806,6 @@ fn record_doc_reads(
     inputs: &RuleInputs<'_>,
     step_node_id: Option<&str>,
     doc: &Expression,
-    scope: &ScopeRule,
     bindings: &Bindings,
     collector: &mut TraceCollector<'_>,
 ) {
@@ -764,12 +821,9 @@ fn record_doc_reads(
             Some(part) => change_name(part, &base),
             None => base.clone(),
         };
-        let matching =
-            inputs
-                .flow_reads
-                .matching_nodes(step_node_id, &base, of, scope.scope.as_deref());
-        for read_node_id in matching {
-            if !collector.mark_read_node(&read_node_id) {
+        let matching = inputs.flow_reads.matching_nodes(step_node_id, &base, of);
+        for read_node in matching {
+            if !collector.mark_read_node(&read_node.node_id) {
                 continue;
             }
             let read_us = inputs
@@ -782,17 +836,20 @@ fn record_doc_reads(
                 Some(part) => format!("{part}({})", collector.label_for(&base)),
                 None => collector.label_for(&base).to_owned(),
             };
+            let output = bindings
+                .preview(&var_name)
+                .map(|preview| read_node.project_preview(preview));
             let start = collector.begin_step();
             collector.finish_step(
                 start,
                 StepRecord {
-                    node_id: Some(read_node_id),
+                    node_id: Some(read_node.node_id.clone()),
                     kind: TraceStepKind::Read,
                     label,
                     status: TraceStepStatus::Ok,
                     branch: None,
                     input: None,
-                    output: bindings.preview(&var_name),
+                    output,
                     error: None,
                     extra_plugin_us: read_us,
                 },
@@ -966,7 +1023,7 @@ fn eval_condition_expr(
                         rendered
                     }
                 });
-            record_doc_reads(inputs, node_id.as_deref(), expr, scope, bindings, collector);
+            record_doc_reads(inputs, node_id.as_deref(), expr, bindings, collector);
             let start = collector.begin_step();
             crate::plugins::clear_step_calls();
             let document = match RunDoc::new(expr, (None, env, scope), inputs.catalog, bindings) {
@@ -1289,14 +1346,7 @@ fn exec_actions(
                             format!("Set {target_label}")
                         }
                     });
-                record_doc_reads(
-                    inputs,
-                    node_id.as_deref(),
-                    value,
-                    scope,
-                    bindings,
-                    collector,
-                );
+                record_doc_reads(inputs, node_id.as_deref(), value, bindings, collector);
                 let start = collector.begin_step();
                 crate::plugins::clear_step_calls();
                 let document = match RunDoc::new(value, (None, env, scope), catalog, bindings) {
@@ -1437,7 +1487,7 @@ fn exec_actions(
                 trace,
             } => {
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
-                record_doc_reads(inputs, node_id.as_deref(), list, scope, bindings, collector);
+                record_doc_reads(inputs, node_id.as_deref(), list, bindings, collector);
                 let start = collector.begin_step();
                 let default_label = trace
                     .as_ref()
@@ -1732,14 +1782,7 @@ fn exec_actions(
             // comes; the actions after it read its answer by its name.
             RuleAction::Call { value, name, trace } => {
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
-                record_doc_reads(
-                    inputs,
-                    node_id.as_deref(),
-                    value,
-                    scope,
-                    bindings,
-                    collector,
-                );
+                record_doc_reads(inputs, node_id.as_deref(), value, bindings, collector);
                 let start = collector.begin_step();
                 let explicit_label = trace
                     .as_ref()
@@ -1849,14 +1892,7 @@ fn exec_actions(
             // evaluation and each data-flow block records one traced step.
             RuleAction::Let { name, value, trace } => {
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
-                record_doc_reads(
-                    inputs,
-                    node_id.as_deref(),
-                    value,
-                    scope,
-                    bindings,
-                    collector,
-                );
+                record_doc_reads(inputs, node_id.as_deref(), value, bindings, collector);
                 let start = collector.begin_step();
                 let step_kind = trace
                     .as_ref()
@@ -2166,6 +2202,7 @@ fn record_rule_triggers(
     fired: &Fired,
     now: i64,
     snapshot: &[(String, Value, Type)],
+    bindings: &Bindings,
     base: &Env,
     collector: &mut TraceCollector<'_>,
 ) {
@@ -2269,6 +2306,15 @@ fn record_rule_triggers(
                     .flatten()
                 })
                 .or_else(|| rule.trigger_nodes.first());
+            if let (Some(on_doc), Some(meta)) = (rule.on.as_ref(), matching_meta) {
+                record_doc_reads(
+                    inputs,
+                    Some(meta.node_id.as_str()),
+                    on_doc,
+                    bindings,
+                    collector,
+                );
+            }
             emit(
                 collector,
                 matching_meta,
@@ -2389,7 +2435,9 @@ fn run_rule(
     let automation = inputs.automation;
     let rule = &automation.rules[index];
     collector.clear_recorded_reads();
-    record_rule_triggers(inputs, rule, scope, fired, now, snapshot, base, collector);
+    record_rule_triggers(
+        inputs, rule, scope, fired, now, snapshot, bindings, base, collector,
+    );
     let mut env = base.clone();
     if let Some(value) = &scope.scope
         && let Some(handle) = automation.context.get(value)

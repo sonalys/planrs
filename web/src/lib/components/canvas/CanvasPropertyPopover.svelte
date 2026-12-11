@@ -298,11 +298,15 @@
   /** FR-CANVAS-230, FR-CANVAS-232: commit an edited numeric position or size. */
   function commitPositionValue(
     property: 'x' | 'y' | 'width' | 'height',
-    raw: string,
+    input: HTMLInputElement,
   ): void {
     if (!single || single.shape === 'arrow') return
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed)) return
+    const currentRounded = Math.round(single[property])
+    const parsed = Number(input.value)
+    if (!Number.isFinite(parsed)) {
+      input.value = String(currentRounded)
+      return
+    }
     let next = roundCanvas(parsed)
     if (property === 'width') {
       const min = isBlockObject(single)
@@ -315,6 +319,7 @@
         : CANVAS_MIN_SIZE
       next = Math.max(min, next)
     }
+    input.value = String(Math.round(next))
     if (next === roundCanvas(single[property])) return
     onChange([{ id: single.id, values: { [property]: next } }])
   }
@@ -964,11 +969,11 @@
                 value={Math.round(single[field.key])}
                 disabled={isLocked(single, field.key)}
                 onchange={(event) =>
-                  commitPositionValue(field.key, event.currentTarget.value)}
+                  commitPositionValue(field.key, event.currentTarget)}
                 onkeydown={(event) => {
                   if (event.key === 'Enter') {
                     event.preventDefault()
-                    commitPositionValue(field.key, event.currentTarget.value)
+                    commitPositionValue(field.key, event.currentTarget)
                     event.currentTarget.blur()
                   }
                 }}

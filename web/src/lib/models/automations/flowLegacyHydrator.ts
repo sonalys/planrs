@@ -37,6 +37,7 @@ import {
   type RuleTarget,
   type SlotValue,
   targetExpectedType,
+  type TransformNode,
   type ValueRef,
   valueRefCanonicalKey,
   type ValueSourceNode,
@@ -691,6 +692,30 @@ export function hydrateFlowGraph(
     for (const tx of ctx.transforms) nodes[tx.id] = tx
 
     const valNodeByScopeKey = new Map<string, string>()
+    const unpackNodeByTrigger = new Map<string, string>()
+    const ensureTriggerUnpack = (triggerId: string): string => {
+      const existing = unpackNodeByTrigger.get(triggerId)
+      if (existing) return existing
+      const id = allocId()
+      const unpackNode: TransformNode = {
+        id,
+        category: 'transform',
+        pos: { x: 0, y: 0 },
+        kind: 'transform',
+        config: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'extract',
+          fields: [],
+        },
+      }
+      nodes[id] = unpackNode
+      unpackNodeByTrigger.set(triggerId, id)
+      pushEdge('bool', triggerId, 'out', id, 'gate')
+      pushEdge('data', triggerId, 'payload', id, 'source')
+      return id
+    }
     const ensureValueSource = (
       ref: ValueRef,
       consumerLoopId?: string,
@@ -753,8 +778,14 @@ export function hydrateFlowGraph(
         ref.nodeId &&
         nodes[ref.nodeId]?.kind === 'trigger'
       ) {
-        const fromPortId = ref.field ? `field_out:${ref.field}` : 'payload'
-        pushEdge('data', ref.nodeId, fromPortId, consumerId, portId)
+        if (ref.field) {
+          // FR-AUTO-293: decompose trigger payload fields via an `Unpack Fields`
+          // block instead of wiring deprecated per-field ports on Trigger cards.
+          const unpackId = ensureTriggerUnpack(ref.nodeId)
+          pushEdge('data', unpackId, `field_out:${ref.field}`, consumerId, portId)
+        } else {
+          pushEdge('data', ref.nodeId, 'payload', consumerId, portId)
+        }
         return true
       }
       const valId = ensureValueSource(ref, consumerLoopId)

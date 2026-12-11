@@ -920,8 +920,13 @@ button.folder-icon {
   box-shadow: var(--shadow);
 }
 
-.connection-popover:focus {
+.connection-popover:focus:not(:focus-visible) {
   outline: none;
+}
+
+.connection-popover:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .connection-popover strong {

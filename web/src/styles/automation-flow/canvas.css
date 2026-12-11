@@ -1173,6 +1173,10 @@
   padding: 0 9px;
 }
 
+.flow-block-compact-trigger:focus-visible {
+  outline-offset: -2px;
+}
+
 .flow-block-compact-trigger.has-key {
   padding-inline-end: 18px;
 }

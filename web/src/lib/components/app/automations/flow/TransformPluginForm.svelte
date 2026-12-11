@@ -98,7 +98,10 @@
 
   function selectQueryPlugin(installationId: string): void {
     const plugin = queryPlugins.find((p) => p.id === installationId)
-    const fn = plugin?.queries[0]
+    // Auto-select only when the plugin exposes a single query; otherwise keep
+    // functionName empty so authors can choose among all queries before locking in.
+    const fn =
+      plugin && plugin.queries.length === 1 ? plugin.queries[0] : undefined
     onchange({
       kind: 'plugin_query',
       pluginInstallationId: installationId,
@@ -200,10 +203,15 @@
         ariaLabel="Query"
         {disabled}
         value={config.functionName}
-        options={activePlugin.queries.map((fn) => ({
-          value: fn.name,
-          label: fn.about ? `${fn.name} — ${fn.about}` : fn.name,
-        }))}
+        options={[
+          ...(activePlugin.queries.length > 1
+            ? [{ value: '', label: 'Choose a query' }]
+            : []),
+          ...activePlugin.queries.map((fn) => ({
+            value: fn.name,
+            label: fn.about ? `${fn.name} — ${fn.about}` : fn.name,
+          })),
+        ]}
         onchange={(v) => selectQueryFunction(activePlugin.id, v)}
       />
       {#if activeFn?.about}

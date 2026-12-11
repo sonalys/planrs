@@ -73,7 +73,10 @@
 
   function selectPlugin(callNode: CallNode, installationId: string): void {
     const plugin = commandPlugins.find((p) => p.id === installationId)
-    const fn = plugin?.commands[0]
+    // Auto-select only when the plugin exposes a single command; otherwise keep
+    // functionName empty so authors can choose among all commands before locking in.
+    const fn =
+      plugin && plugin.commands.length === 1 ? plugin.commands[0] : undefined
     onchange({
       ...callNode,
       pluginInstallationId: installationId,
@@ -223,10 +226,15 @@
             ariaLabel="Command"
             {disabled}
             value={node.functionName}
-            options={activePlugin.commands.map((fn) => ({
-              value: fn.name,
-              label: fn.about ? `${fn.name} — ${fn.about}` : fn.name,
-            }))}
+            options={[
+              ...(activePlugin.commands.length > 1
+                ? [{ value: '', label: 'Choose a command' }]
+                : []),
+              ...activePlugin.commands.map((fn) => ({
+                value: fn.name,
+                label: fn.about ? `${fn.name} — ${fn.about}` : fn.name,
+              })),
+            ]}
             onchange={(v) => selectPluginFunction(node, v)}
           />
           {#if activeFn?.about}

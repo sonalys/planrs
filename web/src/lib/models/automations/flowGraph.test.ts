@@ -95,7 +95,12 @@ import {
   snapToFlowGrid,
   VALUE_NODE_HEIGHT,
 } from './flowLayout'
-import { MAX_FLOW_NODES, sanitizeFlowGraph } from './rulesDraft'
+import {
+  MAX_FLOW_NODES,
+  type RulesDraft,
+  sanitizeFlowGraph,
+} from './rulesDraft'
+import { hydrateFlowGraph } from './flowLegacyHydrator'
 
 const DOC = '0190a000-0000-7000-8000-000000000001'
 const PROP_STATUS = '0190a000-0000-7000-8000-000000000010'
@@ -8066,5 +8071,73 @@ describe('FR-AUTO-257, FR-AUTO-258, FR-AUTO-260: Plugin query When port, dynamic
         (p) => p.nodeId === trigDraft.nodeId && p.portId === 'arg:0',
       ).length,
     ).toBeGreaterThan(0)
+
+    // FR-AUTO-293: legacy `trigger.<field>` hydration unpacks via `Unpack Fields`
+    // and pre-existing saved `field_out:*` edges on trigger / plugin_query preserve
+    // valid data ports (never attaching onto boolean `When`/`Then`).
+    const legacyDraft: RulesDraft = {
+      id: 'legacy-trigger-field',
+      name: 'Legacy trigger field',
+      enabled: true,
+      rules: [
+        {
+          on: '<expression v="1"><plugin id="0190f5c2-0000-7000-8000-000000000599"/>.changed("https://status.example.com")</expression>',
+          if: ['<expression v="1">trigger.ok == true</expression>'],
+          actions: [
+            {
+              kind: 'set',
+              target: { kind: 'property', doc: DOC, property: PROP_STATUS },
+              value: '<expression v="1">"up"</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const hydratedLegacy = hydrateFlowGraph(
+      legacyDraft,
+      values,
+      undefined,
+      hcCatalog,
+    )
+    const unpackNodes = Object.values(hydratedLegacy.nodes).filter(
+      (n) =>
+        n.kind === 'transform' &&
+        n.config.kind === 'object_transform' &&
+        n.config.mode === 'extract',
+    )
+    expect(unpackNodes.length).toBe(1)
+    expect(
+      hydratedLegacy.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === unpackNodes[0].id &&
+          e.fromPortId === 'field_out:ok',
+      ),
+    ).toBe(true)
+
+    // Saved legacy graph with direct `field_out:ok` edge from trigger or plugin_query keeps its data port.
+    const savedTriggerGraph: FlowGraph = {
+      ...trigDraft.graph,
+      edges: [
+        ...trigDraft.graph.edges,
+        {
+          id: `data:${trigDraft.nodeId}:field_out:ok->dummy:left`,
+          kind: 'data',
+          fromNodeId: trigDraft.nodeId,
+          fromPortId: 'field_out:ok',
+          toNodeId: 'dummy',
+          toPortId: 'left',
+        },
+      ],
+    }
+    const trigPorts = computeNodePorts(
+      savedTriggerGraph.nodes[trigDraft.nodeId],
+      savedTriggerGraph,
+      values,
+      hcCatalog,
+    )
+    expect(trigPorts.some((p) => p.id === 'field_out:ok' && p.kind === 'data')).toBe(
+      true,
+    )
   })
 })

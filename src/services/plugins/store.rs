@@ -898,7 +898,7 @@ impl Plugins {
         }
         let mut next_limits = request
             .limits
-            .map_or(base_limits, |limits| limits.over(base_limits));
+            .map_or_else(|| base_limits.clamped(), |limits| limits.over(base_limits));
         next_limits.background_allowed &= manifest.has_background();
         if !problems.is_empty() {
             return Err(PluginError::Invalid(problems));

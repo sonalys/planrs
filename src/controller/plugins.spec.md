@@ -553,7 +553,8 @@ without holding the document, is
     used, limit }, manifest, functions: [PluginFunction], created_at,
     updated_at }`; a grant is `{ scheme, host, port: null | number,
     allow_private }`; limits are `{ memory_mib, call_timeout_ms,
-    requests_per_call, storage_bytes }`.
+    request_timeout_ms, requests_per_call, storage_bytes, background_allowed,
+    background_requests_per_minute, background_events_per_minute }`.
   - `GET /api/admin/plugins/indexes`, `POST /api/admin/plugins/indexes`
     (`{ url }`), `DELETE /api/admin/plugins/indexes/{id}`.
   - `GET /api/admin/plugins/store` → `{ indexes: [{ id, url, name,

@@ -4428,4 +4428,127 @@ describe('AutomationFlowEditor', () => {
     expect(focusedInner).not.toBeNull()
     expect(focusedInner).toHaveClass('trace-focused')
   })
+
+  // FR-AUTO-293: selecting a plugin with >= 2 commands or queries keeps the
+  // Command / Query picker open so authors can pick any function before locking in.
+  it('lets authors select any 2nd+ command or query on a multi-function plugin before locking the card', async () => {
+    const prevCatalog = pluginCatalogState.catalog
+    const multiCatalog = {
+      plugins: [
+        {
+          id: '0190f5c2-0000-7000-8000-000000000777',
+          name: 'MultiTool',
+          triggers: [],
+          functions: [
+            {
+              name: 'first_query',
+              wit_name: 'first-query',
+              kind: 'query' as const,
+              about: 'First query',
+              params: [],
+              returns: { type: 'string' as const },
+            },
+            {
+              name: 'second_query',
+              wit_name: 'second-query',
+              kind: 'query' as const,
+              about: 'Second query',
+              params: [],
+              returns: { type: 'string' as const },
+            },
+            {
+              name: 'first_cmd',
+              wit_name: 'first-cmd',
+              kind: 'command' as const,
+              about: 'First command',
+              params: [],
+              returns: { type: 'nothing' as const },
+            },
+            {
+              name: 'second_cmd',
+              wit_name: 'second-cmd',
+              kind: 'command' as const,
+              about: 'Second command',
+              params: [],
+              returns: { type: 'nothing' as const },
+            },
+          ],
+        },
+      ],
+    }
+
+    pluginCatalogState.catalog = multiCatalog
+    try {
+      let g = createEmptyFlowGraph('multi-plugin-fn', 'rules')
+      const qStep = addNode(g, 'plugin_query', {
+        transformConfig: {
+          kind: 'plugin_query',
+          pluginInstallationId: '',
+          functionName: '',
+          args: [],
+        },
+        values: MOCK_EXPRESSION_VALUES,
+        catalog: multiCatalog,
+      })
+      if (!qStep) throw new Error('expected plugin_query node')
+      const cStep = addNode(qStep.graph, 'call', {
+        pluginInstallationId: '',
+        functionName: '',
+        values: MOCK_EXPRESSION_VALUES,
+        catalog: multiCatalog,
+      })
+      if (!cStep) throw new Error('expected call node')
+      g = updateNode(cStep.graph, cStep.nodeId, (n) =>
+        n.kind === 'call'
+          ? { ...n, pluginInstallationId: '', functionName: '', args: [] }
+          : n,
+      )
+
+      const draft = compileFlowToRules(g, MOCK_EXPRESSION_VALUES)
+      const { container } = render(AutomationFlowEditor, {
+        props: {
+          draft,
+          page: DOC,
+          pageTitle: 'Launch',
+          canEdit: true,
+          analyze: () => ({ analysis: null, problems: [], listing: '' }),
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          oncancel: vi.fn(),
+        },
+      })
+
+      // 1. Select the Plugin Query card -> pick MultiTool -> Query selector remains visible -> pick second_query
+      const qCard = container.querySelector<HTMLElement>(`[data-node-id="${qStep.nodeId}"]`)
+      if (!qCard) throw new Error('expected query card')
+      await fireEvent.click(qCard)
+      await fireEvent.change(screen.getByRole('combobox', { name: 'Plugin' }), {
+        target: { value: '0190f5c2-0000-7000-8000-000000000777' },
+      })
+      const querySelect = screen.getByRole('combobox', { name: 'Query' })
+      expect(querySelect).toBeInTheDocument()
+      await fireEvent.change(querySelect, { target: { value: 'second_query' } })
+      expect(
+        screen.getByRole('complementary').querySelector('.flow-ref-summary')
+          ?.textContent?.trim(),
+      ).toBe('MultiTool.second_query')
+
+      // 2. Select the Plugin Call card -> pick MultiTool -> Command selector remains visible -> pick second_cmd
+      const cCard = container.querySelector<HTMLElement>(`[data-node-id="${cStep.nodeId}"]`)
+      if (!cCard) throw new Error('expected call card')
+      await fireEvent.click(cCard)
+      await fireEvent.change(screen.getByRole('combobox', { name: 'Plugin' }), {
+        target: { value: '0190f5c2-0000-7000-8000-000000000777' },
+      })
+      const cmdSelect = screen.getByRole('combobox', { name: 'Command' })
+      expect(cmdSelect).toBeInTheDocument()
+      await fireEvent.change(cmdSelect, { target: { value: 'second_cmd' } })
+      expect(
+        screen.getByRole('complementary').querySelector('.flow-ref-summary')
+          ?.textContent?.trim(),
+      ).toBe('MultiTool.second_cmd')
+    } finally {
+      pluginCatalogState.catalog = prevCatalog
+    }
+  })
 })
