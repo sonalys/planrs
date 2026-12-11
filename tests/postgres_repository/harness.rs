@@ -26,12 +26,12 @@ pub(crate) struct Database {
     pub(crate) url: String,
 }
 
-/// Pool settings for parallel schema tests: keeps `min_connections` at 0 so
-/// dozens of concurrent test pools do not exhaust PostgreSQL's default
-/// connection limit.
+/// Pool settings for parallel schema tests: keeps `warm_connections` at 0 so
+/// dozens of concurrent test pools never warm extra connections against
+/// PostgreSQL's default connection limit.
 pub(crate) fn test_pool_config() -> PoolConfig {
     PoolConfig {
-        min_connections: 0,
+        warm_connections: 0,
         ..PoolConfig::default()
     }
 }
@@ -87,7 +87,7 @@ where
         &scoped,
         PoolConfig {
             max_connections: 1,
-            min_connections: 0,
+            warm_connections: 0,
             ..PoolConfig::default()
         },
     )

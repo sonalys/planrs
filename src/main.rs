@@ -157,6 +157,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // NFR-RELIABILITY-010, NFR-RELIABILITY-014
     postgres.spawn_document_write_back(flush_interval, idle_after);
     let cached_documents = postgres.clone();
+    let pool_demand = postgres.pool_demand();
     let user_repository: Arc<dyn UserRepository> = postgres.clone();
     let document_repository: Arc<dyn DocumentRepository> = postgres.clone();
     let session_repository: Arc<dyn SessionRepository> = postgres.clone();
@@ -322,6 +323,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             blob_store,
             link_previews,
             plugins,
+            pool_demand: Some(pool_demand),
         },
         automation_tick,
     );

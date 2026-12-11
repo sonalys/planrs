@@ -3,6 +3,7 @@ mod batch;
 mod copy;
 mod documents;
 mod plugins;
+mod pool;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -10,6 +11,7 @@ mod users;
 
 use std::{
     str::FromStr,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,11 +22,17 @@ use sqlx::{
 };
 use uuid::Uuid;
 
-use self::documents::PgDocumentStore;
+use self::{
+    documents::PgDocumentStore,
+    pool::{DemandShared, MaintainerSettings, PoolLifecycle},
+};
 use super::document_cache::{self, DocumentCache, Flushed};
 use crate::{
     crdt::PAGES_BY_ID,
-    ports::repository::{DocumentId, RepositoryError, RepositoryResult, UserId},
+    ports::{
+        pool_demand::PoolDemand,
+        repository::{DocumentId, RepositoryError, RepositoryResult, UserId},
+    },
 };
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -47,9 +55,17 @@ const MAINTENANCE_STATEMENT_TIMEOUT: Duration = Duration::from_mins(15);
 /// forever.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolConfig {
-    /// Minimum connections kept pre-warmed (clamped to `max_connections`).
-    pub min_connections: u32,
+    /// Connections kept pre-warmed while at least one live client session
+    /// (WebSocket) is open (clamped to `max_connections`, `NFR-RELIABILITY-043`).
+    pub warm_connections: u32,
     pub max_connections: u32,
+    /// Grace window after the last live session closes before draining warm
+    /// connections, and how long an idle connection stays pooled without live
+    /// sessions before closing down to zero (`NFR-RELIABILITY-043`).
+    pub idle_timeout: Duration,
+    /// How often active-session warm capacity is checked to top up connections
+    /// rotated out by `max_lifetime` or dropped (`NFR-RELIABILITY-043`).
+    pub warm_check_interval: Duration,
     /// How long a caller waits for a free connection before failing.
     pub acquire_timeout: Duration,
     /// `statement_timeout`: the longest one statement may run.
@@ -62,20 +78,24 @@ pub struct PoolConfig {
 }
 
 impl PoolConfig {
-    pub const DEFAULT_MIN_CONNECTIONS: u32 = 10;
+    pub const DEFAULT_WARM_CONNECTIONS: u32 = 10;
     pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
+    pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+    pub const DEFAULT_WARM_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
-    /// Effective lower bound passed to `SQLx`: never exceeds `max_connections`.
-    pub(crate) fn effective_min_connections(&self) -> u32 {
-        self.min_connections.min(self.max_connections)
+    /// Effective warm target: never exceeds `max_connections`.
+    pub(crate) fn effective_warm_connections(&self) -> u32 {
+        self.warm_connections.min(self.max_connections)
     }
 }
 
 impl Default for PoolConfig {
     fn default() -> Self {
         Self {
-            min_connections: Self::DEFAULT_MIN_CONNECTIONS,
+            warm_connections: Self::DEFAULT_WARM_CONNECTIONS,
             max_connections: Self::DEFAULT_MAX_CONNECTIONS,
+            idle_timeout: Self::DEFAULT_IDLE_TIMEOUT,
+            warm_check_interval: Self::DEFAULT_WARM_CHECK_INTERVAL,
             acquire_timeout: Duration::from_secs(5),
             statement_timeout: Duration::from_secs(30),
             lock_timeout: Duration::from_secs(10),
@@ -223,6 +243,8 @@ where
 #[derive(Clone)]
 pub struct PostgresRepository {
     pool: PgPool,
+    /// Demand-driven warmer and idle drainer (`NFR-RELIABILITY-043`).
+    lifecycle: Arc<PoolLifecycle>,
     /// Hot documents, decoded (DR-0050).
     documents: DocumentCache<PgDocumentStore>,
     /// Whether a batch declares a page's document the page it is
@@ -262,15 +284,37 @@ impl PostgresRepository {
                 setting_milliseconds(config.idle_in_transaction_timeout),
             ),
         ]);
+        let demand_shared = Arc::new(DemandShared::new());
+        let release_hook_shared = Arc::clone(&demand_shared);
+        // SQLx keeps `min_connections(0)` and `idle_timeout(None)` (retaining
+        // its default `max_lifetime` rotation) so `PoolLifecycle` can keep the
+        // pool warm while WebSocket sessions are open and drain idle
+        // connections to 0 when none remain (`NFR-RELIABILITY-043`).
         let pool_options = PgPoolOptions::new()
-            .min_connections(config.effective_min_connections())
+            .min_connections(0)
             .max_connections(config.max_connections)
-            .acquire_timeout(config.acquire_timeout);
+            .acquire_timeout(config.acquire_timeout)
+            .idle_timeout(None)
+            .after_release(move |_conn, _meta| {
+                release_hook_shared.record_release();
+                Box::pin(std::future::ready(Ok(true)))
+            });
+        let maintainer_settings = MaintainerSettings {
+            warm_target: config.effective_warm_connections(),
+            idle_timeout: config.idle_timeout,
+            warm_check_interval: config.warm_check_interval,
+            warm_timeout: config.acquire_timeout,
+        };
         let started = Instant::now();
         let mut attempt = 1_u32;
         loop {
             match pool_options.clone().connect_with(options.clone()).await {
                 Ok(pool) => {
+                    let lifecycle = Arc::new(PoolLifecycle::spawn(
+                        pool.clone(),
+                        demand_shared,
+                        maintainer_settings,
+                    ));
                     return Ok(Self {
                         documents: DocumentCache::new(
                             PgDocumentStore {
@@ -280,6 +324,7 @@ impl PostgresRepository {
                             document_cache::DEFAULT_CAPACITY,
                         ),
                         pool,
+                        lifecycle,
                         pages_by_id: PAGES_BY_ID,
                     });
                 }
@@ -316,6 +361,7 @@ impl PostgresRepository {
                 capacity,
             ),
             pool: self.pool,
+            lifecycle: self.lifecycle,
             pages_by_id: self.pages_by_id,
         }
     }
@@ -337,8 +383,27 @@ impl PostgresRepository {
                 self.documents.capacity(),
             ),
             pool: self.pool,
+            lifecycle: self.lifecycle,
             pages_by_id,
         }
+    }
+
+    /// Returns the demand handle that keeps this repository's pool warmed
+    /// while live WebSocket sessions are open (`NFR-RELIABILITY-043`).
+    #[must_use]
+    pub fn pool_demand(&self) -> Arc<dyn PoolDemand> {
+        self.lifecycle.demand()
+    }
+
+    /// Total connections currently owned by the PostgreSQL pool (idle, checked
+    /// out, or opening).
+    pub fn pool_size(&self) -> u32 {
+        self.pool.size()
+    }
+
+    /// Idle connections currently waiting in the PostgreSQL pool.
+    pub fn pool_idle(&self) -> usize {
+        self.pool.num_idle()
     }
 
     /// Writes back the snapshot and modification time of every cached

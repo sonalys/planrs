@@ -535,6 +535,7 @@ async fn two_websocket_sessions_share_inline_reference_updates() {
             blob_store: test_blob_store(),
             link_previews: None,
             plugins: None,
+            pool_demand: None,
         },
         std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
     );
@@ -1403,4 +1404,134 @@ async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
         server.snapshot_section(page.id, "title").await,
         Some(json!("One"))
     );
+}
+
+// NFR-RELIABILITY-043
+#[tokio::test]
+async fn websocket_pool_demand_tracks_live_sessions_only() {
+    use crate::ports::pool_demand::PoolDemand;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_tungstenite::connect_async;
+
+    #[derive(Default)]
+    struct RecordingDemand {
+        active: AtomicUsize,
+        opened: AtomicUsize,
+        closed: AtomicUsize,
+    }
+
+    impl PoolDemand for RecordingDemand {
+        fn session_opened(&self) {
+            self.active.fetch_add(1, Ordering::AcqRel);
+            self.opened.fetch_add(1, Ordering::AcqRel);
+        }
+
+        fn session_closed(&self) {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+            self.closed.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let demand = Arc::new(RecordingDemand::default());
+    let users = Arc::new(InMemoryUserRepository::new());
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+    let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+    let alice = User::new("alice".into(), "hash".into()).with_role("member");
+    users.create_user(&alice).await.unwrap();
+    let alice_token = "demand-alice-token";
+    sessions
+        .create_session(
+            &hash_session_token(alice_token),
+            alice.id,
+            &alice.password_hash,
+        )
+        .await
+        .unwrap();
+
+    let state = Arc::new(AppState::new(Dependencies {
+        user_repository: users.clone(),
+        document_repository: documents.clone(),
+        session_repository: sessions,
+        access_repository: access.clone(),
+        onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
+        invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+        document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
+        oidc: None,
+        blob_store: test_blob_store(),
+        link_previews: None,
+        plugins: None,
+        pool_demand: Some(demand.clone()),
+    }));
+    let app = app_with_state(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("ws://{address}/api/ws");
+
+    // Wire-version mismatch closes immediately without triggering pool demand.
+    let (mut mismatch_socket, _) = connect_async(format!("{url}?wire=999")).await.unwrap();
+    let mismatch_frame = timeout(Duration::from_secs(5), mismatch_socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        mismatch_frame,
+        ClientMessage::Close(Some(ref frame))
+            if u16::from(frame.code) == crate::controller::ws_protocol::WIRE_MISMATCH_CLOSE_CODE
+    ));
+    assert_eq!(demand.opened.load(Ordering::Acquire), 0);
+    assert_eq!(demand.active.load(Ordering::Acquire), 0);
+
+    // An ended/unknown session cookie is rejected before entering a live WS
+    // session and does not trigger pool demand.
+    let mut ended_socket = connect_client(&url, "revoked-or-unknown-token").await;
+    let ended_frame = timeout(Duration::from_secs(5), ended_socket.raw().next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ended_frame,
+        ClientMessage::Close(Some(ref frame))
+            if u16::from(frame.code) == crate::controller::session::ENDED_SESSION_CLOSE_CODE
+    ));
+    assert_eq!(demand.opened.load(Ordering::Acquire), 0);
+    assert_eq!(demand.active.load(Ordering::Acquire), 0);
+
+    // Valid upgraded sessions increment demand on open and decrement on close.
+    let mut first = connect_client(&url, alice_token).await;
+    consume_initial_access(&mut first).await;
+    assert_eq!(demand.opened.load(Ordering::Acquire), 1);
+    assert_eq!(demand.active.load(Ordering::Acquire), 1);
+
+    let mut second = connect_client(&url, alice_token).await;
+    consume_initial_access(&mut second).await;
+    assert_eq!(demand.opened.load(Ordering::Acquire), 2);
+    assert_eq!(demand.active.load(Ordering::Acquire), 2);
+
+    first.raw().close(None).await.unwrap();
+    drop(first);
+    timeout(Duration::from_secs(5), async {
+        while demand.active.load(Ordering::Acquire) != 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first WS close should decrement active demand");
+    assert_eq!(demand.closed.load(Ordering::Acquire), 1);
+
+    second.raw().close(None).await.unwrap();
+    drop(second);
+    timeout(Duration::from_secs(5), async {
+        while demand.active.load(Ordering::Acquire) != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("second WS close should return active demand to zero");
+    assert_eq!(demand.closed.load(Ordering::Acquire), 2);
+
+    server.abort();
 }

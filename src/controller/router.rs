@@ -62,6 +62,10 @@ pub struct Dependencies {
     /// The server's WebAssembly plugins; `None` when `PLANRS_PLUGINS` is not
     /// `on` (DR-0072, `FR-PLUGIN-001`).
     pub plugins: Option<Arc<crate::services::plugins::Plugins>>,
+    /// Signals live WebSocket demand to the database connection pool so it
+    /// stays pre-warmed while sessions are open and drains to zero when idle
+    /// (`NFR-RELIABILITY-043`).
+    pub pool_demand: Option<Arc<dyn ports::pool_demand::PoolDemand>>,
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
