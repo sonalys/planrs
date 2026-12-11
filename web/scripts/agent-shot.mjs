@@ -73,7 +73,7 @@ try {
   const context = await browser.newContext({ viewport: { width, height } })
   await context.addCookies([
     {
-      name: 'session',
+      name: target.cookieName || 'session',
       value: target.cookie,
       domain: target.host,
       path: '/',

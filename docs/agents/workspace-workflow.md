@@ -81,9 +81,9 @@ Never re-run checks on `main` after a verified `--no-ff` merge.
 
 ### 4. Clean up in order
 
-1. If you started a preview in the worktree, stop it from the worktree first:
-   `bash scripts/agent-env.sh down` (a preview cannot outlive its checkout) and
-   close its browser tabs.
+1. If you started a preview in the worktree, stop it first:
+   `./scripts/agent-env.sh down --worktree <slug>` (a preview cannot outlive
+   its checkout) and close its browser tabs.
 2. From the main checkout, remove the worktree and merged branch, then prune
    dead Cargo targets and stale caches:
 
@@ -105,8 +105,10 @@ automatically; apply them to anything you start manually:
 - **Databases:** start a Postgres container of your own. Never create a
   database, role, or table in another session's container, even if its port
   answers; use a shared server only when the user explicitly names one.
-- **Browser origins:** browsers scope cookies per host, not per port. Serve
-  previews on a dedicated loopback host (`127.0.x.y`, never `127.0.0.1`).
+- **Browser origins & cookies:** browsers scope cookies per host, not per port.
+  Serve previews on `http://localhost:<port>/` (lowest free port from `5173`)
+  with `PLANRS_DEV_SESSION_COOKIE=planrs_session_<port>` so Vite's `/api` dev
+  proxy isolates cookies per port while staying within `localhost` allowlists.
 - **Ports and processes:** pick free ports with `ss -ltn`, record every PID,
   container, and port in `/tmp/opencode/deployments/<worktree>.env`, and stop
   only what you recorded. Report unclaimed servers/containers instead of

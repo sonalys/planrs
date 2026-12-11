@@ -188,6 +188,7 @@ check_key() {
         ;;
       script-test)
         printf 'bash=%s\n' "${BASH_VERSION:-unknown}"
+        printf 'bun=%s\n' "$(bun --version 2>/dev/null || echo none)"
         hash_pathspecs \
           Cargo.toml \
           Makefile \
@@ -209,7 +210,20 @@ check_key() {
           scripts/merge-queue.test.sh \
           scripts/agent-guard-main.test.sh \
           scripts/agent-env.sh \
+          scripts/agent-env.test.sh \
+          scripts/agent-session.sh \
           scripts/agent-otel.test.sh \
+          web/package.json \
+          web/bun.lock \
+          web/patches \
+          web/svelte.config.js \
+          web/tsconfig.app.json \
+          web/vite.config.ts \
+          web/src/lib/api/swAssets.ts \
+          web/scripts/devSessionCookie.ts \
+          web/scripts/agent-session.ts \
+          web/scripts/agent-shot.mjs \
+          web/scripts/agent-env.test.ts \
           web/scripts/agent-otel.ts \
           web/scripts/agent-otel.test.ts \
           web/scripts/agent-otel \
@@ -263,7 +277,7 @@ check_key() {
         printf 'rustc=%s\n' "$(rustc --version 2>/dev/null || echo none)"
         hash_pathspecs \
           web/package.json web/bun.lock web/patches \
-          web/vite.config.ts web/svelte.config.js \
+          web/vite.config.ts web/scripts/devSessionCookie.ts web/svelte.config.js \
           web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json web/tsconfig.scripts.json \
           web/index.html web/public web/src ':(exclude)web/src/wasm' ':(exclude,glob)web/**/*.spec.md' \
           scripts/session-build.sh \
@@ -353,8 +367,18 @@ affected_checks() {
       web/src/lib/api/wire.vectors.json)
         add_checks clippy test web-check web-lint web-cache web-deadcode web-test web-build
         ;;
-      web/biome.jsonc | web/package.json | web/bun.lock)
+      web/biome.jsonc)
         add_checks wire-check web-check web-lint web-cache web-deadcode web-test web-build
+        ;;
+      web/package.json | web/bun.lock | web/patches/*)
+        add_checks wire-check script-test web-check web-lint web-cache web-deadcode web-test web-build
+        ;;
+      web/vite.config.ts | web/svelte.config.js | web/tsconfig.app.json | \
+      web/src/lib/api/swAssets.ts | web/scripts/devSessionCookie.ts | \
+      web/scripts/agent-session.ts | web/scripts/agent-shot.mjs | \
+      web/scripts/agent-env.test.ts | web/scripts/agent-otel.ts | \
+      web/scripts/agent-otel.test.ts | web/scripts/agent-otel/*)
+        add_checks script-test web-check web-lint web-cache web-deadcode web-test web-build
         ;;
       web/*)
         add_checks web-check web-lint web-cache web-deadcode web-test web-build
@@ -400,7 +424,7 @@ affected_checks() {
       scripts/agent-guard-main.test.sh | .agents/*)
         add_checks script-test
         ;;
-      scripts/agent-env.sh | scripts/agent-session.sh | \
+      scripts/agent-env.sh | scripts/agent-env.test.sh | scripts/agent-session.sh | \
       scripts/agent-otel.test.sh | scripts/agent-debugger.mjs)
         add_checks script-test
         ;;
@@ -619,7 +643,7 @@ cmd_run() {
       misc) misc_lane+=("$c") ;;
     esac
     case "$c" in
-      wire-check | web-lint | web-cache | web-deadcode | web-check | web-test | web-build)
+      wire-check | script-test | web-lint | web-cache | web-deadcode | web-check | web-test | web-build)
         needs_web_deps=1
         ;;
     esac

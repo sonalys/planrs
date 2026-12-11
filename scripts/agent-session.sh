@@ -48,13 +48,21 @@ case $status in
     ;;
 esac
 
-deploy=/tmp/opencode/deployments/$(basename "$root")
+deploy_dir=${PLANRS_AGENT_DEPLOY_DIR:-/tmp/opencode/deployments}
+deploy=$deploy_dir/$(basename "$root")
+session_cookie=session
+if [[ -r $deploy.env ]]; then
+  env_cookie=$(sed -n 's/^SESSION_COOKIE=//p' "$deploy.env" | head -n1)
+  [[ -z $env_cookie ]] || session_cookie=$env_cookie
+fi
 # The app's tsconfig gives the script the `@/` imports of the web code. The
 # preview is on loopback; a proxy from the environment must not see it.
 exec env -C "$root/web" \
   -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY \
   bun --tsconfig-override=./tsconfig.app.json run ./scripts/agent-session.ts \
   --url "${status#running }" \
+  --cookie-name "$session_cookie" \
+  --write-pages "$deploy.pages.json" \
   --credentials "$deploy.credentials" \
   --cookies "$deploy.cookies" \
   --log "$deploy.session.log" \
