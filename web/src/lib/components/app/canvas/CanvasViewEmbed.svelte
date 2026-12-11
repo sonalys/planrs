@@ -100,10 +100,15 @@
 {/snippet}
 
 
+<!-- FR-CANVAS-242: click-focusable embed container (`tabindex="-1"`, not an
+     extra Tab stop) so clicking anywhere inside a canvas view (including
+     viewed canvas previews, headings, or padding) puts this view object's
+     block UUID in the deep URL. -->
 <div
   class="canvas-view-embed"
   data-canvas-embed="view"
   data-canvas-view={ctx.objectId}
+  tabindex="-1"
 >
   {#if !view}
     {#if writable}
@@ -229,6 +234,21 @@
     overflow: hidden;
     background: var(--page);
     color: var(--text);
+  }
+
+  .canvas-view-embed:focus {
+    outline: none;
+  }
+
+  .canvas-view-embed:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  @media (forced-colors: active) {
+    .canvas-view-embed:focus-visible {
+      outline-color: Highlight;
+    }
   }
 
   .canvas-view-content {

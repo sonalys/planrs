@@ -2489,17 +2489,19 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    const undoBtn = screen.getByRole('button', { name: 'Undo' })
-    const redoBtn = screen.getByRole('button', { name: 'Redo' })
-    expect(undoBtn).toBeDisabled()
-    expect(redoBtn).toBeDisabled()
+    // FR-AUTO-297: Undo/Redo controls are omitted while history is empty.
+    expect(screen.queryByRole('group', { name: 'History' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Redo' })).toBeNull()
 
     const countNodes = () => container.querySelectorAll('.flow-node').length
     const initialCount = countNodes()
 
-    // 1. Add a Condition node -> Undo becomes enabled, Undo removes it, Redo restores it
+    // 1. Add a Condition node -> Undo/Redo controls appear, Undo removes it, Redo restores it
     await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
     expect(countNodes()).toBe(initialCount + 1)
+    const undoBtn = screen.getByRole('button', { name: 'Undo' })
+    const redoBtn = screen.getByRole('button', { name: 'Redo' })
     expect(undoBtn).not.toBeDisabled()
     expect(redoBtn).toBeDisabled()
 

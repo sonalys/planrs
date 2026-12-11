@@ -12,6 +12,7 @@
     type CanvasValues,
     canvasObjectAt,
     canvasPaint,
+    isPointOccludedAbove,
     nearestAnchor,
     type PathSegment,
     pathSegments,
@@ -128,8 +129,8 @@
     }
   })
 
-  // FR-CANVAS-099: the shape whose connection points are shown, and the one
-  // a dragged end would catch on.
+  // FR-CANVAS-099, FR-CANVAS-244: the shape whose unoccluded connection points
+  // are shown, and the one a dragged end would catch on.
   const anchorView = $derived.by(() => {
     const active = gesture
     const look =
@@ -139,34 +140,58 @@
           ? hover
           : null
     if (!look) return null
-    const object = look.target ? outlines.get(look.target.id) : undefined
-    if (object) return { object, active: look.target?.anchor ?? null }
     const exclude =
       active?.kind === 'arrow'
         ? active.from
         : active?.kind === 'end'
           ? active.fixed
           : null
+    const object = look.target ? outlines.get(look.target.id) : undefined
+    if (object) {
+      const anchors = CANVAS_ANCHORS.filter(
+        (anchor) =>
+          !isPointOccludedAbove(shown, object.id, anchorPoint(object, anchor)),
+      )
+      if (anchors.length === 0) return null
+      const activeAnchor =
+        look.target?.anchor && anchors.includes(look.target.anchor)
+          ? look.target.anchor
+          : null
+      return { object, anchors, active: activeAnchor }
+    }
     const near = nearestAnchor(
-      shown.filter((entry) => entry.id !== exclude),
+      shown,
       look.at,
       (CANVAS_ANCHOR_REACH * 3) / zoom,
+      exclude,
     )
-    return near ? { object: near.object, active: null } : null
+    if (!near) return null
+    const anchors = CANVAS_ANCHORS.filter(
+      (anchor) =>
+        !isPointOccludedAbove(
+          shown,
+          near.object.id,
+          anchorPoint(near.object, anchor),
+        ),
+    )
+    return anchors.length > 0 ? { object: near.object, anchors, active: null } : null
   })
 
-  // FR-CANVAS-227: hovering near the border of an unselected shape with the
-  // selection tool proposes a single border connector dot directly on its outline.
+  // FR-CANVAS-227, FR-CANVAS-244: hovering near the border of an unselected
+  // shape with the selection tool proposes a single border connector dot
+  // directly on its outline, suppressed if hidden beneath a higher object.
   const hoverConnector = $derived.by(() => {
     if (!canWrite || tool !== 'select' || gesture || !hover?.target?.anchor) {
       return null
     }
     const object = outlines.get(hover.target.id)
     if (!object || selection.includes(object.id)) return null
+    const at = anchorPoint(object, hover.target.anchor)
+    if (isPointOccludedAbove(shown, object.id, at)) return null
     return {
       object,
       anchor: hover.target.anchor,
-      at: anchorPoint(object, hover.target.anchor),
+      at,
     }
   })
 
@@ -234,8 +259,8 @@
 {/if}
 
 {#if anchorView}
-  <!-- FR-CANVAS-099: the points a dragged end can catch on. -->
-  {#each CANVAS_ANCHORS as anchor (anchor)}
+  <!-- FR-CANVAS-099, FR-CANVAS-244: the unoccluded points a dragged end can catch on. -->
+  {#each anchorView.anchors as anchor (anchor)}
     {@const at = anchorPoint(anchorView.object, anchor)}
     <span
       class="canvas-anchor"

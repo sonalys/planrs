@@ -2,11 +2,11 @@
  * Hash routes keep deep links on the static app shell, so a refresh works
  * without server-side rewrites and without a network connection.
  *
- * Canonical shapes (DR-0097, FR-NAV-015, FR-NAV-016):
+ * Canonical shapes (DR-0097, DR-0098, FR-NAV-015, FR-NAV-016, FR-NAV-018):
  *   #/                                  no folder or page selected
  *   #/w/<folder-key>                    folder selected (no open page)
  *   #/p/<page-id>                       page selected (folder resolved from tree)
- *   #/p/<page-id>/<block-id>            single deepest block UUID on the page
+ *   #/p/<page-id>/b/<block-id>          single deepest block UUID on the page
  *   #/join/<invitation-code>            redeem an invitation link
  *   #/p/<page-id>/automations                     the page's automations
  *   #/p/<page-id>/automations/new                 a new automation of the page
@@ -20,9 +20,6 @@
  *   #/settings/plugins/installed/<id>                             installed plugin detail view (FR-NAV-012, DR-0095)
  *   #/settings/plugins/installed/<id>/settings                    installed plugin detail with settings open (FR-NAV-012)
  *   #/settings/plugins/installed/<id>/update                      installed plugin update review screen (FR-NAV-013)
- *
- * Legacy shapes (`#/w/<folder-key>/p/<page-id>…`, `…/s/<focus>`, `…/f/<focus>`)
- * remain parseable and normalize in place to the canonical shape (FR-NAV-017).
  */
 import {
   tryDocumentId,
@@ -208,21 +205,7 @@ export function parseRoute(hash: string): AppRoute | null {
   }
   if (!raw.startsWith('/w/')) return null
   const rest = raw.slice(3)
-  if (rest === '') return null
-  const pageMarker = rest.lastIndexOf('/p/')
-  if (pageMarker >= 0) {
-    // FR-NAV-017: legacy `#/w/<folder-key>/p/<page-id>…` maps onto the flat
-    // page route (folder is resolved from the workspace tree on open).
-    const folderKey = decodeFolderKey(rest.slice(0, pageMarker))
-    const page = parsePageAndFocus(rest.slice(pageMarker + 3))
-    if (!folderKey || !page.pageId) return null
-    return {
-      folderKey: null,
-      pageId: page.pageId,
-      focus: page.focus,
-      ...page.extra,
-    }
-  }
+  if (rest === '' || rest.includes('/p/')) return null
   const folderKey = decodeFolderKey(rest)
   return folderKey
     ? { folderKey, pageId: null, focus: null }
@@ -230,57 +213,17 @@ export function parseRoute(hash: string): AppRoute | null {
 }
 
 const AUTOMATIONS = '/automations'
-
-/**
- * FR-NAV-017: extract the single target block UUID from a legacy `/s/<focus>`
- * or `/f/<focus>` payload (`canvas:<board>|<obj1>,…`, `cell:<row>|<col>`,
- * `toc:<block>:<index>`, `checklist:<entry>`, or a bare block UUID).
- */
-function parseLegacyFocusBlockId(raw: string): string | null {
-  if (!raw || raw === 'title') return null
-  const direct = tryUuid(raw)
-  if (direct) return direct
-  if (raw.startsWith('canvas:')) {
-    const body = raw.slice('canvas:'.length)
-    const pipe = body.indexOf('|')
-    if (pipe < 0) return tryUuid(body)
-    const boardId = tryUuid(body.slice(0, pipe))
-    const objects = body.slice(pipe + 1).split(',')
-    for (const candidate of objects) {
-      const id = tryUuid(candidate)
-      if (id) return id
-    }
-    return boardId
-  }
-  if (raw.startsWith('cell:')) {
-    const body = raw.slice('cell:'.length)
-    const pipe = body.indexOf('|')
-    return pipe > 0 ? tryUuid(body.slice(0, pipe)) : null
-  }
-  if (raw.startsWith('toc:')) {
-    const body = raw.slice('toc:'.length)
-    const colon = body.lastIndexOf(':')
-    return colon > 0 ? tryUuid(body.slice(0, colon)) : tryUuid(body)
-  }
-  if (raw.startsWith('checklist:')) {
-    return tryUuid(raw.slice('checklist:'.length))
-  }
-  return null
-}
+const BLOCK_SEGMENT = '/b/'
 
 function parsePageAndFocus(value: string): {
   pageId: DocumentId | null
   focus: string | null
   extra?: { automations: AutomationsRoute }
 } {
-  const focusMarker = Math.max(
-    value.lastIndexOf('/s/'),
-    value.lastIndexOf('/f/'),
-  )
   // FR-NAV-007, FR-NAV-010: the page's automations, one of them, a new one,
   // or a nested Map List scope (`/map/<nodeId>[/<childId>…]`).
   const marker = value.indexOf(AUTOMATIONS)
-  if (marker >= 0 && focusMarker < 0) {
+  if (marker >= 0) {
     const rest = value.slice(marker + AUTOMATIONS.length)
     if (rest === '' || rest.startsWith('/')) {
       const pageId = tryDocumentId(safeDecode(value.slice(0, marker)))
@@ -331,21 +274,16 @@ function parsePageAndFocus(value: string): {
       return { pageId: null, focus: null }
     }
   }
-  if (focusMarker >= 0) {
-    // FR-NAV-017: legacy `/s/<focus>` and `/f/<focus>` suffixes.
-    const pageId = tryDocumentId(safeDecode(value.slice(0, focusMarker)))
-    const legacy = safeDecode(value.slice(focusMarker + 3))
-    return { pageId, focus: parseLegacyFocusBlockId(legacy) }
-  }
-  const slash = value.indexOf('/')
-  if (slash >= 0) {
-    // FR-NAV-016: canonical `#/p/<page-id>/<block-id>` holds a single UUID.
-    const pageId = tryDocumentId(safeDecode(value.slice(0, slash)))
-    const tail = value.slice(slash + 1)
+  const blockMarker = value.indexOf(BLOCK_SEGMENT)
+  if (blockMarker >= 0) {
+    // FR-NAV-018: canonical `#/p/<page-id>/b/<block-id>` holds a single UUID.
+    const pageId = tryDocumentId(safeDecode(value.slice(0, blockMarker)))
+    const tail = value.slice(blockMarker + BLOCK_SEGMENT.length)
     if (!pageId || tail.includes('/')) return { pageId: null, focus: null }
     const blockId = tryUuid(safeDecode(tail))
     return blockId ? { pageId, focus: blockId } : { pageId: null, focus: null }
   }
+  if (value.includes('/')) return { pageId: null, focus: null }
   return { pageId: tryDocumentId(safeDecode(value)), focus: null }
 }
 
@@ -388,15 +326,16 @@ export function routeHash(
   focus: string | null = null,
   automations: AutomationsRoute | null = null,
 ): string {
-  // FR-NAV-015, FR-NAV-016: page routes omit `/w/<folder-key>` and encode at
-  // most a single block UUID (`#/p/<page-id>/<block-id>`) or automations path.
+  // FR-NAV-015, FR-NAV-016, FR-NAV-018: page routes omit `/w/<folder-key>` and
+  // encode at most a single block UUID (`#/p/<page-id>/b/<block-id>`) or
+  // automations path.
   if (pageId) {
     if (automations) {
       return `#/p/${encodeURIComponent(pageId)}${automationsSuffix(automations)}`
     }
     const blockId = tryUuid(focus)
     return blockId
-      ? `#/p/${encodeURIComponent(pageId)}/${encodeURIComponent(blockId)}`
+      ? `#/p/${encodeURIComponent(pageId)}/b/${encodeURIComponent(blockId)}`
       : `#/p/${encodeURIComponent(pageId)}`
   }
   if (folderKey) return `#/w/${encodeFolderKey(folderKey)}`

@@ -369,25 +369,26 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   }
 
   /**
-   * FR-CANVAS-099: what an arrow end at a point would be attached to: the
-   * connection point within reach, or else the shape under the point.
-   * `exclude` is the shape at the arrow's other end.
+   * FR-CANVAS-099, FR-CANVAS-244: what an arrow end at a point would be
+   * attached to: the nearest unoccluded connection point within reach, or else
+   * the topmost non-arrow shape under the point. `exclude` is the shape at the
+   * arrow's other end.
    */
   function attachAt(
     point: Point,
     exclude: CanvasObjectId | null,
   ): Attachment | null {
-    const shapes = ctx
-      .getShown()
-      .filter((object) => object.shape !== 'arrow' && object.id !== exclude)
+    const shown = ctx.getShown()
     const near = nearestAnchor(
-      shapes,
+      shown,
       point,
       CANVAS_ANCHOR_REACH / ctx.getViewport().zoom,
+      exclude,
     )
     if (near) return { id: near.object.id, anchor: near.anchor }
+    const shapes = shown.filter((object) => object.shape !== 'arrow')
     const over = canvasObjectAt(shapes, point)
-    return over ? { id: over.id, anchor: null } : null
+    return over && over.id !== exclude ? { id: over.id, anchor: null } : null
   }
 
   /** Whether a point is inside the frame drawn around the selection. */
@@ -585,18 +586,15 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         return
       }
       if (tool === 'select' && !ctx.getPanning() && !ctx.hasEditing()) {
-        // FR-CANVAS-227: hovering near the border of an unselected shape
-        // proposes a connector dot directly on its outline without selecting.
+        // FR-CANVAS-227, FR-CANVAS-244: hovering near the border of an
+        // unselected shape proposes a connector dot directly on its outline,
+        // skipping objects or anchors hidden beneath a higher object.
         const selectedIds = new Set(ctx.getSelection())
-        const candidates = ctx
-          .getShown()
-          .filter(
-            (object) => object.shape !== 'arrow' && !selectedIds.has(object.id),
-          )
         const near = nearestBorderHover(
-          candidates,
+          ctx.getShown(),
           point,
           BORDER_HOVER_REACH / viewport.zoom,
+          selectedIds,
         )
         ctx.setHover(
           near

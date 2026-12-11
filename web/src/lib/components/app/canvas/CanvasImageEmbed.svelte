@@ -61,7 +61,12 @@
      page's "near the screen" test (FR-IMAGE-036) never sees it: the canvas
      scales and clips its objects, so the image block's observer never
      reports it as intersecting, and it stayed a placeholder. -->
-<div class="canvas-image-embed" data-canvas-embed="image" data-fit={fit}>
+<div
+  class="canvas-image-embed"
+  data-canvas-embed="image"
+  data-fit={fit}
+  tabindex="-1"
+>
   <ImageBlock
     {image}
     eager
@@ -115,6 +120,21 @@
     inline-size: 100%;
     block-size: 100%;
     overflow: hidden;
+  }
+
+  .canvas-image-embed:focus {
+    outline: none;
+  }
+
+  .canvas-image-embed:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  @media (forced-colors: active) {
+    .canvas-image-embed:focus-visible {
+      outline-color: Highlight;
+    }
   }
 
   .canvas-image-embed :global(.image-block) {

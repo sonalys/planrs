@@ -490,9 +490,9 @@ of headings in a right-hand panel. `FR-SECTION-013` names what it lists.
   member moves the caret or focus in the page, the last heading at or before
   it; and otherwise, and once the page scrolls, the last heading at or above
   the top of the page view.
-- **FR-SECTION-102** *(amended by `FR-NAV-016`, DR-0097)* When a member chooses an entry in the contents panel, the
+- **FR-SECTION-102** *(amended by `FR-NAV-016`, `FR-NAV-018`, DR-0097, DR-0098)* When a member chooses an entry in the contents panel, the
   system shall name that entry's owning block UUID in the page's route
-  (`#/p/<page-id>/<block-id>`, `FR-NAV-016`), also when the caret was in the
+  (`#/p/<page-id>/b/<block-id>`, `FR-NAV-018`), also when the caret was in the
   page text before the choice.
 - **FR-SECTION-103** The contents panel shall indent and emphasise each entry
   by its heading's level relative to the highest heading level on the page,
@@ -910,7 +910,7 @@ block's text and labels as `FR-SECTION-124` says.
   text to an entry, opens the entry before the focus change's clear runs,
   and asserts the route focus stays the entry's owning block UUID and the
   heading was scrolled to without taking focus. Running app: with the caret in
-  the page text, choosing "Offline first" leaves `#/p/<page-id>/<block-id>` in
+  the page text, choosing "Offline first" leaves `#/p/<page-id>/b/<block-id>` in
   the URL.
 - `FR-SECTION-103` — `PageToc.test.ts` lists a page whose headings start at
   `h2` with its `h2` entries flush and strongest and its `h3` entry one step

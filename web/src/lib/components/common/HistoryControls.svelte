@@ -41,34 +41,37 @@
   const mac = $derived(isMacPlatform ?? detectMacPlatform())
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<div
-  class={`history-controls ${variant === 'island' ? 'is-island' : 'is-inline'} ${className}`.trim()}
-  role="group"
-  aria-label="History"
-  {onclick}
->
-  <button
-    type="button"
-    class="history-controls-btn"
-    aria-label="Undo"
-    title={mac ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)'}
-    disabled={!canUndo}
-    onclick={onundo}
+<!-- FR-CANVAS-243, FR-AUTO-297: hide Undo/Redo controls while both stacks are empty. -->
+{#if canUndo || canRedo}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+  <div
+    class={`history-controls ${variant === 'island' ? 'is-island' : 'is-inline'} ${className}`.trim()}
+    role="group"
+    aria-label="History"
+    {onclick}
   >
-    <Icon name="undo" size={14} />
-  </button>
-  <button
-    type="button"
-    class="history-controls-btn"
-    aria-label="Redo"
-    title={mac ? 'Redo (⌘⇧Z)' : 'Redo (Ctrl+Shift+Z / Ctrl+Y)'}
-    disabled={!canRedo}
-    onclick={onredo}
-  >
-    <Icon name="redo" size={14} />
-  </button>
-</div>
+    <button
+      type="button"
+      class="history-controls-btn"
+      aria-label="Undo"
+      title={mac ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)'}
+      disabled={!canUndo}
+      onclick={onundo}
+    >
+      <Icon name="undo" size={14} />
+    </button>
+    <button
+      type="button"
+      class="history-controls-btn"
+      aria-label="Redo"
+      title={mac ? 'Redo (⌘⇧Z)' : 'Redo (Ctrl+Shift+Z / Ctrl+Y)'}
+      disabled={!canRedo}
+      onclick={onredo}
+    >
+      <Icon name="redo" size={14} />
+    </button>
+  </div>
+{/if}
 
 <style>
   .history-controls {

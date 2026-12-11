@@ -207,7 +207,7 @@ describe('ViewSourceEditorPanel', () => {
     ).toBeInTheDocument()
   })
 
-  // FR-SECTION-128, FR-SECTION-131, FR-NAV-016
+  // FR-SECTION-128, FR-SECTION-131, FR-NAV-016, FR-NAV-018
   it('offers an Open source page link and explains what Unlink does', () => {
     const targetBlock = '0190a000-0000-7000-8000-000000000101' as SectionId
     setup(
@@ -221,7 +221,7 @@ describe('ViewSourceEditorPanel', () => {
     )
 
     const openLink = screen.getByRole('link', { name: /Open source page/i })
-    expect(openLink.getAttribute('href')).toBe(`#/p/${PAGE}/${targetBlock}`)
+    expect(openLink.getAttribute('href')).toBe(`#/p/${PAGE}/b/${targetBlock}`)
 
     const unlink = screen.getByRole('button', { name: 'Unlink' })
     const describedBy = unlink.getAttribute('aria-describedby')

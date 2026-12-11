@@ -819,9 +819,11 @@
     const content = surface?.querySelector<HTMLElement>(
       `[data-canvas-block-content="${CSS.escape(id)}"]`,
     )
-    const first = content?.querySelector<HTMLElement>(
-      'button:not([disabled]), [href], input:not([disabled]), select, textarea, [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
-    )
+    const first =
+      content?.querySelector<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select, textarea, [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+      ) ??
+      content?.querySelector<HTMLElement>('[data-canvas-embed][tabindex="-1"]')
     if (!first) return false
     first.focus({ preventScroll: true })
     return true

@@ -421,7 +421,7 @@ style panel for the selection, and zoom controls in a corner.
   propose a connector dot directly on the shape's border at the nearest
   connection point, and dragging from that dot to another object shall create an
   arrow starting at that connection point.
-- **FR-CANVAS-099** While a writer drags an end of an arrow, new or existing,
+- **FR-CANVAS-099** *(amended by `FR-CANVAS-244`)* While a writer drags an end of an arrow, new or existing,
   or moves the pointer with the arrow tool, the system shall show the
   connection points of the shape under or nearest the pointer; while an end
   is dragged and the pointer comes within 16 pixels on screen of a
@@ -858,15 +858,15 @@ style panel for the selection, and zoom controls in a corner.
   them, and give the canvas the focus; objects the canvas no longer lists
   shall be left out, and when none is left it shall show and focus the
   canvas as an anchor naming the block does.
-- **FR-CANVAS-240** *(amends `FR-CANVAS-193`, DR-0097)* While one or more
+- **FR-CANVAS-240** *(amends `FR-CANVAS-193`, DR-0097; amended by DR-0098)* While one or more
   objects of an owned canvas are selected, the system shall encode a single
   selected object's block UUID in the flat page route
-  (`#/p/<page-id>/<object-id>`); while focus stays inside a canvas-hosted
+  (`#/p/<page-id>/b/<object-id>`); while focus stays inside a canvas-hosted
   checklist entry or table row, the route shall encode that nested block's
   UUID, and while the selection is empty on the canvas surface, the route shall
-  encode the owning canvas block UUID (`#/p/<page-id>/<canvas-id>`).
-- **FR-CANVAS-241** *(amends `FR-CANVAS-194`, DR-0097)* When the app opens or
-  navigates to `#/p/<page-id>/<block-id>` where `<block-id>` is a canvas object
+  encode the owning canvas block UUID (`#/p/<page-id>/b/<canvas-id>`).
+- **FR-CANVAS-241** *(amends `FR-CANVAS-194`, DR-0097; amended by DR-0098)* When the app opens or
+  navigates to `#/p/<page-id>/b/<block-id>` where `<block-id>` is a canvas object
   block or a nested block inside a canvas-hosted checklist or table (`entry`,
   `row`, or `column`), the system shall resolve the owning canvas and canvas
   object from the page's CRDT, scroll the page to that canvas, move the
@@ -876,6 +876,17 @@ style panel for the selection, and zoom controls in a corner.
   (including its group) for a direct canvas object or scroll inside the embed,
   flash, and focus the nested entry, row, or column without overwriting the
   route's block UUID.
+- **FR-CANVAS-242** *(extends `FR-CANVAS-240`, `FR-CANVAS-241`; DR-0098)* Every
+  canvas-hosted block embed (`view`, `image`, `link`, `list`, `dict`,
+  `checklist`, `table` — including viewed canvas previews, viewed headings, and
+  non-interactive content inside `CanvasViewEmbed`) shall provide a focusable
+  embed container so clicking or focusing inside it encodes its object block
+  UUID in `#/p/<page-id>/b/<object-id>`; clearing canvas selection while focus
+  stays inside a canvas block embed shall preserve that embed's block UUID (or
+  nested entry/row/column UUID) in the route rather than falling back to the
+  outer canvas block UUID; and restoring `#/p/<page-id>/b/<block-id>` for a
+  `canvas` block or page-level canvas `view` block shall focus `.canvas-surface`
+  rather than a nested embed editor or non-focusable wrapper.
 
 ### Usability, responsive layout, and linking ergonomics
 
@@ -935,12 +946,20 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-218** When a writer adds an object from a page (`FR-CANVAS-054`,
   `FR-CANVAS-170`), the system shall select the newly created object on the
   canvas once it is drawn.
-- **FR-CANVAS-227** When a writer hovers near the outline of an unselected shape
+- **FR-CANVAS-227** *(amended by `FR-CANVAS-244`)* When a writer hovers near the outline of an unselected shape
   with the selection tool, the system shall propose an interactive connector dot
   placed directly on the shape's border at the nearest connection point (never
   floating on a selection frame), and dragging from that dot to another shape
   shall create an arrow starting at that connection point; a selected shape's
   selection frame shall display resize handles only.
+- **FR-CANVAS-244** *(amends `FR-CANVAS-099`, `FR-CANVAS-227`)* When a non-arrow
+  object or any of its connection points is covered by another non-arrow object
+  stacked above it in display order, the system shall suppress hover border
+  connector dots (`FR-CANVAS-227`) and arrow-tool or arrow-drag connection-point
+  dots and snapping (`FR-CANVAS-099`) for the occluded object or point (whether
+  or not the covering object is selected or excluded as the arrow's other end),
+  while continuing to offer dots on any unoccluded border and connection points
+  of that object.
 - **FR-CANVAS-228** Arrows shall support **straight**, **curved**, and **elbow**
   bend styles stored in `arrow_style` (remembered as part of the next-object
   style and editable in the arrow's **Card** tab); clicking the Arrow toolbar
@@ -966,13 +985,18 @@ style panel for the selection, and zoom controls in a corner.
   or size (`x`, `y`, `width`, `height`); the **Position** tab shall display
   editable position, dimension, and (for block objects) scale controls without
   property-link actions.
-- **FR-CANVAS-233** While a writer edits a canvas (`canWrite` is true and
-  history handlers are provided, omitting read-only canvas views), the canvas
-  shall display shared **Undo** and **Redo** controls stacked directly above
-  its **Zoom** (`−`, reset percentage, `+`) controls, reflecting live page
-  undo/redo availability (`FR-CANVAS-037`) and stepping page history when
-  clicked; both controls shall be shared reusable components also used in the
-  visual automation flow editor (`FR-AUTO-292`).
+- **FR-CANVAS-233** *(amended by `FR-CANVAS-243`)* While a writer edits a
+  canvas (`canWrite` is true and history handlers are provided, omitting
+  read-only canvas views), the canvas shall display shared **Undo** and **Redo**
+  controls stacked directly above its **Zoom** (`−`, reset percentage, `+`)
+  controls, reflecting live page undo/redo availability (`FR-CANVAS-037`) and
+  stepping page history when clicked; both controls shall be shared reusable
+  components also used in the visual automation flow editor (`FR-AUTO-292`).
+- **FR-CANVAS-243** *(amends `FR-CANVAS-233`)* Shared **Undo** and **Redo**
+  controls (`HistoryControls`) on a writable canvas shall be omitted from the
+  DOM while both undo and redo stacks are empty (`!canUndo && !canRedo`), and
+  shall appear stacked directly above **Zoom** whenever at least one undo or
+  redo step is available.
 
 ### Canvas objects as page blocks (DR-0060 stage 4)
 
@@ -1426,7 +1450,7 @@ style panel for the selection, and zoom controls in a corner.
   arrow bounds and zoom-out-to-fit without zooming in), group selection on
   direct object reveal, and nested embed scroll/flash/focus without clobbering
   the URL's block UUID. Running app: opening or reloading
-  `#/p/<page-id>/<canvas-object-id>` or `#/p/<page-id>/<canvas-entry-id>`
+  `#/p/<page-id>/b/<canvas-object-id>` or `#/p/<page-id>/b/<canvas-entry-id>`
   scrolls the page to the canvas and centers the non-maximized canvas viewport
   on that block.
 - `FR-CANVAS-197` — running app: a viewed text block sits 14 pixels in from
@@ -1504,16 +1528,29 @@ style panel for the selection, and zoom controls in a corner.
   down to `126px` width without clipping, mobile `390×844` scrollable toolbar
   touch target sizes (`>= 36px`), and initial narrow-viewport diagram fitting.
 - `FR-CANVAS-227`, `FR-CANVAS-228`, `FR-CANVAS-229`, `FR-CANVAS-230`,
-  `FR-CANVAS-231`, `FR-CANVAS-232`, `FR-CANVAS-233` — `canvas.test.ts`,
-  `canvas.svelte.test.ts`, `CanvasLinkPanel.test.ts`, `ZoomControl.test.ts`,
-  `HistoryControls.test.ts`, `CanvasBlock.test.ts`, and
+  `FR-CANVAS-231`, `FR-CANVAS-232`, `FR-CANVAS-233`, `FR-CANVAS-243`,
+  `FR-CANVAS-244` —
+  `canvas.test.ts`, `canvas.svelte.test.ts`, `CanvasLinkPanel.test.ts`,
+  `ZoomControl.test.ts`, `HistoryControls.test.ts`, `CanvasBlock.test.ts`, and
   `CanvasBlock.browser.test.ts` verify hover-border arrow connector dots without
-  selection (and resize-only selection frames), straight/curved/elbow arrow
-  routing and SVG curve rendering, Arrow toolbar double-click and `A`/`5` ->
+  selection (and resize-only selection frames), occlusion suppression for hover
+  connectors and arrow-tool/arrow-drag anchor dots beneath higher stacked
+  objects (including selected or source covering objects), straight/curved/elbow
+  arrow routing and SVG curve rendering, Arrow toolbar double-click and `A`/`5` ->
   `1`/`2`/`3` bend-style selection, independent `text_color` and `font_size`
   rendering/sizing, **Card** / **Text** / **Position** tab layout, inline colour
   and text linking, removal of position/size linking, and shared bottom-left
-  Zoom and Undo/Redo controls synced with live page history.
+  Zoom and Undo/Redo controls synced with live page history and hidden while
+  both undo and redo stacks are empty.
+- `FR-CANVAS-242` (DR-0098) — `CanvasViewEmbed.test.ts`,
+  `CanvasImageEmbed.test.ts`, `CanvasLinkEmbed.test.ts`,
+  `CanvasValueEmbed.test.ts`, `CanvasBlock.test.ts`,
+  `focusNavigation.browser.test.ts`, and `presence.canvas.test.ts` verify
+  click-focusable (`tabindex="-1"`) canvas block embeds without adding unnamed
+  Tab stops or breaking `Enter`-to-edit, deep-URL preservation when canvas
+  selection clears while focus remains inside a canvas block embed, and
+  `.canvas-surface` focus restoration (including past lazy-loading skeletons) on
+  canvas and canvas-view deep links (`#/p/<page-id>/b/<block-id>`).
 - `FR-CANVAS-234`–`FR-CANVAS-239` (DR-0060 stage 4) — `crates/planrs-crdt/src/tests/canvas.rs`,
   `web/src/lib/collab/pageBlocks.test.ts`, `web/src/lib/collab/blocksInside.test.ts`,
   `web/src/lib/models/page/blockFields.test.ts`, `web/src/lib/models/canvas/canvas.test.ts`,

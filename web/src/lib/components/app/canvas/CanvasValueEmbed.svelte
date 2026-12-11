@@ -103,6 +103,7 @@
   class="canvas-value-embed"
   data-canvas-embed={kind}
   data-canvas-linked={ctx.linkedProperty ? '' : undefined}
+  tabindex="-1"
   use:keepWheelInContent
 >
   {#if editable && kind === 'list'}
@@ -156,6 +157,21 @@
     background: var(--page);
     color: var(--text);
     text-align: start;
+  }
+
+  .canvas-value-embed:focus {
+    outline: none;
+  }
+
+  .canvas-value-embed:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  @media (forced-colors: active) {
+    .canvas-value-embed:focus-visible {
+      outline-color: Highlight;
+    }
   }
 
   .canvas-value-empty {

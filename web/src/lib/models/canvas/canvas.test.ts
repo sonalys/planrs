@@ -12,6 +12,7 @@ import {
   type CanvasAnchor,
   type CanvasValues,
   type CanvasHandle,
+  isPointOccludedAbove,
   nearestAnchor,
   nearestBorderHover,
   type Point,
@@ -1508,6 +1509,91 @@ describe('hover border connectors, curved/straight arrows, and text sizing', () 
     // Hovering deep in the center or far outside proposes no border dot.
     expect(nearestBorderHover([rect], { x: 160, y: 140 }, 16)).toBeNull()
     expect(nearestBorderHover([rect], { x: 320, y: 140 }, 16)).toBeNull()
+  })
+
+  // FR-CANVAS-244
+  it('suppresses hover connectors and anchor snapping for objects or points hidden beneath a higher object', () => {
+    const lower = {
+      id: 'lower',
+      shape: 'rectangle' as const,
+      x: 100,
+      y: 100,
+      width: 100,
+      height: 60,
+    }
+    const coverFull = {
+      id: 'cover-full',
+      shape: 'rectangle' as const,
+      x: 40,
+      y: 40,
+      width: 240,
+      height: 180,
+    }
+    const coverRight = {
+      id: 'cover-right',
+      shape: 'rectangle' as const,
+      x: 150,
+      y: 80,
+      width: 120,
+      height: 120,
+    }
+
+    // Completely covered lower object never proposes a dot or snaps an anchor,
+    // whether the covering object is unselected, selected, or excluded as arrow source.
+    expect(
+      nearestBorderHover([lower, coverFull], { x: 204, y: 130 }, 24),
+    ).toBeNull()
+    expect(
+      nearestBorderHover(
+        [lower, coverFull],
+        { x: 204, y: 130 },
+        24,
+        new Set([coverFull.id]),
+      ),
+    ).toBeNull()
+    expect(
+      nearestAnchor([lower, coverFull], { x: 200, y: 130 }, 16),
+    ).toBeNull()
+    expect(
+      nearestAnchor([lower, coverFull], { x: 200, y: 130 }, 16, coverFull.id),
+    ).toBeNull()
+    expect(
+      isPointOccludedAbove([lower, coverFull], lower.id, anchorPoint(lower, 'e')),
+    ).toBe(true)
+
+    // Partially covered lower object: occluded right/top anchors are hidden,
+    // while exposed west anchor still works cleanly.
+    expect(
+      isPointOccludedAbove([lower, coverRight], lower.id, anchorPoint(lower, 'e')),
+    ).toBe(true)
+    expect(
+      isPointOccludedAbove([lower, coverRight], lower.id, anchorPoint(lower, 'n')),
+    ).toBe(true)
+    expect(
+      isPointOccludedAbove([lower, coverRight], lower.id, anchorPoint(lower, 'w')),
+    ).toBe(false)
+    expect(
+      nearestBorderHover(
+        [lower, coverRight],
+        { x: 196, y: 130 },
+        24,
+        new Set([coverRight.id]),
+      ),
+    ).toBeNull()
+    expect(
+      nearestBorderHover(
+        [lower, coverRight],
+        { x: 96, y: 130 },
+        24,
+        new Set([coverRight.id]),
+      ),
+    ).toEqual({ object: lower, anchor: 'w' })
+    expect(
+      nearestAnchor([lower, coverRight], { x: 146, y: 98 }, 16, coverRight.id),
+    ).toBeNull()
+    expect(
+      nearestAnchor([lower, coverRight], { x: 96, y: 130 }, 16, coverRight.id),
+    ).toEqual({ object: lower, anchor: 'w' })
   })
 
   // FR-CANVAS-228

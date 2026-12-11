@@ -2527,7 +2527,7 @@ by their installation's immutable UUID (`DR-0095`).
   and a detail inspector presenting the selected block's formatted input,
   output, and error payload; the legacy automation editor shall display a
   compact collapsible history of recent runs when traces exist.
-- **FR-AUTO-292** In the visual flow editor, the system shall omit the
+- **FR-AUTO-292** *(amended by `FR-AUTO-297`)* In the visual flow editor, the system shall omit the
   **Rhai & Diagnostics** dock tab (keeping the bottom dock focused on **Runs &
   Timeline**), structure the top header with a right-aligned **Back** button on
   the top row (directly above **Cancel** / **Save**, matching other sub-pages),
@@ -2601,6 +2601,11 @@ by their installation's immutable UUID (`DR-0095`).
   with unified full-width hover fill) and expand/collapse the dock smoothly
   without auto-entering a trace until a run is selected, and clicking **Exit
   trace** shall clear the execution overlay and minimize the trace dock panel.
+- **FR-AUTO-297** *(amends `FR-AUTO-292`)* In the visual flow editor, the
+  shared **Undo / Redo** controls (`HistoryControls`) shall be omitted while
+  both undo and redo stacks are empty (`!canUndo && !canRedo`) and shall appear
+  stacked directly above the zoom controls whenever at least one undo or redo
+  step is available.
 
 ## Non-functional requirements
 
@@ -2677,10 +2682,11 @@ by their installation's immutable UUID (`DR-0095`).
   v8 verification (`make wire-check`, `web/src/lib/api/wire.test.ts`,
   `web/src/lib/editor/schemaFingerprint.test.ts`) and a live running-app
   browser check across light/dark themes and desktop/mobile viewports.
-- `FR-AUTO-292`–`FR-AUTO-296` — `crates/planrs-automation/src/tests/traces.rs`,
+- `FR-AUTO-292`–`FR-AUTO-297` — `crates/planrs-automation/src/tests/traces.rs`,
   `web/src/lib/models/automations/flowGraph.test.ts`,
   `web/src/lib/models/automations/flowRoundTrip.test.ts`,
   `web/src/lib/models/automations/flowTraceOverlay.test.ts`,
+  `web/src/lib/components/common/HistoryControls.test.ts`,
   `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
   `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
   `web/src/lib/components/app/automations/flow/AutomationFlowEditor.usability.test.ts`,

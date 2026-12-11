@@ -9,9 +9,9 @@ import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { owningCanvasSectionId, resolvePageBlock } from './blockPath'
 
 /*
- * Requirements: a single block UUID in `#/p/<page-id>/<block-id>` resolves
+ * Requirements: a single block UUID in `#/p/<page-id>/b/<block-id>` resolves
  * back to its owning top-level section and, for canvas-related blocks, its
- * owning canvas and hosting canvas object (FR-NAV-016, FR-CANVAS-241, DR-0097).
+ * owning canvas and hosting canvas object (FR-NAV-016, FR-NAV-018, FR-CANVAS-241, DR-0098).
  */
 
 const textId = newSectionId()

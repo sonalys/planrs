@@ -298,21 +298,33 @@ describe('CanvasLinkEmbed', () => {
     }
   })
 
-  // FR-CANVAS-189
-  it('leaves an Escape in the empty field to the canvas', async () => {
-    render(CanvasLinkEmbed, { ctx: context({ type: 'link', link: null }) })
+  // FR-CANVAS-189, FR-CANVAS-242
+  it('leaves an Escape in the empty field to the canvas and keeps the link form click-focusable', async () => {
+    const { container } = render(CanvasLinkEmbed, {
+      ctx: context({ type: 'link', link: null }),
+    })
+    expect(
+      container
+        .querySelector('form[data-canvas-embed="link"]')
+        ?.getAttribute('tabindex'),
+    ).toBe('-1')
     const field = screen.getByRole('textbox', { name: 'Link address' })
     expect(pressEscape(field).defaultPrevented).toBe(false)
     await tick()
     expect(screen.getByRole('textbox', { name: 'Link address' })).toBe(field)
   })
 
-  // FR-CANVAS-180
-  it('asks for the preview of a link added offline once back online', () => {
+  // FR-CANVAS-180, FR-CANVAS-242
+  it('asks for the preview of a link added offline once back online and keeps the embed focusable', () => {
     fake.awaiting = true
     fake.online = false
     const link = { href: 'https://example.com/a' }
     const offline = render(CanvasLinkEmbed, { ctx: context({ type: 'link', link }) })
+    expect(
+      offline.container
+        .querySelector('[data-canvas-embed="link"]')
+        ?.getAttribute('tabindex'),
+    ).toBe('-1')
     expect(fake.requests).toEqual([])
     offline.unmount()
     fake.online = true

@@ -274,22 +274,70 @@ export function anchorPoint(object: Outline, anchor: CanvasAnchor): Point {
   }
 }
 
+function isExcluded(
+  id: string,
+  exclude?: string | ReadonlySet<string> | null,
+): boolean {
+  if (!exclude) return false
+  return typeof exclude === 'string' ? id === exclude : exclude.has(id)
+}
+
 /**
- * FR-CANVAS-099: the connection point nearest to a point, within `reach`,
- * of the shapes that are not arrows; the topmost shape wins a tie.
+ * Whether `point` lies inside any non-arrow object stacked above `index` in
+ * bottom-to-top display order (FR-CANVAS-244). When `ignore` is given, objects
+ * in `ignore` do not count as occluders at `point`.
+ */
+function isOccludedAbove(
+  objects: readonly (Outline & { id: string })[],
+  index: number,
+  point: Point,
+  ignore?: string | ReadonlySet<string> | null,
+): boolean {
+  for (let upper = index + 1; upper < objects.length; upper += 1) {
+    const candidate = objects[upper]
+    if (!candidate || candidate.shape === 'arrow') continue
+    if (isExcluded(candidate.id, ignore)) continue
+    if (shapeContains(candidate, point)) return true
+  }
+  return false
+}
+
+/**
+ * Whether `point` lies inside any non-arrow object stacked above `objectId` in
+ * bottom-to-top display order (FR-CANVAS-244).
+ */
+export function isPointOccludedAbove(
+  objects: readonly (Outline & { id: string })[],
+  objectId: string,
+  point: Point,
+): boolean {
+  const index = objects.findIndex((object) => object.id === objectId)
+  if (index < 0) return false
+  return isOccludedAbove(objects, index, point)
+}
+
+/**
+ * FR-CANVAS-099, FR-CANVAS-244: the connection point nearest to a point,
+ * within `reach`, of the shapes that are not arrows and not excluded; the
+ * topmost shape wins a tie, and objects or connection points hidden beneath a
+ * higher non-arrow object are skipped.
  */
 export function nearestAnchor<T extends Outline & { id: string }>(
   objects: readonly T[],
   point: Point,
   reach: number,
+  exclude?: string | ReadonlySet<string> | null,
 ): { object: T; anchor: CanvasAnchor } | null {
   let found: { object: T; anchor: CanvasAnchor } | null = null
   let nearest = reach
   for (let index = objects.length - 1; index >= 0; index -= 1) {
     const object = objects[index]
     if (!object || object.shape === 'arrow') continue
+    if (isExcluded(object.id, exclude)) continue
+    if (isOccludedAbove(objects, index, point, exclude)) continue
     for (const anchor of CANVAS_ANCHORS) {
       const at = anchorPoint(object, anchor)
+      if (isOccludedAbove(objects, index, at)) continue
       const distance = Math.hypot(at.x - point.x, at.y - point.y)
       if (distance < nearest || (found === null && distance <= reach)) {
         found = { object, anchor }
@@ -301,20 +349,24 @@ export function nearestAnchor<T extends Outline & { id: string }>(
 }
 
 /**
- * FR-CANVAS-227: when hovering near the outline of an unselected shape with
- * the selection tool, proposes the nearest connection point directly on the
- * shape's border without getting in the way of clicking/dragging the shape's
- * interior.
+ * FR-CANVAS-227, FR-CANVAS-244: when hovering near the outline of an
+ * unselected shape with the selection tool, proposes the nearest connection
+ * point directly on the shape's border without getting in the way of
+ * clicking/dragging the shape's interior, skipping objects or connection points
+ * hidden beneath a higher non-arrow object (even when the covering object is
+ * in `exclude`).
  */
 export function nearestBorderHover<T extends Outline & { id: string }>(
   objects: readonly T[],
   point: Point,
   reach: number,
+  exclude?: ReadonlySet<string>,
 ): { object: T; anchor: CanvasAnchor } | null {
   let winner: { object: T; anchor: CanvasAnchor; dist: number } | null = null
   for (let index = objects.length - 1; index >= 0; index -= 1) {
     const object = objects[index]
     if (!object || object.shape === 'arrow') continue
+    if (exclude?.has(object.id)) continue
     if (
       point.x < object.x - reach ||
       point.x > object.x + object.width + reach ||
@@ -323,6 +375,7 @@ export function nearestBorderHover<T extends Outline & { id: string }>(
     ) {
       continue
     }
+    if (isOccludedAbove(objects, index, point)) continue
     const inside = shapeContains(object, point)
     // Inside a shape, only trigger near the outer border so the interior
     // stays free for selecting, dragging, and text editing.
@@ -333,6 +386,7 @@ export function nearestBorderHover<T extends Outline & { id: string }>(
     let bestDist = Number.POSITIVE_INFINITY
     for (const anchor of CANVAS_ANCHORS) {
       const at = anchorPoint(object, anchor)
+      if (isOccludedAbove(objects, index, at)) continue
       const dist = Math.hypot(at.x - point.x, at.y - point.y)
       if (dist < bestDist) {
         bestDist = dist
@@ -354,8 +408,10 @@ export function nearestBorderHover<T extends Outline & { id: string }>(
         object.y,
         Math.min(point.y, object.y + object.height),
       )
-      const edgeDist = Math.hypot(point.x - clampedX, point.y - clampedY)
-      if (edgeDist <= reach) candidateDist = edgeDist
+      if (!isOccludedAbove(objects, index, { x: clampedX, y: clampedY })) {
+        const edgeDist = Math.hypot(point.x - clampedX, point.y - clampedY)
+        if (edgeDist <= reach) candidateDist = edgeDist
+      }
     }
     if (
       candidateDist !== null &&
