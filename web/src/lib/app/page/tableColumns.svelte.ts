@@ -5,6 +5,10 @@ import { type ColumnId, newColumnId } from '@/lib/models/ids'
 import { tableColumnType } from '@/lib/models/page/properties'
 import type { TableColumnConfig } from '@/lib/models/types'
 import {
+  revealCaretInView,
+  type ScrollDirection,
+} from '@/lib/navigation/caretScroll'
+import {
   focusBlockEnd,
   focusTableCell,
 } from '@/lib/navigation/focusNavigation'
@@ -264,7 +268,7 @@ export function handleTableColumnHeaderKeydown(
       // FR-TABLE-089: across the header row, stopping at its ends.
       event.preventDefault()
       const next = columns[index + (event.key === 'ArrowLeft' ? -1 : 1)]
-      if (next) focusTableColumnHeader(next.id, sectionId)
+      if (next) focusTableColumnHeader(next.id, sectionId, 0)
       return
     }
     case 'ArrowDown': {
@@ -273,9 +277,9 @@ export function handleTableColumnHeaderKeydown(
       event.preventDefault()
       const first = config.rows[0]
       if (first) {
-        focusTableCell(first.id, columnId, sectionId)
+        focusTableCell(first.id, columnId, sectionId, 1)
       } else if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {
-        focusBlockEnd(sectionId)
+        focusBlockEnd(sectionId, 1)
       }
       return
     }
@@ -295,6 +299,7 @@ export function handleTableColumnHeaderKeydown(
 export function focusTableColumnHeader(
   columnId: ColumnId,
   sectionId?: string | null,
+  scrollDirection?: ScrollDirection,
 ): boolean {
   const header = tableColumnHeaderSelector(columnId)
   const element = document.querySelector<HTMLElement>(
@@ -303,8 +308,8 @@ export function focusTableColumnHeader(
       : header,
   )
   if (!element) return false
-  element.focus()
-  element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  element.focus({ preventScroll: true })
+  revealCaretInView(element, scrollDirection)
   return true
 }
 

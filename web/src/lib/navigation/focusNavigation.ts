@@ -11,7 +11,16 @@ import {
   PLACE_CARET_EVENT,
   type PlaceCaretDetail,
 } from '@/lib/editor/richTextSelection'
+import {
+  clearScrollTrackingCanceler,
+  registerScrollTrackingCanceler,
+  revealCaretInView,
+  type ScrollDirection,
+  stopScrollTracking,
+} from './caretScroll'
 import { isReadOnlyField } from './readOnlyCaret'
+
+export { stopScrollTracking }
 
 /** Focusable fields inside an opaque page block, in document order. */
 export const BLOCK_FIELD_SELECTOR =
@@ -74,7 +83,7 @@ export function focusSectionTarget(
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement
   ) {
-    target.focus()
+    target.focus({ preventScroll: true })
     const position =
       columnX !== null
         ? fieldOffsetForColumn(target, columnX)
@@ -82,6 +91,7 @@ export function focusSectionTarget(
           ? target.value.length
           : 0
     target.setSelectionRange(position, position)
+    revealCaretInView(target, direction)
     return
   }
   if (target.isContentEditable || isReadOnlyField(target)) {
@@ -96,6 +106,7 @@ export function focusSectionTarget(
         ? contentEditableCaretRangeAtColumn(target, columnX, direction)
         : null) ?? boundaryRange(target, direction > 0)
     if (placeEditorCaret(range.startContainer, range.startOffset)) {
+      revealCaretInView(target, direction)
       return
     }
     const point = leafPoint(range.startContainer, range.startOffset)
@@ -120,9 +131,11 @@ export function focusSectionTarget(
         point.offset,
       )
     }
+    revealCaretInView(target, direction)
     return
   }
-  target.focus()
+  target.focus({ preventScroll: true })
+  revealCaretInView(target, direction)
 }
 
 export function focusKeyFromTarget(target: EventTarget | null): string | null {
@@ -323,14 +336,6 @@ export function flashTarget(element: HTMLElement): void {
   )
 }
 
-let cancelScrollTracking: (() => void) | null = null
-
-/** Cancel any active post-load layout-settle scroll alignment. */
-export function stopScrollTracking(): void {
-  cancelScrollTracking?.()
-  cancelScrollTracking = null
-}
-
 function computeTargetScrollTop(
   host: HTMLElement,
   element: HTMLElement,
@@ -388,7 +393,7 @@ export function scrollToTarget(
       host.removeEventListener('touchstart', stop, true)
       host.removeEventListener('pointerdown', stop, true)
       window.removeEventListener('keydown', onKeydown, true)
-      if (cancelScrollTracking === stop) cancelScrollTracking = null
+      clearScrollTrackingCanceler(stop)
     }
 
     const onKeydown = (event: KeyboardEvent) => {
@@ -428,7 +433,7 @@ export function scrollToTarget(
     window.addEventListener('keydown', onKeydown, { capture: true })
     resetQuietTimer()
     maxTimer = setTimeout(stop, 3000)
-    cancelScrollTracking = stop
+    registerScrollTrackingCanceler(stop)
   }
 
   return result
@@ -544,6 +549,7 @@ export function focusTableCell(
   rowRef: Parameters<typeof tableCellKey>[0],
   columnId: Parameters<typeof tableCellKey>[1],
   sectionId?: string | null,
+  scrollDirection?: ScrollDirection,
 ): boolean {
   const cell = `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`
   const element = document.querySelector<HTMLElement>(
@@ -552,8 +558,8 @@ export function focusTableCell(
       : cell,
   )
   if (!element) return false
-  element.focus()
-  element.scrollIntoView?.({ block: 'nearest' })
+  element.focus({ preventScroll: true })
+  revealCaretInView(element, scrollDirection)
   return true
 }
 
@@ -598,26 +604,38 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
 
 /**
  * Put the caret before a page block (FR-SECTION-089). Only writers have that
- * position; returns false when the block offers none.
+ * position; returns false when the block offers none. Pass `scrollDirection`
+ * for arrow navigation (`FR-SECTION-152`); omit for `Home`/`End`
+ * (`FR-SECTION-091`).
  */
-export function focusBlockStart(sectionId: string): boolean {
+export function focusBlockStart(
+  sectionId: string,
+  scrollDirection?: ScrollDirection,
+): boolean {
   const caret = document.querySelector<HTMLElement>(
     `[data-block-start="${CSS.escape(sectionId)}"]`,
   )
   if (!caret) return false
   caret.focus({ preventScroll: true })
+  if (scrollDirection !== undefined) revealCaretInView(caret, scrollDirection)
   return true
 }
 
 /**
  * Put the caret after a page block (FR-SECTION-010). Only writers have that
- * position; returns false when the block offers none.
+ * position; returns false when the block offers none. Pass `scrollDirection`
+ * for arrow navigation (`FR-SECTION-152`); omit for `Home`/`End`
+ * (`FR-SECTION-091`).
  */
-export function focusBlockEnd(sectionId: string): boolean {
+export function focusBlockEnd(
+  sectionId: string,
+  scrollDirection?: ScrollDirection,
+): boolean {
   const caret = document.querySelector<HTMLElement>(
     `[data-block-end="${CSS.escape(sectionId)}"]`,
   )
   if (!caret) return false
   caret.focus({ preventScroll: true })
+  if (scrollDirection !== undefined) revealCaretInView(caret, scrollDirection)
   return true
 }

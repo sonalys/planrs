@@ -36,7 +36,7 @@ interface PageBlockCaretNavDeps {
 function focusBlockFirstControl(sectionId: string): void {
   const first = blockFields(sectionId)[0]
   if (first) focusSectionTarget(first, 1)
-  else focusBlockEnd(sectionId)
+  else focusBlockEnd(sectionId, 1)
 }
 
 /** Whether the text block `sectionId` shows no text, image, or rule. */
@@ -156,7 +156,7 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
         event.key === 'ArrowRight' ||
         !deps.focusAdjacentPageSection(sectionId, 1, { columnX: null })
       ) {
-        focusBlockEnd(sectionId)
+        focusBlockEnd(sectionId, 1)
       }
       return
     }
@@ -166,7 +166,7 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
       // Left is the caret position before the block (FR-SECTION-089); up is
       // the block above.
       // Left stays among the blocks (FR-SECTION-111).
-      if (event.key === 'ArrowUp' || !focusBlockStart(sectionId)) {
+      if (event.key === 'ArrowUp' || !focusBlockStart(sectionId, -1)) {
         deps.focusAdjacentPageSection(sectionId, -1, {
           blocksOnly: event.key === 'ArrowLeft',
           columnX: null,
@@ -209,7 +209,7 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
     // to the block above. An image block takes focus itself (FR-IMAGE-028).
     if (last) {
       focusSectionTarget(last, -1)
-    } else if (key === 'ArrowLeft' && focusBlockStart(sectionId)) {
+    } else if (key === 'ArrowLeft' && focusBlockStart(sectionId, -1)) {
       return
     } else {
       // Left stays among the blocks (FR-SECTION-111).
@@ -308,7 +308,7 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
         if (
           event.key === 'ArrowLeft' &&
           hasBlockCarets(previous) &&
-          focusBlockEnd(previous.id)
+          focusBlockEnd(previous.id, -1)
         ) {
           return
         }
@@ -361,7 +361,7 @@ export function createPageBlockCaretNav(deps: PageBlockCaretNavDeps) {
       if (
         event.key === 'ArrowRight' &&
         hasBlockCarets(next) &&
-        focusBlockStart(next?.id ?? '')
+        focusBlockStart(next?.id ?? '', 1)
       ) {
         return
       }

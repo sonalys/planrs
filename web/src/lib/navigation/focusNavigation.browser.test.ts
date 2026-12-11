@@ -10,7 +10,10 @@ import {
 } from '@/lib/models/ids'
 import { tableCellKey } from '@/lib/table/tableCells'
 import { fieldCaretX } from '@/lib/editor/caretColumn'
+import { revealCaretInView, topOcclusionInset } from './caretScroll'
 import {
+  focusBlockEnd,
+  focusBlockStart,
   focusElementForKey,
   focusSectionTarget,
   focusTableCell,
@@ -541,5 +544,295 @@ describe('canvas surface and canvas block embed focus resolution (FR-CANVAS-242)
     } finally {
       editor.remove()
     }
+  })
+})
+
+// FR-SECTION-152
+describe('topbar-aware caret scrolling (FR-SECTION-152)', () => {
+  function buildAppScroller(height = 320, topbarHeight = 44) {
+    const shell = document.createElement('div')
+    shell.className = 'app-shell'
+    shell.style.cssText = `position: relative; display: grid; grid-template-columns: 1fr; grid-template-rows: ${height}px; width: 420px; height: ${height}px; overflow: hidden;`
+    const topbar = document.createElement('header')
+    topbar.className = 'topbar'
+    topbar.style.cssText = `grid-column: 1; grid-row: 1; align-self: start; height: ${topbarHeight}px; z-index: 5;`
+    const main = document.createElement('main')
+    main.className = 'main'
+    main.style.cssText = `grid-column: 1; grid-row: 1; padding-top: ${topbarHeight}px; overflow-y: auto; height: ${height}px; box-sizing: border-box;`
+    const page = document.createElement('article')
+    page.className = 'page'
+    page.style.padding = '0'
+    main.append(page)
+    shell.append(topbar, main)
+    document.body.append(shell)
+    return { shell, topbar, main, page }
+  }
+
+  it('measures the overlaying topbar height and never scrolls downward when moving up into a visible target', () => {
+    const { topbar, main, page } = buildAppScroller(320, 44)
+    const above = document.createElement('div')
+    above.style.height = '400px'
+    const target = document.createElement('div')
+    target.className = 'rich-text-content'
+    target.contentEditable = 'true'
+    target.textContent = 'Target line in lower half of viewport'
+    target.style.cssText = 'font: 16px monospace; line-height: 24px;'
+    const below = document.createElement('div')
+    below.style.height = '600px'
+    page.append(above, target, below)
+
+    // Scroll so `target` sits clearly in the lower half of the viewport (~240px from top).
+    main.scrollTop = 200
+    expect(topOcclusionInset(main)).toBe(44)
+    const beforeScrollTop = main.scrollTop
+    const rectBefore = target.getBoundingClientRect()
+    expect(rectBefore.top).toBeGreaterThan(topbar.getBoundingClientRect().bottom + 100)
+
+    focusSectionTarget(target, -1)
+
+    // Moving UP into an already-visible block must not scroll downward.
+    expect(main.scrollTop).toBe(beforeScrollTop)
+    expect(target.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      topbar.getBoundingClientRect().bottom,
+    )
+  })
+
+  it('synchronously scrolls up so targets behind or above the topbar land cleanly below it', () => {
+    const { topbar, main, page } = buildAppScroller(320, 44)
+    const above = document.createElement('div')
+    above.style.height = '400px'
+    const occluded = document.createElement('div')
+    occluded.className = 'rich-text-content'
+    occluded.contentEditable = 'true'
+    occluded.textContent = 'Line hidden behind the overlaying topbar'
+    occluded.style.cssText = 'font: 16px monospace; line-height: 24px;'
+    const below = document.createElement('div')
+    below.style.height = '600px'
+    page.append(above, occluded, below)
+
+    // Place `occluded` at ~20px from top of `.main` (behind the 44px `.topbar`).
+    const topbarBottom = topbar.getBoundingClientRect().bottom
+    main.scrollTop =
+      occluded.getBoundingClientRect().top - main.getBoundingClientRect().top - 20
+    expect(occluded.getBoundingClientRect().top).toBeLessThan(topbarBottom)
+    const beforeScrollTop = main.scrollTop
+
+    focusSectionTarget(occluded, -1)
+
+    // Synchronous instant scroll — no waitFor needed.
+    expect(main.scrollTop).toBeLessThan(beforeScrollTop)
+    expect(occluded.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      topbarBottom,
+    )
+  })
+
+  it('never scrolls upward when moving down into a target already below the topbar, and scrolls down near the bottom', () => {
+    const { topbar, main, page } = buildAppScroller(320, 44)
+    const spacer = document.createElement('div')
+    spacer.style.height = '400px'
+    const nearTop = document.createElement('div')
+    nearTop.className = 'rich-text-content'
+    nearTop.contentEditable = 'true'
+    nearTop.textContent = 'Already clear of topbar'
+    nearTop.style.cssText = 'font: 16px monospace; line-height: 24px;'
+    const mid = document.createElement('div')
+    mid.style.height = '320px'
+    const offBottom = document.createElement('div')
+    offBottom.className = 'rich-text-content'
+    offBottom.contentEditable = 'true'
+    offBottom.textContent = 'Off the bottom edge'
+    offBottom.style.cssText = 'font: 16px monospace; line-height: 24px;'
+    const tail = document.createElement('div')
+    tail.style.height = '400px'
+    page.append(spacer, nearTop, mid, offBottom, tail)
+
+    // Place `nearTop` at topbarBottom + 1px (fully visible, inside 8px top margin).
+    const topbarBottom = topbar.getBoundingClientRect().bottom
+    main.scrollTop =
+      nearTop.getBoundingClientRect().top - main.getBoundingClientRect().top - 45
+    expect(nearTop.getBoundingClientRect().top).toBeCloseTo(topbarBottom + 1, 0)
+    const before = main.scrollTop
+    focusSectionTarget(nearTop, 1)
+    expect(main.scrollTop).toBe(before)
+
+    // Moving UP into a target at mainBottom - 1px (inside 16px bottom margin)
+    // must never scroll downward.
+    const mainBottom = main.getBoundingClientRect().bottom
+    main.scrollTop =
+      nearTop.getBoundingClientRect().bottom -
+      main.getBoundingClientRect().top +
+      main.scrollTop -
+      (mainBottom - main.getBoundingClientRect().top - 1)
+    expect(nearTop.getBoundingClientRect().bottom).toBeCloseTo(mainBottom - 1, 0)
+    const beforeUpMargin = main.scrollTop
+    focusSectionTarget(nearTop, -1)
+    expect(main.scrollTop).toBe(beforeUpMargin)
+
+    // Horizontal neutral direction (`0`) on a visible target inside either
+    // margin must never vertically nudge `.main`.
+    revealCaretInView(nearTop, 0)
+    expect(main.scrollTop).toBe(beforeUpMargin)
+
+    // Moving down into a target below the viewport scrolls down synchronously.
+    focusSectionTarget(offBottom, 1)
+    expect(main.scrollTop).toBeGreaterThan(beforeUpMargin)
+    expect(offBottom.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      main.getBoundingClientRect().bottom,
+    )
+  })
+
+  it('walks past position: sticky headers, skips window scroll for position: fixed, scrolls <pre> horizontally, and keeps table/block-caret rules intact', () => {
+    const { topbar, main, page } = buildAppScroller(300, 44)
+    const spacer = document.createElement('div')
+    spacer.style.height = '280px'
+
+    // 1. Sticky table header inside a horizontally scrollable embed container
+    const embed = document.createElement('div')
+    embed.style.cssText = 'width: 180px; height: 120px; overflow: auto;'
+    const table = document.createElement('table')
+    table.style.cssText = 'width: 480px; border-collapse: collapse;'
+    const thead = document.createElement('thead')
+    const headRow = document.createElement('tr')
+    const th1 = document.createElement('th')
+    th1.style.cssText = 'position: sticky; top: 0; width: 240px; height: 30px;'
+    const th2 = document.createElement('th')
+    th2.style.cssText = 'position: sticky; top: 0; width: 240px; height: 30px;'
+    const th2Btn = document.createElement('button')
+    th2Btn.textContent = 'Col 2'
+    th2.append(th2Btn)
+    headRow.append(th1, th2)
+    thead.append(headRow)
+    table.append(thead)
+    embed.append(table)
+
+    // 2. Scrollable `<pre>` code block inside a rich-text editor
+    const editor = document.createElement('div')
+    editor.className = 'rich-text-content'
+    editor.contentEditable = 'true'
+    const pre = document.createElement('pre')
+    pre.style.cssText = 'width: 180px; overflow: auto; white-space: pre; font: 14px monospace;'
+    const code = document.createElement('code')
+    code.textContent =
+      'const veryLongIdentifierNameThatOverflowsHorizontally = "tail_end_value";'
+    pre.append(code)
+    editor.append(pre)
+
+    // 3. Table section with two cells for directional `focusTableCell` check
+    const tableSection = document.createElement('section')
+    tableSection.dataset.pageSection = 'tbl-scroll'
+    const row = newRowId()
+    const colA = newColumnId()
+    const colB = newColumnId()
+    const cellA = document.createElement('div')
+    cellA.dataset.tableCell = tableCellKey(row, colA)
+    cellA.tabIndex = 0
+    cellA.style.height = '24px'
+    const cellB = document.createElement('div')
+    cellB.dataset.tableCell = tableCellKey(row, colB)
+    cellB.tabIndex = 0
+    cellB.style.height = '24px'
+    tableSection.append(cellA, cellB)
+
+    // 4. Block-edge carets for FR-SECTION-091 Home/End non-scrolling verification
+    const blockStart = document.createElement('div')
+    blockStart.dataset.blockStart = 'blk-caret'
+    blockStart.contentEditable = 'true'
+    blockStart.style.height = '24px'
+    const blockEnd = document.createElement('div')
+    blockEnd.dataset.blockEnd = 'blk-caret'
+    blockEnd.contentEditable = 'true'
+    blockEnd.style.height = '24px'
+
+    const tail = document.createElement('div')
+    tail.style.height = '400px'
+    page.append(spacer, embed, editor, tableSection, blockStart, blockEnd, tail)
+
+    // Sticky `<th>` walks past `position: sticky` to scroll embed horizontally & main vertically.
+    main.scrollTop = 0
+    embed.scrollLeft = 0
+    revealCaretInView(th2Btn, 1)
+    expect(embed.scrollLeft).toBeGreaterThan(0)
+    expect(main.scrollTop).toBeGreaterThan(0)
+
+    // Caret at end of `<pre><code>` scrolls `<pre>` horizontally.
+    pre.scrollLeft = 0
+    const codeText = code.firstChild as Text
+    caretAt(codeText, codeText.length)
+    revealCaretInView(editor, 0)
+    expect(pre.scrollLeft).toBeGreaterThan(0)
+
+    // Horizontal `focusTableCell(..., 0)` inside bottom 16px margin never nudges `.main` vertically.
+    const mainBottom = main.getBoundingClientRect().bottom
+    main.scrollTop =
+      cellB.getBoundingClientRect().bottom -
+      main.getBoundingClientRect().top +
+      main.scrollTop -
+      (mainBottom - main.getBoundingClientRect().top - 2)
+    const beforeCellMove = main.scrollTop
+    expect(focusTableCell(row, colB, 'tbl-scroll', 0)).toBe(true)
+    expect(main.scrollTop).toBe(beforeCellMove)
+
+    // FR-SECTION-091: `focusBlockStart`/`focusBlockEnd` without direction never scrolls `.main`.
+    main.scrollTop = 0
+    expect(focusBlockStart('blk-caret')).toBe(true)
+    expect(main.scrollTop).toBe(0)
+    expect(focusBlockEnd('blk-caret')).toBe(true)
+    expect(main.scrollTop).toBe(0)
+    // With arrow direction (`1`), `focusBlockEnd` reveals the off-screen caret synchronously.
+    expect(focusBlockEnd('blk-caret', 1)).toBe(true)
+    expect(main.scrollTop).toBeGreaterThan(0)
+    expect(blockEnd.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      topbar.getBoundingClientRect().bottom,
+    )
+
+    // `position: fixed` subtree must not scroll `window`.
+    const tallBody = document.createElement('div')
+    tallBody.style.height = '2000px'
+    const fixedHost = document.createElement('div')
+    fixedHost.style.cssText = 'position: fixed; top: 900px; left: 0; height: 24px;'
+    document.body.append(tallBody, fixedHost)
+    try {
+      window.scrollTo(0, 0)
+      revealCaretInView(fixedHost, 1)
+      expect(window.scrollY).toBe(0)
+    } finally {
+      tallBody.remove()
+      fixedHost.remove()
+    }
+  })
+
+  it('reveals only the entering edge of a tall block without scrolling opposite to movement', () => {
+    const { topbar, main, page } = buildAppScroller(300, 44)
+    const above = document.createElement('div')
+    above.style.height = '300px'
+    const slot = document.createElement('div')
+    slot.style.cssText = 'position: relative; height: 420px;'
+    const tall = document.createElement('div')
+    tall.className = 'canvas-surface'
+    tall.tabIndex = 0
+    slot.append(tall)
+    const below = document.createElement('div')
+    below.style.height = '400px'
+    page.append(above, slot, below)
+
+    // Tall block sits above viewport; moving UP from below reveals its bottom edge below topbar.
+    main.scrollTop = 760
+    const beforeUp = main.scrollTop
+    revealCaretInView(tall, -1)
+    expect(main.scrollTop).toBeLessThan(beforeUp)
+    expect(tall.getBoundingClientRect().bottom).toBeGreaterThan(
+      topbar.getBoundingClientRect().bottom,
+    )
+
+    // Tall block sits below viewport; moving DOWN from above reveals its top edge.
+    main.scrollTop = 0
+    revealCaretInView(tall, 1)
+    expect(main.scrollTop).toBeGreaterThan(0)
+    expect(tall.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      topbar.getBoundingClientRect().bottom,
+    )
+    expect(tall.getBoundingClientRect().top).toBeLessThan(
+      main.getBoundingClientRect().bottom,
+    )
   })
 })

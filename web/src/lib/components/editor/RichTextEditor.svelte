@@ -113,6 +113,7 @@
     sectionIdAt,
     serializeFlowSections,
   } from '@/lib/editor/virtualSections'
+  import { revealRectInView } from '@/lib/navigation/caretScroll'
   import type { ArrowAxis } from '@/lib/navigation/pageSectionFocus'
   import {
     isReadOnlyField,
@@ -1239,6 +1240,32 @@
           ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
           : (doc ?? normalizeRichText(value)),
       editorProps: {
+        /**
+         * FR-SECTION-152: reveal ProseMirror's selection inside `.main` below
+         * the overlaying `.topbar` (and any nested scroller) synchronously
+         * instead of ProseMirror's default 5px margin against y = 0.
+         */
+        handleScrollToSelection: (view) => {
+          try {
+            const { selection } = view.state
+            if (selection instanceof NodeSelection) {
+              const dom = view.nodeDOM(selection.from)
+              if (!(dom instanceof HTMLElement)) return false
+              revealRectInView(dom, dom.getBoundingClientRect())
+              return true
+            }
+            const rect = view.coordsAtPos(selection.head)
+            const domNode = view.domAtPos(selection.head).node
+            const anchor =
+              domNode instanceof Element
+                ? domNode
+                : (domNode.parentElement ?? view.dom)
+            revealRectInView(anchor, rect)
+            return true
+          } catch {
+            return false
+          }
+        },
         /**
          * Opaque sections host their own editors. A caret inside one is not a
          * position in this document, so keep this editor's selection instead of

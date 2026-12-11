@@ -76,7 +76,7 @@
       blocksOnly: sideways,
       columnX: null,
     })}
-  onblockend={() => focusBlockEnd(section.id)}
+  onblockend={() => focusBlockEnd(section.id, 1)}
   {blockContent}
   inView
 />

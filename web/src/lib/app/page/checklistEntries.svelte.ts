@@ -109,7 +109,7 @@ export function navigateChecklistDraft(
   }
   if (focusAdjacentPageSection(sectionId, direction)) return
   // FR-SECTION-029: arrows never add a block; stop after this one instead.
-  if (direction > 0) focusBlockEnd(sectionId)
+  if (direction > 0) focusBlockEnd(sectionId, 1)
 }
 
 /** Put the caret at the end of an entry's label. */

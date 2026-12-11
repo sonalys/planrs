@@ -6,6 +6,7 @@ import {
   selectedInlineAtom,
   setGoalColumn,
 } from '@/lib/editor/caretColumn'
+import { revealCaretInView, type ScrollDirection } from './caretScroll'
 import { placeEditorCaret } from './focusNavigation'
 
 export { leafPoint }
@@ -196,7 +197,7 @@ function sameCaretSpot(a: CaretSpot, b: CaretSpot): boolean {
  * editor before focusing so `focus()` never momentarily places the caret at
  * position 0 or schedules ProseMirror's stale-selection sync.
  */
-function restoreCaretSpot(spot: CaretSpot): boolean {
+function restoreCaretSpot(spot: CaretSpot, direction: ScrollDirection): boolean {
   const { element, caret, atom, field } = spot
   if (!(element instanceof HTMLElement) || !element.isConnected) return false
   if (atom && !atom.isConnected) return false
@@ -241,10 +242,10 @@ function restoreCaretSpot(spot: CaretSpot): boolean {
   } else {
     element.focus({ preventScroll: true })
   }
-  const shown =
-    atom ??
-    (caret?.node instanceof Element ? caret.node : caret?.node.parentElement)
-  ;(shown ?? element).scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  // FR-SECTION-152: reveal the exact restored caret rect (never the whole
+  // enclosing paragraph, which can scroll downward on ArrowUp when a tall
+  // paragraph extends below the viewport) below any overlaying top bar.
+  revealCaretInView(element, direction)
   return true
 }
 
@@ -256,7 +257,44 @@ export function installArrowTrail(root: HTMLElement): () => void {
   let steps: Step[] = []
   /** The last move, until its landing is known. */
   let pending: Step | null = null
+  let pendingReveal: {
+    from: CaretSpot
+    direction: ScrollDirection
+    frame: number
+  } | null = null
+
+  const cancelReveal = (): void => {
+    if (!pendingReveal) return
+    if (pendingReveal.frame && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingReveal.frame)
+    }
+    pendingReveal = null
+  }
+
+  const flushReveal = (): void => {
+    if (!pendingReveal) return
+    const { from, direction } = pendingReveal
+    cancelReveal()
+    const here = caretSpot()
+    if (here === null || here === 'selection' || sameCaretSpot(from, here)) {
+      return
+    }
+    if (here.element instanceof HTMLElement && root.contains(here.element)) {
+      revealCaretInView(here.element, direction)
+    }
+  }
+
+  const scheduleReveal = (from: CaretSpot, direction: ScrollDirection): void => {
+    cancelReveal()
+    const frame =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(flushReveal)
+        : 0
+    pendingReveal = { from, direction, frame }
+  }
+
   const clear = (): void => {
+    cancelReveal()
     steps = []
     pending = null
     setGoalColumn(null)
@@ -264,6 +302,9 @@ export function installArrowTrail(root: HTMLElement): () => void {
 
   const isVertical = (key: string): boolean =>
     key === 'ArrowUp' || key === 'ArrowDown'
+
+  const keyDirection = (key: string): ScrollDirection =>
+    key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0
 
   /** The column a vertical run starting here keeps; null without a caret. */
   const columnHere = (spot: CaretSpot): number | null => {
@@ -280,6 +321,7 @@ export function installArrowTrail(root: HTMLElement): () => void {
 
   const onKeyUp = (event: KeyboardEvent): void => {
     if (!pending || event.key !== pending.key) return
+    flushReveal()
     const here = caretSpot()
     pending.to = here === null || here === 'selection' ? null : here
     pending = null
@@ -287,6 +329,7 @@ export function installArrowTrail(root: HTMLElement): () => void {
 
   const onKeyDown = (event: KeyboardEvent): void => {
     if (MODIFIERS.has(event.key)) return
+    flushReveal()
     const opposite = OPPOSITE[event.key]
     const plain =
       opposite !== undefined &&
@@ -332,6 +375,7 @@ export function installArrowTrail(root: HTMLElement): () => void {
     const continues =
       last !== undefined && last.to !== null && sameCaretSpot(last.to, here)
     const previousGoal = currentGoalColumn()
+    const direction = keyDirection(event.key)
     // A run of ArrowUp and ArrowDown keeps the column it started at.
     if (!isVertical(event.key)) setGoalColumn(null)
     else if (!continues || !last || !isVertical(last.key) || previousGoal === null) {
@@ -344,7 +388,7 @@ export function installArrowTrail(root: HTMLElement): () => void {
       clear()
       setGoalColumn(column)
     } else if (last && last.key === opposite) {
-      if (restoreCaretSpot(last.from)) {
+      if (restoreCaretSpot(last.from, direction)) {
         event.preventDefault()
         event.stopImmediatePropagation()
         steps.pop()
@@ -364,19 +408,27 @@ export function installArrowTrail(root: HTMLElement): () => void {
     steps.push(step)
     pending = step
     if (steps.length > MAX_STEPS) steps.shift()
+    // FR-SECTION-152: ensure native browser caret movement (such as line-to-line
+    // ArrowUp inside a multi-line contenteditable paragraph) stays clear of the
+    // overlaying top bar before the next paint.
+    scheduleReveal(here, direction)
   }
 
   window.addEventListener('keydown', onKeyDown, true)
   window.addEventListener('keyup', onKeyUp, true)
   window.addEventListener('pointerdown', clear, true)
+  window.addEventListener('wheel', cancelReveal, { capture: true, passive: true })
   window.addEventListener('beforeinput', clear, true)
   window.addEventListener('compositionstart', clear, true)
+  document.addEventListener('selectionchange', flushReveal)
   return () => {
     clear()
     window.removeEventListener('keydown', onKeyDown, true)
     window.removeEventListener('keyup', onKeyUp, true)
     window.removeEventListener('pointerdown', clear, true)
+    window.removeEventListener('wheel', cancelReveal, true)
     window.removeEventListener('beforeinput', clear, true)
     window.removeEventListener('compositionstart', clear, true)
+    document.removeEventListener('selectionchange', flushReveal)
   }
 }

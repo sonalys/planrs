@@ -468,6 +468,14 @@ caret back, wherever it was (DR-0085).
   the system shall keep the arrow trail (`FR-SECTION-134`) and vertical caret
   column (`FR-SECTION-141`) intact without clearing the trail or adopting the
   end column of the preceding visual line.
+- **FR-SECTION-152** When plain arrow keys move the caret or focus within or
+  across page blocks (including text blocks, headings, views, checklists,
+  tables, canvases, and retraced moves under `FR-SECTION-134`), the system
+  shall synchronously bring the landed caret or focused control into the page
+  scroller's visible region below the overlaying top bar without scrolling when
+  it is already visible in that region and without scrolling the page downward
+  when moving upward (or upward when moving downward) into an already visible
+  target.
 
 ### Contents panel
 
@@ -1671,3 +1679,13 @@ block's text and labels as `FR-SECTION-124` says.
   and click-opened menu anchoring below the trigger (`App.svelte`, `Topbar.svelte`,
   `PageMeta.svelte`, `PageToc.svelte`, `dialogs.svelte.ts`, `ContextMenu.svelte`,
   `tokens.css`, `shell.css`, `responsive.css`, `page.css`).
+- `FR-SECTION-152` — `PageSections.arrowKeys.browser.test.ts` and
+  `focusNavigation.browser.test.ts` mount a scrollable `.app-shell > .topbar` +
+  `.main` viewport and verify that plain `ArrowUp` and `ArrowDown` across text
+  blocks, headings, views (including multi-line text views, checklist views,
+  table views, and canvas views), and retraced arrow-trail steps synchronously
+  keep the landed caret/control below the overlaying top bar without scrolling
+  when already in view and without scrolling downward on `ArrowUp` or upward on
+  `ArrowDown` (`focusNavigation.ts`, `caretScroll.ts`, `pageSectionFocus.ts`,
+  `arrowTrail.ts`, `readOnlyCaret.ts`, `pageHeaderFocus.ts`, `flowSync.ts`,
+  `RichTextEditor.svelte`, `shell.css`, `page-blocks.css`).

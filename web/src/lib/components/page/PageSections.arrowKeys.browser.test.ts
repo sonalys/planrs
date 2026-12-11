@@ -22,6 +22,7 @@ import type {
   ViewTarget,
 } from '@/lib/models/types'
 import { leafPoint } from '@/lib/navigation/arrowTrail'
+import { measureCaretRect } from '@/lib/navigation/caretScroll'
 import {
   blockFields,
   focusBlockEnd,
@@ -1311,6 +1312,323 @@ describe('single arrow steps between checklist entries and their neighbors', () 
       expect(document.activeElement).toBe(row)
     } finally {
       pageArticle.remove()
+    }
+  })
+
+  // FR-SECTION-152: plain ArrowUp and ArrowDown across text blocks, headings,
+  // multi-line text views, heading views, checklist views, and retraced
+  // arrow-trail steps synchronously keep the caret below the overlaying topbar
+  // without scrolling downward on ArrowUp or upward on ArrowDown.
+  it('synchronously keeps the caret below the overlaying topbar across text blocks, views, and headings without reversing scroll direction', async () => {
+    await page.viewport(900, 700)
+    const topHeading: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Top section heading',
+    }
+    const topText: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value:
+        '<p>First multi-line paragraph with enough words to wrap across multiple visual lines inside the constrained page column so line-to-line movement exercises native scrolling.</p>',
+    }
+    const viewedHeadingSource: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Viewed source heading',
+    }
+    const headingView: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: viewedHeadingSource.id },
+    }
+    const midHeading: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Text view section',
+    }
+    const midText: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value:
+        '<p>A view can show any block of another page, not just tables and checklists. Below is a text block from the source page introduction; edit the text there and the view follows.</p>',
+    }
+    const viewedTextSource: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value:
+        '<p>This shared source text block spans multiple wrapped lines inside the read-only view so pressing ArrowUp and ArrowDown inside the view itself must synchronously scroll the page scroller without letting the caret pass behind the top bar.</p>',
+    }
+    const textView: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: viewedTextSource.id },
+    }
+    const lowerHeading: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Local table heading',
+    }
+    const lowerText: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value:
+        '<p>Paragraph below the text view and heading with plenty of words so it wraps to multiple lines and sits in the lower half of the scroll container.</p>',
+    }
+    const viewedChecklistSource: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'checklist',
+    }
+    const checklistView: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: viewedChecklistSource.id },
+    }
+    const viewedTableSource: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'table',
+    }
+    const tableView: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: viewedTableSource.id },
+    }
+    const viewedCanvasSource: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'canvas',
+    }
+    const canvasView: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'view',
+      view: { $ref: SOURCE, block: viewedCanvasSource.id },
+    }
+    const tailHeading: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'heading',
+      level: 2,
+      value: 'Final section heading',
+    }
+    const tailText: PageSectionEntry = {
+      id: nextBlockId(),
+      type: 'text',
+      value: '<p>Trailing paragraph at the bottom of the scrolled page.</p>',
+    }
+
+    const blocks: PageSectionEntry[] = [
+      topHeading,
+      topText,
+      headingView,
+      midHeading,
+      midText,
+      textView,
+      lowerHeading,
+      lowerText,
+      checklistView,
+      tableView,
+      canvasView,
+      tailHeading,
+      tailText,
+    ]
+    const shownBySection = new Map<string, PageSectionEntry>([
+      [headingView.id, viewedHeadingSource],
+      [textView.id, viewedTextSource],
+      [checklistView.id, viewedChecklistSource],
+      [tableView.id, viewedTableSource],
+      [canvasView.id, viewedCanvasSource],
+    ])
+    const viewsByBlock = new Map<string, PageSectionEntry>([
+      [viewedHeadingSource.id, viewedHeadingSource],
+      [viewedTextSource.id, viewedTextSource],
+      [viewedChecklistSource.id, viewedChecklistSource],
+      [viewedTableSource.id, viewedTableSource],
+      [viewedCanvasSource.id, viewedCanvasSource],
+    ])
+    const tables = buildTableMaps(blocks, shownBySection)
+
+    const shell = document.createElement('div')
+    shell.className = 'app-shell'
+    shell.style.cssText =
+      'position: fixed; inset: 0 auto auto 0; display: grid; grid-template-columns: 520px; grid-template-rows: 340px; width: 520px; height: 340px; overflow: hidden;'
+    const topbar = document.createElement('header')
+    topbar.className = 'topbar'
+    topbar.style.cssText =
+      'grid-column: 1; grid-row: 1; align-self: start; height: 44px; z-index: 5;'
+    const main = document.createElement('main')
+    main.className = 'main'
+    main.style.cssText =
+      'grid-column: 1; grid-row: 1; padding-top: 44px; overflow-y: auto; height: 340px; box-sizing: border-box; scroll-padding-top: 52px; scroll-padding-bottom: 16px;'
+    const pageArticle = document.createElement('article')
+    pageArticle.className = 'page'
+    pageArticle.style.cssText = 'width: 440px; margin: 0 auto; padding: 36px 24px 80px;'
+    main.append(pageArticle)
+    shell.append(topbar, main)
+    document.body.append(shell)
+
+    const activeCaretRect = () => {
+      const active = document.activeElement
+      return active instanceof HTMLElement ? measureCaretRect(active) : null
+    }
+
+    try {
+      const { unmount } = render(PageSectionsHarness, {
+        target: pageArticle,
+        props: {
+          sections: blocks,
+          newSectionAfterKey: null,
+          checklistItems: entries,
+          checklistSupported: true,
+          realCanvas: true,
+          ...tables,
+          resolveView: (view: ViewBlockConfig): ViewTarget => {
+            const block = viewsByBlock.get(view.block)
+            if (!block) return { status: 'loading' }
+            return {
+              status: 'ready',
+              block,
+              content:
+                block.type === 'text'
+                  ? { kind: 'text', doc: block.value ?? '' }
+                  : block.type === 'heading'
+                    ? {
+                        kind: 'heading',
+                        level: block.level ?? 2,
+                        text: block.value ?? '',
+                      }
+                    : null,
+            }
+          },
+          tableCellSnippet: tableCell(() => blocks) as never,
+          viewTableCellSnippet: tableCell(() => blocks) as never,
+        },
+      })
+
+      await waitFor(
+        () => {
+          for (const block of blocks) {
+            const viewed = block.view
+              ? viewsByBlock.get(block.view.block)
+              : undefined
+            if (!isReady(block, viewed)) throw new Error('not ready')
+          }
+        },
+        { timeout: 5000 },
+      )
+      await settle()
+
+      const topbarBottom = topbar.getBoundingClientRect().bottom
+      const mainBottom = main.getBoundingClientRect().bottom
+      expect(topbarBottom).toBe(44)
+      expect(main.scrollHeight).toBeGreaterThan(main.clientHeight + 250)
+
+      // 1. Fresh ArrowUp run from bottom to top across text, headings,
+      // checklist view, multi-line text view, and heading view.
+      main.scrollTop = main.scrollHeight - main.clientHeight
+      placeInTextAt(tailText.id, 10)
+      await settle()
+
+      const visitedIds = new Set<string>()
+      for (let step = 0; step < 44; step += 1) {
+        const prevScroll = main.scrollTop
+        await userEvent.keyboard('{ArrowUp}')
+        await settle()
+        const afterScroll = main.scrollTop
+        // Moving UP must never scroll the page DOWN.
+        expect(afterScroll).toBeLessThanOrEqual(prevScroll + 1)
+
+        const rect = activeCaretRect()
+        expect(rect).not.toBeNull()
+        if (rect) {
+          // A target shorter than the scrollport fits fully below the topbar;
+          // a tall canvas view reveals its entering edge below the topbar.
+          const visibleBand = mainBottom - topbarBottom
+          if (rect.bottom - rect.top <= visibleBand) {
+            expect(rect.top).toBeGreaterThanOrEqual(topbarBottom - 1)
+            expect(rect.bottom).toBeLessThanOrEqual(mainBottom + 1)
+          } else {
+            expect(rect.bottom).toBeGreaterThan(topbarBottom)
+            expect(rect.top).toBeLessThan(mainBottom)
+          }
+        }
+        const active = document.activeElement
+        const selectionNode = window.getSelection()?.focusNode ?? null
+        const probe =
+          active?.matches('[data-flow-editor]') && selectionNode
+            ? selectionNode instanceof Element
+              ? selectionNode
+              : selectionNode.parentElement
+            : active
+        const secId =
+          probe?.closest<HTMLElement>('[data-page-section]')?.dataset
+            .pageSection
+        if (secId) visitedIds.add(secId)
+        if (secId === topHeading.id) break
+      }
+      expect(visitedIds.has(tailHeading.id)).toBe(true)
+      expect(visitedIds.has(canvasView.id)).toBe(true)
+      expect(visitedIds.has(tableView.id)).toBe(true)
+      expect(visitedIds.has(checklistView.id)).toBe(true)
+      expect(visitedIds.has(lowerHeading.id)).toBe(true)
+      expect(visitedIds.has(textView.id)).toBe(true)
+      expect(visitedIds.has(midHeading.id)).toBe(true)
+      expect(visitedIds.has(headingView.id)).toBe(true)
+      expect(visitedIds.has(topHeading.id)).toBe(true)
+
+      // 2. Move DOWN through topHeading -> topText -> headingView -> midHeading
+      // -> midText -> textView -> lowerHeading -> lowerText, then retrace UP
+      // through arrowTrail without ever scrolling downward on ArrowUp or
+      // letting the caret slip behind the topbar.
+      let downSteps = 0
+      for (let step = 0; step < 26; step += 1) {
+        const prevScroll = main.scrollTop
+        await userEvent.keyboard('{ArrowDown}')
+        await settle()
+        const afterScroll = main.scrollTop
+        // Moving DOWN must never scroll the page UP.
+        expect(afterScroll).toBeGreaterThanOrEqual(prevScroll - 1)
+        const rect = activeCaretRect()
+        expect(rect).not.toBeNull()
+        if (rect) {
+          expect(rect.top).toBeGreaterThanOrEqual(topbarBottom - 1)
+          expect(rect.bottom).toBeLessThanOrEqual(mainBottom + 1)
+        }
+        downSteps += 1
+        const selectionNode = window.getSelection()?.focusNode ?? null
+        const active = document.activeElement
+        const probe =
+          active?.matches('[data-flow-editor]') && selectionNode
+            ? selectionNode instanceof Element
+              ? selectionNode
+              : selectionNode.parentElement
+            : active
+        const secId =
+          probe?.closest<HTMLElement>('[data-page-section]')?.dataset
+            .pageSection
+        if (secId === lowerText.id) break
+      }
+      expect(downSteps).toBeGreaterThan(6)
+
+      // Retrace every ArrowDown step with ArrowUp (exercises arrowTrail!).
+      for (let step = 0; step < downSteps; step += 1) {
+        const prevScroll = main.scrollTop
+        await userEvent.keyboard('{ArrowUp}')
+        await settle()
+        const afterScroll = main.scrollTop
+        expect(afterScroll).toBeLessThanOrEqual(prevScroll + 1)
+        const rect = activeCaretRect()
+        expect(rect).not.toBeNull()
+        if (rect) {
+          expect(rect.top).toBeGreaterThanOrEqual(topbarBottom - 1)
+          expect(rect.bottom).toBeLessThanOrEqual(mainBottom + 1)
+        }
+      }
+
+      unmount()
+    } finally {
+      shell.remove()
     }
   })
 })

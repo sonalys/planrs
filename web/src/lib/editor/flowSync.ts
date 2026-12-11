@@ -23,6 +23,10 @@ import {
 } from '@/lib/collab/pageBlocks'
 import { newSectionId } from '@/lib/models/ids'
 import {
+  revealCaretInView,
+  revealRectInView,
+} from '@/lib/navigation/caretScroll'
+import {
   blockFields,
   focusSectionTarget,
 } from '@/lib/navigation/focusNavigation'
@@ -1236,6 +1240,7 @@ export function createFlowSyncController(
       return true
     }
     caret.focus({ preventScroll: true })
+    revealCaretInView(caret, -1)
     return true
   }
 
@@ -1270,6 +1275,7 @@ export function createFlowSyncController(
       return true
     }
     caret.focus({ preventScroll: true })
+    revealCaretInView(caret, 1)
     return true
   }
 
@@ -1338,7 +1344,17 @@ export function createFlowSyncController(
     )
     const selection = inlineTextSelection(view.state.doc, position)
     if (!selection) return false
-    view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
+    view.dispatch(view.state.tr.setSelection(selection))
+    try {
+      const domNode = view.domAtPos(selection.head).node
+      const anchor =
+        domNode instanceof Element
+          ? domNode
+          : (domNode.parentElement ?? view.dom)
+      revealRectInView(anchor, view.coordsAtPos(selection.head), direction)
+    } catch {
+      revealCaretInView(view.dom, direction)
+    }
     return true
   }
 
@@ -1361,6 +1377,21 @@ export function createFlowSyncController(
     const selection = inlineTextSelection(editor.state.doc, position)
     if (!selection) return false
     focusViewSelection(editor.view, selection)
+    const direction: -1 | 1 = atEnd ? -1 : 1
+    try {
+      const domNode = editor.view.domAtPos(selection.head).node
+      const anchor =
+        domNode instanceof Element
+          ? domNode
+          : (domNode.parentElement ?? editor.view.dom)
+      revealRectInView(
+        anchor,
+        editor.view.coordsAtPos(selection.head),
+        direction,
+      )
+    } catch {
+      revealCaretInView(editor.view.dom, direction)
+    }
     return true
   }
 
