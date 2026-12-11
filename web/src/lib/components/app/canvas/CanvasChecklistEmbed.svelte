@@ -3,11 +3,7 @@
   import { accessState, checklistItemCanWrite } from '@/lib/app/core/access.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import { showError } from '@/lib/app/core/notices.svelte'
-  import {
-    blockChecklistItems,
-    linkedChecklistPage,
-  } from '@/lib/app/page/blockChecklists.svelte'
-  import { retainViewSource } from '@/lib/app/page/viewSources.svelte'
+  import { blockChecklistItems } from '@/lib/app/page/blockChecklists.svelte'
   import {
     backspaceEmptyChecklistEntry,
     beginChecklistDraft,
@@ -67,13 +63,7 @@
   let { ctx }: { ctx: CanvasEmbedContext } = $props()
 
   const id = $derived(ctx.objectId as string)
-  // FR-CANVAS-206: an object another page owns is read from that page, kept
-  // open while it is shown, and is read only here.
-  const linkedPage = $derived(ctx.inView ? null : linkedChecklistPage(id))
-  $effect(() => {
-    if (linkedPage) return retainViewSource(linkedPage)
-  })
-  const readOnly = $derived(!ctx.canWrite || linkedPage !== null)
+  const readOnly = $derived(!ctx.canWrite)
   const items = $derived(blockChecklistItems(id))
   const draft = $derived(
     checklistEntriesState.checklistDraft?.sectionId === id

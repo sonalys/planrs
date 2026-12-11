@@ -122,15 +122,81 @@ pub(crate) fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
         .map(|(_, kind)| *kind)
 }
 
+/// The optional field a `canvas` block keeps in [`FIELDS_ROOT`] (DR-0060 stage 4,
+/// FR-COLLAB-085). Unlike declared fields in [`block_fields`], an absent
+/// `height` is omitted rather than filled with a zero value.
+const CANVAS_HEIGHT_FIELD: &str = "height";
+
+/// The 25 fields a canvas object carries in [`FIELDS_ROOT`] (DR-0060 stage 4,
+/// FR-COLLAB-086, FR-COLLAB-087). Stored in `map:fields` for `canvas_object`
+/// blocks (alongside any other non-identity field) and for canvas-hosted
+/// `checklist` and `table` blocks; absent fields are omitted on read so
+/// page-level checklists and tables emit no extra keys.
+pub(crate) const CANVAS_OBJECT_FIELDS: &[&str] = &[
+    "shape",
+    "x",
+    "y",
+    "width",
+    "height",
+    "text",
+    "fill",
+    "stroke",
+    "text_color",
+    "font_size",
+    "stroke_width",
+    "stroke_style",
+    "arrow_style",
+    "corner",
+    "text_align",
+    "text_valign",
+    "scale",
+    "block",
+    "title",
+    "group",
+    "start",
+    "end",
+    "start_anchor",
+    "end_anchor",
+    "points",
+];
+
+/// Whether `block_type` stores every non-identity field exclusively in
+/// [`FIELDS_ROOT`] (`row` per FR-COLLAB-081, `canvas_object` per FR-COLLAB-086).
+fn all_fields_in_map(block_type: &str) -> bool {
+    matches!(block_type, "row" | "canvas_object")
+}
+
+/// Whether `name` on a block of `block_type` is an optional field routed to
+/// [`FIELDS_ROOT`] without fabricating a zero value when absent
+/// (`FR-COLLAB-085`, `FR-COLLAB-087`).
+fn is_optional_routed_field(block_type: &str, name: &str) -> bool {
+    match block_type {
+        "canvas" => name == CANVAS_HEIGHT_FIELD,
+        "checklist" | "table" => CANVAS_OBJECT_FIELDS.contains(&name),
+        _ => false,
+    }
+}
+
+/// Whether `name` on a block of `block_type` is routed to [`FIELDS_ROOT`]
+/// when writing or patching a block.
+fn is_routed_field(block_type: &str, name: &str) -> bool {
+    if matches!(name, "id" | "type" | BLOCK_PARENT_KEY) {
+        return false;
+    }
+    all_fields_in_map(block_type)
+        || field_kind(block_type, name).is_some()
+        || is_optional_routed_field(block_type, name)
+}
+
 /// The names a block of `block_type` keeps in its record, never in a
 /// field of the same name (FR-COLLAB-041, DR-0067): an entry's `page`,
-/// which is read from neither (FR-CHECK-092), none for a table column or
-/// row (`FR-COLLAB-080`, `FR-COLLAB-081`), and the value of every other
-/// block.
+/// which is read from neither (FR-CHECK-092), none for a table column, table
+/// row, or canvas object (`FR-COLLAB-080`, `FR-COLLAB-081`, `FR-COLLAB-086`),
+/// and the value of every other block.
 fn record_names(block_type: &str) -> &'static [&'static str] {
     match block_type {
         "entry" => &["page"],
-        "column" | "row" => &[],
+        "column" | "row" | "canvas_object" => &[],
         _ => &[
             "value",
             "level",
@@ -184,15 +250,26 @@ pub(crate) fn field_write(name: &str, value: &Value) -> Result<FieldWrite, CrdtE
     Ok((name.to_owned(), Some(stored)))
 }
 
-/// The writes that remove the fields a block of `old_type` declares and
-/// one of `new_type` does not: what a change of its type drops
-/// (FR-COLLAB-042).
+/// The writes that remove the fields a block of `old_type` declares (or
+/// optionally routes for `canvas`, `checklist`, and `table`) that `new_type`
+/// does not keep: what a change of its type drops (`FR-COLLAB-042`,
+/// `FR-COLLAB-085`, `FR-COLLAB-087`).
 fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
-    block_fields(old_type)
+    let mut removals: Vec<FieldWrite> = block_fields(old_type)
         .iter()
         .filter(|(name, _)| field_kind(new_type, name).is_none())
         .map(|(name, _)| ((*name).to_owned(), None))
-        .collect()
+        .collect();
+    if old_type == "canvas" {
+        removals.push((CANVAS_HEIGHT_FIELD.to_owned(), None));
+    } else if matches!(old_type, "checklist" | "table")
+        && !matches!(new_type, "canvas_object" | "checklist" | "table")
+    {
+        for name in CANVAS_OBJECT_FIELDS {
+            removals.push(((*name).to_owned(), None));
+        }
+    }
+    removals
 }
 
 /// The text a write of fields names for an entry's label, taken out of
@@ -411,10 +488,21 @@ pub(crate) fn whole_block(
     if block_type == "entry" {
         object.remove("page");
     }
-    if block_type == "row" {
-        // FR-COLLAB-081: `map:fields` is the single source of truth for a
-        // table row's cells; extra keys in the block record are ignored.
+    if all_fields_in_map(&block_type) {
+        // FR-COLLAB-081, FR-COLLAB-086: `map:fields` is the single source of
+        // truth for table rows and canvas objects; extra keys in the block
+        // record are ignored.
         object.retain(|name, _| matches!(name.as_str(), "id" | "type"));
+    } else if block_type == "canvas" {
+        // FR-COLLAB-085: a canvas block's `height` is read only from
+        // `map:fields`.
+        object.remove(CANVAS_HEIGHT_FIELD);
+    } else if matches!(block_type.as_str(), "checklist" | "table") {
+        // FR-COLLAB-087: canvas object fields on canvas-hosted checklists and
+        // tables are read only from `map:fields`.
+        for name in CANVAS_OBJECT_FIELDS {
+            object.remove(*name);
+        }
     }
     let owned = record_names(&block_type);
     let mut read = Vec::new();
@@ -759,9 +847,10 @@ impl CrdtDocument {
             .unwrap_or_default()
             .to_owned();
         let mut fields = Vec::new();
-        if block_type == "row" {
-            // FR-COLLAB-081: every cell key on a row routes into `map:fields`
-            // so `add_blocks` writes rows and their cells in one update.
+        if all_fields_in_map(&block_type) {
+            // FR-COLLAB-081, FR-COLLAB-086: every non-identity key on a row or
+            // canvas_object routes into `map:fields` so `add_blocks` writes the
+            // block and its fields in one update.
             let extra: Vec<String> = record
                 .keys()
                 .filter(|name| !matches!(name.as_str(), "id" | "type"))
@@ -776,6 +865,17 @@ impl CrdtDocument {
             for (name, _) in block_fields(&block_type) {
                 if let Some(value) = record.remove(*name) {
                     fields.push(field_write(name, &value)?);
+                }
+            }
+            if block_type == "canvas" {
+                if let Some(value) = record.remove(CANVAS_HEIGHT_FIELD) {
+                    fields.push(field_write(CANVAS_HEIGHT_FIELD, &value)?);
+                }
+            } else if matches!(block_type.as_str(), "checklist" | "table") {
+                for name in CANVAS_OBJECT_FIELDS {
+                    if let Some(value) = record.remove(*name) {
+                        fields.push(field_write(name, &value)?);
+                    }
                 }
             }
         }
@@ -1085,15 +1185,20 @@ impl CrdtDocument {
         if let Some(old_type) = old_type
             && old_type != block_type
         {
-            if old_type == "row" {
-                // FR-COLLAB-082: retyping a row drops every existing field of
-                // its block in `map:fields` in the same transaction.
-                let incoming: std::collections::HashSet<&str> =
-                    fields.iter().map(|(name, _)| name.as_str()).collect();
+            let incoming: std::collections::HashSet<&str> =
+                fields.iter().map(|(name, _)| name.as_str()).collect();
+            if all_fields_in_map(&old_type) {
+                // FR-COLLAB-082, FR-COLLAB-086: retyping a row or canvas_object
+                // drops every existing field of its block in `map:fields` in
+                // the same transaction.
                 let removals = self.existing_field_removals(txn, id, &incoming);
                 written |= self.write_fields(txn, id, removals);
             } else {
-                written |= self.write_fields(txn, id, retyped_fields(&old_type, block_type));
+                let removals: Vec<FieldWrite> = retyped_fields(&old_type, block_type)
+                    .into_iter()
+                    .filter(|(name, _)| !incoming.contains(name.as_str()))
+                    .collect();
+                written |= self.write_fields(txn, id, removals);
                 // An entry's label goes with its type, as its fields do.
                 if old_type == "entry" {
                     remove_labels(txn, &std::iter::once(id).collect());
@@ -1425,9 +1530,7 @@ impl CrdtDocument {
                     if name == "id" || name == BLOCK_PARENT_KEY {
                         continue;
                     }
-                    if (block_type == "row" && name != "type")
-                        || field_kind(&block_type, name).is_some()
-                    {
+                    if is_routed_field(&block_type, name) {
                         fields.push(field_write(name, value)?);
                     } else if value.is_null() {
                         stored.remove(name);
@@ -1436,28 +1539,31 @@ impl CrdtDocument {
                     }
                 }
             }
+            // An entry's label is plain text over its label (DR-0068 (d)):
+            // strip it before computing `keep` / retype removals so a
+            // `canvas_object`/`row` -> `entry` retype always drops `<id>|label`
+            // from `map:fields` (FR-COLLAB-082, FR-COLLAB-086).
+            let label = label_write(&block_type, &mut fields);
             // A change of type drops the old type's fields (FR-COLLAB-042,
-            // FR-COLLAB-082).
+            // FR-COLLAB-082, FR-COLLAB-085, FR-COLLAB-086, FR-COLLAB-087).
             let old_type = before
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
             if old_type != block_type {
-                if old_type == "row" {
-                    let keep: std::collections::HashSet<&str> =
-                        fields.iter().map(|(name, _)| name.as_str()).collect();
+                let keep: std::collections::HashSet<&str> =
+                    fields.iter().map(|(name, _)| name.as_str()).collect();
+                if all_fields_in_map(&old_type) {
                     fields.extend(self.existing_field_removals(&txn, id, &keep));
                 } else {
-                    fields.extend(
-                        retyped_fields(&old_type, &block_type)
-                            .into_iter()
-                            .filter(|(name, _)| !patch.contains_key(name)),
-                    );
+                    let removals: Vec<FieldWrite> = retyped_fields(&old_type, &block_type)
+                        .into_iter()
+                        .filter(|(name, _)| !keep.contains(name.as_str()))
+                        .collect();
+                    fields.extend(removals);
                 }
             }
-            // An entry's label is plain text over its label (DR-0068 (d)).
-            let label = label_write(&block_type, &mut fields);
             let record = if block == before {
                 None
             } else {

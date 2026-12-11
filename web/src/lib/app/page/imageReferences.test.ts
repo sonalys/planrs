@@ -125,6 +125,50 @@ describe('pasting image blocks', () => {
     ).toHaveLength(3)
     expect(noticesState.editorError).toBe('')
   })
+
+  // FR-CANVAS-237: pasting a canvas with image and link-thumbnail block objects
+  // shares those blobs with the destination page.
+  it('shares canvas image and link preview blobs with the destination page on canvas paste', async () => {
+    const insert = vi.fn(() => ({ replaced: false }))
+    pastePageBlocks(
+      'section',
+      [
+        {
+          type: 'canvas',
+          canvas: {
+            objects: [
+              {
+                id: '0190a000-0000-7000-8000-00000000f001' as never,
+                type: 'canvas_object',
+                fields: {
+                  shape: { type: 'string', value: 'block' },
+                  block: { type: 'image', image: { blob: BLOB, alt: 'Canvas pic' } },
+                },
+              },
+              {
+                id: '0190a000-0000-7000-8000-00000000f002' as never,
+                type: 'canvas_object',
+                fields: {
+                  shape: { type: 'string', value: 'block' },
+                  block: {
+                    type: 'link',
+                    link: {
+                      href: 'https://example.com',
+                      preview: { image: { blob: OTHER } },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ],
+      false,
+      insert,
+    )
+    await vi.waitFor(() => expect(references()).toHaveLength(2))
+    expect(references()).toEqual([`${BLOB} → ${PAGE}`, `${OTHER} → ${PAGE}`])
+  })
 })
 
 describe('duplicating a page with image blocks', () => {

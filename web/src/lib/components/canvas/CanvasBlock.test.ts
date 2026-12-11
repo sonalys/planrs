@@ -8,12 +8,17 @@ import {
   type Point,
 } from '@/lib/models/canvas/canvas'
 import type { CanvasBlockValue, CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { documentId, type DocumentId, userId } from '@/lib/models/ids'
+import {
+  canvasObjectId,
+  type CanvasObjectId,
+  documentId,
+  userId,
+} from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 
-const first = documentId('0190a000-0000-7000-8000-00000000d001')
-const second = documentId('0190a000-0000-7000-8000-00000000d002')
-const made = documentId('0190a000-0000-7000-8000-00000000d003')
+const first = canvasObjectId('0190a000-0000-7000-8000-00000000d001')
+const second = canvasObjectId('0190a000-0000-7000-8000-00000000d002')
+const made = canvasObjectId('0190a000-0000-7000-8000-00000000d003')
 const page = documentId('0190a000-0000-7000-8000-00000000d004')
 
 const roadmap = documentId('0190a000-0000-7000-8000-00000000d0f1')
@@ -101,7 +106,7 @@ const EVERY_TYPE: Array<{
   },
 ]
 
-function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject {
+function shape(id: CanvasObjectId, values: Partial<CanvasObject> = {}): CanvasObject {
   return {
     id,
     shape: 'rectangle',
@@ -142,7 +147,7 @@ async function nextFrame(): Promise<void> {
 
 function setup(props: Record<string, unknown> = {}) {
   const handlers = {
-    oncreate: vi.fn(async () => made as DocumentId | null),
+    oncreate: vi.fn(async () => made as CanvasObjectId | null),
     onchange: vi.fn(),
     onremove: vi.fn(),
     onduplicate: vi.fn(async () => [made]),
@@ -653,7 +658,7 @@ describe('CanvasBlock', () => {
     expect(
       screen.getByRole('button', { name: 'No border', pressed: true }),
     ).toBeTruthy()
-    const art = (id: DocumentId) =>
+    const art = (id: CanvasObjectId) =>
       Array.from(
         container
           .querySelector(`[data-canvas-object="${id}"]`)
@@ -672,7 +677,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-159, FR-CANVAS-163, FR-CANVAS-164
   it('keeps the line of an arrow when no border is chosen', async () => {
-    const arrow = documentId('0190a000-0000-7000-8000-00000000d0a4')
+    const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000d0a4')
     const { properties, pointer, drag, onchange, oncreate, surface } = setup({
       objects: [
         shape(first),
@@ -712,7 +717,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-163, FR-CANVAS-171
   it('shows the shapes’ None when an arrow comes first in the selection', async () => {
-    const arrow = documentId('0190a000-0000-7000-8000-00000000d0a5')
+    const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000d0a5')
     const objects = [
       shape(arrow, { shape: 'arrow', start: first, end: second }),
       shape(first),
@@ -726,7 +731,7 @@ describe('CanvasBlock', () => {
     await rerender({
       objects: objects.map((object) => ({
         ...object,
-        ...changes.find((change: { id: DocumentId }) => change.id === object.id)
+        ...changes.find((change: { id: CanvasObjectId }) => change.id === object.id)
           ?.values,
       })),
     })
@@ -1017,7 +1022,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-143, FR-CANVAS-229
   it('draws strokes, text, and backgrounds in the variables of their inks', () => {
-    const arrow = documentId('0190a000-0000-7000-8000-00000000d0a3')
+    const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000d0a3')
     const { container } = setup({
       objects: [
         shape(first, { stroke: 'red', fill: 'yellow', text_color: 'blue' }),
@@ -1035,9 +1040,9 @@ describe('CanvasBlock', () => {
         }),
       ],
     })
-    const drawn = (id: DocumentId) =>
+    const drawn = (id: CanvasObjectId) =>
       container.querySelector<HTMLElement>(`[data-canvas-object="${id}"]`)
-    const styles = (id: DocumentId) =>
+    const styles = (id: CanvasObjectId) =>
       Array.from(
         drawn(id)?.querySelectorAll<HTMLElement>('.canvas-shape, .canvas-line') ??
           [],
@@ -1062,7 +1067,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-090, FR-CANVAS-091
   it('draws an arrow from one object to another with the arrow tool', async () => {
-    const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
+    const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000d009')
     const { drag, oncreate, container, rerender, surface } = setup()
     await fireEvent.keyDown(surface, { key: 'a' })
     // A drag that ends on empty canvas, or starts there, makes nothing.
@@ -1206,8 +1211,8 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-102
   it('attaches an end of the selected arrow somewhere else', async () => {
-    const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
-    const third = documentId('0190a000-0000-7000-8000-00000000d00a')
+    const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000d009')
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000d00a')
     const { pointer, onchange, container } = setup({
       objects: [
         shape(first),
@@ -1286,7 +1291,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-092
   it('adds, moves, and removes the dots an arrow passes through', async () => {
-    const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
+    const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000d009')
     const { pointer, onchange, container, rerender, surface } = setup({
       objects: [
         shape(first),
@@ -1360,7 +1365,7 @@ describe('CanvasBlock', () => {
 
   /** Two boxes joined by an arrow bent through two dots, the arrow selected. */
   async function bentArrow() {
-    const arrow = documentId('0190a000-0000-7000-8000-00000000d00b')
+    const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000d00b')
     const view = setup({
       objects: [
         shape(first),
@@ -1996,7 +2001,7 @@ describe('CanvasBlock', () => {
     const height = vi
       .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
       .mockReturnValue(400)
-    const missing = documentId('0190a000-0000-7000-8000-00000000d0ff')
+    const missing = canvasObjectId('0190a000-0000-7000-8000-00000000d0ff')
     try {
       // Two small objects: centred at 100%, which they fit at twice over.
       const small = setup({
@@ -2045,7 +2050,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-063
   it('outlines what other people have selected in their colours', async () => {
-    const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
+    const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000d009')
     const { container } = setup({
       objects: [
         shape(first),
@@ -2244,7 +2249,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-110, FR-CANVAS-111
   it('groups the selection, selects a group as one, and ungroups it', async () => {
-    const third = documentId('0190a000-0000-7000-8000-00000000d00a')
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000d00a')
     const { pointer, menu, surface, onchange, onlayer, selectedIds, rerender } =
       setup()
     await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
@@ -2470,11 +2475,11 @@ describe('CanvasBlock', () => {
   })
 })
 
-const blockId = documentId('0190a000-0000-7000-8000-00000000d005')
+const blockId = canvasObjectId('0190a000-0000-7000-8000-00000000d005')
 const CHECKLIST: CanvasBlockValue = { type: 'checklist' }
 
 /** A checklist object: its top bar is y 100–128, its content 128–300. */
-function blockObject(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject {
+function blockObject(id: CanvasObjectId, values: Partial<CanvasObject> = {}): CanvasObject {
   return shape(id, {
     shape: 'block',
     x: 100,
@@ -2502,7 +2507,7 @@ function embeds() {
       contexts.set(context().objectId, context)
     },
   }))
-  return { blockContent, context: (id: DocumentId) => contexts.get(id)?.() }
+  return { blockContent, context: (id: CanvasObjectId) => contexts.get(id)?.() }
 }
 
 /** What a paste or a drop carries. */
@@ -3648,7 +3653,7 @@ describe('canvas usability regressions', () => {
 
   // FR-CANVAS-213
   it('focuses the URL input of a newly inserted empty Link block', async () => {
-    const linkBlockId = documentId('0190a000-0000-7000-8000-00000000d077')
+    const linkBlockId = canvasObjectId('0190a000-0000-7000-8000-00000000d077')
     const linkContent = createRawSnippet<[CanvasEmbedContext]>(() => ({
       render: () =>
         `<div data-canvas-embed="link"><input type="url" aria-label="Link address" /></div>`,
@@ -3678,10 +3683,10 @@ describe('canvas usability regressions', () => {
 
   // FR-CANVAS-214
   it('aborts pending async Text creation cleanly if the user switches tools before oncreate resolves', async () => {
-    let finishCreate!: (id: DocumentId | null) => void
+    let finishCreate!: (id: CanvasObjectId | null) => void
     const oncreate = vi.fn(
       () =>
-        new Promise<DocumentId | null>((resolve) => {
+        new Promise<CanvasObjectId | null>((resolve) => {
           finishCreate = resolve
         }),
     )
@@ -3718,8 +3723,8 @@ describe('canvas usability regressions', () => {
 
   // FR-CANVAS-215
   it('clears stale arrow waypoints on re-attachment, shows dot tooltips, and reports empty drops', async () => {
-    const arrowId = documentId('0190a000-0000-7000-8000-00000000d088')
-    const third = documentId('0190a000-0000-7000-8000-00000000d089')
+    const arrowId = canvasObjectId('0190a000-0000-7000-8000-00000000d088')
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000d089')
     const { container, surface, drag, onchange } = setup({
       objects: [
         shape(first, { x: 40, y: 80, width: 100, height: 60 }),
@@ -4041,8 +4046,8 @@ describe('CanvasBlock pointermove and route performance', () => {
 
   // NFR-CANVAS-004
   it('reuses cached arrow routes without JSON.stringify while still rerouting connected arrows', async () => {
-    const third = documentId('0190a000-0000-7000-8000-00000000d099')
-    const arrowId = documentId('0190a000-0000-7000-8000-00000000d098')
+    const third = canvasObjectId('0190a000-0000-7000-8000-00000000d099')
+    const arrowId = canvasObjectId('0190a000-0000-7000-8000-00000000d098')
     const { pointer, container } = setup({
       objects: [
         shape(first, { x: 100, y: 100, width: 100, height: 60 }),

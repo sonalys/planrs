@@ -21,14 +21,15 @@ import { viewSourceBlock, viewSourceState } from './viewSources.svelte'
 
 class TableDataState {
   /**
-   * Preserved for canvas object documents until DR-0060 stage 4/5.
-   * Table rows are plain page blocks (`blockTables.svelte.ts`) and never
-   * subscribe here (`FR-TABLE-100`, `FR-TABLE-106`, `FR-TABLE-108`).
+   * Live property values for external documents referenced by linked canvas
+   * properties (`FR-CANVAS-050`, `FR-CANVAS-235`). Canvas objects and table
+   * rows live as page blocks and never subscribe here (`FR-CANVAS-234`,
+   * `FR-TABLE-100`, `FR-TABLE-106`, `FR-TABLE-108`).
    */
   tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   tableDocRedacted = $state<Record<DocumentId, boolean>>({})
   /**
-   * FR-ACCESS-012: canvas object documents hidden only because the device is
+   * FR-ACCESS-012: linked target documents hidden only because the device is
    * offline and knows nothing of them.
    */
   tableDocOffline = $state<Record<DocumentId, boolean>>({})
@@ -294,10 +295,10 @@ function syncDocumentSubscriptions(ids: readonly DocumentId[]): void {
 
 export function syncTableData() {
   const page = routingState.selectedId
-  // FR-CANVAS-010: the objects of the page's canvases, and of the canvases
-  // its views show (FR-CANVAS-141), and the documents their properties point
-  // at, remain subscribed here until DR-0060 stage 4/5. Tables themselves
-  // open zero per-row subscriptions (`FR-TABLE-100`, `FR-TABLE-108`).
+  // FR-CANVAS-235: only external documents referenced by linked canvas
+  // properties subscribe here. Canvas objects (`FR-CANVAS-234`) and table
+  // rows (`FR-TABLE-100`, `FR-TABLE-108`) live as page blocks and open zero
+  // per-object or per-row subscriptions.
   const ids = canvasDocumentIds()
   accessState.accessRelations
   accessState.accessControl

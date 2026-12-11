@@ -147,7 +147,9 @@ export function focusKeyFromSelection(): string | null {
 
 /**
  * Focus key to store in the URL. A checklist entry points at its containing
- * page section, so moving between entries does not rewrite the deep link.
+ * page section (skipping inner canvas embed virtual sections), so moving
+ * between entries does not rewrite the deep link or leak an inner canvas
+ * object id.
  */
 export function routeFocusKeyFromTarget(
   target: EventTarget | null,
@@ -156,9 +158,17 @@ export function routeFocusKeyFromTarget(
   if (key === null || !key.startsWith('checklist:')) return key
   if (!(target instanceof Element)) return key
   const section = target.closest<HTMLElement>(
-    '[data-page-section], [data-section-id]',
+    '[data-page-section]:not([data-canvas-embed]), [data-section-id]',
   )
   return section?.dataset.pageSection ?? section?.dataset.sectionId ?? key
+}
+
+/** Route focus key behind the caret, matching `routeFocusKeyFromTarget`. */
+export function routeFocusKeyFromSelection(): string | null {
+  const node = window.getSelection()?.anchorNode
+  if (!node) return null
+  const element = node instanceof Element ? node : node.parentElement
+  return routeFocusKeyFromTarget(element)
 }
 
 /**

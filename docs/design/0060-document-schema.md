@@ -1,8 +1,14 @@
 # DR-0060: A document is blocks by id, their order, their fields, properties, and a register of what it depends on; entries, rows, and canvas objects are blocks of the page, not documents; no shape, no sections; the server edits no document
 
-Status: accepted (2026-12-03); stages 1, 2, and 3 are implemented (stage 3
+Status: accepted (2026-12-03); stages 1, 2, 3, and 4 are implemented (stage 3
 amended 2026-12-07: plain `row` blocks only, cell values in `map:fields`
-until DR-0068 package 6, legacy `block.table` tables reseeded and unread);
+until DR-0068 package 6, legacy `block.table` tables reseeded and unread;
+stage 4 implemented 2026-12-11: canvas objects as `canvas_object` — and
+`checklist`/`table` for embedded checklist/table block objects — blocks inside
+the page's `canvas` block, `canvas` block `height` in `map:fields`, plain
+sibling block ID arrow endpoints, legacy `block.canvas` and
+`map:canvas-objects` overlays unread and reseeded, superseding DR-0029 object
+documents, DR-0031, and DR-0057 object-document storage);
 stage 1 supersedes how DR-0009 stores the workspace index; the later stages
 follow and will supersede the shape and sections of DR-0001 and DR-0002,
 the server commands of DR-0056, and the `sections` subscription mode of
@@ -266,6 +272,42 @@ User-confirmed amendments when implementing stage 3 (tables as page blocks,
   projection and aggregations with automatic formula watching
   (`FR-AUTO-223`–`228`; see DR-0066, DR-0071, DR-0074).
 
+### Stage 4 amendments (2026-12-11)
+
+Implemented details when landing stage 4 (canvas objects as page blocks,
+`FR-COLLAB-085`–`087`, `FR-CANVAS-234`–`239`, `FR-SEED-026`):
+
+- **`canvas_object` blocks plus `checklist`/`table` container blocks.** Shapes,
+  text, arrows, and non-container block objects (`image`, `link`, `view`,
+  `list`, `dict`) are stored as `{ id, type: "canvas_object" }` blocks with
+  `parent = canvasId` and all canvas fields stored exclusively in `map:fields`
+  (single source of truth; extra keys in `map:blocks` ignored, and retyping
+  drops all existing fields, `FR-COLLAB-086`). Embedded checklist and table
+  block objects keep `type: "checklist"` and `type: "table"` with
+  `parent = canvasId` so automations and existing checklist/table readers
+  continue finding them directly, while routing the 25 canvas object fields
+  solely through `map:fields` (`FR-COLLAB-087`).
+- **`canvas` block `height` field; `map:canvas-objects` retired.** A `canvas`
+  block stores `{ id, type: "canvas" }` in `map:blocks` and its optional
+  `height` integer exclusively in `map:fields` (`FR-COLLAB-085`,
+  `FR-CANVAS-235`). Stacking order is `list:display-order` among children of
+  `canvasId`. `map:canvas-objects` (`canvasObjects.ts`, DR-0031) is retired.
+- **Plain sibling block IDs for arrow endpoints.** Arrow `start` and `end`
+  store plain block ID strings rather than `{ $ref }` objects so offline link
+  prefetching (`offlineLinks.ts`) never mistakes sibling canvas blocks for
+  external documents (`FR-CANVAS-236`).
+- **Page-owned blobs and external-only subscriptions.** Canvas link previews
+  and uploaded/previewed blobs reference the page document rather than object
+  IDs, and `documentBlobs.ts` scans `snapshot.inside` (`FR-CANVAS-237`).
+  `tableData` subscribes only to external pages referenced by linked canvas
+  properties (`FR-CANVAS-238`).
+- **Legacy canvas payloads reseeded and left unread.** Matching stage 3 and
+  DR-0068, legacy `block.canvas` (`{ objects, height }`) payloads,
+  `map:canvas-objects` overlays, and legacy canvas object documents are left
+  unread with no migration or read fallback (`FR-CANVAS-235`); new canvases,
+  copies, pastes, duplicates, and seeded demo workspaces create zero canvas
+  object documents (`FR-CANVAS-234`, `FR-CANVAS-239`, `FR-SEED-026`).
+
 ## Consequences
 
 - **Positive** — One way to hold a collection, in every kind of document,
@@ -419,4 +461,29 @@ Each stage is merged by itself and leaves the product working.
   `web/src/lib/models/automations.ts`,
   `web/src/lib/components/automations/{expressionValues.ts,ValueTreePicker.svelte,flow/AutomationFlowEditor.svelte}`
   (retired `tablesFor`/`withTables`/`keyedByColumn` and `automationTableValues`).
+- Stage 4 (core & web): `crates/planrs-crdt/src/blocks.rs`
+  (`CANVAS_OBJECT_FIELDS`, `CANVAS_HEIGHT_FIELD`, `record_names("canvas_object")`,
+  `map:fields` routing, single-source reading, and retype cleanup for `canvas`,
+  `canvas_object`, and canvas-hosted `checklist`/`table` blocks) and
+  `crates/planrs-crdt/src/tests/canvas.rs`; `web/src/lib/models/ids.ts`
+  (`CanvasObjectId`); `web/src/lib/collab/{pageBlocks,blocksInside}.ts`
+  (JS↔WASM parity for `canvas`, `canvas_object`, and `checklist`/`table`
+  canvas fields; retired `canvasObjects.ts`);
+  `web/src/lib/models/page/blockFields.ts` (ignoring legacy `block.canvas`,
+  reading `height`),
+  `web/src/lib/models/canvas/{canvasTypes,canvasValues,canvasBlock,canvas}.ts`
+  (`isCanvasObjectBlock`, plain string arrow refs, `CanvasObjectId`, retired
+  `canvasOrders`/`ordersForMove`), `web/src/lib/collab/deepClone.ts` (single-page clone with
+  zero part documents), `web/src/lib/editor/{pageClipboard,pageBlockClipboard}.ts`
+  (in-page canvas clipboard format with fresh remapped block/arrow/nested IDs),
+  `web/src/lib/api/documentBlobs.ts` (`snapshot.inside` blob scanning),
+  `web/src/lib/app/canvas/{canvas.svelte,canvasBlocks,canvasMediaObjects,canvasLinks.svelte,canvasSections.svelte,canvasViewObjects.svelte,canvasViewport}.ts`
+  (atomic CRDT block reads/writes/undo, external-only linked-property
+  subscriptions, page-owned link preview requests),
+  `web/src/lib/app/page/{pageDocument.svelte,pageCollaboration.svelte,pageSections.svelte,pageSectionMutations,viewSources.svelte,viewPreviews,blockChecklists.svelte,blockTables.svelte,tableData.svelte,presence,sectionCommands.svelte,imageUpload.svelte}.ts`,
+  `web/src/lib/components/app/{PageCanvas,ViewCanvas,PageBody}.svelte`,
+  `web/src/lib/components/app/canvas/{CanvasChecklistEmbed,CanvasTableEmbed}.svelte`,
+  `web/src/lib/components/app/view/ViewBlockPreview.svelte`,
+  `web/src/lib/app/workspace/{duplicate,demoWorkspace/pages}.ts` (seeding
+  gallery canvas objects as `canvas_object` blocks with zero part documents).
 - Later stages: to be filled in as each lands.

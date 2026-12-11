@@ -3,15 +3,19 @@ import { prosemirrorJSONToYXmlFragment } from '@tiptap/y-tiptap'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initWasm } from '@/lib/api/wasm'
 import * as Y from 'yjs'
-import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
 import {
+  addPageBlocks,
   insertPageBlocks,
   pageBlockRoots,
   removePageBlock,
   setPageBlocks,
 } from '@/lib/collab/pageBlocks'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  newCanvasObjectId,
+  newDocumentId,
+} from '@/lib/models/ids'
 import {
   retainViewSource,
   viewSourceBlock,
@@ -114,9 +118,9 @@ const schema = getSchema(
   editorSchemaExtensions({ flow: true, sectionWidgets: true }),
 )
 
-const objectA = newDocumentId()
-const objectB = newDocumentId()
-const objectC = newDocumentId()
+const objectA = newCanvasObjectId()
+const objectB = newCanvasObjectId()
+const objectC = newCanvasObjectId()
 
 function paragraph(...runs: Array<{ text: string; bold?: boolean }>) {
   return {
@@ -141,12 +145,29 @@ function sourcePage(): Y.Doc {
       {
         id: 'board',
         type: 'canvas',
-        canvas: { objects: [{ $ref: objectA }, { $ref: objectB }] },
       },
       {
         id: 'tasks',
         type: 'checklist',
         checklist: { $ref: objectC },
+      },
+    ])
+    addPageBlocks(pageBlockRoots(doc), [
+      {
+        block: {
+          id: objectA,
+          type: 'canvas_object',
+          shape: { type: 'string', value: 'rectangle' },
+        },
+        parent: 'board',
+      },
+      {
+        block: {
+          id: objectB,
+          type: 'canvas_object',
+          shape: { type: 'string', value: 'ellipse' },
+        },
+        parent: 'board',
       },
     ])
     prosemirrorJSONToYXmlFragment(
@@ -346,26 +367,39 @@ describe('view sources', () => {
     release()
   })
 
-  it('shows a canvas with the page list entries applied', () => {
-    // FR-CANVAS-141
+  it('shows a canvas with its height field and child object blocks live', () => {
+    // FR-CANVAS-141, FR-COLLAB-085, FR-CANVAS-234
     const source = sourcePage()
-    writeCanvasOverlay(source, 'board', { [objectA]: 5 }, 480)
-    const { page, socket, release } = loaded(source)
-    expect(viewSourceBlock(page, 'board')?.canvas).toEqual({
-      objects: [{ $ref: objectB }, { $ref: objectA }],
-      height: 480,
+    source.transact(() => {
+      pageBlockRoots(source).fields.set('board|height', 480)
     })
+    const { page, socket, release } = loaded(source)
+    expect(viewSourceBlock(page, 'board')?.height).toBe(480)
+    expect(
+      viewSourceBlocksInside(page, 'board').map((block) => block.id),
+    ).toEqual([objectA, objectB])
 
     socket.handlers.onUpdate?.(
-      changes(source, () =>
-        writeCanvasOverlay(source, 'board', { [objectB]: null, [objectC]: 9 }),
-      ),
+      changes(source, () => {
+        const roots = pageBlockRoots(source)
+        removePageBlock(roots, objectB)
+        addPageBlocks(roots, [
+          {
+            block: {
+              id: objectC,
+              type: 'canvas_object',
+              shape: { type: 'string', value: 'diamond' },
+            },
+            parent: 'board',
+          },
+        ])
+      }),
       null,
     )
-    expect(viewSourceBlock(page, 'board')?.canvas).toEqual({
-      objects: [{ $ref: objectA }, { $ref: objectC }],
-      height: 480,
-    })
+    expect(viewSourceBlock(page, 'board')?.height).toBe(480)
+    expect(
+      viewSourceBlocksInside(page, 'board').map((block) => block.id),
+    ).toEqual([objectA, objectC])
     release()
   })
 

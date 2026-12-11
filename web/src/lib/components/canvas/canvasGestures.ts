@@ -37,7 +37,7 @@ import {
   CANVAS_BLOCK_MIN_SIZE,
   inCanvasBlockContent,
 } from '@/lib/models/canvas/canvasBlock'
-import type { DocumentId } from '@/lib/models/ids'
+import type { CanvasObjectId } from '@/lib/models/ids'
 
 /**
  * Canvas pointer, touch, pinch, wheel, pan/zoom, marquee, drag/resize, and
@@ -49,24 +49,24 @@ import type { DocumentId } from '@/lib/models/ids'
 export type Tool = 'hand' | 'select' | Exclude<CanvasShape, 'block'>
 
 /** FR-CANVAS-099: where a dragged arrow end would be attached. */
-export type Attachment = { id: DocumentId; anchor: CanvasAnchor | null }
+export type Attachment = { id: CanvasObjectId; anchor: CanvasAnchor | null }
 
 export type Draft = Partial<CanvasValues> & { points?: Point[] }
 
 export type Gesture =
   | { kind: 'pan'; start: Point; origin: Viewport }
   | { kind: 'draw'; shape: CanvasShape; start: Point; current: Point }
-  | { kind: 'marquee'; start: Point; current: Point; add: DocumentId[] }
+  | { kind: 'marquee'; start: Point; current: Point; add: CanvasObjectId[] }
   | {
       kind: 'move'
       start: Point
-      origins: Array<{ id: DocumentId; x: number; y: number }>
-      arrows: Array<{ id: DocumentId; points: Point[] }>
+      origins: Array<{ id: CanvasObjectId; x: number; y: number }>
+      arrows: Array<{ id: CanvasObjectId; points: Point[] }>
       moved: boolean
     }
   | {
       kind: 'arrow'
-      from: DocumentId
+      from: CanvasObjectId
       anchor: CanvasAnchor | null
       start: Point
       current: Point
@@ -76,9 +76,9 @@ export type Gesture =
   | {
       // FR-CANVAS-102: one end of a selected arrow moved elsewhere.
       kind: 'end'
-      id: DocumentId
+      id: CanvasObjectId
       end: 'start' | 'end'
-      fixed: DocumentId
+      fixed: CanvasObjectId
       start: Point
       current: Point
       target: Attachment | null
@@ -86,7 +86,7 @@ export type Gesture =
     }
   | {
       kind: 'point'
-      id: DocumentId
+      id: CanvasObjectId
       index: number
       points: Point[]
       start: Point
@@ -99,7 +99,7 @@ export type Gesture =
       bounds: Rect
       // FR-CANVAS-177: a block object has a smallest size of its own, and
       // FR-CANVAS-200 a scale a corner multiplies.
-      origins: Array<{ id: DocumentId; block: boolean; scale: number } & Rect>
+      origins: Array<{ id: CanvasObjectId; block: boolean; scale: number } & Rect>
     }
   | { kind: 'height'; startY: number; origin: number }
   | {
@@ -205,8 +205,8 @@ export interface CanvasGestureContext {
   getStyle: () => CanvasStyle
   getShown: () => CanvasObject[]
   getPaths: () => ReadonlyMap<string, readonly Point[]>
-  getSelection: () => DocumentId[]
-  setSelection: (next: DocumentId[]) => void
+  getSelection: () => CanvasObjectId[]
+  setSelection: (next: CanvasObjectId[]) => void
   getSelectedShapes: () => CanvasObject[]
   getSelectionBounds: () => Rect | null
   getSingle: () => CanvasObject | null
@@ -245,7 +245,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   /** The fingers on the canvas, where each one is in the surface's pixels. */
   const touches = new Map<number, Point>()
   /** What was selected before the first finger touched, to go back to. */
-  let touchSelection: DocumentId[] = []
+  let touchSelection: CanvasObjectId[] = []
   let pointerSentAt = 0
   let pointerTimer: ReturnType<typeof setTimeout> | null = null
   // NFR-CANVAS-003: cached drawing surface bounds, refreshed on gesture start
@@ -309,7 +309,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
   }
 
   // FR-CANVAS-110: an object of a group brings its group with it.
-  function grouped(ids: readonly DocumentId[]): DocumentId[] {
+  function grouped(ids: readonly CanvasObjectId[]): CanvasObjectId[] {
     return withGroups(ctx.getShown(), ids)
   }
 
@@ -375,7 +375,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
    */
   function attachAt(
     point: Point,
-    exclude: DocumentId | null,
+    exclude: CanvasObjectId | null,
   ): Attachment | null {
     const shapes = ctx
       .getShown()
@@ -751,7 +751,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
 
   function commitDrafts(): void {
     const changes = Object.entries(ctx.getDrafts()).map(([id, values]) => ({
-      id: id as DocumentId,
+      id: id as CanvasObjectId,
       values,
     }))
     if (changes.length > 0) ctx.onChange(changes)
@@ -928,7 +928,7 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       // border dot on an unselected shape without requiring selection first.
       const anchor = connector.dataset.canvasConnector as CanvasAnchor
       const fromId =
-        (connector.dataset.canvasConnectorObject as DocumentId | undefined) ??
+        (connector.dataset.canvasConnectorObject as CanvasObjectId | undefined) ??
         ctx.getSingle()?.id
       if (fromId) {
         ctx.setHover(null)

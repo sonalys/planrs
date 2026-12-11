@@ -1,6 +1,6 @@
 # Canvas Block Specification
 
-Status: implemented (2026-12-09)
+Status: implemented (2026-12-11)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -27,14 +27,15 @@ indicators, and selected-arrow waypoint/end handles),
 shapes/inks/styles/defaults, `canvasValues.ts` for linked property resolution
 and serialization, and `canvasGeometry.ts` for viewport, rects, anchors, and
 structural cached arrow routing),
-`web/src/lib/app/canvas/canvas.svelte.ts` (canvas store, object documents,
-CRUD/layering, writes, history, and facade re-exports),
+`web/src/lib/app/canvas/canvas.svelte.ts` (canvas store, page CRDT object
+blocks, CRUD/layering, atomic multi-block writes, history, and facade
+re-exports),
 `web/src/lib/app/canvas/canvasLinks.svelte.ts` (property link editor, linked
 text writes, and deleted-link unbinding),
-`web/src/lib/app/canvas/canvasViewport.ts` (height, selection reveal, and
-device style preferences),
-`web/src/lib/app/page/tableData.svelte.ts` (the objects' subscriptions, and
-writes still on their way drawn over what they hear),
+`web/src/lib/app/canvas/canvasViewport.ts` (height field writes, selection
+reveal, and device style preferences),
+`web/src/lib/app/page/tableData.svelte.ts` (subscriptions for external documents
+referenced by linked canvas properties, and optimistic pending writes),
 `web/src/lib/components/app/PageCanvas.svelte` (binding to the open page),
 `PageSections.svelte` and `web/src/lib/editor/virtualSections.ts` (the block
 in the page), `web/src/lib/collab/awareness.ts` and
@@ -55,17 +56,19 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 [`awareness.spec.md`](../../collab/awareness.spec.md) (`FR-PRESENCE`) for
 presence, and [`workspaceSeed.spec.md`](../../app/workspace/workspaceSeed.spec.md) (`FR-SEED-008`)
 for the demo canvas. Design:
-[DR-0029](../../../../../docs/design/0029-canvas-objects-are-documents.md),
+[DR-0060](../../../../../docs/design/0060-document-schema.md) (stage 4: canvas
+objects as page blocks inside the `canvas` block, superseding object documents
+in [DR-0029](../../../../../docs/design/0029-canvas-objects-are-documents.md)
+and `map:canvas-objects` in
+[DR-0031](../../../../../docs/design/0031-canvas-list-entries.md)),
 [DR-0030](../../../../../docs/design/0030-canvas-arrows-and-looks.md)
 for arrows and looks,
 [DR-0034](../../../../../docs/design/0034-canvas-arrow-anchors-and-elbows.md)
-for connection points and right-angled arrows, and
-[DR-0031](../../../../../docs/design/0031-canvas-list-entries.md) for how the
-list of a canvas is merged, and
+for connection points and right-angled arrows,
 [DR-0044](../../../../../docs/design/0044-canvas-named-inks.md) for the
-named inks, and
+named inks,
 [DR-0057](../../../../../docs/design/0057-canvas-block-objects.md) for block
-objects, and
+objects (amended by DR-0060 stages 3–4), and
 [DR-0086](../../../../../docs/design/0086-opaque-block-focus-selection-and-canvas-entry.md)
 for distinct focus/selection states and two-level keyboard entry; they build on
 [DR-0014](../../../../../docs/design/0014-sectionless-page-blocks.md) and
@@ -73,12 +76,12 @@ for distinct focus/selection states and two-level keyboard entry; they build on
 
 ## Context
 
-A table keeps each row in a document of its own, so a row can carry
-properties, be shared, and be edited by two people without one overwriting
-the other. A canvas follows the same rule: the block only lists its objects, and every object is a document
-that holds its own position, size, and looks. Because those are ordinary
-properties, any of them can instead be a reference to a property of another
-document, which is how an existing page appears on a canvas.
+A canvas stores each object as a block inside the page's `canvas` block
+(DR-0060 stage 4), with every object's position, size, style, arrow endpoints,
+and block payload stored individually in `map:fields` and stacked bottom to top
+in `list:display-order`. Because canvas fields are typed property values, any
+linkable property (`text`, `fill`, `stroke`, `text_color`) can hold a reference
+to a property of another document so an existing page can drive what is drawn.
 
 The controls follow Excalidraw: a toolbar of tools with letter and number
 shortcuts, drag to draw, click and box selection, eight resize handles, a
@@ -93,24 +96,25 @@ style panel for the selection, and zoom controls in a corner.
 
 ## Definitions
 
-- **Canvas** — a page block of type `canvas`. The objects it lists, their
-  stacking order, and its height are kept in the page document, one entry per
-  object (DR-0031).
-- **Object** — one document listed by a canvas, drawn as a rectangle, a
-  diamond, an ellipse, a text, an arrow, or a block object.
+- **Canvas** — a page block of type `canvas`. Its height lives in `map:fields`,
+  and its objects are child blocks (`parent = canvasId`) stacked bottom to top
+  by `list:display-order` (DR-0060 stage 4).
+- **Object** — one child block inside a `canvas` block (`canvas_object`, or
+  `checklist`/`table` for checklist/table block objects), drawn as a rectangle,
+  a diamond, an ellipse, a text, an arrow, or a block object.
 - **Block object** — an object whose `shape` is `block`: an image, a link,
   a table, a checklist, a view of another page's block, a list, or a
-  dictionary, kept in its document's `block` property (DR-0057) and drawn as
-  a frame with a top bar (the handle it is selected and moved by) above the
-  block's content.
+  dictionary, kept in its block's `block` field (DR-0057, DR-0060 stage 4) and
+  drawn as a frame with a top bar (the handle it is selected and moved by)
+  above the block's content.
 - **Canvas property** — one of `shape`, `x`, `y`, `width`, `height`, `text`,
   `fill`, `stroke`, `text_color`, `font_size`, `stroke_width`, `stroke_style`,
-  `arrow_style`, `corner`, `text_align`, `text_valign`, and `scale`, stored as a
-  property of that name in the object's document.
+  `arrow_style`, `corner`, `text_align`, `text_valign`, and `scale`, stored in
+  `map:fields` on the object's block.
 - **Arrow** — an object that joins two other objects of the same canvas. Its
-  document names them in `start` and `end`, may name the connection point it
-  is attached at on each in `start_anchor` and `end_anchor`, and keeps the
-  dots its path passes through in `points`.
+  block names them by sibling block ID in `start` and `end`, may name the
+  connection point it is attached at on each in `start_anchor` and
+  `end_anchor`, and keeps the dots its path passes through in `points`.
 - **Connection point** — one of eight points on the outline of a shape where
   an arrow end can be attached: the top, right, bottom, and left of the
   outline, and the four points between them (the corners of a rectangle or a
@@ -192,16 +196,20 @@ style panel for the selection, and zoom controls in a corner.
   block-focused state with focus on the canvas surface so subsequent arrow keys
   navigate the page again.
 
-### Objects are documents
+### Objects are blocks (amended by DR-0060 stage 4)
 
-- **FR-CANVAS-010** The system shall draw each listed object, in list order
-  from bottom to top, from the canvas properties of its document, and shall use
-  the default of a property whose stored value is missing or not usable.
-- **FR-CANVAS-011** When a writer changes a canvas property that is a value of
-  the object's own, the system shall store the new value in the object's
-  document under that property's name.
-- **FR-CANVAS-012** While an object's document has not been read, or the
-  viewer may not read it, the system shall not draw that object.
+- **FR-CANVAS-010** *(storage amended by `FR-CANVAS-234`, DR-0060 stage 4)* The
+  system shall draw each canvas object block, in `list:display-order` from
+  bottom to top, from the canvas fields of its block, and shall use the default
+  of a property whose stored value is missing or not usable.
+- **FR-CANVAS-011** *(storage amended by `FR-CANVAS-234`, DR-0060 stage 4)* When
+  a writer changes a canvas property that is a value of the object's own, the
+  system shall store the new value in the object's block field under that
+  property's name.
+- **FR-CANVAS-012** *(superseded by `FR-CANVAS-234`, DR-0060 stage 4)* While an
+  object's document has not been read, or the viewer may not read it, the system
+  shall not draw that object. *(Under DR-0060 stage 4, objects are blocks of the
+  page read with it, never separate documents.)*
 
 ### Controls
 
@@ -457,18 +465,22 @@ style panel for the selection, and zoom controls in a corner.
 
 ### Adding, removing, and ordering
 
-- **FR-CANVAS-030** When an object is created, the system shall create a
-  document for it as a part of the canvas, with every canvas property set, and
-  shall then add it on top of the canvas's list.
+- **FR-CANVAS-030** *(storage amended by `FR-CANVAS-234`, DR-0060 stage 4)* When
+  an object is created, the system shall add a block for it inside the canvas
+  block, with its canvas fields set in `map:fields`, on top of the canvas's
+  stacking order in `list:display-order`.
 - **FR-CANVAS-031** When a writer presses Delete or Backspace, or uses the
   delete button, the system shall take the selected objects off the canvas.
-- **FR-CANVAS-032** When an object is taken off a canvas, the system shall
-  move its document to the trash only if that document is a part of that
-  canvas.
-- **FR-CANVAS-033** When a writer presses Ctrl+D, or uses the duplicate
-  button, the system shall add a copy of each selected object as a new part
-  with the same property values and links, offset from the original unless its
-  position is linked, and select the copies.
+- **FR-CANVAS-032** *(superseded by `FR-CANVAS-234`, DR-0060 stage 4)* When an
+  object is taken off a canvas, the system shall move its document to the trash
+  only if that document is a part of that canvas. *(Under DR-0060 stage 4,
+  removing an object removes its block tree from the page and trashes no
+  documents.)*
+- **FR-CANVAS-033** *(storage amended by `FR-CANVAS-234`, DR-0060 stage 4)* When
+  a writer presses Ctrl+D, or uses the duplicate button, the system shall add a
+  copy of each selected object as a new block inside the canvas with the same
+  field values and links, offset from the original unless its position is
+  linked, and select the copies.
 - **FR-CANVAS-034** When a writer uses a layer button, the system shall move
   the selected objects to the back, one step back, one step forward, or to the
   front of the canvas's list, keeping their order among themselves.
@@ -631,12 +643,13 @@ style panel for the selection, and zoom controls in a corner.
   Dictionary; choosing one shall add a block object of that kind in the
   middle of the view and select it. Image shall first ask for the image files
   and add nothing when none is chosen.
-- **FR-CANVAS-174** A block object shall be an object of the canvas like any
-  other (`FR-CANVAS-030`): a document that is a part of the canvas, moved,
-  resized, grouped, restacked, styled, linked, duplicated, removed, undone,
-  and shown to other people as the other objects are; its kind and content
-  shall be stored in that document, and each change to them shall be one
-  step of the page's history.
+- **FR-CANVAS-174** *(storage amended by `FR-CANVAS-234`, DR-0060 stage 4)* A
+  block object shall be an object block of the canvas like any other
+  (`FR-CANVAS-030`, `FR-CANVAS-234`): moved, resized, grouped, restacked,
+  styled, linked, duplicated, removed, undone, and shown to other people as the
+  other objects are; its kind and content shall be stored in that block's
+  `block` field (with `checklist`/`table` children stored inside that block),
+  and each change to them shall be one step of the page's history.
 - **FR-CANVAS-175** The system shall draw a block object as a frame with a
   top bar showing its kind's icon and its title, and the block's content
   filling the rest of the frame to its edges, with no space at its sides or
@@ -751,11 +764,16 @@ style panel for the selection, and zoom controls in a corner.
   objects, the system shall keep both changes: the checklist, its canvas
   gone, shall be shown as a checklist of the page, at the same place on
   every device.
-- **FR-CANVAS-206** When a canvas lists a checklist object that another
+- **FR-CANVAS-206** *(superseded by `FR-CANVAS-234` and `FR-CANVAS-239`,
+  DR-0060 stage 4)* When a canvas lists a checklist object that another
   page owns (an object a pasted canvas shares with the page it came from,
   `FR-CANVAS-041`), the system shall show that page's entries of it, read
   only, and follow their changes, as a view of that checklist does, and
-  shall write nothing to this page or that one through it.
+  shall write nothing to this page or that one through it. *(Under DR-0060
+  stage 4, every canvas object belongs to the page holding its canvas block;
+  pasting a canvas copies its checklist objects and entries into the target
+  page, and cross-page canvases are shown read-only through `view` blocks,
+  `FR-CANVAS-141`.)*
 - **FR-CANVAS-207** When a writer adds the first entry of a checklist
   object whose canvas the page no longer holds (another person removed it
   meanwhile), the system shall refuse the entry, write nothing, and tell
@@ -775,12 +793,16 @@ style panel for the selection, and zoom controls in a corner.
   its own `table` block keyed to the copied object's id holding copies of the
   original's `column` and `row` blocks with their cell values and order, and
   changing a column, row, or cell of one shall leave the other unchanged.
-- **FR-CANVAS-221** (DR-0060 stage 3) When a canvas lists a table object that
+- **FR-CANVAS-221** *(superseded by `FR-CANVAS-234` and `FR-CANVAS-239`,
+  DR-0060 stage 4)* (DR-0060 stage 3) When a canvas lists a table object that
   another page owns (an object a pasted canvas shares with the page it came
   from, `FR-CANVAS-041`), the system shall read that page's `column` and
   `row` blocks for that table read-only, follow their changes live as a view
   of that table does (`FR-SECTION-133`), and write nothing to either page
-  through it.
+  through it. *(Under DR-0060 stage 4, every canvas object belongs to the page
+  holding its canvas block; pasting a canvas copies its table objects, columns,
+  and rows into the target page, and cross-page canvases are shown read-only
+  through `view` blocks, `FR-CANVAS-141`.)*
 - **FR-CANVAS-222** (DR-0060 stage 3) When a writer edits a table object
   whose canvas the page no longer holds (another person removed the canvas
   meanwhile), the system shall refuse the edit, write nothing, and tell the
@@ -933,6 +955,46 @@ style panel for the selection, and zoom controls in a corner.
   undo/redo availability (`FR-CANVAS-037`) and stepping page history when
   clicked; both controls shall be shared reusable components also used in the
   visual automation flow editor (`FR-AUTO-292`).
+
+### Canvas objects as page blocks (DR-0060 stage 4)
+
+- **FR-CANVAS-234** (DR-0060 stage 4) The system shall store every canvas object
+  as a block inside its `canvas` block in the page document (`canvas_object` for
+  shapes, text, arrows, and non-container block objects; `checklist` for
+  checklist block objects; `table` for table block objects), stacked bottom to
+  top by `list:display-order` with all canvas properties held in `map:fields`;
+  adding, editing, restacking, duplicating, pasting, or removing canvas objects
+  shall create, subscribe to, or trash zero object documents and shall record
+  each mutation as an atomic page update and single-step page history entry.
+- **FR-CANVAS-235** (DR-0060 stage 4) A `canvas` block shall store its persisted
+  height in its `height` field in `map:fields` (defaulting to 420 canvas pixels
+  when absent or invalid, clamped to 160..1600); legacy `block.canvas` payloads
+  and `map:canvas-objects` overlays stored before stage 4 shall be left unread
+  with no migration or read fallback, so a legacy canvas opens empty until
+  edited or reseeded.
+- **FR-CANVAS-236** (DR-0060 stage 4) A canvas arrow shall store its `start` and
+  `end` endpoints as sibling block ID strings inside the same canvas (never as
+  external `$ref` document references, so offline prefetching treats no arrow
+  endpoint as an external document), and removing an object shall remove any
+  attached arrows and nested checklist or table descendant blocks in the same
+  atomic page update.
+- **FR-CANVAS-237** (DR-0060 stage 4) Canvas link-object preview requests and
+  blobs referenced by canvas image and link objects shall register their blob
+  references against the page document (never an object block ID), and page
+  duplication, canvas paste, and offline blob tracking (`snapshotBlobIds` and
+  `pageImageBlobs`) shall include blobs referenced by canvas objects inside
+  `snapshot.inside`.
+- **FR-CANVAS-238** (DR-0060 stage 4) Canvas subscriptions (`tableData`) shall
+  subscribe only to external documents named by linked canvas properties
+  (`FR-CANVAS-051`–`056`); edits to own canvas object fields shall apply
+  atomically to the page document in one multi-block field update while edits
+  to linked properties write through to their external target documents.
+- **FR-CANVAS-239** (DR-0060 stage 4) Duplicating a page, copying and pasting a
+  canvas block, viewing a canvas in a `view` block (`FR-CANVAS-141`), and
+  rendering canvas miniature previews (`FR-CANVAS-190`) shall read, copy, and
+  remap canvas objects, arrows, and nested checklist or table blocks directly
+  from the page document's blocks without creating or subscribing to canvas
+  object documents.
 
 ## Non-functional requirements
 
@@ -1136,20 +1198,20 @@ style panel for the selection, and zoom controls in a corner.
   type, opens every type's editor, and stores an edit in its type; running
   app: a list, a dictionary, a reference, and coordinates linked from a page.
 - `FR-CANVAS-140` — `CanvasBlock.test.ts` renders two canvases and changes one;
-  `canvasObjects.test.ts` keeps the lists of two canvases apart; running app:
-  two canvases on one page, each drawn on and reloaded.
-- `FR-CANVAS-120` — `canvasObjects.test.ts` lets two replicas add, remove,
-  restack, and resize apart and asserts they converge with every change;
-  running app: two tabs.
+  `crates/planrs-crdt/src/tests/canvas.rs` and `canvas.svelte.test.ts` keep the
+  child object blocks of two canvases on one page apart; running app: two
+  canvases on one page, each drawn on and reloaded.
+- `FR-CANVAS-120` — `crates/planrs-crdt/src/tests/canvas.rs` lets two replicas
+  concurrently add, remove, restack, restyle, move, and resize canvas height
+  apart and asserts they converge with every non-conflicting change; running
+  app: two tabs.
 - `FR-CANVAS-121` — running app: renaming a linked page in another tab
   renames the object.
-- `FR-CANVAS-156`, `FR-CANVAS-157` — `canvas.svelte.test.ts` sends both
-  coordinates of a move in one change, and, through the object subscription
-  of `tableData.svelte.ts` with a fake socket, keeps the new place drawn while
-  the subscription hears the old place and a state with only x moved, and
-  keeps a second move drawn while the first is stored; running app: the position of a dragged shape, sampled every frame
-  after the release, stays where it was dropped (it showed the new x with the
-  old y for a moment before).
+- `FR-CANVAS-156`, `FR-CANVAS-157` — `canvas.svelte.test.ts` sends all changed
+  fields and objects of a move in one atomic page CRDT update (DR-0060 stage 4)
+  so the canvas never observes a half-moved state, while external linked
+  property edits continue to use optimistic local overlays until acknowledged;
+  running app: the position of a dragged shape stays where it was dropped.
 - `FR-CANVAS-112` — `canvas.test.ts`, `CanvasBlock.test.ts`.
 - `FR-CANVAS-100`, `FR-CANVAS-101`, `FR-CANVAS-110`, `FR-CANVAS-111` —
   `CanvasBlock.test.ts` opens the menu and the editor and groups and ungroups;
@@ -1295,11 +1357,11 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-204` — `canvas.svelte.test.ts` gives a duplicated checklist
   object copies of its entries under new ids inside a checklist block keyed
   to the copy, the original unchanged, and gives the checklist object of a
-  pasted canvas copies of the entries read from the page it was copied from
-  (`canvasChecklistCopy` in `canvasBlock.ts`, `cloneCanvasForPaste` in
-  `pageSections.svelte.ts`); `deepClone.test.ts` keys a duplicated page's
-  canvas checklist block to the copy of its object, with its entries, and
-  leaves no empty checklist block of the original in the copy.
+  pasted canvas copies of its serialized entries (`canvasChecklistCopy` in
+  `canvasBlock.ts`, `canvasClipboardConfig` in `canvas.svelte.ts`,
+  `pageSectionsFromClipboard` in `pageClipboard.ts`); `deepClone.test.ts`
+  clones the page CRDT directly so canvas checklist blocks and their entries
+  stay intact with zero part documents.
 - `FR-CANVAS-207` — `checklistEntryBlocks.test.ts` ("refuses a first
   entry into a canvas the page no longer holds") shows "Could not add" with
   the entry's text and sends no update: `writeEntryChecklist` in
@@ -1307,12 +1369,10 @@ style panel for the selection, and zoom controls in a corner.
   not show the canvas. The core's `add_blocks` keeps leaving a block whose
   parent is not shown out without a refusal, which the workspace index
   relies on (`FR-INDEX-019`).
-- `FR-CANVAS-206` — `checklistEntryBlocks.test.ts` ("reads an object
-  another page owns from that page, read only, and writes nothing") reads
-  it from its owner's page as a view and refuses a write
-  (`linkedChecklistPage` in `blockChecklists.svelte.ts`);
-  `CanvasChecklistEmbed.svelte` keeps the owner's page open while the
-  object is shown and draws it read only.
+- `FR-CANVAS-206` — superseded by `FR-CANVAS-234` and `FR-CANVAS-239` (DR-0060
+  stage 4); cross-page canvases are shown read-only through `view` blocks
+  (`FR-CANVAS-141`, covered by `canvasSections.svelte.test.ts`,
+  `CanvasChecklistEmbed.test.ts`, and `viewSource.test.ts`).
 - `FR-CANVAS-205` — in `crates/planrs-crdt/src/tests/blocks.rs`,
   `two_first_entries_of_a_canvas_checklist_show_one_checklist`, and
   `checklistEntryBlocks.test.ts` ("a canvas checklist object") through the
@@ -1433,3 +1493,22 @@ style panel for the selection, and zoom controls in a corner.
   rendering/sizing, **Card** / **Text** / **Position** tab layout, inline colour
   and text linking, removal of position/size linking, and shared bottom-left
   Zoom and Undo/Redo controls synced with live page history.
+- `FR-CANVAS-234`–`FR-CANVAS-239` (DR-0060 stage 4) — `crates/planrs-crdt/src/tests/canvas.rs`,
+  `web/src/lib/collab/pageBlocks.test.ts`, `web/src/lib/collab/blocksInside.test.ts`,
+  `web/src/lib/models/page/blockFields.test.ts`, `web/src/lib/models/canvas/canvas.test.ts`,
+  `web/src/lib/models/canvas/canvasBlock.test.ts`, `web/src/lib/app/canvas/canvas.svelte.test.ts`,
+  `web/src/lib/app/canvas/canvasBlocks.svelte.test.ts`,
+  `web/src/lib/app/canvas/canvasMediaObjects.test.ts`,
+  `web/src/lib/app/canvas/canvasSections.svelte.test.ts`,
+  `web/src/lib/app/page/viewSources.test.ts`, `web/src/lib/app/page/viewSource.test.ts`,
+  `web/src/lib/app/page/viewPreviews.test.ts`, `web/src/lib/app/page/tableData.svelte.test.ts`,
+  `web/src/lib/api/documentBlobs.test.ts`, `web/src/lib/collab/deepClone.test.ts`,
+  and `web/src/lib/editor/pageClipboard.test.ts` verify canvas object storage as
+  blocks inside `canvas` with zero object documents created or trashed, `height`
+  in `map:fields` with legacy `block.canvas` and `map:canvas-objects` ignored,
+  plain sibling block ID arrow endpoints (excluded from offline link prefetch),
+  page-owned link preview requests and `snapshot.inside` blob scanning,
+  external-only linked-property subscriptions, atomic multi-block updates and
+  single-step undo/redo, and in-page page duplication, clipboard paste, views,
+  and miniature previews; verified in the running app on the seeded gallery and
+  feature-tour canvas view.

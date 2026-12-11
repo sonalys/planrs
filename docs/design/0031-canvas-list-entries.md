@@ -1,6 +1,10 @@
 # DR-0031: A canvas lists its objects in entries of the page document
 
-Status: accepted (2026-12-01)
+Status: superseded (2026-12-11) by
+[DR-0060](0060-document-schema.md) stage 4 (`map:canvas-objects` is retired
+and unread; canvas objects are blocks inside the `canvas` block ordered by
+`list:display-order`, and canvas height is the `canvas` block's `height` field
+in `map:fields`)
 
 Supersedes the first decision of DR-0029 (the canvas block stores
 `{ objects, height }`). The rest of DR-0029 stands.

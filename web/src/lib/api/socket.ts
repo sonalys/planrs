@@ -16,7 +16,6 @@ export {
   setReplayEnabled,
   updateOutcome,
   type DocumentEventMessage,
-  type SectionEventMessage,
   type SocketHandlers,
   type SocketStatus,
   type SubscriptionMode,

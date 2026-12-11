@@ -2,7 +2,11 @@ import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  newCanvasObjectId,
+  newDocumentId,
+} from '@/lib/models/ids'
 import CanvasValueEmbed from './CanvasValueEmbed.svelte'
 
 /*
@@ -15,20 +19,17 @@ import CanvasValueEmbed from './CanvasValueEmbed.svelte'
 
 const fake = vi.hoisted(() => ({
   stored: [] as Array<{ objectId: string; value: unknown }>,
-  docValues: {} as Record<string, Record<string, unknown>>,
+  blocks: {} as Record<string, Record<string, unknown>>,
   writable: new Set<string>(),
 }))
 
 vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
+  findOpenCanvasObject: (objectId: string) =>
+    fake.blocks[objectId]
+      ? { sectionId: 'canvas', block: { id: objectId, ...fake.blocks[objectId] } }
+      : null,
   setCanvasTextValue: async (objectId: string, value: unknown) => {
     fake.stored.push({ objectId, value })
-  },
-}))
-vi.mock('@/lib/app/page/tableData.svelte', () => ({
-  tableDataState: {
-    get tableDocValues() {
-      return fake.docValues
-    },
   },
 }))
 vi.mock('@/lib/app/core/access.svelte', () => ({
@@ -36,7 +37,7 @@ vi.mock('@/lib/app/core/access.svelte', () => ({
   referenceDisplayAccess: () => 'readable',
 }))
 
-const OBJECT = newDocumentId()
+const OBJECT = newCanvasObjectId()
 
 function list(value: unknown[]) {
   return { type: 'list', item_type: 'string', value }
@@ -69,7 +70,7 @@ function setup(ctx: CanvasEmbedContext) {
 
 beforeEach(() => {
   fake.stored = []
-  fake.docValues = {}
+  fake.blocks = {}
   fake.writable = new Set()
 })
 
@@ -166,7 +167,7 @@ describe('linked value', () => {
   const PAGE = newDocumentId()
 
   function linked(): CanvasEmbedContext {
-    fake.docValues = {
+    fake.blocks = {
       [OBJECT]: {
         text: { type: 'reference', value: { $ref: PAGE, property: 'tags' } },
       },

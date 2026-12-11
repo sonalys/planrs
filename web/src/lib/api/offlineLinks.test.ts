@@ -98,4 +98,59 @@ describe('linkedDocumentIds', () => {
       ),
     ).toEqual([INLINE])
   })
+
+  // FR-CHECK-090, FR-TABLE-106, FR-CANVAS-234, FR-CANVAS-235
+  it('skips unread legacy canvas, table, and checklist payloads while keeping canvas links and views', () => {
+    const legacyCanvasObj = documentId('0190a000-0000-7000-8000-000000000311')
+    const legacyRow = documentId('0190a000-0000-7000-8000-000000000312')
+    const legacyList = documentId('0190a000-0000-7000-8000-000000000313')
+    const linkedPage = documentId('0190a000-0000-7000-8000-000000000314')
+    const canvasId = newSectionId()
+    const snapshot: Snapshot = {
+      shape: { name: 'page', sections: {} },
+      sections: {},
+      properties: {},
+      blocks: [
+        {
+          id: canvasId,
+          type: 'canvas',
+          canvas: { objects: [{ $ref: legacyCanvasObj }] },
+        } as unknown as Snapshot['blocks'] extends readonly (infer B)[] | undefined ? B : never,
+        {
+          id: newSectionId(),
+          type: 'table',
+          table: { columns: [], rows: [{ $ref: legacyRow }] },
+        } as unknown as Snapshot['blocks'] extends readonly (infer B)[] | undefined ? B : never,
+      ],
+      inside: {
+        [canvasId]: [
+          {
+            id: newSectionId(),
+            type: 'checklist',
+            parent: canvasId,
+            shape: 'block',
+            block: { type: 'checklist', checklist: { $ref: legacyList } },
+          },
+          {
+            id: newSectionId(),
+            type: 'canvas_object',
+            parent: canvasId,
+            shape: 'rectangle',
+            text: { $ref: linkedPage, property: 'title' },
+          },
+          {
+            id: newSectionId(),
+            type: 'canvas_object',
+            parent: canvasId,
+            shape: 'block',
+            block: { type: 'view', view: { $ref: VIEW, block: newSectionId() } },
+          },
+        ],
+      },
+    }
+
+    expect(new Set(linkedDocumentIds(snapshot))).toEqual(
+      new Set([linkedPage, VIEW]),
+    )
+  })
 })

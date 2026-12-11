@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasBlockValue, CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { documentId } from '@/lib/models/ids'
+import { canvasObjectId } from '@/lib/models/ids'
 
 /*
  * Requirements: a link object shows the link's preview card filling its box,
@@ -14,7 +14,7 @@ import { documentId } from '@/lib/models/ids'
  * changes it (FR-CANVAS-188).
  */
 
-const OBJECT = documentId('0190a000-0000-7000-8000-0000000000b1')
+const OBJECT = canvasObjectId('0190a000-0000-7000-8000-0000000000b1')
 const ERROR = 'Not a valid link.'
 
 const fake = vi.hoisted(() => ({

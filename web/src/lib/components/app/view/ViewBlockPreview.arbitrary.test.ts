@@ -2,7 +2,11 @@ import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  newCanvasObjectId,
+  newDocumentId,
+} from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import type { PreviewLimits, PreviewMark } from '@/lib/app/page/viewPreviews'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
@@ -225,18 +229,22 @@ describe('ViewBlockPreview with arbitrary values', () => {
     }
   })
 
-  // FR-SECTION-078, FR-SECTION-120 (DR-0067): a canvas that lists one
-  // object twice draws it once.
+  // FR-SECTION-078, FR-SECTION-120 (DR-0067): a canvas whose child list
+  // names one object id twice draws it once.
   it('draws a canvas that lists an object twice', async () => {
-    const object = newDocumentId()
-    const document = new WasmCrdtDocument()
-    for (const [name, value] of Object.entries({ x: 0, y: 0, width: 40 }))
-      document.setProperty(name, JSON.stringify({ type: 'float', value }))
-    source.states.set(object, document.encodeState())
+    const object = newCanvasObjectId()
+    const duplicate: CoreBlock = {
+      id: object,
+      type: 'canvas_object',
+      parent: 'c1',
+      x: { type: 'float', value: 0 },
+      y: { type: 'float', value: 0 },
+      width: { type: 'float', value: 40 },
+    }
+    source.inside.set('c1', [duplicate, duplicate])
     const block = normalizePageBlock({
       id: 'c1',
       type: 'canvas',
-      canvas: { objects: [{ $ref: object }, { $ref: object }] },
     })
     if (!block) throw new Error('a block with an id is a block')
 

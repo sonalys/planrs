@@ -4,7 +4,7 @@ import { userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import type { CanvasChange, CanvasObject } from '@/lib/models/canvas/canvas'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
-import { documentId, trySectionId } from '@/lib/models/ids'
+import { canvasObjectId, documentId, trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry, ViewTarget } from '@/lib/models/types'
 
 /*
@@ -294,7 +294,7 @@ describe('PageSections caret after a canvas or an image', () => {
     const { container } = render(PageSectionsHarness, {
       sections: [
         section(textBefore, { type: 'text', value: '<p>before the blocks</p>' }),
-        section(canvas, { type: 'canvas', canvas: { objects: [] } }),
+        section(canvas, { type: 'canvas' }),
         section(afterCanvas, { type: 'text', value: after.canvas }),
         section(image, {
           type: 'image',
@@ -385,7 +385,7 @@ describe('PageSections caret moves around a real canvas', () => {
   const canvas = '0190a000-0000-7000-8000-000000000d02'
   const after = '0190a000-0000-7000-8000-000000000d03'
   const sourceDoc = documentId('0190a000-0000-7000-8000-000000000d09')
-  const shapeId = documentId('0190a000-0000-7000-8000-000000000d10')
+  const shapeId = canvasObjectId('0190a000-0000-7000-8000-000000000d10')
 
   const sampleObject: CanvasObject = {
     id: shapeId,
@@ -429,14 +429,13 @@ describe('PageSections caret moves around a real canvas', () => {
     const onCanvasChange = vi.fn<(changes: CanvasChange[]) => void>()
     const targetCanvas = section('0190a000-0000-7000-8000-000000000d11', {
       type: 'canvas',
-      canvas: { objects: [] },
     })
     const middle = options.asView
       ? section(canvas, {
           type: 'view',
           view: { $ref: sourceDoc, block: targetCanvas.id },
         })
-      : section(canvas, { type: 'canvas', canvas: { objects: [] } })
+      : section(canvas, { type: 'canvas' })
     const { container } = render(PageSectionsHarness, {
       sections: [
         section(before, { type: 'text', value: '<p>before the canvas</p>' }),

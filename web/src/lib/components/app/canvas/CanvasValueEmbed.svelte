@@ -11,7 +11,10 @@
     canWriteReference,
     referenceDisplayAccess,
   } from '@/lib/app/core/access.svelte'
-  import { setCanvasTextValue } from '@/lib/app/canvas/canvas.svelte'
+  import {
+    findOpenCanvasObject,
+    setCanvasTextValue,
+  } from '@/lib/app/canvas/canvas.svelte'
   import { keepWheelInContent } from './embedScroll'
   import { noticesState } from '@/lib/app/core/notices.svelte'
   import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
@@ -23,7 +26,6 @@
     openDocumentReference,
     openUserProfile,
   } from '@/lib/app/core/routing.svelte'
-  import { tableDataState } from '@/lib/app/page/tableData.svelte'
 
   /**
    * The content of a list or dictionary block object on a canvas
@@ -69,7 +71,7 @@
    */
   const link = $derived(
     ctx.linkedProperty
-      ? canvasLink(tableDataState.tableDocValues[ctx.objectId]?.text)
+      ? canvasLink(findOpenCanvasObject(ctx.objectId)?.block.text)
       : null,
   )
   const editable = $derived(

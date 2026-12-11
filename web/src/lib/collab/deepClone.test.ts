@@ -10,20 +10,18 @@ import {
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import * as Y from 'yjs'
-import { readCanvasOverlays } from './canvasObjects'
 import { pageBlockRoots } from './pageBlocks'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
-import { canvasOrders } from '@/lib/models/canvas/canvas'
 import { planDeepClone } from './deepClone'
 import {
   documentId,
+  newCanvasObjectId,
   newColumnId,
   newRowId,
   newSectionId,
   type DocumentId,
 } from '@/lib/models/ids'
 import { tableFromBlocks } from '@/lib/models/page/tableView'
-import type { PageSectionEntry } from '@/lib/models/types'
 
 const id = (suffix: string): DocumentId =>
   documentId(`0190a000-0000-7000-8000-0000000${suffix}`)
@@ -39,7 +37,6 @@ const otherPage = id('0a008')
 const otherList = id('0a009')
 const otherEntry = id('0a00a')
 const otherTableRow = id('0a00b')
-const strayRow = id('0a00c')
 
 function applied(state: Uint8Array, update: Uint8Array | undefined) {
   const document = new WasmCrdtDocument()
@@ -131,17 +128,6 @@ describe('planDeepClone', () => {
       [row, madeFor(tableBlock)],
       [otherTableRow, madeFor(newSectionId())],
     ])
-    const parents = new Map<DocumentId, string>([
-      [ownEntry, page],
-      [list, page],
-      [row, page],
-      [otherTableRow, page],
-      [strayRow, otherPage],
-      [listEntry, list],
-      [linkedPage, otherPage],
-      [otherList, otherPage],
-      [otherEntry, otherList],
-    ])
     let next = 0
     const fresh = (): DocumentId => {
       next += 1
@@ -153,7 +139,6 @@ describe('planDeepClone', () => {
       rootProperties: { folder: 'archive' },
       rootTitle: 'Plan copy',
       state: async (documentId) => states.get(documentId) ?? null,
-      parentOf: async (documentId) => parents.get(documentId) ?? null,
       newId: fresh,
     })
 
@@ -210,14 +195,12 @@ describe('planDeepClone', () => {
       ]),
     )
     const states = new Map<DocumentId, Uint8Array>([[page, root.encodeState()]])
-    const parents = new Map<DocumentId, string>([[linkedPage, otherPage]])
     let next = 0
 
     const plan = await planDeepClone({
       rootId: page,
       rootProperties: { folder: 'archive' },
       state: async (documentId) => states.get(documentId) ?? null,
-      parentOf: async (documentId) => parents.get(documentId) ?? null,
       newId: () => {
         next += 1
         return id(`0c${String(next).padStart(3, '0')}`)
@@ -247,140 +230,72 @@ describe('planDeepClone', () => {
     expect(JSON.parse(copy.references())).toEqual({})
   })
 
-  // FR-CANVAS-040
-  it('copies the objects made for a canvas of the page and keeps the others shared', async () => {
+  // FR-CANVAS-040, FR-CANVAS-095, FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220, FR-CANVAS-234
+  it('copies a canvas with shapes, arrows, and nested checklist/table blocks inside the single cloned page with zero part documents', async () => {
     const canvasBlock = newSectionId()
-    const shapeDocument = id('0a101')
-    const borrowed = id('0a102')
-    const elsewhere = id('0a103')
-    const arrowDocument = id('0a104')
-    const blocks: PageSectionEntry[] = [
-      {
-        id: canvasBlock,
-        type: 'canvas',
-        canvas: {
-          objects: [
-            { $ref: shapeDocument },
-            { $ref: borrowed },
-            { $ref: elsewhere },
-            { $ref: arrowDocument },
-          ],
-          height: 300,
-        },
-      },
-    ]
-    const root = new WasmCrdtDocument()
-    root.setPageBlocks(JSON.stringify(blocks))
-    const madeFor = (block: string): Uint8Array => {
-      const document = new WasmCrdtDocument()
-      document.setProperty('source', JSON.stringify(block))
-      return document.encodeState()
-    }
-    const arrowState = (() => {
-      const document = new WasmCrdtDocument()
-      document.setProperty('source', JSON.stringify(canvasBlock))
-      document.setProperty(
-        'start',
-        JSON.stringify({ type: 'reference', value: { $ref: shapeDocument } }),
-      )
-      document.setProperty(
-        'end',
-        JSON.stringify({ type: 'reference', value: { $ref: borrowed } }),
-      )
-      return document.encodeState()
-    })()
-    const states = new Map<DocumentId, Uint8Array>([
-      [page, root.encodeState()],
-      [arrowDocument, arrowState],
-      [shapeDocument, madeFor(canvasBlock)],
-      // Made for another canvas of this page.
-      [borrowed, madeFor(newSectionId())],
-    ])
-    const parents = new Map<DocumentId, string>([
-      [shapeDocument, page],
-      [arrowDocument, page],
-      [borrowed, page],
-      // Names this canvas but belongs to another page.
-      [elsewhere, otherPage],
-    ])
-    const plan = await planDeepClone({
-      rootId: page,
-      rootProperties: {},
-      state: async (documentId) => states.get(documentId) ?? null,
-      parentOf: async (documentId) => parents.get(documentId) ?? null,
-      newId: (() => {
-        let next = 0
-        return () => {
-          next += 1
-          return id(`0b10${next}`)
-        }
-      })(),
-    })
-    if (!plan) throw new Error('no plan')
-    expect(plan.operations.map((operation) => operation.sourceId)).toEqual([
-      page,
-      shapeDocument,
-      arrowDocument,
-    ])
-    // FR-CANVAS-095: the copied arrow leaves the copy of its first object
-    // and still reaches the object that was not copied.
-    const arrowCopy = applied(arrowState, plan.operations[2]?.update)
-    expect(arrowCopy.properties.start).toEqual({
-      type: 'reference',
-      value: { $ref: plan.operations[1]?.id },
-    })
-    expect(arrowCopy.properties.end).toEqual({
-      type: 'reference',
-      value: { $ref: borrowed },
-    })
-    expect(plan.operations[1]?.properties).toEqual({ parent: plan.rootId })
-    // DR-0031: the copy lists the copy in the original's place.
-    const copy = new Y.Doc()
-    Y.applyUpdate(copy, root.encodeState())
-    const update = plan.operations[0]?.update
-    if (update) Y.applyUpdate(copy, update)
-    expect(
-      canvasOrders(
-        blocks[0]?.canvas?.objects ?? [],
-        readCanvasOverlays(copy)[canvasBlock]?.orders,
-      ).map(({ id }) => id),
-    ).toEqual([
-      plan.operations[1]?.id,
-      borrowed,
-      elsewhere,
-      plan.operations[2]?.id,
-    ])
-  })
-
-  // FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220
-  it('re-keys table and checklist blocks of a canvas to their copied objects with zero row documents', async () => {
-    const canvasBlock = newSectionId()
+    const shapeA = newCanvasObjectId()
+    const shapeB = newCanvasObjectId()
+    const arrow = newCanvasObjectId()
+    const tableObject = newCanvasObjectId()
+    const checklistObject = newCanvasObjectId()
     const column = newColumnId()
     const rowBlock = newRowId()
-    const tableObject = id('0a301')
-    const checklistObject = id('0a302')
-    const imageObject = id('0a303')
-    const imageValue = { type: 'image', image: { blob: 'blob-1', alt: 'Plan' } }
     const root = new WasmCrdtDocument()
     root.setPageBlocks(
       JSON.stringify([
         {
           id: canvasBlock,
           type: 'canvas',
-          canvas: {
-            objects: [
-              { $ref: tableObject },
-              { $ref: checklistObject },
-              { $ref: imageObject },
-            ],
-          },
+          height: 500,
+          // Legacy payload is unread and triggers zero part clones (FR-CANVAS-234).
+          canvas: { objects: [{ $ref: otherPage }], height: 300 },
         },
-      ] satisfies PageSectionEntry[]),
+      ]),
     )
-    // The table and checklist objects' child blocks live inside the canvas (FR-CANVAS-181, FR-CANVAS-182).
     root.addBlocks(
       JSON.stringify([
-        { block: { id: tableObject, type: 'table' }, parent: canvasBlock },
+        {
+          block: {
+            id: shapeA,
+            type: 'canvas_object',
+            shape: { type: 'string', value: 'rectangle' },
+            x: { type: 'float', value: 10 },
+            y: { type: 'float', value: 20 },
+          },
+          parent: canvasBlock,
+        },
+        {
+          block: {
+            id: shapeB,
+            type: 'canvas_object',
+            shape: { type: 'string', value: 'ellipse' },
+            text: {
+              type: 'reference',
+              value: { $ref: linkedPage, property: 'title' },
+            },
+          },
+          parent: canvasBlock,
+        },
+        {
+          block: {
+            id: arrow,
+            type: 'canvas_object',
+            shape: { type: 'string', value: 'arrow' },
+            start: shapeA,
+            end: shapeB,
+          },
+          parent: canvasBlock,
+        },
+        {
+          block: {
+            id: tableObject,
+            type: 'table',
+            shape: { type: 'string', value: 'block' },
+            block: { type: 'table' },
+            x: { type: 'float', value: 120 },
+          },
+          parent: canvasBlock,
+        },
         {
           block: { id: column, type: 'column', name: 'Name', columnType: 'string' },
           parent: tableObject,
@@ -393,7 +308,16 @@ describe('planDeepClone', () => {
           },
           parent: tableObject,
         },
-        { block: { id: checklistObject, type: 'checklist' }, parent: canvasBlock },
+        {
+          block: {
+            id: checklistObject,
+            type: 'checklist',
+            shape: { type: 'string', value: 'block' },
+            block: { type: 'checklist' },
+            y: { type: 'float', value: 240 },
+          },
+          parent: canvasBlock,
+        },
         {
           block: { id: 'entry-1', type: 'entry', label: 'One', checked: true },
           label: '<rich-text v="1"><p><b>One</b></p></rich-text>',
@@ -401,190 +325,59 @@ describe('planDeepClone', () => {
         },
       ]),
     )
-    const documentWith = (properties: Record<string, unknown>): Uint8Array => {
-      const document = new WasmCrdtDocument()
-      for (const [name, value] of Object.entries(properties)) {
-        document.setProperty(name, JSON.stringify(value))
-      }
-      return document.encodeState()
-    }
-    const states = new Map<DocumentId, Uint8Array>([
-      [page, root.encodeState()],
-      [tableObject, documentWith({ source: canvasBlock, block: { type: 'table' } })],
-      [
-        checklistObject,
-        documentWith({ source: canvasBlock, block: { type: 'checklist' } }),
-      ],
-      [imageObject, documentWith({ source: canvasBlock, block: imageValue })],
-    ])
-    const parents = new Map<DocumentId, string>([
-      [tableObject, page],
-      [checklistObject, page],
-      [imageObject, page],
-      [linkedPage, otherPage],
-    ])
-    let next = 0
+    const states = new Map<DocumentId, Uint8Array>([[page, root.encodeState()]])
     const plan = await planDeepClone({
       rootId: page,
       rootProperties: {},
       state: async (documentId) => states.get(documentId) ?? null,
-      parentOf: async (documentId) => parents.get(documentId) ?? null,
-      newId: () => {
-        next += 1
-        return id(`0e${String(next).padStart(3, '0')}`)
-      },
+      newId: () => id('0e001'),
     })
 
     if (!plan) throw new Error('no plan')
-    const bySource = new Map(
-      plan.operations.map((operation) => [operation.sourceId, operation]),
-    )
-    const copy = (source: DocumentId) => bySource.get(source)?.id
-    // Only the page and the canvas object documents; zero table row documents.
-    expect(plan.operations.map((operation) => operation.sourceId)).toEqual([
-      page,
-      tableObject,
-      checklistObject,
-      imageObject,
-    ])
-    const blockOf = (source: DocumentId) =>
-      applied(states.get(source) as Uint8Array, bySource.get(source)?.update)
-        .properties.block
-    expect(blockOf(tableObject)).toEqual({ type: 'table' })
-    expect(blockOf(checklistObject)).toEqual({ type: 'checklist' })
-    expect(blockOf(imageObject)).toEqual(imageValue)
-    // FR-CANVAS-204, FR-CANVAS-220: both checklist and table blocks are re-keyed
-    // to the copies of their objects with their child blocks preserved.
+    // Single page clone operation: zero canvas object or table row part documents.
+    expect(plan.operations.map((operation) => operation.sourceId)).toEqual([page])
+
     const copied = new WasmCrdtDocument()
     copied.loadSnapshot(root.encodeState())
-    const pageUpdate = bySource.get(page)?.update
+    const pageUpdate = plan.operations[0]?.update
     if (pageUpdate) copied.applyUpdate(pageUpdate)
-    const tableCopy = copy(tableObject) as string
-    expect(readBlock(copied, tableCopy)).toMatchObject({
-      type: 'table',
-      parent: canvasBlock,
+
+    expect(readBlock(copied, canvasBlock)).toMatchObject({
+      id: canvasBlock,
+      type: 'canvas',
+      height: 500,
     })
-    const copiedTable = tableFromBlocks(readBlocksInside(copied, tableCopy))
+    expect(readBlocksInside(copied, canvasBlock).map((block) => block.id)).toEqual([
+      shapeA,
+      shapeB,
+      arrow,
+      tableObject,
+      checklistObject,
+    ])
+    expect(readBlock(copied, arrow)).toMatchObject({
+      start: shapeA,
+      end: shapeB,
+    })
+    const copiedTable = tableFromBlocks(readBlocksInside(copied, tableObject))
     expect(copiedTable.columns).toEqual([
       { id: column, name: 'Name', type: 'string' },
     ])
     expect(copiedTable.rows).toEqual([
       { id: rowBlock, cells: { [column]: { type: 'string', value: 'Row' } } },
     ])
-    expect(readBlock(copied, tableObject)).toBeNull()
-
-    const checklistCopy = copy(checklistObject) as string
-    expect(readBlock(copied, checklistCopy)).toMatchObject({
-      type: 'checklist',
-      parent: canvasBlock,
-    })
-    expect(readBlocksInside(copied, checklistCopy)).toEqual([
+    expect(readBlocksInside(copied, checklistObject)).toEqual([
       {
         id: 'entry-1',
         type: 'entry',
         label: 'One',
         checked: true,
         indent: 0,
-        parent: checklistCopy,
+        parent: checklistObject,
       },
     ])
     expect(readLabelRichText(copied, 'entry-1')).toBe(
       '<rich-text v="1"><p><b>One</b></p></rich-text>',
     )
-    expect(readBlock(copied, checklistObject)).toBeNull()
-  })
-
-  // FR-CANVAS-204
-  it('leaves no empty checklist block of the original in the copy', async () => {
-    const canvasBlock = newSectionId()
-    const object = id('0a321')
-    const root = new WasmCrdtDocument()
-    root.setPageBlocks(
-      JSON.stringify([
-        { id: canvasBlock, type: 'canvas', canvas: { objects: [{ $ref: object }] } },
-      ] satisfies PageSectionEntry[]),
-    )
-    // Its last entry was removed: the checklist block is left empty.
-    root.addBlocks(
-      JSON.stringify([
-        { block: { id: object, type: 'checklist' }, parent: canvasBlock },
-      ]),
-    )
-    const objectDocument = new WasmCrdtDocument()
-    objectDocument.setProperty('source', JSON.stringify(canvasBlock))
-    objectDocument.setProperty('block', JSON.stringify({ type: 'checklist' }))
-    const states = new Map<DocumentId, Uint8Array>([
-      [page, root.encodeState()],
-      [object, objectDocument.encodeState()],
-    ])
-    let next = 0
-    const plan = await planDeepClone({
-      rootId: page,
-      rootProperties: {},
-      state: async (documentId) => states.get(documentId) ?? null,
-      parentOf: async () => page,
-      newId: () => {
-        next += 1
-        return id(`0e${String(next + 500).padStart(3, '0')}`)
-      },
-    })
-
-    if (!plan) throw new Error('no plan')
-    const objectCopy = plan.operations.find(
-      (operation) => operation.sourceId === object,
-    )?.id
-    const copied = new WasmCrdtDocument()
-    copied.loadSnapshot(root.encodeState())
-    const pageUpdate = plan.operations[0]?.update
-    if (pageUpdate) copied.applyUpdate(pageUpdate)
-    expect(readBlock(copied, object)).toBeNull()
-    expect(objectCopy && readBlock(copied, objectCopy)).toBeNull()
-  })
-
-  // FR-CANVAS-220
-  it('leaves no empty table block of the original in the copy', async () => {
-    const canvasBlock = newSectionId()
-    const object = id('0a322')
-    const root = new WasmCrdtDocument()
-    root.setPageBlocks(
-      JSON.stringify([
-        { id: canvasBlock, type: 'canvas', canvas: { objects: [{ $ref: object }] } },
-      ] satisfies PageSectionEntry[]),
-    )
-    root.addBlocks(
-      JSON.stringify([
-        { block: { id: object, type: 'table' }, parent: canvasBlock },
-      ]),
-    )
-    const objectDocument = new WasmCrdtDocument()
-    objectDocument.setProperty('source', JSON.stringify(canvasBlock))
-    objectDocument.setProperty('block', JSON.stringify({ type: 'table' }))
-    const states = new Map<DocumentId, Uint8Array>([
-      [page, root.encodeState()],
-      [object, objectDocument.encodeState()],
-    ])
-    let next = 0
-    const plan = await planDeepClone({
-      rootId: page,
-      rootProperties: {},
-      state: async (documentId) => states.get(documentId) ?? null,
-      parentOf: async () => page,
-      newId: () => {
-        next += 1
-        return id(`0e${String(next + 550).padStart(3, '0')}`)
-      },
-    })
-
-    if (!plan) throw new Error('no plan')
-    const objectCopy = plan.operations.find(
-      (operation) => operation.sourceId === object,
-    )?.id
-    const copied = new WasmCrdtDocument()
-    copied.loadSnapshot(root.encodeState())
-    const pageUpdate = plan.operations[0]?.update
-    if (pageUpdate) copied.applyUpdate(pageUpdate)
-    expect(readBlock(copied, object)).toBeNull()
-    expect(objectCopy && readBlock(copied, objectCopy)).toBeNull()
   })
 
   it('plans nothing when the page cannot be read', async () => {
@@ -593,7 +386,6 @@ describe('planDeepClone', () => {
         rootId: page,
         rootProperties: {},
         state: async () => null,
-        parentOf: async () => null,
         newId: () => id('0c001'),
       }),
     ).toBeNull()
@@ -637,7 +429,6 @@ describe('planDeepClone', () => {
       rootId: page,
       rootProperties: {},
       state: async (docId) => states.get(docId) ?? null,
-      parentOf: async () => null,
       newId: () => id('0f001'),
     })
     if (!plan) throw new Error('expected clone plan')
@@ -780,8 +571,6 @@ describe('planDeepClone with arbitrary values', () => {
         rootId: page,
         rootProperties: {},
         state: async (documentId) => states.get(documentId) ?? null,
-        parentOf: async (documentId) =>
-          documentId === pointed ? otherPage : page,
         newId: () => {
           made += 1
           return id(`0e${String(made).padStart(3, '0')}`)
@@ -789,10 +578,8 @@ describe('planDeepClone with arbitrary values', () => {
       })
 
       if (!plan) throw new Error(`no plan in round ${round}`)
-      // The parts a block names in a shape it reads are still copied.
-      expect(plan.operations.map(({ sourceId }) => sourceId)).toEqual(
-        expect.arrayContaining([page, object]),
-      )
+      // DR-0060 stage 4: single-page clone never emits separate part documents.
+      expect(plan.operations.map(({ sourceId }) => sourceId)).toEqual([page])
       // The copy is the page as the server clones it, with the plan's update.
       expect(() => applied(pageState, plan.operations[0]?.update)).not.toThrow()
     }
@@ -820,7 +607,6 @@ describe('planDeepClone with arbitrary values', () => {
         rootId: page,
         rootProperties: {},
         state: async (documentId) => states.get(documentId) ?? null,
-        parentOf: async () => page,
         newId: () => {
           made += 1
           return id(`0e${String(made).padStart(3, '0')}`)

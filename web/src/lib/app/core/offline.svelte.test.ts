@@ -81,13 +81,16 @@ describe('offline download of a page and what it links to', () => {
       stateOf((document) => {
         document.setPageBlocks(
           JSON.stringify([
-            { id: 'c', type: 'checklist', checklist: { $ref: list } },
-            {
-              id: 't',
-              type: 'table',
-              table: { columns: [], rows: rows.map(($ref) => ({ $ref })), cells: {} },
-            },
+            { id: 'v', type: 'view', view: { $ref: list, block: 'b' } },
           ]),
+        )
+        document.setProperty(
+          'related',
+          JSON.stringify({
+            type: 'list',
+            item_type: 'reference',
+            value: rows.map(($ref) => ({ $ref })),
+          }),
         )
       }),
     )
@@ -147,7 +150,7 @@ describe('offline download of a page and what it links to', () => {
       page,
       stateOf((document) => {
         document.setPageBlocks(
-          JSON.stringify([{ id: 'c', type: 'checklist', checklist: { $ref: list } }]),
+          JSON.stringify([{ id: 'v', type: 'view', view: { $ref: list, block: 'b' } }]),
         )
       }),
     )
@@ -213,7 +216,7 @@ describe('offline download of a page and what it links to', () => {
         stateOf((document) => {
           document.setPageBlocks(
             JSON.stringify([
-              { id: 'c', type: 'checklist', checklist: { $ref: list } },
+              { id: 'v', type: 'view', view: { $ref: list, block: 'b' } },
             ]),
           )
         }),
@@ -282,36 +285,36 @@ describe('the documents the canvases of a page name', () => {
     try {
       connectionState.networkOnline = false
       routingState.selectedId = newDocumentId()
+      const canvasId = newSectionId()
       const list = newDocumentId()
       const viewed = newDocumentId()
-      const checklistObject = newDocumentId()
-      const viewObject = newDocumentId()
+      const checklistObject = newSectionId()
+      const viewObject = newSectionId()
       const shape = canvasStoredValue('shape', 'block')
-      tableDataState.tableDocValues = {
-        ...tableDataState.tableDocValues,
-        [checklistObject]: {
-          shape,
-          block: { type: 'checklist', checklist: { $ref: list } },
-        },
-        [viewObject]: {
-          shape,
-          block: {
-            type: 'view',
-            view: { $ref: viewed, block: newSectionId() },
-          },
-        },
-      }
       pageDocumentState.snapshot = {
         ...pageDocumentState.snapshot,
-        blocks: [
-          {
-            id: newSectionId(),
-            type: 'canvas',
-            canvas: {
-              objects: [{ $ref: checklistObject }, { $ref: viewObject }],
+        blocks: [{ id: canvasId, type: 'canvas' }],
+        inside: {
+          [canvasId]: [
+            {
+              id: checklistObject,
+              type: 'checklist',
+              parent: canvasId,
+              shape,
+              block: { type: 'checklist', checklist: { $ref: list } },
             },
-          },
-        ],
+            {
+              id: viewObject,
+              type: 'canvas_object',
+              parent: canvasId,
+              shape,
+              block: {
+                type: 'view',
+                view: { $ref: viewed, block: newSectionId() },
+              },
+            },
+          ],
+        },
       }
       const stop = trackOfflineDependencies()
       vi.advanceTimersByTime(200)

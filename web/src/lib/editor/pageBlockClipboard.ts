@@ -22,6 +22,7 @@ import {
   textWithoutOfflinePlaceholders,
 } from './offlinePlaceholder'
 import {
+  type CanvasClipboardConfig,
   imageClipboardHtml,
   PAGE_CLIPBOARD_MIME,
   PAGE_COPY_EVENT,
@@ -51,6 +52,7 @@ interface PageBlockClipboardDeps {
   getPageSections: () => readonly PageSectionEntry[]
   getFlowSelectionHandles: () => ReadonlyMap<string, RichTextSelectionHandle>
   tableConfigFor: (sectionId: string) => TableSectionConfig
+  canvasConfigFor: (sectionId: string) => CanvasClipboardConfig
   resolveView: (view: ViewBlockConfig) => ViewTarget
   blobUrl: (id: DocumentId) => string
   getReadQueuedImage: () => ((id: DocumentId) => Promise<Blob | null>) | undefined
@@ -274,9 +276,9 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
         continue
       }
       if (section.type === 'canvas') {
-        // FR-CANVAS-041: a canvas is copied whole or not at all.
-        if (!part.whole || !section.canvas) continue
-        blocks.push({ type: 'canvas', canvas: section.canvas })
+        // FR-CANVAS-041, FR-CANVAS-239: a canvas is copied whole or not at all.
+        if (!part.whole) continue
+        blocks.push({ type: 'canvas', canvas: deps.canvasConfigFor(section.id) })
         frames.push(frame)
         continue
       }

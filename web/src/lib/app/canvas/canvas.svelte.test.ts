@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as Y from 'yjs'
-import type { DocumentSocket, SectionEventMessage } from '@/lib/api/socket'
+import type { DocumentSocket } from '@/lib/api/socket'
 import {
   initWasm,
   readBlock,
@@ -8,70 +7,47 @@ import {
   readLabelRichText,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import { readCanvasOverlays } from '@/lib/collab/canvasObjects'
+import type { PageHistoryEntry } from '@/lib/app/page/pageHistory'
 import {
+  CANVAS_DEFAULTS,
+  canvasLinkValue,
+  canvasStoredValue,
+  readCanvasValue,
+  readObjectRef,
+} from '@/lib/models/canvas/canvas'
+import { CANVAS_BLOCK_DEFAULT_SIZE } from '@/lib/models/canvas/canvasBlock'
+import {
+  type CanvasObjectId,
   type DocumentId,
+  newCanvasObjectId,
   newColumnId,
   newDocumentId,
   newRowId,
   newSectionId,
 } from '@/lib/models/ids'
 import { newTableBlocks, tableFromBlocks } from '@/lib/models/page/tableView'
-import {
-  CANVAS_DEFAULTS,
-  canvasLinkValue,
-  canvasStoredValue,
-} from '@/lib/models/canvas/canvas'
-import { CANVAS_BLOCK_DEFAULT_SIZE } from '@/lib/models/canvas/canvasBlock'
-import type { DocumentSummary } from '@/lib/models/types'
-import type { PageHistoryEntry } from '@/lib/app/page/pageHistory'
+import type { CoreBlock, DocumentSummary } from '@/lib/models/types'
 
 /*
- * Requirements: a change to a canvas object is drawn with its new values from
- * the moment it is made until it is stored, also when an earlier state of the
- * object reaches the canvas meanwhile (FR-CANVAS-156); the properties one
- * change stores in one document are stored in one change to it
- * (FR-CANVAS-157).
+ * Requirements (DR-0060 stage 4): every canvas object is a CRDT block inside
+ * its page's `canvas` block (`canvas_object`, or `checklist`/`table` for
+ * container block objects) with zero object documents created, subscribed, or
+ * trashed (FR-CANVAS-234). Canvas height lives in `map:fields` without history
+ * (FR-COLLAB-085, FR-CANVAS-037); multi-field and multi-object edits commit in
+ * one atomic page update and one history step (FR-CANVAS-157, FR-CANVAS-238);
+ * arrows store plain sibling block IDs (FR-CANVAS-236); only external linked
+ * property targets are subscribed (FR-CANVAS-235); and duplication, removal,
+ * clipboard copy/paste, and undo/redo preserve shapes, arrows, groups, and
+ * checklist/table children atomically (FR-CANVAS-030–034, FR-CANVAS-173–220,
+ * FR-CANVAS-239).
  */
 
-// The server's copy of each object document, the changes sent to it, and a
-// gate that holds every store until the test lets it finish.
-const server = vi.hoisted(() => ({
-  documents: new Map<string, unknown>(),
+// External linked-property documents (NOT canvas objects, FR-CANVAS-235).
+const external = vi.hoisted(() => ({
+  documents: new Map<string, WasmCrdtDocument>(),
   sent: [] as Array<{ id: string; update: Uint8Array }>,
-  gate: Promise.resolve() as Promise<void>,
 }))
 
-// The subscriptions that keep the canvas's objects loaded, by document.
-const subscriptions = vi.hoisted(() => {
-  const open = new Map<
-    string,
-    { onSectionEvent?: (event: SectionEventMessage) => void }
-  >()
-  class FakeSocket {
-    constructor(
-      readonly documentId: string,
-      _mode: unknown,
-      readonly handlers: {
-        onSectionEvent?: (event: SectionEventMessage) => void
-      },
-    ) {
-      open.set(documentId, handlers)
-    }
-    connect(): void {}
-    close(): void {
-      open.delete(this.documentId)
-    }
-  }
-  return { open, FakeSocket }
-})
-
-vi.mock('@/lib/api/socket', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/api/socket')>()),
-  DocumentSocket: subscriptions.FakeSocket,
-}))
-
-// Every object of the canvas is readable.
 vi.mock('@/lib/models/page/referenceAccess', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/models/page/referenceAccess')>()),
   referenceVisibility: () => ({ visible: true, request: false }),
@@ -79,10 +55,9 @@ vi.mock('@/lib/models/page/referenceAccess', async (importOriginal) => ({
 
 vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/documentSockets')>()),
-  // A document is read as the server holds it (FR-CANVAS-187).
   readPageState: vi.fn(async (id: string) => {
-    const stored = server.documents.get(id) as WasmCrdtDocument | undefined
-    if (!stored) throw new Error(`no document ${id}`)
+    const stored = external.documents.get(id)
+    if (!stored) throw new Error(`no external document ${id}`)
     return stored.encodeState()
   }),
   withDocumentSocket: vi.fn(
@@ -93,22 +68,20 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
         socket: { sendUpdate: (update: Uint8Array) => void },
       ) => void,
     ) => {
-      const stored = server.documents.get(id) as WasmCrdtDocument
+      const stored = external.documents.get(id)
+      if (!stored) throw new Error(`no external document ${id}`)
       const document = new WasmCrdtDocument()
       document.loadSnapshot(stored.encodeState())
       action(document, {
         sendUpdate: (update) => {
-          server.sent.push({ id, update })
+          external.sent.push({ id, update })
           stored.applyUpdate(update)
         },
       })
-      await server.gate
     },
   ),
 }))
 
-// The steps of the page's history, kept here so a test can count and run
-// them.
 const history = vi.hoisted(() => ({ steps: [] as PageHistoryEntry[] }))
 
 vi.mock('@/lib/app/page/pageHistory', async (importOriginal) => ({
@@ -118,12 +91,11 @@ vi.mock('@/lib/app/page/pageHistory', async (importOriginal) => ({
   },
 }))
 
-// FR-CANVAS-188: the documents the viewer may not write, whatever else the
-// access model says.
 const readOnly = vi.hoisted(() => ({ ids: new Set<string>() }))
 
 vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/app/core/access.svelte')>()
+  const actual =
+    await importOriginal<typeof import('@/lib/app/core/access.svelte')>()
   return {
     ...actual,
     canReadReference: (id: string | null | undefined) => Boolean(id),
@@ -141,189 +113,258 @@ localStorage.setItem(
 
 const {
   applyCanvasChanges,
+  canvasClipboardConfig,
+  canvasDocumentIds,
+  canvasObjectIds,
+  canvasObjects,
   canvasState,
   chooseCanvasLinkDocument,
   chooseCanvasStyle,
   closeCanvasLinkEditor,
   createCanvasBlockObject,
+  createCanvasObject,
   duplicateCanvasObjects,
+  findOpenCanvasObject,
+  moveCanvasLayer,
   openCanvasLinkEditor,
   removeCanvasObjects,
   renameCanvasObject,
   saveCanvasBlock,
   saveCanvasLink,
+  setCanvasHeight,
   setCanvasTextValue,
 } = await import('./canvas.svelte')
 const { pastePageBlocks } = await import('@/lib/app/page/pageSections.svelte')
 const { documentsState } = await import('@/lib/app/core/documents.svelte')
 const { workspace } = await import('@/lib/app/core/connection.svelte')
-const { syncTableData, tableDataState } = await import('@/lib/app/page/tableData.svelte')
+const { tableDataState } = await import('@/lib/app/page/tableData.svelte')
 const { accessState } = await import('@/lib/app/core/access.svelte')
-const { pageDocumentState } = await import('@/lib/app/page/pageDocument.svelte')
+const { pageDocumentState, refreshSnapshot } = await import(
+  '@/lib/app/page/pageDocument.svelte'
+)
 const { routingState } = await import('@/lib/app/core/routing.svelte')
 
-function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => {
-    resolve = done
-  })
-  return { promise, resolve }
+interface OpenCanvas {
+  pageId: DocumentId
+  sectionId: string
+  crdt: WasmCrdtDocument
+  sent: Uint8Array[]
 }
 
-function storedValues(x: number, y: number): Record<string, unknown> {
-  return {
-    shape: canvasStoredValue('shape', 'rectangle'),
-    x: canvasStoredValue('x', x),
-    y: canvasStoredValue('y', y),
-  }
+/** Open a page holding one empty `canvas` block on a real CRDT replica. */
+function openCanvasPage(): OpenCanvas {
+  const pageId = newDocumentId()
+  const sectionId = newSectionId()
+  const crdt = new WasmCrdtDocument()
+  crdt.setPageBlocks(JSON.stringify([{ id: sectionId, type: 'canvas' }]))
+  const sent: Uint8Array[] = []
+  routingState.selectedId = pageId
+  pageDocumentState.crdt = crdt
+  pageDocumentState.collabDoc = null
+  pageDocumentState.socket = {
+    sendUpdate: (update: Uint8Array) => sent.push(update),
+  } as unknown as DocumentSocket
+  refreshSnapshot()
+  return { pageId, sectionId, crdt, sent }
 }
 
-/**
- * A page whose canvas lists one rectangle at (x, y), on the server and as
- * the canvas's subscription first hears it.
- */
-function placeObject(x: number, y: number): DocumentId {
-  const id = newDocumentId()
-  const document = new WasmCrdtDocument()
-  for (const [path, value] of Object.entries(storedValues(x, y))) {
-    document.setProperty(path, JSON.stringify(value))
-  }
-  server.documents.set(id, document)
-  routingState.selectedId = newDocumentId()
-  pageDocumentState.snapshot = {
-    ...pageDocumentState.snapshot,
-    blocks: [
-      { id: newSectionId(), type: 'canvas', canvas: { objects: [{ $ref: id }] } },
-    ],
-  }
-  syncTableData()
-  hear(id, storedValues(x, y))
+function addCanvasBlock(
+  page: OpenCanvas,
+  block: Record<string, unknown>,
+  children: Array<{ block: Record<string, unknown>; label?: string }> = [],
+): CanvasObjectId {
+  const id = (block.id as CanvasObjectId | undefined) ?? newCanvasObjectId()
+  page.crdt.addBlocks(
+    JSON.stringify([
+      { block: { ...block, id }, parent: page.sectionId, before: null },
+      ...children.map((child) => ({
+        block: child.block,
+        parent: id,
+        before: null,
+        ...(child.label === undefined ? {} : { label: child.label }),
+      })),
+    ]),
+  )
+  refreshSnapshot()
   return id
 }
 
-/** The canvas's subscription to `id` hears that it holds `properties`. */
-function hear(id: DocumentId, properties: Record<string, unknown>): void {
-  const handlers = subscriptions.open.get(id)
-  if (!handlers?.onSectionEvent) throw new Error(`no subscription to ${id}`)
-  handlers.onSectionEvent({
-    type: 'section_event',
-    document_id: id,
-    id: 0,
-    section: 'properties',
-    present: true,
-    value: properties,
+function placeShape(
+  page: OpenCanvas,
+  x: number,
+  y: number,
+  extra: Record<string, unknown> = {},
+): CanvasObjectId {
+  return addCanvasBlock(page, {
+    type: 'canvas_object',
+    shape: canvasStoredValue('shape', 'rectangle'),
+    x: canvasStoredValue('x', x),
+    y: canvasStoredValue('y', y),
+    width: canvasStoredValue('width', CANVAS_DEFAULTS.width),
+    height: canvasStoredValue('height', CANVAS_DEFAULTS.height),
+    ...extra,
   })
 }
 
-function serverValues(id: DocumentId): Record<string, unknown> {
-  const document = server.documents.get(id) as WasmCrdtDocument
+function placeBlockObject(
+  page: OpenCanvas,
+  block: Record<string, unknown>,
+  text?: unknown,
+  extra: Record<string, unknown> = {},
+  children: Array<{ block: Record<string, unknown>; label?: string }> = [],
+): CanvasObjectId {
+  const type =
+    block.type === 'table' || block.type === 'checklist'
+      ? block.type
+      : 'canvas_object'
+  return addCanvasBlock(
+    page,
+    {
+      type,
+      shape: canvasStoredValue('shape', 'block'),
+      x: canvasStoredValue('x', 0),
+      y: canvasStoredValue('y', 0),
+      width: canvasStoredValue('width', 240),
+      height: canvasStoredValue('height', 160),
+      block,
+      ...(text !== undefined ? { text } : {}),
+      ...extra,
+    },
+    children,
+  )
+}
+
+function externalValues(id: DocumentId): Record<string, unknown> {
+  const document = external.documents.get(id)
+  if (!document) throw new Error(`no external document ${id}`)
   return JSON.parse(document.getSection('properties')) as Record<
     string,
     unknown
   >
 }
 
-function shown(id: DocumentId): { x: unknown; y: unknown } {
-  const values = tableDataState.tableDocValues[id] ?? {}
-  return { x: values.x, y: values.y }
+function entriesOf(page: WasmCrdtDocument, id: string): unknown[] {
+  return readBlocksInside(page, id).map((entry) => [
+    entry.label,
+    entry.checked,
+    entry.indent,
+  ])
 }
 
-describe('storing a canvas change', () => {
-  beforeAll(() => initWasm())
+let batchSpy: ReturnType<typeof vi.spyOn>
+let deleteSpy: ReturnType<typeof vi.spyOn>
+let restoreSpy: ReturnType<typeof vi.spyOn>
 
-  beforeEach(() => {
-    accessState.pageCanWrite = true
-    server.documents.clear()
-    server.sent = []
-    server.gate = Promise.resolve()
-  })
+beforeAll(() => initWasm())
 
-  // FR-CANVAS-157
-  it('sends both coordinates of a move in one change', async () => {
-    const id = placeObject(40, 60)
-    const before = (server.documents.get(id) as WasmCrdtDocument).encodeState()
+beforeEach(() => {
+  accessState.pageCanWrite = true
+  external.documents.clear()
+  external.sent = []
+  history.steps = []
+  readOnly.ids.clear()
+  canvasState.selectRequest = null
+  closeCanvasLinkEditor()
+  tableDataState.tableDocValues = {}
+  documentsState.documents = []
+  batchSpy = vi.spyOn(workspace, 'applyDocumentBatch').mockResolvedValue([])
+  deleteSpy = vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
+  restoreSpy = vi
+    .spyOn(workspace, 'restoreDocument')
+    .mockResolvedValue({} as DocumentSummary)
+})
 
-    await applyCanvasChanges([{ id, values: { x: 80, y: 130 } }])
+afterEach(() => {
+  vi.restoreAllMocks()
+  pageDocumentState.collabDoc = null
+  pageDocumentState.crdt = null
+  pageDocumentState.socket = null
+  documentsState.documents = []
+})
 
-    // The one change, applied to the document as it was, moves it fully.
-    expect(server.sent).toHaveLength(1)
-    const [change] = server.sent
-    if (!change) throw new Error('nothing was sent')
-    const heard = new WasmCrdtDocument()
-    heard.loadSnapshot(before)
-    heard.applyUpdate(change.update)
-    const sent = JSON.parse(heard.getSection('properties'))
-    expect(sent.x).toEqual(canvasStoredValue('x', 80))
-    expect(sent.y).toEqual(canvasStoredValue('y', 130))
-    expect(shown(id)).toEqual({
+describe('storing canvas object blocks and updates', () => {
+  // FR-CANVAS-157, FR-CANVAS-234, FR-CANVAS-238
+  it('commits multi-field and multi-object moves in one atomic page CRDT update and one history step', async () => {
+    const page = openCanvasPage()
+    const first = placeShape(page, 40, 60)
+    const second = placeShape(page, 100, 120)
+    page.sent.splice(0)
+
+    await applyCanvasChanges([
+      { id: first, values: { x: 80, y: 130 } },
+      { id: second, values: { x: 140, y: 190 } },
+    ])
+
+    // One atomic page update, zero external document writes or batch creates.
+    expect(page.sent).toHaveLength(1)
+    expect(external.sent).toEqual([])
+    expect(batchSpy).not.toHaveBeenCalled()
+    expect(history.steps).toHaveLength(1)
+
+    expect(readBlock(page.crdt, first)).toMatchObject({
       x: canvasStoredValue('x', 80),
       y: canvasStoredValue('y', 130),
     })
-  })
+    expect(readBlock(page.crdt, second)).toMatchObject({
+      x: canvasStoredValue('x', 140),
+      y: canvasStoredValue('y', 190),
+    })
 
-  // FR-CANVAS-156
-  it('keeps drawing the new place while an earlier state arrives', async () => {
-    const id = placeObject(40, 60)
-    const store = deferred()
-    server.gate = store.promise
-    const moved = {
-      x: canvasStoredValue('x', 80),
-      y: canvasStoredValue('y', 130),
-    }
-
-    const saving = applyCanvasChanges([{ id, values: { x: 80, y: 130 } }])
-    expect(shown(id)).toEqual(moved)
-
-    // The subscription hears the old place, then a state with only x moved.
-    hear(id, storedValues(40, 60))
-    expect(shown(id)).toEqual(moved)
-    hear(id, storedValues(80, 60))
-    expect(shown(id)).toEqual(moved)
-
-    store.resolve()
-    await saving
-    expect(shown(id)).toEqual(moved)
-
-    // Once stored, what the subscription hears is what is drawn.
-    hear(id, storedValues(10, 20))
-    expect(shown(id)).toEqual({
-      x: canvasStoredValue('x', 10),
-      y: canvasStoredValue('y', 20),
+    // Undo restores both blocks in one atomic page update.
+    page.sent.splice(0)
+    await history.steps[0]?.undo()
+    expect(page.sent).toHaveLength(1)
+    expect(readBlock(page.crdt, first)).toMatchObject({
+      x: canvasStoredValue('x', 40),
+      y: canvasStoredValue('y', 60),
+    })
+    expect(readBlock(page.crdt, second)).toMatchObject({
+      x: canvasStoredValue('x', 100),
+      y: canvasStoredValue('y', 120),
     })
   })
 
-  // FR-CANVAS-156
-  it('keeps a second move drawn while the first one is stored', async () => {
-    const id = placeObject(40, 60)
-    const store = deferred()
-    server.gate = store.promise
-    const second = {
-      x: canvasStoredValue('x', 200),
-      y: canvasStoredValue('y', 220),
-    }
+  // FR-COLLAB-085, FR-CANVAS-037
+  it('stores canvas height directly on the canvas block with clamping and no history step', async () => {
+    const page = openCanvasPage()
+    page.sent.splice(0)
 
-    const first = applyCanvasChanges([{ id, values: { x: 80, y: 130 } }])
-    const then = applyCanvasChanges([{ id, values: { x: 200, y: 220 } }])
-    expect(shown(id)).toEqual(second)
+    await setCanvasHeight(page.sectionId, 520)
+    expect(page.sent).toHaveLength(1)
+    expect(history.steps).toEqual([])
+    expect(readBlock(page.crdt, page.sectionId)?.height).toBe(520)
 
-    // The first move is heard back before the second is stored.
-    hear(id, storedValues(80, 130))
-    expect(shown(id)).toEqual(second)
+    await setCanvasHeight(page.sectionId, 99999)
+    expect(readBlock(page.crdt, page.sectionId)?.height).toBe(1600)
+    expect(history.steps).toEqual([])
+  })
 
-    store.resolve()
-    await Promise.all([first, then])
-    expect(shown(id)).toEqual(second)
-    expect(serverValues(id).x).toEqual(second.x)
-    expect(serverValues(id).y).toEqual(second.y)
+  // FR-CANVAS-235, FR-CANVAS-236
+  it('subscribes only to external linked property targets, never canvas object IDs or arrow endpoints', () => {
+    const page = openCanvasPage()
+    const linkedPage = newDocumentId()
+    const a = placeShape(page, 0, 0, {
+      text: canvasLinkValue({ $ref: linkedPage, property: 'title' }),
+    })
+    const b = placeShape(page, 200, 0)
+    addCanvasBlock(page, {
+      type: 'canvas_object',
+      shape: canvasStoredValue('shape', 'arrow'),
+      start: a,
+      end: b,
+    })
+
+    expect(canvasDocumentIds()).toEqual([linkedPage])
   })
 })
 
 describe('the style of the next object', () => {
   // FR-CANVAS-167, FR-CANVAS-172
-  it('starts from the style the device remembers and stores a new one', () => {
-    server.sent = []
-    const page = pageDocumentState.snapshot
-    // The remembered corner is kept; a border the panel does not offer is not.
+  it('starts from the style the device remembers and stores a new one locally', () => {
+    const page = openCanvasPage()
+    page.sent.splice(0)
+    const snapshot = pageDocumentState.snapshot
+    // Remembered corner is kept; a border the panel does not offer is not.
     expect(canvasState.nextStyle).toMatchObject({
       corner: 'sharp',
       stroke_style: 'solid',
@@ -335,185 +376,215 @@ describe('the style of the next object', () => {
     expect(
       JSON.parse(localStorage.getItem('planrs:offline:canvasStyle') ?? 'null'),
     ).toEqual(chosen)
-    // Kept on the device only: no document is written, the page is as it was.
-    expect(server.sent).toEqual([])
-    expect(pageDocumentState.snapshot).toBe(page)
+    // Kept on the device only: no CRDT update is written, snapshot untouched.
+    expect(page.sent).toEqual([])
+    expect(pageDocumentState.snapshot).toBe(snapshot)
+  })
+})
+
+describe('creating, layering, removing, and duplicating shapes and arrows', () => {
+  // FR-CANVAS-030, FR-CANVAS-234
+  it('creates a shape block inside the canvas with zero document creation and supports undo/redo', async () => {
+    const page = openCanvasPage()
+    page.sent.splice(0)
+
+    const id = await createCanvasObject(page.sectionId, {
+      shape: 'rectangle',
+      x: 30,
+      y: 40,
+      width: 140,
+      height: 80,
+      text: 'Hello',
+    })
+
+    expect(id).toBeTruthy()
+    if (!id) throw new Error('expected created object id')
+    expect(batchSpy).not.toHaveBeenCalled()
+    expect(page.sent).toHaveLength(1)
+    expect(readBlock(page.crdt, id)).toMatchObject({
+      id,
+      type: 'canvas_object',
+      parent: page.sectionId,
+      shape: canvasStoredValue('shape', 'rectangle'),
+      x: canvasStoredValue('x', 30),
+      y: canvasStoredValue('y', 40),
+      text: canvasStoredValue('text', 'Hello'),
+    })
+    expect(history.steps).toHaveLength(1)
+
+    await history.steps[0]?.undo()
+    expect(readBlock(page.crdt, id)).toBeNull()
+    expect(deleteSpy).not.toHaveBeenCalled()
+
+    await history.steps[0]?.redo()
+    expect(readBlock(page.crdt, id)).toMatchObject({
+      id,
+      parent: page.sectionId,
+      text: canvasStoredValue('text', 'Hello'),
+    })
+    expect(restoreSpy).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-034, FR-CANVAS-234
+  it('reorders canvas object stacking via moveBlocks and reverses across undo and redo', async () => {
+    const page = openCanvasPage()
+    const a = placeShape(page, 0, 0)
+    const b = placeShape(page, 50, 0)
+    const c = placeShape(page, 100, 0)
+    expect(canvasObjectIds(page.sectionId)).toEqual([a, b, c])
+
+    await moveCanvasLayer(page.sectionId, [a], 'front')
+    expect(canvasObjectIds(page.sectionId)).toEqual([b, c, a])
+    expect(history.steps).toHaveLength(1)
+
+    await history.steps[0]?.undo()
+    expect(canvasObjectIds(page.sectionId)).toEqual([a, b, c])
+
+    await history.steps[0]?.redo()
+    expect(canvasObjectIds(page.sectionId)).toEqual([b, c, a])
+  })
+
+  // FR-CANVAS-031, FR-CANVAS-032, FR-CANVAS-093, FR-CANVAS-234, FR-CANVAS-236
+  it('removes a shape and attached arrows in one step without trashing documents and restores order on undo', async () => {
+    const page = openCanvasPage()
+    const a = placeShape(page, 0, 0)
+    const b = placeShape(page, 200, 0)
+    const arrow = addCanvasBlock(page, {
+      type: 'canvas_object',
+      shape: canvasStoredValue('shape', 'arrow'),
+      start: a,
+      end: b,
+    })
+    const top = placeShape(page, 400, 0)
+    expect(canvasObjectIds(page.sectionId)).toEqual([a, b, arrow, top])
+
+    await removeCanvasObjects(page.sectionId, [a])
+
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(canvasObjectIds(page.sectionId)).toEqual([b, top])
+    expect(readBlock(page.crdt, a)).toBeNull()
+    expect(readBlock(page.crdt, arrow)).toBeNull()
+    expect(history.steps).toHaveLength(1)
+
+    await history.steps[0]?.undo()
+    expect(restoreSpy).not.toHaveBeenCalled()
+    expect(canvasObjectIds(page.sectionId)).toEqual([a, b, arrow, top])
+    expect(readObjectRef(readBlock(page.crdt, arrow)?.start)).toBe(a)
+    expect(readObjectRef(readBlock(page.crdt, arrow)?.end)).toBe(b)
+
+    // If a new arrow is attached to `a` after undo, redo removes it too.
+    const lateArrow = addCanvasBlock(page, {
+      type: 'canvas_object',
+      shape: canvasStoredValue('shape', 'arrow'),
+      start: a,
+      end: top,
+    })
+    await history.steps[0]?.redo()
+    expect(readBlock(page.crdt, a)).toBeNull()
+    expect(readBlock(page.crdt, arrow)).toBeNull()
+    expect(readBlock(page.crdt, lateArrow)).toBeNull()
+  })
+
+  // FR-CANVAS-033, FR-CANVAS-110, FR-CANVAS-234, FR-CANVAS-236
+  it('duplicates grouped shapes and their connecting arrow with fresh sibling IDs and group ID in one atomic update', async () => {
+    const page = openCanvasPage()
+    const a = placeShape(page, 10, 20, {
+      group: { type: 'string', value: 'grp-1' },
+    })
+    const b = placeShape(page, 210, 20, {
+      group: { type: 'string', value: 'grp-1' },
+    })
+    const arrow = addCanvasBlock(page, {
+      type: 'canvas_object',
+      shape: canvasStoredValue('shape', 'arrow'),
+      start: a,
+      end: b,
+    })
+    page.sent.splice(0)
+
+    const copies = await duplicateCanvasObjects(page.sectionId, [a, b, arrow])
+
+    expect(copies).toHaveLength(3)
+    expect(batchSpy).not.toHaveBeenCalled()
+    expect(page.sent).toHaveLength(1)
+    const [aCopy, bCopy, arrowCopy] = copies as [
+      CanvasObjectId,
+      CanvasObjectId,
+      CanvasObjectId,
+    ]
+    const aBlock = readBlock(page.crdt, aCopy)
+    const bBlock = readBlock(page.crdt, bCopy)
+    const arrowBlock = readBlock(page.crdt, arrowCopy)
+    const newGroup = (aBlock?.group as { value?: string } | undefined)?.value
+    expect(newGroup).toBeTruthy()
+    expect(newGroup).not.toBe('grp-1')
+    expect((bBlock?.group as { value?: string } | undefined)?.value).toBe(
+      newGroup,
+    )
+    expect(readObjectRef(arrowBlock?.start)).toBe(aCopy)
+    expect(readObjectRef(arrowBlock?.end)).toBe(bCopy)
+    expect(readCanvasValue('x', aBlock?.x)).toBe(26)
   })
 })
 
 describe('adding an object from a page', () => {
-  beforeAll(() => initWasm())
+  // FR-CANVAS-054, FR-CANVAS-166, FR-CANVAS-168, FR-CANVAS-234
+  it('creates a linked canvas_object block inside the canvas with the chosen looks and zero document creation', async () => {
+    const page = openCanvasPage()
+    openCanvasLinkEditor(
+      page.sectionId,
+      null,
+      'text',
+      '[data-canvas-add-page]',
+      { x: 40, y: 60 },
+      { fill: 'pink', corner: 'sharp', stroke_style: 'dashed' },
+    )
+    const editor = canvasState.linkEditor
+    if (!editor) throw new Error('the link form did not open')
+    const source = newDocumentId()
+    editor.docId = source
+    editor.path = 'title'
 
-  // FR-CANVAS-054, FR-CANVAS-166, FR-CANVAS-168
-  it('creates the object with the looks the canvas asked for', async () => {
-    accessState.pageCanWrite = true
-    placeObject(0, 0)
-    const sectionId = pageDocumentState.snapshot.blocks?.[0]?.id ?? ''
-    const batch = vi
-      .spyOn(workspace, 'applyDocumentBatch')
-      .mockResolvedValue([])
-    try {
-      openCanvasLinkEditor(
-        sectionId,
-        null,
-        'text',
-        '[data-canvas-add-page]',
-        { x: 40, y: 60 },
-        { fill: 'pink', corner: 'sharp', stroke_style: 'dashed' },
-      )
-      const editor = canvasState.linkEditor
-      if (!editor) throw new Error('the link form did not open')
-      const source = newDocumentId()
-      editor.docId = source
-      editor.path = 'title'
-      await saveCanvasLink()
-      const [operations] = batch.mock.calls[0] ?? []
-      const update = operations?.[0]?.update
-      if (!update) throw new Error('no object was created')
-      const document = new WasmCrdtDocument()
-      document.applyUpdate(update)
-      const properties = JSON.parse(document.getSection('properties'))
-      expect(properties).toMatchObject({
-        x: canvasStoredValue('x', 40),
-        y: canvasStoredValue('y', 60),
-        fill: canvasStoredValue('fill', 'pink'),
-        corner: canvasStoredValue('corner', 'sharp'),
-        stroke_style: canvasStoredValue('stroke_style', 'dashed'),
-        text: { type: 'reference', value: { $ref: source, property: 'title' } },
-      })
-    } finally {
-      batch.mockRestore()
-    }
+    const createdId = await saveCanvasLink()
+
+    expect(createdId).toBeTruthy()
+    if (!createdId) throw new Error('no object was created')
+    expect(batchSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, createdId)).toMatchObject({
+      id: createdId,
+      type: 'canvas_object',
+      parent: page.sectionId,
+      x: canvasStoredValue('x', 40),
+      y: canvasStoredValue('y', 60),
+      fill: canvasStoredValue('fill', 'pink'),
+      corner: canvasStoredValue('corner', 'sharp'),
+      stroke_style: canvasStoredValue('stroke_style', 'dashed'),
+      text: { type: 'reference', value: { $ref: source, property: 'title' } },
+    })
   })
 })
 
-/** The page's document is open, so the canvas can list objects. */
-function connectPage(): Y.Doc {
-  const doc = new Y.Doc()
-  pageDocumentState.collabDoc = doc
-  pageDocumentState.socket = {
-    sendUpdate: vi.fn(),
-  } as unknown as DocumentSocket
-  return doc
-}
-
-/** The id of the canvas `placeObject` put on the page. */
-function canvasId(): string {
-  return pageDocumentState.snapshot.blocks?.[0]?.id ?? ''
-}
-
-/**
- * A page whose canvas lists one block object holding `block` (and `text`,
- * and any `other` properties), made for that canvas of that page.
- */
-function placeBlock(
-  block: unknown,
-  text?: unknown,
-  other: Record<string, unknown> = {},
-): { id: DocumentId; sectionId: string; pageId: DocumentId } {
-  const id = placeObject(0, 0)
-  const sectionId = canvasId()
-  const pageId = routingState.selectedId as DocumentId
-  const properties: Record<string, unknown> = {
-    ...storedValues(0, 0),
-    shape: canvasStoredValue('shape', 'block'),
-    source: sectionId,
-    block,
-    ...(text !== undefined ? { text } : {}),
-    ...other,
-  }
-  const document = server.documents.get(id) as WasmCrdtDocument
-  for (const [path, value] of Object.entries(properties)) {
-    document.setProperty(path, JSON.stringify(value))
-  }
-  hear(id, properties)
-  documentsState.documents = [
-    {
-      id,
-      created_at: '',
-      updated_at: '',
-      deleted_at: null,
-      properties: { parent: pageId, source: sectionId },
-    },
-  ]
-  return { id, sectionId, pageId }
-}
-
-/** What the documents of a batch were created with. */
-function createdProperties(
-  batch: ReturnType<typeof vi.spyOn>,
-): Array<Record<string, unknown>> {
-  const [operations] = (batch.mock.calls[0] ?? []) as [
-    Array<{ update?: Uint8Array }>?,
-  ]
-  return (operations ?? []).map(({ update }) => {
-    const document = new WasmCrdtDocument()
-    if (update) document.applyUpdate(update)
-    return JSON.parse(document.getSection('properties'))
-  })
-}
-
-/** The batch call answers with the documents it was asked to create. */
-function acceptBatch() {
-  return vi
-    .spyOn(workspace, 'applyDocumentBatch')
-    .mockImplementation(async (operations) =>
-      operations.map(
-        (operation) =>
-          ({
-            id: operation.id,
-            created_at: '',
-            updated_at: '',
-            deleted_at: null,
-            properties: operation.properties ?? {},
-          }) as DocumentSummary,
-      ),
-    )
-}
-
 describe('block objects', () => {
-  beforeAll(() => initWasm())
-
-  beforeEach(() => {
-    accessState.pageCanWrite = true
-    server.documents.clear()
-    server.sent = []
-    server.gate = Promise.resolve()
-    history.steps = []
-    readOnly.ids.clear()
-    canvasState.selectRequest = null
-  })
-
-  afterEach(() => {
-    vi.restoreAllMocks()
-    pageDocumentState.collabDoc = null
-    pageDocumentState.crdt = null
-    pageDocumentState.socket = null
-    pageDocumentState.canvasOverlays = {}
-    documentsState.documents = []
-  })
-
-  // FR-CANVAS-173, FR-CANVAS-174, FR-CANVAS-177
-  it('creates one document of the canvas, lists it, and selects it', async () => {
-    const doc = connectPage()
-    placeObject(0, 0)
-    const sectionId = canvasId()
-    const batch = acceptBatch()
+  // FR-CANVAS-173, FR-CANVAS-174, FR-CANVAS-177, FR-CANVAS-234
+  it('creates one block inside the canvas, enforces min size, selects it, and creates zero documents', async () => {
+    const page = openCanvasPage()
     const text = { type: 'list', item_type: 'string', value: [] }
+    page.sent.splice(0)
 
     const id = await createCanvasBlockObject(
-      sectionId,
+      page.sectionId,
       { type: 'list' },
       { x: 10, y: 20, width: 50, height: 400 },
       { text },
     )
 
     if (!id) throw new Error('no object was created')
-    expect(batch).toHaveBeenCalledTimes(1)
-    const created = createdProperties(batch)
-    expect(created).toHaveLength(1)
-    expect(created[0]).toMatchObject({
-      source: sectionId,
+    expect(batchSpy).not.toHaveBeenCalled()
+    expect(page.sent).toHaveLength(1)
+    expect(readBlock(page.crdt, id)).toMatchObject({
+      id,
+      type: 'canvas_object',
+      parent: page.sectionId,
       shape: canvasStoredValue('shape', 'block'),
       block: { type: 'list' },
       text,
@@ -523,52 +594,54 @@ describe('block objects', () => {
       width: canvasStoredValue('width', 120),
       height: canvasStoredValue('height', 400),
     })
-    expect(readCanvasOverlays(doc)[sectionId]?.orders[id]).toEqual(
-      expect.any(Number),
-    )
+    expect(canvasObjectIds(page.sectionId)).toEqual([id])
     expect(history.steps).toHaveLength(1)
-    expect(canvasState.selectRequest).toMatchObject({ sectionId, ids: [id] })
+    expect(canvasState.selectRequest).toMatchObject({
+      sectionId: page.sectionId,
+      ids: [id],
+    })
   })
 
-  // FR-CANVAS-174
-  it('stores a new block value in one write and one step that undo reverses', async () => {
+  // FR-CANVAS-174, FR-CANVAS-234
+  it('stores a new block value in one page write and one step that undo reverses', async () => {
+    const page = openCanvasPage()
     const before = { type: 'link', link: null }
-    const { id } = placeBlock(before)
+    const id = placeBlockObject(page, before)
     const next = {
       type: 'link' as const,
       link: { href: 'https://example.com' },
     }
-    server.sent = []
+    page.sent.splice(0)
 
     expect(await saveCanvasBlock(id, next)).toBe(true)
-    expect(server.sent.filter((change) => change.id === id)).toHaveLength(1)
-    expect(serverValues(id).block).toEqual(next)
+    expect(page.sent).toHaveLength(1)
+    expect(readBlock(page.crdt, id)?.block).toEqual(next)
     expect(history.steps).toHaveLength(1)
 
     // The same value again changes nothing, and is not refused.
     expect(await saveCanvasBlock(id, next)).toBe(true)
-    expect(server.sent).toHaveLength(1)
+    expect(page.sent).toHaveLength(1)
     expect(history.steps).toHaveLength(1)
 
     await history.steps[0]?.undo()
-    expect(serverValues(id).block).toEqual(before)
+    expect(readBlock(page.crdt, id)?.block).toEqual(before)
     await history.steps[0]?.redo()
-    expect(serverValues(id).block).toEqual(next)
+    expect(readBlock(page.crdt, id)?.block).toEqual(next)
   })
 
-  // FR-CANVAS-200, FR-CANVAS-157
+  // FR-CANVAS-200, FR-CANVAS-157, FR-CANVAS-234
   it('stores a scale with the box in one write and one step, and a copy keeps it', async () => {
-    connectPage()
-    const { id, sectionId } = placeBlock({ type: 'list' })
-    server.sent = []
+    const page = openCanvasPage()
+    const id = placeBlockObject(page, { type: 'list' })
+    page.sent.splice(0)
 
     await applyCanvasChanges([
       { id, values: { x: 10, y: 20, width: 255, height: 170, scale: 0.85 } },
     ])
 
-    expect(server.sent.filter((change) => change.id === id)).toHaveLength(1)
+    expect(page.sent).toHaveLength(1)
     expect(history.steps).toHaveLength(1)
-    expect(serverValues(id)).toMatchObject({
+    expect(readBlock(page.crdt, id)).toMatchObject({
       x: canvasStoredValue('x', 10),
       y: canvasStoredValue('y', 20),
       width: canvasStoredValue('width', 255),
@@ -577,149 +650,128 @@ describe('block objects', () => {
     })
     // Never past 400%.
     await applyCanvasChanges([{ id, values: { scale: 9 } }])
-    expect(serverValues(id).scale).toEqual({ type: 'float', value: 4 })
+    expect(readBlock(page.crdt, id)?.scale).toEqual({
+      type: 'float',
+      value: 4,
+    })
 
-    const batch = acceptBatch()
-    const [copy] = await duplicateCanvasObjects(sectionId, [id])
+    const [copy] = await duplicateCanvasObjects(page.sectionId, [id])
     if (!copy) throw new Error('nothing was copied')
-    const [properties] = createdProperties(batch)
-    expect(properties?.scale).toEqual({ type: 'float', value: 4 })
+    expect(batchSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, copy)?.scale).toEqual({
+      type: 'float',
+      value: 4,
+    })
   })
 
   // FR-CANVAS-188
-  it('refuses a block value from a reader, for an object it does not know, or that is not stored', async () => {
+  it('refuses a block value from a reader, for an unknown object, or for an unreadable block', async () => {
+    const page = openCanvasPage()
     const next = { type: 'link' as const, link: { href: 'https://x.y' } }
-    const { id } = placeBlock({ type: 'link', link: null })
-    server.sent = []
+    const id = placeBlockObject(page, { type: 'link', link: null })
+    const broken = placeBlockObject(page, { type: 'canvas' })
+    page.sent.splice(0)
 
     accessState.pageCanWrite = false
     expect(await saveCanvasBlock(id, next)).toBe(false)
     accessState.pageCanWrite = true
-    // Not a loaded object, or one whose block value cannot be read.
-    expect(await saveCanvasBlock(newDocumentId(), next)).toBe(false)
-    const { id: broken } = placeBlock({ type: 'canvas' })
+    expect(await saveCanvasBlock(newCanvasObjectId(), next)).toBe(false)
     expect(await saveCanvasBlock(broken, next)).toBe(false)
-    expect(server.sent).toEqual([])
+    expect(page.sent).toEqual([])
     expect(history.steps).toEqual([])
-
-    // The write fails.
-    const { id: object } = placeBlock({ type: 'link', link: null })
-    server.gate = Promise.reject(new Error('offline'))
-    server.gate.catch(() => undefined)
-    expect(await saveCanvasBlock(object, next)).toBe(false)
   })
 
   // FR-CANVAS-191
-  it('stores a name in one write and one step that undo reverses', async () => {
+  it('stores a name in one write and one step that undo reverses without touching text', async () => {
+    const page = openCanvasPage()
     const own = { type: 'list', item_type: 'string', value: ['a'] }
-    const { id } = placeBlock({ type: 'list' }, own)
-    server.sent = []
+    const id = placeBlockObject(page, { type: 'list' }, own)
+    page.sent.splice(0)
 
     expect(await renameCanvasObject(id, 'Tags')).toBe(true)
-    expect(server.sent.map((change) => change.id)).toEqual([id])
-    expect(serverValues(id).title).toBe('Tags')
-    // The value is not touched.
-    expect(serverValues(id).text).toEqual(own)
+    expect(page.sent).toHaveLength(1)
+    expect(readBlock(page.crdt, id)?.title).toBe('Tags')
+    expect(readBlock(page.crdt, id)?.text).toEqual(own)
     expect(history.steps).toHaveLength(1)
 
     // The same name again changes nothing.
     expect(await renameCanvasObject(id, 'Tags')).toBe(true)
-    expect(server.sent).toHaveLength(1)
+    expect(page.sent).toHaveLength(1)
     expect(history.steps).toHaveLength(1)
 
     await history.steps[0]?.undo()
-    expect(serverValues(id).title).toBe('')
+    expect(readBlock(page.crdt, id)?.title).toBe('')
     await history.steps[0]?.redo()
-    expect(serverValues(id).title).toBe('Tags')
+    expect(readBlock(page.crdt, id)?.title).toBe('Tags')
   })
 
   // FR-CANVAS-191
-  it('refuses a name from a reader, or for an object that is not a block', async () => {
-    const { id } = placeBlock({ type: 'list' })
-    server.sent = []
+  it('refuses a name from a reader, or for an object that is not a readable block', async () => {
+    const page = openCanvasPage()
+    const id = placeBlockObject(page, { type: 'list' })
+    const broken = placeBlockObject(page, { type: 'canvas' })
+    page.sent.splice(0)
+
     accessState.pageCanWrite = false
     expect(await renameCanvasObject(id, 'Tags')).toBe(false)
     accessState.pageCanWrite = true
-    expect(await renameCanvasObject(newDocumentId(), 'Tags')).toBe(false)
-    const { id: broken } = placeBlock({ type: 'canvas' })
+    expect(await renameCanvasObject(newCanvasObjectId(), 'Tags')).toBe(false)
     expect(await renameCanvasObject(broken, 'Tags')).toBe(false)
-    expect(server.sent).toEqual([])
+    expect(page.sent).toEqual([])
     expect(history.steps).toEqual([])
   })
 
   // FR-CANVAS-173
   it('creates the object with the id chosen for it', async () => {
-    connectPage()
-    placeObject(0, 0)
-    const batch = acceptBatch()
-    const chosen = newDocumentId()
+    const page = openCanvasPage()
+    const chosen = newCanvasObjectId()
 
     const id = await createCanvasBlockObject(
-      canvasId(),
+      page.sectionId,
       { type: 'list' },
       { x: 0, y: 0, width: 200, height: 200 },
       { id: chosen },
     )
 
     expect(id).toBe(chosen)
-    expect(batch.mock.calls[0]?.[0]?.[0]?.id).toBe(chosen)
+    expect(batchSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, chosen)?.parent).toBe(page.sectionId)
   })
 
   // FR-CANVAS-188
-  it('changes nothing in an object the open page does not list', async () => {
+  it('changes nothing for an object not on any canvas of the open page', async () => {
+    const page = openCanvasPage()
+    const foreignId = newCanvasObjectId()
     const own = { type: 'list', item_type: 'string', value: ['a'] }
-    const { id } = placeBlock({ type: 'list' }, own)
-    // The page now lists another canvas: the object is only drawn through a
-    // view of the page it belongs to, and its values are still loaded.
-    pageDocumentState.snapshot = {
-      ...pageDocumentState.snapshot,
-      blocks: [
-        { id: newSectionId(), type: 'canvas', canvas: { objects: [] } },
-      ],
-    }
-    expect(tableDataState.tableDocValues[id]).toBeDefined()
-    server.sent = []
+    page.sent.splice(0)
 
-    expect(await saveCanvasBlock(id, { type: 'dict' })).toBe(false)
-    expect(await renameCanvasObject(id, 'Tags')).toBe(false)
-    await setCanvasTextValue(id, { ...own, value: ['a', 'b'] })
-    expect(server.sent).toEqual([])
+    expect(findOpenCanvasObject(foreignId)).toBeNull()
+    expect(await saveCanvasBlock(foreignId, { type: 'dict' })).toBe(false)
+    expect(await renameCanvasObject(foreignId, 'Tags')).toBe(false)
+    await setCanvasTextValue(foreignId, { ...own, value: ['a', 'b'] })
+    expect(page.sent).toEqual([])
     expect(history.steps).toEqual([])
   })
 
   // FR-CANVAS-188
-  it('changes nothing in an object the viewer cannot write', async () => {
-    const own = { type: 'list', item_type: 'string', value: ['a'] }
-    const { id } = placeBlock({ type: 'list' }, own)
-    readOnly.ids.add(id)
-    server.sent = []
-
-    expect(await saveCanvasBlock(id, { type: 'dict' })).toBe(false)
-    expect(await renameCanvasObject(id, 'Tags')).toBe(false)
-    await setCanvasTextValue(id, { ...own, value: ['a', 'b'] })
-    expect(server.sent).toEqual([])
-    expect(history.steps).toEqual([])
-  })
-
-  // FR-CANVAS-188
-  it('changes nothing in a linked property the viewer cannot write', async () => {
+  it('changes nothing in a linked property on an external page the viewer cannot write', async () => {
+    const page = openCanvasPage()
     const source = newDocumentId()
     const tags = { type: 'list', item_type: 'string', value: ['x'] }
     const target = new WasmCrdtDocument()
     target.setProperty('tags', JSON.stringify(tags))
+    external.documents.set(source, target)
+    tableDataState.tableDocValues = { [source]: { tags } }
     const link = canvasLinkValue({ $ref: source, property: 'tags' })
-    const { id } = placeBlock({ type: 'list' }, link)
-    server.documents.set(source, target)
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [source]: { tags },
-    }
+    const id = placeBlockObject(page, { type: 'list' }, link)
     readOnly.ids.add(source)
-    server.sent = []
+    page.sent.splice(0)
+    external.sent = []
 
     await setCanvasTextValue(id, { ...tags, value: ['x', 'y'] })
-    expect(serverValues(source).tags).toEqual(tags)
-    expect(server.sent).toEqual([])
+    expect(externalValues(source).tags).toEqual(tags)
+    expect(external.sent).toEqual([])
+    expect(page.sent).toEqual([])
     expect(history.steps).toEqual([])
   })
 
@@ -727,16 +779,15 @@ describe('block objects', () => {
   it.each(['list', 'dict'] as const)(
     'copies the name of a duplicated %s object',
     async (type) => {
-      connectPage()
-      const { id, sectionId } = placeBlock({ type }, undefined, {
-        title: 'Tags',
-      })
-      const batch = acceptBatch()
+      const page = openCanvasPage()
+      const id = placeBlockObject(page, { type }, undefined, { title: 'Tags' })
 
-      const [copy] = await duplicateCanvasObjects(sectionId, [id])
+      const [copy] = await duplicateCanvasObjects(page.sectionId, [id])
 
       expect(copy).toBeDefined()
-      expect(createdProperties(batch)[0]).toMatchObject({
+      if (!copy) throw new Error('expected copied id')
+      expect(batchSpy).not.toHaveBeenCalled()
+      expect(readBlock(page.crdt, copy)).toMatchObject({
         block: { type },
         title: 'Tags',
       })
@@ -744,40 +795,42 @@ describe('block objects', () => {
   )
 
   // FR-CANVAS-184
-  it('stores a list of its own in the object', async () => {
+  it('stores a list of its own in the object block and reverses on undo', async () => {
+    const page = openCanvasPage()
     const own = { type: 'list', item_type: 'string', value: ['a'] }
-    const { id } = placeBlock({ type: 'list' }, own)
+    const id = placeBlockObject(page, { type: 'list' }, own)
     const next = { type: 'list', item_type: 'string', value: ['a', 'b'] }
-    server.sent = []
+    page.sent.splice(0)
 
     await setCanvasTextValue(id, next)
-    expect(serverValues(id).text).toEqual(next)
-    expect(server.sent.map((change) => change.id)).toEqual([id])
+    expect(readBlock(page.crdt, id)?.text).toEqual(next)
+    expect(page.sent).toHaveLength(1)
+    expect(external.sent).toEqual([])
     expect(history.steps).toHaveLength(1)
     await history.steps[0]?.undo()
-    expect(serverValues(id).text).toEqual(own)
+    expect(readBlock(page.crdt, id)?.text).toEqual(own)
   })
 
   // FR-CANVAS-185
-  it('stores a linked list in the property it is linked to', async () => {
+  it('stores a linked list in the external property it is linked to', async () => {
+    const page = openCanvasPage()
     const source = newDocumentId()
     const tags = { type: 'list', item_type: 'string', value: ['x'] }
     const target = new WasmCrdtDocument()
     target.setProperty('tags', JSON.stringify(tags))
+    external.documents.set(source, target)
+    tableDataState.tableDocValues = { [source]: { tags } }
     const link = canvasLinkValue({ $ref: source, property: 'tags' })
-    const { id } = placeBlock({ type: 'list' }, link)
-    server.documents.set(source, target)
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [source]: { tags },
-    }
+    const id = placeBlockObject(page, { type: 'list' }, link)
     const next = { type: 'list', item_type: 'string', value: ['x', 'y'] }
-    server.sent = []
+    page.sent.splice(0)
+    external.sent = []
 
     await setCanvasTextValue(id, next)
-    expect(serverValues(source as DocumentId).tags).toEqual(next)
-    expect(serverValues(id).text).toEqual(link)
-    expect(server.sent.map((change) => change.id)).toEqual([source])
+    expect(externalValues(source).tags).toEqual(next)
+    expect(readBlock(page.crdt, id)?.text).toEqual(link)
+    expect(external.sent.map((change) => change.id)).toEqual([source])
+    expect(page.sent).toEqual([])
     expect(history.steps).toHaveLength(1)
   })
 
@@ -785,15 +838,14 @@ describe('block objects', () => {
   it.each(['list', 'dict'] as const)(
     'adds a %s property from a page as a block object linked to it',
     async (type) => {
-      placeObject(0, 0)
-      const sectionId = canvasId()
-      const batch = vi
-        .spyOn(workspace, 'applyDocumentBatch')
-        .mockResolvedValue([])
-      openCanvasLinkEditor(sectionId, null, 'text', '[data-canvas-add-page]', {
-        x: 40,
-        y: 60,
-      })
+      const page = openCanvasPage()
+      openCanvasLinkEditor(
+        page.sectionId,
+        null,
+        'text',
+        '[data-canvas-add-page]',
+        { x: 40, y: 60 },
+      )
       const editor = canvasState.linkEditor
       if (!editor) throw new Error('the link form did not open')
       const source = newDocumentId()
@@ -801,17 +853,16 @@ describe('block objects', () => {
       editor.path = 'field'
       editor.fields = [{ path: 'field', label: 'Field', type }]
 
-      await saveCanvasLink()
-
-      const [properties] = createdProperties(batch)
+      const createdId = await saveCanvasLink()
+      if (!createdId) throw new Error('expected created object id')
+      expect(batchSpy).not.toHaveBeenCalled()
       const size = CANVAS_BLOCK_DEFAULT_SIZE[type]
-      expect(properties).toMatchObject({
+      expect(readBlock(page.crdt, createdId)).toMatchObject({
         shape: canvasStoredValue('shape', 'block'),
         block: { type },
         text: canvasLinkValue({ $ref: source, property: 'field' }),
         width: canvasStoredValue('width', size.width),
         height: canvasStoredValue('height', size.height),
-        // Centred where an object of the default size would have been.
         x: canvasStoredValue(
           'x',
           Math.round(40 + CANVAS_DEFAULTS.width / 2 - size.width / 2),
@@ -820,172 +871,57 @@ describe('block objects', () => {
     },
   )
 
-  // FR-CANVAS-174, FR-CANVAS-187
+  // FR-CANVAS-174, FR-CANVAS-187, FR-CANVAS-234
   it.each([
     { type: 'image', image: { blob: newDocumentId(), alt: 'Plan' } },
     { type: 'link', link: { href: 'https://example.com' } },
     { type: 'view', view: { $ref: newDocumentId(), block: newSectionId() } },
-  ])('copies the kind and content of a duplicated $type object and shares what it shows', async (block) => {
-    connectPage()
-    const { id, sectionId } = placeBlock(block)
-    const batch = acceptBatch()
+  ])(
+    'copies the kind and content of a duplicated $type object and shares what it shows',
+    async (block) => {
+      const page = openCanvasPage()
+      const id = placeBlockObject(page, block)
 
-    const [copy] = await duplicateCanvasObjects(sectionId, [id])
+      const [copy] = await duplicateCanvasObjects(page.sectionId, [id])
 
-    expect(copy).toBeDefined()
-    expect(copy).not.toBe(id)
-    const created = createdProperties(batch)
-    expect(created).toHaveLength(1)
-    expect(created[0]).toMatchObject({
-      shape: canvasStoredValue('shape', 'block'),
-      block,
-    })
-  })
+      expect(copy).toBeDefined()
+      expect(copy).not.toBe(id)
+      if (!copy) throw new Error('expected copied id')
+      expect(batchSpy).not.toHaveBeenCalled()
+      expect(readBlock(page.crdt, copy)).toMatchObject({
+        shape: canvasStoredValue('shape', 'block'),
+        block,
+      })
+    },
+  )
 
-  /**
-   * Document `id` as the server holds it, with `properties`, placed under
-   * `parent`.
-   */
-  function serverDocument(
-    id: DocumentId,
-    parent: DocumentId,
-    properties: Record<string, unknown> = {},
-  ): void {
-    const document = new WasmCrdtDocument()
-    for (const [path, value] of Object.entries(properties)) {
-      document.setProperty(path, JSON.stringify(value))
-    }
-    server.documents.set(id, document)
-    placeUnder(id, parent, properties)
-  }
-
-  /** The workspace knows document `id` is placed under `parent`. */
-  function placeUnder(
-    id: DocumentId,
-    parent: DocumentId,
-    properties: Record<string, unknown> = {},
-  ): void {
-    documentsState.documents = [
-      ...documentsState.documents,
-      {
-        id,
-        created_at: '',
-        updated_at: '',
-        deleted_at: null,
-        properties: { parent, ...properties },
-      },
-    ]
-  }
-
-  /** What `operation` makes of the document it clones. */
-  function cloned(operation: { sourceId?: string; update?: Uint8Array }) {
-    const document = new WasmCrdtDocument()
-    const source = server.documents.get(operation.sourceId ?? '') as
-      | WasmCrdtDocument
-      | undefined
-    if (source) document.loadSnapshot(source.encodeState())
-    if (operation.update) document.applyUpdate(operation.update)
-    return {
-      properties: JSON.parse(document.getSection('properties')),
-    }
-  }
-
-  /**
-   * A page holding canvas `sectionId` (and the page's other blocks), with
-   * the checklist block of checklist object `id` inside it holding entries
-   * `labels`, the first ticked and the second indented (FR-CANVAS-182).
-   */
-  function pageWithChecklist(
-    sectionId: string,
-    id: DocumentId,
-    labels: string[],
-  ): WasmCrdtDocument {
-    const page = new WasmCrdtDocument()
-    page.setPageBlocks(JSON.stringify(pageDocumentState.snapshot.blocks ?? []))
-    page.addBlocks(
-      JSON.stringify([
-        { block: { id, type: 'checklist' }, parent: sectionId },
-        ...labels.map((label, at) => ({
-          block: {
-            id: `${id}-${at}`,
-            type: 'entry',
-            label,
-            checked: at === 0,
-            indent: at,
-          },
-          parent: id,
-        })),
-      ]),
-    )
-    return page
-  }
-
-  /** The label, tick, and indent of each entry inside `id`, in order. */
-  function entriesOf(page: WasmCrdtDocument, id: string): unknown[] {
-    return readBlocksInside(page, id).map((entry) => [
-      entry.label,
-      entry.checked,
-      entry.indent,
-    ])
-  }
-
-  /** A page CRDT holding a canvas with a table object's columns and rows. */
-  function pageWithTable(
-    sectionId: string,
-    id: string,
-    columnId: string,
-    rowId: string,
-    cellText: string,
-  ): WasmCrdtDocument {
-    const page = new WasmCrdtDocument()
-    page.setPageBlocks(
-      JSON.stringify([
-        { id: sectionId, type: 'canvas', canvas: { objects: [{ $ref: id }] } },
-      ]),
-    )
-    page.addBlocks(
-      JSON.stringify([
-        { block: { id, type: 'table' }, parent: sectionId },
-        {
-          block: { id: columnId, type: 'column', name: 'Name', columnType: 'string' },
-          parent: id,
-        },
-        {
-          block: {
-            id: rowId,
-            type: 'row',
-            [columnId]: { type: 'string', value: cellText },
-          },
-          parent: id,
-        },
-      ]),
-    )
-    return page
-  }
-
-  // FR-CANVAS-187, FR-CANVAS-219, FR-CANVAS-220
-  it('gives the copy of a table object copies of its column and row blocks with zero row documents, undone in one step', async () => {
-    const doc = connectPage()
+  // FR-CANVAS-187, FR-CANVAS-219, FR-CANVAS-220, FR-CANVAS-234
+  it('gives the copy of a table object copies of its column and row blocks with zero documents, undone in one step', async () => {
+    const page = openCanvasPage()
     const column = newColumnId()
     const row = newRowId()
-    const { id, sectionId } = placeBlock({ type: 'table' })
-    const page = pageWithTable(sectionId, id, column, row, 'First')
-    pageDocumentState.crdt = page
-    const batch = acceptBatch()
+    const id = placeBlockObject(page, { type: 'table' }, undefined, {}, [
+      { block: { id: column, type: 'column', name: 'Name', columnType: 'string' } },
+      {
+        block: {
+          id: row,
+          type: 'row',
+          [column]: { type: 'string', value: 'First' },
+        },
+      },
+    ])
 
-    const [copy] = await duplicateCanvasObjects(sectionId, [id])
+    const [copy] = await duplicateCanvasObjects(page.sectionId, [id])
 
     if (!copy) throw new Error('nothing was copied')
-    // Only the object document itself: its columns and rows are blocks of the page.
-    expect(batch).toHaveBeenCalledTimes(1)
-    expect(batch.mock.calls[0]?.[0]).toHaveLength(1)
-    expect(createdProperties(batch)[0]?.block).toEqual({ type: 'table' })
+    expect(batchSpy).not.toHaveBeenCalled()
     expect(history.steps).toHaveLength(1)
-    expect(readBlock(page, copy)).toMatchObject({
+    expect(readBlock(page.crdt, copy)).toMatchObject({
       type: 'table',
-      parent: sectionId,
+      parent: page.sectionId,
+      block: { type: 'table' },
     })
-    const copied = tableFromBlocks(readBlocksInside(page, copy))
+    const copied = tableFromBlocks(readBlocksInside(page.crdt, copy))
     expect(copied.columns).toHaveLength(1)
     expect(copied.columns[0]?.id).not.toBe(column)
     expect(copied.columns[0]?.name).toBe('Name')
@@ -995,401 +931,311 @@ describe('block objects', () => {
       [copied.columns[0]?.id as string]: { type: 'string', value: 'First' },
     })
 
-    // Undo removes the copied table's blocks; redo restores them.
-    pageDocumentState.canvasOverlays = readCanvasOverlays(doc)
-    vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
-    vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
     await history.steps[0]?.undo()
-    expect(readBlock(page, copy)).toBeNull()
-    expect(readBlocksInside(page, copy)).toEqual([])
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, copy)).toBeNull()
+    expect(readBlocksInside(page.crdt, copy)).toEqual([])
     await history.steps[0]?.redo()
-    expect(tableFromBlocks(readBlocksInside(page, copy)).rows).toEqual(copied.rows)
+    expect(restoreSpy).not.toHaveBeenCalled()
+    expect(tableFromBlocks(readBlocksInside(page.crdt, copy)).rows).toEqual(
+      copied.rows,
+    )
   })
 
-  // FR-CANVAS-204, FR-CANVAS-203
-  it('gives the copy of a checklist object copies of its entries, which the undo of the copy takes', async () => {
-    const doc = connectPage()
-    const { id, sectionId } = placeBlock({ type: 'checklist' })
-    const page = pageWithChecklist(sectionId, id, ['One', 'Two'])
+  // FR-CANVAS-204, FR-CANVAS-203, FR-CANVAS-234
+  it('gives the copy of a checklist object copies of its entries and rich labels, which undo removes', async () => {
+    const page = openCanvasPage()
     const rich = '<rich-text v="1"><p><b>One</b></p></rich-text>'
-    page.addBlocks(
-      JSON.stringify([
-        {
-          block: { id: `${id}-0`, type: 'entry', label: 'One', checked: true, indent: 0 },
-          label: rich,
-          parent: id,
-        },
-      ]),
-    )
-    pageDocumentState.crdt = page
-    const batch = acceptBatch()
+    const id = placeBlockObject(page, { type: 'checklist' }, undefined, {}, [
+      {
+        block: { id: 'e1', type: 'entry', label: 'One', checked: true, indent: 0 },
+        label: rich,
+      },
+      {
+        block: { id: 'e2', type: 'entry', label: 'Two', checked: false, indent: 1 },
+      },
+    ])
 
-    const [copy] = await duplicateCanvasObjects(sectionId, [id])
+    const [copy] = await duplicateCanvasObjects(page.sectionId, [id])
 
     if (!copy) throw new Error('nothing was copied')
-    // One document, the object's: its entries are blocks of the page.
-    expect(batch.mock.calls[0]?.[0]).toHaveLength(1)
-    expect(createdProperties(batch)[0]?.block).toEqual({ type: 'checklist' })
+    expect(batchSpy).not.toHaveBeenCalled()
     expect(history.steps).toHaveLength(1)
-    expect(readBlock(page, copy)).toMatchObject({
+    expect(readBlock(page.crdt, copy)).toMatchObject({
       type: 'checklist',
-      parent: sectionId,
+      parent: page.sectionId,
+      block: { type: 'checklist' },
     })
-    expect(entriesOf(page, copy)).toEqual([
+    expect(entriesOf(page.crdt, copy)).toEqual([
       ['One', true, 0],
       ['Two', false, 1],
     ])
-    const copyEntries = readBlocksInside(page, copy)
-    expect(readLabelRichText(page, copyEntries[0]?.id ?? '')).toBe(rich)
-    // New entries: the original keeps its own.
-    const originals = readBlocksInside(page, id).map((entry) => entry.id)
+    const copyEntries = readBlocksInside(page.crdt, copy)
+    expect(readLabelRichText(page.crdt, copyEntries[0]?.id ?? '')).toBe(rich)
+    const originals = readBlocksInside(page.crdt, id).map((entry) => entry.id)
     for (const entry of copyEntries) {
       expect(originals).not.toContain(entry.id)
     }
-    expect(entriesOf(page, id)).toEqual(entriesOf(page, copy))
 
-    // The undo of the copy takes its entries with it, and the redo puts
-    // them back.
-    pageDocumentState.canvasOverlays = readCanvasOverlays(doc)
-    vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
-    vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
     await history.steps[0]?.undo()
-    expect(readBlock(page, copy)).toBeNull()
-    expect(readLabelRichText(page, copyEntries[0]?.id ?? '')).toBeUndefined()
-    expect(entriesOf(page, id)).toEqual([
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, copy)).toBeNull()
+    expect(readLabelRichText(page.crdt, copyEntries[0]?.id ?? '')).toBeUndefined()
+    expect(entriesOf(page.crdt, id)).toEqual([
       ['One', true, 0],
       ['Two', false, 1],
     ])
     await history.steps[0]?.redo()
-    expect(entriesOf(page, copy)).toEqual(entriesOf(page, id))
-    expect(readLabelRichText(page, copyEntries[0]?.id ?? '')).toBe(rich)
+    expect(restoreSpy).not.toHaveBeenCalled()
+    expect(entriesOf(page.crdt, copy)).toEqual(entriesOf(page.crdt, id))
+    expect(readLabelRichText(page.crdt, copyEntries[0]?.id ?? '')).toBe(rich)
   })
 
-  // FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220
-  it('gives the block objects of a pasted canvas copies of their table and checklist blocks with zero row documents', async () => {
-    const from = newDocumentId()
-    const to = newDocumentId()
-    routingState.selectedId = to
-    const canvasSection = newSectionId()
-    const [table, checklist, image] = [
-      newDocumentId(),
-      newDocumentId(),
-      newDocumentId(),
-    ]
+  // FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220, FR-CANVAS-239
+  it('copies a whole canvas via canvasClipboardConfig and pastes fresh blocks, table/checklist children, and remapped arrows with zero documents', async () => {
+    const page = openCanvasPage()
     const column = newColumnId()
     const row = newRowId()
-    const imageBlock = {
-      type: 'image',
-      image: { blob: newDocumentId(), alt: 'Plan' },
-    }
-    const object = (block: unknown) => ({
-      shape: canvasStoredValue('shape', 'block'),
-      source: canvasSection,
-      block,
-    })
-    serverDocument(table, from, object({ type: 'table' }))
-    serverDocument(checklist, from, object({ type: 'checklist' }))
-    serverDocument(image, from, object(imageBlock))
-    const fromPage = new WasmCrdtDocument()
-    fromPage.setPageBlocks(
-      JSON.stringify([
-        {
-          id: canvasSection,
-          type: 'canvas',
-          canvas: { objects: [{ $ref: table }, { $ref: checklist }] },
+    const imageBlob = newDocumentId()
+    const tableId = placeBlockObject(page, { type: 'table' }, undefined, {}, [
+      { block: { id: column, type: 'column', name: 'Name', columnType: 'string' } },
+      {
+        block: {
+          id: row,
+          type: 'row',
+          [column]: { type: 'string', value: 'First' },
         },
-      ]),
-    )
-    fromPage.addBlocks(
-      JSON.stringify([
-        { block: { id: table, type: 'table' }, parent: canvasSection },
+      },
+    ])
+    const checklistId = placeBlockObject(
+      page,
+      { type: 'checklist' },
+      undefined,
+      {},
+      [
         {
-          block: { id: column, type: 'column', name: 'Name', columnType: 'string' },
-          parent: table,
-        },
-        {
-          block: {
-            id: row,
-            type: 'row',
-            [column]: { type: 'string', value: 'First' },
-          },
-          parent: table,
-        },
-        { block: { id: checklist, type: 'checklist' }, parent: canvasSection },
-        {
-          block: { id: 'e1', type: 'entry', label: 'One', checked: true },
+          block: { id: 'e1', type: 'entry', label: 'One', checked: true, indent: 0 },
           label: '<rich-text v="1"><p><b>One</b></p></rich-text>',
-          parent: checklist,
         },
-      ]),
+        {
+          block: { id: 'e-empty', type: 'entry', label: '', checked: false, indent: 0 },
+        },
+      ],
     )
-    server.documents.set(from, fromPage)
-    const batch = acceptBatch()
+    const imageId = placeBlockObject(page, {
+      type: 'image',
+      image: { blob: imageBlob, alt: 'Plan' },
+    })
+    const arrowId = addCanvasBlock(page, {
+      type: 'canvas_object',
+      shape: canvasStoredValue('shape', 'arrow'),
+      start: tableId,
+      end: imageId,
+    })
+
+    const clipboardCanvas = canvasClipboardConfig(page.sectionId)
+    expect(clipboardCanvas.objects).toHaveLength(4)
+
+    // Paste onto a second page.
+    const destPage = newDocumentId()
+    routingState.selectedId = destPage
     const insert = vi.fn(
       (
         _sections: unknown[],
         _replaceEmpty: boolean,
         _inside: readonly unknown[],
-      ) => ({
-        replaced: false,
-      }),
+      ) => ({ replaced: false }),
     )
 
     pastePageBlocks(
       newSectionId(),
-      [
-        {
-          type: 'canvas',
-          canvas: {
-            objects: [{ $ref: table }, { $ref: checklist }, { $ref: image }],
-          },
-        },
-      ],
+      [{ type: 'canvas', canvas: clipboardCanvas }],
       false,
       insert,
     )
     await vi.waitFor(() => expect(insert).toHaveBeenCalledTimes(1))
 
-    expect(batch).toHaveBeenCalledTimes(1)
-    const [operations] = batch.mock.calls[0] ?? []
-    expect(operations?.map((operation) => operation.sourceId)).toEqual([
-      table,
-      checklist,
-      image,
-    ])
-    const [tableCopy, checklistCopy, imageCopy] = operations ?? []
-    if (!tableCopy || !checklistCopy || !imageCopy) {
-      throw new Error('the canvas was not copied')
-    }
-    for (const operation of operations ?? []) {
-      expect(operation.properties).toMatchObject({ parent: to })
-    }
-    expect(cloned(tableCopy).properties.block).toEqual({ type: 'table' })
-    expect(cloned(checklistCopy).properties.block).toEqual({
-      type: 'checklist',
-    })
-    expect(cloned(imageCopy).properties.block).toEqual(imageBlock)
+    expect(batchSpy).not.toHaveBeenCalled()
     const pastedCanvas = (
-      insert.mock.calls[0]?.[0] as Array<{ id: string }> | undefined
-    )?.[0]?.id
+      insert.mock.calls[0]?.[0] as Array<{ id: string; type: string }> | undefined
+    )?.[0]
+    expect(pastedCanvas?.type).toBe('canvas')
     const pastedInside = (insert.mock.calls[0]?.[2] ?? []) as Array<{
-      block: Record<string, unknown>
+      block: CoreBlock
       parent: string
+      label?: string
     }>
-    expect(
-      pastedInside.find(
-        (entry) => entry.parent === pastedCanvas && entry.block.id === tableCopy.id,
-      ),
-    ).toEqual({
-      block: { id: tableCopy.id, type: 'table' },
-      parent: pastedCanvas,
+
+    const topChildren = pastedInside.filter(
+      (entry) => entry.parent === pastedCanvas?.id,
+    )
+    expect(topChildren).toHaveLength(4)
+    const pastedTableBlock = topChildren.find((e) => e.block.type === 'table')
+    const pastedChecklistBlock = topChildren.find(
+      (e) => e.block.type === 'checklist',
+    )
+    const pastedImageBlock = topChildren.find(
+      (e) =>
+        e.block.type === 'canvas_object' &&
+        (e.block.block as { type?: string } | undefined)?.type === 'image',
+    )
+    const pastedArrowBlock = topChildren.find(
+      (e) => readCanvasValue('shape', e.block.shape) === 'arrow',
+    )
+    if (
+      !pastedTableBlock ||
+      !pastedChecklistBlock ||
+      !pastedImageBlock ||
+      !pastedArrowBlock
+    ) {
+      throw new Error('expected all 4 pasted canvas objects')
+    }
+    expect(pastedTableBlock.block.id).not.toBe(tableId)
+    expect(pastedChecklistBlock.block.id).not.toBe(checklistId)
+    expect(pastedImageBlock.block.id).not.toBe(imageId)
+    expect(pastedArrowBlock.block.id).not.toBe(arrowId)
+    expect(pastedImageBlock.block.block).toEqual({
+      type: 'image',
+      image: { blob: imageBlob, alt: 'Plan' },
     })
+    expect(readObjectRef(pastedArrowBlock.block.start)).toBe(
+      pastedTableBlock.block.id,
+    )
+    expect(readObjectRef(pastedArrowBlock.block.end)).toBe(
+      pastedImageBlock.block.id,
+    )
+
     const pastedTable = tableFromBlocks(
       pastedInside
-        .filter((entry) => entry.parent === tableCopy.id)
-        .map((entry) => entry.block as never),
+        .filter((e) => e.parent === pastedTableBlock.block.id)
+        .map((e) => e.block),
     )
     expect(pastedTable.columns).toHaveLength(1)
     expect(pastedTable.columns[0]?.id).not.toBe(column)
-    expect(pastedTable.columns[0]?.name).toBe('Name')
-    expect(pastedTable.rows).toHaveLength(1)
-    expect(pastedTable.rows[0]?.id).not.toBe(row)
     expect(pastedTable.rows[0]?.cells).toEqual({
       [pastedTable.columns[0]?.id as string]: { type: 'string', value: 'First' },
     })
-    expect(
-      pastedInside.filter(
-        (entry) =>
-          entry.parent === checklistCopy.id || entry.block.id === checklistCopy.id,
-      ),
-    ).toEqual([
-      {
-        block: { id: checklistCopy.id, type: 'checklist' },
-        parent: pastedCanvas,
-      },
-      {
-        block: {
-          id: expect.not.stringMatching(/^e1$/),
-          type: 'entry',
-          label: 'One',
-          checked: true,
-          indent: 0,
-        },
-        label: '<rich-text v="1"><p><b>One</b></p></rich-text>',
-        parent: checklistCopy.id,
-      },
-    ])
-    expect(insert.mock.calls[0]?.[0]).toMatchObject([
-      {
-        type: 'canvas',
-        canvas: {
-          objects: [
-            { $ref: tableCopy.id },
-            { $ref: checklistCopy.id },
-            { $ref: imageCopy.id },
-          ],
-        },
-      },
-    ])
+
+    const pastedEntries = pastedInside.filter(
+      (e) => e.parent === pastedChecklistBlock.block.id,
+    )
+    expect(pastedEntries).toHaveLength(1)
+    expect(pastedEntries[0]?.block.id).not.toBe('e1')
+    expect(pastedEntries[0]?.block.checked).toBe(true)
+    expect(pastedEntries[0]?.label).toContain('<b>One</b>')
   })
 
-  // FR-CANVAS-186, FR-CANVAS-219
-  it('removes a table object and its child blocks in one step, and undo puts them back as they were', async () => {
-    const doc = connectPage()
+  // FR-CANVAS-186, FR-CANVAS-219, FR-CANVAS-234
+  it('removes a table object and its child blocks in one step with zero document deletes, and undo puts them back', async () => {
+    const page = openCanvasPage()
     const column = newColumnId()
     const row = newRowId()
-    const { id, sectionId } = placeBlock({ type: 'table' })
-    const page = pageWithTable(sectionId, id, column, row, 'Alpha')
-    pageDocumentState.crdt = page
-    const before = readBlocksInside(page, id)
-    const deleted = vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
-    const restored = vi
-      .spyOn(workspace, 'restoreDocument')
-      .mockResolvedValue({} as DocumentSummary)
+    const id = placeBlockObject(page, { type: 'table' }, undefined, {}, [
+      { block: { id: column, type: 'column', name: 'Name', columnType: 'string' } },
+      {
+        block: {
+          id: row,
+          type: 'row',
+          [column]: { type: 'string', value: 'Alpha' },
+        },
+      },
+    ])
+    const before = readBlocksInside(page.crdt, id)
 
-    await removeCanvasObjects(sectionId, [id])
+    await removeCanvasObjects(page.sectionId, [id])
 
-    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id])
-    expect(readCanvasOverlays(doc)[sectionId]?.orders[id]).toBeNull()
-    expect(readBlock(page, id)).toBeNull()
-    expect(readBlocksInside(page, id)).toEqual([])
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, id)).toBeNull()
+    expect(readBlocksInside(page.crdt, id)).toEqual([])
     expect(history.steps).toHaveLength(1)
 
     await history.steps[0]?.undo()
-    expect(restored.mock.calls.map(([back]) => back)).toEqual([id])
-    expect(readCanvasOverlays(doc)[sectionId]?.orders[id]).toEqual(
-      expect.any(Number),
-    )
-    expect(readBlock(page, id)).toMatchObject({
+    expect(restoreSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, id)).toMatchObject({
       type: 'table',
-      parent: sectionId,
+      parent: page.sectionId,
     })
-    expect(readBlocksInside(page, id)).toEqual(before)
+    expect(readBlocksInside(page.crdt, id)).toEqual(before)
 
-    deleted.mockClear()
-    restored.mockClear()
     await history.steps[0]?.redo()
-    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id])
-    expect(readBlock(page, id)).toBeNull()
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, id)).toBeNull()
     await history.steps[0]?.undo()
-    expect(restored.mock.calls.map(([back]) => back)).toEqual([id])
-    expect(readBlocksInside(page, id)).toEqual(before)
+    expect(restoreSpy).not.toHaveBeenCalled()
+    expect(readBlocksInside(page.crdt, id)).toEqual(before)
   })
 
-  // FR-CANVAS-203
-  it('removes a checklist object\'s entries with it in one step, and undo puts them back as they were', async () => {
-    connectPage()
-    const { id, sectionId } = placeBlock({ type: 'checklist' })
-    const page = pageWithChecklist(sectionId, id, ['One', 'Two'])
-    pageDocumentState.crdt = page
-    const before = readBlocksInside(page, id)
-    vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
-    vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
-
-    await removeCanvasObjects(sectionId, [id])
-
-    expect(readBlock(page, id)).toBeNull()
-    expect(readBlocksInside(page, id)).toEqual([])
-    expect(history.steps).toHaveLength(1)
-    await history.steps[0]?.undo()
-    expect(readBlock(page, id)).toMatchObject({
-      type: 'checklist',
-      parent: sectionId,
-    })
-    expect(readBlocksInside(page, id)).toEqual(before)
-    // Redo takes them again, and the next undo brings them back again.
-    await history.steps[0]?.redo()
-    expect(readBlock(page, id)).toBeNull()
-    await history.steps[0]?.undo()
-    expect(readBlocksInside(page, id)).toEqual(before)
-  })
-
-  // FR-CHECK-080, FR-CANVAS-203 (DR-0068 5d-1): with labels in text:labels,
-  // the undo puts each entry's label back as it was, formatting included.
-  it('puts a removed checklist object\'s labels back with its entries', async () => {
-    connectPage()
-    const { id, sectionId } = placeBlock({ type: 'checklist' })
-    const page = pageWithChecklist(sectionId, id, ['One', 'Two'])
-    pageDocumentState.crdt = page
+  // FR-CANVAS-203, FR-CHECK-080, FR-CANVAS-234
+  it("removes a checklist object's entries and rich labels in one step, and undo puts them back as they were", async () => {
+    const page = openCanvasPage()
     const rich = '<rich-text v="1"><p>One <b>bold</b></p></rich-text>'
-    const shown = readBlock(page, `${id}-0`)
-    if (!shown) throw new Error('no entry')
-    const { parent, ...block } = shown
-    page.addBlocks(JSON.stringify([{ block, parent, label: rich }]))
-    vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
-    vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
+    const id = placeBlockObject(page, { type: 'checklist' }, undefined, {}, [
+      {
+        block: { id: 'e1', type: 'entry', label: 'One', checked: true, indent: 0 },
+        label: rich,
+      },
+      {
+        block: { id: 'e2', type: 'entry', label: 'Two', checked: false, indent: 1 },
+      },
+    ])
+    const before = readBlocksInside(page.crdt, id)
 
-    await removeCanvasObjects(sectionId, [id])
-    expect(readLabelRichText(page, `${id}-0`)).toBeUndefined()
+    await removeCanvasObjects(page.sectionId, [id])
+
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, id)).toBeNull()
+    expect(readBlocksInside(page.crdt, id)).toEqual([])
+    expect(readLabelRichText(page.crdt, 'e1')).toBeUndefined()
+    expect(history.steps).toHaveLength(1)
 
     await history.steps[0]?.undo()
-    expect(readLabelRichText(page, `${id}-0`)).toBe(rich)
-    expect(readBlock(page, `${id}-1`)?.label).toBe('Two')
+    expect(restoreSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, id)).toMatchObject({
+      type: 'checklist',
+      parent: page.sectionId,
+    })
+    expect(readBlocksInside(page.crdt, id)).toEqual(before)
+    expect(readLabelRichText(page.crdt, 'e1')).toBe(rich)
+
+    await history.steps[0]?.redo()
+    expect(readBlock(page.crdt, id)).toBeNull()
+    await history.steps[0]?.undo()
+    expect(readBlocksInside(page.crdt, id)).toEqual(before)
   })
 
-  // FR-CANVAS-186, FR-CANVAS-032
-  it('leaves the document of a linked table object whose document belongs to another page', async () => {
-    connectPage()
-    const { id, sectionId } = placeBlock({ type: 'table' })
-    documentsState.documents = documentsState.documents.map((document) => ({
-      ...document,
-      properties: { ...document.properties, parent: newDocumentId() },
-    }))
-    const deleted = vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
-
-    await removeCanvasObjects(sectionId, [id])
-
-    expect(deleted).not.toHaveBeenCalled()
-    expect(history.steps).toHaveLength(1)
-  })
-
-  // FR-CANVAS-181, FR-CANVAS-219
+  // FR-CANVAS-181, FR-CANVAS-219, FR-CANVAS-234
   it('creates a table object with initial column and row blocks and restores them across undo and redo', async () => {
-    const doc = connectPage()
-    placeObject(0, 0)
-    const sectionId = canvasId()
-    const page = new WasmCrdtDocument()
-    page.setPageBlocks(
-      JSON.stringify([{ id: sectionId, type: 'canvas', canvas: { objects: [] } }]),
-    )
-    pageDocumentState.crdt = page
-    acceptBatch()
-    const tableId = newDocumentId()
+    const page = openCanvasPage()
+    const tableId = newCanvasObjectId()
     const { inside } = newTableBlocks(tableId)
+
     const id = await createCanvasBlockObject(
-      sectionId,
+      page.sectionId,
       { type: 'table' },
       { x: 0, y: 0, width: 300, height: 200 },
-      {
-        id: tableId,
-        blocks: [{ block: { id: tableId, type: 'table' }, parent: sectionId }, ...inside],
-      },
+      { id: tableId, blocks: inside },
     )
+
     expect(id).toBe(tableId)
-    if (!id) throw new Error('no object was created')
-    pageDocumentState.canvasOverlays = readCanvasOverlays(doc)
-    const createdInside = readBlocksInside(page, id)
+    expect(batchSpy).not.toHaveBeenCalled()
+    const createdInside = readBlocksInside(page.crdt, tableId)
     expect(tableFromBlocks(createdInside).columns).toMatchObject([
       { name: 'Name', type: 'string' },
     ])
     expect(tableFromBlocks(createdInside).rows).toHaveLength(1)
-    const deleted = vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
-    const restored = vi
-      .spyOn(workspace, 'restoreDocument')
-      .mockResolvedValue({} as DocumentSummary)
 
     await history.steps[0]?.undo()
-    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id])
-    expect(readBlock(page, id)).toBeNull()
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(readBlock(page.crdt, tableId)).toBeNull()
     await history.steps[0]?.redo()
-    expect(restored.mock.calls.map(([back]) => back)).toEqual([id])
-    expect(readBlocksInside(page, id)).toEqual(createdInside)
+    expect(restoreSpy).not.toHaveBeenCalled()
+    expect(readBlocksInside(page.crdt, tableId)).toEqual(createdInside)
   })
 
-  // FR-CANVAS-211
+  // FR-CANVAS-211, FR-CANVAS-232
   it('filters link candidate properties by type compatibility with the canvas property', async () => {
-    const id = placeObject(0, 0)
-    const sectionId = canvasId()
+    const page = openCanvasPage()
+    const id = placeShape(page, 0, 0)
     const source = newDocumentId()
     const doc = new WasmCrdtDocument()
     doc.setProperty('title', JSON.stringify('📄 Roadmap'))
@@ -1402,9 +1248,8 @@ describe('block objects', () => {
       'Tags',
       JSON.stringify({ type: 'list', item_type: 'string', value: ['v1'] }),
     )
-    server.documents.set(source, doc)
+    external.documents.set(source, doc)
     documentsState.documents = [
-      ...documentsState.documents,
       {
         id: source,
         created_at: '',
@@ -1423,14 +1268,31 @@ describe('block objects', () => {
 
     // FR-CANVAS-232: Position/size properties cannot be linked to page properties.
     closeCanvasLinkEditor()
-    for (const disallowed of ['x', 'y', 'width', 'height', 'stroke_width', 'scale'] as const) {
-      openCanvasLinkEditor(sectionId, id, disallowed, `[data-canvas-link="${disallowed}"]`)
+    for (const disallowed of [
+      'x',
+      'y',
+      'width',
+      'height',
+      'stroke_width',
+      'scale',
+    ] as const) {
+      openCanvasLinkEditor(
+        page.sectionId,
+        id,
+        disallowed,
+        `[data-canvas-link="${disallowed}"]`,
+      )
       expect(canvasState.linkEditor).toBeNull()
     }
 
-    // Ink canvas properties (`fill`, `stroke`, `text_color`) offer only string and color fields.
+    // Ink canvas properties offer only string and color fields.
     for (const inkProp of ['fill', 'stroke', 'text_color'] as const) {
-      openCanvasLinkEditor(sectionId, id, inkProp, `[data-canvas-link="${inkProp}"]`)
+      openCanvasLinkEditor(
+        page.sectionId,
+        id,
+        inkProp,
+        `[data-canvas-link="${inkProp}"]`,
+      )
       chooseCanvasLinkDocument(source)
       await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
       expect(
@@ -1439,8 +1301,8 @@ describe('block objects', () => {
       closeCanvasLinkEditor()
     }
 
-    // `text` accepts all property types (including boolean and list).
-    openCanvasLinkEditor(sectionId, id, 'text', '[data-canvas-link="text"]')
+    // `text` accepts all property types.
+    openCanvasLinkEditor(page.sectionId, id, 'text', '[data-canvas-link="text"]')
     chooseCanvasLinkDocument(source)
     await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
     expect(
@@ -1448,11 +1310,11 @@ describe('block objects', () => {
     ).toEqual(['Accent', 'Done', 'Points', 'Ratio', 'Status', 'Tags', 'title'])
     closeCanvasLinkEditor()
 
-    // A page with only numeric properties (no title/string/color) leaves ink options empty.
+    // A page with only numeric properties leaves ink options with title only.
     const numOnly = newDocumentId()
     const numDoc = new WasmCrdtDocument()
     numDoc.setProperty('Points', JSON.stringify({ type: 'integer', value: 7 }))
-    server.documents.set(numOnly, numDoc)
+    external.documents.set(numOnly, numDoc)
     documentsState.documents = [
       ...documentsState.documents,
       {
@@ -1470,25 +1332,29 @@ describe('block objects', () => {
       deleted_at: null,
       properties: { title: '📄 Metrics' },
     })
-    openCanvasLinkEditor(sectionId, id, 'stroke', '[data-canvas-link="stroke"]')
+    openCanvasLinkEditor(
+      page.sectionId,
+      id,
+      'stroke',
+      '[data-canvas-link="stroke"]',
+    )
     chooseCanvasLinkDocument(numOnly)
     await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
-    // Numeric `Points` is excluded for `stroke`; only string `title` remains.
     expect(canvasState.linkFieldOptions.map((o) => o.value)).toEqual(['title'])
     closeCanvasLinkEditor()
   })
 
   // FR-CANVAS-218
   it('requests selection of a newly created linked object from Tool 7', async () => {
-    connectPage()
-    placeObject(0, 0)
-    const sectionId = canvasId()
-    acceptBatch()
+    const page = openCanvasPage()
     const source = newDocumentId()
-    openCanvasLinkEditor(sectionId, null, 'text', '[data-canvas-add-page]', {
-      x: 40,
-      y: 60,
-    })
+    openCanvasLinkEditor(
+      page.sectionId,
+      null,
+      'text',
+      '[data-canvas-add-page]',
+      { x: 40, y: 60 },
+    )
     const editor = canvasState.linkEditor
     if (!editor) throw new Error('link editor did not open')
     editor.docId = source
@@ -1498,11 +1364,34 @@ describe('block objects', () => {
     const createdId = await saveCanvasLink()
 
     expect(createdId).toBeTruthy()
+    expect(batchSpy).not.toHaveBeenCalled()
     expect(canvasState.linkEditor).toBeNull()
     expect(canvasState.selectRequest).toEqual({
-      sectionId,
+      sectionId: page.sectionId,
       ids: [createdId],
       key: expect.any(Number),
+    })
+  })
+
+  // FR-CANVAS-234, FR-CANVAS-052: reading canvasObjects resolves linked text live
+  it('resolves canvasObjects from snapshot.inside and live linked properties', () => {
+    const page = openCanvasPage()
+    const source = newDocumentId()
+    tableDataState.tableDocValues = { [source]: { title: '🚀 Launch' } }
+    const shapeId = placeShape(page, 12, 34, {
+      text: canvasLinkValue({ $ref: source, property: 'title' }),
+    })
+    const section = pageDocumentState.snapshot.blocks?.[0]
+    if (!section) throw new Error('expected canvas section')
+
+    const objects = canvasObjects(section as never, true)
+    expect(objects).toHaveLength(1)
+    expect(objects[0]).toMatchObject({
+      id: shapeId,
+      x: 12,
+      y: 34,
+      text: '🚀 Launch',
+      links: { text: { $ref: source, property: 'title' } },
     })
   })
 })

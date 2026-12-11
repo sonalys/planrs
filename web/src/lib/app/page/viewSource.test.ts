@@ -1,7 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CANVAS_PROPERTIES } from '@/lib/models/canvas/canvas'
-import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
-import type { PageSectionEntry, ViewSourceState } from '@/lib/models/types'
+import {
+  type DocumentId,
+  newCanvasObjectId,
+  newDocumentId,
+  newSectionId,
+} from '@/lib/models/ids'
+import type {
+  CoreBlock,
+  PageSectionEntry,
+  ViewSourceState,
+} from '@/lib/models/types'
 
 /*
  * Requirements: a view names one block of another page by its id
@@ -14,6 +23,7 @@ import type { PageSectionEntry, ViewSourceState } from '@/lib/models/types'
 const fake = vi.hoisted(() => ({
   sections: [] as PageSectionEntry[],
   sources: {} as Record<string, ViewSourceState>,
+  inside: {} as Record<string, Record<string, CoreBlock[]>>,
   held: {} as Record<string, number>,
   saved: [] as PageSectionEntry[],
   history: [] as Array<{ undo: () => unknown; redo: () => unknown }>,
@@ -42,6 +52,8 @@ vi.mock('./viewSources.svelte', () => ({
   viewSourceBlock: (pageId: string, blockId: string) =>
     fake.sources[pageId]?.blocks.find((block) => block.id === blockId) ??
     null,
+  viewSourceBlocksInside: (pageId: string, blockId: string) =>
+    fake.inside[pageId]?.[blockId] ?? [],
   viewSourceSectionContent: () => null,
 }))
 vi.mock('./pageSections.svelte', () => ({
@@ -399,19 +411,33 @@ describe('view source picker', () => {
 })
 
 describe('canvas view', () => {
-  // FR-SECTION-080, FR-CANVAS-141
+  // FR-SECTION-080, FR-CANVAS-141, FR-CANVAS-234
   it('draws the canvas of another page for a reader', async () => {
     const { canvasObjects } = await import('@/lib/app/canvas/canvas.svelte')
-    const object = newDocumentId()
-    fake.values = { [object]: { shape: 'rect', x: 10, y: 20 } }
+    const { pageDocumentState } = await import('./pageDocument.svelte')
+    const sourcePage = newDocumentId()
+    const canvasId = newSectionId()
+    const object = newCanvasObjectId()
+    const objectBlock: CoreBlock = {
+      id: object,
+      type: 'canvas_object',
+      parent: canvasId,
+      shape: { type: 'string', value: 'rectangle' },
+      x: { type: 'float', value: 10 },
+      y: { type: 'float', value: 20 },
+    }
+    pageDocumentState.snapshot = {
+      ...pageDocumentState.snapshot,
+      inside: { [canvasId]: [objectBlock] },
+    }
+    fake.inside = { [sourcePage]: { [canvasId]: [objectBlock] } }
     const canvas: PageSectionEntry = {
-      id: newSectionId(),
+      id: canvasId,
       type: 'canvas',
-      canvas: { objects: [{ $ref: object }] },
     }
     const [writable] = canvasObjects(canvas, true)
     expect(writable?.locked).toEqual([])
-    const [viewed] = canvasObjects(canvas, false)
+    const [viewed] = canvasObjects(canvas, false, sourcePage)
     expect(viewed?.locked).toEqual([...CANVAS_PROPERTIES])
   }, 30_000)
 

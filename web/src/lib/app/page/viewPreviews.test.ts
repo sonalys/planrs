@@ -3,6 +3,7 @@ import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
 import {
   type DocumentId,
+  newCanvasObjectId,
   newColumnId,
   newDocumentId,
   newRowId,
@@ -324,38 +325,66 @@ describe('canvas previews', () => {
     await initWasm()
   })
 
-  // FR-CANVAS-190
-  it('marks a block object by its block value, and nothing else', async () => {
-    const [block, plain, broken] = [newDocumentId(), newDocumentId(), newDocumentId()]
-    const at = (document: WasmCrdtDocument, x: number) => {
-      document.setProperty('x', JSON.stringify({ type: 'float', value: x }))
-      document.setProperty('y', JSON.stringify({ type: 'float', value: 0 }))
-      document.setProperty('width', JSON.stringify({ type: 'float', value: 120 }))
-      document.setProperty('height', JSON.stringify({ type: 'float', value: 80 }))
-    }
-    store(block, (document) => {
-      at(document, 0)
-      document.setProperty('shape', JSON.stringify({ type: 'string', value: 'block' }))
-      document.setProperty('block', JSON.stringify({ type: 'view', view: null }))
+  // FR-CANVAS-190, FR-CANVAS-234
+  it('marks a block object by its block value and reads directly from child blocks without per-object document fetches', async () => {
+    const [block, plain, broken] = [
+      newCanvasObjectId(),
+      newCanvasObjectId(),
+      newCanvasObjectId(),
+    ]
+    const linkedPage = newDocumentId()
+    store(linkedPage, (document) => {
+      document.setProperty('title', JSON.stringify('Linked target'))
     })
-    store(plain, (document) => at(document, 200))
-    store(broken, (document) => {
-      at(document, 400)
-      document.setProperty('block', JSON.stringify({ type: 'image' }))
+    access.visibility.set(linkedPage, {
+      visible: true,
+      request: false,
+      offline: false,
     })
-    for (const id of [block, plain, broken]) {
-      access.visibility.set(id, { visible: true, request: false, offline: false })
-    }
-
-    const preview = await loadCanvasPreview({
-      objects: [{ $ref: block }, { $ref: plain }, { $ref: broken }],
+    const box = (x: number) => ({
+      x: { type: 'float', value: x },
+      y: { type: 'float', value: 0 },
+      width: { type: 'float', value: 120 },
+      height: { type: 'float', value: 80 },
     })
 
+    const preview = await loadCanvasPreview([
+      {
+        id: block,
+        type: 'canvas_object',
+        parent: 'cv1',
+        ...box(0),
+        shape: { type: 'string', value: 'block' },
+        block: { type: 'view', view: null },
+      },
+      {
+        id: plain,
+        type: 'canvas_object',
+        parent: 'cv1',
+        ...box(200),
+        text: {
+          type: 'reference',
+          value: { $ref: linkedPage, property: 'title' },
+        },
+      },
+      {
+        id: broken,
+        type: 'canvas_object',
+        parent: 'cv1',
+        ...box(400),
+        block: { type: 'image' },
+      },
+      // Foreign non-canvas child is ignored.
+      { id: 'foreign', type: 'text', parent: 'cv1', value: 'ignore' },
+    ])
+
+    expect(preview.total).toBe(3)
     expect(preview.shapes.map((shape) => [shape.id, shape.block])).toEqual([
       [block, 'view'],
       [plain, null],
       [broken, null],
     ])
+    expect(preview.shapes[1]?.text).toBe('Linked target')
   })
 })
 
@@ -517,8 +546,22 @@ describe('previews of blocks holding arbitrary values', () => {
             } as CoreBlock,
           ])
         }
-        if (block.type === 'canvas' && block.canvas)
-          await loadCanvasPreview(block.canvas)
+        if (block.type === 'canvas') {
+          await loadCanvasPreview([
+            {
+              id: object,
+              type: 'canvas_object',
+              parent: block.id,
+              shape: next(),
+              x: next(),
+              y: next(),
+              width: next(),
+              height: next(),
+              text: next(),
+              block: next(),
+            } as CoreBlock,
+          ])
+        }
         const value = next()
         expect(
           Array.isArray(

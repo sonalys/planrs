@@ -62,15 +62,17 @@ export function snapshotBlobIds(snapshot: Snapshot): DocumentId[] {
     collectUrlBlobs(value, blobs)
   }
 
-  const canvasBlock = readCanvasBlock(
-    snapshot.properties?.[CANVAS_BLOCK_PROPERTY],
-  )
-  if (canvasBlock?.type === 'image') {
-    const id = tryDocumentId(canvasBlock.image.blob)
-    if (id) blobs.add(id)
-  } else if (canvasBlock?.type === 'link') {
-    const id = tryDocumentId(linkImageBlob(canvasBlock.link))
-    if (id) blobs.add(id)
+  for (const blocks of Object.values(snapshot.inside ?? {})) {
+    for (const block of blocks) {
+      const canvasBlock = readCanvasBlock(block[CANVAS_BLOCK_PROPERTY])
+      if (canvasBlock?.type === 'image') {
+        const id = tryDocumentId(canvasBlock.image.blob)
+        if (id) blobs.add(id)
+      } else if (canvasBlock?.type === 'link') {
+        const id = tryDocumentId(linkImageBlob(canvasBlock.link))
+        if (id) blobs.add(id)
+      }
+    }
   }
 
   for (const value of Object.values(tableInsideCellValues(snapshot.inside))) {

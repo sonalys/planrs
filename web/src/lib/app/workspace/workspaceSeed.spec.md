@@ -1,6 +1,6 @@
 # Demo workspace seed Specification
 
-Status: implemented (2026-12-10)
+Status: implemented (2026-12-11)
 
 Scope: how the client recognises an empty workspace, who may fill it with the
 demo content, what they and everyone else see, and which documents and access
@@ -10,7 +10,7 @@ together.
 
 Implemented by: `web/src/lib/app/workspace/demoWorkspace.ts` (`planDemoWorkspace`,
 `findDemoFolders`, `isWorkspaceEmpty`, `addDemoContent`),
-`web/src/lib/app/workspace/demoWorkspace/pages.ts` (seed page and canvas part
+`web/src/lib/app/workspace/demoWorkspace/pages.ts` (seed page and block
 builders), `web/src/lib/app/workspace/demoWorkspace/automations.ts`
 (`seedGalleryAutomations`),
 `web/src/lib/collab/indexDocument.ts` (`addWorkspaceFolders`),
@@ -25,8 +25,8 @@ specs: [`product.spec.md`](../../../../../docs/specs/product.spec.md)
 [DR-0035](../../../../../docs/design/0035-client-seeded-demo-workspace.md);
 the stored view block shape follows
 [DR-0037](../../../../../docs/design/0037-views-name-a-block.md), and the
-checklist block with its entry blocks and table block with its column and
-row blocks follow
+checklist block with its entry blocks, table block with its column and
+row blocks, and canvas block with its canvas object blocks follow
 [DR-0060](../../../../../docs/design/0060-document-schema.md).
 
 ## Context
@@ -71,11 +71,10 @@ access relations it installs.
   project hub, a launch checklist, a release tracker, a shared-resources page, a
   gallery, a read-only checklist page, a read-only table entry page, and a
   private notes page, and shall create no second workspace index.
-- **FR-SEED-002** The seed shall create the canvas object documents referenced
-  by the gallery in the same request as the pages that point at them, each part
-  after the document it belongs to; checklist entries and table columns and
-  rows are blocks of their page and are written with it, with no table row
-  documents created (DR-0060 stage 3).
+- **FR-SEED-002** *(amended by `FR-SEED-026`, DR-0060 stage 4)* Checklist
+  entries, table columns and rows, and canvas objects are blocks of their page
+  and are written with it, with zero part documents (no checklist, table row,
+  or canvas object documents) created (DR-0060 stages 2–4).
 - **FR-SEED-003** The Resources folder shall grant the public subject `viewer`,
   and the read-only checklist and read-only table entry documents shall each
   grant the `member` group (`group:member`) and the public subject a direct `viewer` relation.
@@ -97,14 +96,21 @@ access relations it installs.
   DR-0060 stage 3).
 - **FR-SEED-007** The gallery text shall reference the private notes page, so a
   guest sees a redacted reference while an owner sees the linked page.
-- **FR-SEED-008** The gallery shall contain one `canvas` block whose objects
-  are documents that are parts of that block (`parent` is the gallery page and
-  `source` is the block id), with at least one object of each shape kind
-  (`rectangle`, `ellipse`, `diamond`, `text`), one object whose `text` is a
-  reference to another seeded page's `title` property, one dashed,
-  straight-cornered box, two arrows that each join two of its shapes (one of
-  them bent through a dot), and every `fill` and `stroke` stored as the name of
-  a canvas ink (`FR-CANVAS-144`).
+- **FR-SEED-008** *(storage amended by `FR-SEED-026`, DR-0060 stage 4)* The
+  gallery shall contain one `canvas` block whose objects are `canvas_object`
+  blocks inside that canvas block (with zero canvas object documents created),
+  with at least one object of each shape kind (`rectangle`, `ellipse`,
+  `diamond`, `text`), one object whose `text` is a reference to another seeded
+  page's `title` property, one dashed, straight-cornered box, two arrows that
+  each join two of its shapes by sibling block ID (one of them bent through a
+  dot), and every `fill` and `stroke` stored as the name of a canvas ink
+  (`FR-CANVAS-144`).
+- **FR-SEED-026** (DR-0060 stage 4) Every seeded canvas block of a page shall
+  store its height (`420`) in `map:fields` (storing no legacy `block.canvas`
+  payload) and hold its objects as `canvas_object` blocks inside that `canvas`
+  block in the page document, with arrow `start` and `end` stored as sibling
+  block ID strings, creating zero canvas object or other part documents across
+  the entire demo batch (`FR-CANVAS-234`–`236`).
 - **FR-SEED-023** Every shape and arrow dot on the gallery's seeded canvas
   (`FR-SEED-008`) shall be placed below the canvas toolbar's top band and
   above its bottom zoom controls so no seeded object is obscured at 100% zoom.
@@ -155,11 +161,10 @@ stores each entry's label in the page's labels root instead of a field).
 
 ### Properties by id (DR-0068)
 
-- **FR-SEED-022** The demo shall store each seeded page's user properties
-  by id, as the server and the properties panel read a page's properties
-  (`FR-COLLAB-065`), and shall keep the properties of the documents that
-  are parts of a page (canvas objects and arrows) by their names
-  (`FR-PROP-101`).
+- **FR-SEED-022** *(amended by `FR-SEED-026`, DR-0060 stage 4)* The demo shall
+  store each seeded page's user properties by id, as the server and the
+  properties panel read a page's properties (`FR-COLLAB-065`), and shall create
+  no part documents.
 
 ### Empty state
 
@@ -208,10 +213,10 @@ stores each entry's label in the page's labels root instead of a field).
 
 ## Acceptance criteria
 
-- `FR-SEED-001`–`FR-SEED-003`, `NFR-SEED-001` (one batch, parts after their
-  parent, folders) — `web/src/lib/app/workspace/demoWorkspace.test.ts` decodes the
-  planned batch, counts the seeded page documents and their parts (canvas
-  objects), checks part order and placement, the public folder grant and the direct viewer grants;
+- `FR-SEED-001`–`FR-SEED-003`, `NFR-SEED-001` (one batch, folders) —
+  `web/src/lib/app/workspace/demoWorkspace.test.ts` decodes the planned batch,
+  counts the 10 seeded page documents and asserts zero part documents, checks
+  placement, the public folder grant and the direct viewer grants;
   `demoWorkspace.test.ts` ("finds Projects and Resources inside the
   Workspace folder, or null") and `web/src/lib/collab/indexDocument.test.ts`
   ("adds inside the Workspace folder only the named folders it lacks, in one
@@ -221,30 +226,34 @@ stores each entry's label in the page's labels root instead of a field).
   blocks (with `reference` cells pointing to the read-only table entry page and
   the private notes page), `Tags` and `Related pages` properties, and the
   private reference.
-- `FR-SEED-002`, `FR-SEED-017`, `FR-SEED-024` — `demoWorkspace.test.ts`
-  ("gives every checklist block entry blocks of its own, written with its
-  page" and "links the pages and fills the gallery with views, tables, and
-  checklists") checks that each checklist block stores only its id and type
-  and holds `entry` blocks inside it, that each seeded table block stores only
-  its id and type (no `block.table`) and holds `column` and plain `row` blocks
-  with typed cell fields inside it in the page document, that no seeded
-  document but a canvas object is a part (zero table row documents created),
-  compares the launch checklist's labels and checked states, and asserts no
-  page keeps a non-empty `checklist` section.
+- `FR-SEED-002`, `FR-SEED-017`, `FR-SEED-024`, `FR-SEED-026` —
+  `demoWorkspace.test.ts` ("gives every checklist block entry blocks of its own,
+  written with its page" and "links the pages and fills the gallery with views,
+  tables, and checklists") checks that each checklist block stores only its id
+  and type and holds `entry` blocks inside it, that each seeded table block
+  stores only its id and type (no `block.table`) and holds `column` and plain
+  `row` blocks with typed cell fields inside it in the page document, that the
+  seeded canvas block stores only its id, type, and `height` field (no legacy
+  `block.canvas`) and holds `canvas_object` blocks inside it, that zero seeded
+  documents are parts (10 page documents total), compares the launch checklist's
+  labels and checked states, and asserts no page keeps a non-empty `checklist`
+  section.
 - `FR-SEED-004`, `FR-SEED-018` — `demoWorkspace.test.ts` ("names an existing,
   non-view block of the source page in every view") checks every view stores
   only `$ref` and `block` and names a non-view block of another seeded page,
   that the project hub views the launch checklist's checklist block, the
   gallery the read-only page's checklist, table, and introduction, and the
   feature tour the gallery's canvas block.
-- `FR-SEED-008`, `FR-SEED-023` — `demoWorkspace.test.ts` asserts the gallery's
-  single canvas block, its seven object documents with their `parent` and
-  `source`, the shape kinds the five shapes cover, the one `text` reference to
-  a page `title`, the dashed, straight-cornered box, the two arrows whose
-  `start` and `end` reference shapes of the same canvas (exactly one with a
-  non-empty, even-length `points` list), an ink name in every `fill` and
-  `stroke`, and that every shape and arrow waypoint sits below the top toolbar
-  band and above the bottom zoom controls inside the 420px canvas.
+- `FR-SEED-008`, `FR-SEED-023`, `FR-SEED-026` — `demoWorkspace.test.ts` asserts
+  the gallery's single canvas block (`height: 420` in `map:fields`, no legacy
+  `block.canvas`), its seven `canvas_object` child blocks inside that canvas
+  block (zero part documents), the shape kinds the five shapes cover, the one
+  `text` reference to a page `title`, the dashed, straight-cornered box, the
+  two arrows whose `start` and `end` are sibling block ID strings of shapes in
+  the same canvas (exactly one with a non-empty, even-length `points` list), an
+  ink name in every `fill` and `stroke`, and that every shape and arrow
+  waypoint sits below the top toolbar band and above the bottom zoom controls
+  inside the 420px canvas.
 - `FR-SEED-025` — `demoWorkspace.test.ts` decodes the gallery page's seeded
   `map:automations` register and supporting typed properties (confirming all
   existing blocks and properties remain intact), verifies that the seeded

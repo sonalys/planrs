@@ -1,8 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SocketHandlers } from '@/lib/api/socket'
-import { readCanvasBlock } from '@/lib/models/canvas/canvasBlock'
+import { readCanvasValue } from '@/lib/models/canvas/canvas'
 import {
+  isCanvasObjectBlock,
+  readCanvasBlock,
+} from '@/lib/models/canvas/canvasBlock'
+import {
+  type CanvasObjectId,
   type DocumentId,
+  newCanvasObjectId,
   newColumnId,
   newDocumentId,
   newRowId,
@@ -33,7 +39,6 @@ const fake = vi.hoisted(() => ({
   reads: [] as string[],
   replicas: [] as string[],
   sources: {} as Record<string, PageSectionEntry[]>,
-  sourceInside: {} as Record<string, Record<string, CoreBlock[]>>,
 }))
 
 vi.mock('./canvas.svelte', () => ({
@@ -87,12 +92,16 @@ vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => ({
   requirePageWrite: () => true,
 }))
 
+const reactiveSources = $state<{
+  inside: Record<string, Record<string, CoreBlock[]>>
+}>({ inside: {} })
+
 vi.mock('@/lib/app/page/viewSources.svelte', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/app/page/viewSources.svelte')>()),
   viewSourceBlock: (pageId: string, blockId: string) =>
     fake.sources[pageId]?.find((block) => block.id === blockId) ?? null,
   viewSourceBlocksInside: (pageId: string, blockId: string) =>
-    fake.sourceInside[pageId]?.[blockId] ?? [],
+    reactiveSources.inside[pageId]?.[blockId] ?? [],
   viewSourceState: (pageId: string) =>
     fake.sources[pageId]
       ? { status: 'ready', error: '', blocks: fake.sources[pageId] }
@@ -119,44 +128,69 @@ const { syncTableData, tableDataState } = await import('@/lib/app/page/tableData
 fake.objects = () =>
   pageSectionsState.pageSections.flatMap((section) =>
     section.type === 'canvas'
-      ? (section.canvas?.objects ?? []).flatMap(({ $ref }) => {
-          const block = readCanvasBlock(
-            tableDataState.tableDocValues[$ref]?.block,
-          )
-          return block ? [{ sectionId: section.id, objectId: $ref, block }] : []
-        })
+      ? (pageDocumentState.snapshot.inside?.[section.id] ?? []).flatMap(
+          (child) => {
+            if (!isCanvasObjectBlock(child)) return []
+            if (readCanvasValue('shape', child.shape) !== 'block') return []
+            const block = readCanvasBlock(child.block)
+            return block
+              ? [
+                  {
+                    sectionId: section.id,
+                    objectId: child.id as CanvasObjectId,
+                    block,
+                  },
+                ]
+              : []
+          },
+        )
       : [],
   )
 
 interface Setup {
   page: DocumentId
   canvas: string
+  otherPage: DocumentId
+  otherCanvas: string
   pageTable: PageSectionEntry
-  table: DocumentId
-  checklist: DocumentId
+  table: CanvasObjectId
+  checklist: CanvasObjectId
   list: DocumentId
-  view: DocumentId
+  view: CanvasObjectId
   viewedCol: string
   viewedRow: string
-  checklistView: DocumentId
+  checklistView: CanvasObjectId
   viewedList: DocumentId
-  draftView: DocumentId
-  image: DocumentId
-  viewedCanvasTable: DocumentId
-  viewedCanvasChecklist: DocumentId
+  draftView: CanvasObjectId
+  image: CanvasObjectId
+  viewedCanvasTable: CanvasObjectId
+  viewedCanvasChecklist: CanvasObjectId
   viewedCanvasList: DocumentId
+}
+
+function blockObject(
+  id: CanvasObjectId,
+  parent: string,
+  block: Record<string, unknown>,
+  shape = 'block',
+): CoreBlock {
+  const type =
+    block.type === 'table' || block.type === 'checklist'
+      ? block.type
+      : 'canvas_object'
+  return { id, type, parent, shape, block }
 }
 
 function setup(): Setup {
   const page = newDocumentId()
   const canvas = newSectionId()
-  const table = newDocumentId()
-  const checklist = newDocumentId()
+  const table = newCanvasObjectId()
+  const checklist = newCanvasObjectId()
   const list = newDocumentId()
-  const view = newDocumentId()
-  const checklistView = newDocumentId()
-  const draftView = newDocumentId()
-  const image = newDocumentId()
+  const view = newCanvasObjectId()
+  const checklistView = newCanvasObjectId()
+  const draftView = newCanvasObjectId()
+  const image = newCanvasObjectId()
   const sourcePage = newDocumentId()
   const sourceTable = newSectionId()
   const sourceChecklist = newSectionId()
@@ -165,8 +199,8 @@ function setup(): Setup {
   const viewedList = newDocumentId()
   const otherPage = newDocumentId()
   const otherCanvas = newSectionId()
-  const viewedCanvasTable = newDocumentId()
-  const viewedCanvasChecklist = newDocumentId()
+  const viewedCanvasTable = newCanvasObjectId()
+  const viewedCanvasChecklist = newCanvasObjectId()
   const viewedCanvasList = newDocumentId()
   fake.sources = {
     [sourcePage]: [
@@ -177,20 +211,9 @@ function setup(): Setup {
         checklist: { $ref: viewedList },
       },
     ],
-    [otherPage]: [
-      {
-        id: otherCanvas,
-        type: 'canvas',
-        canvas: {
-          objects: [
-            { $ref: viewedCanvasTable },
-            { $ref: viewedCanvasChecklist },
-          ],
-        },
-      },
-    ],
+    [otherPage]: [{ id: otherCanvas, type: 'canvas' }],
   }
-  fake.sourceInside = {
+  reactiveSources.inside = {
     [sourcePage]: {
       [sourceTable]: [
         { id: viewedCol, type: 'column', name: 'Name', columnType: 'string' },
@@ -201,51 +224,26 @@ function setup(): Setup {
         },
       ],
     },
-  }
-  const blocks: Record<string, unknown> = {
-    [table]: { type: 'table' },
-    [checklist]: { type: 'checklist', checklist: { $ref: list } },
-    [view]: { type: 'view', view: { $ref: sourcePage, block: sourceTable } },
-    [checklistView]: {
-      type: 'view',
-      view: { $ref: sourcePage, block: sourceChecklist },
-    },
-    [draftView]: { type: 'view', view: null },
-    [image]: { type: 'image', image: { blob: newDocumentId() } },
-    [viewedCanvasTable]: { type: 'table' },
-    [viewedCanvasChecklist]: {
-      type: 'checklist',
-      checklist: { $ref: viewedCanvasList },
+    [otherPage]: {
+      [otherCanvas]: [
+        blockObject(viewedCanvasTable, otherCanvas, { type: 'table' }),
+        blockObject(viewedCanvasChecklist, otherCanvas, {
+          type: 'checklist',
+          checklist: { $ref: viewedCanvasList },
+        }),
+      ],
     },
   }
-  tableDataState.tableDocValues = Object.fromEntries(
-    Object.entries(blocks).map(([id, block]) => [
-      id,
-      { shape: 'block', block },
-    ]),
-  )
   routingState.selectedId = page
   const pageTable: PageSectionEntry = {
     id: newSectionId(),
     type: 'table',
   }
-  pageDocumentState.snapshot = {
-    shape: null,
-    sections: {},
-    properties: {},
-    blocks: [],
-    inside: {},
-  }
-  pageSectionsState.pageSections = [
+  const pageSections: PageSectionEntry[] = [
     pageTable,
     {
       id: canvas as PageSectionEntry['id'],
       type: 'canvas',
-      canvas: {
-        objects: [table, checklist, view, checklistView, draftView, image].map(
-          ($ref) => ({ $ref }),
-        ),
-      },
     },
     {
       id: newSectionId(),
@@ -253,9 +251,39 @@ function setup(): Setup {
       view: { $ref: otherPage, block: otherCanvas },
     },
   ]
+  pageDocumentState.snapshot = {
+    shape: null,
+    sections: {},
+    properties: {},
+    blocks: pageSections,
+    inside: {
+      [canvas]: [
+        blockObject(table, canvas, { type: 'table' }),
+        blockObject(checklist, canvas, {
+          type: 'checklist',
+          checklist: { $ref: list },
+        }),
+        blockObject(view, canvas, {
+          type: 'view',
+          view: { $ref: sourcePage, block: sourceTable },
+        }),
+        blockObject(checklistView, canvas, {
+          type: 'view',
+          view: { $ref: sourcePage, block: sourceChecklist },
+        }),
+        blockObject(draftView, canvas, { type: 'view', view: null }),
+        blockObject(image, canvas, {
+          type: 'image',
+          image: { blob: newDocumentId() },
+        }),
+      ],
+    },
+  }
   return {
     page,
     canvas,
+    otherPage,
+    otherCanvas,
     pageTable,
     table,
     checklist,
@@ -314,13 +342,14 @@ describe('virtual sections of block objects', () => {
     const sections = canvasVirtualSections()
     const walked = pageSectionsState.pageAndCanvasSections
     const checklist = canvasSectionEntry(s.checklist)
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [newDocumentId()]: { title: 'Elsewhere' },
-      [s.table]: {
-        shape: 'block',
-        block: { type: 'table' },
-      },
+    const currentInside = pageDocumentState.snapshot.inside?.[s.canvas] ?? []
+    pageDocumentState.snapshot.inside = {
+      ...pageDocumentState.snapshot.inside,
+      [s.canvas]: currentInside.map((child) =>
+        child.id === s.table
+          ? blockObject(s.table, s.canvas, { type: 'table' })
+          : child,
+      ),
     }
     expect(canvasVirtualSections()).toBe(sections)
     expect(pageSectionsState.pageAndCanvasSections).toBe(walked)
@@ -328,9 +357,13 @@ describe('virtual sections of block objects', () => {
 
     // Changing the view object's target replaces only its entry.
     const nextTarget = { $ref: newDocumentId(), block: newSectionId() }
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [s.view]: { shape: 'block', block: { type: 'view', view: nextTarget } },
+    pageDocumentState.snapshot.inside = {
+      ...pageDocumentState.snapshot.inside,
+      [s.canvas]: currentInside.map((child) =>
+        child.id === s.view
+          ? blockObject(s.view, s.canvas, { type: 'view', view: nextTarget })
+          : child,
+      ),
     }
     const next = canvasVirtualSections()
     expect(next).not.toBe(sections)
@@ -342,11 +375,16 @@ describe('virtual sections of block objects', () => {
   // FR-CANVAS-141, FR-CANVAS-188
   it('reads only block objects of a canvas a view shows', () => {
     const s = setup()
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [s.viewedCanvasTable]: {
-        shape: 'rect',
-        block: { type: 'table' },
+    reactiveSources.inside = {
+      ...reactiveSources.inside,
+      [s.otherPage]: {
+        [s.otherCanvas]: (
+          reactiveSources.inside[s.otherPage]?.[s.otherCanvas] ?? []
+        ).map((child) =>
+          child.id === s.viewedCanvasTable
+            ? blockObject(s.viewedCanvasTable, s.otherCanvas, { type: 'table' }, 'rect')
+            : child,
+        ),
       },
     }
     expect(canvasSectionEntry(s.viewedCanvasTable)).toBeNull()
@@ -362,7 +400,7 @@ describe('virtual sections of block objects', () => {
       id: s.table,
       type: 'table',
     })
-    expect(findPageSection(s.pageTable.id)).toBe(s.pageTable)
+    expect(findPageSection(s.pageTable.id)).toEqual(s.pageTable)
     expect(pageSectionIndex(s.table)).toBe(-1)
     expect(findPageSection(newDocumentId())).toBeNull()
   })
@@ -419,14 +457,19 @@ describe('a table object and a view object', () => {
   it('opens zero row sockets for a canvas table and reads legacy block.table as empty', () => {
     const s = setup()
     const legacyRow = newDocumentId()
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [s.table]: {
-        shape: 'block',
-        block: {
-          type: 'table',
-          table: { columns: [], rows: [{ $ref: legacyRow }], cells: {} },
-        },
+    pageDocumentState.snapshot = {
+      ...pageDocumentState.snapshot,
+      inside: {
+        ...pageDocumentState.snapshot.inside,
+        [s.canvas]: (pageDocumentState.snapshot.inside?.[s.canvas] ?? []).map(
+          (child) =>
+            child.id === s.table
+              ? blockObject(s.table, s.canvas, {
+                  type: 'table',
+                  table: { columns: [], rows: [{ $ref: legacyRow }], cells: {} },
+                })
+              : child,
+        ),
       },
     }
     syncTableData()

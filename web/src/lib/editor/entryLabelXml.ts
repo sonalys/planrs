@@ -1,8 +1,11 @@
-import { generateJSON } from '@tiptap/html'
+import { generateHTML, generateJSON } from '@tiptap/html'
+import type { JSONContent } from '@tiptap/core'
 import {
   isWasmLoaded,
+  parseRichText,
   richTextFromPm,
   richTextPlain,
+  richTextToPm,
   serializeRichText,
 } from '@/lib/api/wasm'
 import type { CoreBlock } from '@/lib/models/types'
@@ -23,6 +26,24 @@ function escapeHtmlText(text: string): string {
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
+}
+
+/**
+ * Converts a stored `<rich-text v="1">...</rich-text>` label XML into HTML
+ * for clipboard payloads (e.g., copying a canvas with a checklist object,
+ * FR-CANVAS-204, FR-CANVAS-239). Returns `''` when absent or unavailable.
+ */
+export function entryLabelHtml(xml: string | undefined): string {
+  if (!xml || !isWasmLoaded()) return ''
+  try {
+    const parsed = parseRichText(xml, 'label')
+    if (parsed.kind !== 'richText') return ''
+    const pm = richTextToPm(JSON.stringify(parsed.tree))
+    if (!('doc' in pm)) return ''
+    return generateHTML(pm.doc as JSONContent, labelExtensions)
+  } catch {
+    return ''
+  }
 }
 
 /**

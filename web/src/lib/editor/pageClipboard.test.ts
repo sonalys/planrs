@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canvasObjectId,
   documentId,
+  newCanvasObjectId,
   newColumnId,
-  newDocumentId,
   newRowId,
   newSectionId,
   tryColumnId,
@@ -12,6 +13,7 @@ import {
 import { tableFromBlocks } from '@/lib/models/page/tableView'
 import type { CoreBlock, TableSectionConfig } from '@/lib/models/types'
 import {
+  type CanvasClipboardConfig,
   pageClipboardHasStructure,
   pageClipboardText,
   pageSectionsFromClipboard,
@@ -175,45 +177,139 @@ describe('page clipboard format', () => {
 })
 
 describe('a copied canvas', () => {
-  const objectA = documentId('0190a000-0000-7000-8000-000000000a02')
-  const canvas = { objects: [{ $ref: objectA }, { $ref: SOURCE }], height: 300 }
+  const objectA = canvasObjectId('0190a000-0000-7000-8000-000000000a02')
+  const objectB = canvasObjectId('0190a000-0000-7000-8000-000000000a04')
+  const arrowId = canvasObjectId('0190a000-0000-7000-8000-000000000a05')
+  const checklistObjId = canvasObjectId('0190a000-0000-7000-8000-000000000a06')
+  const tableObjId = canvasObjectId('0190a000-0000-7000-8000-000000000a07')
+  const canvas: CanvasClipboardConfig = {
+    height: 300,
+    objects: [
+      {
+        id: objectA,
+        type: 'canvas_object',
+        fields: {
+          shape: { type: 'string', value: 'rectangle' },
+          x: { type: 'float', value: 10 },
+          y: { type: 'float', value: 20 },
+          group: { type: 'string', value: 'group-1' },
+        },
+      },
+      {
+        id: objectB,
+        type: 'canvas_object',
+        fields: {
+          shape: { type: 'string', value: 'ellipse' },
+          group: { type: 'string', value: 'group-1' },
+        },
+      },
+      {
+        id: arrowId,
+        type: 'canvas_object',
+        fields: {
+          shape: { type: 'string', value: 'arrow' },
+          start: objectA,
+          end: objectB,
+        },
+      },
+      {
+        id: checklistObjId,
+        type: 'checklist',
+        fields: {
+          shape: { type: 'string', value: 'block' },
+          block: { type: 'checklist' },
+        },
+        entries: [{ html: 'Ship it', text: 'Ship it', done: true }],
+      },
+      {
+        id: tableObjId,
+        type: 'table',
+        fields: {
+          shape: { type: 'string', value: 'block' },
+          block: { type: 'table' },
+        },
+        table,
+      },
+    ],
+  }
 
-  // FR-CANVAS-041
-  it('survives the clipboard and rejects objects that are not documents', () => {
+  // FR-CANVAS-041, FR-CANVAS-239
+  it('survives the clipboard and rejects invalid object ids, types, or legacy refs', () => {
     expect(
       parsePageClipboard(serializePageClipboard([{ type: 'canvas', canvas }])),
     ).toEqual([{ type: 'canvas', canvas }])
     const broken = JSON.parse(
       serializePageClipboard([{ type: 'canvas', canvas }]),
     )
-    broken.blocks[0].canvas.objects[0].$ref = 'not-a-document'
+    broken.blocks[0].canvas.objects[0].id = 'not-a-uuid'
     expect(parsePageClipboard(JSON.stringify(broken))).toBeNull()
+    const badType = JSON.parse(
+      serializePageClipboard([{ type: 'canvas', canvas }]),
+    )
+    badType.blocks[0].canvas.objects[0].type = 'script'
+    expect(parsePageClipboard(JSON.stringify(badType))).toBeNull()
+    // Legacy Stage-3 `{ objects: [{ $ref }] }` payload is rejected.
+    expect(
+      parsePageClipboard(
+        JSON.stringify({
+          version: 1,
+          blocks: [{ type: 'canvas', canvas: { objects: [{ $ref: SOURCE }] } }],
+        }),
+      ),
+    ).toBeNull()
   })
 
-  // FR-CANVAS-041
-  it('pastes as a canvas of its own with the objects the page copied for it', async () => {
-    const copy = newDocumentId()
-    const asked: unknown[] = []
-    const { sections } = await pageSectionsFromClipboard(
+  // FR-CANVAS-041, FR-CANVAS-095, FR-CANVAS-236, FR-CANVAS-239
+  it('pastes as a canvas with fresh object blocks, remapped arrow ends and groups, and nested children', async () => {
+    const { sections, inside } = await pageSectionsFromClipboard(
       [{ type: 'canvas', canvas }],
       {
         newSectionId,
+        newCanvasObjectId,
         checklists: true,
-        cloneCanvas: async (source, sectionId) => {
-          asked.push(source, sectionId)
-          return {
-            canvas: { ...source, objects: [{ $ref: copy }, { $ref: SOURCE }] },
-            inside: [],
-          }
-        },
       },
     )
     expect(sections).toHaveLength(1)
-    expect(sections[0]).toMatchObject({
-      type: 'canvas',
-      canvas: { objects: [{ $ref: copy }, { $ref: SOURCE }], height: 300 },
+    const canvasSection = sections[0]
+    expect(canvasSection).toMatchObject({ type: 'canvas', height: 300 })
+    const canvasId = canvasSection?.id as string
+    const canvasChildren = inside.filter((entry) => entry.parent === canvasId)
+    expect(canvasChildren).toHaveLength(5)
+    const [copiedA, copiedB, copiedArrow, copiedChecklist, copiedTable] =
+      canvasChildren.map((entry) => entry.block as CoreBlock)
+    expect(copiedA?.id).not.toBe(objectA)
+    expect(copiedB?.id).not.toBe(objectB)
+    expect(copiedArrow?.id).not.toBe(arrowId)
+    // FR-CANVAS-095, FR-CANVAS-236: arrow ends remapped as plain block id strings.
+    expect(copiedArrow?.start).toBe(copiedA?.id)
+    expect(copiedArrow?.end).toBe(copiedB?.id)
+    // Group remapped to a fresh group id shared by copiedA and copiedB.
+    const groupA = (copiedA?.group as { value?: string } | undefined)?.value
+    const groupB = (copiedB?.group as { value?: string } | undefined)?.value
+    expect(groupA).toBeTruthy()
+    expect(groupA).toBe(groupB)
+    expect(groupA).not.toBe('group-1')
+    // Checklist object gets fresh entry children inside its block.
+    const pastedEntries = inside.filter(
+      (entry) => entry.parent === copiedChecklist?.id,
+    )
+    expect(pastedEntries).toHaveLength(1)
+    expect(pastedEntries[0]?.block).toMatchObject({
+      type: 'entry',
+      label: 'Ship it',
+      checked: true,
     })
-    expect(asked).toEqual([canvas, sections[0]?.id])
+    // Table object gets fresh remapped column and row children inside its block.
+    const pastedTableChildren = inside.filter(
+      (entry) => entry.parent === copiedTable?.id,
+    )
+    const rebuilt = tableFromBlocks(
+      pastedTableChildren.map((entry) => entry.block as CoreBlock),
+    )
+    expect(rebuilt.columns).toHaveLength(1)
+    expect(rebuilt.columns[0]?.id).not.toBe(COLUMN)
+    expect(rebuilt.rows).toHaveLength(1)
+    expect(rebuilt.rows[0]?.id).not.toBe(ROW)
   })
 })
 
@@ -618,5 +714,66 @@ describe('copied link blocks', () => {
     ])
     expect(pageClipboardHasStructure(blocks ?? [])).toBe(true)
     expect(pageClipboardText(blocks ?? [])).toBe('https://example.com/a')
+  })
+
+  // FR-CANVAS-239: empty checklist entries do not poison canvas clipboard parsing,
+  // and duplicate object IDs are rejected.
+  it('normalizes empty canvas checklist entries and rejects duplicate canvas object ids', () => {
+    const objA = '0190a000-0000-7000-8000-00000000aa01'
+    const withEmptyEntry = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          {
+            type: 'canvas',
+            canvas: {
+              height: 420,
+              objects: [
+                {
+                  id: objA,
+                  type: 'checklist',
+                  fields: { shape: { type: 'string', value: 'block' } },
+                  entries: [{ html: '', text: '' }],
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    )
+    expect(withEmptyEntry).toEqual([
+      {
+        type: 'canvas',
+        canvas: {
+          height: 420,
+          objects: [
+            {
+              id: objA,
+              type: 'checklist',
+              fields: { shape: { type: 'string', value: 'block' } },
+              entries: [],
+            },
+          ],
+        },
+      },
+    ])
+
+    const withDuplicateIds = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          {
+            type: 'canvas',
+            canvas: {
+              objects: [
+                { id: objA, type: 'canvas_object', fields: {} },
+                { id: objA, type: 'canvas_object', fields: {} },
+              ],
+            },
+          },
+        ],
+      }),
+    )
+    expect(withDuplicateIds).toBeNull()
   })
 })

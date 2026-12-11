@@ -4,13 +4,13 @@
   import FieldDropdown from '@/lib/components/forms/FieldDropdown.svelte'
   import PopupForm from '@/lib/components/forms/PopupForm.svelte'
   import { CANVAS_PROPERTY_LABELS, type CanvasProperty } from '@/lib/models/canvas/canvas'
-  import type { DocumentId } from '@/lib/models/ids'
+  import type { CanvasObjectId, DocumentId } from '@/lib/models/ids'
   import { floatAnchoredPanel } from '@/lib/utils/actions'
 
   /** FR-CANVAS-050: the form that links a canvas property to a page property. */
   interface Props {
     editor: {
-      objectId: DocumentId | null
+      objectId: CanvasObjectId | null
       property: CanvasProperty
       anchor: string
       docId: DocumentId | null

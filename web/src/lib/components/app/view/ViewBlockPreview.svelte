@@ -97,8 +97,12 @@
         value,
       }))
     }
-    if (current.type === 'canvas' && current.canvas) {
-      return loadCanvasPreview(current.canvas).then((value) => ({
+    if (current.type === 'canvas') {
+      // FR-CANVAS-234: read object blocks live from `inside` (zero per-object
+      // document reads); legacy `block.canvas` is unread.
+      return loadCanvasPreview(
+        held ?? viewSourceBlocksInside(page, current.id),
+      ).then((value) => ({
         kind: 'canvas',
         value,
       }))
@@ -182,6 +186,7 @@
                 rows: table.totalRows ?? table.rows.length,
               }
             : null,
+          canvas ? (canvas.total ?? canvas.shapes.length) : null,
         ),
   )
   const icon = $derived(ICONS[block.type])

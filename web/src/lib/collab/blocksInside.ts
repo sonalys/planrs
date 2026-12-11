@@ -1,5 +1,9 @@
 import * as Y from 'yjs'
-import { APP_BLOCK_KEYS } from '@/lib/models/page/blockFields'
+import {
+  APP_BLOCK_KEYS,
+  CANVAS_HEIGHT_FIELD,
+  CANVAS_OBJECT_FIELDS,
+} from '@/lib/models/page/blockFields'
 import type { CoreBlock } from '@/lib/models/types'
 import {
   type PageBlock,
@@ -41,6 +45,7 @@ const TYPE_RECORD_NAMES: Readonly<Record<string, ReadonlySet<string>>> = {
   entry: new Set(['page', ...APP_BLOCK_KEYS]),
   column: new Set(),
   row: new Set(),
+  canvas_object: new Set(),
 }
 
 /**
@@ -123,12 +128,16 @@ function wholeBlock(
   const type = typeof block.type === 'string' ? block.type : ''
   // FR-CHECK-092: an entry stored pointing at a page reads as a plain entry.
   if (type === 'entry') delete whole.page
-  // FR-COLLAB-081: `map:fields` is the single source of truth for a table
-  // row's cells; extra keys in the block record are ignored.
-  if (type === 'row') {
+  // FR-COLLAB-081, FR-COLLAB-086: `map:fields` is the single source of truth
+  // for table rows and canvas objects; extra keys in the block record are ignored.
+  if (type === 'row' || type === 'canvas_object') {
     for (const key of Object.keys(whole)) {
       if (key !== 'id' && key !== 'type') delete whole[key]
     }
+  } else if (type === 'canvas') {
+    delete whole[CANVAS_HEIGHT_FIELD]
+  } else if (type === 'checklist' || type === 'table') {
+    for (const key of CANVAS_OBJECT_FIELDS) delete whole[key]
   }
   const declared = DECLARED_FIELDS[type] ?? []
   for (const [name] of declared) delete whole[name]

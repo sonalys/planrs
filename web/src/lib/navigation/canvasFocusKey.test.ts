@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { documentId } from '@/lib/models/ids'
+import { canvasObjectId } from '@/lib/models/ids'
 import { canvasFocusKey, parseCanvasFocusKey } from './canvasFocusKey'
 
-const first = documentId('0190a000-0000-7000-8000-00000000c001')
-const second = documentId('0190a000-0000-7000-8000-00000000c002')
+const first = canvasObjectId('0190a000-0000-7000-8000-00000000c001')
+const second = canvasObjectId('0190a000-0000-7000-8000-00000000c002')
 
 describe('canvas focus keys', () => {
   // FR-CANVAS-193

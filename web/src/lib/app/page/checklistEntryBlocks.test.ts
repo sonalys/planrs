@@ -13,7 +13,13 @@ import {
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { moveChecklistSubtree } from '@/lib/models/page/checklistIndent'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
-import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
+import {
+  type CanvasObjectId,
+  type DocumentId,
+  newCanvasObjectId,
+  newDocumentId,
+  newSectionId,
+} from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 
 /*
@@ -59,9 +65,6 @@ const { stepPageHistory } = await import('./pageHistory')
 const { workspace } = await import('@/lib/app/core/connection.svelte')
 const { newChecklistBlock, pasteChecklistEntries } = await import('./checklistPaste')
 const { noticesState, clearNotices } = await import('@/lib/app/core/notices.svelte')
-const { tableDataState } = await import('./tableData.svelte')
-const { documentsState } = await import('@/lib/app/core/documents.svelte')
-const { blockChecklistForSection } = await import('./blockChecklists.svelte')
 
 /** One device's copy of the page, and the updates it sent. */
 interface Copy {
@@ -262,32 +265,37 @@ describe('a checklist of a list document stored before', () => {
 
 describe('a canvas checklist object', () => {
   /**
-   * A page holding a canvas that lists checklist object `object`, stored as
-   * it was before DR-0068 package 6a-1b, naming a list document.
+   * FR-CANVAS-182, FR-CANVAS-234: a page holding a canvas whose checklist
+   * object is a `checklist` block inside the canvas block carrying its canvas
+   * fields in `map:fields` (zero object documents).
    */
-  function canvasPage(object: DocumentId, canvas: string): Copy {
+  function canvasPage(object: CanvasObjectId, canvas: string): Copy {
     const document = new WasmCrdtDocument()
     document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
     document.insertPageBlock(
       0,
-      JSON.stringify({
-        id: canvas,
-        type: 'canvas',
-        canvas: { objects: [{ $ref: object }] },
-      }),
+      JSON.stringify({ id: canvas, type: 'canvas' }),
     )
-    tableDataState.tableDocValues = {
-      [object]: {
-        shape: 'block',
-        block: { type: 'checklist', checklist: { $ref: newDocumentId() } },
-      },
-    }
+    document.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: object,
+            type: 'checklist',
+            shape: { type: 'string', value: 'block' },
+            block: { type: 'checklist', checklist: { $ref: newDocumentId() } },
+          },
+          parent: canvas,
+          before: null,
+        },
+      ]),
+    )
     const copy = copyOf(document)
     open(copy)
     return copy
   }
 
-  function addFirst(object: DocumentId, label: string): void {
+  function addFirst(object: CanvasObjectId, label: string): void {
     checklistEntriesState.checklistDraft = {
       key: `draft-${label}`,
       label: '',
@@ -299,21 +307,21 @@ describe('a canvas checklist object', () => {
     handleChecklistDraftEnter(object, label)
   }
 
-  // FR-CANVAS-182, FR-CANVAS-205, FR-CHECK-089, FR-CHECK-090
-  it('keeps its entries in its checklist block inside the canvas, written with the first entry, and two first entries merge', async () => {
-    const object = newDocumentId()
+  // FR-CANVAS-182, FR-CANVAS-205, FR-CANVAS-234, FR-CHECK-089, FR-CHECK-090
+  it('keeps its entries in its checklist block inside the canvas, and two concurrent first entries merge', async () => {
+    const object = newCanvasObjectId()
     const canvas = newSectionId()
     const first = canvasPage(object, canvas)
     const second = secondCopy(first)
-    // The list it names is not read: no entries yet.
+    // A legacy list ref inside `block` is not read: no entries yet.
     expect(blockChecklistItems(object)).toEqual([])
 
     addFirst(object, '<p>Mine</p>')
     await vi.waitFor(() =>
       expect(readBlocksInside(first.document, object)).toHaveLength(1),
     )
-    // The checklist block and the entry in one update of the page, inside
-    // the canvas, and no page block or document of their own.
+    // Entry written in one update inside the checklist block inside the canvas,
+    // with zero page blocks or documents created.
     expect(first.sent).toHaveLength(1)
     expect(readBlock(first.document, object)).toMatchObject({
       type: 'checklist',
@@ -349,9 +357,9 @@ describe('a canvas checklist object', () => {
     )
   })
 
-  // FR-CANVAS-207
-  it('refuses a first entry into a canvas the page no longer holds, and says which entry', async () => {
-    const object = newDocumentId()
+  // FR-CANVAS-207, FR-CANVAS-234
+  it('refuses an entry into a removed canvas or removed canvas checklist without recreating a zombie block', async () => {
+    const object = newCanvasObjectId()
     const canvas = newSectionId()
     const first = canvasPage(object, canvas)
     // Another person removed the canvas: the device's copy no longer holds
@@ -365,33 +373,22 @@ describe('a canvas checklist object', () => {
     )
     expect(first.sent).toHaveLength(0)
     expect(readBlock(first.document, object)).toBeNull()
-  })
 
-  // FR-CANVAS-206
-  it('reads an object another page owns from that page, read only, and writes nothing', async () => {
-    const object = newDocumentId()
-    const owner = newDocumentId()
-    const first = canvasPage(object, newSectionId())
-    documentsState.documents = [
-      {
-        id: object,
-        created_at: '',
-        updated_at: '',
-        deleted_at: null,
-        properties: { parent: owner },
-      },
-    ]
-    try {
-      const state = blockChecklistForSection(object)
-      expect(state?.sourceId).toBe(owner)
-      expect(state?.entries.view).toBe(true)
-      expect(
-        await setChecklistList(object, [{ $ref: 'e1' as DocumentId }]),
-      ).toBe(false)
-      expect(first.sent).toHaveLength(0)
-    } finally {
-      documentsState.documents = []
-    }
+    // Removing just the checklist object while the canvas stays also refuses
+    // cleanly without recreating a bare `checklist` container block.
+    clearNotices()
+    const secondObject = newCanvasObjectId()
+    const secondCanvas = newSectionId()
+    const second = canvasPage(secondObject, secondCanvas)
+    second.document.removeBlockTrees(JSON.stringify([secondObject]))
+
+    addFirst(secondObject, '<p>Orphan</p>')
+
+    await vi.waitFor(() =>
+      expect(noticesState.editorError).toContain('Could not add "Orphan"'),
+    )
+    expect(second.sent).toHaveLength(0)
+    expect(readBlock(second.document, secondObject)).toBeNull()
   })
 })
 

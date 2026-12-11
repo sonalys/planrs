@@ -16,10 +16,6 @@ import {
   MAX_CANVAS_SELECTION,
   POINTER_FIELD,
 } from '@/lib/collab/awareness'
-import {
-  observeCanvasOverlays,
-  readCanvasOverlays,
-} from '@/lib/collab/canvasObjects'
 import { caretPublishingAllowed } from '@/lib/collab/caretActivation'
 import {
   PAGE_STRUCTURE_ORIGIN,
@@ -54,8 +50,6 @@ import {
 let collabUser = $state<AwarenessUser | null>(null)
 
 const collabUpdateBatchers = new Map<DocumentSocket, UpdateBatcher>()
-
-let stopCanvasOverlays: (() => void) | null = null
 
 /**
  * FR-COLLAB-032: how long after the last local change the open page's
@@ -319,9 +313,6 @@ function queueCollabUpdate(
 }
 
 export function destroyCollaboration(): void {
-  stopCanvasOverlays?.()
-  stopCanvasOverlays = null
-  pageDocumentState.canvasOverlays = {}
   for (const batcher of collabUpdateBatchers.values()) {
     batcher.flush()
     batcher.dispose()
@@ -437,14 +428,6 @@ export function createCollaboration(
   collabUser = user
   pageDocumentState.collabDoc = doc
   pageDocumentState.collabAwareness = awareness
-  const showCanvasOverlays = () => {
-    if (pageDocumentState.collabDoc !== doc) return
-    const next = readCanvasOverlays(doc)
-    if (!sameValue(pageDocumentState.canvasOverlays, next))
-      pageDocumentState.canvasOverlays = next
-  }
-  showCanvasOverlays()
-  stopCanvasOverlays = observeCanvasOverlays(doc, showCanvasOverlays)
   refreshAwarenessUsers(awareness)
   refreshCollabSelection()
 

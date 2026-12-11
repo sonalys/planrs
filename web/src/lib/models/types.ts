@@ -275,16 +275,6 @@ interface ChecklistBlockConfig {
 }
 
 /**
- * A canvas (FR-CANVAS): its objects are documents, listed bottom to top.
- * What each one looks like and where it is are properties of the document.
- */
-export interface CanvasSectionConfig {
-  objects: Array<{ $ref: DocumentId }>
-  /** The height of the block in CSS pixels. */
-  height?: number
-}
-
-/**
  * An image (FR-IMAGE): the blob document that holds its bytes, its natural
  * size when known, and its text alternative. The blob id is deliberately not
  * a `$ref`: a blob document has no content to load or sync (DR-0042).
@@ -332,7 +322,8 @@ export interface PageSectionEntry {
   value?: string
   checklist?: ChecklistBlockConfig
   view?: ViewBlockConfig
-  canvas?: CanvasSectionConfig
+  /** FR-CANVAS-235 (DR-0060 stage 4): persisted canvas height in CSS pixels (stored in `map:fields`). */
+  height?: number
   image?: ImageBlockConfig
   link?: LinkBlockConfig
   /** A view inserted from the slash menu until its source is linked. */
@@ -507,7 +498,7 @@ export interface ViewSourceState {
   status: 'loading' | 'ready' | 'error'
   /** What to say in place of the content; empty unless `status` is error. */
   error: string
-  /** The page's blocks in page order, each canvas with its list applied. */
+  /** The page's blocks in page order, read from the source page's CRDT blocks. */
   blocks: PageSectionEntry[]
   /**
    * Counts the changes to the page's status and blocks. A change to the text

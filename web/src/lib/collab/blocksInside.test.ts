@@ -323,4 +323,62 @@ describe('blocks inside a block, read from the JavaScript copy', () => {
     expect(readBlocksInside(wasm, 'tb1')).toHaveLength(3)
     expect(coreInside().tb1).toHaveLength(3)
   })
+
+  // FR-COLLAB-085, FR-COLLAB-086, FR-COLLAB-087, FR-CANVAS-234
+  it('reads canvas_object and canvas-hosted checklist/table blocks from map:fields identically to the WASM core', () => {
+    const { doc, core, coreInside, wasm } = page()
+    core((document) =>
+      document.insertPageBlock(3, JSON.stringify({ id: 'cv1', type: 'canvas', height: 480 })),
+    )
+    core((document) =>
+      document.addBlocks(
+        JSON.stringify([
+          {
+            block: {
+              id: 'o1',
+              type: 'canvas_object',
+              shape: { type: 'string', value: 'rectangle' },
+              x: { type: 'float', value: 12 },
+              text: { type: 'string', value: 'Plan' },
+            },
+            parent: 'cv1',
+          },
+          {
+            block: {
+              id: 'cl1',
+              type: 'checklist',
+              shape: { type: 'string', value: 'block' },
+              x: { type: 'float', value: 80 },
+              block: { type: 'checklist' },
+            },
+            parent: 'cv1',
+          },
+          {
+            block: {
+              id: 'tb1',
+              type: 'table',
+              shape: { type: 'string', value: 'block' },
+              y: { type: 'float', value: 160 },
+              block: { type: 'table' },
+            },
+            parent: 'cv1',
+          },
+        ]),
+      ),
+    )
+
+    expect(Object.fromEntries(shownBlocksInside(doc))).toEqual(coreInside())
+    expect(shownBlocksInsideBlock(doc, 'cv1')).toEqual(readBlocksInside(wasm, 'cv1'))
+
+    // Rogue record fields on canvas_object / canvas-hosted checklist/table are ignored
+    // identically by both JS and WASM readers.
+    const roots = pageBlockRoots(doc)
+    const beforeRogue = Y.encodeStateVector(doc)
+    doc.transact(() => {
+      roots.blocks.set('o1', { id: 'o1', type: 'canvas_object', stray: 'ignored', x: 999 })
+      roots.blocks.set('cl1', { id: 'cl1', type: 'checklist', x: 999, block: 'rogue' })
+    })
+    wasm.applyUpdate(Y.encodeStateAsUpdate(doc, beforeRogue))
+    expect(shownBlocksInsideBlock(doc, 'cv1')).toEqual(readBlocksInside(wasm, 'cv1'))
+  })
 })

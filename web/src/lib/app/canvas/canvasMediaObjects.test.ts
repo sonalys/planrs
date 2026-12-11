@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasBlockValue } from '@/lib/models/canvas/canvasBlock'
-import { documentId } from '@/lib/models/ids'
+import { canvasObjectId, documentId } from '@/lib/models/ids'
 
 /*
  * Requirements: image objects (FR-CANVAS-179) are made from picked, pasted,
  * or dropped image files, uploaded for the page, sized from the image and
- * cascaded around the point; link objects (FR-CANVAS-180) are made empty or
- * from a pasted link, take a writer's address, and store their preview,
- * asked for with the object document, when it arrives or once back online.
+ * cascaded around the point; link objects (FR-CANVAS-180, FR-CANVAS-237) are
+ * made empty or from a pasted link, take a writer's address, and store their
+ * preview, asked for with the page document, when it arrives or once back
+ * online.
  */
 
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000a1')
-const OBJECT = documentId('0190a000-0000-7000-8000-0000000000b1')
+const OBJECT = canvasObjectId('0190a000-0000-7000-8000-0000000000b1')
 const BLOB_A = documentId('0190a000-0000-7000-8000-0000000000c1')
 const BLOB_B = documentId('0190a000-0000-7000-8000-0000000000c2')
 
@@ -147,7 +148,7 @@ function creator(answer: (index: number) => string | null = () => OBJECT) {
   const calls: Array<{ value: CanvasBlockValue; rect: unknown }> = []
   const create = vi.fn(async (value: CanvasBlockValue, rect: unknown) => {
     calls.push({ value, rect })
-    return answer(calls.length - 1) as ReturnType<typeof documentId> | null
+    return answer(calls.length - 1) as ReturnType<typeof canvasObjectId> | null
   })
   return { create, calls }
 }
@@ -342,8 +343,8 @@ describe('link objects', () => {
     expect(fake.previews).toEqual([])
   })
 
-  // FR-CANVAS-180, FR-LINK-003
-  it('makes a pasted link an object and stores its preview, asked with the object document', async () => {
+  // FR-CANVAS-180, FR-CANVAS-237, FR-LINK-003
+  it('makes a pasted link an object and stores its preview, asked with the page document', async () => {
     fake.preview = preview
     fake.objects = [
       {
@@ -360,7 +361,7 @@ describe('link objects', () => {
       link: { href: 'https://example.com/a' },
     })
     expect(fake.previews).toEqual([
-      { href: 'https://example.com/a', document: OBJECT },
+      { href: 'https://example.com/a', document: PAGE },
     ])
     expect(fake.saves).toEqual([
       {
@@ -377,7 +378,7 @@ describe('link objects', () => {
     expect(create).not.toHaveBeenCalled()
   })
 
-  // FR-CANVAS-180
+  // FR-CANVAS-180, FR-CANVAS-237
   it('keeps the field for an address that is not a link, and stores one that is', async () => {
     expect(await setCanvasLinkAddress(OBJECT, 'nonsense')).toBe(
       CANVAS_LINK_ADDRESS_ERROR,
@@ -389,11 +390,11 @@ describe('link objects', () => {
     ])
     await settle()
     expect(fake.previews).toEqual([
-      { href: 'https://example.com/', document: OBJECT },
+      { href: 'https://example.com/', document: PAGE },
     ])
   })
 
-  // FR-CANVAS-192
+  // FR-CANVAS-192, FR-CANVAS-237
   it('replaces the link and its preview with a new address, keeping the layout; the same address changes nothing', async () => {
     fake.objects = [
       {
@@ -419,7 +420,7 @@ describe('link objects', () => {
     ])
     await settle()
     expect(fake.previews).toEqual([
-      { href: 'https://example.com/b', document: OBJECT },
+      { href: 'https://example.com/b', document: PAGE },
     ])
   })
 
@@ -484,8 +485,8 @@ describe('link objects', () => {
     expect(canvasLinkAwaitingPreview(OBJECT)).toBe(true)
 
     fake.online = true
-    // Not on the server yet: the queued documents go first.
-    fake.unsynced.add(OBJECT)
+    // Page not on the server yet: the queued documents go first (FR-CANVAS-237).
+    fake.unsynced.add(PAGE)
     expect(await requestCanvasLinkPreview(OBJECT, 'https://example.com/a')).toBe(false)
     expect(fake.flushes).toBe(1)
     expect(fake.previews).toEqual([])

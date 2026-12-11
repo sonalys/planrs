@@ -52,16 +52,12 @@ describe('inserting a block object', () => {
     expect(value).toEqual({ type: 'table' })
     expect(rect).toEqual(canvasBlockRect('table', at))
     expect(init?.id).toBeTruthy()
-    expect(init?.blocks).toHaveLength(3)
-    expect(init?.blocks?.[0]).toEqual({
-      parent: 'canvas',
-      block: { id: init?.id, type: 'table' },
-    })
-    expect(init?.blocks?.[1]).toMatchObject({
+    expect(init?.blocks).toHaveLength(2)
+    expect(init?.blocks?.[0]).toMatchObject({
       parent: init?.id,
       block: { type: 'column', name: 'Name', columnType: 'string' },
     })
-    expect(init?.blocks?.[2]).toMatchObject({
+    expect(init?.blocks?.[1]).toMatchObject({
       parent: init?.id,
       block: { type: 'row' },
     })

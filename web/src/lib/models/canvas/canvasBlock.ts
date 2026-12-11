@@ -1,6 +1,10 @@
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { isColumnBlock, isRowBlock } from '@/lib/models/page/blockFields'
-import type { ColumnId, DocumentId, TableRowKey } from '@/lib/models/ids'
+import type {
+  CanvasObjectId,
+  ColumnId,
+  TableRowKey,
+} from '@/lib/models/ids'
 import type {
   CoreBlock,
   ImageBlockConfig,
@@ -9,31 +13,16 @@ import type {
 } from '@/lib/models/types'
 
 /**
- * Block objects of a canvas (FR-CANVAS-173–FR-CANVAS-190, DR-0057).
+ * Block objects of a canvas (FR-CANVAS-173–FR-CANVAS-190, DR-0057, DR-0060 stage 4).
  *
- * A block object is a canvas object (a document, DR-0029) whose `shape` is
- * `block`. Its kind and content are kept in the object document's `block`
- * property, stored as the raw JSON value below (not a typed property value),
- * replaced whole on each change, as a page block is (DR-0014). Its position,
- * size, looks, group, arrows, and links are the ordinary canvas properties.
- *
- * - `image` — the image block's config (FR-IMAGE); the blob's referrer is the
- *   page.
- * - `link` — the link block's config (FR-LINK), or null until a writer gives
- *   an address.
- * - `table` — nothing more: its columns and rows are `column` and plain `row`
- *   blocks of the page inside a `table` block that carries the object's id and
- *   lies inside the canvas block (FR-CANVAS-181, FR-TABLE-100). An object
- *   stored holding a legacy `table` config reads as this, that config unread
- *   (FR-TABLE-106).
- * - `checklist` — nothing more: its entries are entry blocks of the page
- *   inside a `checklist` block that carries the object's id and lies inside
- *   the canvas block (FR-CANVAS-182, FR-CHECK-089). An object stored naming
- *   a list document reads as this, the list unread (FR-CHECK-090).
- * - `view` — a view of one block of another page (FR-SECTION-077), or null
- *   until a source is chosen.
- * - `list`, `dict` — the value is the object's `text` property: a typed list
- *   or dictionary value of its own, or a link to one (FR-CANVAS-052).
+ * Every canvas object is a block inside the page's `canvas` block:
+ * - `checklist` block objects keep `type: 'checklist'` with canvas fields in
+ *   `map:fields` and `entry` children inside them (`FR-CANVAS-182`, `FR-CANVAS-234`).
+ * - `table` block objects keep `type: 'table'` with canvas fields in
+ *   `map:fields` and `column`/`row` children inside them (`FR-CANVAS-181`, `FR-CANVAS-234`).
+ * - Shapes, text, arrows, and non-container block objects (`image`, `link`,
+ *   `view`, `list`, `dict`) have `type: 'canvas_object'` with all fields in
+ *   `map:fields` (`FR-CANVAS-234`).
  */
 export const CANVAS_BLOCK_KINDS = [
   'image',
@@ -106,7 +95,7 @@ export type CanvasBlockValue =
   | { type: 'list' }
   | { type: 'dict' }
 
-/** The object document property that holds a block object's value. */
+/** The block field that holds a canvas block object's kind and content (`FR-CANVAS-174`, `FR-CANVAS-234`). */
 export const CANVAS_BLOCK_PROPERTY = 'block'
 
 /** FR-CANVAS-175: the height of the top bar, in canvas units. */
@@ -240,47 +229,65 @@ export function readCanvasBlock(raw: unknown): CanvasBlockValue | null {
 }
 
 /**
- * FR-CANVAS-204: the blocks that give the copy `copyId` of a checklist
- * object on the canvas block `canvasId` copies of the original's entries
- * (`entries`, read whole, in order): its checklist block first, then each
- * entry inside it with its fields, under a new id when `newId` is given.
- * Nothing when the original has no entries: the copy's checklist block is
- * written with its first entry, as a new object's is (FR-CANVAS-182).
+ * FR-CANVAS-234 (DR-0060 stage 4): the CRDT block type used for a canvas
+ * object (`checklist` and `table` block objects keep their container types so
+ * automations and checklist/table readers find them; every other object uses
+ * `canvas_object`).
+ */
+export function canvasObjectBlockType(
+  block?: CanvasBlockValue | null,
+): 'canvas_object' | 'checklist' | 'table' {
+  if (block?.type === 'checklist') return 'checklist'
+  if (block?.type === 'table') return 'table'
+  return 'canvas_object'
+}
+
+/**
+ * FR-CANVAS-234 (DR-0060 stage 4): whether a child block of a `canvas` block
+ * represents a drawn canvas object (a `canvas_object`, or a `checklist`/`table`
+ * block carrying a valid `block` canvas payload; bare unlisted checklist/table
+ * blocks without a `block` field are excluded).
+ */
+export function isCanvasObjectBlock(block: CoreBlock): boolean {
+  if (block.type === 'canvas_object') return true
+  return (
+    (block.type === 'checklist' || block.type === 'table') &&
+    readCanvasBlock(block[CANVAS_BLOCK_PROPERTY]) !== null
+  )
+}
+
+/**
+ * FR-CANVAS-204, FR-CANVAS-234: the child entry blocks that give the copied
+ * checklist object `copyId` copies of the original's `entries` (read whole, in
+ * order), under a new id when `newId` is given. The `checklist` object block
+ * itself is added by the caller as the canvas object block.
  */
 export function canvasChecklistCopy(
   entries: readonly CoreBlock[],
   copyId: string,
-  canvasId: string,
   newId?: () => string,
   labelOf?: (entryId: string) => string | undefined,
 ): NewPageBlock[] {
   if (entries.length === 0) return []
-  return [
-    { block: { id: copyId, type: 'checklist' }, parent: canvasId },
-    ...entries.map(({ parent: _parent, ...whole }) => {
-      const label = whole.type === 'entry' ? labelOf?.(whole.id) : undefined
-      return {
-        block: newId ? { ...whole, id: newId() } : whole,
-        parent: copyId,
-        ...(label === undefined ? {} : { label }),
-      }
-    }),
-  ]
+  return entries.map(({ parent: _parent, ...whole }) => {
+    const label = whole.type === 'entry' ? labelOf?.(whole.id) : undefined
+    return {
+      block: newId ? { ...whole, id: newId() } : whole,
+      parent: copyId,
+      ...(label === undefined ? {} : { label }),
+    }
+  })
 }
 
 /**
- * FR-CANVAS-220 (DR-0060 stage 3): the blocks that give the copy `copyId` of a
- * table object on the canvas block `canvasId` copies of the original's `column`
- * and `row` blocks (`blocks`, read whole, in order): its `table` block first,
- * then each `column` and `row` inside it with its fields and order. When
- * `newIds` is given (duplicating or pasting onto an existing page), columns
- * and rows get fresh ids and row cell keys are remapped to the copied column
- * ids so editing one table never affects the other.
+ * FR-CANVAS-220, FR-CANVAS-234 (DR-0060 stages 3–4): the child `column` and
+ * `row` blocks that give the copied table object `copyId` copies of the
+ * original's table children (`blocks`, read whole, in order). The `table`
+ * object block itself is added by the caller as the canvas object block.
  */
 export function canvasTableCopy(
   blocks: readonly CoreBlock[],
   copyId: string,
-  canvasId: string,
   newIds?: {
     column: () => ColumnId
     row: () => TableRowKey
@@ -296,15 +303,16 @@ export function canvasTableCopy(
       if (isColumnBlock(block)) columnMap.set(block.id, newIds.column())
     }
   }
-  const copied: NewPageBlock[] = [
-    { block: { id: copyId, type: 'table' }, parent: canvasId },
-  ]
+  const copied: NewPageBlock[] = []
   for (const block of tableBlocks) {
     if (isColumnBlock(block)) {
       const { parent: _parent, ...whole } = block
       copied.push({
         block: newIds
-          ? { ...structuredClone(whole), id: columnMap.get(block.id) ?? newIds.column() }
+          ? {
+              ...structuredClone(whole),
+              id: columnMap.get(block.id) ?? newIds.column(),
+            }
           : structuredClone(whole),
         parent: copyId,
       })
@@ -349,10 +357,10 @@ export type CreateCanvasBlock = (
   rect: { x: number; y: number; width: number; height: number },
   init?: {
     text?: unknown
-    id?: DocumentId
+    id?: CanvasObjectId
     blocks?: readonly NewPageBlock[]
   },
-) => Promise<DocumentId | null>
+) => Promise<CanvasObjectId | null>
 
 /**
  * What a block object's content is drawn with (FR-CANVAS-175): the object,
@@ -362,7 +370,7 @@ export type CreateCanvasBlock = (
 export interface CanvasEmbedContext {
   /** The canvas block's id in the page. */
   sectionId: string
-  objectId: DocumentId
+  objectId: CanvasObjectId
   block: CanvasBlockValue
   /** The object's `text`: its title, or for `list`/`dict` a plain reading. */
   text: string

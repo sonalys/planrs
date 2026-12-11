@@ -18,7 +18,10 @@
   import { registerClipboardOwner } from '@/lib/editor/clipboardCommands'
   import { createPageBlockCaretNav } from '@/lib/editor/pageBlockCaretNav'
   import { createPageBlockClipboard } from '@/lib/editor/pageBlockClipboard'
-  import type { PageClipboardBlock } from '@/lib/editor/pageClipboard'
+  import type {
+    CanvasClipboardConfig,
+    PageClipboardBlock,
+  } from '@/lib/editor/pageClipboard'
   import { createPageFileDrop } from '@/lib/editor/pageFileDrop'
   import {
     createPageSelectionBridge,
@@ -101,6 +104,7 @@
     arrangeSelection: string[]
     checklistItemsFor: (sectionId: string) => ChecklistProps['items']
     tableConfigFor?: (sectionId: string) => TableSectionConfig
+    canvasConfigFor?: (sectionId: string) => CanvasClipboardConfig
     checklistDraft: ChecklistProps['draft']
     checklistDraftIndent: (direction: -1 | 1) => void
     checklistSupported: ChecklistProps['supported']
@@ -409,6 +413,7 @@
     arrangeSelection,
     checklistItemsFor,
     tableConfigFor = () => EMPTY_TABLE_CONFIG,
+    canvasConfigFor = () => ({ objects: [] }),
     checklistDraft,
     checklistDraftIndent,
     checklistSupported,
@@ -593,6 +598,7 @@
     getPageSections: () => pageSections,
     getFlowSelectionHandles: () => flowSelectionHandles,
     tableConfigFor: (sectionId) => tableConfigFor(sectionId),
+    canvasConfigFor: (sectionId) => canvasConfigFor(sectionId),
     resolveView: (view) => resolveView(view),
     blobUrl: (id) => blobUrl(id),
     getReadQueuedImage: () => readQueuedImage,

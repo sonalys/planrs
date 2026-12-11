@@ -11,6 +11,7 @@ import {
 import {
   addPageBlocks,
   insertPageBlock,
+  insertPageBlocks,
   movePageBlock,
   movePageBlocksAfter,
   PAGE_STRUCTURE_ORIGIN,
@@ -859,5 +860,118 @@ describe('table column and row blocks written through the JavaScript replica', (
     )
     expect(readLabelRichText(wasm, 'e1')).toBeUndefined()
     expect(pageBlockRoots(doc).fields.has('e1|checked')).toBe(false)
+  })
+
+  // FR-COLLAB-085, FR-COLLAB-086, FR-COLLAB-087: JS pageBlocks routes canvas
+  // height, canvas_object fields, and canvas-hosted checklist/table fields
+  // through map:fields identically to the Rust core and drops them on retype.
+  it('routes canvas height, canvas_object fields, and canvas-hosted checklist/table fields through map:fields', () => {
+    const { doc, wasm, write } = page([{ id: 'cv1', type: 'canvas', height: 520 }])
+    const roots = pageBlockRoots(doc)
+    expect(roots.blocks.get('cv1')).toEqual({ id: 'cv1', type: 'canvas' })
+    expect(roots.fields.get('cv1|height')).toBe(520)
+    expect(shownPageBlocks(doc)).toEqual([{ id: 'cv1', type: 'canvas', height: 520 }])
+    expect(readBlock(wasm, 'cv1')).toEqual({ id: 'cv1', type: 'canvas', height: 520 })
+
+    write((r) =>
+      addPageBlocks(r, [
+        {
+          parent: 'cv1',
+          block: {
+            id: 'obj1',
+            type: 'canvas_object',
+            shape: { type: 'string', value: 'rectangle' },
+            x: { type: 'float', value: 40 },
+          },
+        },
+        {
+          parent: 'cv1',
+          block: {
+            id: 'cl1',
+            type: 'checklist',
+            shape: { type: 'string', value: 'block' },
+            x: { type: 'float', value: 120 },
+            block: { type: 'checklist' },
+          },
+        },
+        {
+          parent: 'cv1',
+          block: {
+            id: 'tb1',
+            type: 'table',
+            shape: { type: 'string', value: 'block' },
+            y: { type: 'float', value: 200 },
+            block: { type: 'table' },
+          },
+        },
+      ]),
+    )
+
+    expect(roots.blocks.get('obj1')).toEqual({ id: 'obj1', type: 'canvas_object' })
+    expect(roots.fields.get('obj1|x')).toEqual({ type: 'float', value: 40 })
+    expect(roots.blocks.get('cl1')).toEqual({ id: 'cl1', type: 'checklist' })
+    expect(roots.fields.get('cl1|x')).toEqual({ type: 'float', value: 120 })
+    expect(roots.blocks.get('tb1')).toEqual({ id: 'tb1', type: 'table' })
+    expect(roots.fields.get('tb1|y')).toEqual({ type: 'float', value: 200 })
+    expect(readBlock(wasm, 'obj1')).toEqual({
+      id: 'obj1',
+      type: 'canvas_object',
+      shape: { type: 'string', value: 'rectangle' },
+      x: { type: 'float', value: 40 },
+      parent: 'cv1',
+    })
+    expect(readBlock(wasm, 'cl1')).toEqual({
+      id: 'cl1',
+      type: 'checklist',
+      shape: { type: 'string', value: 'block' },
+      x: { type: 'float', value: 120 },
+      block: { type: 'checklist' },
+      parent: 'cv1',
+    })
+    expect(readBlock(wasm, 'tb1')).toEqual({
+      id: 'tb1',
+      type: 'table',
+      shape: { type: 'string', value: 'block' },
+      y: { type: 'float', value: 200 },
+      block: { type: 'table' },
+      parent: 'cv1',
+    })
+
+    // Retyping drops routed fields.
+    write((r) =>
+      addPageBlocks(r, [
+        { parent: 'cv1', block: { id: 'obj1', type: 'text', value: 'gone' } },
+        { parent: 'cv1', block: { id: 'cl1', type: 'text', value: 'gone' } },
+      ]),
+    )
+    expect(roots.fields.has('obj1|x')).toBe(false)
+    expect(roots.fields.has('cl1|x')).toBe(false)
+
+    // setPageBlock / insertPageBlocks / setPageBlocks strip `parent` on
+    // `canvas_object` and route `entry.label` solely into `text:labels`.
+    write((r) =>
+      insertPageBlocks(
+        r,
+        [
+          {
+            id: 'top-obj',
+            type: 'canvas_object',
+            parent: 'cv1',
+            label: 'old',
+            x: { type: 'float', value: 12 },
+          },
+        ],
+        0,
+      ),
+    )
+    expect(roots.fields.has('top-obj|parent')).toBe(false)
+    expect(roots.fields.get('top-obj|x')).toEqual({ type: 'float', value: 12 })
+
+    write((r) => setPageBlock(r, { id: 'top-obj', type: 'entry', label: 'Task' }))
+    expect(roots.fields.has('top-obj|label')).toBe(false)
+    expect(roots.fields.has('top-obj|x')).toBe(false)
+    expect(readLabelRichText(wasm, 'top-obj')).toBe(
+      '<rich-text v="1"><p>Task</p></rich-text>',
+    )
   })
 })

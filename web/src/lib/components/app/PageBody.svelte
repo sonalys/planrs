@@ -31,6 +31,7 @@
   import { authState } from '@/lib/app/core/auth.svelte'
   import { blockChecklistItems } from '@/lib/app/page/blockChecklists.svelte'
   import { blockTableConfig } from '@/lib/app/page/blockTables.svelte'
+  import { canvasClipboardConfig } from '@/lib/app/canvas/canvas.svelte'
   import {
     backspaceEmptyChecklistEntry,
     checklistEntriesState,
@@ -236,6 +237,7 @@
   pageReorderMode={arrangeState.pageReorderMode}
   checklistItemsFor={blockChecklistItems}
   tableConfigFor={blockTableConfig}
+  canvasConfigFor={canvasClipboardConfig}
   checklistDraft={checklistEntriesState.checklistDraft}
   checklistDraftIndent={indentChecklistDraft}
   checklistSupported={checklistItemsState.checklistSupported}

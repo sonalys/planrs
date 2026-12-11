@@ -14,14 +14,13 @@ import {
   checklistEntryAnnotation,
   checklistEntryItems,
 } from '@/lib/models/page/checklistView'
-import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
+import type { DocumentId } from '@/lib/models/ids'
 import type {
   CoreBlock,
   PageSectionEntry,
   ReferenceAnnotation,
 } from '@/lib/models/types'
 import { canvasSectionEntry } from '@/lib/app/canvas/canvasSections.svelte'
-import { documentSummary } from '@/lib/app/core/documents.svelte'
 import {
   type PageBlocksWrite,
   pageDocumentState,
@@ -29,7 +28,6 @@ import {
 } from './pageDocument.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
-import { tableDataState } from './tableData.svelte'
 import { viewSourceBlock, viewSourceBlocksInside } from './viewSources.svelte'
 
 /*
@@ -51,9 +49,8 @@ interface EntryChecklistSource {
   /** A view of another page's checklist, read-only (FR-CHECK-046). */
   view: boolean
   /**
-   * FR-CANVAS-182: for a checklist object of a canvas of the open page, the
-   * canvas block its checklist block lies inside. That block is written
-   * with the object's first entry (FR-CANVAS-205).
+   * FR-CANVAS-182, FR-CANVAS-234: for a checklist object of a canvas of the
+   * open page, the canvas block its `checklist` block lies inside.
    */
   container: string | null
 }
@@ -77,12 +74,6 @@ function entryChecklistSource(
     const pageId = routingState.selectedId
     if (!pageId) return null
     if (canvas) {
-      // FR-CANVAS-206: an object of another page that this canvas links is
-      // read from that page, read only, as a view reads it.
-      const linked = linkedChecklistPage(section.id)
-      if (linked) {
-        return { pageId: linked, blockId: section.id, view: true, container: null }
-      }
       return {
         pageId,
         blockId: section.id,
@@ -106,24 +97,6 @@ function entryChecklistSource(
     }
   }
   return null
-}
-
-/**
- * FR-CANVAS-206: the page a checklist object listed by a canvas of the open
- * page belongs to, when that is another page: an object the canvas links
- * (one a pasted canvas shares with the page it came from) rather than one
- * made for it. Null for an object of this page, or one whose page is not
- * known yet.
- */
-export function linkedChecklistPage(objectId: string): DocumentId | null {
-  const selected = routingState.selectedId
-  if (!selected) return null
-  const id = objectId as DocumentId
-  const parent =
-    documentSummary(id)?.properties.parent ??
-    tableDataState.tableDocValues[id]?.parent
-  const page = typeof parent === 'string' ? tryDocumentId(parent) : null
-  return page !== null && page !== selected ? page : null
 }
 
 /** The entries of `source`, in order, each read whole. */
@@ -436,24 +409,19 @@ function writeEntryChecklist(
         ...(label === undefined ? {} : { label }),
       })
     }
-    // FR-CANVAS-182, FR-CANVAS-205: a canvas checklist object's checklist
-    // block is written with its first entry, under the object's id, so two
-    // first entries written at once make one block, which merges.
+    // FR-CANVAS-182, FR-CANVAS-207, FR-CANVAS-234: under DR-0060 stage 4, a
+    // canvas checklist object's `checklist` block is created with the object
+    // itself. If its canvas or checklist block was removed meanwhile, refuse
+    // instead of recreating a bare invisible container block.
     if (
       adds.length > 0 &&
       container !== null &&
       readBlock(document, parent) === null
     ) {
-      // FR-CANVAS-207: the canvas is gone from the page (removed meanwhile):
-      // the entry is refused, and its writer told, instead of dropped.
       if (readBlock(document, container) === null) {
         throw new Error('The canvas of this checklist is no longer on the page')
       }
-      adds.unshift({
-        block: { id: parent, type: 'checklist' },
-        parent: container,
-        before: null,
-      })
+      throw new Error('This checklist is no longer on the canvas')
     }
     if (adds.length > 0) made(document.addBlocks(JSON.stringify(adds)))
     for (const entry of shown) {
