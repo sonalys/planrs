@@ -712,48 +712,91 @@ export function createChecklistDomPool(
   }
 
   function handleChecklistKeydown(event: KeyboardEvent): void {
-    if (
-      event.key !== 'Tab' ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey
-    ) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+      return
+    }
+    const isTab =
+      event.key === 'Tab' &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    const isAltIndent =
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    if (!isTab && !isAltIndent) {
       return
     }
     const target = event.target
     if (!(target instanceof Element)) return
+    // Do not intercept keys inside inline pickers or popups mounted inside a row.
+    if (
+      target.closest(
+        '[role="dialog"], [role="menu"], [role="listbox"], .mention-picker, .reference-picker',
+      ) !== null
+    ) {
+      return
+    }
     const row = target.closest('.check-row')
     if (!row) return
+    if (
+      isAltIndent &&
+      row.querySelector('.mention-picker, .reference-picker') !== null
+    ) {
+      return
+    }
+    const direction: -1 | 1 = isTab
+      ? event.shiftKey
+        ? -1
+        : 1
+      : event.key === 'ArrowRight'
+        ? 1
+        : -1
     const { items, draft } = latest
     if (row.classList.contains('checklist-draft')) {
-      if (!draft) return
-      const direction: -1 | 1 = event.shiftKey ? -1 : 1
+      if (!draft || !latest.canWriteSource || !latest.reorderable) return
       const previousIndex = draftAfterIndex(items, draft)
       const previous = previousIndex >= 0 ? items[previousIndex] : items.at(-1)
       const max = Math.min(
         (previous?.indent ?? -1) + 1,
         MAX_CHECKLIST_INDENT,
       )
+      if (isAltIndent) {
+        // FR-CHECK-103: suppress browser history Back/Forward even at indent limits.
+        event.preventDefault()
+        event.stopPropagation()
+      }
       if (direction > 0 ? draft.indent >= max : draft.indent <= 0) return
-      event.preventDefault()
-      event.stopPropagation()
+      if (!isAltIndent) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
       host.onDraftIndent(direction)
       return
     }
     // FR-CHECK-036: Tab indents from the label only. On the checkbox or a row
     // button it is plain focus navigation, so walking the list with Tab does
-    // not restructure it.
-    if (!target.closest('.check-row .rich-text-editor')) return
+    // not restructure it. FR-CHECK-103: Alt+ArrowLeft/Right has no focus
+    // navigation role and works from anywhere on a writable entry row.
+    if (isTab && !target.closest('.check-row .rich-text-editor')) return
+    if (!latest.reorderable) return
     const key = row.getAttribute('data-checklist-key')
     const itemIndex = key ? items.findIndex((entry) => entry.key === key) : -1
     const item = itemIndex >= 0 ? items[itemIndex] : null
-    if (!item || !itemEditable(item)) return
+    if (!item || item.foreign || !itemEditable(item)) return
+    if (isAltIndent) {
+      // FR-CHECK-103: suppress browser history Back/Forward even at indent 0 or max depth.
+      event.preventDefault()
+      event.stopPropagation()
+    }
     const indentOf = (entry: ChecklistItemState): number =>
       pendingIndents.get(entry.key) ?? entry.indent
     const currentIndent = indentOf(item)
-    const direction: -1 | 1 = event.shiftKey ? -1 : 1
-    // Compute subtree end using effective indents so rapid Tab / Shift+Tab
-    // updates the row and its descendants consistently before `items` flushes.
+    // Compute subtree end using effective indents so rapid Tab / Shift+Tab /
+    // Alt+Arrow presses update the row and its descendants consistently before
+    // `items` flushes.
     let subtreeEnd = itemIndex + 1
     let deepest = currentIndent
     for (let at = itemIndex + 1; at < items.length; at += 1) {
@@ -784,8 +827,10 @@ export function createChecklistDomPool(
         return
       }
     }
-    event.preventDefault()
-    event.stopPropagation()
+    if (!isAltIndent) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
     for (let at = itemIndex; at < subtreeEnd; at += 1) {
       const entry = items[at]
       if (!entry || entry.foreign) continue

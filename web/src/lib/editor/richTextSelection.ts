@@ -90,6 +90,12 @@ export interface FileDragPoint {
   over: 'text' | 'block' | 'preview'
 }
 
+export interface MovePageBlocksResult {
+  status: 'moved' | 'clamped' | 'unavailable'
+  ids: string[]
+  recorded: boolean
+}
+
 export interface RichTextSelectionHandle {
   readonly dom: HTMLElement
   /** Serialize the part of `range` inside this editor, or null when none. */
@@ -159,4 +165,15 @@ export interface RichTextSelectionHandle {
    * when this editor cannot, or the block is gone.
    */
   showBlockAsLink?: (id: string, href: string) => boolean
+  /**
+   * Page editor only (FR-SECTION-153): move the contiguous page blocks `ids`
+   * (or the block(s) currently covered by the editor's caret/selection when
+   * `ids` is null) one position up (`-1`) or down (`1`), updating both
+   * `text:body` and `list:display-order` as one undo step when bound to a page
+   * document (DR-0026).
+   */
+  movePageBlocks?: (
+    ids: readonly string[] | null,
+    direction: -1 | 1,
+  ) => MovePageBlocksResult
 }

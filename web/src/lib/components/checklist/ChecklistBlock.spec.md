@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-12-09)
+Status: implemented (2026-12-11)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -8,7 +8,7 @@ Scope: reading, selecting, copying, cutting, and pasting checklist entry labels;
 adding, ticking, relabelling, indenting, reordering, and removing entries, and
 how changes made at once by several people merge.
 
-Implemented by: `ChecklistBlock.svelte` (`checklistDomPool.ts` for DOM slot pooling, row lifecycle, placeholders, and Tab indentation; `checklistSelectionClipboard.ts` for the selection bridge, range intersection, and checklist copy/cut/paste; `web/src/lib/utils/reconcileChildren.ts`),
+Implemented by: `ChecklistBlock.svelte` (`checklistDomPool.ts` for DOM slot pooling, row lifecycle, placeholders, and Tab / Alt+ArrowLeft / Alt+ArrowRight indentation; `checklistSelectionClipboard.ts` for the selection bridge, range intersection, and checklist copy/cut/paste; `web/src/lib/utils/reconcileChildren.ts`),
 the selection handle exposed by
 `RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, the
 checklist paste handler in `web/src/lib/app/page/checklistPaste.ts`,
@@ -288,6 +288,18 @@ remain references.
 - **FR-CHECK-019** When a user presses Tab or Shift+Tab while editing a new
   checklist entry, the system shall adjust that draft's level within the same
   limits, and the committed entry shall keep the chosen level.
+- **FR-CHECK-103** When a writer presses `Alt+ArrowRight` on a writable
+  checklist row or new-entry draft (without `Shift`, `Control`, or `Meta`),
+  the system shall indent that entry and its indented descendants one level
+  deeper under the preceding entry within the same depth limits as `Tab`
+  (`FR-CHECK-017`, `FR-CHECK-019`, `FR-CHECK-094`), and `Alt+ArrowLeft` shall
+  outdent them one level out; both shortcuts shall work from anywhere on a
+  writable entry row (label editor, checkbox, row, or row action), shall
+  prevent browser default navigation even at the minimum or maximum indent
+  boundary, shall leave foreign placeholder rows (`FR-CHECK-074`) and
+  read-only checklists or checklist views (`FR-CHECK-046`) unchanged, and
+  shall record each committed indent change as one undoable step of the page's
+  history (`FR-CHECK-069`).
 - **FR-CHECK-020** A checklist view shall render the mirrored entries (the
   entries of the list document the viewed checklist names, or the entry
   blocks inside the viewed checklist block, read from its page as
@@ -1157,3 +1169,12 @@ A checklist stored in a list document before is reset, not converted
   ArrowLeft, and before the view from the first entry; and walks a checklist
   view and a checklist with the same keys and asserts the same places
   (`FR-SECTION-139`, `readOnlyCaret.ts`).
+- `FR-CHECK-103` — `ChecklistBlock.test.ts` dispatches `Alt+ArrowRight` and
+  `Alt+ArrowLeft` from a focused label, checkbox, row button, draft row,
+  rapid consecutive presses, clamped boundaries (verifying `defaultPrevented`
+  so browser history navigation is suppressed), foreign placeholder rows,
+  read-only items, and non-reorderable views (`checklistDomPool.ts`);
+  `ChecklistBlock.focus.browser.test.ts` verifies `Alt+ArrowRight` /
+  `Alt+ArrowLeft` indent/outdent in a real browser while keeping focus and
+  suppressing default navigation; verified in the running app with page undo
+  and redo (`Ctrl+Z` / `Ctrl+Shift+Z`).

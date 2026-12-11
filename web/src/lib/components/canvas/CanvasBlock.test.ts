@@ -2514,6 +2514,53 @@ describe('CanvasBlock', () => {
     expect(root.hasAttribute('data-canvas-entered')).toBe(false)
   })
 
+  // FR-SECTION-153, FR-SECTION-154
+  it('leaves Alt+ArrowUp/Down unhandled on outer and entered canvases without exiting, panning, or nudging', async () => {
+    const { container, surface, pointer, onexit, onchange } = setup()
+    const root = container.querySelector('.canvas-root') as HTMLElement
+    const world = container.querySelector('.canvas-world') as HTMLElement
+
+    // Outer block-focused state: Alt+ArrowUp/Down does not call onexit or preventDefault.
+    surface.focus()
+    expect(root.hasAttribute('data-canvas-entered')).toBe(false)
+    const outerUp = new KeyboardEvent('keydown', {
+      key: 'ArrowUp',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    surface.dispatchEvent(outerUp)
+    expect(outerUp.defaultPrevented).toBe(false)
+    expect(onexit).not.toHaveBeenCalled()
+
+    // Entered canvas with pan active: Alt+ArrowDown does not pan.
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(root.hasAttribute('data-canvas-entered')).toBe(true)
+    const beforeTransform = world.style.transform
+    const enteredDown = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    surface.dispatchEvent(enteredDown)
+    expect(enteredDown.defaultPrevented).toBe(false)
+    expect(world.style.transform).toBe(beforeTransform)
+
+    // Selected shape: Alt+ArrowUp does not nudge the shape.
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    const nudgeUp = new KeyboardEvent('keydown', {
+      key: 'ArrowUp',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    surface.dispatchEvent(nudgeUp)
+    expect(nudgeUp.defaultPrevented).toBe(false)
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
   // FR-CANVAS-038
   it('selects everything with Ctrl+A', async () => {
     const { surface, selectedIds } = setup()

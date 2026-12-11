@@ -14,6 +14,9 @@ import type { ArrowAxis } from './pageSectionFocus'
 /** Attribute on the read-only field that shows the caret. */
 const READ_ONLY_CARET_ATTRIBUTE = 'data-read-only-caret'
 
+/** Dispatched on the caret host root when a block moves without scrolling. */
+export const READ_ONLY_CARET_REFRESH_EVENT = 'planrs-refresh-read-only-caret'
+
 const CARET_WIDTH = 2
 
 interface Step {
@@ -206,12 +209,14 @@ export function installReadOnlyCaret(root: HTMLElement): () => void {
   document.addEventListener('focusin', schedule)
   document.addEventListener('focusout', schedule)
   document.addEventListener('scroll', schedule, { capture: true, passive: true })
+  root.addEventListener(READ_ONLY_CARET_REFRESH_EVENT, schedule)
   return () => {
     if (frame) cancelAnimationFrame(frame)
     document.removeEventListener('selectionchange', schedule)
     document.removeEventListener('focusin', schedule)
     document.removeEventListener('focusout', schedule)
     document.removeEventListener('scroll', schedule, { capture: true })
+    root.removeEventListener(READ_ONLY_CARET_REFRESH_EVENT, schedule)
     erase()
   }
 }

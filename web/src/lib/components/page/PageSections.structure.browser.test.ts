@@ -1,4 +1,5 @@
 import { render, waitFor } from '@testing-library/svelte'
+import { createRawSnippet } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
@@ -79,6 +80,8 @@ const image = sectionId('16')
 // The blocks of the source page the two views show.
 const sourceChecklist = sectionId('a1')
 const sourceTable = sectionId('a2')
+const sourceText = sectionId('a3')
+const textView = sectionId('25')
 
 function allFeatures(): PageSectionEntry[] {
   const text = (suffix: string, value: string): PageSectionEntry => ({
@@ -910,5 +913,633 @@ describe('PageSections clipboard commands', () => {
     // The page does not catch it: this browser delivers paste events.
     expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull()
     expect(structure(container)).toEqual(before)
+  })
+})
+
+describe('PageSections Alt+ArrowUp/Down block movement', () => {
+  const undo = () => userEvent.keyboard('{Control>}z{/Control}')
+  const redo = () => userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')
+
+  function blockIds(container: HTMLElement): string[] {
+    return [...flowEditor(container).children].map((node) => {
+      if (node instanceof HTMLElement && node.dataset.sectionWidgetFrame) {
+        return node.dataset.sectionWidgetFrame
+      }
+      return (
+        node.querySelector<HTMLElement>('[data-page-section]')?.dataset
+          .pageSection ??
+        (node instanceof HTMLElement ? node.dataset.pageSection : undefined) ??
+        ''
+      )
+    })
+  }
+
+  function compactPage(): PageSectionEntry[] {
+    return [
+      { id: sectionId('21'), type: 'heading', level: 2, value: 'Alpha heading' },
+      { id: sectionId('22'), type: 'text', value: '<p>Beta paragraph text</p>' },
+      { id: localChecklist, type: 'checklist' },
+      { id: localTable, type: 'table' },
+      {
+        id: checklistView,
+        type: 'view',
+        view: { $ref: SOURCE, block: sourceChecklist },
+      },
+      {
+        id: textView,
+        type: 'view',
+        view: { $ref: SOURCE, block: sourceText },
+      },
+      { id: sectionId('26'), type: 'canvas' },
+      {
+        id: sectionId('27'),
+        type: 'link',
+        link: {
+          href: 'https://example.com/guide',
+          preview: { title: 'Guide' },
+        },
+      },
+      { id: image, type: 'image', image: { ...IMAGE } },
+    ]
+  }
+
+  function mountCompact(options?: {
+    pageCanWrite?: boolean
+    onBlocks?: (sections: PageSectionEntry[]) => void
+  }): HTMLElement {
+    const { container } = render(PageStructureHarness, {
+      sections: compactPage(),
+      lists: {
+        [SOURCE_LIST]: items(SOURCE, [
+          ['View checklist entry one', false],
+          ['View checklist entry two', true],
+        ]),
+        [localChecklist]: items(localChecklist, [
+          ['Local checklist entry one', false],
+          ['Local checklist entry two', true],
+        ]),
+      },
+      tableConfigs: { [localTable]: tableConfig(2) },
+      viewSources: {
+        [SOURCE]: [
+          {
+            id: sourceChecklist,
+            type: 'checklist',
+            checklist: { $ref: SOURCE_LIST },
+          },
+          {
+            id: sourceText,
+            type: 'text',
+            value: '<p>Viewed paragraph text</p>',
+          },
+        ],
+      },
+      realCanvas: true,
+      tableCellSnippet: createRawSnippet(() => ({
+        render: () =>
+          '<button type="button" data-table-cell="row:col">Cell</button>',
+      })) as never,
+      pageCanWrite: options?.pageCanWrite ?? true,
+      onBlocks: options?.onBlocks,
+    })
+    return container
+  }
+
+  async function waitCompact(container: HTMLElement): Promise<string[]> {
+    return waitFor(
+      () => {
+        const ids = blockIds(container)
+        expect(ids).toEqual([
+          sectionId('21'),
+          sectionId('22'),
+          localChecklist,
+          localTable,
+          checklistView,
+          textView,
+          sectionId('26'),
+          sectionId('27'),
+          image,
+        ])
+        expect(
+          container.querySelectorAll('.checklist-block .check-row').length,
+        ).toBe(4)
+        expect(
+          container.querySelector(
+            `[data-page-section="${textView}"] .view-text-content .rich-text-content`,
+          ),
+        ).not.toBeNull()
+        expect(
+          container.querySelector('.canvas-block .canvas-surface'),
+        ).not.toBeNull()
+        expect(container.querySelector('.image-block-focus')).not.toBeNull()
+        return ids
+      },
+      { timeout: 5000 },
+    )
+  }
+
+  // FR-SECTION-153
+  it('moves text and heading blocks across adjacent and opaque blocks, keeps caret offset, clamps at edges, and undoes/redoes in one step', async () => {
+    // Mirror the live app's always-open top-layer NoticeStack manual popover:
+    // it must never suspend Alt+ArrowUp/Down block movement.
+    const noticeStack = document.createElement('section')
+    noticeStack.className = 'notice-stack'
+    noticeStack.setAttribute('popover', 'manual')
+    document.body.append(noticeStack)
+    noticeStack.showPopover?.()
+    try {
+      let latestOrder: string[] = []
+      const container = mountCompact({
+        onBlocks: (sections) => {
+          latestOrder = sections.map((entry) => entry.id)
+        },
+      })
+      const initial = await waitCompact(container)
+
+      // Click inside "Beta paragraph text" and place caret after "Beta".
+      const paragraph = flowEditor(container).querySelector<HTMLElement>(
+        `[data-page-section="${sectionId('22')}"] p`,
+      )
+      const textNode = paragraph?.firstChild
+      if (!paragraph || !textNode) throw new Error('paragraph missing')
+      await userEvent.click(paragraph)
+      window.getSelection()?.collapse(textNode, 4)
+      document.dispatchEvent(new Event('selectionchange'))
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+
+      // Move Beta up above Alpha heading.
+      await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+      const betaFirst = [sectionId('22'), sectionId('21'), ...initial.slice(2)]
+      await waitFor(() => {
+        expect(blockIds(container)).toEqual(betaFirst)
+        expect(latestOrder).toEqual(betaFirst)
+      })
+      expect(document.activeElement).toBe(flowEditor(container))
+      expect(window.getSelection()?.anchorOffset).toBe(4)
+
+      // Clamping at the top edge prevents default, changes nothing, and pushes no undo step.
+      const topEvent = new KeyboardEvent('keydown', {
+        key: 'ArrowUp',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      flowEditor(container).dispatchEvent(topEvent)
+      expect(topEvent.defaultPrevented).toBe(true)
+      expect(blockIds(container)).toEqual(betaFirst)
+
+      // Move Beta down twice: past Alpha heading and across the local checklist widget.
+      await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+      await waitFor(() => expect(blockIds(container)).toEqual(initial))
+      await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+      const betaPastChecklist = [
+        sectionId('21'),
+        localChecklist,
+        sectionId('22'),
+        ...initial.slice(3),
+      ]
+      await waitFor(() => {
+        expect(blockIds(container)).toEqual(betaPastChecklist)
+        expect(latestOrder).toEqual(betaPastChecklist)
+      })
+      expect(document.activeElement).toBe(flowEditor(container))
+      expect(window.getSelection()?.anchorOffset).toBe(4)
+
+      // Single-step undo walks back through each move (clamped press added no step).
+      await undo()
+      await waitFor(() => expect(blockIds(container)).toEqual(initial))
+      await undo()
+      await waitFor(() => expect(blockIds(container)).toEqual(betaFirst))
+      await undo()
+      await waitFor(() => expect(blockIds(container)).toEqual(initial))
+
+      // Redo replays the first move cleanly.
+      await redo()
+      await waitFor(() => {
+        expect(blockIds(container)).toEqual(betaFirst)
+        expect(latestOrder).toEqual(betaFirst)
+      })
+    } finally {
+      noticeStack.remove()
+    }
+  })
+
+  // FR-SECTION-153
+  it('moves a contiguous multi-block selection as one unit and undoes it in one step', async () => {
+    let latestOrder: string[] = []
+    const container = mountCompact({
+      onBlocks: (sections) => {
+        latestOrder = sections.map((entry) => entry.id)
+      },
+    })
+    const initial = await waitCompact(container)
+
+    const heading = flowEditor(container).querySelector<HTMLElement>(
+      `[data-page-section="${sectionId('21')}"] h2`,
+    )
+    const paragraph = flowEditor(container).querySelector<HTMLElement>(
+      `[data-page-section="${sectionId('22')}"] p`,
+    )
+    if (!heading?.firstChild || !paragraph?.firstChild) {
+      throw new Error('text nodes missing')
+    }
+    await userEvent.click(heading)
+    const range = document.createRange()
+    range.setStart(heading.firstChild, 1)
+    range.setEnd(paragraph.firstChild, 4)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    const movedGroup = [
+      localChecklist,
+      sectionId('21'),
+      sectionId('22'),
+      ...initial.slice(3),
+    ]
+    await waitFor(() => {
+      expect(blockIds(container)).toEqual(movedGroup)
+      expect(latestOrder).toEqual(movedGroup)
+    })
+    // Selection range stays anchored across both moved blocks.
+    expect(window.getSelection()?.toString()).toContain('lpha heading')
+    expect(window.getSelection()?.toString()).toContain('Beta')
+
+    await undo()
+    await waitFor(() => {
+      expect(blockIds(container)).toEqual(initial)
+      expect(latestOrder).toEqual(initial)
+    })
+  })
+
+  // FR-SECTION-153, FR-SECTION-154
+  it('moves opaque blocks (image, block caret, checklist chrome, view, outer canvas, link) and keeps focus while excluding entered canvas', async () => {
+    let latestOrder: string[] = []
+    const container = mountCompact({
+      onBlocks: (sections) => {
+        latestOrder = sections.map((entry) => entry.id)
+      },
+    })
+    const initial = await waitCompact(container)
+    const canvasId = sectionId('26')
+    const linkId = sectionId('27')
+
+    // 1. Focused image moves up and back down, keeping focus and whole-block
+    // selection (`data-selected` present, `data-in-selection` absent) on
+    // `figure.image-block`; Alt+ArrowDown at the bottom edge clamps cleanly.
+    const imageFocus = container.querySelector<HTMLElement>('.image-block-focus')
+    if (!imageFocus) throw new Error('image focus target missing')
+    imageFocus.focus()
+    expect(document.activeElement).toBe(imageFocus)
+
+    const bottomEvent = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    imageFocus.dispatchEvent(bottomEvent)
+    expect(bottomEvent.defaultPrevented).toBe(true)
+    expect(blockIds(container)).toEqual(initial)
+
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    const imageUp = [...initial.slice(0, 7), image, linkId]
+    await waitFor(() => {
+      expect(blockIds(container)).toEqual(imageUp)
+      expect(latestOrder).toEqual(imageUp)
+    })
+    expect(document.activeElement).toBe(imageFocus)
+    const upFigure = imageFocus.closest<HTMLElement>('figure.image-block')
+    expect(upFigure?.hasAttribute('data-selected')).toBe(true)
+    expect(upFigure?.hasAttribute('data-in-selection')).toBe(false)
+
+    // Move focused image back down (NodeView remounts; focus & selection stay intact).
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    await waitFor(() => {
+      expect(blockIds(container)).toEqual(initial)
+      const nextImageFocus = container.querySelector<HTMLElement>(
+        `[data-page-section="${image}"] .image-block-focus`,
+      )
+      expect(document.activeElement).toBe(nextImageFocus)
+      const downFigure = nextImageFocus?.closest<HTMLElement>(
+        'figure.image-block',
+      )
+      expect(downFigure?.hasAttribute('data-selected')).toBe(true)
+      expect(downFigure?.hasAttribute('data-in-selection')).toBe(false)
+    })
+
+    // 2. Link block moves up above canvas and back down, keeping focus.
+    const linkFocus = container.querySelector<HTMLElement>(
+      `[data-page-section="${linkId}"] a, [data-page-section="${linkId}"] button`,
+    )
+    if (!linkFocus) throw new Error('link control missing')
+    linkFocus.focus()
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    const linkUp = [...initial.slice(0, 6), linkId, canvasId, image]
+    await waitFor(() => expect(blockIds(container)).toEqual(linkUp))
+    expect(document.activeElement).toBe(linkFocus)
+
+    // Undo/redo restores and replays an opaque block move in one step.
+    const firstParagraph = flowEditor(container).querySelector<HTMLElement>(
+      `[data-page-section="${sectionId('22')}"] p`,
+    )
+    if (!firstParagraph) throw new Error('first paragraph missing')
+    await userEvent.click(firstParagraph)
+    await undo()
+    await waitFor(() => expect(blockIds(container)).toEqual(initial))
+    await redo()
+    await waitFor(() => expect(blockIds(container)).toEqual(linkUp))
+    await undo()
+    await waitFor(() => expect(blockIds(container)).toEqual(initial))
+
+    // 3. Block-start caret on local checklist moves the checklist block down.
+    const checklistStart = container.querySelector<HTMLElement>(
+      `[data-section-widget-frame="${localChecklist}"] [data-block-start]`,
+    )
+    if (!checklistStart) throw new Error('checklist start caret missing')
+    checklistStart.focus()
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    const checklistDown = [
+      sectionId('21'),
+      sectionId('22'),
+      localTable,
+      localChecklist,
+      checklistView,
+      textView,
+      canvasId,
+      linkId,
+      image,
+    ]
+    await waitFor(() => {
+      expect(blockIds(container)).toEqual(checklistDown)
+      expect(document.activeElement).toBe(
+        container.querySelector<HTMLElement>(
+          `[data-section-widget-frame="${localChecklist}"] [data-block-start]`,
+        ),
+      )
+    })
+
+    // 4. Non-row checklist control (.checklist-add-item) moves the checklist back up.
+    const addItemButton = container.querySelector<HTMLElement>(
+      `[data-page-section="${localChecklist}"] .checklist-add-item`,
+    )
+    if (!addItemButton) throw new Error('checklist add-item button missing')
+    addItemButton.focus()
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    await waitFor(() => expect(blockIds(container)).toEqual(initial))
+    expect(document.activeElement).toBe(addItemButton)
+
+    // 5. Checklist view entry moves up and back down, preserving focus and
+    // read-only caret across the downward NodeView remount.
+    const viewEntryEditor = container.querySelector<HTMLElement>(
+      `[data-page-section="${checklistView}"] .check-row .rich-text-content`,
+    )
+    const viewEntryText = viewEntryEditor?.querySelector('p')?.firstChild
+    if (!viewEntryEditor || !viewEntryText) {
+      throw new Error('view checklist editor missing')
+    }
+    viewEntryEditor.focus()
+    window.getSelection()?.collapse(viewEntryText, 4)
+    document.dispatchEvent(new Event('selectionchange'))
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    const viewUp = [
+      sectionId('21'),
+      sectionId('22'),
+      localChecklist,
+      checklistView,
+      localTable,
+      textView,
+      canvasId,
+      linkId,
+      image,
+    ]
+    await waitFor(() => expect(blockIds(container)).toEqual(viewUp))
+    expect(document.activeElement).toBe(viewEntryEditor)
+
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    await waitFor(() => {
+      expect(blockIds(container)).toEqual(initial)
+      const nextViewEntry = container.querySelector<HTMLElement>(
+        `[data-page-section="${checklistView}"] .check-row .rich-text-content`,
+      )
+      expect(document.activeElement).toBe(nextViewEntry)
+      expect(nextViewEntry?.hasAttribute('data-read-only-caret')).toBe(true)
+    })
+
+    // 6. Viewed text block (`ViewTextContent`) moves up and back down,
+    // preserving focus and the read-only caret offset after downward remount.
+    const viewTextEditor = container.querySelector<HTMLElement>(
+      `[data-page-section="${textView}"] .view-text-content .rich-text-content`,
+    )
+    const viewTextParagraph = viewTextEditor?.querySelector('p')
+    if (!viewTextEditor || !viewTextParagraph?.firstChild) {
+      throw new Error('viewed text editor missing')
+    }
+    viewTextEditor.focus()
+    window.getSelection()?.collapse(viewTextParagraph.firstChild, 6)
+    document.dispatchEvent(new Event('selectionchange'))
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    const textViewUp = [
+      sectionId('21'),
+      sectionId('22'),
+      localChecklist,
+      localTable,
+      textView,
+      checklistView,
+      canvasId,
+      linkId,
+      image,
+    ]
+    await waitFor(() => expect(blockIds(container)).toEqual(textViewUp))
+    expect(document.activeElement).toBe(viewTextEditor)
+
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    await waitFor(() => {
+      expect(blockIds(container)).toEqual(initial)
+      const nextViewText = container.querySelector<HTMLElement>(
+        `[data-page-section="${textView}"] .view-text-content .rich-text-content`,
+      )
+      expect(document.activeElement).toBe(nextViewText)
+      expect(window.getSelection()?.focusOffset).toBe(6)
+      expect(nextViewText?.hasAttribute('data-read-only-caret')).toBe(true)
+    })
+
+    // 7. Outer-focused canvas moves up and down and stays focused;
+    // once entered, Alt+ArrowUp/Down does NOT move the canvas block.
+    const canvasRoot = container.querySelector<HTMLElement>(
+      `[data-page-section="${canvasId}"] .canvas-root`,
+    )
+    const canvasSurface = canvasRoot?.querySelector<HTMLElement>(
+      '.canvas-surface',
+    )
+    if (!canvasRoot || !canvasSurface) throw new Error('canvas missing')
+    canvasSurface.focus()
+    expect(canvasRoot.hasAttribute('data-canvas-entered')).toBe(false)
+
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    const canvasUp = [
+      sectionId('21'),
+      sectionId('22'),
+      localChecklist,
+      localTable,
+      checklistView,
+      canvasId,
+      textView,
+      linkId,
+      image,
+    ]
+    await waitFor(() => expect(blockIds(container)).toEqual(canvasUp))
+    expect(document.activeElement).toBe(canvasSurface)
+    expect(canvasRoot.hasAttribute('data-canvas-entered')).toBe(false)
+
+    // Move outer-focused canvas back down (NodeView remounts; focus stays on canvas surface).
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    await waitFor(() => {
+      expect(blockIds(container)).toEqual(initial)
+      expect(document.activeElement).toBe(
+        container.querySelector<HTMLElement>(
+          `[data-page-section="${canvasId}"] .canvas-surface`,
+        ),
+      )
+    })
+    const remountedCanvasRoot = container.querySelector<HTMLElement>(
+      `[data-page-section="${canvasId}"] .canvas-root`,
+    )
+    const remountedCanvasSurface = remountedCanvasRoot?.querySelector<HTMLElement>(
+      '.canvas-surface',
+    )
+    if (!remountedCanvasRoot || !remountedCanvasSurface) {
+      throw new Error('remounted canvas missing')
+    }
+    expect(remountedCanvasRoot.hasAttribute('data-canvas-entered')).toBe(false)
+
+    // Enter canvas: Alt+ArrowUp/Down must NOT move the page block (FR-SECTION-154).
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(remountedCanvasRoot.hasAttribute('data-canvas-entered')).toBe(true),
+    )
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    expect(blockIds(container)).toEqual(initial)
+    expect(remountedCanvasRoot.hasAttribute('data-canvas-entered')).toBe(true)
+    expect(document.activeElement).toBe(remountedCanvasSurface)
+  })
+
+  // FR-SECTION-154
+  it('does not move the enclosing page block from excluded inner controls, open panels, or a read-only page', async () => {
+    const container = mountCompact()
+    const initial = await waitCompact(container)
+
+    // Writable local checklist row: Alt+ArrowUp/Down stays inside checklist (no page block move).
+    const localRowEditor = container.querySelector<HTMLElement>(
+      `[data-page-section="${localChecklist}"] .check-row .rich-text-content`,
+    )
+    if (!localRowEditor) throw new Error('local checklist row editor missing')
+    await userEvent.click(localRowEditor)
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    expect(blockIds(container)).toEqual(initial)
+
+    // Writable local table cell: Alt+ArrowUp/Down stays inside table (no page block move).
+    const tableCell = container.querySelector<HTMLElement>(
+      `[data-page-section="${localTable}"] [data-table-cell]`,
+    )
+    if (!tableCell) throw new Error('local table cell missing')
+    tableCell.focus()
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+    expect(blockIds(container)).toEqual(initial)
+
+    // Excluded controls inside page blocks: checklist draft, table row grip,
+    // inline table cell editor, canvas-embedded block, and open image layout panel.
+    const checklistBlock = container.querySelector<HTMLElement>(
+      `[data-page-section="${localChecklist}"]`,
+    )
+    const tableBlock = container.querySelector<HTMLElement>(
+      `[data-page-section="${localTable}"]`,
+    )
+    const canvasBlock = container.querySelector<HTMLElement>(
+      `[data-page-section="${sectionId('26')}"] .canvas-root`,
+    )
+    if (!checklistBlock || !tableBlock || !canvasBlock) {
+      throw new Error('blocks missing for exclusion checks')
+    }
+
+    const draftRow = document.createElement('div')
+    draftRow.className = 'check-row checklist-draft'
+    const draftInput = document.createElement('button')
+    draftInput.type = 'button'
+    draftRow.append(draftInput)
+    checklistBlock.append(draftRow)
+
+    const rowGrip = document.createElement('button')
+    rowGrip.type = 'button'
+    rowGrip.setAttribute('data-table-row-drag', 'row-1')
+    tableBlock.append(rowGrip)
+
+    const cellEditor = document.createElement('div')
+    cellEditor.className = 'table-cell-editor'
+    const cellInput = document.createElement('input')
+    cellEditor.append(cellInput)
+    tableBlock.append(cellEditor)
+
+    const canvasEmbed = document.createElement('div')
+    canvasEmbed.setAttribute('data-canvas-embed', 'true')
+    const embedBtn = document.createElement('button')
+    embedBtn.type = 'button'
+    canvasEmbed.append(embedBtn)
+    canvasBlock.append(canvasEmbed)
+
+    try {
+      for (const el of [draftInput, rowGrip, cellInput, embedBtn]) {
+        el.focus()
+        await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+        await userEvent.keyboard('{Alt>}{ArrowDown}{/Alt}')
+        expect(blockIds(container)).toEqual(initial)
+      }
+    } finally {
+      draftRow.remove()
+      rowGrip.remove()
+      cellEditor.remove()
+      canvasEmbed.remove()
+    }
+
+    // Open image layout panel (.image-block-layout:not([hidden])) suspends moves
+    // both inside the panel and from its toggle button.
+    const layoutToggle = container.querySelector<HTMLElement>(
+      `[data-page-section="${image}"] .image-block-layout-toggle`,
+    )
+    const layoutPanel = container.querySelector<HTMLElement>(
+      `[data-page-section="${image}"] .image-block-layout`,
+    )
+    expect(layoutToggle).not.toBeNull()
+    expect(layoutPanel).not.toBeNull()
+    if (layoutToggle && layoutPanel) {
+      layoutToggle.click()
+      await waitFor(() => expect(layoutPanel.hidden).toBe(false))
+      const layoutButton = layoutPanel.querySelector<HTMLElement>('button')
+      ;(layoutButton ?? layoutToggle).focus()
+      await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+      expect(blockIds(container)).toEqual(initial)
+      layoutToggle.focus()
+      await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+      expect(blockIds(container)).toEqual(initial)
+      layoutToggle.click()
+      await waitFor(() => expect(layoutPanel.hidden).toBe(true))
+    }
+
+    // Read-only page: Alt+ArrowUp/Down moves nothing.
+    const readOnlyContainer = mountCompact({ pageCanWrite: false })
+    await waitCompact(readOnlyContainer)
+    const roParagraph = flowEditor(readOnlyContainer).querySelector<HTMLElement>(
+      `[data-page-section="${sectionId('22')}"] p`,
+    )
+    if (!roParagraph) throw new Error('read-only paragraph missing')
+    await userEvent.click(roParagraph)
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}')
+    expect(blockIds(readOnlyContainer)).toEqual(initial)
   })
 })

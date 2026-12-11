@@ -87,6 +87,7 @@
     addSectionBefore,
     confirmRemoveSection,
     focusAdjacentPageSection,
+    handleMovedPageBlocks,
     pageSectionLabel,
     pageSectionsState,
     pastePageBlocks,
@@ -362,6 +363,7 @@
   {removeChecklistItem}
   {cutChecklistSelection}
   {registerPageCutUndo}
+  onMovePageBlocks={handleMovedPageBlocks}
   onRemoveBlockEnd={removeBlockAtEnd}
   {saveHeadingSection}
   {saveSection}

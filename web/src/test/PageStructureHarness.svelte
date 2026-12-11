@@ -71,6 +71,12 @@
     imageUploads?: () => number
     /** Whether the member can write the page; true unless given. */
     pageCanWrite?: boolean
+    /** Render canvas blocks as real CanvasBlock instances. */
+    realCanvas?: ComponentProps<typeof PageSectionsHarness>['realCanvas']
+    canvasObjects?: ComponentProps<typeof PageSectionsHarness>['canvasObjects']
+    tableCellSnippet?: ComponentProps<
+      typeof PageSectionsHarness
+    >['tableCellSnippet']
     /** FR-LINK: what the app does for link blocks; nothing unless given. */
     linkPreviewPending?: ComponentProps<
       typeof PageSectionsHarness
@@ -104,6 +110,9 @@
     onPasteImageFiles,
     imageUploads = () => 0,
     pageCanWrite = true,
+    realCanvas = false,
+    canvasObjects = [],
+    tableCellSnippet,
     linkPreviewPending,
     onRequestLinkBlockPreview,
     onShowLinkBlockAsLink,
@@ -118,9 +127,20 @@
 
   function resolveView(view: ViewBlockConfig): ViewTarget {
     const block = viewBlock(view)
-    return block
-      ? { status: 'ready', block, content: null }
-      : { status: 'error', message: 'The block this view shows was removed.' }
+    if (!block) {
+      return { status: 'error', message: 'The block this view shows was removed.' }
+    }
+    const content =
+      block.type === 'text'
+        ? ({ kind: 'text', doc: block.value ?? '' } as const)
+        : block.type === 'heading'
+          ? ({
+              kind: 'heading',
+              level: block.level ?? 2,
+              text: block.value ?? '',
+            } as const)
+          : null
+    return { status: 'ready', block, content }
   }
 
   const doc = new Y.Doc()
@@ -340,6 +360,9 @@
   {onTextSectionCommand}
   {onPasteImageFiles}
   imageUploads={imageUploads()}
+  {realCanvas}
+  {canvasObjects}
+  {tableCellSnippet}
   {linkPreviewPending}
   {onRequestLinkBlockPreview}
   {onShowLinkBlockAsLink}

@@ -967,6 +967,9 @@ export function createEditorClipboardController(
       showBlockAsLink(id, href) {
         return replaceBlockWithLink(id, href)
       },
+      movePageBlocks(ids, direction) {
+        return host.flowSync.movePageBlocks(ids, direction)
+      },
     }
   }
 
