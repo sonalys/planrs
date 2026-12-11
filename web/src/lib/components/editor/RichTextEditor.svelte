@@ -711,6 +711,9 @@
     return typeof can?.redo === 'function' ? can.redo() : false
   }
 
+  const toolbarCanUndo = $derived(canUndo())
+  const toolbarCanRedo = $derived(canRedo())
+
   function run(action: (current: Editor) => void): void {
     if (!editor) return
     action(editor)
@@ -2553,25 +2556,28 @@
           </div>
         {/if}
       </div>
-      <span class="rich-text-separator"></span>
-      <button
-        type="button"
-        title="Undo"
-        aria-label="Undo"
-        disabled={!canUndo()}
-        onclick={() => run((current) => current.chain().focus().undo().run())}
-      >
-        ↶
-      </button>
-      <button
-        type="button"
-        title="Redo"
-        aria-label="Redo"
-        disabled={!canRedo()}
-        onclick={() => run((current) => current.chain().focus().redo().run())}
-      >
-        ↷
-      </button>
+      <!-- FR-EDITOR-071: hide Undo/Redo toolbar controls while both stacks are empty. -->
+      {#if toolbarCanUndo || toolbarCanRedo}
+        <span class="rich-text-separator"></span>
+        <button
+          type="button"
+          title="Undo"
+          aria-label="Undo"
+          disabled={!toolbarCanUndo}
+          onclick={() => run((current) => current.chain().focus().undo().run())}
+        >
+          ↶
+        </button>
+        <button
+          type="button"
+          title="Redo"
+          aria-label="Redo"
+          disabled={!toolbarCanRedo}
+          onclick={() => run((current) => current.chain().focus().redo().run())}
+        >
+          ↷
+        </button>
+      {/if}
     </div>
   {/if}
   <div class="rich-text-editor" bind:this={editorElement}></div>

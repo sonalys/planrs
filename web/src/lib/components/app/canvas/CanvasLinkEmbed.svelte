@@ -164,7 +164,7 @@
 </script>
 
 {#if link && !asking}
-  <div class="canvas-link-embed" data-canvas-embed="link">
+  <div class="canvas-link-embed" data-canvas-embed="link" tabindex="-1">
     <LinkBlock
       link={shown}
       {loading}
@@ -195,6 +195,7 @@
   <form
     class="canvas-link-embed canvas-link-form"
     data-canvas-embed="link"
+    tabindex="-1"
     novalidate
     onsubmit={submit}
   >
@@ -234,7 +235,11 @@
     <p class="canvas-link-error" id={`${uid}-error`} aria-live="polite">{error}</p>
   </form>
 {:else}
-  <p class="canvas-link-embed canvas-link-empty" data-canvas-embed="link">
+  <p
+    class="canvas-link-embed canvas-link-empty"
+    data-canvas-embed="link"
+    tabindex="-1"
+  >
     No link yet
   </p>
 {/if}
@@ -251,6 +256,21 @@
     /* The card's width decides where its image goes (FR-LINK-019), and its
        width and height together how large its text is (FR-CANVAS-198). */
     container-type: size;
+  }
+
+  .canvas-link-embed:focus {
+    outline: none;
+  }
+
+  .canvas-link-embed:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  @media (forced-colors: active) {
+    .canvas-link-embed:focus-visible {
+      outline-color: Highlight;
+    }
   }
 
   /* FR-CANVAS-198: the card's text and spacing grow and shrink with the

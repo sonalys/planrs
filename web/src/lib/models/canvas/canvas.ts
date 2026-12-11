@@ -87,6 +87,7 @@ export {
   distanceToPath,
   fitTextBox,
   followViewport,
+  isPointOccludedAbove,
   nearestAnchor,
   nearestBorderHover,
   pathBounds,

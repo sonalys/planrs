@@ -2565,9 +2565,15 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       await nextFrame()
 
       const shell = container.querySelector<HTMLElement>('.flow-canvas-shell')
-      const historyGroup = screen.getByRole('group', { name: 'History' })
       const zoomGroup = screen.getByRole('group', { name: 'Zoom' })
       if (!shell) throw new Error('expected .flow-canvas-shell')
+
+      // FR-AUTO-297: Undo/Redo is hidden while history is empty, then appears stacked directly above Zoom after an edit.
+      expect(screen.queryByRole('group', { name: 'History' })).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+      await nextFrame()
+      await nextFrame()
+      const historyGroup = screen.getByRole('group', { name: 'History' })
 
       // Undo/Redo sits directly above Zoom (aligned on left edge)
       const histRect = historyGroup.getBoundingClientRect()

@@ -7,7 +7,7 @@
  * page editor's text or heading blocks. Opaque widgets (views, checklists,
  * tables, canvases) and anything outside the page editor, such as the
  * properties panel, hold no page headings. Choosing a heading writes its owning
- * block UUID (`blockId`) to `#/p/<page-id>/<block-id>` while scrolling directly
+ * block UUID (`blockId`) to `#/p/<page-id>/b/<block-id>` while scrolling directly
  * to the heading element without moving caret focus.
  */
 

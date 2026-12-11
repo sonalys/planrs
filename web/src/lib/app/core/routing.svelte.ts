@@ -515,7 +515,7 @@ export async function handleHashChange(): Promise<void> {
         : currentRouteHash()
       : currentRouteHash()
     if (nextHash !== location.hash) {
-      // FR-NAV-017: canonicalize legacy or invalid routes in place without
+      // FR-NAV-018: normalize invalid or unmatched routes in place without
       // pushing a duplicate history entry.
       window.history.replaceState(null, '', nextHash)
     }
@@ -583,7 +583,7 @@ export async function openDocumentReference(
   const focus =
     blockFocus ?? (section ? coreLifecycle.pageSectionFocusKey(section) : null)
   // Guard with `routeApplying` while switching pages so `syncRouteHash` does
-  // not strip `/<focus>` during `connectDocument` before the page loads.
+  // not strip `/b/<focus>` during `connectDocument` before the page loads.
   routeApplying = true
   try {
     // Push the new location before changing selection: the route effect would

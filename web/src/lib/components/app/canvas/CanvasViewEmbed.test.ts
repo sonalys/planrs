@@ -179,8 +179,8 @@ describe('view object with a source', () => {
     )
   })
 
-  // FR-CANVAS-183
-  it('draws a viewed canvas as its miniature, not a canvas in a canvas', async () => {
+  // FR-CANVAS-183, FR-CANVAS-242
+  it('draws a viewed canvas as its miniature, not a canvas in a canvas, with a focusable embed surface', async () => {
     const block = newSectionId()
     fake.targets[block] = {
       status: 'ready',
@@ -196,6 +196,10 @@ describe('view object with a source', () => {
       ),
     )
     expect(container.querySelector('.canvas-block')).toBeNull()
+    const embed = container.querySelector<HTMLElement>(
+      '[data-canvas-embed="view"]',
+    )
+    expect(embed?.getAttribute('tabindex')).toBe('-1')
   })
 
   // FR-CANVAS-183

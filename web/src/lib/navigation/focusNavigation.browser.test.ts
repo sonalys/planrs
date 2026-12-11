@@ -11,6 +11,7 @@ import {
 import { tableCellKey } from '@/lib/table/tableCells'
 import { fieldCaretX } from '@/lib/editor/caretColumn'
 import {
+  focusElementForKey,
   focusSectionTarget,
   focusTableCell,
   focusTableCellEditorOnMount,
@@ -455,5 +456,90 @@ describe('table cell focus across blocks', () => {
     expect(focusTableCell(rowRef, columnId)).toBe(true)
     expect(document.activeElement).toBe(first)
     expect(focusTableCell(rowRef, columnId, 'missing')).toBe(false)
+  })
+})
+
+describe('canvas surface and canvas block embed focus resolution (FR-CANVAS-242)', () => {
+  // FR-CANVAS-242
+  it('focuses .canvas-surface for canvas and ViewCanvas blocks instead of nested embed editors', () => {
+    const canvasId = newSectionId()
+    const checklistObj = canvasObjectId('0190a000-0000-7000-8000-00000000e101')
+    const viewObj = canvasObjectId('0190a000-0000-7000-8000-00000000e102')
+
+    const editor = document.createElement('div')
+    editor.dataset.flowEditor = ''
+
+    const section = document.createElement('section')
+    section.dataset.pageSection = canvasId
+    const content = document.createElement('div')
+    content.className = 'page-block-content'
+    content.dataset.focusKey = canvasId
+    const slot = document.createElement('div')
+    slot.className = 'canvas-slot'
+    const canvasSurface = document.createElement('div')
+    canvasSurface.className = 'canvas-surface'
+    canvasSurface.tabIndex = 0
+
+    // Nested checklist rich-text editor inside the canvas must NOT hijack canvas focus.
+    const nestedChecklist = document.createElement('div')
+    nestedChecklist.dataset.canvasObject = checklistObj
+    const nestedEditor = document.createElement('div')
+    nestedEditor.className = 'rich-text-content'
+    nestedEditor.tabIndex = 0
+    nestedChecklist.append(nestedEditor)
+
+    // Focusable canvas view embed resolves to its canvas object UUID.
+    const nestedView = document.createElement('div')
+    nestedView.dataset.canvasObject = viewObj
+    const viewEmbed = document.createElement('div')
+    viewEmbed.dataset.canvasEmbed = 'view'
+    viewEmbed.tabIndex = -1
+    nestedView.append(viewEmbed)
+
+    canvasSurface.append(nestedChecklist, nestedView)
+    slot.append(canvasSurface)
+    content.append(slot)
+    section.append(content)
+    editor.append(section)
+    document.body.append(editor)
+
+    try {
+      expect(focusElementForKey(canvasId)).toBe(canvasSurface)
+      expect(routeFocusKeyFromTarget(viewEmbed)).toBe(viewObj)
+    } finally {
+      editor.remove()
+    }
+  })
+
+  // FR-CANVAS-242
+  it('focuses .canvas-surface for a page-level ViewCanvas block with a source banner', () => {
+    const viewBlockId = newSectionId()
+    const editor = document.createElement('div')
+    editor.dataset.flowEditor = ''
+
+    const section = document.createElement('section')
+    section.dataset.pageSection = viewBlockId
+    section.dataset.viewLink = viewBlockId
+    const content = document.createElement('div')
+    content.className = 'page-block-content'
+    content.dataset.focusKey = viewBlockId
+    const banner = document.createElement('div')
+    banner.className = 'view-block-source'
+    const slot = document.createElement('div')
+    slot.className = 'canvas-slot'
+    const canvasSurface = document.createElement('div')
+    canvasSurface.className = 'canvas-surface'
+    canvasSurface.tabIndex = 0
+    slot.append(canvasSurface)
+    content.append(banner, slot)
+    section.append(content)
+    editor.append(section)
+    document.body.append(editor)
+
+    try {
+      expect(focusElementForKey(viewBlockId)).toBe(canvasSurface)
+    } finally {
+      editor.remove()
+    }
   })
 })

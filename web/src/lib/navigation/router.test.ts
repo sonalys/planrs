@@ -200,13 +200,13 @@ describe('settings routes', () => {
   })
 })
 
-// FR-NAV-001, FR-NAV-015, FR-NAV-016, FR-NAV-017
+// FR-NAV-001, FR-NAV-015, FR-NAV-016, FR-NAV-018
 describe('page routes', () => {
   const pageId = documentId('0190a000-0000-7000-8000-000000000001')
   const blockId = '01a227b5-461d-77a3-b84a-5dd3e2d44f24'
 
-  // FR-NAV-015, FR-NAV-016
-  it('emits flat page and single-block routes without a folder prefix', () => {
+  // FR-NAV-015, FR-NAV-016, FR-NAV-018
+  it('emits flat page and explicit /b/<block-id> routes without a folder prefix', () => {
     const pageOnly = routeHash(WORKSPACE_FOLDER_KEY, pageId)
     expect(pageOnly).toBe(`#/p/${pageId}`)
     expect(parseRoute(pageOnly)).toEqual({
@@ -216,7 +216,7 @@ describe('page routes', () => {
     })
 
     const withBlock = routeHash(WORKSPACE_FOLDER_KEY, pageId, blockId)
-    expect(withBlock).toBe(`#/p/${pageId}/${blockId}`)
+    expect(withBlock).toBe(`#/p/${pageId}/b/${blockId}`)
     expect(parseRoute(withBlock)).toEqual({
       folderKey: null,
       pageId,
@@ -227,87 +227,62 @@ describe('page routes', () => {
     expect(routeHash(WORKSPACE_FOLDER_KEY, pageId, 'title')).toBe(
       `#/p/${pageId}`,
     )
+
+    cacheRoute(withBlock)
+    expect(readCachedRoute()).toBe(`#/p/${pageId}/b/${blockId}`)
   })
 
-  // FR-NAV-016
-  it('rejects malformed or non-UUID block segments on canonical page routes', () => {
-    expect(parseRoute(`#/p/${pageId}/not-a-uuid`)).toBeNull()
-    expect(parseRoute(`#/p/${pageId}/${blockId}/extra`)).toBeNull()
-    expect(parseRoute(`#/p/${pageId}/`)).toBeNull()
-  })
-
-  // FR-NAV-017, FR-CANVAS-240
-  it('parses legacy folder-prefixed and /s/ routes into canonical flat page and block targets', () => {
+  // FR-NAV-016, FR-NAV-018
+  it('rejects malformed block segments and all legacy URL formats without fallback', () => {
     const obj1 = '0190a000-0000-7000-8000-00000000c002'
     const obj2 = '0190a000-0000-7000-8000-00000000c001'
     const row = newRowId()
     const col = newColumnId()
 
+    // Malformed canonical routes.
+    expect(parseRoute(`#/p/${pageId}/b/not-a-uuid`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/b/`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/b`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/b/${blockId}/extra`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/not-a-uuid`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/`)).toBeNull()
+
+    // Bare `#/p/<page-id>/<block-id>` (pre-DR-0098) is rejected.
+    expect(parseRoute(`#/p/${pageId}/${blockId}`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/${blockId}/extra`)).toBeNull()
+
+    // Legacy folder-prefixed and `/s/` / `/f/` / compound routes are rejected.
+    expect(
+      parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`),
+    ).toBeNull()
     expect(
       parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/s/${blockId}`),
-    ).toEqual({
-      folderKey: null,
-      pageId,
-      focus: blockId,
-    })
+    ).toBeNull()
     expect(
       parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/f/${blockId}`),
-    ).toEqual({
-      folderKey: null,
-      pageId,
-      focus: blockId,
-    })
-    expect(parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`)).toEqual({
-      folderKey: null,
-      pageId,
-      focus: null,
-    })
-    // Legacy compound canvas selection maps to the first object UUID.
+    ).toBeNull()
     expect(
       parseRoute(
         `#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/s/${encodeURIComponent(`canvas:${blockId}|${obj1},${obj2}`)}`,
       ),
-    ).toEqual({
-      folderKey: null,
-      pageId,
-      focus: obj1,
-    })
-    // Legacy table cell focus maps to the row UUID.
+    ).toBeNull()
     expect(
       parseRoute(
         `#/p/${pageId}/s/${encodeURIComponent(`cell:${row}|${col}`)}`,
       ),
-    ).toEqual({
-      folderKey: null,
-      pageId,
-      focus: row,
-    })
-    // Legacy ToC and checklist focus map to their block UUID; title drops to page root.
+    ).toBeNull()
     expect(
       parseRoute(`#/p/${pageId}/s/${encodeURIComponent(`toc:${blockId}:1`)}`),
-    ).toEqual({
-      folderKey: null,
-      pageId,
-      focus: blockId,
-    })
+    ).toBeNull()
     expect(
       parseRoute(
         `#/p/${pageId}/s/${encodeURIComponent(`checklist:${obj1}`)}`,
       ),
-    ).toEqual({
-      folderKey: null,
-      pageId,
-      focus: obj1,
-    })
-    expect(parseRoute(`#/p/${pageId}/s/title`)).toEqual({
-      folderKey: null,
-      pageId,
-      focus: null,
-    })
-
-    // Caching canonicalizes legacy page links.
-    cacheRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/s/${blockId}`)
-    expect(readCachedRoute()).toBe(`#/p/${pageId}/${blockId}`)
+    ).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/s/title`)).toBeNull()
+    expect(
+      parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations`),
+    ).toBeNull()
   })
 
   // FR-NAV-015
@@ -338,15 +313,6 @@ describe('automations routes', () => {
       automations: { view: 'list' },
     })
     expect(parseRoute(`${list}/`)?.automations).toEqual({ view: 'list' })
-    // Legacy folder-prefixed automation links still parse cleanly.
-    expect(
-      parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations`),
-    ).toEqual({
-      folderKey: null,
-      pageId,
-      focus: null,
-      automations: { view: 'list' },
-    })
 
     const created = routeHash(null, pageId, null, { view: 'new' })
     expect(created).toBe(`#/p/${pageId}/automations/new`)

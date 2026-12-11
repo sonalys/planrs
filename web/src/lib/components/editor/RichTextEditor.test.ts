@@ -1058,4 +1058,59 @@ describe('RichTextEditor', () => {
       outside.remove()
     }
   })
+
+  // FR-EDITOR-071
+  it('omits floating toolbar Undo and Redo controls while history is empty and shows them once editable history exists', async () => {
+    const { editor } = await setup({ value: '<p>Hello world</p>' })
+    const toolbar = document.querySelector<HTMLElement>('.rich-text-toolbar')
+    if (!toolbar) throw new Error('toolbar missing')
+
+    const selectAll = () => {
+      editor.dispatchEvent(new Event('planrs-select-all', { bubbles: true }))
+    }
+
+    // Initially empty undo/redo stacks: opening the floating toolbar omits Undo, Redo, and their separator.
+    selectAll()
+    await waitFor(() => expect(toolbar.style.visibility).toBe('visible'))
+    expect(toolbar.querySelector('button[aria-label="Undo"]')).toBeNull()
+    expect(toolbar.querySelector('button[aria-label="Redo"]')).toBeNull()
+    const emptySeparators = toolbar.querySelectorAll('.rich-text-separator').length
+
+    // Typing creates an undo step; reopening the floating toolbar reveals separator + Undo/Redo.
+    await userEvent.click(editor)
+    await userEvent.keyboard('!')
+    selectAll()
+    await waitFor(() => {
+      const undo = toolbar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Undo"]',
+      )
+      const redo = toolbar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Redo"]',
+      )
+      expect(undo).not.toBeNull()
+      expect(undo?.disabled).toBe(false)
+      expect(redo).not.toBeNull()
+      expect(redo?.disabled).toBe(true)
+      expect(toolbar.querySelectorAll('.rich-text-separator').length).toBe(
+        emptySeparators + 1,
+      )
+    })
+
+    // Clicking Undo leaves redo available, so the pair stays visible with Redo enabled.
+    const undoBtn = toolbar.querySelector<HTMLButtonElement>(
+      'button[aria-label="Undo"]',
+    )
+    if (!undoBtn) throw new Error('undo button missing')
+    await fireEvent.click(undoBtn)
+    await waitFor(() => {
+      const undo = toolbar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Undo"]',
+      )
+      const redo = toolbar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Redo"]',
+      )
+      expect(undo?.disabled).toBe(true)
+      expect(redo?.disabled).toBe(false)
+    })
+  })
 })

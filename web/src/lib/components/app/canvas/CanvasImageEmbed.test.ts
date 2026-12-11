@@ -161,10 +161,15 @@ describe('CanvasImageEmbed', () => {
     expect(fake.fits).toEqual([{ id: OBJECT, fit: 'fill' }])
   })
 
-  // FR-CANVAS-196, FR-CANVAS-188
-  it('offers no fit choice to a reader or in a view of the canvas', () => {
+  // FR-CANVAS-196, FR-CANVAS-188, FR-CANVAS-242
+  it('offers no fit choice to a reader or in a view of the canvas, and stays focusable for deep URLs', () => {
     const reader = render(CanvasImageEmbed, { ctx: context({ canWrite: false }) })
     expect(screen.queryByRole('group', { name: 'Image fit' })).toBeNull()
+    expect(
+      reader.container
+        .querySelector('[data-canvas-embed="image"]')
+        ?.getAttribute('tabindex'),
+    ).toBe('-1')
     reader.unmount()
     render(CanvasImageEmbed, { ctx: context({ inView: true }) })
     expect(screen.queryByRole('group', { name: 'Image fit' })).toBeNull()

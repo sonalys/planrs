@@ -189,6 +189,9 @@ section and ends inside a later one.
   the system shall defer mounting its floating formatting toolbar until the
   editor receives focus or owns an active selection gesture or cross-editor
   selection, and shall unmount that toolbar once focus and selection leave it.
+- **FR-EDITOR-071** In the floating rich-text selection formatting toolbar, the
+  **Undo** and **Redo** buttons (and their preceding separator) shall be omitted
+  while neither undo nor redo is available (`!canUndo() && !canRedo()`).
 
 ### Inline references, mentions, links, and slash commands
 
@@ -470,6 +473,10 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   `ChecklistBlock.toolbar.browser.test.ts`, `RichTextEditor.browser.test.ts`,
   and `PageSections.selection.browser.test.ts` verify single-entry and
   cross-editor selection toolbars mount and position cleanly without flicker.
+- `FR-EDITOR-071` — `RichTextEditor.test.ts` asserts the floating selection
+  formatting toolbar omits its **Undo** and **Redo** buttons (and separator)
+  when neither undo nor redo is available, and shows them once an edit creates
+  undo history.
 - `FR-EDITOR-016` — the live app opens a page, exposes one `[data-flow-editor]`,
   and its `text:body` fragment carries the typed content across reload.
 - `FR-EDITOR-017` — the live app types into a collaborative page, reloads, and

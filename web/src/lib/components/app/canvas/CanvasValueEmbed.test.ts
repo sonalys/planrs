@@ -188,13 +188,18 @@ describe('linked value', () => {
     ])
   })
 
-  // FR-CANVAS-185
-  it('is read only without write access to its page', () => {
+  // FR-CANVAS-185, FR-CANVAS-242
+  it('is read only without write access to its page and keeps its container focusable', () => {
     const { container } = setup(linked())
 
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(container.querySelector('.property-display-chip')).toHaveTextContent(
       'red',
     )
+    expect(
+      container
+        .querySelector('[data-canvas-embed="list"]')
+        ?.getAttribute('tabindex'),
+    ).toBe('-1')
   })
 })

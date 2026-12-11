@@ -4227,13 +4227,13 @@ describe('CanvasBlock pointermove and route performance', () => {
     }
   })
 
-  // FR-CANVAS-233
-  it('renders shared Undo and Redo controls above Zoom for writers and omits them for readers', async () => {
+  // FR-CANVAS-233, FR-CANVAS-243
+  it('omits Undo/Redo while history is empty, renders them above Zoom when available, and omits them for readers', async () => {
     const onundo = vi.fn()
     const onredo = vi.fn()
     const writable = setup({
       canWrite: true,
-      canUndo: true,
+      canUndo: false,
       canRedo: false,
       onundo,
       onredo,
@@ -4241,11 +4241,40 @@ describe('CanvasBlock pointermove and route performance', () => {
 
     const controls = writable.container.querySelector('.canvas-bottom-controls')
     expect(controls).not.toBeNull()
-    const history = within(controls as HTMLElement).getByRole('group', {
-      name: 'History',
-    })
+    // FR-CANVAS-243: hidden when both undo and redo stacks are empty.
+    expect(
+      within(controls as HTMLElement).queryByRole('group', { name: 'History' }),
+    ).toBeNull()
     const zoom = within(controls as HTMLElement).getByRole('group', {
       name: 'Zoom',
+    })
+
+    await writable.rerender({
+      sectionId: 'canvas-history-rerender',
+      objects: [shape(first)],
+      height: 420,
+      canWrite: true,
+      canUndo: true,
+      canRedo: false,
+      onundo,
+      onredo,
+      oncreate: vi.fn(async () => null),
+      onchange: vi.fn(),
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+      onpointer: vi.fn(),
+      onselection: vi.fn(),
+      onview: vi.fn(),
+      onexit: vi.fn(),
+      onvalue: vi.fn(),
+    })
+
+    const history = within(controls as HTMLElement).getByRole('group', {
+      name: 'History',
     })
     // Undo/Redo sits above Zoom in DOM order within the bottom-left column.
     expect(
@@ -4299,5 +4328,157 @@ describe('CanvasBlock pointermove and route performance', () => {
     setup({ canWrite: false, canUndo: true, canRedo: true, onundo, onredo })
     expect(screen.queryByRole('group', { name: 'History' })).toBeNull()
     expect(screen.getByRole('group', { name: 'Zoom' })).toBeTruthy()
+  })
+
+  // FR-CANVAS-244
+  it('suppresses arrow connector and anchor dots for objects hidden beneath a higher object', async () => {
+    const cover = canvasObjectId('0190a000-0000-7000-8000-00000000d099')
+    // `first` is (100, 100, 100, 60); `cover` sits on top covering its right half (150..310, 70..190).
+    const { pointer, container, surface } = setup({
+      objects: [
+        shape(first, { x: 100, y: 100, width: 100, height: 60 }),
+        shape(cover, { x: 150, y: 70, width: 160, height: 120 }),
+      ],
+    })
+
+    // Hover inside `cover` directly over `first`'s hidden east border (200, 130):
+    // neither `first` nor `cover` (interior) shows a connector dot.
+    await pointer('pointermove', 200, 130)
+    await nextFrame()
+    expect(container.querySelectorAll('[data-canvas-connector]')).toHaveLength(0)
+
+    // Even when `cover` is selected, hovering over `first`'s hidden east border shows no dot.
+    await pointer('pointerdown', 230, 130)
+    await pointer('pointerup', 230, 130)
+    await pointer('pointermove', 200, 130)
+    await nextFrame()
+    expect(container.querySelectorAll('[data-canvas-connector]')).toHaveLength(0)
+
+    // Hovering `first`'s exposed west border (96, 130) still shows `first`'s west dot.
+    await pointer('pointermove', 96, 130)
+    await nextFrame()
+    const exposed = container.querySelector('[data-canvas-connector="w"]')
+    expect(exposed?.getAttribute('data-canvas-connector-object')).toBe(first)
+
+    // With the arrow tool, hovering `first`'s exposed side shows only its unoccluded
+    // anchors (nw, w, sw) and omits the five anchors tucked beneath `cover`.
+    await fireEvent.keyDown(surface, { key: 'a' })
+    await pointer('pointermove', 110, 130)
+    await nextFrame()
+    const visibleAnchors = [
+      ...container.querySelectorAll('[data-canvas-anchor]'),
+    ].map((node) => node.getAttribute('data-canvas-anchor'))
+    expect(visibleAnchors).toEqual(['sw', 'w', 'nw'])
+
+    // Hovering inside `cover` over `first`'s hidden east edge attaches to `cover` (not hidden `first`).
+    await pointer('pointermove', 200, 130)
+    await nextFrame()
+    expect(container.querySelectorAll('[data-canvas-anchor]')).toHaveLength(8)
+    expect(
+      container
+        .querySelector('[data-canvas-anchor="w"]')
+        ?.getAttribute('style'),
+    ).toContain('left: 150px')
+
+    // Active arrow drag starting on `cover`: dragging over `first`'s hidden east
+    // edge beneath `cover` must neither display `first`'s hidden anchors nor
+    // attach an arrow on release; dragging to `first`'s exposed west edge attaches cleanly.
+    const oncreate = vi.fn(async () => null)
+    const dragCase = setup({
+      objects: [
+        shape(first, { x: 100, y: 100, width: 100, height: 60 }),
+        shape(cover, { x: 150, y: 70, width: 160, height: 120 }),
+      ],
+      oncreate,
+    })
+    await fireEvent.keyDown(dragCase.surface, { key: 'a' })
+    await dragCase.pointer('pointerdown', 260, 130)
+    await dragCase.pointer('pointermove', 200, 130)
+    await nextFrame()
+    expect(dragCase.container.querySelectorAll('[data-canvas-anchor]')).toHaveLength(0)
+    await dragCase.pointer('pointerup', 200, 130)
+    expect(oncreate).not.toHaveBeenCalled()
+
+    await dragCase.pointer('pointerdown', 260, 130)
+    await dragCase.pointer('pointermove', 100, 130)
+    await nextFrame()
+    expect(
+      dragCase.container
+        .querySelector('.canvas-anchor.active')
+        ?.getAttribute('data-canvas-anchor'),
+    ).toBe('w')
+    await dragCase.pointer('pointerup', 100, 130)
+    expect(oncreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shape: 'arrow',
+        start: cover,
+        end: first,
+        end_anchor: 'w',
+      }),
+    )
+  })
+
+  // FR-CANVAS-242: Enter on a selected list/dict block object focuses the first
+  // interactive control inside a `tabindex="-1"` embed wrapper (not the wrapper
+  // itself), and falls back to the click-focusable wrapper when read-only.
+  it('focuses interactive embed inputs on Enter and falls back to click-focusable wrappers', async () => {
+    const listObj = canvasObjectId('0190a000-0000-7000-8000-00000000d0a1')
+    const dictObj = canvasObjectId('0190a000-0000-7000-8000-00000000d0a2')
+    const { container, pointer, surface } = setup({
+      objects: [
+        shape(listObj, {
+          shape: 'block',
+          block: { type: 'list' },
+          x: 60,
+          y: 80,
+          width: 240,
+          height: 120,
+        }),
+        shape(dictObj, {
+          shape: 'block',
+          block: { type: 'dict' },
+          x: 340,
+          y: 80,
+          width: 240,
+          height: 120,
+        }),
+      ],
+    })
+
+    // Populate each `[data-canvas-block-content]` with realistic `tabindex="-1"` embeds.
+    const listHost = container.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${listObj}"]`,
+    )
+    const dictHost = container.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${dictObj}"]`,
+    )
+    if (!listHost || !dictHost) throw new Error('block content hosts missing')
+
+    const listWrapper = document.createElement('div')
+    listWrapper.dataset.canvasEmbed = 'list'
+    listWrapper.tabIndex = -1
+    const listInput = document.createElement('input')
+    listInput.type = 'text'
+    listInput.setAttribute('aria-label', 'List item 1')
+    listWrapper.append(listInput)
+    listHost.append(listWrapper)
+
+    const dictWrapper = document.createElement('div')
+    dictWrapper.dataset.canvasEmbed = 'dict'
+    dictWrapper.tabIndex = -1
+    dictWrapper.textContent = 'Read-only entries'
+    dictHost.append(dictWrapper)
+
+    // Select list block via its top bar and press Enter -> focuses `<input>`, not wrapper.
+    await pointer('pointerdown', 120, 90)
+    await pointer('pointerup', 120, 90)
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(document.activeElement).toBe(listInput)
+
+    // Select read-only dict block via its top bar and press Enter -> falls back to wrapper.
+    await pointer('pointerdown', 400, 90)
+    await pointer('pointerup', 400, 90)
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(document.activeElement).toBe(dictWrapper)
   })
 })

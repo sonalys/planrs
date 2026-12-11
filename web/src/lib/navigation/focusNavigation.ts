@@ -143,7 +143,7 @@ export function focusKeyFromSelection(): string | null {
 
 /**
  * Single deepest block UUID owned by the open page to store in the canonical
- * flat URL (`#/p/<page-id>/<block-id>`, `FR-NAV-016`, DR-0097).
+ * flat URL (`#/p/<page-id>/b/<block-id>`, `FR-NAV-016`, `FR-NAV-018`, DR-0098).
  *
  * - Content rendered inside a foreign-page `view` block (`[data-view-link]`)
  *   resolves to that `view` block's UUID on the open page.
@@ -293,6 +293,7 @@ export function focusElementForKey(key: string): HTMLElement | null {
   )
   if (!wrapper) return null
   return (
+    wrapper.querySelector<HTMLElement>(':scope > .canvas-slot .canvas-surface') ??
     wrapper.querySelector<HTMLElement>('.rich-text-content, .heading-input') ??
     wrapper
   )

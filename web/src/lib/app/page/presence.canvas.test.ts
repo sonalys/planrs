@@ -226,6 +226,50 @@ describe('a single-block link into a canvas (FR-CANVAS-241)', () => {
     expect(canvasState.selectRequest).toBeNull()
     expect(routingState.focusedSectionKey).toBeNull()
   })
+
+  // FR-CANVAS-242: opaque canvas blocks rendered inside `[data-flow-editor]`
+  // must focus `.canvas-surface` rather than dispatching `planrs-focus-section`,
+  // and must retry past `.rich-text-loading.skeleton` while `lazyCanvasBlock` loads.
+  it('focuses .canvas-surface for a canvas block inside [data-flow-editor] once lazy loading completes', () => {
+    vi.useFakeTimers()
+    try {
+      block.removeAttribute('data-focus-key')
+      block.replaceChildren()
+      const content = document.createElement('div')
+      content.className = 'page-block-content'
+      content.dataset.focusKey = board
+      const skeleton = document.createElement('div')
+      skeleton.className = 'rich-text-loading skeleton'
+      content.append(skeleton)
+      block.append(content)
+
+      const focusSectionEvents = vi.fn()
+      editor.addEventListener('planrs-focus-section', focusSectionEvents)
+
+      routingState.focusedSectionKey = board
+      restoreFocusKey(board)
+
+      // While the lazy skeleton is shown, focus does not settle on the wrapper
+      // and `planrs-focus-section` is never dispatched for an opaque canvas.
+      expect(focusSectionEvents).not.toHaveBeenCalled()
+      expect(document.activeElement).not.toBe(content)
+
+      // Replace the skeleton with the mounted CanvasBlock DOM before the retry tick.
+      const slot = document.createElement('div')
+      slot.className = 'canvas-slot'
+      const mountedSurface = document.createElement('div')
+      mountedSurface.className = 'canvas-surface'
+      mountedSurface.tabIndex = 0
+      slot.append(mountedSurface)
+      content.replaceChildren(slot)
+
+      vi.advanceTimersByTime(60)
+      expect(document.activeElement).toBe(mountedSurface)
+      expect(focusSectionEvents).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('the single-block address of a canvas selection (FR-CANVAS-240)', () => {
@@ -302,5 +346,37 @@ describe('the single-block address of a canvas selection (FR-CANVAS-240)', () =>
 
     handleSectionFocusIn({ target: row } as unknown as FocusEvent)
     expect(routingState.focusedSectionKey).toBe(viewBlock)
+  })
+
+  // FR-CANVAS-242: clicking inside a canvas view embed focuses it and encodes
+  // the canvas view object UUID; clearing canvas selection while focus stays
+  // inside [data-canvas-block-content] must not overwrite it with the canvas UUID.
+  it('tracks a focused canvas view embed UUID and preserves it when canvas selection clears', () => {
+    const viewObj = canvasObjectId('0190a000-0000-7000-8000-00000000e006')
+    const objectEl = document.createElement('div')
+    objectEl.dataset.canvasObject = viewObj
+    const content = document.createElement('div')
+    content.dataset.canvasBlockContent = viewObj
+    const embed = document.createElement('div')
+    embed.dataset.canvasEmbed = 'view'
+    embed.tabIndex = 0
+    content.append(embed)
+    objectEl.append(content)
+    surface.append(objectEl)
+
+    // Prior selection of another shape sets that shape's UUID.
+    routingState.focusedSectionKey = board
+    reportCanvasRouteSelection(board, [first])
+    expect(routingState.focusedSectionKey).toBe(first)
+
+    // Clicking into the canvas view embed focuses it and updates the route to viewObj.
+    embed.focus()
+    handleSectionFocusIn({ target: embed } as unknown as FocusEvent)
+    expect(routingState.focusedSectionKey).toBe(viewObj)
+
+    // Canvas clearing its object selection while focus stays inside the embed
+    // must keep `viewObj` instead of resetting to `board`.
+    reportCanvasRouteSelection(board, [])
+    expect(routingState.focusedSectionKey).toBe(viewObj)
   })
 })

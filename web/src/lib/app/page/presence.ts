@@ -411,12 +411,19 @@ export function reportCanvasRouteSelection(
       active.closest(`[data-page-section="${CSS.escape(sectionId)}"]`) !==
         null)
   if (!owns) return
+  // FR-CANVAS-242: clearing canvas selection while focus stays inside a
+  // canvas-hosted block embed (view, checklist, table, image, link, list, dict)
+  // preserves that embed's block UUID (or nested entry/row/column UUID).
+  const activeInBlockContent =
+    active instanceof Element &&
+    active.closest('[data-canvas-block-content]') !== null
   if (
     ids.length === 0 &&
-    currentResolved &&
-    (currentResolved.kind === 'canvas-checklist-entry' ||
-      currentResolved.kind === 'canvas-table-row' ||
-      currentResolved.kind === 'canvas-table-column')
+    (activeInBlockContent ||
+      (currentResolved &&
+        (currentResolved.kind === 'canvas-checklist-entry' ||
+          currentResolved.kind === 'canvas-table-row' ||
+          currentResolved.kind === 'canvas-table-column')))
   ) {
     return
   }
@@ -691,9 +698,17 @@ function restoreResolvedBlock(
   // Top-level page section (or bare DOM fixture / fallback descendant).
   const sectionKey = resolved?.kind === 'section' ? resolved.sectionId : key
   if (!focusEditor && attempt === 0) suppressFocusClearUntil = Date.now() + 250
-  const flowSection = document.querySelector<HTMLElement>(
-    `[data-page-section="${CSS.escape(sectionKey)}"]`,
-  )
+  // Only inline text/heading sections carry `data-section-kind` inside
+  // `[data-flow-editor]`; opaque block NodeViews (canvas, view, checklist,
+  // table, image, link) must fall through to `focusElementForKey` (FR-CANVAS-242).
+  const flowSection =
+    resolved?.kind !== 'section' ||
+    resolved.sectionType === 'text' ||
+    resolved.sectionType === 'heading'
+      ? document.querySelector<HTMLElement>(
+          `[data-page-section="${CSS.escape(sectionKey)}"][data-section-kind]`,
+        )
+      : null
   const flowEditor = flowSection?.closest<HTMLElement>('[data-flow-editor]')
   if (flowSection && flowEditor) {
     const scrolled = scrollToTarget(flowSection, { settle: true })
@@ -711,7 +726,20 @@ function restoreResolvedBlock(
     return
   }
   const element = focusElementForKey(sectionKey)
-  if (!element) {
+  // FR-CANVAS-242: lazily-loaded blocks (such as CanvasBlock / ViewCanvas)
+  // initially render a `.rich-text-loading.skeleton` inside `[data-focus-key]`.
+  // Scroll immediately, then retry until the real focusable surface mounts.
+  const pendingLazyMount =
+    focusEditor &&
+    element !== null &&
+    attempt < 40 &&
+    element.matches('[data-focus-key]') &&
+    element.querySelector('.rich-text-loading.skeleton, .view-text-skeleton') !==
+      null
+  if (!element || pendingLazyMount) {
+    if (element && !revealSent) {
+      scrollToTarget(element, { settle: true })
+    }
     if (attempt < 40) {
       scheduleRestore(token, () =>
         restoreResolvedBlock(
@@ -720,7 +748,7 @@ function restoreResolvedBlock(
           attempt + 1,
           focusEditor,
           targetElement,
-          revealSent,
+          revealSent || element !== null,
         ),
       )
     }

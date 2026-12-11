@@ -64,12 +64,14 @@ describe('ViewTextContent', { timeout: 15_000 }, () => {
   })
 
   // FR-SECTION-077
-  it('shows a heading at its level', () => {
+  it('shows a heading at its level without textbox semantics when onNavigate is omitted', () => {
     const { container } = render(ViewTextContent, {
       content: { kind: 'heading', level: 3, text: 'Release plan' },
     })
 
     expect(container.querySelector('h3')?.textContent).toBe('Release plan')
     expect(container.querySelector('[contenteditable="true"]')).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Viewed heading' })).toBeNull()
+    expect(screen.getByRole('heading', { level: 3, name: 'Release plan' })).toBeTruthy()
   })
 })

@@ -379,9 +379,9 @@ describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', (
   })
 })
 
-describe('flat page routes, folder resolution, and legacy canonicalization (FR-NAV-015, FR-NAV-017)', () => {
-  // FR-NAV-015, FR-NAV-017
-  it('resolves the owning folder from pageFolderMap and canonicalizes legacy /w/.../p/.../s/... routes via replaceState', async () => {
+describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-015, FR-NAV-018)', () => {
+  // FR-NAV-015, FR-NAV-018
+  it('resolves the owning folder from pageFolderMap on #/p/<page-id>/b/<block-id> and ignores legacy route shapes', async () => {
     const folderId = '0190a000-0000-7000-8000-00000000f001'
     const blockId = newSectionId()
     const folder: ResolvedFolder = {
@@ -426,8 +426,8 @@ describe('flat page routes, folder resolution, and legacy canonicalization (FR-N
       restoreFocusKey: restoreFocus,
     })
     try {
-      const legacy = `#/w/${WORKSPACE_FOLDER_KEY}/p/${PUBLIC_PAGE}/s/${blockId}`
-      window.history.replaceState(null, '', legacy)
+      const targetHash = `#/p/${PUBLIC_PAGE}/b/${blockId}`
+      window.history.replaceState(null, '', targetHash)
       replaceStateSpy.mockClear()
       pushStateSpy.mockClear()
 
@@ -437,12 +437,7 @@ describe('flat page routes, folder resolution, and legacy canonicalization (FR-N
       expect(routingState.selectedFolderId).toBe(folderId)
       expect(routingState.focusedSectionKey).toBe(blockId)
       expect(restoreFocus).toHaveBeenCalledWith(blockId)
-      expect(location.hash).toBe(`#/p/${PUBLIC_PAGE}/${blockId}`)
-      expect(replaceStateSpy).toHaveBeenCalledWith(
-        null,
-        '',
-        `#/p/${PUBLIC_PAGE}/${blockId}`,
-      )
+      expect(location.hash).toBe(targetHash)
       expect(pushStateSpy).not.toHaveBeenCalled()
       expect(
         routingState.breadcrumbItems.map((item) => ({
@@ -453,6 +448,20 @@ describe('flat page routes, folder resolution, and legacy canonicalization (FR-N
         { id: `folder:${folderId}`, label: 'Engineering' },
         { id: `page:${PUBLIC_PAGE}`, label: 'All features' },
       ])
+
+      // Legacy `/w/.../p/.../s/...` and bare `/p/<page>/<block>` hashes are ignored.
+      restoreFocus.mockClear()
+      window.history.replaceState(
+        null,
+        '',
+        `#/w/${WORKSPACE_FOLDER_KEY}/p/${PUBLIC_PAGE}/s/${blockId}`,
+      )
+      await handleHashChange()
+      expect(restoreFocus).not.toHaveBeenCalled()
+
+      window.history.replaceState(null, '', `#/p/${PUBLIC_PAGE}/${blockId}`)
+      await handleHashChange()
+      expect(restoreFocus).not.toHaveBeenCalled()
     } finally {
       dispose()
     }
@@ -489,11 +498,11 @@ describe('flat page routes, folder resolution, and legacy canonicalization (FR-N
     })
     try {
       const pending = openDocumentReference(PRIVATE_PAGE, blockId)
-      expect(location.hash).toBe(`#/p/${PRIVATE_PAGE}/${blockId}`)
+      expect(location.hash).toBe(`#/p/${PRIVATE_PAGE}/b/${blockId}`)
 
-      // While `connectDocument` is in flight, `syncRouteHash` must not strip `/<blockId>`.
+      // While `connectDocument` is in flight, `syncRouteHash` must not strip `/b/<blockId>`.
       syncRouteHash()
-      expect(location.hash).toBe(`#/p/${PRIVATE_PAGE}/${blockId}`)
+      expect(location.hash).toBe(`#/p/${PRIVATE_PAGE}/b/${blockId}`)
 
       // Supersede with another page before the first load completes.
       routingState.selectedId = PUBLIC_PAGE
