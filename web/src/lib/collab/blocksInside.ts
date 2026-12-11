@@ -34,10 +34,11 @@ const FIELD_KEY_SEPARATOR = '|'
 const STRUCTURAL_NAMES: ReadonlySet<string> = new Set(['id', 'type', 'parent'])
 
 /**
- * DR-0067, FR-COLLAB-041: the names a block keeps in its record, which a
- * field never supplies or hides (`record_names` in `src/crdt.rs`): `entry`
- * keeps `page` (which is never read, FR-CHECK-092), `column` and `row` keep
- * none (`FR-COLLAB-080`, `FR-COLLAB-081`), and every other block keeps the
+ * DR-0067, FR-COLLAB-041, DR-0099: the names a block keeps in its record,
+ * which a field never supplies or hides (`record_names` in `src/crdt.rs`):
+ * `entry` keeps `page` (which is never read, FR-CHECK-092), `column`, `row`,
+ * `canvas_object`, `poll_option`, and `comment` keep none (`FR-COLLAB-080`,
+ * `FR-COLLAB-081`, `FR-COLLAB-086`, DR-0099), and every other block keeps the
  * names the app owns (`APP_BLOCK_KEYS`).
  */
 const OTHER_RECORD_NAMES: ReadonlySet<string> = new Set(APP_BLOCK_KEYS)
@@ -46,6 +47,8 @@ const TYPE_RECORD_NAMES: Readonly<Record<string, ReadonlySet<string>>> = {
   column: new Set(),
   row: new Set(),
   canvas_object: new Set(),
+  poll_option: new Set(),
+  comment: new Set(),
 }
 
 /**
@@ -128,9 +131,15 @@ function wholeBlock(
   const type = typeof block.type === 'string' ? block.type : ''
   // FR-CHECK-092: an entry stored pointing at a page reads as a plain entry.
   if (type === 'entry') delete whole.page
-  // FR-COLLAB-081, FR-COLLAB-086: `map:fields` is the single source of truth
-  // for table rows and canvas objects; extra keys in the block record are ignored.
-  if (type === 'row' || type === 'canvas_object') {
+  // FR-COLLAB-081, FR-COLLAB-086, DR-0099: `map:fields` is the single source
+  // of truth for table rows, canvas objects, poll options, and comments; extra
+  // keys in the block record are ignored.
+  if (
+    type === 'row' ||
+    type === 'canvas_object' ||
+    type === 'poll_option' ||
+    type === 'comment'
+  ) {
     for (const key of Object.keys(whole)) {
       if (key !== 'id' && key !== 'type') delete whole[key]
     }

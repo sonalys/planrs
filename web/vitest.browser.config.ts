@@ -15,6 +15,10 @@ const chromiumPath =
 
 export default defineConfig({
   plugins: [svelte()],
+  optimizeDeps: {
+    include: ['katex'],
+    exclude: ['maplibre-gl'],
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

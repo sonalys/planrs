@@ -492,6 +492,12 @@ describe('previews of blocks holding arbitrary values', () => {
         'image',
         'link',
         'poll',
+        'map',
+        'file',
+        'math',
+        'embed',
+        'comments',
+        'unknown_widget',
       ]) {
         const block = normalizePageBlock({
           id: 'b1',
@@ -571,6 +577,26 @@ describe('previews of blocks holding arbitrary values', () => {
           ),
         ).toBe(true)
       }
+    }
+  })
+
+  // DR-0099: blockKindLabel names all six rich opaque block types.
+  it('returns labels for poll, map, file, math, embed, and comments blocks', () => {
+    const expected: Array<[string, string]> = [
+      ['poll', 'Poll'],
+      ['map', 'Map'],
+      ['file', 'File'],
+      ['math', 'Math'],
+      ['embed', 'Embed'],
+      ['comments', 'Comments'],
+    ]
+    for (const [type, label] of expected) {
+      expect(
+        blockKindLabel({
+          id: '0190a000-0000-7000-8000-000000000001' as never,
+          type: type as never,
+        }),
+      ).toBe(label)
     }
   })
 })

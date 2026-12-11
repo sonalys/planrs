@@ -49,8 +49,8 @@ afterEach(() => {
 })
 
 describe('pageImageBlobs', () => {
-  // FR-IMAGE-030, FR-CANVAS-237
-  it('lists the blobs of page image blocks and canvas image objects', () => {
+  // FR-IMAGE-030, FR-CANVAS-237, FR-FILE-015
+  it('lists the blobs of page image blocks, file blocks, and canvas image objects', () => {
     const doc = new Y.Doc()
     const roots = pageBlockRoots(doc)
     setPageBlocks(roots, [
@@ -58,6 +58,16 @@ describe('pageImageBlobs', () => {
       { id: 'b', type: 'text', value: '<p>b-2</p>' },
       { id: 'c', type: 'image', image: null },
       { id: 'd', type: 'image', image: { blob: 'b-3' } },
+      {
+        id: 'f',
+        type: 'file',
+        file: {
+          blob: 'b-file',
+          name: 'spec.pdf',
+          mediaType: 'application/pdf',
+          size: 100,
+        },
+      },
       { id: 'cv1', type: 'canvas' },
     ])
     addPageBlocks(roots, [
@@ -72,7 +82,7 @@ describe('pageImageBlobs', () => {
     ])
     pageDocumentState.collabDoc = doc
 
-    expect([...pageImageBlobs()]).toEqual(['b-1', 'b-3', 'b-4'])
+    expect([...pageImageBlobs()]).toEqual(['b-1', 'b-3', 'b-file', 'b-4'])
   })
 
   it('lists none without an open page', () => {
@@ -205,7 +215,7 @@ describe('blocks holding values of another type', () => {
     const blocks = [
       { id: 'h', type: 'heading', level: 'big', value: 7 },
       { id: 'c', type: 'canvas', canvas: { objects: 'none' }, height: -5 },
-      { id: 'u', type: 'poll', question: 'Why?' },
+      { id: 'u', type: 'unknown_widget', question: 'Why?' },
       'no block',
       { id: 'n' },
     ] as unknown as PageSectionEntry[]
@@ -214,7 +224,7 @@ describe('blocks holding values of another type', () => {
     expect(pageSectionsState.pageSections).toEqual([
       { id: 'h', type: 'heading', value: '' },
       { id: 'c', type: 'canvas' },
-      { id: 'u', type: 'poll', question: 'Why?' },
+      { id: 'u', type: 'unknown_widget', question: 'Why?' },
       { id: 'n', type: '' },
     ])
   })

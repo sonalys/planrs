@@ -120,11 +120,21 @@ export function pageImageBlobs(): Set<string> {
   const blobs = new Set<string>()
   const doc = pageDocumentState.collabDoc
   if (!doc) return blobs
-  // FR-SECTION-112: each shown block once.
+  // FR-SECTION-112, FR-FILE-015: each shown image or file block once.
   for (const shown of shownPageBlocks(doc)) {
-    const block = shown as { type?: unknown; image?: { blob?: unknown } | null }
-    const blob = block.image?.blob
-    if (block.type === 'image' && typeof blob === 'string') blobs.add(blob)
+    const block = shown as {
+      type?: unknown
+      image?: { blob?: unknown } | null
+      file?: { blob?: unknown } | null
+    }
+    const imageBlob = block.image?.blob
+    if (block.type === 'image' && typeof imageBlob === 'string') {
+      blobs.add(imageBlob)
+    }
+    const fileBlob = block.file?.blob
+    if (block.type === 'file' && typeof fileBlob === 'string') {
+      blobs.add(fileBlob)
+    }
   }
   // FR-CANVAS-237: image block objects inside the page's canvases hold blobs
   // referred to by the page document.

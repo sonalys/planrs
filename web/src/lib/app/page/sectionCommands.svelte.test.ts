@@ -10,6 +10,8 @@ import type { PageSectionEntry } from '@/lib/models/types'
 
 const beginChecklistDraft = vi.fn()
 const focusChecklistDraftLabel = vi.fn()
+const pickAnyFiles = vi.fn()
+const uploadFileBlocks = vi.fn()
 
 const checklistEntriesState = {
   checklistDraft: null as null | {
@@ -58,6 +60,11 @@ vi.mock('@/lib/navigation/focusNavigation', () => ({
   focusTableCell: vi.fn(() => true),
 }))
 
+vi.mock('./fileUpload.svelte', () => ({
+  pickAnyFiles: (onFiles: (files: File[]) => void) => pickAnyFiles(onFiles),
+  uploadFileBlocks: (...args: unknown[]) => uploadFileBlocks(...args),
+}))
+
 const { applyTextSectionCommand } = await import('./sectionCommands.svelte')
 
 describe('sectionCommands checklist settle', () => {
@@ -66,6 +73,8 @@ describe('sectionCommands checklist settle', () => {
     checklistEntriesState.checklistDraft = null
     beginChecklistDraft.mockReset()
     focusChecklistDraftLabel.mockReset()
+    pickAnyFiles.mockReset()
+    uploadFileBlocks.mockReset()
     vi.restoreAllMocks()
   })
 
@@ -131,5 +140,62 @@ describe('sectionCommands checklist settle', () => {
     frames.shift()?.(48)
     expect(focusChecklistDraftLabel).toHaveBeenCalledTimes(2)
     expect(frames).toHaveLength(0)
+  })
+
+  // FR-FILE-001: `/file` opens the file picker synchronously and passes chosen files to uploadFileBlocks.
+  it('opens the file picker synchronously on /file and forwards selected files to uploadFileBlocks', () => {
+    const sourceId = newSectionId()
+    const insert = vi.fn(() => ({ replaced: true }))
+    const sample = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+    pickAnyFiles.mockImplementation((cb: (files: File[]) => void) =>
+      cb([sample]),
+    )
+
+    applyTextSectionCommand(sourceId, 'file', '<p></p>', insert)
+
+    expect(pickAnyFiles).toHaveBeenCalledTimes(1)
+    expect(uploadFileBlocks).toHaveBeenCalledWith(
+      sourceId,
+      [sample],
+      true,
+      insert,
+    )
+  })
+
+  // FR-POLL-002, FR-MAP-001, FR-MATH-001, FR-EMBED-001, FR-COMMENT-001
+  it('inserts poll (with default options), map, math, embed, and comments blocks via slash commands', () => {
+    const sourceId = newSectionId()
+    const inserted: Array<{ block: PageSectionEntry; insideCount: number }> = []
+    for (const command of [
+      'poll',
+      'map',
+      'math',
+      'embed',
+      'comments',
+    ] as const) {
+      applyTextSectionCommand(sourceId, command, '<p></p>', (sections, _r, inside) => {
+        if (sections[0]) {
+          inserted.push({
+            block: sections[0],
+            insideCount: inside?.length ?? 0,
+          })
+        }
+        return { replaced: true }
+      })
+    }
+
+    expect(inserted.map((entry) => entry.block.type)).toEqual([
+      'poll',
+      'map',
+      'math',
+      'embed',
+      'comments',
+    ])
+    expect(inserted[0]?.insideCount).toBe(2)
+    expect(inserted[0]?.block.poll).toEqual({ question: '' })
+    expect(inserted[1]?.block.map?.lat).toBeTypeOf('number')
+    expect(inserted[2]?.block.math).toEqual({ latex: '' })
+    expect(inserted[3]?.block.embed).toBeUndefined()
+    expect(inserted[4]?.block.comments).toEqual({})
   })
 })

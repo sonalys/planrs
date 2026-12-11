@@ -1117,6 +1117,8 @@ export function createPickerTriggersController(
           return true
         }
         event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
         chooseSectionCommand(command)
         return true
       }
@@ -1134,6 +1136,7 @@ export function createPickerTriggersController(
       }
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         closeMentionPicker(true)
         return true
       }
@@ -1164,6 +1167,7 @@ export function createPickerTriggersController(
     if (state.referenceOpen) {
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         if (state.referenceStage === 'section') {
           // Step back to the document list first, matching the picker's
           // back button. Escape closes only from the root stage.

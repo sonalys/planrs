@@ -398,6 +398,18 @@ export function blockKindLabel(block: PageSectionEntry): string {
       return 'Image'
     case 'link':
       return 'Link'
+    case 'poll':
+      return 'Poll'
+    case 'map':
+      return 'Map'
+    case 'file':
+      return 'File'
+    case 'math':
+      return 'Math'
+    case 'embed':
+      return 'Embed'
+    case 'comments':
+      return 'Comments'
     default:
       return 'Text'
   }

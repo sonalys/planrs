@@ -770,4 +770,48 @@ describe('sharing images with a page', () => {
       `/api/blobs/${blob}/references/${PAGE}`,
     ])
   })
+
+  // FR-FILE-015, FR-BLOB-015: pasted and duplicated file blocks share their
+  // blob reference once and ignore malformed blob ids.
+  it('registers blob references for file blocks', async () => {
+    const fileBlob = documentId('0190a000-0000-7000-8000-0000000000f1')
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const fileBlocks = [
+      {
+        id: 'f1',
+        type: 'file',
+        file: {
+          blob: fileBlob,
+          name: 'brief.pdf',
+          mediaType: 'application/pdf',
+          size: 4096,
+        },
+      },
+      {
+        id: 'f2',
+        type: 'file',
+        file: {
+          blob: fileBlob,
+          name: 'brief-dup.pdf',
+          mediaType: 'application/pdf',
+          size: 4096,
+        },
+      },
+      {
+        id: 'f3',
+        type: 'file',
+        file: {
+          blob: '../escape',
+          name: 'bad.bin',
+          mediaType: 'application/octet-stream',
+          size: 10,
+        },
+      },
+    ] as unknown as PageSectionEntry[]
+    await expect(shareImagesWith(fileBlocks, PAGE)).resolves.toBe(true)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `/api/blobs/${fileBlob}/references/${PAGE}`,
+    ])
+  })
 })

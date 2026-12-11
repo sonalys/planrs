@@ -1600,3 +1600,800 @@ fn no_field_value_stops_a_read_or_a_merge() {
         device.snapshot().unwrap();
     }
 }
+
+// DR-0099, FR-POLL-005: `poll_option` child blocks store all non-identity
+// fields exclusively in `map:fields`, so concurrent votes by distinct members
+// and concurrent label edits merge without last-writer-wins data loss; retyping
+// drops all old fields in the same transaction.
+#[test]
+fn poll_option_concurrent_votes_and_label_edits_merge_cleanly() {
+    let (mut left, mut right) = synced_pair(&json!([
+        {
+            "id": "poll1",
+            "type": "poll",
+            "poll": { "question": "Where to eat?", "multiple": true }
+        }
+    ]));
+    left.add_blocks(&[
+        NewBlock {
+            block: json!({ "id": "opt1", "type": "poll_option", "label": "Tacos" }),
+            parent: Some("poll1".into()),
+            before: None,
+            label: None,
+        },
+        NewBlock {
+            block: json!({ "id": "opt2", "type": "poll_option", "label": "Ramen" }),
+            parent: Some("poll1".into()),
+            before: None,
+            label: None,
+        },
+    ])
+    .unwrap();
+    sync(&mut left, &mut right);
+
+    // `map:blocks` holds only `id` and `type`; `label` lives in `map:fields`
+    // (never `text:labels`).
+    {
+        let txn = left.doc.transact();
+        let Some(yrs::Out::Any(Any::Map(record))) = left.page_blocks.get(&txn, "opt1") else {
+            panic!("missing poll_option record");
+        };
+        assert_eq!(record.len(), 2);
+        assert!(record.contains_key("id"));
+        assert!(record.contains_key("type"));
+        assert_eq!(
+            left.fields.get(&txn, "opt1|label"),
+            Some(yrs::Out::Any(Any::String("Tacos".into())))
+        );
+    }
+    assert_eq!(left.label_rich_text("opt1"), None);
+
+    // Rogue keys written directly into `map:blocks` are ignored on read, while
+    // `record_names("poll_option") == &[]` lets any field name pass through.
+    let mut rogue_doc = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+    let rogue = peer_writes(
+        &rogue_doc,
+        PAGE_BLOCKS_ROOT,
+        &[(
+            "opt1",
+            any(&json!({
+                "id": "opt1",
+                "type": "poll_option",
+                "label": "Stale record",
+                "vote:u9": true,
+                "stray": "ignored"
+            })),
+        )],
+    );
+    rogue_doc.apply_update(&rogue).unwrap();
+    rogue_doc
+        .set_block_fields("opt1", &json!({ "value": "allowed-field-name" }))
+        .unwrap();
+    let opt1 = rogue_doc.block("opt1").unwrap().unwrap();
+    assert_eq!(opt1["label"], json!("Tacos"));
+    assert_eq!(opt1["value"], json!("allowed-field-name"));
+    assert!(opt1.get("vote:u9").is_none());
+    assert!(opt1.get("stray").is_none());
+
+    // Two replicas concurrently vote on the same option: both votes stay.
+    assert!(
+        left.set_block_fields("opt1", &json!({ "vote:userA": true }))
+            .unwrap()
+    );
+    assert!(
+        right
+            .set_block_fields("opt1", &json!({ "vote:userB": true }))
+            .unwrap()
+    );
+    sync(&mut left, &mut right);
+    assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+    let merged = left.block("opt1").unwrap().unwrap();
+    assert_eq!(
+        merged,
+        json!({
+            "id": "opt1",
+            "type": "poll_option",
+            "label": "Tacos",
+            "vote:userA": true,
+            "vote:userB": true,
+            "parent": "poll1",
+        })
+    );
+
+    // Concurrent label rename + unvote on left, new vote on right: all merge.
+    assert!(
+        left.set_block_fields(
+            "opt1",
+            &json!({ "label": "Street Tacos", "vote:userA": null })
+        )
+        .unwrap()
+    );
+    assert!(
+        right
+            .set_block_fields("opt1", &json!({ "vote:userC": true }))
+            .unwrap()
+    );
+    sync(&mut left, &mut right);
+    assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+    let merged = left.block("opt1").unwrap().unwrap();
+    assert_eq!(
+        merged,
+        json!({
+            "id": "opt1",
+            "type": "poll_option",
+            "label": "Street Tacos",
+            "vote:userB": true,
+            "vote:userC": true,
+            "parent": "poll1",
+        })
+    );
+
+    // Retyping a `poll_option` drops every existing field in `map:fields`
+    // (including `label` when retyped to `entry`, which moves to `text:labels`).
+    assert!(
+        left.patch_block("opt1", &json!({ "type": "text", "value": "Converted" }))
+            .unwrap()
+    );
+    assert!(
+        left.patch_block("opt2", &json!({ "type": "entry", "label": "Order ramen" }))
+            .unwrap()
+    );
+    {
+        let txn = left.doc.transact();
+        for id in ["opt1", "opt2"] {
+            let prefix = format!("{id}|");
+            let remaining: Vec<String> = left
+                .fields
+                .keys(&txn)
+                .filter(|key| key.starts_with(&prefix))
+                .map(str::to_owned)
+                .collect();
+            assert!(remaining.is_empty(), "stale fields for {id}: {remaining:?}");
+        }
+    }
+    assert_eq!(
+        left.block("opt1").unwrap(),
+        Some(json!({
+            "id": "opt1",
+            "type": "text",
+            "value": "Converted",
+            "parent": "poll1",
+        }))
+    );
+    assert_eq!(field_of(&left, "opt2", "label"), Some(json!("Order ramen")));
+}
+
+// DR-0099, FR-COMMENT-004: `comment` child blocks inside a `comments` block
+// store all non-identity fields exclusively in `map:fields`, so concurrent
+// comment posts, edits, and resolve toggles merge cleanly without data loss.
+#[test]
+fn comment_child_blocks_concurrent_add_edit_and_resolve_merge_cleanly() {
+    let (mut left, mut right) = synced_pair(&json!([
+        {
+            "id": "cmts1",
+            "type": "comments",
+            "comments": { "title": "Review Notes" }
+        }
+    ]));
+    left.add_blocks(&[NewBlock {
+        block: json!({
+            "id": "c1",
+            "type": "comment",
+            "author": "user-alice",
+            "body": "Looks good overall.",
+            "createdAt": "2026-12-11T10:00:00Z",
+        }),
+        parent: Some("cmts1".into()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    sync(&mut left, &mut right);
+
+    // `map:blocks` holds only `id` and `type`; comment fields live in `map:fields`.
+    {
+        let txn = left.doc.transact();
+        let Some(yrs::Out::Any(Any::Map(record))) = left.page_blocks.get(&txn, "c1") else {
+            panic!("missing comment record");
+        };
+        assert_eq!(record.len(), 2);
+        assert!(record.contains_key("id"));
+        assert!(record.contains_key("type"));
+        assert_eq!(
+            left.fields.get(&txn, "c1|author"),
+            Some(yrs::Out::Any(Any::String("user-alice".into())))
+        );
+        assert_eq!(
+            left.fields.get(&txn, "c1|body"),
+            Some(yrs::Out::Any(Any::String("Looks good overall.".into())))
+        );
+    }
+
+    // Two replicas concurrently post distinct comments inside `cmts1`: both stay.
+    left.add_blocks(&[NewBlock {
+        block: json!({
+            "id": "c2",
+            "type": "comment",
+            "author": "user-bob",
+            "body": "Left comment",
+            "createdAt": "2026-12-11T10:01:00Z",
+        }),
+        parent: Some("cmts1".into()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    right
+        .add_blocks(&[NewBlock {
+            block: json!({
+                "id": "c3",
+                "type": "comment",
+                "author": "user-carol",
+                "body": "Right comment",
+                "createdAt": "2026-12-11T10:02:00Z",
+            }),
+            parent: Some("cmts1".into()),
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+    sync(&mut left, &mut right);
+    assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+    assert_eq!(inside_ids(&left, "cmts1"), inside_ids(&right, "cmts1"));
+    let mut ids = inside_ids(&left, "cmts1");
+    ids.sort();
+    assert_eq!(ids, ["c1", "c2", "c3"]);
+
+    // Concurrent edit of `c2` on left + resolve of `c3` on right, plus
+    // concurrent edit & resolve of distinct fields on `c1`: all changes stay.
+    assert!(
+        left.set_block_fields(
+            "c2",
+            &json!({
+                "body": "Left comment (edited)",
+                "editedAt": "2026-12-11T10:05:00Z",
+            })
+        )
+        .unwrap()
+    );
+    assert!(
+        left.set_block_fields(
+            "c1",
+            &json!({
+                "body": "Looks great overall.",
+                "editedAt": "2026-12-11T10:06:00Z",
+            })
+        )
+        .unwrap()
+    );
+    assert!(
+        right
+            .set_block_fields("c3", &json!({ "resolved": true }))
+            .unwrap()
+    );
+    assert!(
+        right
+            .set_block_fields("c1", &json!({ "resolved": true }))
+            .unwrap()
+    );
+    sync(&mut left, &mut right);
+    assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+
+    assert_eq!(
+        left.block("c1").unwrap(),
+        Some(json!({
+            "id": "c1",
+            "type": "comment",
+            "author": "user-alice",
+            "body": "Looks great overall.",
+            "createdAt": "2026-12-11T10:00:00Z",
+            "editedAt": "2026-12-11T10:06:00Z",
+            "resolved": true,
+            "parent": "cmts1",
+        }))
+    );
+    assert_eq!(
+        left.block("c2").unwrap(),
+        Some(json!({
+            "id": "c2",
+            "type": "comment",
+            "author": "user-bob",
+            "body": "Left comment (edited)",
+            "createdAt": "2026-12-11T10:01:00Z",
+            "editedAt": "2026-12-11T10:05:00Z",
+            "parent": "cmts1",
+        }))
+    );
+    assert_eq!(
+        left.block("c3").unwrap(),
+        Some(json!({
+            "id": "c3",
+            "type": "comment",
+            "author": "user-carol",
+            "body": "Right comment",
+            "createdAt": "2026-12-11T10:02:00Z",
+            "resolved": true,
+            "parent": "cmts1",
+        }))
+    );
+
+    // Retyping a `comment` drops all of its `map:fields` entries cleanly.
+    assert!(
+        left.patch_block("c3", &json!({ "type": "text", "value": "Archived" }))
+            .unwrap()
+    );
+    let txn = left.doc.transact();
+    let remaining: Vec<String> = left
+        .fields
+        .keys(&txn)
+        .filter(|key| key.starts_with("c3|"))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "stale comment fields remained: {remaining:?}"
+    );
+}
+
+// DR-0099, FR-COLLAB-037, FR-POLL-005, FR-COMMENT-004: removing a `poll` or
+// `comments` block cascades deletion to every child `poll_option` / `comment`
+// block and every one of their `map:fields` entries in one update.
+#[test]
+fn removing_poll_or_comments_block_cascades_to_children_and_fields() {
+    let (mut document, mut peer) = synced_pair(&json!([
+        { "id": "t1", "type": "text", "value": "Intro" },
+        { "id": "poll1", "type": "poll", "poll": { "question": "Ship today?" } },
+        { "id": "cmts1", "type": "comments", "comments": { "title": "Thread" } },
+    ]));
+    document
+        .add_blocks(&[
+            NewBlock {
+                block: json!({
+                    "id": "opt1",
+                    "type": "poll_option",
+                    "label": "Yes",
+                    "vote:u1": true,
+                    "vote:u2": true,
+                }),
+                parent: Some("poll1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "opt2",
+                    "type": "poll_option",
+                    "label": "Tomorrow",
+                    "vote:u3": true,
+                }),
+                parent: Some("poll1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "c1",
+                    "type": "comment",
+                    "author": "u1",
+                    "body": "First!",
+                    "createdAt": "2026-12-11T10:00:00Z",
+                }),
+                parent: Some("cmts1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "c2",
+                    "type": "comment",
+                    "author": "u2",
+                    "body": "Second!",
+                    "createdAt": "2026-12-11T10:01:00Z",
+                    "resolved": true,
+                }),
+                parent: Some("cmts1".into()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+    sync(&mut document, &mut peer);
+
+    document.enable_update_recording();
+    assert_eq!(document.remove_block_trees(&["poll1".into()]).unwrap(), 3);
+    let removed_poll = document.take_recorded_update().unwrap();
+    peer.apply_update(&removed_poll).unwrap();
+    for copy in [&document, &peer] {
+        assert_eq!(shown_ids(copy), ["t1", "cmts1"]);
+        assert_eq!(all_shown_ids(copy), ["t1", "cmts1", "c1", "c2"]);
+        assert!(copy.blocks_inside("poll1").unwrap().is_empty());
+        assert_eq!(inside_ids(copy, "cmts1"), ["c1", "c2"]);
+        let txn = copy.doc.transact();
+        for key in copy.fields.keys(&txn) {
+            assert!(
+                !key.starts_with("opt1|")
+                    && !key.starts_with("opt2|")
+                    && !key.starts_with("poll1|"),
+                "leaked poll field: {key}"
+            );
+        }
+    }
+
+    assert_eq!(document.remove_block_trees(&["cmts1".into()]).unwrap(), 3);
+    let removed_comments = document.take_recorded_update().unwrap();
+    peer.apply_update(&removed_comments).unwrap();
+    for copy in [&document, &peer] {
+        assert_eq!(all_shown_ids(copy), ["t1"]);
+        assert!(copy.blocks_inside("cmts1").unwrap().is_empty());
+        let txn = copy.doc.transact();
+        assert_eq!(copy.fields.len(&txn), 0);
+        assert_eq!(copy.block_parents.len(&txn), 0);
+        assert_eq!(copy.page_blocks.len(&txn), 1);
+    }
+}
+
+// DR-0099, FR-COLLAB-041: the six new opaque block types (`poll`, `map`,
+// `file`, `math`, `embed`, `comments`) keep their record keys in `map:blocks`
+// and never let `map:fields` shadow or supply them on read.
+#[test]
+fn opaque_blocks_keep_record_keys_and_ignore_shadowing_fields() {
+    let blocks = json!([
+        { "id": "poll1", "type": "poll", "poll": { "question": "Pick one" } },
+        { "id": "map1", "type": "map", "map": { "lat": 48.8566, "lng": 2.3522, "zoom": 13 } },
+        { "id": "file1", "type": "file", "file": { "blob": "b1", "name": "spec.pdf", "size": 1024 } },
+        { "id": "math1", "type": "math", "math": { "latex": "E = mc^2" } },
+        { "id": "embed1", "type": "embed", "embed": { "url": "https://example.com/embed" } },
+        { "id": "cmts1", "type": "comments", "comments": { "title": "Notes" } },
+        { "id": "map_empty", "type": "map" },
+    ]);
+    let (document, _) = synced_pair(&blocks);
+    let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+    device
+        .merge_trusted_update(&peer_writes(
+            &document,
+            FIELDS_ROOT,
+            &[
+                ("poll1|poll", any(&json!({ "question": "Hijacked" }))),
+                ("map1|map", any(&json!({ "lat": 0, "lng": 0 }))),
+                ("file1|file", any(&json!({ "blob": "evil" }))),
+                ("math1|math", any(&json!({ "latex": "0" }))),
+                (
+                    "embed1|embed",
+                    any(&json!({ "url": "https://evil.example" })),
+                ),
+                ("cmts1|comments", any(&json!({ "title": "Hijacked" }))),
+                ("map_empty|map", any(&json!({ "lat": 1, "lng": 2 }))),
+                ("map1|custom", any(&json!("kept"))),
+            ],
+        ))
+        .unwrap();
+
+    assert_eq!(
+        device.block("poll1").unwrap(),
+        Some(json!({ "id": "poll1", "type": "poll", "poll": { "question": "Pick one" } }))
+    );
+    assert_eq!(
+        device.block("map1").unwrap(),
+        Some(json!({
+            "id": "map1",
+            "type": "map",
+            "map": { "lat": 48.8566, "lng": 2.3522, "zoom": 13 },
+            "custom": "kept",
+        }))
+    );
+    assert_eq!(
+        device.block("file1").unwrap(),
+        Some(json!({
+            "id": "file1",
+            "type": "file",
+            "file": { "blob": "b1", "name": "spec.pdf", "size": 1024 },
+        }))
+    );
+    assert_eq!(
+        device.block("math1").unwrap(),
+        Some(json!({ "id": "math1", "type": "math", "math": { "latex": "E = mc^2" } }))
+    );
+    assert_eq!(
+        device.block("embed1").unwrap(),
+        Some(json!({
+            "id": "embed1",
+            "type": "embed",
+            "embed": { "url": "https://example.com/embed" },
+        }))
+    );
+    assert_eq!(
+        device.block("cmts1").unwrap(),
+        Some(json!({ "id": "cmts1", "type": "comments", "comments": { "title": "Notes" } }))
+    );
+    // Even when a record omits its owned key, `map:fields` cannot supply it.
+    assert_eq!(
+        device.block("map_empty").unwrap(),
+        Some(json!({ "id": "map_empty", "type": "map" }))
+    );
+}
+
+// DR-0099, FR-COLLAB-038, FR-POLL-005, FR-COMMENT-004: the server `apply_delta`
+// path accepts updates carrying all six opaque block types and their routed
+// `poll_option`/`comment` child fields within bounds, and rejects updates whose
+// routed child fields exceed `MAX_FIELD_BYTES`.
+#[cfg(feature = "server")]
+#[test]
+fn server_apply_delta_accepts_rich_opaque_blocks_and_enforces_field_limits() {
+    let mut base = CrdtDocument::new();
+    base.set_page_blocks(&json!([
+        { "id": "t1", "type": "text", "value": "Intro" },
+    ]))
+    .unwrap();
+    let base_state = base.encode_state();
+
+    // Valid client delta adding all six opaque blocks plus poll_option & comment children.
+    let mut client = CrdtDocument::restore(&base_state, &[]).unwrap();
+    client.enable_update_recording();
+    client
+        .add_blocks(&[
+            NewBlock {
+                block: json!({
+                    "id": "poll1",
+                    "type": "poll",
+                    "poll": { "question": "Launch day?" },
+                }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "opt1",
+                    "type": "poll_option",
+                    "label": "Friday",
+                    "vote:u1": true,
+                }),
+                parent: Some("poll1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "map1",
+                    "type": "map",
+                    "map": { "lat": 52.3702, "lng": 4.8952, "zoom": 13, "label": "HQ" },
+                }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "file1",
+                    "type": "file",
+                    "file": {
+                        "blob": "0190a000-0000-7000-8000-0000000000b1",
+                        "name": "brief.pdf",
+                        "mediaType": "application/pdf",
+                        "size": 2048,
+                    },
+                }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "math1",
+                    "type": "math",
+                    "math": { "latex": "E = mc^2" },
+                }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "embed1",
+                    "type": "embed",
+                    "embed": {
+                        "url": "https://youtu.be/dQw4w9WgXcQ",
+                        "embedUrl": "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+                        "provider": "youtube",
+                    },
+                }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "cmts1",
+                    "type": "comments",
+                    "comments": { "title": "Discussion" },
+                }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "c1",
+                    "type": "comment",
+                    "author": "u1",
+                    "body": "Looks solid!",
+                    "createdAt": "2026-12-11T10:00:00Z",
+                }),
+                parent: Some("cmts1".into()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+    let valid_delta = client.take_recorded_update().unwrap();
+
+    let mut server = CrdtDocument::restore(&base_state, &[]).unwrap();
+    assert!(apply_delta(&mut server, &valid_delta).unwrap().is_some());
+    assert_eq!(
+        shown_ids(&server),
+        ["t1", "poll1", "map1", "file1", "math1", "embed1", "cmts1"]
+    );
+    assert_eq!(inside_ids(&server, "poll1"), ["opt1"]);
+    assert_eq!(inside_ids(&server, "cmts1"), ["c1"]);
+    assert_eq!(
+        server.block("opt1").unwrap().unwrap()["vote:u1"],
+        json!(true)
+    );
+    assert_eq!(
+        server.block("c1").unwrap().unwrap()["body"],
+        json!("Looks solid!")
+    );
+
+    // Raw peer update exceeding MAX_FIELD_BYTES on either a `poll_option` or
+    // `comment` field in `map:fields` must be refused by `apply_delta` and by
+    // `apply_update` (keeping the device document untouched).
+    let accepted_state = server.encode_state();
+    let accepted_snapshot = server.snapshot().unwrap();
+    let oversize = Any::String("x".repeat(MAX_FIELD_BYTES + 1).into());
+    for key in ["opt1|label", "c1|body"] {
+        let bad_delta = peer_writes(&server, FIELDS_ROOT, &[(key, oversize.clone())]);
+
+        let mut candidate = CrdtDocument::restore(&accepted_state, &[]).unwrap();
+        assert!(
+            matches!(
+                apply_delta(&mut candidate, &bad_delta),
+                Err(CrdtError::InvalidSnapshot(_))
+            ),
+            "expected apply_delta to reject oversized field {key}"
+        );
+
+        let mut device = CrdtDocument::restore(&accepted_state, &[]).unwrap();
+        let before_vector = device.state_vector();
+        assert!(
+            device.apply_update(&bad_delta).is_err(),
+            "expected apply_update to reject oversized field {key}"
+        );
+        assert_eq!(device.state_vector(), before_vector);
+        assert_eq!(device.snapshot().unwrap(), accepted_snapshot);
+    }
+}
+
+// DR-0099, FR-COMMENT-016, FR-COMMENT-017, FR-COMMENT-018, FR-COMMENT-019:
+// comment `map:fields` keys (`replyTo`, `mentions: [{ $user }]`, `like:<uid>`,
+// `dislike:<uid>`, and multi-byte UTF-8 `react:<emoji>:<uid>`) merge
+// concurrently, reconcile into `mentioned_members()`, pass server
+// `apply_delta`, and clean up completely after `remove_block_trees`.
+#[cfg(feature = "server")]
+#[test]
+fn comment_replies_mentions_votes_and_utf8_emoji_reactions_merge_and_clean_up() {
+    let mut base = CrdtDocument::new();
+    base.set_page_blocks(&json!([
+        { "id": "cmts1", "type": "comments", "comments": { "title": "Review" } },
+    ]))
+    .unwrap();
+    let base_state = base.encode_state();
+
+    let mut left = CrdtDocument::restore(&base_state, &[]).unwrap();
+    let mut right = CrdtDocument::restore(&base_state, &[]).unwrap();
+    left.enable_update_recording();
+    right.enable_update_recording();
+
+    // Left posts a parent comment mentioning user-bob, likes it, and reacts with multi-byte emoji.
+    left.add_blocks(&[NewBlock {
+        block: json!({
+            "id": "c1",
+            "type": "comment",
+            "author": "user-alice",
+            "body": "<p>Check with <span data-user-id=\"user-bob\">@bob</span></p>",
+            "createdAt": "2026-12-11T10:00:00Z",
+            "mentions": [{ "$user": "user-bob" }],
+            "like:user-alice": true,
+            "react:🚀:user-alice": true,
+        }),
+        parent: Some("cmts1".into()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    let left_delta = left.take_recorded_update().unwrap();
+
+    // Server accepts the delta carrying UTF-8 emoji keys and mentions.
+    let mut server = CrdtDocument::restore(&base_state, &[]).unwrap();
+    assert!(apply_delta(&mut server, &left_delta).unwrap().is_some());
+    right.apply_update(&left_delta).unwrap();
+
+    // Mentioned members scan picks up `mentions: [{ $user }]` from `map:fields`.
+    assert!(server.mentioned_members().contains("user-bob"));
+    assert!(server.reconcile_mentions());
+    assert_eq!(server.mentions(), vec!["user-bob".to_owned()]);
+
+    // Left switches like -> dislike atomically while right concurrently adds a
+    // reply, dislikes, and reacts with a ZWJ emoji cluster.
+    assert!(
+        left.set_block_fields(
+            "c1",
+            &json!({ "like:user-alice": null, "dislike:user-alice": true }),
+        )
+        .unwrap()
+    );
+    let left_switch = left.take_recorded_update().unwrap();
+
+    right
+        .add_blocks(&[NewBlock {
+            block: json!({
+                "id": "r1",
+                "type": "comment",
+                "author": "user-bob",
+                "body": "<p>Acknowledged!</p>",
+                "createdAt": "2026-12-11T10:01:00Z",
+                "replyTo": "c1",
+                "mentions": [{ "$user": "user-carol" }],
+            }),
+            parent: Some("cmts1".into()),
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+    assert!(
+        right
+            .set_block_fields(
+                "c1",
+                &json!({
+                    "like:user-bob": true,
+                    "react:👨‍👩‍👧‍👦:user-bob": true,
+                }),
+            )
+            .unwrap()
+    );
+    let right_delta = right.take_recorded_update().unwrap();
+
+    assert!(apply_delta(&mut server, &left_switch).unwrap().is_some());
+    assert!(apply_delta(&mut server, &right_delta).unwrap().is_some());
+    left.apply_update(&right_delta).unwrap();
+    right.apply_update(&left_switch).unwrap();
+
+    assert_eq!(left.snapshot().unwrap(), server.snapshot().unwrap());
+    assert_eq!(right.snapshot().unwrap(), server.snapshot().unwrap());
+
+    let c1 = server.block("c1").unwrap().unwrap();
+    assert!(c1.get("like:user-alice").is_none());
+    assert_eq!(c1["dislike:user-alice"], json!(true));
+    assert_eq!(c1["like:user-bob"], json!(true));
+    assert_eq!(c1["react:🚀:user-alice"], json!(true));
+    assert_eq!(c1["react:👨‍👩‍👧‍👦:user-bob"], json!(true));
+
+    let r1 = server.block("r1").unwrap().unwrap();
+    assert_eq!(r1["replyTo"], json!("c1"));
+    assert!(server.mentioned_members().contains("user-bob"));
+    assert!(server.mentioned_members().contains("user-carol"));
+
+    // Deleting parent + reply atomically removes every field and clears mentions.
+    assert_eq!(
+        server
+            .remove_block_trees(&["c1".into(), "r1".into()])
+            .unwrap(),
+        2
+    );
+    assert!(server.blocks_inside("cmts1").unwrap().is_empty());
+    let txn = server.doc.transact();
+    assert_eq!(server.fields.len(&txn), 0);
+    drop(txn);
+    assert!(server.mentioned_members().is_empty());
+    assert!(server.reconcile_mentions());
+    assert!(server.mentions().is_empty());
+}

@@ -5,10 +5,15 @@ import {
   type DocumentId,
   trySectionId,
 } from '@/lib/models/ids'
+import { isViewable } from '@/lib/models/page/blockType'
 import type { ViewBlockConfig, ViewSourceEditorState } from '@/lib/models/types'
 import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
 import { saveCanvasBlock } from './canvas.svelte'
-import { closeViewSourceEditor, viewSourceState } from '@/lib/app/page/viewSource.svelte'
+import {
+  closeViewSourceEditor,
+  unviewableMessage,
+  viewSourceState,
+} from '@/lib/app/page/viewSource.svelte'
 import { retainViewSource, viewSourceBlock } from '@/lib/app/page/viewSources.svelte'
 
 /**
@@ -157,16 +162,9 @@ export async function saveCanvasViewPicker(): Promise<void> {
     editor.error = 'That block is no longer on its page.'
     return
   }
-  if (target.type === 'view') {
-    editor.error = 'A view cannot show another view.'
-    return
-  }
-  if (target.type === 'image') {
-    editor.error = 'A view cannot show an image.'
-    return
-  }
-  if (target.type === 'link') {
-    editor.error = 'A view cannot show a link.'
+  if (!isViewable(target.type)) {
+    editor.error =
+      unviewableMessage(target.type) ?? 'A view cannot show this block.'
     return
   }
   editor.loading = true

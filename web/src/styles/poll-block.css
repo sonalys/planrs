@@ -1,0 +1,625 @@
+/* Poll block (DR-0099, FR-POLL-001–FR-POLL-015).
+   Size-container card with native choice-card voting controls, proportional
+   progress fill, voter avatars + expandable breakdown, and writer editor. */
+
+.poll-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: 1.45;
+}
+
+.poll-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.poll-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.poll-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-block-start: 2px;
+  color: var(--muted);
+}
+
+.poll-question {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.poll-question-empty {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.poll-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.poll-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.poll-status-closed,
+.poll-status-expired {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-weight: 500;
+}
+
+/* Native radio/checkbox choice cards (no list wrapper, zero layout shift on selection). */
+.poll-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.poll-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.poll-option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.poll-option-label {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  flex-direction: row;
+  gap: 10px;
+  min-block-size: 44px;
+  padding: 8px 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--page);
+  color: var(--text);
+  font-size: var(--text-base);
+  cursor: pointer;
+}
+
+.poll-card[data-closed="true"] .poll-option-label,
+.poll-card[data-readonly="true"] .poll-option-label {
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .poll-card:not([data-closed="true"]):not([data-readonly="true"])
+    .poll-option-label:hover {
+    border-color: var(--border-strong);
+    background: var(--hover);
+  }
+}
+
+/* Emphasis uses border-color and background tint only — never border-width,
+   padding, or font-weight — so rows never jump when toggled. */
+.poll-option-label:has(> .poll-option-input:checked) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--page));
+}
+
+.poll-option-label:has(> .poll-option-input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.poll-option-fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: 0;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+.poll-option-label:has(> .poll-option-input:checked) > .poll-option-fill {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.poll-option-input {
+  position: relative;
+  z-index: 1;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+
+.poll-option-input:focus-visible {
+  outline: none;
+}
+
+.poll-option-input:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.poll-option-text {
+  position: relative;
+  z-index: 1;
+  min-inline-size: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.poll-option-stats {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.poll-option-count {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.poll-option-percent {
+  min-inline-size: 2.75ch;
+  text-align: end;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* Inline voter avatars per option. */
+.poll-option-voters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-inline-start: 4px;
+}
+
+.poll-voter-avatar,
+.poll-voter-overflow {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1;
+}
+
+button.poll-voter-avatar,
+.poll-voter-overflow {
+  cursor: pointer;
+}
+
+button.poll-voter-avatar:focus-visible,
+.poll-voter-overflow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.poll-voter-overflow {
+  background: var(--surface);
+  color: var(--muted);
+}
+
+/* Icon action buttons. */
+.poll-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .poll-icon-btn:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+    filter: none;
+  }
+
+  .poll-icon-danger:hover:not(:disabled) {
+    color: var(--bad);
+  }
+}
+
+.poll-icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Footer summary and secondary actions. */
+.poll-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.poll-summary {
+  font-variant-numeric: tabular-nums;
+}
+
+.poll-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.poll-footer-btn {
+  padding: 4px 8px;
+  min-block-size: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .poll-footer-btn:hover:not(:disabled) {
+    background: var(--hover);
+    filter: none;
+  }
+}
+
+.poll-footer-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Expandable Voters breakdown panel. */
+.poll-voters-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--border);
+}
+
+.poll-voters-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.poll-voters-group-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+
+.poll-voters-option-name {
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.poll-voters-option-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.poll-voters-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.poll-voter-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.poll-voter-chip-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 20px;
+  block-size: 20px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+}
+
+.poll-voter-link {
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.5;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .poll-voter-link:hover {
+    background: transparent;
+    text-decoration: underline;
+    filter: none;
+  }
+}
+
+.poll-voter-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.poll-voter-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.poll-voter-link > .poll-voter-name {
+  color: inherit;
+}
+
+/* Writer settings & option editor. */
+.poll-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.poll-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.poll-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.poll-checkbox-row {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 36px;
+  color: var(--text);
+  font-size: var(--text-base);
+  cursor: pointer;
+}
+
+.poll-checkbox-row > input[type="checkbox"] {
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+}
+
+.poll-deadline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.poll-deadline-row > input {
+  flex: 1 1 13rem;
+}
+
+.poll-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.poll-options-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--border);
+}
+
+.poll-editor-heading {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.poll-options-edit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.poll-option-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.poll-option-edit-row > input {
+  flex: 1 1 auto;
+}
+
+.poll-add-option-form {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.poll-add-option-form > input {
+  flex: 1 1 11rem;
+}
+
+/* Container query adaptations for wider vs narrow cards. */
+@container (min-width: 28rem) {
+  .poll-option {
+    gap: 5px;
+  }
+
+  .poll-option-label {
+    padding: 9px 14px;
+  }
+
+  .poll-meta {
+    gap: 6px 12px;
+  }
+}
+
+@container (max-width: 20rem) {
+  .poll-header {
+    gap: 4px;
+  }
+
+  .poll-option-label {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .poll-footer {
+    gap: 6px 8px;
+  }
+}
+
+/* Motion strictly opt-in when user has not requested reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .poll-option-fill {
+    transition: width 180ms ease;
+  }
+
+  .poll-option-label {
+    transition:
+      border-color 120ms ease,
+      background-color 120ms ease;
+  }
+}
+
+/* Coarse pointer touch target bump (WCAG 2.5.5). */
+@media (pointer: coarse) {
+  .poll-icon-btn,
+  .poll-footer-btn {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  .poll-voter-link {
+    min-block-size: 44px;
+    padding-inline: 8px;
+  }
+}
+
+/* High Contrast / Forced Colors Mode support. */
+@media (forced-colors: active) {
+  .poll-option-label:has(> .poll-option-input:checked) {
+    border-color: Highlight;
+  }
+
+  .poll-option-label:has(> .poll-option-input:focus-visible),
+  .poll-icon-btn:focus-visible,
+  .poll-footer-btn:focus-visible,
+  button.poll-voter-avatar:focus-visible,
+  .poll-voter-overflow:focus-visible,
+  .poll-voter-link:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .poll-option-fill {
+    border-inline-end: 2px solid Highlight;
+  }
+}

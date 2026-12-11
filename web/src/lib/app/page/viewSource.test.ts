@@ -371,6 +371,57 @@ describe('view source picker', () => {
     })
   })
 
+  // DR-0099: poll, map, file, math, embed, and comments blocks are not viewable.
+  it('never offers or shows poll, map, file, math, embed, or comments blocks', async () => {
+    const poll = newSectionId()
+    const map = newSectionId()
+    const file = newSectionId()
+    const math = newSectionId()
+    const embed = newSectionId()
+    const comments = newSectionId()
+    const blob = newDocumentId()
+    fake.sources[SOURCE] = ready([
+      { id: table, type: 'table' },
+      { id: poll, type: 'poll', poll: { question: 'Q?' } },
+      { id: map, type: 'map', map: { lat: 52.37, lng: 4.89 } },
+      {
+        id: file,
+        type: 'file',
+        file: {
+          blob,
+          name: 'doc.pdf',
+          mediaType: 'application/pdf',
+          size: 100,
+        },
+      },
+      { id: math, type: 'math', math: { latex: 'x^2' } },
+      {
+        id: embed,
+        type: 'embed',
+        embed: {
+          url: 'https://example.com',
+          embedUrl: 'https://example.com',
+        },
+      },
+      { id: comments, type: 'comments', comments: {} },
+    ])
+    openViewSourceEditor(viewId)
+    const editor = viewSourceState.viewSourceEditor
+    if (!editor) throw new Error('picker missing')
+    expect(viewSourceCandidates(editor).map((block) => block.id)).toEqual([
+      table,
+    ])
+    for (const id of [poll, map, file, math, embed, comments]) {
+      chooseViewSourceBlock(id)
+      await saveViewSource()
+      expect(viewSourceState.viewSourceEditor?.error).toContain(
+        'A view cannot show',
+      )
+      expect(resolveViewTarget(viewOf(SOURCE, id)).status).toBe('error')
+    }
+    expect(fake.saved).toEqual([])
+  })
+
   // FR-SECTION-077
   it('refuses a block that is gone or is a view', async () => {
     openViewSourceEditor(viewId)

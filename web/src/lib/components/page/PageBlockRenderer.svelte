@@ -1,7 +1,13 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from 'svelte'
+  import CommentsBlock from '@/lib/components/blocks/CommentsBlock.svelte'
+  import EmbedBlock from '@/lib/components/blocks/EmbedBlock.svelte'
+  import MapBlock from '@/lib/components/blocks/MapBlock.svelte'
+  import MathBlock from '@/lib/components/blocks/MathBlock.svelte'
+  import PollBlock from '@/lib/components/blocks/PollBlock.svelte'
   import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import FileBlock from '@/lib/components/media/FileBlock.svelte'
   import ImageBlock from '@/lib/components/media/ImageBlock.svelte'
   import LinkBlock from '@/lib/components/media/LinkBlock.svelte'
   import {
@@ -27,6 +33,11 @@
   } from '@/lib/models/ids'
   import type { ChecklistItemState } from '@/lib/models/page/checklist'
   import type {
+    CommentEntryState,
+    CommentsBlockConfig,
+  } from '@/lib/models/page/comments'
+  import type { EmbedBlockConfig } from '@/lib/models/page/embed'
+  import type {
     BlobQueueEvent,
     ImageBlockEditorSource,
     ImageLayout,
@@ -38,6 +49,12 @@
     type LinkCardLayout,
     linkBlockAlign,
   } from '@/lib/models/page/link'
+  import type { MapBlockConfig } from '@/lib/models/page/map'
+  import type { MathBlockConfig } from '@/lib/models/page/math'
+  import type {
+    PollBlockConfig,
+    PollOptionState,
+  } from '@/lib/models/page/poll'
   import type { PageReference } from '@/lib/models/page/references'
   import type {
     PageSectionEntry,
@@ -186,6 +203,7 @@
     endTableRowDrag: () => void
     networkOnline: boolean
     blobUrl: (id: DocumentId) => string
+    hasQueuedUpload?: (id: DocumentId) => Promise<boolean>
     readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
     queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
     watchBlobQueue?: (
@@ -215,6 +233,67 @@
       id: SectionId,
       align: LinkCardAlign,
       editor: LinkBlockEditorSource,
+    ) => unknown
+    pollOptionsFor?: (sectionId: string) => readonly PollOptionState[]
+    onPollVote?: (sectionId: SectionId, optionId: SectionId) => unknown
+    onUpdatePollConfig?: (
+      sectionId: SectionId,
+      next: PollBlockConfig,
+    ) => unknown
+    onAddPollOption?: (sectionId: SectionId, label: string) => unknown
+    onRenamePollOption?: (
+      sectionId: SectionId,
+      optionId: SectionId,
+      label: string,
+    ) => unknown
+    onRemovePollOption?: (sectionId: SectionId, optionId: SectionId) => unknown
+    onSetMapConfig?: (
+      sectionId: SectionId,
+      next: MapBlockConfig,
+      editor: ImageBlockEditorSource,
+    ) => unknown
+    onSetMathConfig?: (
+      sectionId: SectionId,
+      next: MathBlockConfig,
+      editor: ImageBlockEditorSource,
+    ) => unknown
+    onSetEmbedConfig?: (
+      sectionId: SectionId,
+      next: EmbedBlockConfig,
+      editor: ImageBlockEditorSource,
+    ) => unknown
+    commentsFor?: (sectionId: string) => readonly CommentEntryState[]
+    onAddComment?: (
+      sectionId: SectionId,
+      body: string,
+      replyTo?: SectionId,
+    ) => unknown
+    onEditComment?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+      body: string,
+    ) => unknown
+    onToggleCommentResolved?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+    ) => unknown
+    onToggleCommentLike?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+    ) => unknown
+    onToggleCommentDislike?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+    ) => unknown
+    onToggleCommentReaction?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+      emoji: string,
+    ) => unknown
+    onDeleteComment?: (sectionId: SectionId, commentId: SectionId) => unknown
+    onUpdateCommentsConfig?: (
+      sectionId: SectionId,
+      next: CommentsBlockConfig,
     ) => unknown
     pressImageBlock: (event: MouseEvent, sectionId: string) => void
     clickImageBlock: (event: MouseEvent, sectionId: string) => void
@@ -315,6 +394,7 @@
     endTableRowDrag,
     networkOnline,
     blobUrl,
+    hasQueuedUpload,
     readQueuedImage,
     queuedImageStatus,
     watchBlobQueue,
@@ -328,6 +408,24 @@
     showLinkBlockAsLink,
     setLinkBlockLayout,
     setLinkBlockAlign,
+    pollOptionsFor,
+    onPollVote,
+    onUpdatePollConfig,
+    onAddPollOption,
+    onRenamePollOption,
+    onRemovePollOption,
+    onSetMapConfig,
+    onSetMathConfig,
+    onSetEmbedConfig,
+    commentsFor,
+    onAddComment,
+    onEditComment,
+    onToggleCommentResolved,
+    onToggleCommentLike,
+    onToggleCommentDislike,
+    onToggleCommentReaction,
+    onDeleteComment,
+    onUpdateCommentsConfig,
     pressImageBlock,
     clickImageBlock,
     selectWholeBlock,
@@ -940,6 +1038,328 @@
         {:else}
           <div class="rich-text-loading skeleton" aria-hidden="true"></div>
         {/if}
+      </div>
+      {#snippet failed()}
+        {@render blockPlaceholder(section, 'failed')}
+      {/snippet}
+    </svelte:boundary>
+    {@render pageSectionArrangeChrome(section.id)}
+    {@render blockStartCaret(section.id)}
+    {@render blockEndCaret(section.id)}
+  </section>
+{:else if section.type === 'poll'}
+  <!-- DR-0099, FR-POLL-001: embedded poll opaque block. -->
+  <section
+    class="block poll-section page-block"
+    class:dragging={pageSectionDragKeys.includes(section.id)}
+    class:arrange-active={pageReorderMode &&
+      arrangeActiveSection === section.id}
+    data-page-section={section.id}
+    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    ondragstart={pageCanWrite
+      ? (event) => startSectionDrag(event, section.id)
+      : undefined}
+    ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+    role="group"
+    aria-label={pageSectionLabel(section)}
+    ondragover={(event) => dragOverPageSectionBody(event, index)}
+    ondrop={(event) => dropPageSectionBody(event, index)}
+  >
+    <svelte:boundary
+      onerror={(error) => reportBlockError(section.id, section.type, error)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+        use:opaqueBlockSelection
+      >
+        <PollBlock
+          poll={section.poll}
+          options={pollOptionsFor?.(section.id) ?? []}
+          canWrite={pageCanWrite && !pageReorderMode}
+          currentUserId={currentUserSummary?.id ?? null}
+          users={userDirectory}
+          onVote={onPollVote
+            ? (optionId) => onPollVote(section.id, optionId)
+            : undefined}
+          onUpdatePoll={onUpdatePollConfig
+            ? (next) => onUpdatePollConfig(section.id, next)
+            : undefined}
+          onAddOption={onAddPollOption
+            ? (label) => onAddPollOption(section.id, label)
+            : undefined}
+          onRenameOption={onRenamePollOption
+            ? (optionId, label) => onRenamePollOption(section.id, optionId, label)
+            : undefined}
+          onRemoveOption={onRemovePollOption
+            ? (optionId) => onRemovePollOption(section.id, optionId)
+            : undefined}
+          onOpenUser={openUserProfile}
+        />
+      </div>
+      {#snippet failed()}
+        {@render blockPlaceholder(section, 'failed')}
+      {/snippet}
+    </svelte:boundary>
+    {@render pageSectionArrangeChrome(section.id)}
+    {@render blockStartCaret(section.id)}
+    {@render blockEndCaret(section.id)}
+  </section>
+{:else if section.type === 'map'}
+  <!-- DR-0099, FR-MAP-001: interactive OpenStreetMap card opaque block. -->
+  <section
+    class="block map-section page-block"
+    class:dragging={pageSectionDragKeys.includes(section.id)}
+    class:arrange-active={pageReorderMode &&
+      arrangeActiveSection === section.id}
+    data-page-section={section.id}
+    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    ondragstart={pageCanWrite
+      ? (event) => startSectionDrag(event, section.id)
+      : undefined}
+    ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+    role="group"
+    aria-label={pageSectionLabel(section)}
+    ondragover={(event) => dragOverPageSectionBody(event, index)}
+    ondrop={(event) => dropPageSectionBody(event, index)}
+  >
+    <svelte:boundary
+      onerror={(error) => reportBlockError(section.id, section.type, error)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+        use:opaqueBlockSelection
+      >
+        <MapBlock
+          map={section.map}
+          canWrite={pageCanWrite && !pageReorderMode}
+          {networkOnline}
+          {linkOptions}
+          {referenceValues}
+          {loadReferenceTarget}
+          {openDocumentReference}
+          onChange={onSetMapConfig
+            ? (next) => onSetMapConfig(section.id, next, linkBlockEditor)
+            : undefined}
+        />
+      </div>
+      {#snippet failed()}
+        {@render blockPlaceholder(section, 'failed')}
+      {/snippet}
+    </svelte:boundary>
+    {@render pageSectionArrangeChrome(section.id)}
+    {@render blockStartCaret(section.id)}
+    {@render blockEndCaret(section.id)}
+  </section>
+{:else if section.type === 'file'}
+  <!-- DR-0099, FR-FILE-007: file card opaque block reusing blob storage. -->
+  <section
+    class="block file-section-block page-block"
+    class:dragging={pageSectionDragKeys.includes(section.id)}
+    class:arrange-active={pageReorderMode &&
+      arrangeActiveSection === section.id}
+    data-page-section={section.id}
+    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    ondragstart={pageCanWrite
+      ? (event) => startSectionDrag(event, section.id)
+      : undefined}
+    ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+    role="group"
+    aria-label={pageSectionLabel(section)}
+    ondragover={(event) => dragOverPageSectionBody(event, index)}
+    ondrop={(event) => dropPageSectionBody(event, index)}
+  >
+    <svelte:boundary
+      onerror={(error) => reportBlockError(section.id, section.type, error)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+        use:opaqueBlockSelection
+      >
+        <FileBlock
+          file={section.file}
+          eager={index < 3}
+          canWrite={pageCanWrite && !pageReorderMode}
+          {networkOnline}
+          {blobUrl}
+          {hasQueuedUpload}
+          {readQueuedImage}
+          {queuedImageStatus}
+          {watchBlobQueue}
+          {onBlobDownloaded}
+          {restoreMissingBlob}
+        />
+      </div>
+      {#snippet failed()}
+        {@render blockPlaceholder(section, 'failed')}
+      {/snippet}
+    </svelte:boundary>
+    {@render pageSectionArrangeChrome(section.id)}
+    {@render blockStartCaret(section.id)}
+    {@render blockEndCaret(section.id)}
+  </section>
+{:else if section.type === 'math'}
+  <!-- DR-0099, FR-MATH-001: offline-ready KaTeX display formula opaque block. -->
+  <section
+    class="block math-section page-block"
+    class:dragging={pageSectionDragKeys.includes(section.id)}
+    class:arrange-active={pageReorderMode &&
+      arrangeActiveSection === section.id}
+    data-page-section={section.id}
+    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    ondragstart={pageCanWrite
+      ? (event) => startSectionDrag(event, section.id)
+      : undefined}
+    ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+    role="group"
+    aria-label={pageSectionLabel(section)}
+    ondragover={(event) => dragOverPageSectionBody(event, index)}
+    ondrop={(event) => dropPageSectionBody(event, index)}
+  >
+    <svelte:boundary
+      onerror={(error) => reportBlockError(section.id, section.type, error)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+        use:opaqueBlockSelection
+      >
+        <MathBlock
+          math={section.math}
+          canWrite={pageCanWrite && !pageReorderMode}
+          onChange={onSetMathConfig
+            ? (next) => onSetMathConfig(section.id, next, linkBlockEditor)
+            : undefined}
+        />
+      </div>
+      {#snippet failed()}
+        {@render blockPlaceholder(section, 'failed')}
+      {/snippet}
+    </svelte:boundary>
+    {@render pageSectionArrangeChrome(section.id)}
+    {@render blockStartCaret(section.id)}
+    {@render blockEndCaret(section.id)}
+  </section>
+{:else if section.type === 'embed'}
+  <!-- DR-0099, FR-EMBED-001: sandboxed HTTPS embed opaque block. -->
+  <section
+    class="block embed-section-block page-block"
+    class:dragging={pageSectionDragKeys.includes(section.id)}
+    class:arrange-active={pageReorderMode &&
+      arrangeActiveSection === section.id}
+    data-page-section={section.id}
+    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    ondragstart={pageCanWrite
+      ? (event) => startSectionDrag(event, section.id)
+      : undefined}
+    ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+    role="group"
+    aria-label={pageSectionLabel(section)}
+    ondragover={(event) => dragOverPageSectionBody(event, index)}
+    ondrop={(event) => dropPageSectionBody(event, index)}
+  >
+    <svelte:boundary
+      onerror={(error) => reportBlockError(section.id, section.type, error)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+        use:opaqueBlockSelection
+      >
+        <EmbedBlock
+          embed={section.embed}
+          canWrite={pageCanWrite && !pageReorderMode}
+          {networkOnline}
+          onChange={onSetEmbedConfig
+            ? (next) => onSetEmbedConfig(section.id, next, linkBlockEditor)
+            : undefined}
+        />
+      </div>
+      {#snippet failed()}
+        {@render blockPlaceholder(section, 'failed')}
+      {/snippet}
+    </svelte:boundary>
+    {@render pageSectionArrangeChrome(section.id)}
+    {@render blockStartCaret(section.id)}
+    {@render blockEndCaret(section.id)}
+  </section>
+{:else if section.type === 'comments'}
+  <!-- DR-0099, FR-COMMENT-001: embedded CRDT comments section opaque block. -->
+  <section
+    class="block comments-section page-block"
+    class:dragging={pageSectionDragKeys.includes(section.id)}
+    class:arrange-active={pageReorderMode &&
+      arrangeActiveSection === section.id}
+    data-page-section={section.id}
+    data-touch-drag={pageCanWrite ? 'hold' : undefined}
+    ondragstart={pageCanWrite
+      ? (event) => startSectionDrag(event, section.id)
+      : undefined}
+    ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+    role="group"
+    aria-label={pageSectionLabel(section)}
+    ondragover={(event) => dragOverPageSectionBody(event, index)}
+    ondrop={(event) => dropPageSectionBody(event, index)}
+  >
+    <svelte:boundary
+      onerror={(error) => reportBlockError(section.id, section.type, error)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+        use:opaqueBlockSelection
+      >
+        <CommentsBlock
+          commentsConfig={section.comments}
+          comments={commentsFor?.(section.id) ?? []}
+          canWrite={pageCanWrite && !pageReorderMode}
+          currentUserId={currentUserSummary?.id ?? null}
+          currentUser={currentUserSummary}
+          users={userDirectory}
+          {linkOptions}
+          {referenceValues}
+          {resolveReferenceValue}
+          {resolveReferencePropertyValue}
+          {openDocumentReference}
+          {loadReferenceTarget}
+          {onError}
+          onReferencesChange={(commentId, refs) =>
+            updateRichTextReferences(`comment:${commentId}`, refs)}
+          onAddComment={onAddComment
+            ? (body, replyTo) => onAddComment(section.id, body, replyTo)
+            : undefined}
+          onEditComment={onEditComment
+            ? (commentId, body) => onEditComment(section.id, commentId, body)
+            : undefined}
+          onToggleResolved={onToggleCommentResolved
+            ? (commentId) => onToggleCommentResolved(section.id, commentId)
+            : undefined}
+          onToggleLike={onToggleCommentLike
+            ? (commentId) => onToggleCommentLike(section.id, commentId)
+            : undefined}
+          onToggleDislike={onToggleCommentDislike
+            ? (commentId) => onToggleCommentDislike(section.id, commentId)
+            : undefined}
+          onToggleReaction={onToggleCommentReaction
+            ? (commentId, emoji) =>
+                onToggleCommentReaction(section.id, commentId, emoji)
+            : undefined}
+          onDeleteComment={onDeleteComment
+            ? (commentId) => onDeleteComment(section.id, commentId)
+            : undefined}
+          onUpdateConfig={onUpdateCommentsConfig
+            ? (next) => onUpdateCommentsConfig(section.id, next)
+            : undefined}
+          onOpenUser={openUserProfile}
+        />
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, 'failed')}

@@ -1039,16 +1039,25 @@ describe('re-syncing cleaned-up blobs', () => {
     ])
   })
 
-  // FR-IMAGE-063: when an offline document using a locally cached blob syncs
-  // (without any pre-existing queued reference), reconciling its blobs checks
-  // the server and re-uploads the cleaned-up blob under its original id.
+  // FR-IMAGE-063, FR-FILE-015: when an offline document using locally cached
+  // image or file blobs syncs (without any pre-existing queued reference),
+  // reconciling its blobs checks the server and re-uploads cleaned-up blobs
+  // under their original ids.
   it('reconciles and re-syncs cleaned-up blobs referenced by a synced offline document', async () => {
     const cleaned = documentId('0190a000-0000-7000-8000-00000000f007')
     const alive = documentId('0190a000-0000-7000-8000-00000000f008')
     const uncached = documentId('0190a000-0000-7000-8000-00000000f009')
+    const cleanedFile = documentId('0190a000-0000-7000-8000-00000000f00a')
     const syncedPage = documentId('0190a000-0000-7000-8000-00000000f010')
     await cacheBlobData(cleaned, png('cleaned.png', [11, 22, 33]), { owner: 'u-ada' })
     await cacheBlobData(alive, png('alive.png', [44, 55, 66]), { owner: 'u-ada' })
+    await cacheBlobData(
+      cleanedFile,
+      new File([new Uint8Array([77, 88, 99])], 'spec.pdf', {
+        type: 'application/pdf',
+      }),
+      { owner: 'u-ada' },
+    )
 
     const doc = new WasmCrdtDocument()
     doc.setPageBlocks(
@@ -1056,6 +1065,16 @@ describe('re-syncing cleaned-up blobs', () => {
         { id: '0190a000-0000-7000-8000-00000000a101', type: 'image', image: { blob: cleaned } },
         { id: '0190a000-0000-7000-8000-00000000a102', type: 'image', image: { blob: alive } },
         { id: '0190a000-0000-7000-8000-00000000a103', type: 'image', image: { blob: uncached } },
+        {
+          id: '0190a000-0000-7000-8000-00000000a104',
+          type: 'file',
+          file: {
+            blob: cleanedFile,
+            name: 'spec.pdf',
+            mediaType: 'application/pdf',
+            size: 3,
+          },
+        },
       ]),
     )
     const state = doc.encodeState()
@@ -1065,10 +1084,11 @@ describe('re-syncing cleaned-up blobs', () => {
     expect(await reconcileDocumentBlobs(syncedPage, 'u-ada')).toBe(true)
     // Calling reconcile again does not enqueue duplicate references.
     expect(await reconcileDocumentBlobs(syncedPage, 'u-ada')).toBe(false)
-    // Only locally cached blobs (`cleaned`, `alive`) were queued — never `uncached`.
-    expect(await queuedBlobCount()).toBe(2)
+    // Only locally cached blobs (`cleaned`, `alive`, `cleanedFile`) were queued — never `uncached`.
+    expect(await queuedBlobCount()).toBe(3)
 
     let cleanedCalls = 0
+    let cleanedFileCalls = 0
     answer({
       [cleaned]: () => {
         cleanedCalls += 1
@@ -1077,6 +1097,12 @@ describe('re-syncing cleaned-up blobs', () => {
           : stored(cleaned)
       },
       [alive]: () => new Response(null, { status: 204 }),
+      [cleanedFile]: () => {
+        cleanedFileCalls += 1
+        return cleanedFileCalls === 1
+          ? new Response('', { status: 404 })
+          : stored(cleanedFile, 'spec.pdf')
+      },
     })
     const onRejected = vi.fn()
     await drainBlobQueue({ owner: 'u-ada', onRejected })
@@ -1085,6 +1111,8 @@ describe('re-syncing cleaned-up blobs', () => {
       `PUT ${cleaned} → ${syncedPage}`,
       `POST ${cleaned}`,
       `PUT ${alive} → ${syncedPage}`,
+      `PUT ${cleanedFile} → ${syncedPage}`,
+      `POST ${cleanedFile}`,
     ])
   })
 

@@ -77,5 +77,5 @@ export function iconMarkup(
   const strokeWidth = icon.strokeWidth ?? defaultStroke.strokeWidth
   const strokeLinecap = icon.strokeLinecap ?? defaultStroke.strokeLinecap
   const strokeLinejoin = icon.strokeLinejoin ?? defaultStroke.strokeLinejoin
-  return `<svg${classAttribute} viewBox="${icon.viewBox}" width="${width}" height="${height}" fill="${fill}" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="${strokeLinecap}" stroke-linejoin="${strokeLinejoin}" aria-hidden="true">${icon.shapes.map(shapeMarkup).join('')}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg"${classAttribute} viewBox="${icon.viewBox}" width="${width}" height="${height}" fill="${fill}" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="${strokeLinecap}" stroke-linejoin="${strokeLinejoin}" aria-hidden="true">${icon.shapes.map(shapeMarkup).join('')}</svg>`
 }

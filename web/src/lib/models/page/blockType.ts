@@ -14,16 +14,22 @@ export enum BlockType {
   Canvas = 'canvas',
   Image = 'image',
   Link = 'link',
+  Poll = 'poll',
+  Map = 'map',
+  File = 'file',
+  Math = 'math',
+  Embed = 'embed',
+  Comments = 'comments',
 }
 
 /** Every block type, in declaration order. */
 export const BLOCK_TYPES: readonly BlockType[] = Object.values(BlockType)
 
 /**
- * Whether a view block may show a block of each kind (DR-0037, FR-SECTION-078,
- * FR-IMAGE-014, FR-LINK-015). Every member of `BlockType` must answer here so
- * adding a new block kind decides up front whether views can show it, and
- * `PageSections.arrowKeys.browser.test.ts` walks it if so.
+ * Whether a view block may show a block of each kind (DR-0037, DR-0099,
+ * FR-SECTION-078, FR-IMAGE-014, FR-LINK-015). Every member of `BlockType`
+ * must answer here so adding a new block kind decides up front whether views
+ * can show it, and `PageSections.arrowKeys.browser.test.ts` walks it if so.
  */
 const VIEWABLE: Readonly<Record<BlockType, boolean>> = {
   [BlockType.Text]: true,
@@ -34,6 +40,12 @@ const VIEWABLE: Readonly<Record<BlockType, boolean>> = {
   [BlockType.Canvas]: true,
   [BlockType.Image]: false,
   [BlockType.Link]: false,
+  [BlockType.Poll]: false,
+  [BlockType.Map]: false,
+  [BlockType.File]: false,
+  [BlockType.Math]: false,
+  [BlockType.Embed]: false,
+  [BlockType.Comments]: false,
 }
 
 /** Every kind of block a view can show, in declaration order. */

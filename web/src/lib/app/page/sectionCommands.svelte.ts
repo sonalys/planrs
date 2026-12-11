@@ -4,6 +4,8 @@ import { pickImageFiles } from '@/lib/editor/imageFiles'
 import { isRichTextEmpty } from '@/lib/editor/richText'
 import { createDraft } from '@/lib/utils/draft.svelte'
 import { newSectionId } from '@/lib/models/ids'
+import { DEFAULT_MAP_CONFIG } from '@/lib/models/page/map'
+import { newPollChildBlocks } from '@/lib/models/page/poll'
 import {
   filterSectionCommands,
   SECTION_COMMANDS,
@@ -22,6 +24,7 @@ import {
 } from './checklistEntries.svelte'
 import { checklistPasteState, newChecklistBlock } from './checklistPaste'
 import { documentsState, touchSelectedDocument } from '@/lib/app/core/documents.svelte'
+import { pickAnyFiles, uploadFileBlocks } from './fileUpload.svelte'
 import { pasteImageFiles } from './imageUpload.svelte'
 import {
   addSectionAfter,
@@ -73,7 +76,7 @@ async function insertBuiltInBlockAfter(
     await addSectionAfter(afterKey)
     return
   }
-  if (command.type === 'image') return
+  if (command.type === 'image' || command.type === 'file') return
   const made = builtInBlock(command.type)
   // FR-SECTION-113, FR-TABLE-100: insert next to the anchor together with any
   // initial child blocks (table column + row) in one atomic update.
@@ -87,12 +90,37 @@ async function insertBuiltInBlockAfter(
   if (saved) await made.settle()
 }
 
+async function pollUntilFocused(
+  attempt: () => boolean,
+  maxAttempts = 180,
+): Promise<void> {
+  let remaining = maxAttempts
+  const step = () => {
+    if (attempt()) return
+    remaining -= 1
+    if (remaining > 0) requestAnimationFrame(step)
+  }
+  await tick()
+  requestAnimationFrame(step)
+}
+
 /**
- * A new checklist, table, view, or canvas block, and what the page does once it is
- * on the page: a view opens its source picker, a table and a checklist
- * take the caret (FR-SECTION-024, FR-CHECK-026).
+ * A new built-in opaque block, and what the page does once it is on the page:
+ * a view opens its source picker, and other blocks take focus cleanly
+ * (FR-SECTION-024, FR-CHECK-026, DR-0099).
  */
-function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
+function builtInBlock(
+  type:
+    | 'checklist'
+    | 'table'
+    | 'view'
+    | 'canvas'
+    | 'poll'
+    | 'map'
+    | 'math'
+    | 'embed'
+    | 'comments',
+): {
   block: PageSectionEntry
   inside?: readonly NewPageBlock[]
   settle: () => Promise<void>
@@ -106,6 +134,112 @@ function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
         await tick()
         // Skip the extra click: open the source picker straight away.
         openViewSourceEditor(sectionId)
+      },
+    }
+  }
+  if (type === 'poll') {
+    return {
+      block: { id: sectionId, type: 'poll', poll: { question: '' } },
+      inside: newPollChildBlocks(sectionId),
+      settle: async () => {
+        let opened = false
+        await pollUntilFocused(() => {
+          const host = document.querySelector<HTMLElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"]`,
+          )
+          if (!host) return false
+          const input = host.querySelector<HTMLInputElement>(
+            '.poll-editor .poll-settings-form input[type="text"]',
+          )
+          if (input) {
+            input.focus({ preventScroll: true })
+            return true
+          }
+          if (!opened) {
+            const editBtn = host.querySelector<HTMLButtonElement>('.poll-icon-btn')
+            if (editBtn) {
+              opened = true
+              editBtn.click()
+            }
+          }
+          return false
+        })
+      },
+    }
+  }
+  if (type === 'map') {
+    return {
+      block: { id: sectionId, type: 'map', map: { ...DEFAULT_MAP_CONFIG } },
+      settle: async () => {
+        await pollUntilFocused(() => {
+          const target = document.querySelector<HTMLElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"] :is(.map-card-edit-btn, .map-card-copy-btn)`,
+          )
+          if (!target) return false
+          target.focus({ preventScroll: true })
+          return true
+        })
+      },
+    }
+  }
+  if (type === 'math') {
+    return {
+      block: { id: sectionId, type: 'math', math: { latex: '' } },
+      settle: async () => {
+        let opened = false
+        await pollUntilFocused(() => {
+          const host = document.querySelector<HTMLElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"]`,
+          )
+          if (!host) return false
+          const textarea = host.querySelector<HTMLTextAreaElement>(
+            'textarea.math-textarea',
+          )
+          if (textarea) {
+            textarea.focus({ preventScroll: true })
+            return true
+          }
+          if (!opened) {
+            const trigger = host.querySelector<HTMLButtonElement>(
+              'button.math-empty-trigger',
+            )
+            if (trigger) {
+              opened = true
+              trigger.click()
+            }
+          }
+          return false
+        })
+      },
+    }
+  }
+  if (type === 'embed') {
+    return {
+      block: { id: sectionId, type: 'embed' },
+      settle: async () => {
+        await pollUntilFocused(() => {
+          const input = document.querySelector<HTMLInputElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"] input[name="embedUrl"]`,
+          )
+          if (!input) return false
+          input.focus({ preventScroll: true })
+          return true
+        })
+      },
+    }
+  }
+  if (type === 'comments') {
+    return {
+      block: { id: sectionId, type: 'comments', comments: {} },
+      settle: async () => {
+        await pollUntilFocused(() => {
+          const input = document.querySelector<HTMLElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"] .comments-composer :is(.rich-text-content, textarea)`,
+          )
+          if (!input) return false
+          input.focus({ preventScroll: true })
+          return true
+        })
       },
     }
   }
@@ -206,12 +340,27 @@ function pickImagesAfter(afterKey: PageSectionKey): void {
   })
 }
 
+/**
+ * FR-FILE-001: open the file picker synchronously during the command's user
+ * gesture and add the chosen file cards after `afterKey`.
+ */
+function pickFilesAfter(afterKey: PageSectionKey): void {
+  if (!requirePageWrite()) return
+  pickAnyFiles((files) => {
+    uploadFileBlocks(afterKey, files, false, null)
+  })
+}
+
 export function chooseNewSectionCommand(commandId: SectionCommandId): void {
   const afterKey = sectionCommandsState.newSectionAfterKey
   cancelNewSection()
   if (!afterKey) return
   if (commandId === 'image') {
     pickImagesAfter(afterKey)
+    return
+  }
+  if (commandId === 'file') {
+    pickFilesAfter(afterKey)
     return
   }
   void insertBuiltInBlockAfter(commandId, afterKey)
@@ -246,6 +395,19 @@ export function applyTextSectionCommand(
     const replaceEmpty = isRichTextEmpty(html)
     pickImageFiles((files) => {
       pasteImageFiles(sectionId, files, replaceEmpty, insert)
+    })
+    return
+  }
+  if (command.type === 'file') {
+    // FR-FILE-001: open the file picker synchronously during the user gesture;
+    // cancelling adds nothing.
+    if (!insert) {
+      pickFilesAfter(sectionId)
+      return
+    }
+    const replaceEmpty = isRichTextEmpty(html)
+    pickAnyFiles((files) => {
+      uploadFileBlocks(sectionId, files, replaceEmpty, insert)
     })
     return
   }
@@ -363,6 +525,8 @@ export function handleNewSectionKeydown(event: KeyboardEvent): void {
     }
     if (event.key === 'Enter') {
       event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
       const command =
         commands[sectionCommandsState.newSectionMenuIndex] ?? commands[0]
       if (command) chooseNewSectionCommand(command.command)

@@ -9,6 +9,12 @@ export const PAGE_SECTION_LABELS: Record<PageSectionEntry['type'], string> = {
   canvas: 'Canvas',
   image: 'Image',
   link: 'Link',
+  poll: 'Poll',
+  map: 'Map',
+  file: 'File',
+  math: 'Math',
+  embed: 'Embed',
+  comments: 'Comments',
 }
 
 const graphemeSegmenter =

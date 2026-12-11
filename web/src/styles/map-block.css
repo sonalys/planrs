@@ -1,0 +1,563 @@
+/* FR-MAP-001–FR-MAP-012 (DR-0099): Map card opaque block.
+   Container-query responsive header/editor, native MapLibre GL + OpenFreeMap
+   vector styling (light/dark), token-themed MapLibre controls, and stacking
+   isolated below --z-menu (30). */
+
+.map-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: var(--text-base);
+  line-height: 1.4;
+}
+
+.map-card-header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+  border-block-end: 1px solid var(--border);
+  border-start-start-radius: calc(var(--radius-lg) - 1px);
+  border-start-end-radius: calc(var(--radius-lg) - 1px);
+  background: var(--sidebar);
+  color: var(--text);
+}
+
+.map-card-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.map-card-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  color: var(--muted);
+}
+
+.map-card-icon > svg {
+  display: block;
+  transform: translateY(0.125em);
+}
+
+.map-card-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-inline-size: 0;
+}
+
+.map-card-label {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-card-coords {
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-card-coords-primary {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.map-card-source-link,
+.map-card-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 100%;
+  margin-block-start: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: start;
+}
+
+.map-card-source-link {
+  color: var(--accent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.map-card-source-link > span,
+.map-card-source-badge > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .map-card-source-link:hover {
+    background: transparent;
+    border-color: transparent;
+    text-decoration: underline;
+    filter: none;
+  }
+}
+
+.map-card-source-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.map-card-source-badge {
+  color: var(--muted);
+}
+
+.map-card-source-redacted {
+  font-style: italic;
+}
+
+.map-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.map-card-copy-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.map-card-icon-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+@media (hover: hover) {
+  .map-card-icon-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+    filter: none;
+  }
+}
+
+.map-card-icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.map-card-icon-btn[aria-expanded="true"] {
+  border-color: var(--border-strong);
+  background: var(--hover);
+  color: var(--text);
+}
+
+.map-card-copy-btn[data-copied] {
+  color: var(--good);
+}
+
+.map-card-copy-btn[data-failed] {
+  color: var(--warn);
+}
+
+/* Kept in the accessibility tree; visibility toggled by opacity only. */
+.map-card-copy-status {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-block-end: auto;
+  inset-inline-start: 50%;
+  z-index: 12;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--text);
+  color: var(--page);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  white-space: nowrap;
+  translate: -50% 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.map-card-copy-status:not(:empty) {
+  opacity: 1;
+}
+
+/* Inline location editor (FR-MAP-007–FR-MAP-009). */
+.map-card-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-block-end: 1px solid var(--border);
+  background: var(--page);
+  color: var(--text);
+}
+
+.map-card-editor-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.map-card-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.map-card-field > label,
+.map-card-field-label-text {
+  display: block;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.map-card-field-hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+
+.map-card-field > input {
+  inline-size: 100%;
+  box-sizing: border-box;
+  font-size: var(--text-base);
+}
+
+.map-card-field > input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.map-card-field-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+
+.map-card-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.map-card-editor-actions > button {
+  min-block-size: 28px;
+}
+
+.map-card-source-mode {
+  display: flex;
+  align-items: center;
+}
+
+.map-card-editor-unlink {
+  margin-inline-start: auto;
+}
+
+/* Interactive MapLibre GL viewport (FR-MAP-001, FR-MAP-012).
+   Explicit background and isolated stacking context prevent MapLibre controls
+   from overlapping application menus (--z-menu: 30). */
+.map-card-viewport {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+  inline-size: 100%;
+  overflow: hidden;
+  border-end-start-radius: calc(var(--radius-lg) - 1px);
+  border-end-end-radius: calc(var(--radius-lg) - 1px);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.map-card-canvas {
+  inline-size: 100%;
+  block-size: 100%;
+  background: var(--surface);
+}
+
+.map-card .maplibregl-map {
+  inline-size: 100%;
+  block-size: 100%;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--sans);
+}
+
+/* Cap all MapLibre controls and overlays strictly below --z-menu (30). */
+.map-card .maplibregl-ctrl-top-left,
+.map-card .maplibregl-ctrl-top-right,
+.map-card .maplibregl-ctrl-bottom-left,
+.map-card .maplibregl-ctrl-bottom-right {
+  z-index: 10;
+}
+
+.map-card .maplibregl-cooperative-gesture-screen {
+  z-index: 15;
+}
+
+.map-card-pin {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 36px;
+  border: 0;
+  background: transparent;
+}
+
+.map-card-pin > svg {
+  display: block;
+  inline-size: 28px;
+  block-size: 36px;
+  color: var(--accent);
+  filter: drop-shadow(0 0 1.5px var(--page))
+    drop-shadow(0 2px 4px rgb(0 0 0 / 0.42));
+}
+
+.map-card-pin > svg > path {
+  stroke: var(--page);
+  stroke-width: 2;
+}
+
+.map-card-pin > svg > circle {
+  fill: var(--page);
+}
+
+.map-card .map-card-recenter-btn {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+}
+
+.map-card .map-card-recenter-btn > svg {
+  display: block;
+}
+
+/* FR-MAP-012: Theme MapLibre controls and compact attribution with design
+   tokens in both light and dark modes (zero unthemed white pills). */
+.map-card .maplibregl-ctrl-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.14);
+  overflow: hidden;
+}
+
+.map-card .maplibregl-ctrl-group button {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+.map-card .maplibregl-ctrl-group button + button {
+  border-block-start: 1px solid var(--border);
+}
+
+@media (hover: hover) {
+  .map-card .maplibregl-ctrl-group button:not(:disabled):hover {
+    background-color: color-mix(in srgb, var(--text) 8%, var(--surface));
+    filter: none;
+  }
+}
+
+.map-card .maplibregl-ctrl-group button:focus-visible,
+.map-card .maplibregl-ctrl-attrib-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+.map-card .maplibregl-ctrl-attrib,
+.map-card .maplibregl-ctrl-attrib.maplibregl-compact {
+  border: 1px solid var(--border);
+  background-color: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--muted);
+  font-size: var(--text-2xs);
+}
+
+.map-card .maplibregl-ctrl-attrib-button,
+.map-card
+  .maplibregl-ctrl-attrib.maplibregl-compact-show
+  .maplibregl-ctrl-attrib-button {
+  background-color: transparent;
+  background-image: none;
+}
+
+/* Draw the compact attribution info icon via a token-colored mask on ::before
+   so dark mode never applies filter: invert() to the button's focus outline. */
+.map-card .maplibregl-ctrl-attrib-button::before {
+  content: "";
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  background-color: var(--muted);
+  forced-color-adjust: none;
+  mask: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill-rule='evenodd' viewBox='0 0 20 20'%3E%3Cpath d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0z'/%3E%3C/svg%3E")
+    center / 18px 18px no-repeat;
+}
+
+@media (hover: hover) {
+  .map-card .maplibregl-ctrl-attrib-button:hover::before {
+    background-color: var(--text);
+  }
+}
+
+.map-card .maplibregl-ctrl-attrib a {
+  color: var(--accent);
+}
+
+/* Invert only MapLibre's inner zoom icon span (never the parent button or its
+   focus outline) in dark mode. */
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"]))
+    .map-card
+    .maplibregl-ctrl-icon {
+    filter: invert(0.92);
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"])
+  .map-card
+  .maplibregl-ctrl-icon {
+  filter: invert(0.92);
+}
+
+/* Offline static coordinate & place card fallback (FR-MAP-011). */
+.map-card-offline-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-block-size: 132px;
+  padding: 20px 16px;
+  border-end-start-radius: calc(var(--radius-lg) - 1px);
+  border-end-end-radius: calc(var(--radius-lg) - 1px);
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(to right, var(--border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+  background-size: 28px 28px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.map-card-offline-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--page);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* Container-query responsive layout (size-aware-styling). */
+@container (min-width: 30rem) {
+  .map-card-header {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .map-card-actions {
+    flex: none;
+    flex-wrap: nowrap;
+  }
+
+  .map-card-editor-row {
+    flex-direction: row;
+    align-items: flex-end;
+  }
+
+  .map-card-field-label {
+    flex: 1 1 auto;
+  }
+
+  .map-card-field-zoom {
+    flex: 0 0 8.5rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .map-card-icon-btn {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  .map-card-source-link {
+    min-block-size: 44px;
+  }
+
+  .map-card-field > input {
+    min-block-size: 44px;
+    font-size: max(1rem, 1em);
+  }
+
+  .map-card-editor-actions > button {
+    min-block-size: 44px;
+    padding-inline: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-card-icon-btn,
+  .map-card-source-link,
+  .map-card-copy-status {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .map-card-icon-btn:focus-visible,
+  .map-card-source-link:focus-visible,
+  .map-card .maplibregl-ctrl-group button:focus-visible,
+  .map-card .maplibregl-ctrl-attrib-button:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .map-card .maplibregl-ctrl-attrib-button::before {
+    background-color: ButtonText;
+  }
+}

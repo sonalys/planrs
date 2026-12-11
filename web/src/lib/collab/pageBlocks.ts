@@ -60,7 +60,12 @@ const BLOCK_FIELDS: Readonly<Record<string, readonly string[]>> = {
 }
 
 function allFieldsInMap(type: string): boolean {
-  return type === 'row' || type === 'canvas_object'
+  return (
+    type === 'row' ||
+    type === 'canvas_object' ||
+    type === 'poll_option' ||
+    type === 'comment'
+  )
 }
 
 /**
@@ -415,10 +420,11 @@ function mergedRecord(
 }
 
 /**
- * FR-COLLAB-042, FR-COLLAB-082, FR-COLLAB-085, FR-COLLAB-086, FR-COLLAB-087:
- * a block whose type a write changes loses, in that write, the fields its old
- * type declared or routed — and for a `row` or `canvas_object` block, every
- * existing field in `map:fields` (except any incoming field names in `keep`).
+ * FR-COLLAB-042, FR-COLLAB-082, FR-COLLAB-085, FR-COLLAB-086, FR-COLLAB-087,
+ * DR-0099: a block whose type a write changes loses, in that write, the fields
+ * its old type declared or routed — and for a `row`, `canvas_object`,
+ * `poll_option`, or `comment` block, every existing field in `map:fields`
+ * (except any incoming field names in `keep`).
  */
 function dropRetypedFields(
   roots: PageBlockRoots,

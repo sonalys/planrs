@@ -1,3 +1,9 @@
 @import "./page-blocks.css";
 @import "./image-block.css";
 @import "./link-block.css";
+@import "./poll-block.css";
+@import "./map-block.css";
+@import "./file-block.css";
+@import "./math-block.css";
+@import "./embed-block.css";
+@import "./comments-block.css";

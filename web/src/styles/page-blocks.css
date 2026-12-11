@@ -125,9 +125,33 @@
   border-radius: 8px;
 }
 
-.link-section-block > .page-block-content[data-in-selection]::after {
+.poll-section > .page-block-content[data-in-selection]::after,
+.map-section > .page-block-content[data-in-selection]::after,
+.file-section-block > .page-block-content[data-in-selection]::after,
+.math-section > .page-block-content[data-in-selection]::after,
+.comments-section > .page-block-content[data-in-selection]::after {
+  border-radius: var(--radius-lg);
+}
+
+.link-section-block > .page-block-content[data-in-selection]::after,
+.embed-section-block > .page-block-content[data-in-selection]::after {
   inset: 4px 0;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
+}
+
+/* FR-SECTION-143, DR-0086, DR-0099: rich opaque cards use subtle border
+   emphasis when focused (matching Table and Link, without a double outer ring
+   around focused inner controls) and never show focus outlines when wholly
+   covered by a page selection. */
+.page-block-content:not([data-in-selection])
+  :is(.poll-card, .map-card, .file-card, .embed-card, .comments-card):focus-within {
+  border-color: var(--border-strong);
+}
+
+.page-block-content[data-in-selection]
+  :is(.poll-card, .map-card, .file-card, .math-card, .embed-card, .comments-card),
+.page-block-content[data-in-selection] :is(:focus, :focus-visible) {
+  outline: none;
 }
 
 /* FR-SECTION-143: focused checklist block draws its focus outline on the

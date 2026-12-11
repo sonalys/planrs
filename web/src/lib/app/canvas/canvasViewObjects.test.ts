@@ -33,7 +33,8 @@ vi.mock('./canvas.svelte', () => ({
     return fake.saveResult
   },
 }))
-vi.mock('@/lib/app/page/viewSource.svelte', () => ({
+vi.mock('@/lib/app/page/viewSource.svelte', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/app/page/viewSource.svelte')>()),
   viewSourceState: fake.sectionPicker,
   closeViewSourceEditor: () => {
     fake.sectionClosed += 1
@@ -67,7 +68,6 @@ const OBJECT = newCanvasObjectId()
 const PAGE = newDocumentId()
 const OTHER = newDocumentId()
 const text = newSectionId()
-const image = newSectionId()
 
 beforeEach(() => {
   closeCanvasViewPicker()
@@ -78,10 +78,7 @@ beforeEach(() => {
   fake.saveResult = true
   fake.sectionPicker.viewSourceEditor = null
   fake.blocks = {
-    [PAGE]: [
-      { id: text, type: 'text', value: '<p>x</p>' },
-      { id: image, type: 'image', image: { blob: 'b' } } as PageSectionEntry,
-    ],
+    [PAGE]: [{ id: text, type: 'text', value: '<p>x</p>' }],
   }
 })
 
@@ -163,15 +160,42 @@ describe('view object picker', () => {
     )
   })
 
-  // FR-SECTION-077
-  it('refuses an image, and a block that is gone', async () => {
+  // FR-SECTION-077, DR-0099
+  it('refuses every unviewable block type and a block that is gone', async () => {
+    const unviewableCases: Array<{
+      type: PageSectionEntry['type']
+      expectedError: string
+    }> = [
+      { type: 'view', expectedError: 'A view cannot show another view.' },
+      { type: 'image', expectedError: 'A view cannot show an image.' },
+      { type: 'link', expectedError: 'A view cannot show a link.' },
+      { type: 'poll', expectedError: 'A view cannot show a poll.' },
+      { type: 'map', expectedError: 'A view cannot show a map.' },
+      { type: 'file', expectedError: 'A view cannot show a file.' },
+      { type: 'math', expectedError: 'A view cannot show a math block.' },
+      { type: 'embed', expectedError: 'A view cannot show an embed.' },
+      { type: 'comments', expectedError: 'A view cannot show a comments block.' },
+    ]
+    const extraBlocks = unviewableCases.map(({ type }) => ({
+      id: newSectionId(),
+      type,
+    })) as PageSectionEntry[]
+    fake.blocks[PAGE] = [{ id: text, type: 'text', value: '<p>x</p>' }, ...extraBlocks]
+
     openCanvasViewPicker(OBJECT, null)
     chooseCanvasViewPage(PAGE)
-    chooseCanvasViewBlock(image)
-    await saveCanvasViewPicker()
-    expect(canvasViewPickerState.picker?.editor.error).toBe(
-      'A view cannot show an image.',
-    )
+    for (let i = 0; i < unviewableCases.length; i += 1) {
+      const entry = extraBlocks[i]
+      const expected = unviewableCases[i]
+      if (!entry || !expected) throw new Error('missing test case')
+      chooseCanvasViewBlock(entry.id)
+      await saveCanvasViewPicker()
+      expect(
+        canvasViewPickerState.picker?.editor.error,
+        `expected ${expected.type} to be rejected`,
+      ).toBe(expected.expectedError)
+    }
+
     chooseCanvasViewBlock(newSectionId())
     await saveCanvasViewPicker()
     expect(canvasViewPickerState.picker?.editor.error).toBe(

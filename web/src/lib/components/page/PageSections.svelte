@@ -39,6 +39,11 @@
     TableRowKey,
   } from '@/lib/models/ids'
   import type { ChecklistItemState } from '@/lib/models/page/checklist'
+  import type {
+    CommentEntryState,
+    CommentsBlockConfig,
+  } from '@/lib/models/page/comments'
+  import type { EmbedBlockConfig } from '@/lib/models/page/embed'
   import {
     type BlobQueueEvent,
     defaultBlobUrl,
@@ -52,6 +57,12 @@
     LinkCardAlign,
     LinkCardLayout,
   } from '@/lib/models/page/link'
+  import type { MapBlockConfig } from '@/lib/models/page/map'
+  import type { MathBlockConfig } from '@/lib/models/page/math'
+  import type {
+    PollBlockConfig,
+    PollOptionState,
+  } from '@/lib/models/page/poll'
   import type { PageReference } from '@/lib/models/page/references'
   import type {
     SectionCommand,
@@ -163,12 +174,78 @@
     ) => void
     /** FR-IMAGE-008: how many images are uploading. */
     imageUploads?: number
+    /** FR-FILE-004: how many files are uploading. */
+    fileUploads?: number
+    /** DR-0099: rich opaque block data and mutation handlers. */
+    pollOptionsFor?: (sectionId: string) => readonly PollOptionState[]
+    onPollVote?: (sectionId: SectionId, optionId: SectionId) => unknown
+    onUpdatePollConfig?: (
+      sectionId: SectionId,
+      next: PollBlockConfig,
+    ) => unknown
+    onAddPollOption?: (sectionId: SectionId, label: string) => unknown
+    onRenamePollOption?: (
+      sectionId: SectionId,
+      optionId: SectionId,
+      label: string,
+    ) => unknown
+    onRemovePollOption?: (sectionId: SectionId, optionId: SectionId) => unknown
+    onSetMapConfig?: (
+      sectionId: SectionId,
+      next: MapBlockConfig,
+      editor: ImageBlockEditorSource,
+    ) => unknown
+    onSetMathConfig?: (
+      sectionId: SectionId,
+      next: MathBlockConfig,
+      editor: ImageBlockEditorSource,
+    ) => unknown
+    onSetEmbedConfig?: (
+      sectionId: SectionId,
+      next: EmbedBlockConfig,
+      editor: ImageBlockEditorSource,
+    ) => unknown
+    commentsFor?: (sectionId: string) => readonly CommentEntryState[]
+    onAddComment?: (
+      sectionId: SectionId,
+      body: string,
+      replyTo?: SectionId,
+    ) => unknown
+    onEditComment?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+      body: string,
+    ) => unknown
+    onToggleCommentResolved?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+    ) => unknown
+    onToggleCommentLike?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+    ) => unknown
+    onToggleCommentDislike?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+    ) => unknown
+    onToggleCommentReaction?: (
+      sectionId: SectionId,
+      commentId: SectionId,
+      emoji: string,
+    ) => unknown
+    onDeleteComment?: (sectionId: SectionId, commentId: SectionId) => unknown
+    onUpdateCommentsConfig?: (
+      sectionId: SectionId,
+      next: CommentsBlockConfig,
+    ) => unknown
     /** FR-LINK-005: whether link block `id` is waiting for its preview. */
     linkPreviewPending?: (id: string) => boolean
     /** FR-LINK-022: the browser is online, so a preview can be asked for. */
     networkOnline?: boolean
     /** Resolve a blob id to its download URL. */
     blobUrl?: (id: DocumentId) => string
+    /** Check whether a blob upload is queued on this device without reading its bytes. */
+    hasQueuedUpload?: (id: DocumentId) => Promise<boolean>
     /** Read bytes for an image queued on this device (FR-IMAGE-025, FR-IMAGE-031). */
     readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
     /** Read current upload status of a queued image (FR-IMAGE-038). */
@@ -434,9 +511,29 @@
     pastePageBlocks,
     pasteImageFiles,
     imageUploads = 0,
+    fileUploads = 0,
+    pollOptionsFor,
+    onPollVote,
+    onUpdatePollConfig,
+    onAddPollOption,
+    onRenamePollOption,
+    onRemovePollOption,
+    onSetMapConfig,
+    onSetMathConfig,
+    onSetEmbedConfig,
+    commentsFor,
+    onAddComment,
+    onEditComment,
+    onToggleCommentResolved,
+    onToggleCommentLike,
+    onToggleCommentDislike,
+    onToggleCommentReaction,
+    onDeleteComment,
+    onUpdateCommentsConfig,
     linkPreviewPending,
     networkOnline = true,
     blobUrl = defaultBlobUrl,
+    hasQueuedUpload,
     readQueuedImage,
     queuedImageStatus,
     watchBlobQueue,
@@ -610,6 +707,8 @@
     getFlowSelectionHandles: () => flowSelectionHandles,
     tableConfigFor: (sectionId) => tableConfigFor(sectionId),
     canvasConfigFor: (sectionId) => canvasConfigFor(sectionId),
+    pollOptionsFor: (sectionId) => pollOptionsFor?.(sectionId) ?? [],
+    commentsFor: (sectionId) => commentsFor?.(sectionId) ?? [],
     resolveView: (view) => resolveView(view),
     blobUrl: (id) => blobUrl(id),
     getReadQueuedImage: () => readQueuedImage,
@@ -1025,6 +1124,7 @@
     {endTableRowDrag}
     {networkOnline}
     {blobUrl}
+    {hasQueuedUpload}
     {readQueuedImage}
     {queuedImageStatus}
     {watchBlobQueue}
@@ -1040,6 +1140,24 @@
     {showLinkBlockAsLink}
     {setLinkBlockLayout}
     {setLinkBlockAlign}
+    {pollOptionsFor}
+    {onPollVote}
+    {onUpdatePollConfig}
+    {onAddPollOption}
+    {onRenamePollOption}
+    {onRemovePollOption}
+    {onSetMapConfig}
+    {onSetMathConfig}
+    {onSetEmbedConfig}
+    {commentsFor}
+    {onAddComment}
+    {onEditComment}
+    {onToggleCommentResolved}
+    {onToggleCommentLike}
+    {onToggleCommentDislike}
+    {onToggleCommentReaction}
+    {onDeleteComment}
+    {onUpdateCommentsConfig}
     pressImageBlock={bridge.pressImageBlock}
     clickImageBlock={bridge.clickImageBlock}
     selectWholeBlock={caretNav.selectWholeBlock}
@@ -1259,16 +1377,27 @@
     {/each}
   {/if}
 </div>
-{#if imageUploads > 0}
-  <!-- FR-IMAGE-008: a progress element, not a live region, for this
-       interim state. -->
+{#if imageUploads + fileUploads > 0}
+  <!-- FR-IMAGE-008, FR-FILE-004: a progress element, not a live region, for
+       this interim state. -->
+  {@const totalUploads = imageUploads + fileUploads}
   <div class="image-upload-status">
     <progress
       class="image-upload-spinner"
       aria-labelledby={`${uid}-image-uploads`}
     ></progress>
     <span id={`${uid}-image-uploads`}>
-      {imageUploads === 1 ? 'Uploading image…' : `Uploading ${imageUploads} images…`}
+      {#if fileUploads === 0}
+        {imageUploads === 1
+          ? 'Uploading image…'
+          : `Uploading ${imageUploads} images…`}
+      {:else if imageUploads === 0}
+        {fileUploads === 1
+          ? 'Uploading file…'
+          : `Uploading ${fileUploads} files…`}
+      {:else}
+        {`Uploading ${totalUploads} files…`}
+      {/if}
     </span>
   </div>
 {/if}

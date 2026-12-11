@@ -975,3 +975,217 @@ describe('table column and row blocks written through the JavaScript replica', (
     )
   })
 })
+
+describe('poll_option and comment child blocks written through the JavaScript replica', () => {
+  // DR-0099, FR-POLL-005, FR-COMMENT-004
+  it('routes poll_option and comment fields through map:fields, merges concurrent edits, and drops fields on retype', () => {
+    const poll = { id: 'poll1', type: 'poll', poll: { question: 'Lunch?', multiple: true } }
+    const comments = { id: 'cmts1', type: 'comments', comments: { title: 'Notes' } }
+    const local = page([poll, comments])
+
+    local.write((r) =>
+      addPageBlocks(r, [
+        {
+          parent: 'poll1',
+          block: { id: 'opt1', type: 'poll_option', label: 'Tacos' },
+        },
+        {
+          parent: 'poll1',
+          block: { id: 'opt2', type: 'poll_option', label: 'Ramen' },
+        },
+        {
+          parent: 'cmts1',
+          block: {
+            id: 'c1',
+            type: 'comment',
+            author: 'u-alice',
+            body: 'Initial note',
+            createdAt: '2026-12-11T10:00:00Z',
+          },
+        },
+      ]),
+    )
+
+    const roots = pageBlockRoots(local.doc)
+    // Records store only id + type; all other fields live in map:fields (never text:labels).
+    expect(roots.blocks.get('opt1')).toEqual({ id: 'opt1', type: 'poll_option' })
+    expect(roots.fields.get('opt1|label')).toBe('Tacos')
+    expect(readLabelRichText(local.wasm, 'opt1')).toBeUndefined()
+    expect(roots.blocks.get('c1')).toEqual({ id: 'c1', type: 'comment' })
+    expect(roots.fields.get('c1|author')).toBe('u-alice')
+    expect(roots.fields.get('c1|body')).toBe('Initial note')
+    expect(readBlocksInside(local.wasm, 'poll1')).toEqual([
+      { id: 'opt1', type: 'poll_option', label: 'Tacos', parent: 'poll1' },
+      { id: 'opt2', type: 'poll_option', label: 'Ramen', parent: 'poll1' },
+    ])
+    expect(readBlocksInside(local.wasm, 'cmts1')).toEqual([
+      {
+        id: 'c1',
+        type: 'comment',
+        author: 'u-alice',
+        body: 'Initial note',
+        createdAt: '2026-12-11T10:00:00Z',
+        parent: 'cmts1',
+      },
+    ])
+
+    // Fork a second replica (JS Y.Doc + WASM) from the synced state.
+    const peerDoc = new Y.Doc()
+    Y.applyUpdate(peerDoc, Y.encodeStateAsUpdate(local.doc), REMOTE_ORIGIN)
+    const peerWasm = new WasmCrdtDocument()
+    peerWasm.applyUpdate(local.wasm.encodeState())
+
+    const localBefore = Y.encodeStateVector(local.doc)
+    const peerBefore = Y.encodeStateVector(peerDoc)
+
+    // Local replica votes as userA, edits c1 body, and adds comment c2.
+    local.write((r) => {
+      r.fields.set('opt1|vote:userA', true)
+      r.fields.set('c1|body', 'Initial note (edited)')
+      r.fields.set('c1|editedAt', '2026-12-11T10:05:00Z')
+      addPageBlocks(r, [
+        {
+          parent: 'cmts1',
+          block: {
+            id: 'c2',
+            type: 'comment',
+            author: 'u-bob',
+            body: 'From local',
+            createdAt: '2026-12-11T10:01:00Z',
+          },
+        },
+      ])
+    })
+
+    // Peer replica votes as userB, renames opt1, resolves c1, and adds comment c3.
+    peerDoc.transact(() => {
+      const peerRoots = pageBlockRoots(peerDoc)
+      peerRoots.fields.set('opt1|vote:userB', true)
+      peerRoots.fields.set('opt1|label', 'Street Tacos')
+      peerRoots.fields.set('c1|resolved', true)
+      addPageBlocks(peerRoots, [
+        {
+          parent: 'cmts1',
+          block: {
+            id: 'c3',
+            type: 'comment',
+            author: 'u-carol',
+            body: 'From peer',
+            createdAt: '2026-12-11T10:02:00Z',
+          },
+        },
+      ])
+    }, PAGE_STRUCTURE_ORIGIN)
+
+    // Exchange updates between JS docs and WASM replicas.
+    const fromLocal = Y.encodeStateAsUpdate(local.doc, localBefore)
+    const fromPeer = Y.encodeStateAsUpdate(peerDoc, peerBefore)
+    Y.applyUpdate(local.doc, fromPeer, REMOTE_ORIGIN)
+    local.wasm.applyUpdate(fromPeer)
+    Y.applyUpdate(peerDoc, fromLocal, REMOTE_ORIGIN)
+    peerWasm.applyUpdate(fromPeer)
+    peerWasm.applyUpdate(fromLocal)
+
+    expect(readBlocksInside(local.wasm, 'poll1')).toEqual(
+      readBlocksInside(peerWasm, 'poll1'),
+    )
+    expect(readBlock(local.wasm, 'opt1')).toEqual({
+      id: 'opt1',
+      type: 'poll_option',
+      label: 'Street Tacos',
+      'vote:userA': true,
+      'vote:userB': true,
+      parent: 'poll1',
+    })
+    expect(readBlocksInside(local.wasm, 'cmts1')).toEqual(
+      readBlocksInside(peerWasm, 'cmts1'),
+    )
+    expect(
+      readBlocksInside(local.wasm, 'cmts1')
+        .map(({ id }) => id)
+        .toSorted(),
+    ).toEqual(['c1', 'c2', 'c3'])
+    expect(readBlock(local.wasm, 'c1')).toEqual({
+      id: 'c1',
+      type: 'comment',
+      author: 'u-alice',
+      body: 'Initial note (edited)',
+      createdAt: '2026-12-11T10:00:00Z',
+      editedAt: '2026-12-11T10:05:00Z',
+      resolved: true,
+      parent: 'cmts1',
+    })
+
+    // Retyping poll_option and comment drops all old map:fields entries.
+    local.write((r) =>
+      addPageBlocks(r, [
+        { parent: 'poll1', block: { id: 'opt1', type: 'text', value: 'Plain' } },
+        { parent: 'cmts1', block: { id: 'c1', type: 'text', value: 'Archived' } },
+      ]),
+    )
+    expect([...roots.fields.keys()].filter((k) => k.startsWith('opt1|'))).toEqual([])
+    expect([...roots.fields.keys()].filter((k) => k.startsWith('c1|'))).toEqual([])
+    expect(readBlock(local.wasm, 'opt1')).toEqual({
+      id: 'opt1',
+      type: 'text',
+      value: 'Plain',
+      parent: 'poll1',
+    })
+    expect(readBlock(local.wasm, 'c1')).toEqual({
+      id: 'c1',
+      type: 'text',
+      value: 'Archived',
+      parent: 'cmts1',
+    })
+  })
+
+  // DR-0099, FR-COLLAB-037, FR-POLL-005, FR-COMMENT-004
+  it('cascades removal of poll and comments blocks to all child blocks and their map:fields entries in one update', () => {
+    const poll = { id: 'poll1', type: 'poll', poll: { question: 'Ship?' } }
+    const comments = { id: 'cmts1', type: 'comments', comments: { title: 'Thread' } }
+    const { doc, wasm, write, sent, ids } = page([text, poll, comments])
+    const roots = pageBlockRoots(doc)
+
+    write((r) =>
+      addPageBlocks(r, [
+        {
+          parent: 'poll1',
+          block: { id: 'opt1', type: 'poll_option', label: 'Yes', 'vote:u1': true },
+        },
+        {
+          parent: 'poll1',
+          block: { id: 'opt2', type: 'poll_option', label: 'No', 'vote:u2': true },
+        },
+        {
+          parent: 'cmts1',
+          block: {
+            id: 'c1',
+            type: 'comment',
+            author: 'u1',
+            body: 'Ready',
+            createdAt: '2026-12-11T10:00:00Z',
+          },
+        },
+      ]),
+    )
+    const beforeRemove = sent.length
+
+    write((r) => expect(removePageBlockTrees(r, ['poll1'])).toBe(3))
+    expect(sent.length - beforeRemove).toBe(1)
+    expect(ids()).toEqual(['b4', 'cmts1'])
+    expect(readBlocksInside(wasm, 'poll1')).toEqual([])
+    expect(readBlock(wasm, 'opt1')).toBeNull()
+    expect(
+      [...roots.fields.keys()].filter((k) => k.startsWith('opt1|') || k.startsWith('opt2|')),
+    ).toEqual([])
+    expect(readBlocksInside(wasm, 'cmts1').map(({ id }) => id)).toEqual(['c1'])
+
+    write((r) => expect(removePageBlock(r, 'cmts1')).toBe(true))
+    expect(ids()).toEqual(['b4'])
+    expect(roots.blocks.size).toBe(1)
+    expect(roots.parents.size).toBe(0)
+    expect(roots.fields.size).toBe(0)
+    expect(readBlocksInside(wasm, 'cmts1')).toEqual([])
+    expect(readBlock(wasm, 'c1')).toBeNull()
+  })
+})

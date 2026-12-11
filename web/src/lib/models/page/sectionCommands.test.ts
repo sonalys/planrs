@@ -52,6 +52,37 @@ describe('section commands', () => {
         (command) => command.command,
       ),
     ).toEqual(['canvas'])
+    // DR-0099: six new opaque block slash commands
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'vote').map(
+        (command) => command.command,
+      ),
+    ).toEqual(['poll'])
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'coordinates').map(
+        (command) => command.command,
+      ),
+    ).toEqual(['map'])
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'attachment').map(
+        (command) => command.command,
+      ),
+    ).toEqual(['file'])
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'latex').map(
+        (command) => command.command,
+      ),
+    ).toEqual(['math'])
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'youtube').map(
+        (command) => command.command,
+      ),
+    ).toEqual(['embed'])
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'discussion').map(
+        (command) => command.command,
+      ),
+    ).toEqual(['comments'])
   })
 
   it('prefers the exact command over an alias that mentions it', () => {
