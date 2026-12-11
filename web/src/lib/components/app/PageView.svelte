@@ -214,7 +214,7 @@
   open={layoutState.tocOpen}
   onopenchange={setContentsOpen}
   onstatechange={noteContentsState}
-  onopen={(focusKey) => openPageFocus(focusKey, false)}
+  onopen={(blockId, element) => openPageFocus(blockId, false, element)}
 />
 </div>
 {/key}

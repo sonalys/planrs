@@ -24,11 +24,13 @@ import { suppressInternalDrag } from '@/lib/drag/internalDrag'
 import { installTouchDrag } from '@/lib/drag/touchDrag'
 import { setClipboardWarningHandler } from '@/lib/editor/clipboardCommands'
 import type { WhoAmI } from '@/lib/models/types'
+import { stopScrollTracking } from '@/lib/navigation/focusNavigation'
 import {
   automationBreadcrumbs,
   automationsRoute,
   showAutomations,
 } from '@/lib/app/automations/automations.svelte'
+import { canvasState } from '@/lib/app/canvas/canvas.svelte'
 import {
   applyAccessRelations,
   enterPublicMode,
@@ -215,14 +217,16 @@ export function registerAppLifecycle(): () => void {
       tableCellsState.tableCellClipboardSnapshot = null
     },
     onBeforeSelectPage: () => {
+      stopScrollTracking()
+      canvasState.selectRequest = null
       checklistEntriesState.checklistDraft = null
       tableCellsState.tableCellEdit = null
       tableColumnsState.tableColumnEditor = null
       tableColumnsState.tableColumnMenu = null
     },
     isFocusKeyAllowed: (focusKey) => isFocusKeyAllowed(focusKey),
-    restoreFocusKey: (focusKey, attempt, focusEditor) =>
-      restoreFocusKey(focusKey, attempt, focusEditor),
+    restoreFocusKey: (focusKey, attempt, focusEditor, targetElement) =>
+      restoreFocusKey(focusKey, attempt, focusEditor, targetElement),
     pageSectionFocusKey: (section) => pageSectionFocusKey(section),
     openPageProperties: () => {
       if (!pagePropertiesState.propertiesOpen) {

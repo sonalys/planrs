@@ -1,10 +1,6 @@
 import { tick } from 'svelte'
-import { tryColumnId, tryTableRowKey } from '@/lib/models/ids'
-import {
-  parseTableCellFocusKey,
-  type TableCellPosition,
-  tableCellKey,
-} from '@/lib/table/tableCells'
+import { tryColumnId, tryTableRowKey, tryUuid } from '@/lib/models/ids'
+import { type TableCellPosition, tableCellKey } from '@/lib/table/tableCells'
 import { isBlockCaret } from '@/lib/editor/blockCaret'
 import {
   contentEditableCaretRangeAtColumn,
@@ -146,21 +142,89 @@ export function focusKeyFromSelection(): string | null {
 }
 
 /**
- * Focus key to store in the URL. A checklist entry points at its containing
- * page section (skipping inner canvas embed virtual sections), so moving
- * between entries does not rewrite the deep link or leak an inner canvas
- * object id.
+ * Single deepest block UUID owned by the open page to store in the canonical
+ * flat URL (`#/p/<page-id>/<block-id>`, `FR-NAV-016`, DR-0097).
+ *
+ * - Content rendered inside a foreign-page `view` block (`[data-view-link]`)
+ *   resolves to that `view` block's UUID on the open page.
+ * - Content inside a canvas `view` embed (`[data-canvas-embed="view"]`)
+ *   resolves to that canvas `view` object's UUID on the open page.
+ * - Page title (`data-focus-key="title"`) omits any block segment (`null`).
+ * - Table cells/rows resolve to the `row` block UUID; column headers to the
+ *   `column` block UUID.
+ * - Checklist entries resolve to their `entry` block UUID (draft rows fall
+ *   back to their owning checklist block UUID).
+ * - Other canvas block embeds (link, image, list, dictionary) resolve to
+ *   their `[data-canvas-object]` UUID.
  */
 export function routeFocusKeyFromTarget(
   target: EventTarget | null,
 ): string | null {
+  if (!(target instanceof Element)) return null
+
+  const viewLink = target.closest<HTMLElement>('[data-view-link]')
+  if (viewLink?.dataset.viewLink) return viewLink.dataset.viewLink
+
+  const canvasView = target.closest<HTMLElement>('[data-canvas-embed="view"]')
+  if (canvasView) {
+    const outer = canvasView.closest<HTMLElement>(
+      '[data-page-section]:not([data-canvas-embed]), [data-section-id]',
+    )
+    return (
+      canvasView.closest<HTMLElement>('[data-canvas-object]')?.dataset
+        .canvasObject ??
+      outer?.dataset.pageSection ??
+      outer?.dataset.sectionId ??
+      null
+    )
+  }
+
+  const cellPosition = tableCellPositionFromTarget(target, true)
+  if (cellPosition) return cellPosition.rowRef
+
+  const rowEl = target.closest<HTMLElement>('[data-table-row-ref]')
+  if (rowEl?.dataset.tableRowRef) {
+    return tryUuid(rowEl.dataset.tableRowRef) ?? rowEl.dataset.tableRowRef
+  }
+
+  const colEl = target.closest<HTMLElement>('[data-table-column]')
+  if (colEl?.dataset.tableColumn) {
+    return tryUuid(colEl.dataset.tableColumn) ?? colEl.dataset.tableColumn
+  }
+
+  // FR-NAV-016: focusing a checklist row's checkbox, drag grip, or action
+  // button keeps the entry's UUID instead of bouncing to the outer checklist.
+  const checklistRowTarget = target.closest<HTMLElement>(
+    '[data-checklist-target]',
+  )?.dataset.checklistTarget
+  if (checklistRowTarget && tryUuid(checklistRowTarget)) {
+    return checklistRowTarget
+  }
+
   const key = focusKeyFromTarget(target)
-  if (key === null || !key.startsWith('checklist:')) return key
-  if (!(target instanceof Element)) return key
+  if (key === 'title') return null
+  if (key?.startsWith('checklist:')) {
+    const entryId = key.slice('checklist:'.length)
+    if (entryId !== 'draft' && tryUuid(entryId)) return entryId
+    const checklist = target.closest<HTMLElement>(
+      '[data-page-section], [data-section-id]',
+    )
+    return (
+      checklist?.dataset.pageSection ?? checklist?.dataset.sectionId ?? null
+    )
+  }
+
+  const canvasObject = target.closest<HTMLElement>('[data-canvas-object]')
+  if (canvasObject?.dataset.canvasObject) {
+    return canvasObject.dataset.canvasObject
+  }
+
+  if (key !== null) return key
+
   const section = target.closest<HTMLElement>(
-    '[data-page-section]:not([data-canvas-embed]), [data-section-id]',
+    '[data-page-section], [data-section-id]',
   )
-  return section?.dataset.pageSection ?? section?.dataset.sectionId ?? key
+  return section?.dataset.pageSection ?? section?.dataset.sectionId ?? null
 }
 
 /** Route focus key behind the caret, matching `routeFocusKeyFromTarget`. */
@@ -176,7 +240,7 @@ export function routeFocusKeyFromSelection(): string | null {
  * the row and column UUIDs, never their current order, so deep links and
  * awareness markers follow the logical cell when the table is reordered.
  */
-export function tableCellPositionFromTarget(
+function tableCellPositionFromTarget(
   target: EventTarget | null,
   includeEditor = false,
 ): TableCellPosition | null {
@@ -224,14 +288,6 @@ export function focusElementForKey(key: string): HTMLElement | null {
   if (key === 'title') {
     return document.querySelector<HTMLElement>('.page-title-input')
   }
-  const cellPosition = parseTableCellFocusKey(key)
-  if (cellPosition) {
-    return document.querySelector<HTMLElement>(
-      `[data-table-cell="${CSS.escape(
-        tableCellKey(cellPosition.rowRef, cellPosition.columnId),
-      )}"]`,
-    )
-  }
   const wrapper = document.querySelector<HTMLElement>(
     `[data-focus-key="${CSS.escape(key)}"]`,
   )
@@ -240,6 +296,13 @@ export function focusElementForKey(key: string): HTMLElement | null {
     wrapper.querySelector<HTMLElement>('.rich-text-content, .heading-input') ??
     wrapper
   )
+}
+
+function preferredScrollBehavior(): ScrollBehavior {
+  return typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ? 'instant'
+    : 'smooth'
 }
 
 const flashTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
@@ -259,18 +322,154 @@ export function flashTarget(element: HTMLElement): void {
   )
 }
 
-export function scrollToTarget(element: HTMLElement): void {
-  const host = document.querySelector<HTMLElement>('.main')
-  if (!host) {
-    element.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    return
-  }
+let cancelScrollTracking: (() => void) | null = null
+
+/** Cancel any active post-load layout-settle scroll alignment. */
+export function stopScrollTracking(): void {
+  cancelScrollTracking?.()
+  cancelScrollTracking = null
+}
+
+function computeTargetScrollTop(
+  host: HTMLElement,
+  element: HTMLElement,
+): number {
   const top =
     element.getBoundingClientRect().top -
     host.getBoundingClientRect().top +
     host.scrollTop -
     82
-  host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  const maxScroll = Math.max(0, host.scrollHeight - host.clientHeight)
+  return Math.max(0, Math.min(top, maxScroll))
+}
+
+const SCROLL_CANCEL_KEYS = new Set([
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+  'ArrowUp',
+  'ArrowDown',
+  ' ',
+])
+
+export function scrollToTarget(
+  element: HTMLElement,
+  options: { settle?: boolean } = {},
+): unknown {
+  stopScrollTracking()
+  const behavior = preferredScrollBehavior()
+  const host = document.querySelector<HTMLElement>('.main')
+  if (!host) {
+    return element.scrollIntoView({ behavior, block: 'start' })
+  }
+  let lastDesired = computeTargetScrollTop(host, element)
+  let lastScrollHeight = host.scrollHeight
+  const result: unknown = host.scrollTo({ top: lastDesired, behavior })
+
+  if (options.settle && typeof ResizeObserver !== 'undefined') {
+    // Keep the deep-linked block aligned while lazy tables, views, checklists,
+    // and images above it mount and expand on initial page load. Stop as soon
+    // as layout settles or the user initiates any scroll input.
+    const pageShell = host.querySelector<HTMLElement>('.page-shell')
+    const pageEl = host.querySelector<HTMLElement>('.page')
+    let quietTimer: ReturnType<typeof setTimeout> | null = null
+    let maxTimer: ReturnType<typeof setTimeout> | null = null
+    let disposed = false
+
+    const stop = () => {
+      if (disposed) return
+      disposed = true
+      observer.disconnect()
+      if (quietTimer !== null) clearTimeout(quietTimer)
+      if (maxTimer !== null) clearTimeout(maxTimer)
+      host.removeEventListener('wheel', stop, true)
+      host.removeEventListener('touchstart', stop, true)
+      host.removeEventListener('pointerdown', stop, true)
+      window.removeEventListener('keydown', onKeydown, true)
+      if (cancelScrollTracking === stop) cancelScrollTracking = null
+    }
+
+    const onKeydown = (event: KeyboardEvent) => {
+      if (SCROLL_CANCEL_KEYS.has(event.key)) stop()
+    }
+
+    const resetQuietTimer = () => {
+      if (quietTimer !== null) clearTimeout(quietTimer)
+      quietTimer = setTimeout(stop, 600)
+    }
+
+    const realign = () => {
+      if (disposed || !element.isConnected) {
+        stop()
+        return
+      }
+      const nextDesired = computeTargetScrollTop(host, element)
+      const nextScrollHeight = host.scrollHeight
+      if (
+        Math.abs(nextDesired - lastDesired) > 2 ||
+        nextScrollHeight !== lastScrollHeight
+      ) {
+        lastDesired = nextDesired
+        lastScrollHeight = nextScrollHeight
+        host.scrollTo({ top: nextDesired, behavior: 'instant' })
+        resetQuietTimer()
+      }
+    }
+
+    const observer = new ResizeObserver(realign)
+    if (pageShell) observer.observe(pageShell)
+    if (pageEl && pageEl !== pageShell) observer.observe(pageEl)
+    observer.observe(element)
+    host.addEventListener('wheel', stop, { capture: true, passive: true })
+    host.addEventListener('touchstart', stop, { capture: true, passive: true })
+    host.addEventListener('pointerdown', stop, { capture: true, passive: true })
+    window.addEventListener('keydown', onKeydown, { capture: true })
+    resetQuietTimer()
+    maxTimer = setTimeout(stop, 3000)
+    cancelScrollTracking = stop
+  }
+
+  return result
+}
+
+/**
+ * Scroll an inner container (such as a canvas checklist or table embed) so
+ * `element` is centered within it without disturbing outer page scroll or the
+ * canvas viewport (`FR-CANVAS-241`). Accounts for ancestor CSS transform scale
+ * (`.canvas-world` zoom and `.canvas-block-frame` scale).
+ */
+export function scrollIntoContainer(
+  container: HTMLElement,
+  element: HTMLElement,
+): unknown {
+  const containerRect = container.getBoundingClientRect()
+  const targetRect = element.getBoundingClientRect()
+  const scaleY =
+    container.offsetHeight > 0 && containerRect.height > 0
+      ? containerRect.height / container.offsetHeight
+      : 1
+  const scaleX =
+    container.offsetWidth > 0 && containerRect.width > 0
+      ? containerRect.width / container.offsetWidth
+      : 1
+  const relTop = (targetRect.top - containerRect.top) / scaleY
+  const relLeft = (targetRect.left - containerRect.left) / scaleX
+  const targetHeight = targetRect.height / scaleY
+  const targetWidth = targetRect.width / scaleX
+  const nextTop =
+    relTop +
+    container.scrollTop -
+    Math.max(0, (container.clientHeight - targetHeight) / 2)
+  const nextLeft =
+    relLeft +
+    container.scrollLeft -
+    Math.max(0, (container.clientWidth - targetWidth) / 2)
+  return container.scrollTo({
+    top: Math.max(0, nextTop),
+    left: Math.max(0, nextLeft),
+    behavior: preferredScrollBehavior(),
+  })
 }
 
 /**

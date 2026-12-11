@@ -88,6 +88,7 @@ export interface CoreLifecycleHooks {
     focusKey: string | null,
     attempt?: number,
     focusEditor?: boolean,
+    targetElement?: HTMLElement | null,
   ) => void
   pageSectionFocusKey: (section: string) => string | null
   openPageProperties: () => void

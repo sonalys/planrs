@@ -44,29 +44,45 @@ export async function setCanvasHeight(
 }
 
 /**
- * FR-CANVAS-173, FR-CANVAS-194, FR-CANVAS-218: ask the canvas to select `ids`
- * once they are drawn, optionally revealing them in the viewport.
+ * FR-CANVAS-173, FR-CANVAS-218: ask the canvas to select `ids` once they are
+ * drawn.
  */
 export function requestCanvasSelection(
   sectionId: string,
   ids: CanvasObjectId[],
-  reveal = false,
 ): void {
   selectKey += 1
-  canvasState.selectRequest = reveal
-    ? { sectionId, ids, key: selectKey, reveal: true }
-    : { sectionId, ids, key: selectKey }
+  canvasState.selectRequest = { sectionId, ids, key: selectKey }
+}
+
+export interface RevealCanvasOptions {
+  /** Select the target objects on reveal (default true; false for nested embed deep links). */
+  select?: boolean
+  /** Move keyboard focus to the canvas surface on reveal (default true). */
+  focusSurface?: boolean
 }
 
 /**
- * FR-CANVAS-194: the canvas selects these objects once they are drawn,
- * centres its view on them, and takes the focus.
+ * FR-CANVAS-194, FR-CANVAS-241: the canvas centres its non-maximized viewport
+ * on these objects once they are drawn, optionally selecting them and taking
+ * keyboard focus.
  */
 export function revealCanvasObjects(
   sectionId: string,
   ids: CanvasObjectId[],
+  options: RevealCanvasOptions = {},
 ): void {
-  requestCanvasSelection(sectionId, ids, true)
+  selectKey += 1
+  canvasState.selectRequest = {
+    sectionId,
+    ids,
+    key: selectKey,
+    reveal: true,
+    ...(options.select !== undefined ? { select: options.select } : {}),
+    ...(options.focusSurface !== undefined
+      ? { focusSurface: options.focusSurface }
+      : {}),
+  }
 }
 
 /** Drop what the app keeps open for a canvas that left the page. */

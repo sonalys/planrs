@@ -2,7 +2,12 @@ import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
-import { newColumnId, newRowId } from '@/lib/models/ids'
+import {
+  canvasObjectId,
+  newColumnId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
 import { tableCellKey } from '@/lib/table/tableCells'
 import { fieldCaretX } from '@/lib/editor/caretColumn'
 import {
@@ -10,7 +15,10 @@ import {
   focusTableCell,
   focusTableCellEditorOnMount,
   routeFocusKeyFromTarget,
+  scrollIntoContainer,
+  scrollToTarget,
   shouldClearSectionFocus,
+  stopScrollTracking,
 } from './focusNavigation'
 
 /*
@@ -47,6 +55,7 @@ function caretX(): number {
 }
 
 afterEach(() => {
+  stopScrollTracking()
   document.body.replaceChildren()
 })
 
@@ -144,36 +153,163 @@ describe('caret column navigation', () => {
   })
 })
 
-// FR-NAV-002
+// FR-NAV-002, FR-NAV-016
 describe('route focus key', () => {
-  it('routes a checklist entry to its page section', () => {
+  it('uses the checklist entry block UUID for committed entries and falls back to the checklist for draft rows', () => {
+    const checklistId = newSectionId()
+    const entryId = newSectionId()
     const section = document.createElement('section')
-    section.dataset.pageSection = 'section-1'
+    section.dataset.pageSection = checklistId
     const label = document.createElement('div')
-    label.dataset.focusKey = 'checklist:entry-1'
-    section.append(label)
+    label.dataset.focusKey = `checklist:${entryId}`
+    const row = document.createElement('li')
+    row.dataset.checklistTarget = entryId
+    const checkbox = document.createElement('input')
+    checkbox.type = 'checkbox'
+    row.append(checkbox, label)
+    const draft = document.createElement('div')
+    draft.dataset.focusKey = 'checklist:draft'
+    section.append(row, draft)
     document.body.append(section)
 
-    expect(routeFocusKeyFromTarget(label)).toBe('section-1')
+    expect(routeFocusKeyFromTarget(label)).toBe(entryId)
+    expect(routeFocusKeyFromTarget(checkbox)).toBe(entryId)
+    expect(routeFocusKeyFromTarget(draft)).toBe(checklistId)
   })
 
-  it('keeps a section focus key', () => {
+  it('keeps a section focus key and resolves table cells to their row UUID', () => {
+    const sectionId = newSectionId()
     const section = document.createElement('section')
-    section.dataset.pageSection = 'section-2'
-    section.dataset.focusKey = 'section-2'
+    section.dataset.pageSection = sectionId
+    section.dataset.focusKey = sectionId
     const child = document.createElement('span')
     section.append(child)
     document.body.append(section)
 
-    expect(routeFocusKeyFromTarget(child)).toBe('section-2')
-  })
+    expect(routeFocusKeyFromTarget(child)).toBe(sectionId)
 
-  it('keeps a non-section focus key', () => {
+    const row = newRowId()
+    const col = newColumnId()
     const cell = document.createElement('div')
-    cell.dataset.focusKey = 'row:column'
+    cell.dataset.tableCell = tableCellKey(row, col)
+    cell.dataset.tableRowRef = row
+    cell.dataset.tableColumnId = col
     document.body.append(cell)
 
-    expect(routeFocusKeyFromTarget(cell)).toBe('row:column')
+    expect(routeFocusKeyFromTarget(cell)).toBe(row)
+  })
+
+  it('omits the block segment for the page title and anchors view content to the open page view block', () => {
+    const title = document.createElement('input')
+    title.dataset.focusKey = 'title'
+    document.body.append(title)
+    expect(routeFocusKeyFromTarget(title)).toBeNull()
+
+    const viewId = newSectionId()
+    const viewSection = document.createElement('section')
+    viewSection.dataset.pageSection = viewId
+    viewSection.dataset.viewLink = viewId
+    const foreignEntry = document.createElement('div')
+    foreignEntry.dataset.focusKey = `checklist:${newSectionId()}`
+    viewSection.append(foreignEntry)
+    document.body.append(viewSection)
+
+    expect(routeFocusKeyFromTarget(foreignEntry)).toBe(viewId)
+
+    const canvasViewObj = canvasObjectId('0190a000-0000-7000-8000-00000000c209')
+    const canvasObj = document.createElement('div')
+    canvasObj.dataset.canvasObject = canvasViewObj
+    const canvasEmbed = document.createElement('div')
+    canvasEmbed.dataset.canvasEmbed = 'view'
+    const viewedCell = document.createElement('div')
+    viewedCell.dataset.tableRowRef = newRowId()
+    canvasEmbed.append(viewedCell)
+    canvasObj.append(canvasEmbed)
+    document.body.append(canvasObj)
+
+    expect(routeFocusKeyFromTarget(viewedCell)).toBe(canvasViewObj)
+  })
+})
+
+// FR-CANVAS-241, FR-NAV-016
+describe('scaled container scroll and post-load layout settle', () => {
+  it('centers a row inside a CSS-scaled embed container accurately at zoomed-out and zoomed-in scales', async () => {
+    for (const scale of [0.5, 1.5]) {
+      const scaledHost = document.createElement('div')
+      scaledHost.style.cssText = `transform: scale(${scale}); transform-origin: top left;`
+      const embed = document.createElement('div')
+      embed.style.cssText =
+        'position: relative; width: 300px; height: 200px; overflow: auto;'
+      const spacer = document.createElement('div')
+      spacer.style.height = '600px'
+      const target = document.createElement('div')
+      target.style.height = '40px'
+      const tail = document.createElement('div')
+      tail.style.height = '400px'
+      embed.append(spacer, target, tail)
+      scaledHost.append(embed)
+      document.body.append(scaledHost)
+
+      scrollIntoContainer(embed, target)
+
+      // Target spans y=[600, 640] in layout pixels; centered in a 200px viewport -> scrollTop = 520.
+      await waitFor(() =>
+        expect(Math.abs(embed.scrollTop - 520)).toBeLessThan(8),
+      )
+      scaledHost.remove()
+    }
+  })
+
+  it('re-aligns .main scroll when async blocks above the target expand, and stops on user wheel input', async () => {
+    const main = document.createElement('div')
+    main.className = 'main'
+    main.style.cssText = 'position: relative; height: 300px; overflow: auto;'
+    const pageShell = document.createElement('div')
+    pageShell.className = 'page-shell'
+    const page = document.createElement('article')
+    page.className = 'page'
+    const above = document.createElement('div')
+    above.style.height = '400px'
+    const target = document.createElement('section')
+    target.style.height = '200px'
+    const below = document.createElement('div')
+    below.style.height = '500px'
+    page.append(above, target, below)
+    pageShell.append(page)
+    main.append(pageShell)
+    document.body.append(main)
+
+    scrollToTarget(target, { settle: true })
+    await waitFor(() =>
+      expect(
+        Math.abs(
+          target.getBoundingClientRect().top -
+            main.getBoundingClientRect().top -
+            82,
+        ),
+      ).toBeLessThan(4),
+    )
+
+    // Simulate a lazy view/table above the canvas expanding by +500px.
+    const beforeScrollTop = main.scrollTop
+    above.style.height = '900px'
+    await waitFor(() => {
+      expect(main.scrollTop).toBeGreaterThan(beforeScrollTop + 400)
+      expect(
+        Math.abs(
+          target.getBoundingClientRect().top -
+            main.getBoundingClientRect().top -
+            82,
+        ),
+      ).toBeLessThan(4)
+    })
+
+    // User wheel input cancels layout tracking immediately.
+    main.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }))
+    main.scrollTop = 100
+    above.style.height = '1200px'
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(main.scrollTop).toBe(100)
   })
 })
 

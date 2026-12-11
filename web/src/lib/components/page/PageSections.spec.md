@@ -489,9 +489,10 @@ of headings in a right-hand panel. `FR-SECTION-013` names what it lists.
   member moves the caret or focus in the page, the last heading at or before
   it; and otherwise, and once the page scrolls, the last heading at or above
   the top of the page view.
-- **FR-SECTION-102** When a member chooses an entry in the contents panel, the
-  system shall name that entry's heading in the page's section anchor
-  (`FR-NAV-001`), also when the caret was in the page text before the choice.
+- **FR-SECTION-102** *(amended by `FR-NAV-016`, DR-0097)* When a member chooses an entry in the contents panel, the
+  system shall name that entry's owning block UUID in the page's route
+  (`#/p/<page-id>/<block-id>`, `FR-NAV-016`), also when the caret was in the
+  page text before the choice.
 - **FR-SECTION-103** The contents panel shall indent and emphasise each entry
   by its heading's level relative to the highest heading level on the page,
   so that the entries of the highest level are flush and strongest.
@@ -880,13 +881,12 @@ block's text and labels as `FR-SECTION-124` says.
   store headings as `<h1>`–`<h3>` inside text blocks. Running app: the
   **Contents** panel of the seeded "Feature tour" lists its five `h2`
   headings.
-- `FR-SECTION-099` — `PageToc.test.ts` asserts an entry opens the
-  `toc:<block>:<index>` focus of its heading, the second heading of a block
-  included, without focusing the page editor; `PageToc.browser.test.ts`
-  finds the editor's heading again from that key (`pageHeadingForFocusKey`
-  in `pageHeadings.ts`, which `restoreFocusKey` in `presence.ts`
-  scrolls to). Running app: choosing the last entry of "Feature tour"
-  scrolls its heading into view with the caret left unchanged.
+- `FR-SECTION-099` — `PageToc.test.ts` asserts an entry opens its heading's
+  owning block UUID and scrolls directly to the chosen heading element (the
+  second heading of a block included) without focusing the page editor;
+  `PageToc.browser.test.ts` lists and resolves headings across heading and text
+  blocks. Running app: choosing the last entry of "Feature tour" scrolls its
+  heading into view with the caret left unchanged.
 - `FR-SECTION-100` — `PageToc.test.ts` leaves out a properties-panel heading,
   a heading inside a view block, a heading outside the page, and an empty
   heading, and reports `available: false` (rendering no panel) for a page whose
@@ -900,9 +900,10 @@ block's text and labels as `FR-SECTION-124` says.
   and moves it when the caret moves to a later block.
 - `FR-SECTION-102` — `presence.svelte.test.ts` takes focus out of the page
   text to an entry, opens the entry before the focus change's clear runs,
-  and asserts the route focus stays the entry's `toc:` key and the heading
-  was scrolled to without taking focus. Running app: with the caret in the
-  page text, choosing "Offline first" leaves `/s/toc:<block>:0` in the URL.
+  and asserts the route focus stays the entry's owning block UUID and the
+  heading was scrolled to without taking focus. Running app: with the caret in
+  the page text, choosing "Offline first" leaves `#/p/<page-id>/<block-id>` in
+  the URL.
 - `FR-SECTION-103` — `PageToc.test.ts` lists a page whose headings start at
   `h2` with its `h2` entries flush and strongest and its `h3` entry one step
   in; the first test keeps `h1`, `h2`, and `h3` at three steps.

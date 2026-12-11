@@ -2042,6 +2042,65 @@ describe('CanvasBlock', () => {
       await tick()
       expect(waiting.onselection).toHaveBeenLastCalledWith([first, missing])
       expect(document.activeElement).toBe(waiting.surface)
+      waiting.unmount()
+
+      // FR-CANVAS-241: revealing a nested block inside a canvas embed centers
+      // the non-maximized viewport on the hosting canvas object without
+      // changing selection or stealing keyboard focus to the canvas surface.
+      const nested = setup({
+        objects: [
+          shape(first, { x: 1000, y: 600, width: 200, height: 100 }),
+        ],
+        selectRequest: {
+          ids: [first],
+          key: 2,
+          reveal: true,
+          select: false,
+          focusSurface: false,
+        },
+      })
+      await tick()
+      expect(nested.onselection).not.toHaveBeenCalled()
+      // Object center (1100, 650) lands at viewport center (400, 200) -> translate(-700px, -450px).
+      expect(world(nested.container)).toBe('translate(-700px, -450px) scale(1)')
+      expect(document.activeElement).not.toBe(nested.surface)
+      nested.unmount()
+
+      // FR-CANVAS-241: revealing an arrow centers on its routed path bounds
+      // rather than its raw (0, 0) placeholder coordinates.
+      const arrowId = canvasObjectId('0190a000-0000-7000-8000-00000000d0aa')
+      const arrowReveal = setup({
+        objects: [
+          shape(first, { x: 500, y: 300, width: 100, height: 100 }),
+          shape(second, { x: 900, y: 500, width: 100, height: 100 }),
+          shape(arrowId, {
+            shape: 'arrow',
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 60,
+            start: first,
+            end: second,
+          }),
+        ],
+        selectRequest: {
+          ids: [arrowId],
+          key: 3,
+          reveal: true,
+        },
+      })
+      await tick()
+      expect(arrowReveal.onselection).toHaveBeenLastCalledWith([arrowId])
+      const arrowTransform = world(arrowReveal.container) ?? ''
+      const match = arrowTransform.match(
+        /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/,
+      )
+      expect(match).not.toBeNull()
+      // Arrow spans from right/bottom of (500..600, 300..400) to (900..1000, 500..600),
+      // so center is around (750, 450) -> negative translation around (-350, -250).
+      expect(Number(match?.[1])).toBeLessThan(-200)
+      expect(Number(match?.[2])).toBeLessThan(-100)
+      arrowReveal.unmount()
     } finally {
       width.mockRestore()
       height.mockRestore()

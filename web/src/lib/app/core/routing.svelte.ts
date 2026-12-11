@@ -8,6 +8,7 @@ import {
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
 import type { DocumentId, UserId } from '@/lib/models/ids'
+import { tryUuid } from '@/lib/models/ids'
 import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
 import {
   type AppRoute,
@@ -159,11 +160,7 @@ export function copyPageLink(): void {
   ) {
     document.activeElement.blur()
   }
-  const folder = findFolderById(
-    coreLifecycle.getPageTree(),
-    routingState.selectedFolderId,
-  )
-  const hash = routeHash(folderRouteKey(folder), routingState.selectedId)
+  const hash = routeHash(null, routingState.selectedId)
   applyRouteUrl(hash)
   void copyLinkHash(hash, 'Page link copied.')
 }
@@ -173,11 +170,15 @@ export function copyFolderLink(folder: ResolvedFolder): void {
   void copyLinkHash(hash, 'Folder link copied.')
 }
 
-export function openPageFocus(focusKey: string, focusEditor = true): void {
+export function openPageFocus(
+  focusKey: string,
+  focusEditor = true,
+  targetElement: HTMLElement | null = null,
+): void {
   if (!routingState.selectedId || focusKey === '') return
   pushRoute(routingState.selectedId, routingState.selectedFolderId, focusKey)
   routingState.focusedSectionKey = focusKey
-  coreLifecycle.restoreFocusKey(focusKey, 0, focusEditor)
+  coreLifecycle.restoreFocusKey(focusKey, 0, focusEditor, targetElement)
 }
 
 function findFolderByRouteKey(key: string): ResolvedFolder | null {
@@ -199,16 +200,19 @@ export function currentRouteHash(): string {
   }
   if (routingState.profileUserId)
     return profileRouteHash(routingState.profileUserId)
+  if (routingState.selectedId) {
+    return routeHash(
+      null,
+      routingState.selectedId,
+      routingState.focusedSectionKey,
+      coreLifecycle.getAutomationsRoute(),
+    )
+  }
   const folder = findFolderById(
     coreLifecycle.getPageTree(),
     routingState.selectedFolderId,
   )
-  return routeHash(
-    folderRouteKey(folder),
-    routingState.selectedId,
-    routingState.selectedId ? routingState.focusedSectionKey : null,
-    coreLifecycle.getAutomationsRoute(),
-  )
+  return routeHash(folderRouteKey(folder), null)
 }
 
 /**
@@ -372,10 +376,13 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   }
   if (!coreLifecycle.isPageInitialLoaded()) return false
   const pageFolderMap = coreLifecycle.getPageFolderMap()
-  if (folderId) {
-    routingState.selectedFolderId = folderId
-  } else if (pageFolderMap[route.pageId]) {
+  // FR-NAV-015: resolve the page's owning folder from the workspace page tree.
+  if (pageFolderMap[route.pageId]) {
     routingState.selectedFolderId = pageFolderMap[route.pageId]
+  } else if (folderId) {
+    routingState.selectedFolderId = folderId
+  } else {
+    routingState.selectedFolderId = null
   }
   routingState.focusedSectionKey = route.focus
   // FR-NAV-007: a member's link to the page's automations opens them; an
@@ -502,8 +509,14 @@ export async function handleHashChange(): Promise<void> {
       routingState.lastAppliedHash = location.hash
       return
     }
-    const nextHash = applied ? location.hash : currentRouteHash()
-    if (!applied && nextHash !== location.hash) {
+    const nextHash = coreLifecycle.isSettingsOpen()
+      ? applied
+        ? location.hash
+        : currentRouteHash()
+      : currentRouteHash()
+    if (nextHash !== location.hash) {
+      // FR-NAV-017: canonicalize legacy or invalid routes in place without
+      // pushing a duplicate history entry.
       window.history.replaceState(null, '', nextHash)
     }
     routingState.lastAppliedHash = nextHash
@@ -559,19 +572,36 @@ export async function openDocumentReference(
     showWarning('You do not have access to this document.')
     return
   }
+  const blockFocus = tryUuid(section)
   if (id === routingState.selectedId) {
     layoutState.mobileSidebarOpen = false
+    if (blockFocus) openPageFocus(blockFocus)
     if (property !== null) await focusPropertyReference(property)
     return
   }
   const folderId = coreLifecycle.getPageFolderMap()[id] ?? null
-  const focus = section ? coreLifecycle.pageSectionFocusKey(section) : null
-  // Push the new location before changing selection: the route effect would
-  // otherwise replace the current entry when selectedId updates.
-  pushRoute(id, folderId, focus)
-  await selectPage(id)
-  layoutState.mobileSidebarOpen = false
-  if (property !== null) await focusPropertyReference(property)
+  const focus =
+    blockFocus ?? (section ? coreLifecycle.pageSectionFocusKey(section) : null)
+  // Guard with `routeApplying` while switching pages so `syncRouteHash` does
+  // not strip `/<focus>` during `connectDocument` before the page loads.
+  routeApplying = true
+  try {
+    // Push the new location before changing selection: the route effect would
+    // otherwise replace the current entry when selectedId updates.
+    pushRoute(id, folderId, focus)
+    await selectPage(id)
+    if (routingState.selectedId !== id || !coreLifecycle.isPageInitialLoaded()) {
+      return
+    }
+    if (focus) {
+      routingState.focusedSectionKey = focus
+      coreLifecycle.restoreFocusKey(focus)
+    }
+    layoutState.mobileSidebarOpen = false
+    if (property !== null) await focusPropertyReference(property)
+  } finally {
+    routeApplying = false
+  }
 }
 
 async function focusPropertyReference(path: string): Promise<void> {

@@ -122,14 +122,18 @@ class CanvasState {
   /**
    * FR-CANVAS-173, FR-CANVAS-174: objects made outside the canvas's own
    * tools (a block object) that the canvas selects once. `key` tells one
-   * request from the next. FR-CANVAS-194: `reveal` also centres the view on
-   * them and gives the canvas the focus.
+   * request from the next. FR-CANVAS-194, FR-CANVAS-241: `reveal` also centres
+   * the non-maximized canvas viewport on them; `select: false` and
+   * `focusSurface: false` let nested checklist/table block deep links centre
+   * the hosting object without changing selection or stealing focus.
    */
   selectRequest = $state<{
     sectionId: string
     ids: CanvasObjectId[]
     key: number
     reveal?: boolean
+    select?: boolean
+    focusSurface?: boolean
   } | null>(null)
   get linkDocOptions(): Array<{ id: DocumentId; title: string }> {
     return canvasLinkState.docOptions

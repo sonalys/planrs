@@ -15,13 +15,12 @@ import { newSectionId } from '@/lib/models/ids'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
 import { PAGE_SECTION_LABELS } from '@/lib/models/page/pageModel'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { parseCanvasFocusKey } from '@/lib/navigation/canvasFocusKey'
+import { resolvePageBlock } from '@/lib/navigation/blockPath'
 import {
   type AdjacentSectionOptions,
   focusAdjacentPageSection as focusAdjacentSection,
   moveFromPageHeader as moveFromHeader,
 } from '@/lib/navigation/pageSectionFocus'
-import { TABLE_CELL_FOCUS_PREFIX } from '@/lib/table/tableCells'
 import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
 import { flushCollabUpdates, pageDocumentState } from './pageDocument.svelte'
 import {
@@ -143,15 +142,15 @@ export function isPageSectionKey(key: string): boolean {
 }
 
 export function isFocusKeyAllowed(key: string): boolean {
-  // FR-CANVAS-193: objects of a canvas block of this page.
-  const canvas = parseCanvasFocusKey(key)
-  if (canvas) return isPageSectionKey(canvas.sectionId)
+  // FR-NAV-016: only a single block UUID belonging to the open page stays in
+  // the URL (top-level section, canvas object, checklist entry, table row/col,
+  // or nested canvas checklist/table child).
   return (
-    key === 'title' ||
-    key.startsWith('toc:') ||
-    key.startsWith('checklist:') ||
-    key.startsWith(TABLE_CELL_FOCUS_PREFIX) ||
-    isPageSectionKey(key)
+    resolvePageBlock(
+      pageSectionsState.pageSections,
+      pageDocumentState.snapshot.inside,
+      key,
+    ) !== null
   )
 }
 

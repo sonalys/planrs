@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api/client'
 import { LINK_UNAVAILABLE } from '@/lib/models/page/references'
-import { documentId, userId } from '@/lib/models/ids'
+import { documentId, newSectionId, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
 import type { DocumentSummary } from '@/lib/models/types'
+import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import * as accessModule from './access.svelte'
 import { authState } from './auth.svelte'
 import { connectionState } from './connection.svelte'
@@ -12,6 +13,7 @@ import { membersState } from '@/lib/app/workspace/members.svelte'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import {
   handleHashChange,
+  openDocumentReference,
   returnToPublicMode,
   routingState,
   syncRouteHash,
@@ -290,12 +292,13 @@ describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', (
       username: 'admin',
       groups: ['admin'],
     }
+    let settingsOpen = $state(true)
     let crumbs = $state<Array<{ id: string; label: string }>>([
       { id: 'settings:plugins', label: 'Plugins' },
       { id: 'settings:plugins:store', label: 'Store' },
     ])
     const dispose = registerCoreLifecycle({
-      isSettingsOpen: () => true,
+      isSettingsOpen: () => settingsOpen,
       getSettingsTab: () => 'plugins',
       getPluginsRoute: () => ({ tab: 'store' }),
       getSettingsBreadcrumbs: () => crumbs,
@@ -369,6 +372,144 @@ describe('settings Plugins deep-path breadcrumbs and tab titles (FR-NAV-012)', (
       ])
       syncTabTitle()
       expect(document.title).toBe('Update Weather · planrs')
+    } finally {
+      settingsOpen = false
+      dispose()
+    }
+  })
+})
+
+describe('flat page routes, folder resolution, and legacy canonicalization (FR-NAV-015, FR-NAV-017)', () => {
+  // FR-NAV-015, FR-NAV-017
+  it('resolves the owning folder from pageFolderMap and canonicalizes legacy /w/.../p/.../s/... routes via replaceState', async () => {
+    const folderId = '0190a000-0000-7000-8000-00000000f001'
+    const blockId = newSectionId()
+    const folder: ResolvedFolder = {
+      id: folderId,
+      blockId: folderId,
+      name: 'Engineering',
+      icon: '🛠',
+      depth: 0,
+      filter: { folder: WORKSPACE_FOLDER_KEY },
+      pages: [],
+      children: [],
+    }
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    routingState.initialRouteDone = true
+    documentsState.documents = [
+      {
+        id: PUBLIC_PAGE,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        deleted_at: null,
+        deleted_by: null,
+        properties: { content_type: 'page', title: 'All features' },
+      } satisfies DocumentSummary,
+    ]
+    const restoreFocus = vi.fn()
+    const pushStateSpy = vi.spyOn(window.history, 'pushState')
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState')
+    const dispose = registerCoreLifecycle({
+      getPageTree: () => [folder],
+      getPageFolderMap: () => ({ [PUBLIC_PAGE]: folderId }),
+      getFolderDocuments: () => [{ id: PUBLIC_PAGE, label: 'All features' }],
+      connectDocument: async (id) => {
+        routingState.selectedId = id
+      },
+      isPageInitialLoaded: () => true,
+      hasPageBlocks: () => true,
+      isFocusKeyAllowed: (key) => key === blockId,
+      restoreFocusKey: restoreFocus,
+    })
+    try {
+      const legacy = `#/w/${WORKSPACE_FOLDER_KEY}/p/${PUBLIC_PAGE}/s/${blockId}`
+      window.history.replaceState(null, '', legacy)
+      replaceStateSpy.mockClear()
+      pushStateSpy.mockClear()
+
+      await handleHashChange()
+
+      expect(routingState.selectedId).toBe(PUBLIC_PAGE)
+      expect(routingState.selectedFolderId).toBe(folderId)
+      expect(routingState.focusedSectionKey).toBe(blockId)
+      expect(restoreFocus).toHaveBeenCalledWith(blockId)
+      expect(location.hash).toBe(`#/p/${PUBLIC_PAGE}/${blockId}`)
+      expect(replaceStateSpy).toHaveBeenCalledWith(
+        null,
+        '',
+        `#/p/${PUBLIC_PAGE}/${blockId}`,
+      )
+      expect(pushStateSpy).not.toHaveBeenCalled()
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+        })),
+      ).toEqual([
+        { id: `folder:${folderId}`, label: 'Engineering' },
+        { id: `page:${PUBLIC_PAGE}`, label: 'All features' },
+      ])
+    } finally {
+      dispose()
+    }
+  })
+
+  // FR-NAV-016: cross-page reference navigation holds the target block URL
+  // while loading and drops stale focus restoration if superseded mid-load.
+  it('preserves block focus during cross-page openDocumentReference and ignores superseded loads', async () => {
+    const blockId = newSectionId()
+    authState.session = {
+      user_id: AUTHOR_ID,
+      username: 'admin',
+      groups: ['admin'],
+    }
+    routingState.initialRouteDone = true
+    routingState.selectedId = PUBLIC_PAGE
+    vi.spyOn(accessModule, 'canReadReference').mockReturnValue(true)
+
+    let resolveConnect = () => {}
+    const restoreFocus = vi.fn()
+    const dispose = registerCoreLifecycle({
+      connectDocument: async (id) => {
+        // Mirror `connectDocument` clearing focusedSectionKey before settling.
+        routingState.focusedSectionKey = null
+        routingState.selectedId = id
+        await new Promise<void>((resolve) => {
+          resolveConnect = resolve
+        })
+      },
+      isPageInitialLoaded: () => true,
+      hasPageBlocks: () => true,
+      isFocusKeyAllowed: (key) => key === blockId,
+      restoreFocusKey: restoreFocus,
+    })
+    try {
+      const pending = openDocumentReference(PRIVATE_PAGE, blockId)
+      expect(location.hash).toBe(`#/p/${PRIVATE_PAGE}/${blockId}`)
+
+      // While `connectDocument` is in flight, `syncRouteHash` must not strip `/<blockId>`.
+      syncRouteHash()
+      expect(location.hash).toBe(`#/p/${PRIVATE_PAGE}/${blockId}`)
+
+      // Supersede with another page before the first load completes.
+      routingState.selectedId = PUBLIC_PAGE
+      resolveConnect()
+      await pending
+
+      expect(restoreFocus).not.toHaveBeenCalled()
+      expect(routingState.focusedSectionKey).toBeNull()
+
+      // Normal completion restores focus on the target page.
+      const second = openDocumentReference(PRIVATE_PAGE, blockId)
+      resolveConnect()
+      await second
+      expect(routingState.selectedId).toBe(PRIVATE_PAGE)
+      expect(routingState.focusedSectionKey).toBe(blockId)
+      expect(restoreFocus).toHaveBeenCalledWith(blockId)
     } finally {
       dispose()
     }

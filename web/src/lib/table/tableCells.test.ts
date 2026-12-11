@@ -4,15 +4,12 @@ import {
   emptyTableCellValue,
   glueLeadingIcon,
   parseTableCellClipboard,
-  parseTableCellFocusKey,
   serializeTableCellClipboard,
   TABLE_CELL_CLIPBOARD_MIME,
-  TABLE_CELL_FOCUS_PREFIX,
   tableCellChecklistSource,
   tableCellClipboardHtml,
   tableCellClipboardText,
   tableCellDisplayEmpty,
-  tableCellFocusKey,
   tableCellKey,
   tableCellPastedValue,
   tableCellReferenceTarget,
@@ -210,23 +207,6 @@ describe('table cell navigation', () => {
 
     expect(adjacentTableCell(config, newRowId(), column.id, 'down')).toBeNull()
     expect(adjacentTableCell(config, row, newColumnId(), 'right')).toBeNull()
-  })
-})
-
-describe('table cell focus keys', () => {
-  it('round-trips a row and column and rejects malformed keys', () => {
-    const row = newRowId()
-    const column = newColumnId()
-    const key = tableCellFocusKey(row, column)
-
-    expect(key).toBe(`${TABLE_CELL_FOCUS_PREFIX}${row}|${column}`)
-    expect(parseTableCellFocusKey(key)).toEqual({
-      rowRef: row,
-      columnId: column,
-    })
-    expect(parseTableCellFocusKey('cell:nope|invalid')).toBeNull()
-    expect(parseTableCellFocusKey(`cell:${row}`)).toBeNull()
-    expect(parseTableCellFocusKey('section-1')).toBeNull()
   })
 })
 

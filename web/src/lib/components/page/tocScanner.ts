@@ -23,7 +23,10 @@ interface TocScanner {
   scan: () => void
   markCurrent: () => void
   captureCaretPlaceInView: () => void
-  goTo: (index: number, onopen?: (focusKey: string) => void) => boolean
+  goTo: (
+    index: number,
+    onopen?: (blockId: string, element: HTMLElement) => void,
+  ) => boolean
   observePage: (waitReady: () => Promise<void>) => () => void
   observeSelection: () => () => void
   observeScrollAndResize: () => () => void
@@ -67,7 +70,7 @@ function headingsEqual(
         previous[index]?.element === heading.element &&
         previous[index]?.text === heading.text &&
         previous[index]?.level === heading.level &&
-        previous[index]?.focusKey === heading.focusKey,
+        previous[index]?.blockId === heading.blockId,
     )
   )
 }
@@ -255,7 +258,10 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
     if (caret) place = caret
   }
 
-  function goTo(index: number, onopen?: (focusKey: string) => void): boolean {
+  function goTo(
+    index: number,
+    onopen?: (blockId: string, element: HTMLElement) => void,
+  ): boolean {
     const heading = callbacks.getHeadings()[index]
     if (!heading) return false
     place = heading.element
@@ -264,8 +270,8 @@ export function createTocScanner(callbacks: TocScannerCallbacks): TocScanner {
     // Without a scroll end (no scroll needed, or no `scrollend` support),
     // follow the page again after a smooth scroll's usual length.
     choosingTimer = setTimeout(endChoosing, 1000)
-    if (onopen && heading.focusKey !== '') {
-      onopen(heading.focusKey)
+    if (onopen && heading.blockId !== '') {
+      onopen(heading.blockId, heading.element)
       callbacks.setActiveIndex(index)
       return true
     }

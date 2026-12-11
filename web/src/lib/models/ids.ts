@@ -98,6 +98,10 @@ export function folderKey(value: string): FolderKey {
   return trimmed as FolderKey
 }
 
+export function tryUuid(value: unknown): Uuid | null {
+  return isUuid(value) ? value : null
+}
+
 export function tryUserId(value: unknown): UserId | null {
   return isUserId(value) ? value : null
 }
