@@ -356,6 +356,9 @@ export default defineConfig(({ command }) => {
     },
     optimizeDeps: {
       include: PREBUNDLED_DEPENDENCIES,
+      // Keep MapLibre GL out of Vite's dep pre-bundler so its sibling worker
+      // (`maplibre-gl-worker.mjs`) stays resolvable in dev mode.
+      exclude: ['maplibre-gl'],
     },
     server: {
       // The session cookie is HttpOnly and SameSite=Lax, so keeping the

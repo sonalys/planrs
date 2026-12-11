@@ -21,9 +21,10 @@ function emptySnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
 }
 
 describe('snapshotBlobIds', () => {
-  // FR-IMAGE-063
+  // FR-IMAGE-063, FR-FILE-015
   it('extracts unique valid blob ids from blocks, properties, table cells, and canvas objects', () => {
     const imgBlob = documentId('0190a000-0000-7000-8000-00000000e001')
+    const fileBlob = documentId('0190a000-0000-7000-8000-00000000e009')
     const linkBlockBlob = documentId('0190a000-0000-7000-8000-00000000e002')
     const urlPropBlob = documentId('0190a000-0000-7000-8000-00000000e003')
     const urlListBlob = documentId('0190a000-0000-7000-8000-00000000e004')
@@ -42,6 +43,37 @@ describe('snapshotBlobIds', () => {
           id: newSectionId(),
           type: 'image',
           image: { blob: 'not-a-uuid' as unknown as typeof imgBlob },
+        },
+        {
+          id: newSectionId(),
+          type: 'file',
+          file: {
+            blob: fileBlob,
+            name: 'report.pdf',
+            mediaType: 'application/pdf',
+            size: 1024,
+          },
+        },
+        // Duplicate file blob and malformed file blob are deduplicated/ignored.
+        {
+          id: newSectionId(),
+          type: 'file',
+          file: {
+            blob: fileBlob,
+            name: 'report-copy.pdf',
+            mediaType: 'application/pdf',
+            size: 1024,
+          },
+        },
+        {
+          id: newSectionId(),
+          type: 'file',
+          file: {
+            blob: 'not-a-uuid' as unknown as typeof fileBlob,
+            name: 'bad.bin',
+            mediaType: 'application/octet-stream',
+            size: 1,
+          },
         },
         {
           id: newSectionId(),
@@ -123,6 +155,7 @@ describe('snapshotBlobIds', () => {
     // inside the page snapshot's `inside` map rather than object documents.
     expect(snapshotBlobIds(pageSnapshot)).toEqual([
       imgBlob,
+      fileBlob,
       linkBlockBlob,
       urlPropBlob,
       urlListBlob,

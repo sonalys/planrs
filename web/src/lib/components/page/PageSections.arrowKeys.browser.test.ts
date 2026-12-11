@@ -131,6 +131,45 @@ const BLOCKS = {
       preview: { title: 'Example article', site: 'Example' },
     },
   }),
+  [BlockType.Poll]: () => ({
+    id: nextBlockId(),
+    type: 'poll',
+    poll: { question: 'Lunch spot?' },
+  }),
+  [BlockType.Map]: () => ({
+    id: nextBlockId(),
+    type: 'map',
+    map: { lat: 52.3702, lng: 4.8952, zoom: 13, label: 'Amsterdam' },
+  }),
+  [BlockType.File]: () => ({
+    id: nextBlockId(),
+    type: 'file',
+    file: {
+      blob: documentId('0190a000-0000-7000-8000-00000000e302'),
+      name: 'notes.pdf',
+      mediaType: 'application/pdf',
+      size: 2048,
+    },
+  }),
+  [BlockType.Math]: () => ({
+    id: nextBlockId(),
+    type: 'math',
+    math: { latex: 'E = mc^2' },
+  }),
+  [BlockType.Embed]: () => ({
+    id: nextBlockId(),
+    type: 'embed',
+    embed: {
+      url: 'https://example.com/demo',
+      embedUrl: 'https://example.com/demo',
+      title: 'Demo',
+    },
+  }),
+  [BlockType.Comments]: () => ({
+    id: nextBlockId(),
+    type: 'comments',
+    comments: { title: 'Notes' },
+  }),
 } satisfies Record<BlockType, () => PageSectionEntry>
 
 /** A view of a block of `kind` on another page. */
@@ -158,6 +197,14 @@ const FIXTURES = {
   [BlockType.Canvas]: [{ name: 'canvas', create: BLOCKS[BlockType.Canvas] }],
   [BlockType.Image]: [{ name: 'image', create: BLOCKS[BlockType.Image] }],
   [BlockType.Link]: [{ name: 'link', create: BLOCKS[BlockType.Link] }],
+  [BlockType.Poll]: [{ name: 'poll', create: BLOCKS[BlockType.Poll] }],
+  [BlockType.Map]: [{ name: 'map', create: BLOCKS[BlockType.Map] }],
+  [BlockType.File]: [{ name: 'file', create: BLOCKS[BlockType.File] }],
+  [BlockType.Math]: [{ name: 'math', create: BLOCKS[BlockType.Math] }],
+  [BlockType.Embed]: [{ name: 'embed', create: BLOCKS[BlockType.Embed] }],
+  [BlockType.Comments]: [
+    { name: 'comments', create: BLOCKS[BlockType.Comments] },
+  ],
 } satisfies Record<BlockType, readonly Fixture[]>
 
 const ALL_FIXTURES: Fixture[] = BLOCK_TYPES.flatMap((kind) => FIXTURES[kind])
@@ -350,6 +397,8 @@ async function renderPair(from: Fixture, to: Fixture) {
     checklistItems: entries,
     checklistSupported: true,
     realCanvas: true,
+    // Keep map, embed, and file blocks offline so browser tests make zero external requests.
+    networkOnline: false,
     resolveView,
     ...tables,
     tableCellSnippet: tableCell(() => blocks) as never,

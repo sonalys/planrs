@@ -44,6 +44,7 @@ import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { focusTextSection } from '@/lib/navigation/focusNavigation'
 import { sameValue } from '@/lib/utils/equality'
 import { blockChecklistItems } from './blockChecklists.svelte'
+import { blockComments } from './blockComments.svelte'
 import { checklistReorderState } from './checklistReorder.svelte'
 import {
   canvasBlockBlobs,
@@ -367,6 +368,11 @@ export function forgetSectionState(section: PageSectionEntry): void {
   if (section.type === 'checklist' || section.type === 'view') {
     for (const item of blockChecklistItems(section.id)) {
       removeRichTextReferences(`checklist:${item.targetId}`)
+    }
+  }
+  if (section.type === 'comments') {
+    for (const comment of blockComments(section.id)) {
+      removeRichTextReferences(`comment:${comment.id}`)
     }
   }
   if (section.type === 'canvas') forgetCanvasState(section.id)

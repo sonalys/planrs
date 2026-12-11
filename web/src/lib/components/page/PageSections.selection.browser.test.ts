@@ -15,6 +15,7 @@ import {
   newRowId,
   type SectionId,
   trySectionId,
+  userId,
 } from '@/lib/models/ids'
 import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
 
@@ -3495,6 +3496,12 @@ describe('opaque blocks selected tint vs focused outline', () => {
     const canvasId = '0190a000-0000-7000-8000-000000000f02'
     const imageId = '0190a000-0000-7000-8000-000000000f03'
     const linkId = '0190a000-0000-7000-8000-000000000f04'
+    const pollId = '0190a000-0000-7000-8000-000000000f10'
+    const mapId = '0190a000-0000-7000-8000-000000000f11'
+    const fileId = '0190a000-0000-7000-8000-000000000f12'
+    const mathId = '0190a000-0000-7000-8000-000000000f13'
+    const embedId = '0190a000-0000-7000-8000-000000000f14'
+    const commentsId = '0190a000-0000-7000-8000-000000000f15'
     const tableId = '0190a000-0000-7000-8000-000000000f05'
     const checklistId = '0190a000-0000-7000-8000-000000000f06'
     const canvasViewId = '0190a000-0000-7000-8000-000000000f07'
@@ -3539,6 +3546,39 @@ describe('opaque blocks selected tint vs focused outline', () => {
           preview: { title: 'Spec Card', site: 'Example' },
         },
       }),
+      section(pollId, {
+        type: 'poll',
+        poll: { question: 'Choose a snack' },
+      }),
+      section(mapId, {
+        type: 'map',
+        map: { lat: 52.3702, lng: 4.8952, zoom: 13, label: 'Amsterdam' },
+      }),
+      section(fileId, {
+        type: 'file',
+        file: {
+          blob: documentId('0190a000-0000-7000-8000-000000000f31'),
+          name: 'design.pdf',
+          mediaType: 'application/pdf',
+          size: 4096,
+        },
+      }),
+      section(mathId, {
+        type: 'math',
+        math: { latex: 'E = mc^2' },
+      }),
+      section(embedId, {
+        type: 'embed',
+        embed: {
+          url: 'https://example.com/embed',
+          embedUrl: 'https://example.com/embed',
+          title: 'Embedded spec',
+        },
+      }),
+      section(commentsId, {
+        type: 'comments',
+        comments: { title: 'Feedback' },
+      }),
       section(tableId, { type: 'table' }),
       section(checklistId, { type: 'checklist' }),
       section(canvasViewId, {
@@ -3571,6 +3611,31 @@ describe('opaque blocks selected tint vs focused outline', () => {
       newSectionAfterKey: null,
       pageCanWrite: true,
       realCanvas: true,
+      // Keep map, embed, and file blocks offline so browser tests make zero external requests.
+      networkOnline: false,
+      pollOptionsFor: () => [
+        {
+          id: trySectionId('0190a000-0000-7000-8000-000000000f41') as SectionId,
+          label: 'Option A',
+          voters: [],
+        },
+        {
+          id: trySectionId('0190a000-0000-7000-8000-000000000f42') as SectionId,
+          label: 'Option B',
+          voters: [],
+        },
+      ],
+      commentsFor: () => [
+        {
+          id: trySectionId('0190a000-0000-7000-8000-000000000f43') as SectionId,
+          author: userId('0190a000-0000-7000-8000-000000000f44'),
+          body: 'Ship it!',
+          createdAt: '2026-12-11T10:00:00.000Z',
+          likes: [],
+          dislikes: [],
+          reactions: [],
+        },
+      ],
       checklistItems: items,
       checklistSupported: true,
       tableConfigFor: () => tableCfg,
@@ -3628,6 +3693,12 @@ describe('opaque blocks selected tint vs focused outline', () => {
     const opaqueContentIds = [
       canvasId,
       linkId,
+      pollId,
+      mapId,
+      fileId,
+      mathId,
+      embedId,
+      commentsId,
       tableId,
       checklistId,
       canvasViewId,
@@ -3738,6 +3809,32 @@ describe('opaque blocks selected tint vs focused outline', () => {
     draftButton.focus()
     await userEvent.keyboard('{Tab}{Shift>}{Tab}{/Shift}')
     expect(overlayTint(contentOf(draftViewId))).toBeNull()
+
+    // 5. DR-0099 rich opaque cards focus their inner control without an outer
+    //    card outline or selection tint (DR-0086)
+    const richFocusChecks: Array<[string, string, string]> = [
+      [pollId, '.poll-card', '.poll-icon-btn'],
+      [mapId, '.map-card', '.map-card-edit-btn'],
+      [fileId, '.file-card', '.file-card-download'],
+      [mathId, '.math-card', '.math-edit-btn'],
+      [embedId, '.embed-card', '.embed-icon-btn'],
+      [commentsId, '.comments-card', '.comments-composer :is(.rich-text-content, textarea)'],
+    ]
+    for (const [id, cardSelector, focusSelector] of richFocusChecks) {
+      const target = container.querySelector<HTMLElement>(
+        `[data-page-section="${id}"] ${focusSelector}`,
+      )
+      const card = container.querySelector<HTMLElement>(
+        `[data-page-section="${id}"] ${cardSelector}`,
+      )
+      if (!target || !card) {
+        throw new Error(`missing rich block focus target for ${id}`)
+      }
+      target.focus()
+      expect(document.activeElement, id).toBe(target)
+      expect(hasOutline(card), id).toBe(false)
+      expect(overlayTint(contentOf(id)), id).toBeNull()
+    }
 
     // 5. Table block focus highlights its frame border without tint
     const tableHeader = container.querySelector<HTMLElement>(

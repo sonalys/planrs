@@ -6,14 +6,52 @@
   interface Props {
     x: number
     y: number
+    showRemove?: boolean
+    ariaLabel?: string
     onpick: (emoji: string) => void
     onclose: () => void
   }
 
-  let { x, y, onpick, onclose }: Props = $props()
+  let {
+    x,
+    y,
+    showRemove = true,
+    ariaLabel = 'Choose an icon',
+    onpick,
+    onclose,
+  }: Props = $props()
   let host = $state<HTMLDivElement | null>(null)
   let popover = $state<HTMLDivElement | null>(null)
   let removeButton = $state<HTMLButtonElement | null>(null)
+
+  function portalToBody(node: HTMLElement) {
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.appendChild(node)
+    }
+    return {
+      destroy() {
+        node.remove()
+      },
+    }
+  }
+
+  function isDarkThemeActive(): boolean {
+    if (typeof document !== 'undefined') {
+      const meta = document.head?.querySelector<HTMLMetaElement>(
+        'meta[name="color-scheme"]',
+      )
+      const content = meta?.getAttribute('content')?.trim().toLowerCase()
+      if (content === 'dark') return true
+      if (content === 'light') return false
+    }
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function'
+    ) {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches
+    }
+    return false
+  }
 
   onMount(() => {
     if (!host) return
@@ -21,6 +59,29 @@
     const picker = new Picker({ dataSource: emojiDataUrl })
     picker.style.width = 'min(336px, calc(100vw - 16px))'
     picker.style.height = 'min(380px, calc(100vh - 56px))'
+    const syncTheme = (): void => {
+      const dark = isDarkThemeActive()
+      picker.classList.toggle('dark', dark)
+      picker.classList.toggle('light', !dark)
+    }
+    syncTheme()
+    const media =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null
+    media?.addEventListener?.('change', syncTheme)
+    const observer =
+      typeof MutationObserver !== 'undefined' &&
+      typeof document !== 'undefined' &&
+      document.head
+        ? new MutationObserver(syncTheme)
+        : null
+    observer?.observe(document.head, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['content', 'name'],
+    })
     const handleEmojiClick = (event: Event) => {
       const detail = (event as CustomEvent<{ unicode?: string }>).detail
       if (detail?.unicode) onpick(detail.unicode)
@@ -47,47 +108,54 @@
       })
     })
 
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onclose()
+    }
+    const popoverNode = popover
+    popoverNode?.addEventListener('keydown', handleEscape)
+
     return () => {
       disposed = true
       if (frame !== 0) cancelAnimationFrame(frame)
+      popoverNode?.removeEventListener('keydown', handleEscape)
+      media?.removeEventListener?.('change', syncTheme)
+      observer?.disconnect()
       picker.removeEventListener('emoji-click', handleEmojiClick)
       picker.remove()
     }
   })
-
-  function handleKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopPropagation()
-    onclose()
-  }
 </script>
 
-<button
-  type="button"
-  class="emoji-picker-backdrop"
-  aria-label="Close emoji picker"
-  onclick={onclose}
-></button>
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div
-  class="emoji-picker-popover"
-  bind:this={popover}
-  style={`left: ${x}px; top: ${y}px`}
-  role="dialog"
-  tabindex="-1"
-  aria-label="Choose an icon"
-  onkeydown={handleKeydown}
->
-  <div class="emoji-picker-host" bind:this={host}></div>
-  <div class="emoji-picker-footer">
-    <button
-      type="button"
-      class="emoji-picker-remove"
-      bind:this={removeButton}
-      onclick={() => onpick('')}
-    >
-      Remove icon
-    </button>
+<div class="emoji-picker-portal" use:portalToBody>
+  <button
+    type="button"
+    class="emoji-picker-backdrop"
+    aria-label="Close emoji picker"
+    onclick={onclose}
+  ></button>
+  <div
+    class="emoji-picker-popover"
+    bind:this={popover}
+    style={`left: ${x}px; top: ${y}px`}
+    role="dialog"
+    tabindex="-1"
+    aria-label={ariaLabel}
+  >
+    <div class="emoji-picker-host" bind:this={host}></div>
+    {#if showRemove}
+      <div class="emoji-picker-footer">
+        <button
+          type="button"
+          class="emoji-picker-remove"
+          bind:this={removeButton}
+          onclick={() => onpick('')}
+        >
+          Remove icon
+        </button>
+      </div>
+    {/if}
   </div>
 </div>

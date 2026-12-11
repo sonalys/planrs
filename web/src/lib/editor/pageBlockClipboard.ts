@@ -1,4 +1,6 @@
 import type { DocumentId } from '@/lib/models/ids'
+import type { CommentEntryState } from '@/lib/models/page/comments'
+import type { PollOptionState } from '@/lib/models/page/poll'
 import type {
   PageSectionEntry,
   TableSectionConfig,
@@ -53,6 +55,8 @@ interface PageBlockClipboardDeps {
   getFlowSelectionHandles: () => ReadonlyMap<string, RichTextSelectionHandle>
   tableConfigFor: (sectionId: string) => TableSectionConfig
   canvasConfigFor: (sectionId: string) => CanvasClipboardConfig
+  pollOptionsFor: (sectionId: string) => readonly PollOptionState[]
+  commentsFor: (sectionId: string) => readonly CommentEntryState[]
   resolveView: (view: ViewBlockConfig) => ViewTarget
   blobUrl: (id: DocumentId) => string
   getReadQueuedImage: () => ((id: DocumentId) => Promise<Blob | null>) | undefined
@@ -279,6 +283,76 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
         // FR-CANVAS-041, FR-CANVAS-239: a canvas is copied whole or not at all.
         if (!part.whole) continue
         blocks.push({ type: 'canvas', canvas: deps.canvasConfigFor(section.id) })
+        frames.push(frame)
+        continue
+      }
+      if (section.type === 'poll') {
+        if (!part.whole) continue
+        blocks.push({
+          type: 'poll',
+          poll: {
+            poll: section.poll ?? { question: '' },
+            options: deps
+              .pollOptionsFor(section.id)
+              .map((option) => ({ label: option.label })),
+          },
+        })
+        frames.push(frame)
+        continue
+      }
+      if (section.type === 'map') {
+        if (!part.whole || !section.map) continue
+        blocks.push({ type: 'map', map: section.map })
+        frames.push(frame)
+        continue
+      }
+      if (section.type === 'file') {
+        if (!part.whole || !section.file) continue
+        blocks.push({ type: 'file', file: section.file })
+        frames.push(frame)
+        continue
+      }
+      if (section.type === 'math') {
+        if (!part.whole || !section.math) continue
+        blocks.push({ type: 'math', math: section.math })
+        frames.push(frame)
+        continue
+      }
+      if (section.type === 'embed') {
+        if (!part.whole || !section.embed) continue
+        blocks.push({ type: 'embed', embed: section.embed })
+        frames.push(frame)
+        continue
+      }
+      if (section.type === 'comments') {
+        if (!part.whole) continue
+        blocks.push({
+          type: 'comments',
+          comments: {
+            config: section.comments ?? {},
+            entries: deps.commentsFor(section.id).map((entry) => ({
+              id: entry.id,
+              author: entry.author,
+              body: entry.body,
+              createdAt: entry.createdAt,
+              ...(entry.editedAt ? { editedAt: entry.editedAt } : {}),
+              ...(entry.resolved ? { resolved: true } : {}),
+              ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
+              ...(entry.likes.length > 0 ? { likes: [...entry.likes] } : {}),
+              ...(entry.dislikes.length > 0
+                ? { dislikes: [...entry.dislikes] }
+                : {}),
+              ...(entry.reactions.length > 0
+                ? {
+                    reactions: entry.reactions.map((reaction) => ({
+                      emoji: reaction.emoji,
+                      users: [...reaction.users],
+                    })),
+                  }
+                : {}),
+            })),
+          },
+        })
         frames.push(frame)
         continue
       }

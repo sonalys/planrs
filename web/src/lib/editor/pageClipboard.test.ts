@@ -7,6 +7,7 @@ import {
   newRowId,
   newSectionId,
   tryColumnId,
+  userId,
   type ColumnId,
   type SectionId,
 } from '@/lib/models/ids'
@@ -775,5 +776,282 @@ describe('copied link blocks', () => {
       }),
     )
     expect(withDuplicateIds).toBeNull()
+  })
+})
+
+describe('DR-0099 rich opaque blocks in page clipboard', () => {
+  const fileBlob = documentId('0190a000-0000-7000-8000-00000000ab01')
+  const authorId = userId('0190a000-0000-7000-8000-00000000ab02')
+
+  const richBlocks: PageClipboardBlock[] = [
+    {
+      type: 'poll',
+      poll: {
+        poll: { question: 'Lunch spot?', multiple: true },
+        options: [{ label: 'Ramen' }, { label: 'Tacos' }],
+      },
+    },
+    {
+      type: 'map',
+      map: { lat: 52.3702, lng: 4.8952, zoom: 13, label: 'Amsterdam' },
+    },
+    {
+      type: 'file',
+      file: {
+        blob: fileBlob,
+        name: 'architecture.pdf',
+        mediaType: 'application/pdf',
+        size: 12000,
+      },
+    },
+    {
+      type: 'math',
+      math: { latex: 'E = mc^2' },
+    },
+    {
+      type: 'embed',
+      embed: {
+        url: 'https://youtu.be/dQw4w9WgXcQ',
+        embedUrl: 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ',
+        provider: 'youtube',
+        title: 'Demo',
+        aspectRatio: '16:9',
+      },
+    },
+    {
+      type: 'comments',
+      comments: {
+        config: { title: 'Review' },
+        entries: [
+          {
+            author: authorId,
+            body: 'Looks good!',
+            createdAt: '2026-12-11T10:00:00.000Z',
+            resolved: true,
+          },
+        ],
+      },
+    },
+  ]
+
+  // FR-SECTION-057, FR-POLL-001, FR-MAP-001, FR-FILE-015, FR-MATH-001,
+  // FR-EMBED-001, FR-COMMENT-001
+  it('round-trips all six rich opaque blocks, formats plain text, and creates fresh child blocks on paste', async () => {
+    const parsed = parsePageClipboard(serializePageClipboard(richBlocks))
+    expect(parsed).toEqual(richBlocks)
+
+    const plain = pageClipboardText(richBlocks)
+    expect(plain).toContain('Lunch spot?\nRamen\nTacos')
+    expect(plain).toContain('Amsterdam (52.3702, 4.8952)')
+    expect(plain).toContain('architecture.pdf')
+    expect(plain).toContain('E = mc^2')
+    expect(plain).toContain('https://youtu.be/dQw4w9WgXcQ')
+    expect(plain).toContain('Review\nLooks good!')
+
+    const { sections, inside } = await pageSectionsFromClipboard(richBlocks, {
+      newSectionId,
+      checklists: true,
+    })
+    expect(sections.map((section) => section.type)).toEqual([
+      'poll',
+      'map',
+      'file',
+      'math',
+      'embed',
+      'comments',
+    ])
+    const pollId = sections[0]?.id as string
+    const pollInside = inside.filter((entry) => entry.parent === pollId)
+    expect(pollInside).toHaveLength(2)
+    expect(pollInside.map((entry) => entry.block)).toEqual([
+      { id: expect.any(String), type: 'poll_option', label: 'Ramen' },
+      { id: expect.any(String), type: 'poll_option', label: 'Tacos' },
+    ])
+    const commentsId = sections[5]?.id as string
+    const commentsInside = inside.filter((entry) => entry.parent === commentsId)
+    expect(commentsInside).toHaveLength(1)
+    expect(commentsInside[0]?.block).toEqual({
+      id: expect.any(String),
+      type: 'comment',
+      author: authorId,
+      body: 'Looks good!',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      resolved: true,
+    })
+  })
+
+  // FR-SECTION-057, FR-MAP-013, FR-COMMENT-016, FR-COMMENT-017, FR-COMMENT-018, FR-COMMENT-019
+  it('preserves map linked location refs and remaps threaded comment replies, likes, reactions, and mentions on paste', async () => {
+    const linkedDoc = documentId('0190a000-0000-7000-8000-00000000ab09')
+    const bobId = userId('0190a000-0000-7000-8000-00000000ab03')
+    const parentCommentId = newSectionId()
+    const replyCommentId = newSectionId()
+
+    const payload: PageClipboardBlock[] = [
+      {
+        type: 'map',
+        map: {
+          lat: 48.8566,
+          lng: 2.3522,
+          zoom: 14,
+          label: 'Venue',
+          ref: { $ref: linkedDoc, property: 'location' },
+        },
+      },
+      {
+        type: 'comments',
+        comments: {
+          config: { title: 'Threads' },
+          entries: [
+            {
+              id: parentCommentId,
+              author: authorId,
+              body: `<p>Check with <span data-user-id="${bobId}">@bob</span></p>`,
+              createdAt: '2026-12-11T10:00:00.000Z',
+              likes: [authorId],
+              dislikes: [bobId],
+              reactions: [{ emoji: '🚀', users: [bobId] }],
+            },
+            {
+              id: replyCommentId,
+              author: bobId,
+              body: '<p>Looks great!</p>',
+              createdAt: '2026-12-11T10:05:00.000Z',
+              replyTo: parentCommentId,
+              likes: [authorId],
+              reactions: [{ emoji: '👍', users: [authorId, bobId] }],
+            },
+          ],
+        },
+      },
+    ]
+
+    const parsed = parsePageClipboard(serializePageClipboard(payload))
+    expect(parsed).toEqual(payload)
+    expect(pageClipboardText(payload)).toContain('Check with @bob')
+
+    const { sections, inside } = await pageSectionsFromClipboard(payload, {
+      newSectionId,
+      checklists: true,
+    })
+
+    expect(sections[0]).toMatchObject({
+      type: 'map',
+      map: {
+        lat: 48.8566,
+        lng: 2.3522,
+        zoom: 14,
+        label: 'Venue',
+        ref: { $ref: linkedDoc, property: 'location' },
+      },
+    })
+
+    const commentsId = sections[1]?.id as string
+    const commentBlocks = inside
+      .filter((entry) => entry.parent === commentsId)
+      .map((entry) => entry.block as CoreBlock)
+    expect(commentBlocks).toHaveLength(2)
+
+    const [pastedParent, pastedReply] = commentBlocks
+    expect(pastedParent?.id).not.toBe(parentCommentId)
+    expect(pastedReply?.id).not.toBe(replyCommentId)
+    expect(pastedReply?.replyTo).toBe(pastedParent?.id)
+    expect(pastedParent?.mentions).toEqual([{ $user: bobId }])
+    expect(pastedParent?.[`like:${authorId}`]).toBe(true)
+    expect(pastedParent?.[`dislike:${bobId}`]).toBe(true)
+    expect(pastedParent?.[`react:🚀:${bobId}`]).toBe(true)
+    expect(pastedReply?.[`like:${authorId}`]).toBe(true)
+    expect(pastedReply?.[`react:👍:${authorId}`]).toBe(true)
+    expect(pastedReply?.[`react:👍:${bobId}`]).toBe(true)
+  })
+
+  // FR-SECTION-063, FR-COMMENT-018, FR-COMMENT-019: clipboard bounds distinct emojis and total vote/reaction keys
+  it('caps pasted distinct comment reaction emojis at 20 and total vote/reaction fields safely below MAX_BLOCK_FIELDS', () => {
+    const emojis = [
+      '😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂', '🙂', '🙃',
+      '😉', '😊', '😇', '🥰', '😍', '🤩', '😘', '😗', '😚', '😙',
+      '🔥', '🚀', '🎉',
+    ]
+    const manyUsers = Array.from({ length: 1200 }, (_, index) =>
+      userId(`0190a000-0000-7000-8000-${String(index + 1).padStart(12, '0')}`),
+    )
+
+    const parsed = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          {
+            type: 'comments',
+            comments: {
+              config: {},
+              entries: [
+                {
+                  author: authorId,
+                  body: 'Popular comment',
+                  createdAt: '2026-12-11T10:00:00.000Z',
+                  reactions: emojis.map((emoji) => ({ emoji, users: [authorId] })),
+                },
+                {
+                  author: authorId,
+                  body: 'Huge vote list',
+                  createdAt: '2026-12-11T10:01:00.000Z',
+                  likes: manyUsers,
+                  dislikes: manyUsers,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    )
+
+    expect(parsed).toHaveLength(1)
+    const commentsBlock = parsed?.[0]
+    expect(commentsBlock?.type).toBe('comments')
+    if (commentsBlock?.type !== 'comments') return
+    expect(commentsBlock.comments.entries[0]?.reactions).toHaveLength(20)
+    const hugeEntry = commentsBlock.comments.entries[1]
+    const totalVoteFields =
+      (hugeEntry?.likes?.length ?? 0) + (hugeEntry?.dislikes?.length ?? 0)
+    expect(totalVoteFields).toBeLessThanOrEqual(900)
+  })
+
+  // FR-SECTION-063, FR-FILE-015, FR-EMBED-004
+  it('drops untrusted invalid rich blocks while keeping valid siblings', () => {
+    const pasted = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          {
+            type: 'file',
+            file: {
+              blob: '../../etc/passwd',
+              name: 'bad.txt',
+              mediaType: 'text/plain',
+              size: 1,
+            },
+          },
+          {
+            type: 'embed',
+            embed: {
+              url: 'javascript:alert(1)',
+              embedUrl: 'javascript:alert(1)',
+            },
+          },
+          { type: 'map', map: { lat: 999, lng: 0 } },
+          { type: 'math', math: { latex: 42 } },
+          { type: 'poll', poll: { poll: null, options: 'bad' } },
+          {
+            type: 'comments',
+            comments: {
+              config: {},
+              entries: [{ author: 'not-a-uuid', body: 'hi', createdAt: 'bad' }],
+            },
+          },
+          { type: 'math', math: { latex: 'a^2 + b^2 = c^2' } },
+        ],
+      }),
+    )
+    expect(pasted).toEqual([{ type: 'math', math: { latex: 'a^2 + b^2 = c^2' } }])
   })
 })

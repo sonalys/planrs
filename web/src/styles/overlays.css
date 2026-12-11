@@ -90,6 +90,7 @@
 .emoji-picker-popover emoji-picker {
   width: 336px;
   height: 380px;
+  color-scheme: inherit;
   --background: var(--page);
   --border-color: var(--border);
   --border-radius: 0;

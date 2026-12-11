@@ -4,7 +4,11 @@ import type { SocketHandlers } from '@/lib/api/socket'
 import { listRoot, mapRoot, PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import { HEADING_NODE, PARAGRAPH_NODE, SECTION_NODE } from '@/lib/editor/storedNames'
 import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
-import { referenceValueKey } from '@/lib/models/page/references'
+import {
+  OFFLINE_REFERENCE,
+  REDACTED_REFERENCE,
+  referenceValueKey,
+} from '@/lib/models/page/references'
 
 /*
  * Requirements: FR-SECTION-121, FR-EDITOR-062. A referenced value is untrusted:
@@ -19,6 +23,10 @@ import { referenceValueKey } from '@/lib/models/page/references'
 const handlersOf = new Map<string, SocketHandlers>()
 const pageStates = new Map<string, Uint8Array>()
 const pageDocs = new Map<string, { id: DocumentId; properties: Record<string, unknown> }>()
+const accessOverrides = {
+  canRead: (_id: string) => true,
+  offlineUnavailable: (_id: string) => false,
+}
 
 vi.mock('@/lib/api/socket', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/lib/api/socket')>()
@@ -74,17 +82,22 @@ vi.mock('@/lib/app/core/connection.svelte', async (importOriginal) => {
 
 vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/app/core/access.svelte')>()),
-  canReadReference: () => true,
-  referenceOfflineUnavailable: () => false,
+  canReadReference: (id: string) => accessOverrides.canRead(id),
+  referenceOfflineUnavailable: (id: string) =>
+    accessOverrides.offlineUnavailable(id),
 }))
 
 const {
   loadReferenceTarget,
   referencesState,
+  stopReferenceValueSubscriptions,
+  trackPagePropertyReferences,
   updateRichTextReferences,
   removeRichTextReferences,
 } = await import('./references.svelte')
 const { documentsState } = await import('@/lib/app/core/documents.svelte')
+const { routingState } = await import('@/lib/app/core/routing.svelte')
+const { pageDocumentState } = await import('./pageDocument.svelte')
 
 type Pwned = typeof globalThis & { __pwned?: unknown }
 
@@ -217,5 +230,144 @@ describe('loadReferenceTarget modern page sections and formatting', () => {
     expect(related?.value).not.toContain('$ref')
     expect(meta?.value).toBe('source: Linked Roadmap')
     expect(meta?.value).not.toContain('{')
+  })
+})
+
+describe('map block linked location references (FR-MAP-014)', () => {
+  afterEach(() => {
+    stopReferenceValueSubscriptions()
+    handlersOf.clear()
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: {},
+      sections: {},
+      blocks: [],
+    }
+    routingState.selectedId = null
+    accessOverrides.canRead = () => true
+    accessOverrides.offlineUnavailable = () => false
+  })
+
+  // FR-MAP-014
+  it('streams cross-page coordinates updates live and resolves current-page properties without a socket', () => {
+    const currentPage = newDocumentId()
+    const remotePage = newDocumentId()
+    const mapRemoteId = newSectionId()
+    const mapSelfId = newSectionId()
+
+    routingState.selectedId = currentPage
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: {
+        hq: { type: 'coordinates', value: { lat: 52.3702, lng: 4.8952 } },
+      },
+      sections: {},
+      blocks: [
+        {
+          id: mapRemoteId,
+          type: 'map',
+          map: {
+            lat: 0,
+            lng: 0,
+            ref: { $ref: remotePage, property: 'venue' },
+          },
+        },
+        {
+          id: mapSelfId,
+          type: 'map',
+          map: {
+            lat: 0,
+            lng: 0,
+            ref: { $ref: currentPage, property: 'hq' },
+          },
+        },
+      ],
+    }
+
+    trackPagePropertyReferences()
+
+    // Current-page property resolves immediately from pagePropertiesState without opening a socket.
+    expect(handlersOf.has(currentPage)).toBe(false)
+    expect(
+      referencesState.referenceValues[referenceValueKey(currentPage, null, 'hq')],
+    ).toBe('52.3702, 4.8952')
+
+    // Editing current-page property refreshes live.
+    pageDocumentState.snapshot = {
+      ...pageDocumentState.snapshot,
+      properties: {
+        hq: { type: 'coordinates', value: { lat: 40.7128, lng: -74.006 } },
+      },
+    }
+    trackPagePropertyReferences()
+    expect(
+      referencesState.referenceValues[referenceValueKey(currentPage, null, 'hq')],
+    ).toBe('40.7128, -74.006')
+
+    // Remote-page property updates live via DocumentSocket onSectionEvent.
+    expect(handlersOf.has(remotePage)).toBe(true)
+    handlersOf.get(remotePage)?.onSectionEvent?.({
+      type: 'section_event',
+      document_id: remotePage,
+      id: 1,
+      section: 'properties',
+      present: true,
+      value: {
+        venue: { type: 'coordinates', value: { lat: 48.8566, lng: 2.3522 } },
+      },
+    })
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(remotePage, null, 'venue')
+      ],
+    ).toBe('48.8566, 2.3522')
+  })
+
+  // FR-MAP-014, FR-MAP-015
+  it('marks unreadable and offline map location targets as redacted or offline', () => {
+    const deniedPage = newDocumentId()
+    const offlinePage = newDocumentId()
+    accessOverrides.canRead = () => false
+    accessOverrides.offlineUnavailable = (id) => id === offlinePage
+
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: {},
+      sections: {},
+      blocks: [
+        {
+          id: newSectionId(),
+          type: 'map',
+          map: {
+            lat: 0,
+            lng: 0,
+            ref: { $ref: deniedPage, property: 'location' },
+          },
+        },
+        {
+          id: newSectionId(),
+          type: 'map',
+          map: {
+            lat: 0,
+            lng: 0,
+            ref: { $ref: offlinePage, property: 'location' },
+          },
+        },
+      ],
+    }
+
+    trackPagePropertyReferences()
+
+    expect(handlersOf.size).toBe(0)
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(deniedPage, null, 'location')
+      ],
+    ).toBe(REDACTED_REFERENCE)
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(offlinePage, null, 'location')
+      ],
+    ).toBe(OFFLINE_REFERENCE)
   })
 })

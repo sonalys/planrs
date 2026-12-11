@@ -12,6 +12,7 @@
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import {
     cacheBlobData,
+    hasQueuedUpload,
     queuedImageStatus,
     readQueuedImage,
     restoreMissingBlob as restoreMissingBlobForDocument,
@@ -30,6 +31,25 @@
   import { arrangeState, togglePageReorderMode } from '@/lib/app/page/arrange.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
   import { blockChecklistItems } from '@/lib/app/page/blockChecklists.svelte'
+  import {
+    addComment,
+    blockComments,
+    deleteComment,
+    editComment,
+    toggleCommentDislike,
+    toggleCommentLike,
+    toggleCommentReaction,
+    toggleCommentResolved,
+    updateCommentsConfig,
+  } from '@/lib/app/page/blockComments.svelte'
+  import {
+    addPollOption,
+    blockPollOptions,
+    removePollOption,
+    renamePollOption,
+    togglePollVote,
+    updatePollConfig,
+  } from '@/lib/app/page/blockPolls.svelte'
   import { blockTableConfig } from '@/lib/app/page/blockTables.svelte'
   import { canvasClipboardConfig } from '@/lib/app/canvas/canvas.svelte'
   import {
@@ -63,6 +83,7 @@
     handleChecklistReorderKeydown,
     indentChecklistItem,
   } from '@/lib/app/page/checklistReorder.svelte'
+  import { fileUploadState } from '@/lib/app/page/fileUpload.svelte'
   import {
     imageUploadState,
     pasteImageFiles,
@@ -77,6 +98,11 @@
   } from '@/lib/app/page/linkBlocks'
   import { linkPreviewPending } from '@/lib/app/page/linkPreviews'
   import { setImageLayout } from '@/lib/app/page/imageBlocks'
+  import {
+    setEmbedBlockConfig,
+    setMapBlockConfig,
+    setMathBlockConfig,
+  } from '@/lib/app/page/richBlocks'
   import { membersState } from '@/lib/app/workspace/members.svelte'
   import {
     collaborationFor,
@@ -251,9 +277,29 @@
   {pastePageBlocks}
   {pasteImageFiles}
   imageUploads={imageUploadState.uploading}
+  fileUploads={fileUploadState.uploading}
+  pollOptionsFor={blockPollOptions}
+  onPollVote={togglePollVote}
+  onUpdatePollConfig={updatePollConfig}
+  onAddPollOption={addPollOption}
+  onRenamePollOption={renamePollOption}
+  onRemovePollOption={removePollOption}
+  onSetMapConfig={setMapBlockConfig}
+  onSetMathConfig={setMathBlockConfig}
+  onSetEmbedConfig={setEmbedBlockConfig}
+  commentsFor={blockComments}
+  onAddComment={addComment}
+  onEditComment={editComment}
+  onToggleCommentResolved={toggleCommentResolved}
+  onToggleCommentLike={toggleCommentLike}
+  onToggleCommentDislike={toggleCommentDislike}
+  onToggleCommentReaction={toggleCommentReaction}
+  onDeleteComment={deleteComment}
+  onUpdateCommentsConfig={updateCommentsConfig}
   {linkPreviewPending}
   networkOnline={connectionState.networkOnline}
   {blobUrl}
+  {hasQueuedUpload}
   {readQueuedImage}
   {queuedImageStatus}
   {watchBlobQueue}

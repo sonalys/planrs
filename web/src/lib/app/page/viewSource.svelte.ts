@@ -62,6 +62,32 @@ export function pageSectionFocusKey(key: PageSectionKey): string | null {
   return null
 }
 
+export function unviewableMessage(type: string): string | null {
+  if (isViewable(type)) return null
+  switch (type) {
+    case 'view':
+      return 'A view cannot show another view.'
+    case 'image':
+      return 'A view cannot show an image.'
+    case 'link':
+      return 'A view cannot show a link.'
+    case 'poll':
+      return 'A view cannot show a poll.'
+    case 'map':
+      return 'A view cannot show a map.'
+    case 'file':
+      return 'A view cannot show a file.'
+    case 'math':
+      return 'A view cannot show a math block.'
+    case 'embed':
+      return 'A view cannot show an embed.'
+    case 'comments':
+      return 'A view cannot show a comments block.'
+    default:
+      return 'A view cannot show this block.'
+  }
+}
+
 /** FR-SECTION-077, FR-SECTION-081: resolve a view's block by its id. */
 export function resolveViewTarget(view: ViewBlockConfig): ViewTarget {
   const source = sourceOf(view.$ref)
@@ -76,14 +102,9 @@ export function resolveViewTarget(view: ViewBlockConfig): ViewTarget {
       message: `The block this view shows was removed from ${pageTitle(view.$ref)}.`,
     }
   }
-  if (block.type === 'view') {
-    return { status: 'error', message: 'A view cannot show another view.' }
-  }
-  if (block.type === 'image') {
-    return { status: 'error', message: 'A view cannot show an image.' }
-  }
-  if (block.type === 'link') {
-    return { status: 'error', message: 'A view cannot show a link.' }
+  const rejected = unviewableMessage(block.type)
+  if (rejected) {
+    return { status: 'error', message: rejected }
   }
   return {
     status: 'ready',
@@ -238,16 +259,9 @@ export async function saveViewSource(): Promise<void> {
     editor.error = 'That block is no longer on its page.'
     return
   }
-  if (target.type === 'view') {
-    editor.error = 'A view cannot show another view.'
-    return
-  }
-  if (target.type === 'image') {
-    editor.error = 'A view cannot show an image.'
-    return
-  }
-  if (target.type === 'link') {
-    editor.error = 'A view cannot show a link.'
+  const rejected = unviewableMessage(target.type)
+  if (rejected) {
+    editor.error = rejected
     return
   }
   editor.loading = true

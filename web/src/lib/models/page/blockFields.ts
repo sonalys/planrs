@@ -1,6 +1,12 @@
 import { MAX_CHECKLIST_INDENT } from './checklistIndent'
+import { parseCommentsConfig } from './comments'
+import { parseEmbedConfig } from './embed'
+import { parseFileConfig } from './file'
 import type { ColumnId, DocumentId, SectionId, TableRowKey } from '@/lib/models/ids'
 import { parseLinkValue } from './link'
+import { parseMapConfig } from './map'
+import { parseMathConfig } from './math'
+import { parsePollConfig } from './poll'
 import { tableColumnType } from './properties'
 import type {
   CoreBlock,
@@ -31,6 +37,12 @@ const PAGE_BLOCK_TYPES = [
   'canvas',
   'image',
   'link',
+  'poll',
+  'map',
+  'file',
+  'math',
+  'embed',
+  'comments',
 ] as const satisfies ReadonlyArray<PageSectionEntry['type']>
 
 const KNOWN_PAGE_BLOCK_TYPES: ReadonlySet<string> = new Set(PAGE_BLOCK_TYPES)
@@ -62,6 +74,12 @@ export const APP_BLOCK_KEYS = [
   'canvas',
   'image',
   'link',
+  'poll',
+  'map',
+  'file',
+  'math',
+  'embed',
+  'comments',
 ] as const
 
 /**
@@ -186,6 +204,12 @@ const APP_BLOCK_READERS: Record<
   canvas: () => undefined,
   image: imageConfig,
   link: linkConfig,
+  poll: parsePollConfig,
+  map: parseMapConfig,
+  file: parseFileConfig,
+  math: parseMathConfig,
+  embed: parseEmbedConfig,
+  comments: parseCommentsConfig,
 }
 
 /**

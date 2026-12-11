@@ -161,9 +161,13 @@ pub(crate) const CANVAS_OBJECT_FIELDS: &[&str] = &[
 ];
 
 /// Whether `block_type` stores every non-identity field exclusively in
-/// [`FIELDS_ROOT`] (`row` per FR-COLLAB-081, `canvas_object` per FR-COLLAB-086).
+/// [`FIELDS_ROOT`] (`row` per FR-COLLAB-081, `canvas_object` per FR-COLLAB-086,
+/// `poll_option` and `comment` per DR-0099).
 fn all_fields_in_map(block_type: &str) -> bool {
-    matches!(block_type, "row" | "canvas_object")
+    matches!(
+        block_type,
+        "row" | "canvas_object" | "poll_option" | "comment"
+    )
 }
 
 /// Whether `name` on a block of `block_type` is an optional field routed to
@@ -191,12 +195,13 @@ fn is_routed_field(block_type: &str, name: &str) -> bool {
 /// The names a block of `block_type` keeps in its record, never in a
 /// field of the same name (FR-COLLAB-041, DR-0067): an entry's `page`,
 /// which is read from neither (FR-CHECK-092), none for a table column, table
-/// row, or canvas object (`FR-COLLAB-080`, `FR-COLLAB-081`, `FR-COLLAB-086`),
-/// and the value of every other block.
+/// row, canvas object, poll option, or comment (`FR-COLLAB-080`,
+/// `FR-COLLAB-081`, `FR-COLLAB-086`, DR-0099), and the value of every other
+/// block.
 fn record_names(block_type: &str) -> &'static [&'static str] {
     match block_type {
         "entry" => &["page"],
-        "column" | "row" | "canvas_object" => &[],
+        "column" | "row" | "canvas_object" | "poll_option" | "comment" => &[],
         _ => &[
             "value",
             "level",
@@ -207,6 +212,12 @@ fn record_names(block_type: &str) -> &'static [&'static str] {
             "canvas",
             "image",
             "link",
+            "poll",
+            "map",
+            "file",
+            "math",
+            "embed",
+            "comments",
         ],
     }
 }
@@ -489,9 +500,9 @@ pub(crate) fn whole_block(
         object.remove("page");
     }
     if all_fields_in_map(&block_type) {
-        // FR-COLLAB-081, FR-COLLAB-086: `map:fields` is the single source of
-        // truth for table rows and canvas objects; extra keys in the block
-        // record are ignored.
+        // FR-COLLAB-081, FR-COLLAB-086, DR-0099: `map:fields` is the single
+        // source of truth for table rows, canvas objects, poll options, and
+        // comments; extra keys in the block record are ignored.
         object.retain(|name, _| matches!(name.as_str(), "id" | "type"));
     } else if block_type == "canvas" {
         // FR-COLLAB-085: a canvas block's `height` is read only from
@@ -848,9 +859,10 @@ impl CrdtDocument {
             .to_owned();
         let mut fields = Vec::new();
         if all_fields_in_map(&block_type) {
-            // FR-COLLAB-081, FR-COLLAB-086: every non-identity key on a row or
-            // canvas_object routes into `map:fields` so `add_blocks` writes the
-            // block and its fields in one update.
+            // FR-COLLAB-081, FR-COLLAB-086, DR-0099: every non-identity key on
+            // a row, canvas_object, poll_option, or comment routes into
+            // `map:fields` so `add_blocks` writes the block and its fields in
+            // one update.
             let extra: Vec<String> = record
                 .keys()
                 .filter(|name| !matches!(name.as_str(), "id" | "type"))
@@ -1188,9 +1200,9 @@ impl CrdtDocument {
             let incoming: std::collections::HashSet<&str> =
                 fields.iter().map(|(name, _)| name.as_str()).collect();
             if all_fields_in_map(&old_type) {
-                // FR-COLLAB-082, FR-COLLAB-086: retyping a row or canvas_object
-                // drops every existing field of its block in `map:fields` in
-                // the same transaction.
+                // FR-COLLAB-082, FR-COLLAB-086, DR-0099: retyping a row,
+                // canvas_object, poll_option, or comment drops every existing
+                // field of its block in `map:fields` in the same transaction.
                 let removals = self.existing_field_removals(txn, id, &incoming);
                 written |= self.write_fields(txn, id, removals);
             } else {

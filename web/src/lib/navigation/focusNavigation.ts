@@ -34,7 +34,9 @@ export function blockFields(sectionId: string): HTMLElement[] {
   if (!wrapper) return []
   const content =
     wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
-  return [...content.querySelectorAll<HTMLElement>(BLOCK_FIELD_SELECTOR)]
+  return [...content.querySelectorAll<HTMLElement>(BLOCK_FIELD_SELECTOR)].filter(
+    (field) => !field.closest('.comments-card'),
+  )
 }
 
 /**
@@ -305,6 +307,7 @@ export function focusElementForKey(key: string): HTMLElement | null {
     `[data-focus-key="${CSS.escape(key)}"]`,
   )
   if (!wrapper) return null
+  if (wrapper.querySelector('.comments-card')) return wrapper
   return (
     wrapper.querySelector<HTMLElement>(':scope > .canvas-slot .canvas-surface') ??
     wrapper.querySelector<HTMLElement>('.rich-text-content, .heading-input') ??

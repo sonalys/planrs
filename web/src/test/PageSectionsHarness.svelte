@@ -108,6 +108,12 @@
     /** FR-IMAGE-044, FR-IMAGE-046: store an image's layout; none unless given. */
     onSetImageLayout?: ComponentProps<typeof PageSections>['setImageLayout']
     networkOnline?: ComponentProps<typeof PageSections>['networkOnline']
+    pollOptionsFor?: ComponentProps<typeof PageSections>['pollOptionsFor']
+    commentsFor?: ComponentProps<typeof PageSections>['commentsFor']
+    onAddComment?: ComponentProps<typeof PageSections>['onAddComment']
+    onNewSectionKeydown?: ComponentProps<
+      typeof PageSections
+    >['handleNewSectionKeydown']
     blobUrl?: ComponentProps<typeof PageSections>['blobUrl']
     readQueuedImage?: ComponentProps<typeof PageSections>['readQueuedImage']
     queuedImageStatus?: ComponentProps<typeof PageSections>['queuedImageStatus']
@@ -170,6 +176,10 @@
     onLinkBlockAdded,
     onSetImageLayout,
     networkOnline,
+    pollOptionsFor,
+    commentsFor,
+    onAddComment,
+    onNewSectionKeydown,
     blobUrl,
     readQueuedImage,
     queuedImageStatus,
@@ -353,7 +363,7 @@
       ),
     handleChecklistDraftEnter: () => undefined,
     handleChecklistReorderKeydown: () => {},
-    handleNewSectionKeydown: () => {},
+    handleNewSectionKeydown: (event) => onNewSectionKeydown?.(event),
     navigateChecklistDraft: () => {},
     pageSectionLabel: (section) =>
       typeof section === 'string' ? section : section.id,
@@ -439,6 +449,9 @@
   {resolveView}
   {imageUploads}
   {networkOnline}
+  {pollOptionsFor}
+  {commentsFor}
+  {onAddComment}
   {blobUrl}
   {readQueuedImage}
   {queuedImageStatus}

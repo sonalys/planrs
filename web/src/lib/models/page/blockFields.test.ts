@@ -13,6 +13,10 @@ import {
   normalizeRow,
 } from './blockFields'
 import { MAX_CHECKLIST_INDENT } from './checklistIndent'
+import { MAX_COMMENTS_TITLE_LENGTH } from './comments'
+import { EMBED_MAX_HEIGHT, EMBED_MIN_HEIGHT } from './embed'
+import { MAX_MAP_HEIGHT, MAX_MAP_ZOOM, MIN_MAP_HEIGHT, MIN_MAP_ZOOM } from './map'
+import { MAX_MATH_LATEX_LENGTH } from './math'
 import { PROPERTY_TYPE_OPTIONS } from './properties'
 import type { CoreBlock } from '@/lib/models/types'
 
@@ -28,8 +32,8 @@ import type { CoreBlock } from '@/lib/models/types'
 /** How many generated values each field is filled with. */
 const VALUES_PER_FIELD = 500
 
-/** The page block types the app draws, and two it does not. */
-const BLOCK_TYPES = [
+/** The page block types the app draws. */
+const KNOWN_BLOCK_TYPES = [
   'text',
   'heading',
   'checklist',
@@ -39,6 +43,17 @@ const BLOCK_TYPES = [
   'image',
   'link',
   'poll',
+  'map',
+  'file',
+  'math',
+  'embed',
+  'comments',
+] as const
+
+/** The page block types the app draws, and two it does not. */
+const BLOCK_TYPES: readonly string[] = [
+  ...KNOWN_BLOCK_TYPES,
+  'unknown_widget',
   '',
 ]
 
@@ -128,6 +143,104 @@ function expectPageField(key: string, stored: unknown, shown: unknown): void {
       if ('align' in link) expect(['center', 'right']).toContain(link.align)
       return
     }
+    case 'poll': {
+      if (!isRecord(stored)) {
+        expect(shown).toBeUndefined()
+        return
+      }
+      expect(isRecord(shown)).toBe(true)
+      const poll = shown as Record<string, unknown>
+      expect(typeof poll.question).toBe('string')
+      if ('multiple' in poll) expect(poll.multiple).toBe(true)
+      if ('closed' in poll) expect(poll.closed).toBe(true)
+      if ('deadline' in poll) expect(typeof poll.deadline).toBe('string')
+      return
+    }
+    case 'map': {
+      if (shown === undefined) return
+      expect(isRecord(shown)).toBe(true)
+      const map = shown as Record<string, unknown>
+      expect(typeof map.lat).toBe('number')
+      expect(Number.isFinite(map.lat)).toBe(true)
+      expect(map.lat as number).toBeGreaterThanOrEqual(-90)
+      expect(map.lat as number).toBeLessThanOrEqual(90)
+      expect(typeof map.lng).toBe('number')
+      expect(Number.isFinite(map.lng)).toBe(true)
+      expect(map.lng as number).toBeGreaterThanOrEqual(-180)
+      expect(map.lng as number).toBeLessThanOrEqual(180)
+      if ('zoom' in map) {
+        expect(Number.isInteger(map.zoom)).toBe(true)
+        expect(map.zoom as number).toBeGreaterThanOrEqual(MIN_MAP_ZOOM)
+        expect(map.zoom as number).toBeLessThanOrEqual(MAX_MAP_ZOOM)
+      }
+      if ('height' in map) {
+        expect(Number.isInteger(map.height)).toBe(true)
+        expect(map.height as number).toBeGreaterThanOrEqual(MIN_MAP_HEIGHT)
+        expect(map.height as number).toBeLessThanOrEqual(MAX_MAP_HEIGHT)
+      }
+      if ('label' in map) expect(isName(map.label)).toBe(true)
+      return
+    }
+    case 'file': {
+      if (!isRecord(stored) || !isName(stored.blob)) {
+        expect(shown).toBeUndefined()
+        return
+      }
+      expect(isRecord(shown)).toBe(true)
+      const file = shown as Record<string, unknown>
+      expect(isName(file.blob)).toBe(true)
+      expect(typeof file.name).toBe('string')
+      expect(typeof file.mediaType).toBe('string')
+      expect(typeof file.size).toBe('number')
+      expect(file.size as number).toBeGreaterThanOrEqual(0)
+      for (const size of ['width', 'height']) {
+        if (size in file) expect(isPositive(file[size])).toBe(true)
+      }
+      return
+    }
+    case 'math': {
+      if (!isRecord(stored) || typeof stored.latex !== 'string') {
+        expect(shown).toBeUndefined()
+        return
+      }
+      expect(isRecord(shown)).toBe(true)
+      const math = shown as Record<string, unknown>
+      expect(typeof math.latex).toBe('string')
+      expect((math.latex as string).length).toBeLessThanOrEqual(
+        MAX_MATH_LATEX_LENGTH,
+      )
+      return
+    }
+    case 'embed': {
+      if (shown === undefined) return
+      expect(isRecord(shown)).toBe(true)
+      const embed = shown as Record<string, unknown>
+      expect(typeof embed.url).toBe('string')
+      expect((embed.url as string).startsWith('https://')).toBe(true)
+      expect(typeof embed.embedUrl).toBe('string')
+      expect((embed.embedUrl as string).startsWith('https://')).toBe(true)
+      if ('height' in embed) {
+        expect(Number.isInteger(embed.height)).toBe(true)
+        expect(embed.height as number).toBeGreaterThanOrEqual(EMBED_MIN_HEIGHT)
+        expect(embed.height as number).toBeLessThanOrEqual(EMBED_MAX_HEIGHT)
+      }
+      return
+    }
+    case 'comments': {
+      if (!isRecord(stored)) {
+        expect(shown).toBeUndefined()
+        return
+      }
+      expect(isRecord(shown)).toBe(true)
+      const comments = shown as Record<string, unknown>
+      if ('title' in comments) {
+        expect(isName(comments.title)).toBe(true)
+        expect(Array.from(comments.title as string).length).toBeLessThanOrEqual(
+          MAX_COMMENTS_TITLE_LENGTH,
+        )
+      }
+      return
+    }
     default:
       throw new Error(`no expectation for the page block name ${key}`)
   }
@@ -204,7 +317,8 @@ describe('normalizePageBlock with arbitrary values', () => {
       const block = normalizePageBlock({ id: 'b1', type: stored })
       expect(block?.type).toBe(typeof stored === 'string' ? stored : '')
       expect(isKnownPageBlockType(block?.type)).toBe(
-        typeof stored === 'string' && BLOCK_TYPES.slice(0, 8).includes(stored),
+        typeof stored === 'string' &&
+          (KNOWN_BLOCK_TYPES as readonly string[]).includes(stored),
       )
     }
   })

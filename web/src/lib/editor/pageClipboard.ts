@@ -6,12 +6,42 @@ import {
 } from './checklistClipboard'
 import { clipboardEntryNewBlocks } from './entryLabelXml'
 import { inertHtml } from './richText'
+import {
+  COMMENT_BLOCK_TYPE,
+  type CommentReaction,
+  type CommentsBlockConfig,
+  commentBodyPlainText,
+  commentDislikeFieldKey,
+  commentLikeFieldKey,
+  commentReactionFieldKey,
+  extractCommentMentionIds,
+  MAX_COMMENT_REACTIONS_PER_COMMENT,
+  normalizeCommentBody,
+  normalizeReactionEmoji,
+  parseCommentsConfig,
+} from '@/lib/models/page/comments'
+import {
+  type EmbedBlockConfig,
+  parseEmbedConfig,
+} from '@/lib/models/page/embed'
+import { type FileBlockConfig, parseFileConfig } from '@/lib/models/page/file'
 import { parseImageConfig } from '@/lib/models/page/image'
 import {
   linkBlockAlign,
   linkBlockLayout,
   parseLinkValue,
 } from '@/lib/models/page/link'
+import {
+  formatDecimalCoordinates,
+  type MapBlockConfig,
+  parseMapConfig,
+} from '@/lib/models/page/map'
+import { type MathBlockConfig, parseMathConfig } from '@/lib/models/page/math'
+import {
+  POLL_OPTION_BLOCK_TYPE,
+  type PollClipboardConfig,
+  parsePollConfig,
+} from '@/lib/models/page/poll'
 import { remappedArrowEnds } from '@/lib/models/canvas/canvas'
 import {
   type CanvasObjectId,
@@ -26,6 +56,8 @@ import {
   tryDocumentId,
   trySectionId,
   tryTableRowKey,
+  tryUserId,
+  type UserId,
   uuidv7,
 } from '@/lib/models/ids'
 import { tableColumnType } from '@/lib/models/page/properties'
@@ -81,6 +113,33 @@ export interface CanvasClipboardConfig {
   objects: CanvasClipboardObject[]
 }
 
+/** One copied comment entry inside a `comments` block (DR-0099). */
+interface CommentClipboardEntry {
+  id?: SectionId
+  author: UserId
+  body: string
+  createdAt: string
+  editedAt?: string
+  resolved?: boolean
+  replyTo?: SectionId
+  likes?: UserId[]
+  dislikes?: UserId[]
+  reactions?: CommentReaction[]
+}
+
+/**
+ * Cap total pasted per-comment vote/reaction keys safely below CRDT
+ * `MAX_BLOCK_FIELDS` (1000) so untrusted clipboard payloads never exceed the
+ * block field limit on paste.
+ */
+const MAX_PASTED_COMMENT_VOTE_FIELDS = 900
+
+/** Clipboard representation of a `comments` block and its child entries. */
+interface CommentsClipboardConfig {
+  config: CommentsBlockConfig
+  entries: CommentClipboardEntry[]
+}
+
 export type PageClipboardBlock =
   /** The selected part of a text block, as rich-text HTML. */
   | { type: 'text'; html: string }
@@ -102,6 +161,18 @@ export type PageClipboardBlock =
    * asking for the preview again (FR-LINK-031).
    */
   | { type: 'link'; link: LinkBlockConfig }
+  /** A poll and its option labels; a paste creates fresh unvoted option blocks (DR-0099). */
+  | { type: 'poll'; poll: PollClipboardConfig }
+  /** A map card block (DR-0099). */
+  | { type: 'map'; map: MapBlockConfig }
+  /** A file card block; a paste references the same blob (FR-FILE-015). */
+  | { type: 'file'; file: FileBlockConfig }
+  /** A math formula block (DR-0099). */
+  | { type: 'math'; math: MathBlockConfig }
+  /** A sandboxed HTTPS embed block (DR-0099). */
+  | { type: 'embed'; embed: EmbedBlockConfig }
+  /** A comments block and its child comments (DR-0099). */
+  | { type: 'comments'; comments: CommentsClipboardConfig }
 
 interface PageClipboardPayload {
   version: typeof PAGE_CLIPBOARD_VERSION
@@ -244,6 +315,125 @@ function remapGroupField(
   return raw
 }
 
+function parsePollClipboard(value: unknown): PollClipboardConfig | null {
+  if (!isRecord(value) || !Array.isArray(value.options)) return null
+  const poll = parsePollConfig(value.poll)
+  if (!poll) return null
+  const options: Array<{ label: string }> = []
+  for (const option of value.options) {
+    if (!isRecord(option) || typeof option.label !== 'string') return null
+    options.push({ label: option.label })
+  }
+  return { poll, options }
+}
+
+function parseCommentsClipboard(
+  value: unknown,
+): CommentsClipboardConfig | null {
+  if (!isRecord(value) || !Array.isArray(value.entries)) return null
+  const config =
+    value.config === undefined ? {} : parseCommentsConfig(value.config)
+  if (!config) return null
+  const entries: CommentClipboardEntry[] = []
+  for (const raw of value.entries) {
+    if (!isRecord(raw)) return null
+    const author = tryUserId(raw.author)
+    const body =
+      typeof raw.body === 'string' ? normalizeCommentBody(raw.body) : null
+    if (!author || body === null) return null
+    if (typeof raw.createdAt !== 'string') return null
+    const createdAt = raw.createdAt.trim()
+    if (createdAt === '' || Number.isNaN(Date.parse(createdAt))) return null
+    let editedAt: string | undefined
+    if (raw.editedAt !== undefined) {
+      if (typeof raw.editedAt !== 'string') return null
+      const trimmedEdit = raw.editedAt.trim()
+      if (trimmedEdit === '' || Number.isNaN(Date.parse(trimmedEdit))) {
+        return null
+      }
+      editedAt = trimmedEdit
+    }
+    const entryId = trySectionId(raw.id) ?? undefined
+    const rawReplyTo = trySectionId(raw.replyTo) ?? undefined
+    const replyTo = rawReplyTo && rawReplyTo !== entryId ? rawReplyTo : undefined
+    let voteFieldCount = 0
+    let likes: UserId[] | undefined
+    if (Array.isArray(raw.likes)) {
+      const validLikes = new Set<UserId>()
+      for (const item of raw.likes) {
+        if (voteFieldCount >= MAX_PASTED_COMMENT_VOTE_FIELDS) break
+        const liker = tryUserId(item)
+        if (!liker || validLikes.has(liker)) continue
+        validLikes.add(liker)
+        voteFieldCount += 1
+      }
+      if (validLikes.size > 0) likes = [...validLikes].sort()
+    }
+    let dislikes: UserId[] | undefined
+    if (Array.isArray(raw.dislikes)) {
+      const validDislikes = new Set<UserId>()
+      for (const item of raw.dislikes) {
+        if (voteFieldCount >= MAX_PASTED_COMMENT_VOTE_FIELDS) break
+        const disliker = tryUserId(item)
+        if (!disliker || validDislikes.has(disliker)) continue
+        validDislikes.add(disliker)
+        voteFieldCount += 1
+      }
+      if (validDislikes.size > 0) dislikes = [...validDislikes].sort()
+    }
+    let reactions: CommentReaction[] | undefined
+    if (Array.isArray(raw.reactions)) {
+      const reactionMap = new Map<string, Set<UserId>>()
+      for (const item of raw.reactions) {
+        if (voteFieldCount >= MAX_PASTED_COMMENT_VOTE_FIELDS) break
+        if (!isRecord(item) || typeof item.emoji !== 'string' || !Array.isArray(item.users)) {
+          continue
+        }
+        const emoji = normalizeReactionEmoji(item.emoji)
+        if (!emoji) continue
+        if (
+          !reactionMap.has(emoji) &&
+          reactionMap.size >= MAX_COMMENT_REACTIONS_PER_COMMENT
+        ) {
+          continue
+        }
+        for (const u of item.users) {
+          if (voteFieldCount >= MAX_PASTED_COMMENT_VOTE_FIELDS) break
+          const uid = tryUserId(u)
+          if (!uid) continue
+          let set = reactionMap.get(emoji)
+          if (!set) {
+            if (reactionMap.size >= MAX_COMMENT_REACTIONS_PER_COMMENT) break
+            set = new Set<UserId>()
+            reactionMap.set(emoji, set)
+          }
+          if (set.has(uid)) continue
+          set.add(uid)
+          voteFieldCount += 1
+        }
+      }
+      if (reactionMap.size > 0) {
+        reactions = [...reactionMap.entries()]
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([emoji, users]) => ({ emoji, users: [...users].sort() }))
+      }
+    }
+    entries.push({
+      ...(entryId ? { id: entryId } : {}),
+      author,
+      body,
+      createdAt,
+      ...(editedAt ? { editedAt } : {}),
+      ...(raw.resolved === true ? { resolved: true } : {}),
+      ...(replyTo ? { replyTo } : {}),
+      ...(likes ? { likes } : {}),
+      ...(dislikes ? { dislikes } : {}),
+      ...(reactions ? { reactions } : {}),
+    })
+  }
+  return { config, entries }
+}
+
 /** A block of a known kind that is left out, not the whole payload. */
 const DROPPED = Symbol('dropped')
 
@@ -291,6 +481,31 @@ function parseBlock(
     // invalid preview is dropped from it, and a block never keeps `display`.
     const link = linkBlockConfig(value.link)
     return link ? { type: 'link', link } : DROPPED
+  }
+  if (value.type === 'poll') {
+    const poll = parsePollClipboard(value.poll)
+    return poll ? { type: 'poll', poll } : DROPPED
+  }
+  if (value.type === 'map') {
+    const map = parseMapConfig(value.map)
+    return map ? { type: 'map', map } : DROPPED
+  }
+  if (value.type === 'file') {
+    // FR-FILE-015, FR-SECTION-063: a file naming no UUID blob is left out.
+    const file = parseFileConfig(value.file)
+    return file && tryDocumentId(file.blob) ? { type: 'file', file } : DROPPED
+  }
+  if (value.type === 'math') {
+    const math = parseMathConfig(value.math)
+    return math ? { type: 'math', math } : DROPPED
+  }
+  if (value.type === 'embed') {
+    const embed = parseEmbedConfig(value.embed)
+    return embed ? { type: 'embed', embed } : DROPPED
+  }
+  if (value.type === 'comments') {
+    const comments = parseCommentsClipboard(value.comments)
+    return comments ? { type: 'comments', comments } : DROPPED
   }
   return null
 }
@@ -376,6 +591,31 @@ export function pageClipboardText(
       }
       // A link block's text is its link, not the card's words.
       if (block.type === 'link') return block.link.href
+      if (block.type === 'poll') {
+        return [
+          block.poll.poll.question.trim(),
+          ...block.poll.options.map((option) => option.label.trim()),
+        ]
+          .filter((line) => line !== '')
+          .join('\n')
+      }
+      if (block.type === 'map') {
+        const coords = formatDecimalCoordinates(block.map.lat, block.map.lng)
+        return block.map.label ? `${block.map.label} (${coords})` : coords
+      }
+      if (block.type === 'file') return block.file.name
+      if (block.type === 'math') return block.math.latex
+      if (block.type === 'embed') return block.embed.url
+      if (block.type === 'comments') {
+        return [
+          block.comments.config.title?.trim() ?? '',
+          ...block.comments.entries.map((entry) =>
+            commentBodyPlainText(entry.body),
+          ),
+        ]
+          .filter((line) => line !== '')
+          .join('\n')
+      }
       return rendered(index).trim()
     })
     .filter((text) => text !== '')
@@ -475,6 +715,110 @@ export async function pageSectionsFromClipboard(
         id: tools.newSectionId(),
         type: 'link',
         link: { ...block.link },
+      })
+      continue
+    }
+    if (block.type === 'poll') {
+      const id = tools.newSectionId()
+      sections.push({
+        id,
+        type: 'poll',
+        poll: { ...block.poll.poll },
+      })
+      for (const option of block.poll.options) {
+        inside.push({
+          block: {
+            id: tools.newSectionId(),
+            type: POLL_OPTION_BLOCK_TYPE,
+            label: option.label,
+          },
+          parent: id,
+        })
+      }
+      continue
+    }
+    if (block.type === 'map') {
+      sections.push({
+        id: tools.newSectionId(),
+        type: 'map',
+        map: {
+          ...block.map,
+          ...(block.map.ref ? { ref: { ...block.map.ref } } : {}),
+        },
+      })
+      continue
+    }
+    if (block.type === 'file') {
+      sections.push({
+        id: tools.newSectionId(),
+        type: 'file',
+        file: { ...block.file },
+      })
+      continue
+    }
+    if (block.type === 'math') {
+      sections.push({
+        id: tools.newSectionId(),
+        type: 'math',
+        math: { ...block.math },
+      })
+      continue
+    }
+    if (block.type === 'embed') {
+      sections.push({
+        id: tools.newSectionId(),
+        type: 'embed',
+        embed: { ...block.embed },
+      })
+      continue
+    }
+    if (block.type === 'comments') {
+      const id = tools.newSectionId()
+      sections.push({
+        id,
+        type: 'comments',
+        comments: { ...block.comments.config },
+      })
+      const idMap = new Map<SectionId, SectionId>()
+      const allocatedIds = block.comments.entries.map((entry) => {
+        const freshId = tools.newSectionId()
+        if (entry.id) idMap.set(entry.id, freshId)
+        return freshId
+      })
+      block.comments.entries.forEach((entry, index) => {
+        const freshId = allocatedIds[index] ?? tools.newSectionId()
+        const remappedReplyTo =
+          entry.replyTo !== undefined ? idMap.get(entry.replyTo) : undefined
+        const mentionIds = extractCommentMentionIds(entry.body)
+        const extraFields: Record<string, unknown> = {}
+        for (const liker of entry.likes ?? []) {
+          extraFields[commentLikeFieldKey(liker)] = true
+        }
+        for (const disliker of entry.dislikes ?? []) {
+          extraFields[commentDislikeFieldKey(disliker)] = true
+        }
+        for (const reaction of entry.reactions ?? []) {
+          for (const reactor of reaction.users) {
+            extraFields[commentReactionFieldKey(reaction.emoji, reactor)] = true
+          }
+        }
+        inside.push({
+          block: {
+            id: freshId,
+            type: COMMENT_BLOCK_TYPE,
+            author: entry.author,
+            body: entry.body,
+            createdAt: entry.createdAt,
+            ...(entry.editedAt ? { editedAt: entry.editedAt } : {}),
+            ...(entry.resolved ? { resolved: true } : {}),
+            ...(remappedReplyTo ? { replyTo: remappedReplyTo } : {}),
+            ...(mentionIds.length > 0
+              ? { mentions: mentionIds.map((uid) => ({ $user: uid })) }
+              : {}),
+            ...extraFields,
+          },
+          parent: id,
+        })
       })
       continue
     }

@@ -465,9 +465,10 @@ async function shareImage(
   }
 }
 
-/** The blob a block shows: an image's, or a link preview's thumbnail. */
+/** The blob a block shows: an image's, a file's, or a link preview's thumbnail. */
 function blockBlob(block: PageSectionEntry): DocumentId | null {
   if (block.type === 'image') return tryDocumentId(block.image?.blob)
+  if (block.type === 'file') return tryDocumentId(block.file?.blob)
   if (block.type === 'link') return tryDocumentId(linkImageBlob(block.link))
   return null
 }

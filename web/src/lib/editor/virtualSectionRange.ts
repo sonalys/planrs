@@ -30,6 +30,12 @@ type WidgetSectionKind =
   | 'canvas'
   | 'image'
   | 'link'
+  | 'poll'
+  | 'map'
+  | 'file'
+  | 'math'
+  | 'embed'
+  | 'comments'
   | (string & {})
 
 /**

@@ -381,4 +381,111 @@ describe('blocks inside a block, read from the JavaScript copy', () => {
     wasm.applyUpdate(Y.encodeStateAsUpdate(doc, beforeRogue))
     expect(shownBlocksInsideBlock(doc, 'cv1')).toEqual(readBlocksInside(wasm, 'cv1'))
   })
+
+  // DR-0099, FR-POLL-005, FR-COMMENT-004, FR-COLLAB-037
+  it('reads poll_option and comment child blocks from map:fields identically to the WASM core, ignores rogue record keys, and follows cascade removal', () => {
+    const { doc, core, coreInside, wasm } = page()
+    core((document) =>
+      document.insertPageBlock(
+        3,
+        JSON.stringify({ id: 'poll1', type: 'poll', poll: { question: 'Snack?' } }),
+      ),
+    )
+    core((document) =>
+      document.insertPageBlock(
+        4,
+        JSON.stringify({ id: 'cmts1', type: 'comments', comments: { title: 'Feedback' } }),
+      ),
+    )
+    core((document) =>
+      document.addBlocks(
+        JSON.stringify([
+          {
+            block: {
+              id: 'opt1',
+              type: 'poll_option',
+              label: 'Apples',
+              'vote:u1': true,
+              'vote:u2': true,
+            },
+            parent: 'poll1',
+          },
+          {
+            block: {
+              id: 'opt2',
+              type: 'poll_option',
+              label: 'Pretzels',
+            },
+            parent: 'poll1',
+          },
+          {
+            block: {
+              id: 'c1',
+              type: 'comment',
+              author: 'u1',
+              body: 'Sounds good',
+              createdAt: '2026-12-11T10:00:00Z',
+              resolved: false,
+            },
+            parent: 'cmts1',
+          },
+        ]),
+      ),
+    )
+
+    expect(Object.fromEntries(shownBlocksInside(doc))).toEqual(coreInside())
+    expect(shownBlocksInsideBlock(doc, 'poll1')).toEqual(readBlocksInside(wasm, 'poll1'))
+    expect(shownBlocksInsideBlock(doc, 'cmts1')).toEqual(readBlocksInside(wasm, 'cmts1'))
+
+    // Rogue record keys on `poll_option` and `comment` are ignored identically
+    // by JS and WASM, while `TYPE_RECORD_NAMES` being empty allows any field
+    // name (even names from `APP_BLOCK_KEYS` like `value` or `link`) in `map:fields`.
+    const roots = pageBlockRoots(doc)
+    const beforeRogue = Y.encodeStateVector(doc)
+    doc.transact(() => {
+      roots.blocks.set('opt1', {
+        id: 'opt1',
+        type: 'poll_option',
+        label: 'Stale',
+        stray: 'ignored',
+      })
+      roots.blocks.set('c1', {
+        id: 'c1',
+        type: 'comment',
+        body: 'Stale',
+        stray: 'ignored',
+      })
+      roots.fields.set('opt1|value', 'allowed-on-poll-option')
+      roots.fields.set('c1|link', 'allowed-on-comment')
+    })
+    wasm.applyUpdate(Y.encodeStateAsUpdate(doc, beforeRogue))
+
+    expect(shownBlocksInsideBlock(doc, 'poll1')).toEqual(readBlocksInside(wasm, 'poll1'))
+    expect(shownBlocksInsideBlock(doc, 'cmts1')).toEqual(readBlocksInside(wasm, 'cmts1'))
+    expect(shownBlocksInsideBlock(doc, 'poll1')[0]).toEqual({
+      id: 'opt1',
+      type: 'poll_option',
+      label: 'Apples',
+      'vote:u1': true,
+      'vote:u2': true,
+      value: 'allowed-on-poll-option',
+      parent: 'poll1',
+    })
+    expect(shownBlocksInsideBlock(doc, 'cmts1')[0]).toEqual({
+      id: 'c1',
+      type: 'comment',
+      author: 'u1',
+      body: 'Sounds good',
+      createdAt: '2026-12-11T10:00:00Z',
+      resolved: false,
+      link: 'allowed-on-comment',
+      parent: 'cmts1',
+    })
+
+    // Cascade removal clears both containers from `shownBlocksInside`.
+    core((document) => document.removeBlockTrees(JSON.stringify(['poll1', 'cmts1'])))
+    expect(Object.fromEntries(shownBlocksInside(doc))).toEqual(coreInside())
+    expect(shownBlocksInsideBlock(doc, 'poll1')).toEqual([])
+    expect(shownBlocksInsideBlock(doc, 'cmts1')).toEqual([])
+  })
 })

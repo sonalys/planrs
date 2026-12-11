@@ -436,10 +436,11 @@ caret back, wherever it was (DR-0085).
   page text), the system shall set the editor's selection and DOM caret to the
   target position without momentarily placing the caret at position 0 or
   reverting it to a stale editor selection.
-- **FR-SECTION-143** (DR-0086) Every opaque page block (canvas, image, link,
-  table, checklist, opaque view blocks such as canvas, table, checklist,
-  loading, error, and draft views, and unknown or failed placeholders) shall
-  present distinct visual states for selected and focused:
+- **FR-SECTION-143** (DR-0086, DR-0099) Every opaque page block (canvas, image,
+  link, poll, map, file, math, embed, comments, table, checklist, opaque view
+  blocks such as canvas, table, checklist, loading, error, and draft views, and
+  unknown or failed placeholders) shall present distinct visual states for
+  selected and focused:
   - When wholly covered by a page selection (such as `Ctrl+A`, `Shift+Arrow`,
     or a cross-block drag), the system shall render a translucent `Highlight`
     selection tint over the block (preserved under forced colors), shall

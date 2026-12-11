@@ -9,6 +9,7 @@ import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import { sectionContent } from '@/lib/editor/sectionContent'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
+import { parseMapConfig } from '@/lib/models/page/map'
 import {
   type DocumentId,
   isDocumentId,
@@ -65,6 +66,7 @@ import {
 } from '@/lib/app/core/documents.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState, propertyPathLabel } from './pageProperties.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 
 class ReferencesState {
   richTextReferences = $state<Record<string, PageReference[]>>({})
@@ -191,6 +193,27 @@ let tableCellReferences = $derived.by(() => {
     }
   }
   return nestedPropertyReferences(cells)
+})
+
+/**
+ * FR-MAP-014: collect `{ $ref, property }` location references stored on `map`
+ * blocks so their resolved coordinates stream live into `referenceValues` while
+ * respecting `FR-ACCESS` and `FR-ACCESS-012`.
+ */
+let mapBlockReferences = $derived.by((): PageReference[] => {
+  const blocks = pageDocumentState.snapshot.blocks ?? []
+  const refs: PageReference[] = []
+  for (const block of blocks) {
+    if (block.type !== 'map') continue
+    const map = parseMapConfig(block.map)
+    if (!map?.ref) continue
+    refs.push({
+      id: map.ref.$ref,
+      section: null,
+      property: map.ref.property,
+    })
+  }
+  return refs
 })
 
 export async function resolveReferenceValue(
@@ -431,6 +454,14 @@ function ensureReferenceSubscription(
     referenceRawValues.delete(key)
     return
   }
+  if (reference.property && reference.id === routingState.selectedId) {
+    const existing = referenceValueSockets.get(key)
+    if (existing) {
+      existing.close()
+      referenceValueSockets.delete(key)
+    }
+    return
+  }
   if (referenceValueSockets.has(key)) return
   const targetSection = referenceSection(reference)
   const socket = new DocumentSocket(
@@ -507,6 +538,7 @@ function refreshReferenceGraph(): void {
     ...Object.values(referencesState.richTextReferences),
     pagePropertyReferences,
     tableCellReferences,
+    mapBlockReferences,
   ]) {
     for (const reference of references) {
       roots.set(
@@ -569,8 +601,27 @@ function refreshReferenceGraph(): void {
       nextValues[key] = hiddenReferenceLabel(reference.id)
       continue
     }
+    if (reference.property && reference.id === routingState.selectedId) {
+      const liveValue = formatPropertyOptionValue(
+        pagePropertiesState.pageProperties,
+        reference.property,
+      )
+      if (liveValue) nextValues[key] = liveValue
+      continue
+    }
     const label = resolveReferenceLabel(key, new Set())
-    if (label) nextValues[key] = label
+    if (label) {
+      nextValues[key] = label
+    } else if (reference.property && !referenceRawValues.has(key)) {
+      const summary = documentSummary(reference.id)
+      if (summary) {
+        const cachedValue = formatPropertyOptionValue(
+          summary.properties as Record<string, unknown>,
+          reference.property,
+        )
+        if (cachedValue) nextValues[key] = cachedValue
+      }
+    }
   }
   if (
     JSON.stringify(nextValues) !==
@@ -606,8 +657,12 @@ export function removeRichTextReferences(key: string): void {
 }
 
 export function trackPagePropertyReferences() {
+  pagePropertiesState.pageProperties
   pagePropertyReferences
   tableCellReferences
+  mapBlockReferences
+  routingState.selectedId
+  documentsState.documentMetadata
   refreshReferenceGraph()
 }
 

@@ -1,4 +1,10 @@
 import type { BlockType } from '@/lib/models/page/blockType'
+import type { CommentsBlockConfig } from '@/lib/models/page/comments'
+import type { EmbedBlockConfig } from '@/lib/models/page/embed'
+import type { FileBlockConfig } from '@/lib/models/page/file'
+import type { MapBlockConfig } from '@/lib/models/page/map'
+import type { MathBlockConfig } from '@/lib/models/page/math'
+import type { PollBlockConfig } from '@/lib/models/page/poll'
 import type { JSONContent } from '@tiptap/core'
 import type {
   ColumnId,
@@ -326,6 +332,12 @@ export interface PageSectionEntry {
   height?: number
   image?: ImageBlockConfig
   link?: LinkBlockConfig
+  poll?: PollBlockConfig
+  map?: MapBlockConfig
+  file?: FileBlockConfig
+  math?: MathBlockConfig
+  embed?: EmbedBlockConfig
+  comments?: CommentsBlockConfig
   /** A view inserted from the slash menu until its source is linked. */
   draft?: boolean
 }

@@ -41,9 +41,10 @@ function collectUrlBlobs(value: unknown, out: Set<DocumentId>): void {
 }
 
 /**
- * FR-IMAGE-063: every unique valid blob document id referenced by a document
- * snapshot — image blocks, link block thumbnails, URL properties (single,
- * list, or dict), table inside URL cells, and canvas image or link objects.
+ * FR-IMAGE-063, FR-FILE-015: every unique valid blob document id referenced by
+ * a document snapshot — image blocks, file blocks, link block thumbnails, URL
+ * properties (single, list, or dict), table inside URL cells, and canvas image
+ * or link objects.
  */
 export function snapshotBlobIds(snapshot: Snapshot): DocumentId[] {
   const blobs = new Set<DocumentId>()
@@ -51,6 +52,9 @@ export function snapshotBlobIds(snapshot: Snapshot): DocumentId[] {
   for (const block of snapshot.blocks ?? []) {
     if (block.type === 'image') {
       const id = tryDocumentId(block.image?.blob)
+      if (id) blobs.add(id)
+    } else if (block.type === 'file') {
+      const id = tryDocumentId(block.file?.blob)
       if (id) blobs.add(id)
     } else if (block.type === 'link') {
       const id = tryDocumentId(linkImageBlob(block.link))

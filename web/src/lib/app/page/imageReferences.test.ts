@@ -53,6 +53,7 @@ const { routingState } = await import('@/lib/app/core/routing.svelte')
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000e1')
 const BLOB = documentId('0190a000-0000-7000-8000-0000000000e2')
 const OTHER = documentId('0190a000-0000-7000-8000-0000000000e3')
+const FILE_BLOB = documentId('0190a000-0000-7000-8000-0000000000e4')
 
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -183,6 +184,16 @@ describe('duplicating a page with image blocks', () => {
       { id: 'c', type: 'image', image: { blob: '../users' } },
       { id: 'd', type: 'text', value: '<p>x</p>' },
       { id: 'e', type: 'image', image: { blob: OTHER } },
+      {
+        id: 'f',
+        type: 'file',
+        file: {
+          blob: FILE_BLOB,
+          name: 'brief.pdf',
+          mediaType: 'application/pdf',
+          size: 512,
+        },
+      },
     ]
     documentsState.documents = [
       {
@@ -193,12 +204,13 @@ describe('duplicating a page with image blocks', () => {
     vi.spyOn(workspace, 'applyDocumentBatch').mockResolvedValue([])
   })
 
-  // FR-IMAGE-023
+  // FR-IMAGE-023, FR-FILE-015
   it('adds the copy as a referrer of each valid blob it holds', async () => {
     await duplicatePages([source])
     expect(references()).toEqual([
       `${BLOB} → ${fake.copyId}`,
       `${OTHER} → ${fake.copyId}`,
+      `${FILE_BLOB} → ${fake.copyId}`,
     ])
     expect(noticesState.noticeTone).toBe('success')
     expect(noticesState.editorNotice).toBe('Duplicated 1 page.')

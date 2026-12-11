@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('emoji-picker-element/picker', () => {
   class FakePicker extends HTMLElement {
@@ -76,5 +76,61 @@ describe('EmojiPicker', () => {
     expect(onclose).toHaveBeenCalledOnce()
     expect(outsideKeydown).not.toHaveBeenCalled()
     document.body.removeEventListener('keydown', outsideKeydown)
+  })
+
+  afterEach(() => {
+    document.head.querySelector('meta[name="color-scheme"]')?.remove()
+  })
+
+  // FR-COMMENT-019: portal escapes container-type: inline-size ancestors and syncs color-scheme theme class.
+  it('portals into document.body and syncs light/dark theme class from color-scheme meta', async () => {
+    const meta = document.createElement('meta')
+    meta.name = 'color-scheme'
+    meta.content = 'light'
+    document.head.append(meta)
+
+    const host = document.createElement('div')
+    host.style.containerType = 'inline-size'
+    document.body.append(host)
+
+    try {
+      const { unmount } = render(EmojiPicker, {
+        target: host,
+        props: {
+          x: 42,
+          y: 84,
+          showRemove: false,
+          ariaLabel: 'Choose a reaction emoji',
+          onpick: vi.fn(),
+          onclose: vi.fn(),
+        },
+      })
+
+      const dialog = screen.getByRole('dialog', {
+        name: 'Choose a reaction emoji',
+      })
+      // Portaled directly under document.body, outside the inline-size container host.
+      expect(host.contains(dialog)).toBe(false)
+      expect(dialog.closest('.emoji-picker-portal')?.parentElement).toBe(
+        document.body,
+      )
+      expect(screen.queryByRole('button', { name: 'Remove icon' })).toBeNull()
+
+      const picker = document.querySelector('fake-emoji-picker')
+      expect(picker?.classList.contains('light')).toBe(true)
+      expect(picker?.classList.contains('dark')).toBe(false)
+
+      // Switching explicit app theme meta updates picker class reactively.
+      meta.content = 'dark'
+      await waitFor(() => {
+        expect(picker?.classList.contains('dark')).toBe(true)
+        expect(picker?.classList.contains('light')).toBe(false)
+      })
+
+      unmount()
+      expect(document.querySelector('.emoji-picker-portal')).toBeNull()
+    } finally {
+      host.remove()
+    }
   })
 })
