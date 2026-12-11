@@ -245,12 +245,15 @@ fn only_an_unreachable_or_starting_server_is_worth_a_retry() {
     assert!(!is_transient_connect_error(&sqlx::Error::PoolClosed));
 }
 
+// NFR-RELIABILITY-043
 #[test]
 fn pool_defaults_and_setting_values() {
     let config = PoolConfig::default();
-    assert_eq!(config.min_connections, 10);
+    assert_eq!(config.warm_connections, 10);
     assert_eq!(config.max_connections, 10);
-    assert_eq!(config.effective_min_connections(), 10);
+    assert_eq!(config.effective_warm_connections(), 10);
+    assert_eq!(config.idle_timeout, Duration::from_secs(30));
+    assert_eq!(config.warm_check_interval, Duration::from_secs(60));
     assert_eq!(config.acquire_timeout, Duration::from_secs(5));
     assert_eq!(setting_milliseconds(config.statement_timeout), "30000ms");
     assert_eq!(setting_milliseconds(config.lock_timeout), "10000ms");
@@ -263,13 +266,13 @@ fn pool_defaults_and_setting_values() {
         max_connections: 4,
         ..PoolConfig::default()
     };
-    assert_eq!(smaller.effective_min_connections(), 4);
+    assert_eq!(smaller.effective_warm_connections(), 4);
 
     let larger = PoolConfig {
         max_connections: 25,
         ..PoolConfig::default()
     };
-    assert_eq!(larger.effective_min_connections(), 10);
+    assert_eq!(larger.effective_warm_connections(), 10);
 }
 
 #[test]

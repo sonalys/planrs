@@ -29,3 +29,5 @@ mod documents_cache;
 mod harness;
 #[path = "postgres_repository/plugins.rs"]
 mod plugins;
+#[path = "postgres_repository/pool.rs"]
+mod pool;

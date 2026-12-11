@@ -27,7 +27,10 @@ use super::ws_protocol::{
 };
 use crate::{
     auth::DocumentMeta,
-    ports::repository::{DocumentId, UserId},
+    ports::{
+        pool_demand::SessionDemandGuard,
+        repository::{DocumentId, UserId},
+    },
 };
 use axum::{
     extract::{
@@ -234,6 +237,10 @@ async fn websocket_session(
     actor_id: Option<UserId>,
     session: Option<SessionHash>,
 ) {
+    // NFR-RELIABILITY-043: hold pool demand for the entire lifetime of the
+    // upgraded WebSocket session so the DB pool warms immediately and only
+    // begins draining after the last session closes.
+    let _pool_demand = SessionDemandGuard::acquire(state.dependencies.pool_demand.as_ref());
     let session_id = Uuid::now_v7().to_string();
     tracing::Span::current().record("session_id", session_id.as_str());
     let started = Instant::now();

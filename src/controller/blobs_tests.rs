@@ -122,6 +122,7 @@ impl Workspace {
             blob_store: store.clone(),
             link_previews: None,
             plugins: None,
+            pool_demand: None,
         }));
         Self {
             app: app_with_state(state.clone()),

@@ -50,6 +50,7 @@ async fn serves_built_frontend_beside_the_api() {
             blob_store: test_blob_store(),
             link_previews: None,
             plugins: None,
+            pool_demand: None,
         },
         &dir,
     );
@@ -119,6 +120,7 @@ async fn static_assets_and_shell_carry_the_expected_cache_control() {
             blob_store: test_blob_store(),
             link_previews: None,
             plugins: None,
+            pool_demand: None,
         },
         &dir,
     );
@@ -271,6 +273,7 @@ async fn precompressed_frontend_assets_are_negotiated_by_accept_encoding() {
             blob_store: test_blob_store(),
             link_previews: None,
             plugins: None,
+            pool_demand: None,
         },
         &dir,
     );

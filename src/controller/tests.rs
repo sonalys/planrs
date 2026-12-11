@@ -268,6 +268,7 @@ pub(super) fn test_state_with_plugins(
         blob_store: test_blob_store(),
         link_previews: None,
         plugins,
+        pool_demand: None,
     }))
 }
 
@@ -316,6 +317,7 @@ impl TestServer {
             blob_store: test_blob_store(),
             link_previews: None,
             plugins: None,
+            pool_demand: None,
         }));
         let app = app_with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

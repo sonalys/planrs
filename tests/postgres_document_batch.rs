@@ -80,7 +80,7 @@ where
     let repository = PostgresRepository::connect_with(
         &scoped,
         PoolConfig {
-            min_connections: 0,
+            warm_connections: 0,
             ..PoolConfig::default()
         },
     )
