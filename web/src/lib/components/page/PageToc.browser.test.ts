@@ -5,7 +5,6 @@ import PageToc from './PageToc.svelte'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import { trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { pageHeadingForFocusKey } from '@/lib/navigation/pageHeadings'
 
 /*
  * Requirements: the contents panel lists the headings the page editor
@@ -124,15 +123,11 @@ describe('PageToc on the page editor', () => {
     expect(risks).toHaveClass('level-3')
 
     await userEvent.click(risks)
-    const riskKey = `toc:${textBlock.id}:1`
-    expect(onopen).toHaveBeenLastCalledWith(riskKey)
-    const risk = pageHeadingForFocusKey(riskKey)
-    expect(risk?.tagName).toBe('H3')
-    expect(risk).toHaveTextContent('Risks')
-    expect(pageHeadingForFocusKey(`toc:${headingBlock.id}:0`)?.tagName).toBe(
-      'H1',
-    )
-    expect(pageHeadingForFocusKey(`toc:${textBlock.id}:2`)).toBeNull()
+    expect(onopen).toHaveBeenCalledTimes(1)
+    const [openedBlockId, openedHeading] = onopen.mock.calls[0] ?? []
+    expect(openedBlockId).toBe(textBlock.id)
+    expect(openedHeading?.tagName).toBe('H3')
+    expect(openedHeading).toHaveTextContent('Risks')
   })
 
   // FR-SECTION-106
@@ -214,7 +209,10 @@ describe('PageToc on the page editor', () => {
       screen.getByRole('button', { name: 'Goals' }),
     )
     await userEvent.keyboard('{Enter}')
-    expect(onopen).toHaveBeenLastCalledWith(`toc:${textBlock.id}:0`)
+    expect(onopen).toHaveBeenLastCalledWith(
+      textBlock.id,
+      expect.any(HTMLElement),
+    )
 
     await userEvent.keyboard('{Control>}]{/Control}')
     await waitFor(() =>

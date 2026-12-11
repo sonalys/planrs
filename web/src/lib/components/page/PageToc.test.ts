@@ -10,9 +10,9 @@ import PageToc from './PageToc.svelte'
  * tab while collapsed. On desktop the open panel shrinks the page column and
  * docks beside the scrollbar; below the sidebar breakpoint it is an overlay
  * with a backdrop and closes after choosing an entry. The open/closed
- * preference is shared across documents. Entries open a `toc:` focus
- * (FR-SECTION-099), and the entry for the place being read is marked
- * (FR-SECTION-101).
+ * preference is shared across documents. Entries open their owning block UUID
+ * while scrolling directly to the heading element (FR-SECTION-099, FR-NAV-016),
+ * and the entry for the place being read is marked (FR-SECTION-101).
  *
  * The fixture is the page editor's DOM: one `[data-flow-editor]` root whose
  * text and heading blocks are `section[data-page-section][data-section-kind]`
@@ -166,10 +166,16 @@ describe('PageToc', () => {
 
     const editorFocus = vi.spyOn(pageEditor(), 'focus')
     await userEvent.click(items[0])
-    expect(onopen).toHaveBeenLastCalledWith('toc:section-intro:0')
-    // The second heading of a block is named by its place in that block.
+    expect(onopen).toHaveBeenLastCalledWith(
+      'section-intro',
+      page.querySelector('h1'),
+    )
+    // The second heading of a block passes the owning block UUID and exact heading node.
     await userEvent.click(items[2])
-    expect(onopen).toHaveBeenLastCalledWith('toc:section-details:1')
+    expect(onopen).toHaveBeenLastCalledWith(
+      'section-details',
+      page.querySelector('h3'),
+    )
     // Jumping from the contents must not put the caret in the page text.
     expect(editorFocus).not.toHaveBeenCalled()
   })
@@ -510,7 +516,10 @@ describe('PageToc', () => {
     await waitFor(() => expect(document.activeElement).toBe(third))
 
     await userEvent.keyboard('{ArrowUp}{Enter}')
-    expect(onopen).toHaveBeenLastCalledWith('toc:section-second:0')
+    expect(onopen).toHaveBeenLastCalledWith(
+      'section-second',
+      expect.any(HTMLElement),
+    )
 
     await userEvent.keyboard('{Escape}')
     await waitFor(() =>
@@ -562,7 +571,10 @@ describe('PageToc', () => {
     await userEvent.keyboard('{End}')
     expect(document.activeElement).toBe(gamma)
     await userEvent.keyboard('{ArrowUp}{Enter}')
-    expect(onopen).toHaveBeenLastCalledWith('toc:section-b:0')
+    expect(onopen).toHaveBeenLastCalledWith(
+      'section-b',
+      expect.any(HTMLElement),
+    )
   })
 
   it('keeps the panel open when Escape comes from outside the contents', async () => {

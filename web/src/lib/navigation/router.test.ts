@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
-  canvasObjectId,
   documentId,
+  newColumnId,
+  newRowId,
   tryDocumentId,
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
-import { canvasFocusKey } from './canvasFocusKey'
 import {
   cacheRoute,
   invitationLink,
@@ -200,60 +200,153 @@ describe('settings routes', () => {
   })
 })
 
-// FR-NAV-001
+// FR-NAV-001, FR-NAV-015, FR-NAV-016, FR-NAV-017
 describe('page routes', () => {
-  it('round-trips a page section anchor', () => {
-    const folderKey = WORKSPACE_FOLDER_KEY
-    const pageId = tryDocumentId('0190a000-0000-7000-8000-000000000001')
-    if (!pageId) throw new Error('fixture page missing')
-    const focus = '01a227b5-461d-77a3-b84a-5dd3e2d44f24'
-    const hash = routeHash(folderKey, pageId, focus)
+  const pageId = documentId('0190a000-0000-7000-8000-000000000001')
+  const blockId = '01a227b5-461d-77a3-b84a-5dd3e2d44f24'
 
-    expect(hash).toBe(
-      '#/w/0190a000-0000-7000-8000-000000000001/p/0190a000-0000-7000-8000-000000000001/s/01a227b5-461d-77a3-b84a-5dd3e2d44f24',
-    )
-    expect(parseRoute(hash)).toEqual({ folderKey, pageId, focus })
-  })
-
-  // FR-CANVAS-193, FR-CANVAS-194
-  it('round-trips an anchor naming objects of a canvas', () => {
-    const pageId = tryDocumentId('0190a000-0000-7000-8000-000000000001')
-    if (!pageId) throw new Error('fixture page missing')
-    const focus = canvasFocusKey('01a227b5-461d-77a3-b84a-5dd3e2d44f24', [
-      canvasObjectId('0190a000-0000-7000-8000-00000000c002'),
-      canvasObjectId('0190a000-0000-7000-8000-00000000c001'),
-    ])
-    const hash = routeHash(WORKSPACE_FOLDER_KEY, pageId, focus)
-
-    expect(hash).not.toMatch(/[|,]/)
-    expect(parseRoute(hash)).toEqual({
-      folderKey: WORKSPACE_FOLDER_KEY,
+  // FR-NAV-015, FR-NAV-016
+  it('emits flat page and single-block routes without a folder prefix', () => {
+    const pageOnly = routeHash(WORKSPACE_FOLDER_KEY, pageId)
+    expect(pageOnly).toBe(`#/p/${pageId}`)
+    expect(parseRoute(pageOnly)).toEqual({
+      folderKey: null,
       pageId,
-      focus,
+      focus: null,
     })
+
+    const withBlock = routeHash(WORKSPACE_FOLDER_KEY, pageId, blockId)
+    expect(withBlock).toBe(`#/p/${pageId}/${blockId}`)
+    expect(parseRoute(withBlock)).toEqual({
+      folderKey: null,
+      pageId,
+      focus: blockId,
+    })
+
+    // Non-UUID focus keys (such as `title`) omit the block segment.
+    expect(routeHash(WORKSPACE_FOLDER_KEY, pageId, 'title')).toBe(
+      `#/p/${pageId}`,
+    )
   })
 
-  it('omits a focus key without a page', () => {
-    expect(routeHash(WORKSPACE_FOLDER_KEY, null, 'section')).toBe(
-      '#/w/0190a000-0000-7000-8000-000000000001',
+  // FR-NAV-016
+  it('rejects malformed or non-UUID block segments on canonical page routes', () => {
+    expect(parseRoute(`#/p/${pageId}/not-a-uuid`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/${blockId}/extra`)).toBeNull()
+    expect(parseRoute(`#/p/${pageId}/`)).toBeNull()
+  })
+
+  // FR-NAV-017, FR-CANVAS-240
+  it('parses legacy folder-prefixed and /s/ routes into canonical flat page and block targets', () => {
+    const obj1 = '0190a000-0000-7000-8000-00000000c002'
+    const obj2 = '0190a000-0000-7000-8000-00000000c001'
+    const row = newRowId()
+    const col = newColumnId()
+
+    expect(
+      parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/s/${blockId}`),
+    ).toEqual({
+      folderKey: null,
+      pageId,
+      focus: blockId,
+    })
+    expect(
+      parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/f/${blockId}`),
+    ).toEqual({
+      folderKey: null,
+      pageId,
+      focus: blockId,
+    })
+    expect(parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`)).toEqual({
+      folderKey: null,
+      pageId,
+      focus: null,
+    })
+    // Legacy compound canvas selection maps to the first object UUID.
+    expect(
+      parseRoute(
+        `#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/s/${encodeURIComponent(`canvas:${blockId}|${obj1},${obj2}`)}`,
+      ),
+    ).toEqual({
+      folderKey: null,
+      pageId,
+      focus: obj1,
+    })
+    // Legacy table cell focus maps to the row UUID.
+    expect(
+      parseRoute(
+        `#/p/${pageId}/s/${encodeURIComponent(`cell:${row}|${col}`)}`,
+      ),
+    ).toEqual({
+      folderKey: null,
+      pageId,
+      focus: row,
+    })
+    // Legacy ToC and checklist focus map to their block UUID; title drops to page root.
+    expect(
+      parseRoute(`#/p/${pageId}/s/${encodeURIComponent(`toc:${blockId}:1`)}`),
+    ).toEqual({
+      folderKey: null,
+      pageId,
+      focus: blockId,
+    })
+    expect(
+      parseRoute(
+        `#/p/${pageId}/s/${encodeURIComponent(`checklist:${obj1}`)}`,
+      ),
+    ).toEqual({
+      folderKey: null,
+      pageId,
+      focus: obj1,
+    })
+    expect(parseRoute(`#/p/${pageId}/s/title`)).toEqual({
+      folderKey: null,
+      pageId,
+      focus: null,
+    })
+
+    // Caching canonicalizes legacy page links.
+    cacheRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/s/${blockId}`)
+    expect(readCachedRoute()).toBe(`#/p/${pageId}/${blockId}`)
+  })
+
+  // FR-NAV-015
+  it('keeps folder-only routes and omits a focus key without a page', () => {
+    expect(routeHash(WORKSPACE_FOLDER_KEY, null, blockId)).toBe(
+      `#/w/${WORKSPACE_FOLDER_KEY}`,
     )
+    expect(parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}`)).toEqual({
+      folderKey: WORKSPACE_FOLDER_KEY,
+      pageId: null,
+      focus: null,
+    })
+    expect(tryDocumentId(pageId)).toBe(pageId)
   })
 })
 
 describe('automations routes', () => {
   const pageId = documentId('0190a000-0000-7000-8000-00000000a001')
 
-  // FR-NAV-007
-  it('round-trips the page\'s automations, a new one, and one of them', () => {
+  // FR-NAV-007, FR-NAV-015
+  it("round-trips the page's automations, a new one, and one of them on flat page routes", () => {
     const list = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, { view: 'list' })
-    expect(list).toBe(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations`)
+    expect(list).toBe(`#/p/${pageId}/automations`)
     expect(parseRoute(list)).toEqual({
-      folderKey: WORKSPACE_FOLDER_KEY,
+      folderKey: null,
       pageId,
       focus: null,
       automations: { view: 'list' },
     })
     expect(parseRoute(`${list}/`)?.automations).toEqual({ view: 'list' })
+    // Legacy folder-prefixed automation links still parse cleanly.
+    expect(
+      parseRoute(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations`),
+    ).toEqual({
+      folderKey: null,
+      pageId,
+      focus: null,
+      automations: { view: 'list' },
+    })
 
     const created = routeHash(null, pageId, null, { view: 'new' })
     expect(created).toBe(`#/p/${pageId}/automations/new`)
@@ -265,15 +358,13 @@ describe('automations routes', () => {
     })
 
     const id = '0190a000-0000-7000-8000-0000000000f1'
-    const one = routeHash(WORKSPACE_FOLDER_KEY, pageId, 'section', { view: 'edit', id })
-    expect(one).toBe(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations/${id}`)
+    const one = routeHash(WORKSPACE_FOLDER_KEY, pageId, id, { view: 'edit', id })
+    expect(one).toBe(`#/p/${pageId}/automations/${id}`)
     expect(parseRoute(one)?.automations).toEqual({ view: 'edit', id })
     expect(parseRoute(one)?.focus).toBeNull()
   })
 
-  it('keeps a focus key that holds the word, and an id holding a slash', () => {
-    const focus = routeHash(null, pageId, 'automations')
-    expect(parseRoute(focus)).toEqual({ folderKey: null, pageId, focus: 'automations' })
+  it('preserves an automation id holding an encoded slash', () => {
     const id = 'a/b'
     const one = routeHash(null, pageId, null, { view: 'edit', id })
     expect(one).toBe(`#/p/${pageId}/automations/a%2Fb`)
@@ -296,7 +387,7 @@ describe('automations routes', () => {
     expect(parseRoute(`#/p/${pageId}`)?.automations).toBeUndefined()
   })
 
-  // FR-NAV-010
+  // FR-NAV-010, FR-NAV-015
   it('round-trips nested Map List deep paths, strips them in cacheRoute, and rejects malformed map routes', () => {
     const id = '0190a000-0000-7000-8000-0000000000f1'
     const single = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, {
@@ -304,11 +395,9 @@ describe('automations routes', () => {
       id,
       mapPath: ['n5'],
     })
-    expect(single).toBe(
-      `#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations/${id}/map/n5`,
-    )
+    expect(single).toBe(`#/p/${pageId}/automations/${id}/map/n5`)
     expect(parseRoute(single)).toEqual({
-      folderKey: WORKSPACE_FOLDER_KEY,
+      folderKey: null,
       pageId,
       focus: null,
       automations: { view: 'edit', id, mapPath: ['n5'] },
@@ -330,9 +419,7 @@ describe('automations routes', () => {
       view: 'new',
       mapPath: ['n3', 'n9'],
     })
-    expect(createdNested).toBe(
-      `#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations/new/map/n3/n9`,
-    )
+    expect(createdNested).toBe(`#/p/${pageId}/automations/new/map/n3/n9`)
     expect(parseRoute(createdNested)?.automations).toEqual({
       view: 'new',
       mapPath: ['n3', 'n9'],
@@ -343,14 +430,14 @@ describe('automations routes', () => {
       routeHash(null, pageId, null, { view: 'edit', id, mapPath: [] }),
     ).toBe(`#/p/${pageId}/automations/${id}`)
 
-    // Caching strips deep automation map routes down to the owning page, while preserving `/s/automations`
+    // Caching strips deep automation map routes down to the flat owning page route.
     cacheRoute(single)
-    expect(readCachedRoute()).toBe(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`)
+    expect(readCachedRoute()).toBe(`#/p/${pageId}`)
     cacheRoute(createdNested)
-    expect(readCachedRoute()).toBe(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}`)
-    const focusHash = routeHash(null, pageId, 'automations')
-    cacheRoute(focusHash)
-    expect(readCachedRoute()).toBe(focusHash)
+    expect(readCachedRoute()).toBe(`#/p/${pageId}`)
+    const blockFocus = routeHash(null, pageId, id)
+    cacheRoute(blockFocus)
+    expect(readCachedRoute()).toBe(blockFocus)
 
     // Rejects malformed, empty, duplicate, and over-depth (> 6) map routes
     expect(parseRoute(`#/p/${pageId}/automations/${id}/map`)).toBeNull()

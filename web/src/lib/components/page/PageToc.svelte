@@ -19,7 +19,7 @@
     open?: boolean
     onopenchange?: (open: boolean) => void
     onstatechange?: (state: { open: boolean; available: boolean }) => void
-    onopen?: (focusKey: string) => void
+    onopen?: (blockId: string, element: HTMLElement) => void
   }
 
   let {

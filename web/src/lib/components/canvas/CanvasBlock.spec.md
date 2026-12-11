@@ -847,17 +847,35 @@ style panel for the selection, and zoom controls in a corner.
 
 ### Links to an object
 
-- **FR-CANVAS-193** While objects of a canvas are selected, one or several
+- **FR-CANVAS-193** *(amended by `FR-CANVAS-240`, DR-0097)* While objects of a canvas are selected, one or several
   (a group or any selection), the system shall name them in the address's
   section anchor (`FR-NAV-001`), so the address links to that selection;
   while the selection is empty, the anchor shall name the canvas block.
-- **FR-CANVAS-194** When the app opens a page at an address whose section
+- **FR-CANVAS-194** *(amended by `FR-CANVAS-241`, DR-0097)* When the app opens a page at an address whose section
   anchor names objects of one of its canvases, the system shall scroll the
   page to that canvas, centre the canvas's view on those objects together
   (zooming out until they fit when they are larger than the view), select
   them, and give the canvas the focus; objects the canvas no longer lists
   shall be left out, and when none is left it shall show and focus the
   canvas as an anchor naming the block does.
+- **FR-CANVAS-240** *(amends `FR-CANVAS-193`, DR-0097)* While one or more
+  objects of an owned canvas are selected, the system shall encode a single
+  selected object's block UUID in the flat page route
+  (`#/p/<page-id>/<object-id>`); while focus stays inside a canvas-hosted
+  checklist entry or table row, the route shall encode that nested block's
+  UUID, and while the selection is empty on the canvas surface, the route shall
+  encode the owning canvas block UUID (`#/p/<page-id>/<canvas-id>`).
+- **FR-CANVAS-241** *(amends `FR-CANVAS-194`, DR-0097)* When the app opens or
+  navigates to `#/p/<page-id>/<block-id>` where `<block-id>` is a canvas object
+  block or a nested block inside a canvas-hosted checklist or table (`entry`,
+  `row`, or `column`), the system shall resolve the owning canvas and canvas
+  object from the page's CRDT, scroll the page to that canvas, move the
+  non-maximized canvas viewport to center on that canvas object (using routed
+  path bounds for arrows and zooming out until it fits when larger than the
+  viewport, never zooming in), and either select and focus the object
+  (including its group) for a direct canvas object or scroll inside the embed,
+  flash, and focus the nested entry, row, or column without overwriting the
+  route's block UUID.
 
 ### Usability, responsive layout, and linking ergonomics
 
@@ -1400,14 +1418,17 @@ style panel for the selection, and zoom controls in a corner.
   and Escape without a write, shows the error for a bad address, and offers
   no edit to a reader or a view; `canvasMediaObjects.test.ts` replaces the
   link and its preview, keeps the layout, and asks for the new preview.
-- `FR-CANVAS-193`, `FR-CANVAS-194` — `canvasFocusKey.test.ts` writes and
-  reads the key for one and several objects and refuses malformed keys;
-  `router.test.ts` round-trips it through the address;
-  `presence.canvas.test.ts` names the selection while the canvas has the
-  focus and the block once nothing is selected, asks the canvas to show only
-  the objects it still lists, and shows the block when none is left;
-  `CanvasBlock.test.ts` reports the selection and centres, zooms out to fit
-  (never in), selects, and focuses on a reveal request.
+- `FR-CANVAS-193`, `FR-CANVAS-194`, `FR-CANVAS-240`, `FR-CANVAS-241` —
+  `router.test.ts`, `blockPath.test.ts`, `presence.canvas.test.ts`, and
+  `CanvasBlock.test.ts` verify single-block-UUID canvas routes, ancestor
+  resolution for direct canvas objects and nested canvas checklist entries /
+  table rows / columns, non-maximized viewport centering (including routed
+  arrow bounds and zoom-out-to-fit without zooming in), group selection on
+  direct object reveal, and nested embed scroll/flash/focus without clobbering
+  the URL's block UUID. Running app: opening or reloading
+  `#/p/<page-id>/<canvas-object-id>` or `#/p/<page-id>/<canvas-entry-id>`
+  scrolls the page to the canvas and centers the non-maximized canvas viewport
+  on that block.
 - `FR-CANVAS-197` — running app: a viewed text block sits 14 pixels in from
   the frame's sides and 10 from its top and wraps around the change button;
   a checklist's and a list's entries are set in the same way

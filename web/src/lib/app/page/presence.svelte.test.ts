@@ -21,14 +21,14 @@ import {
 import { routingState } from '@/lib/app/core/routing.svelte'
 
 /*
- * Requirements: a contents entry names its heading in the page's section
- * anchor even when choosing it took focus out of the page text
- * (FR-SECTION-102), and opening it scrolls to that heading without moving
- * focus there (FR-SECTION-099).
+ * Requirements: a contents entry names its owning block UUID in the page's
+ * route even when choosing it took focus out of the page text
+ * (FR-SECTION-102, FR-NAV-016), and opening it scrolls directly to that
+ * heading without moving focus there (FR-SECTION-099).
  */
 
 const blockId = '0190a000-0000-7000-8000-000000000501'
-const tocKey = `toc:${blockId}:1`
+const missingBlockId = '0190a000-0000-7000-8000-000000000599'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -49,11 +49,12 @@ afterEach(() => {
 })
 
 describe('restoreFocusKey for a contents entry', () => {
-  // FR-SECTION-099, FR-SECTION-102
-  it('keeps the entry in the section anchor when the page text loses focus to it', () => {
+  // FR-SECTION-099, FR-SECTION-102, FR-NAV-016
+  it('keeps the owning block UUID in the route when the page text loses focus to a contents entry', () => {
     const editor = document.querySelector<HTMLElement>('[data-flow-editor]')
     const entry = document.querySelector<HTMLElement>('button')
-    if (!editor || !entry) throw new Error('fixture missing')
+    const risksHeading = document.querySelector<HTMLElement>('h3')
+    if (!editor || !entry || !risksHeading) throw new Error('fixture missing')
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
     editor.focus()
     routingState.focusedSectionKey = blockId
@@ -62,22 +63,21 @@ describe('restoreFocusKey for a contents entry', () => {
     // focus change schedules runs only after the entry has been opened.
     entry.focus()
     handleSectionFocusOut(new FocusEvent('focusout'))
-    routingState.focusedSectionKey = tocKey
-    restoreFocusKey(tocKey, 0, false)
+    routingState.focusedSectionKey = blockId
+    restoreFocusKey(blockId, 0, false, risksHeading)
     vi.runAllTimers()
 
-    expect(routingState.focusedSectionKey).toBe(tocKey)
-    expect(scroll.mock.contexts[0]).toHaveTextContent('Risks')
+    expect(routingState.focusedSectionKey).toBe(blockId)
+    expect(scroll.mock.contexts[0]).toBe(risksHeading)
     expect(document.activeElement).toBe(entry)
   })
 
   // FR-SECTION-102
-  it('holds off a clear only briefly for a heading that never appears', () => {
+  it('holds off a clear only briefly for a block that never appears', () => {
     const entry = document.querySelector<HTMLElement>('button')
     if (!entry) throw new Error('fixture missing')
-    const missing = `toc:${blockId}:7`
-    routingState.focusedSectionKey = missing
-    restoreFocusKey(missing, 0, false)
+    routingState.focusedSectionKey = missingBlockId
+    restoreFocusKey(missingBlockId, 0, false)
     // The lookup keeps retrying for a while; past the first quarter second
     // a focus leaving for another control clears the anchor again.
     vi.advanceTimersByTime(300)

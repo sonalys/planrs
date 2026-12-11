@@ -42,8 +42,10 @@
     followViewport,
     joinLinkedPageTitle,
     leastUsedInk,
+    pathBounds,
     type Point,
     readCanvasStyle,
+    type Rect,
     recenter,
     rectFromPoints,
     resolveCachedArrowRoutes,
@@ -193,11 +195,19 @@
     onpastelink?: (href: string, at: Point) => void
     /**
      * FR-CANVAS-173: objects made elsewhere for this canvas to select, once
-     * they are drawn; each `key` is taken once. FR-CANVAS-194: `reveal`
-     * centres the view on them, zooming out until they fit, and focuses the
-     * canvas; it leaves out objects that are not drawn once loading is done.
+     * they are drawn; each `key` is taken once. FR-CANVAS-194, FR-CANVAS-241:
+     * `reveal` centres the non-maximized canvas viewport on them, zooming out
+     * until they fit; `select: false` and `focusSurface: false` centre the
+     * hosting object for a nested checklist/table deep link without replacing
+     * selection or stealing focus.
      */
-    selectRequest?: { ids: CanvasObjectId[]; key: number; reveal?: boolean } | null
+    selectRequest?: {
+      ids: CanvasObjectId[]
+      key: number
+      reveal?: boolean
+      select?: boolean
+      focusSurface?: boolean
+    } | null
     /** FR-CANVAS-233: live page undo/redo availability and actions. */
     canUndo?: boolean
     canRedo?: boolean
@@ -302,7 +312,8 @@
     return () => query.removeEventListener?.('change', update)
   })
 
-  // FR-CANVAS-173: select what the app made for this canvas once it is drawn.
+  // FR-CANVAS-173, FR-CANVAS-241: select or reveal what the app requested once
+  // it is drawn and the canvas surface has measured dimensions.
   $effect(() => {
     const request = selectRequest
     if (!request || takenSelections.get(sectionId) === request.key) return
@@ -317,12 +328,16 @@
       tool = 'select'
       menu = null
       const picked = request.ids.filter((id) => drawn.has(id))
-      selection = withGroups(objects, picked)
-      if (picked.length > 0) entered = true
-      if (request.reveal) {
-        revealSelection()
+      if (request.reveal && request.select === false) {
+        revealTargetObjects(picked, request.focusSurface ?? false)
         return
       }
+      selection = withGroups(objects, picked)
+      if (request.reveal) {
+        revealSelection(request.focusSurface ?? true)
+        return
+      }
+      if (picked.length > 0) entered = true
       // FR-CANVAS-213: when a writer inserts a new empty Link block object,
       // focus its URL input immediately so typing enters the address instead
       // of triggering canvas tool shortcuts.
@@ -338,18 +353,49 @@
     })
   })
 
-  function revealSelection(): void {
-    const ids = [...selection]
-    reportedSelection = ids.join(',')
-    onselection?.(ids)
-    const bounds = boundsOf(selectedShapes.length > 0 ? selectedShapes : selected)
+  function boundsForReveal(targets: readonly CanvasObject[]): Rect | null {
+    const rects = targets.map((target) =>
+      target.shape === 'arrow'
+        ? (pathBounds(paths.get(target.id) ?? []) ?? target)
+        : target,
+    )
+    return boundsOf(rects)
+  }
+
+  function centerViewportOn(targets: readonly CanvasObject[]): void {
+    const bounds = boundsForReveal(targets)
     const toolbar = root?.querySelector<HTMLElement>('.canvas-toolbar')
     const covered = toolbar ? toolbar.offsetTop + toolbar.offsetHeight : 0
     if (bounds) {
       moveView(revealViewport(viewport, bounds, viewSize, 32, covered))
     }
-    if (ids.length > 0) entered = true
-    surface?.focus({ preventScroll: true })
+  }
+
+  function revealTargetObjects(
+    ids: readonly CanvasObjectId[],
+    focusSurface: boolean,
+  ): void {
+    const targets = shown.filter((object) => ids.includes(object.id))
+    centerViewportOn(targets)
+    if (focusSurface) {
+      if (ids.length > 0) entered = true
+      surface?.focus({ preventScroll: true })
+    } else if (ids.length > 0 && root?.contains(document.activeElement)) {
+      entered = true
+    }
+  }
+
+  function revealSelection(focusSurface = true): void {
+    const ids = [...selection]
+    reportedSelection = ids.join(',')
+    onselection?.(ids)
+    centerViewportOn(selectedShapes.length > 0 ? selectedShapes : selected)
+    if (focusSurface) {
+      if (ids.length > 0) entered = true
+      surface?.focus({ preventScroll: true })
+    } else if (ids.length > 0 && root?.contains(document.activeElement)) {
+      entered = true
+    }
   }
 
   $effect.pre(() => {

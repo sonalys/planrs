@@ -24,30 +24,20 @@ import {
   focusKeyFromTarget,
   routeFocusKeyFromSelection,
   routeFocusKeyFromTarget,
+  scrollIntoContainer,
   scrollToTarget,
   shouldClearSectionFocus,
-  tableCellPositionFromTarget,
 } from '@/lib/navigation/focusNavigation'
 import type { CanvasObjectId } from '@/lib/models/ids'
 import {
-  canvasFocusKey,
-  parseCanvasFocusKey,
-} from '@/lib/navigation/canvasFocusKey'
-import {
-  pageHeadingForFocusKey,
-  TOC_FOCUS_PREFIX,
-} from '@/lib/navigation/pageHeadings'
+  owningCanvasSectionId,
+  type ResolvedPageBlock,
+  resolvePageBlock,
+} from '@/lib/navigation/blockPath'
 import { applySelectAllScope } from '@/lib/editor/selectAll'
-import {
-  parseTableCellFocusKey,
-  tableCellFocusKey,
-} from '@/lib/table/tableCells'
-import {
-  canvasObjectIds,
-  revealCanvasObjects,
-} from '@/lib/app/canvas/canvas.svelte'
+import { revealCanvasObjects } from '@/lib/app/canvas/canvas.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
-import { findPageSection, pageSectionsState } from './pageSections.svelte'
+import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 
 class PresenceState {
@@ -377,24 +367,27 @@ export function clearFlowAwareness(automationId?: string): void {
 }
 
 let suppressFocusClearUntil = 0
+let restoreToken = 0
 
-/** FR-CANVAS-193: what each canvas block of the open page has selected. */
+/** FR-CANVAS-240: what each canvas block of the open page has selected. */
 const canvasSelections = new Map<string, CanvasObjectId[]>()
 
 /**
- * FR-CANVAS-193: the route key for a key naming a canvas block names the
- * objects selected on it, so focusing the canvas keeps them in the URL.
+ * FR-CANVAS-240: when focus lands on a canvas block itself, name its primary
+ * selected object UUID in the route (or the canvas block UUID when nothing is
+ * selected).
  */
 function canvasRouteKey(key: string | null): string | null {
   if (key === null) return null
   const ids = canvasSelections.get(key)
-  return ids ? canvasFocusKey(key, ids) : key
+  return ids?.[0] ?? key
 }
 
 /**
- * FR-CANVAS-193: a canvas block reports its selection. While the URL names
- * this canvas, or the canvas has the focus, the anchor names the selected
- * objects, or the block once nothing is selected.
+ * FR-CANVAS-240: a canvas block reports its selection. While the URL names
+ * this canvas (or a block inside it), or the canvas has the focus, the route
+ * names the primary selected object UUID, or the canvas block UUID once
+ * nothing is selected.
  */
 export function reportCanvasRouteSelection(
   sectionId: string,
@@ -403,125 +396,37 @@ export function reportCanvasRouteSelection(
   if (ids.length > 0) canvasSelections.set(sectionId, [...ids])
   else canvasSelections.delete(sectionId)
   const current = routingState.focusedSectionKey
+  const currentResolved = current
+    ? resolvePageBlock(
+        pageSectionsState.pageSections,
+        pageDocumentState.snapshot.inside,
+        current,
+      )
+    : null
   const active = document.activeElement
   const owns =
     current === sectionId ||
-    parseCanvasFocusKey(current)?.sectionId === sectionId ||
+    owningCanvasSectionId(currentResolved) === sectionId ||
     (active instanceof Element &&
       active.closest(`[data-page-section="${CSS.escape(sectionId)}"]`) !==
         null)
   if (!owns) return
-  routingState.focusedSectionKey = canvasFocusKey(sectionId, ids)
+  if (
+    ids.length === 0 &&
+    currentResolved &&
+    (currentResolved.kind === 'canvas-checklist-entry' ||
+      currentResolved.kind === 'canvas-table-row' ||
+      currentResolved.kind === 'canvas-table-column')
+  ) {
+    return
+  }
+  routingState.focusedSectionKey = ids[0] ?? sectionId
 }
 
-/**
- * FR-CANVAS-194: show the objects a canvas key names. Objects the canvas no
- * longer holds are left out; with none left the key falls back to the block.
- */
-function restoreCanvasFocus(
-  key: string,
-  canvas: { sectionId: string; ids: CanvasObjectId[] },
-  attempt: number,
-  focusEditor: boolean,
-): void {
-  const section = findPageSection(canvas.sectionId)
-  const element = document.querySelector<HTMLElement>(
-    `[data-page-section="${CSS.escape(canvas.sectionId)}"]`,
-  )
-  if (!section || !element) {
-    if (attempt < 40) {
-      setTimeout(() => restoreFocusKey(key, attempt + 1, focusEditor), 50)
-    }
-    return
+function focusElementAtEnd(element: HTMLElement): void {
+  if (document.activeElement !== element) {
+    element.focus({ preventScroll: true })
   }
-  const listed = new Set<string>(canvasObjectIds(canvas.sectionId))
-  const ids = canvas.ids.filter((id) => listed.has(id))
-  if (section.type !== 'canvas' || ids.length === 0) {
-    routingState.focusedSectionKey = canvas.sectionId
-    restoreFocusKey(canvas.sectionId, 0, focusEditor)
-    return
-  }
-  scrollToTarget(element)
-  flashTarget(element)
-  // The canvas selects them, centres its view and takes the focus once
-  // they are drawn.
-  revealCanvasObjects(canvas.sectionId, ids)
-}
-
-/**
- * Resolve the table cell behind a focus target. The identity is built from
- * the row and column UUIDs, never their current order, so deep links and
- * awareness markers follow the logical cell when the table is reordered.
- */
-
-/**
- * Cell focus is reported separately from text selections. While a cell's
- * editor has focus, the normal caret/selection awareness represents it
- * instead.
- */
-
-export function restoreFocusKey(
-  key: string | null,
-  attempt = 0,
-  focusEditor = true,
-): void {
-  if (!key || routingState.focusedSectionKey !== key) return
-  const flowSection = document.querySelector<HTMLElement>(
-    `[data-page-section="${CSS.escape(key)}"]`,
-  )
-  const flowEditor = flowSection?.closest<HTMLElement>('[data-flow-editor]')
-  if (flowSection && flowEditor) {
-    scrollToTarget(flowSection)
-    flashTarget(flowSection)
-    if (focusEditor) {
-      flowEditor.dispatchEvent(
-        new CustomEvent('planrs-focus-section', {
-          bubbles: true,
-          detail: { id: key },
-        }),
-      )
-    }
-    return
-  }
-  const canvas = parseCanvasFocusKey(key)
-  if (canvas) {
-    restoreCanvasFocus(key, canvas, attempt, focusEditor)
-    return
-  }
-  if (key.startsWith(TOC_FOCUS_PREFIX)) {
-    // FR-SECTION-102: choosing the entry took focus out of the page text, and
-    // that focus change may still clear the section anchor; keep this one.
-    // Only the first try: a heading that never appears must not hold off
-    // later clears.
-    if (attempt === 0) suppressFocusClearUntil = Date.now() + 250
-    // FR-SECTION-099: a contents entry scrolls to its heading and leaves the
-    // caret where it was.
-    const target = pageHeadingForFocusKey(key)
-    if (!target) {
-      if (attempt < 40) {
-        setTimeout(() => restoreFocusKey(key, attempt + 1), 50)
-      }
-      return
-    }
-    scrollToTarget(target)
-    flashTarget(target.closest<HTMLElement>('[data-focus-key]') ?? target)
-    return
-  }
-  const element = focusElementForKey(key)
-  if (!element) {
-    if (attempt < 40) {
-      setTimeout(() => restoreFocusKey(key, attempt + 1), 50)
-    }
-    return
-  }
-  scrollToTarget(element)
-  flashTarget(
-    parseTableCellFocusKey(key)
-      ? element
-      : (element.closest<HTMLElement>('[data-focus-key]') ?? element),
-  )
-  if (!focusEditor || document.activeElement === element) return
-  element.focus()
   suppressFocusClearUntil = Date.now() + 250
   if (element instanceof HTMLInputElement) {
     const end = element.value.length
@@ -534,6 +439,310 @@ export function restoreFocusKey(
     selection?.removeAllRanges()
     selection?.addRange(range)
   }
+}
+
+function nestedTargetSelector(
+  resolved: Extract<
+    ResolvedPageBlock,
+    | { kind: 'checklist-entry' }
+    | { kind: 'table-row' }
+    | { kind: 'table-column' }
+    | { kind: 'canvas-checklist-entry' }
+    | { kind: 'canvas-table-row' }
+    | { kind: 'canvas-table-column' }
+  >,
+): string {
+  switch (resolved.kind) {
+    case 'checklist-entry':
+    case 'canvas-checklist-entry':
+      return `[data-focus-key="checklist:${CSS.escape(resolved.entryId)}"]`
+    case 'table-row':
+    case 'canvas-table-row':
+      return `[data-table-row-ref="${CSS.escape(resolved.rowId)}"]`
+    case 'table-column':
+    case 'canvas-table-column':
+      return `[data-table-column="${CSS.escape(resolved.columnId)}"], [data-column-id="${CSS.escape(resolved.columnId)}"]`
+  }
+}
+
+function focusNestedTarget(
+  target: HTMLElement,
+  kind: ResolvedPageBlock['kind'],
+): void {
+  if (kind === 'checklist-entry' || kind === 'canvas-checklist-entry') {
+    const editor =
+      target.querySelector<HTMLElement>('.rich-text-content') ?? target
+    focusElementAtEnd(editor)
+    return
+  }
+  if (kind === 'table-row' || kind === 'canvas-table-row') {
+    const cell = target.querySelector<HTMLElement>('[data-table-cell]') ?? target
+    focusElementAtEnd(cell)
+    return
+  }
+  focusElementAtEnd(target)
+}
+
+function afterScroll(
+  scrollResult: unknown,
+  token: number,
+  key: string,
+  run: () => void,
+): void {
+  const guarded = () => {
+    if (token !== restoreToken || routingState.focusedSectionKey !== key) return
+    run()
+  }
+  if (scrollResult instanceof Promise) {
+    void scrollResult.then(guarded)
+  } else {
+    guarded()
+  }
+}
+
+function scheduleRestore(token: number, run: () => void): void {
+  setTimeout(() => {
+    if (token !== restoreToken) return
+    run()
+  }, 50)
+}
+
+function restoreResolvedBlock(
+  key: string,
+  token: number,
+  attempt: number,
+  focusEditor: boolean,
+  targetElement: HTMLElement | null,
+  revealSent: boolean,
+): void {
+  if (token !== restoreToken || routingState.focusedSectionKey !== key) return
+
+  // FR-SECTION-099, FR-SECTION-102: a ToC jump knows the exact heading element
+  // and scrolls directly to it without moving keyboard focus or caret.
+  if (targetElement?.isConnected) {
+    if (attempt === 0) suppressFocusClearUntil = Date.now() + 250
+    const scrolled = scrollToTarget(targetElement)
+    afterScroll(scrolled, token, key, () => {
+      flashTarget(
+        targetElement.closest<HTMLElement>('[data-focus-key]') ?? targetElement,
+      )
+    })
+    return
+  }
+
+  const resolved = resolvePageBlock(
+    pageSectionsState.pageSections,
+    pageDocumentState.snapshot.inside,
+    key,
+  )
+
+  if (!resolved) {
+    if (pageSectionsState.pageSections.length > 0) {
+      // Unknown or deleted block UUID: canonicalize back to `#/p/<page-id>`.
+      routingState.focusedSectionKey = null
+      return
+    }
+    // Minimal DOM-only test fixtures without populated `pageSections`: fall
+    // through to DOM lookup below before retrying.
+  }
+
+  // FR-CANVAS-241: a direct canvas object UUID scrolls the page to its canvas,
+  // centers the non-maximized canvas viewport on that object, and selects it.
+  if (resolved?.kind === 'canvas-object') {
+    const canvasEl = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(resolved.sectionId)}"]`,
+    )
+    if (!canvasEl) {
+      if (attempt < 40) {
+        scheduleRestore(token, () =>
+          restoreResolvedBlock(
+            key,
+            token,
+            attempt + 1,
+            focusEditor,
+            targetElement,
+            revealSent,
+          ),
+        )
+      }
+      return
+    }
+    const scrolled = scrollToTarget(canvasEl, { settle: true })
+    afterScroll(scrolled, token, key, () => {
+      flashTarget(canvasEl)
+    })
+    revealCanvasObjects(resolved.sectionId, [resolved.objectId], {
+      focusSurface: focusEditor,
+    })
+    return
+  }
+
+  // FR-CANVAS-241: a nested block inside a canvas-hosted checklist or table
+  // scrolls the page to the canvas, centers the non-maximized canvas viewport
+  // on the hosting object without overwriting `<block-id>`, then scrolls and
+  // focuses the nested entry, row, or column inside the embed.
+  if (
+    resolved &&
+    (resolved.kind === 'canvas-checklist-entry' ||
+      resolved.kind === 'canvas-table-row' ||
+      resolved.kind === 'canvas-table-column')
+  ) {
+    const canvasEl = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(resolved.sectionId)}"]`,
+    )
+    if (!canvasEl) {
+      if (attempt < 40) {
+        scheduleRestore(token, () =>
+          restoreResolvedBlock(
+            key,
+            token,
+            attempt + 1,
+            focusEditor,
+            targetElement,
+            revealSent,
+          ),
+        )
+      }
+      return
+    }
+    let nextRevealSent = revealSent
+    if (!nextRevealSent) {
+      scrollToTarget(canvasEl, { settle: true })
+      revealCanvasObjects(resolved.sectionId, [resolved.objectId], {
+        select: false,
+        focusSurface: false,
+      })
+      nextRevealSent = true
+    }
+    const objectEl = canvasEl.querySelector<HTMLElement>(
+      `[data-canvas-object="${CSS.escape(resolved.objectId)}"]`,
+    )
+    const innerEl = objectEl?.querySelector<HTMLElement>(
+      nestedTargetSelector(resolved),
+    )
+    if (!innerEl) {
+      if (attempt < 40) {
+        scheduleRestore(token, () =>
+          restoreResolvedBlock(
+            key,
+            token,
+            attempt + 1,
+            focusEditor,
+            targetElement,
+            nextRevealSent,
+          ),
+        )
+      }
+      return
+    }
+    const embedContainer = innerEl.closest<HTMLElement>('[data-canvas-embed]')
+    const scrolled = embedContainer
+      ? scrollIntoContainer(embedContainer, innerEl)
+      : undefined
+    afterScroll(scrolled, token, key, () => {
+      flashTarget(innerEl)
+      if (focusEditor) focusNestedTarget(innerEl, resolved.kind)
+    })
+    return
+  }
+
+  // FR-NAV-016: a nested entry, row, or column inside a top-level checklist or
+  // table scrolls directly to that inner block, flashes it, and focuses it.
+  if (
+    resolved &&
+    (resolved.kind === 'checklist-entry' ||
+      resolved.kind === 'table-row' ||
+      resolved.kind === 'table-column')
+  ) {
+    const sectionEl = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(resolved.sectionId)}"]`,
+    )
+    const innerEl = sectionEl?.querySelector<HTMLElement>(
+      nestedTargetSelector(resolved),
+    )
+    if (!innerEl) {
+      if (attempt < 40) {
+        scheduleRestore(token, () =>
+          restoreResolvedBlock(
+            key,
+            token,
+            attempt + 1,
+            focusEditor,
+            targetElement,
+            revealSent,
+          ),
+        )
+      } else if (sectionEl) {
+        const scrolled = scrollToTarget(sectionEl, { settle: true })
+        afterScroll(scrolled, token, key, () => {
+          flashTarget(sectionEl)
+        })
+      }
+      return
+    }
+    const scrolled = scrollToTarget(innerEl, { settle: true })
+    afterScroll(scrolled, token, key, () => {
+      flashTarget(innerEl)
+      if (focusEditor) focusNestedTarget(innerEl, resolved.kind)
+    })
+    return
+  }
+
+  // Top-level page section (or bare DOM fixture / fallback descendant).
+  const sectionKey = resolved?.kind === 'section' ? resolved.sectionId : key
+  if (!focusEditor && attempt === 0) suppressFocusClearUntil = Date.now() + 250
+  const flowSection = document.querySelector<HTMLElement>(
+    `[data-page-section="${CSS.escape(sectionKey)}"]`,
+  )
+  const flowEditor = flowSection?.closest<HTMLElement>('[data-flow-editor]')
+  if (flowSection && flowEditor) {
+    const scrolled = scrollToTarget(flowSection, { settle: true })
+    afterScroll(scrolled, token, key, () => {
+      flashTarget(flowSection)
+      if (focusEditor) {
+        flowEditor.dispatchEvent(
+          new CustomEvent('planrs-focus-section', {
+            bubbles: true,
+            detail: { id: sectionKey },
+          }),
+        )
+      }
+    })
+    return
+  }
+  const element = focusElementForKey(sectionKey)
+  if (!element) {
+    if (attempt < 40) {
+      scheduleRestore(token, () =>
+        restoreResolvedBlock(
+          key,
+          token,
+          attempt + 1,
+          focusEditor,
+          targetElement,
+          revealSent,
+        ),
+      )
+    }
+    return
+  }
+  const scrolled = scrollToTarget(element, { settle: true })
+  afterScroll(scrolled, token, key, () => {
+    flashTarget(element.closest<HTMLElement>('[data-focus-key]') ?? element)
+    if (!focusEditor) return
+    focusElementAtEnd(element)
+  })
+}
+
+export function restoreFocusKey(
+  key: string | null,
+  attempt = 0,
+  focusEditor = true,
+  targetElement: HTMLElement | null = null,
+): void {
+  if (!key || routingState.focusedSectionKey !== key) return
+  const token = attempt === 0 ? ++restoreToken : restoreToken
+  restoreResolvedBlock(key, token, attempt, focusEditor, targetElement, false)
 }
 
 function publishCollabFocus(key: string | null): void {
@@ -605,18 +814,22 @@ export function refreshCollabSelection(): void {
 export function publishActiveTextAwareness(): void {
   const active = document.activeElement
   let key = focusKeyFromTarget(active)
+  let rawRouteKey = routeFocusKeyFromTarget(active)
   if (
     key === null &&
     active instanceof Element &&
     active.closest('[data-flow-editor]')
   ) {
     key = focusKeyFromSelection()
+    rawRouteKey = routeFocusKeyFromSelection()
   }
-  if (key !== null) {
-    routingState.focusedSectionKey = canvasRouteKey(
-      routeFocusKeyFromTarget(active) ?? key,
-    )
+  if (key === 'title') {
+    routingState.focusedSectionKey = null
     publishCollabFocus(key)
+  } else if (key !== null || rawRouteKey !== null) {
+    const routeKey = canvasRouteKey(rawRouteKey ?? key)
+    if (routeKey !== null) routingState.focusedSectionKey = routeKey
+    if (key !== null) publishCollabFocus(key)
   }
   publishCollabCellFocus(cellFocusKeyFromTarget(active))
   refreshCollabSelection()
@@ -624,22 +837,20 @@ export function publishActiveTextAwareness(): void {
 
 export function handleSectionFocusIn(event: FocusEvent): void {
   let key = focusKeyFromTarget(event.target)
+  let rawRouteKey = routeFocusKeyFromTarget(event.target)
   if (
     key === null &&
     event.target instanceof Element &&
     event.target.closest('[data-flow-editor]')
   ) {
     key = focusKeyFromSelection()
+    rawRouteKey = routeFocusKeyFromSelection()
   }
-  const routeKey = canvasRouteKey(routeFocusKeyFromTarget(event.target) ?? key)
-  const cellPosition = tableCellPositionFromTarget(event.target, true)
-  if (cellPosition) {
-    routingState.focusedSectionKey = tableCellFocusKey(
-      cellPosition.rowRef,
-      cellPosition.columnId,
-    )
-  } else if (routeKey !== null) {
-    routingState.focusedSectionKey = routeKey
+  if (key === 'title') {
+    routingState.focusedSectionKey = null
+  } else {
+    const routeKey = canvasRouteKey(rawRouteKey ?? key)
+    if (routeKey !== null) routingState.focusedSectionKey = routeKey
   }
   if (key !== null) publishCollabFocus(key)
   publishCollabCellFocus(cellFocusKeyFromTarget(event.target))
@@ -653,7 +864,9 @@ export function syncFlowSectionFocus(): void {
   }
   const key = focusKeyFromSelection()
   if (!key) return
-  const routeKey = canvasRouteKey(routeFocusKeyFromSelection() ?? key)
+  const routeKey = canvasRouteKey(
+    routeFocusKeyFromSelection() ?? (key === 'title' ? null : key),
+  )
   if (routeKey === routingState.focusedSectionKey) return
   routingState.focusedSectionKey = routeKey
   publishCollabFocus(key)

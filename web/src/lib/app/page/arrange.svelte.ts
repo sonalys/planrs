@@ -3,6 +3,8 @@ import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import { dialogsState, emojiDrawer } from '@/lib/app/core/dialogs.svelte'
 import { layoutState } from '@/lib/app/core/layout.svelte'
+import { resolvePageBlock } from '@/lib/navigation/blockPath'
+import { pageDocumentState } from './pageDocument.svelte'
 import {
   finishPropertyEdit,
   pagePropertiesState,
@@ -75,11 +77,13 @@ export function togglePageReorderMode(): void {
   if (pagePropertiesState.editingProperty) finishPropertyEdit()
   closeViewSourceEditor(false)
   arrangeState.pageReorderMode = true
+  const activeSectionId = resolvePageBlock(
+    pageSectionsState.pageSections,
+    pageDocumentState.snapshot.inside,
+    routingState.focusedSectionKey,
+  )?.sectionId
   arrangeState.arrangeActiveSection =
-    routingState.focusedSectionKey &&
-    isPageSectionKey(routingState.focusedSectionKey)
-      ? routingState.focusedSectionKey
-      : (pageSectionsState.pageSections[0]?.id ?? null)
+    activeSectionId ?? (pageSectionsState.pageSections[0]?.id ?? null)
   arrangeState.arrangeSelection = arrangeState.arrangeActiveSection
     ? [arrangeState.arrangeActiveSection]
     : []

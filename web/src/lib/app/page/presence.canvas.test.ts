@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { canvasObjectId, newSectionId } from '@/lib/models/ids'
+import {
+  canvasObjectId,
+  newColumnId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { canvasFocusKey } from '@/lib/navigation/canvasFocusKey'
 import { canvasState } from '@/lib/app/canvas/canvas.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import {
@@ -10,18 +15,26 @@ import {
   reportCanvasRouteSelection,
   restoreFocusKey,
 } from './presence'
-import { routingState } from '@/lib/app/core/routing.svelte'
 
 /*
- * Requirements: the address names the objects selected on a canvas
- * (FR-CANVAS-193), and opening such an address selects the ones the canvas
- * still holds, or shows the block when none is left (FR-CANVAS-194).
+ * Requirements: a single block UUID names the active canvas object or nested
+ * canvas checklist entry / table row in the route (FR-CANVAS-240, FR-NAV-016),
+ * and opening such a route resolves the owning canvas from the page CRDT,
+ * centers the non-maximized canvas viewport on the target object, and focuses
+ * either the canvas object or the nested entry/row without clobbering the URL
+ * (FR-CANVAS-241, DR-0097).
  */
 
 const first = canvasObjectId('0190a000-0000-7000-8000-00000000e001')
 const second = canvasObjectId('0190a000-0000-7000-8000-00000000e002')
+const checklistObj = canvasObjectId('0190a000-0000-7000-8000-00000000e004')
+const tableObj = canvasObjectId('0190a000-0000-7000-8000-00000000e005')
+const entryId = newSectionId()
+const rowId = newRowId()
+const colId = newColumnId()
 const gone = canvasObjectId('0190a000-0000-7000-8000-00000000e003')
 const board = newSectionId()
+const viewBlock = newSectionId()
 
 let editor: HTMLElement
 let block: HTMLElement
@@ -29,10 +42,15 @@ let surface: HTMLElement
 
 beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn()
+  Element.prototype.scrollTo = vi.fn()
   const sections: PageSectionEntry[] = [
     {
       id: board as PageSectionEntry['id'],
       type: 'canvas',
+    },
+    {
+      id: viewBlock as PageSectionEntry['id'],
+      type: 'view',
     },
   ]
   pageDocumentState.snapshot = {
@@ -44,6 +62,25 @@ beforeEach(() => {
       [board]: [
         { id: first, type: 'canvas_object', parent: board },
         { id: second, type: 'canvas_object', parent: board },
+        {
+          id: checklistObj,
+          type: 'checklist',
+          parent: board,
+          block: { type: 'checklist' },
+        },
+        {
+          id: tableObj,
+          type: 'table',
+          parent: board,
+          block: { type: 'table' },
+        },
+      ],
+      [checklistObj]: [
+        { id: entryId, type: 'entry', parent: checklistObj, label: 'Ship it' },
+      ],
+      [tableObj]: [
+        { id: colId, type: 'column', parent: tableObj },
+        { id: rowId, type: 'row', parent: tableObj },
       ],
     },
   }
@@ -76,76 +113,194 @@ afterEach(() => {
   canvasState.selectRequest = null
 })
 
-describe('a link to objects of a canvas', () => {
-  // FR-CANVAS-194
-  it('asks the canvas to show and select the objects it still lists', () => {
-    const key = canvasFocusKey(board, [second, gone, first])
-    routingState.focusedSectionKey = key
-    restoreFocusKey(key)
+describe('a single-block link into a canvas (FR-CANVAS-241)', () => {
+  // FR-CANVAS-241
+  it('resolves a canvas object UUID back to its canvas and asks the canvas to center and select it', () => {
+    routingState.focusedSectionKey = second
+    restoreFocusKey(second)
     expect(canvasState.selectRequest).toMatchObject({
       sectionId: board,
-      ids: [second, first],
+      ids: [second],
       reveal: true,
+      focusSurface: true,
     })
-    expect(routingState.focusedSectionKey).toBe(key)
+    expect(routingState.focusedSectionKey).toBe(second)
   })
 
-  // FR-CANVAS-194
-  it('shows the block itself when none of the objects is left', () => {
-    const focused = vi.fn()
-    editor.addEventListener('planrs-focus-section', (event) =>
-      focused((event as CustomEvent<{ id: string }>).detail.id),
-    )
-    const key = canvasFocusKey(board, [gone])
-    routingState.focusedSectionKey = key
-    restoreFocusKey(key)
+  // FR-CANVAS-241
+  it('resolves a nested canvas checklist entry UUID, centers the canvas viewport on the checklist object, and focuses the entry', () => {
+    const objectEl = document.createElement('div')
+    objectEl.dataset.canvasObject = checklistObj
+    const embed = document.createElement('section')
+    embed.dataset.canvasEmbed = 'checklist'
+    embed.dataset.pageSection = checklistObj
+    const row = document.createElement('div')
+    row.dataset.focusKey = `checklist:${entryId}`
+    const label = document.createElement('div')
+    label.className = 'rich-text-content'
+    label.tabIndex = 0
+    row.append(label)
+    embed.append(row)
+    objectEl.append(embed)
+    surface.append(objectEl)
+
+    routingState.focusedSectionKey = entryId
+    restoreFocusKey(entryId)
+
+    expect(canvasState.selectRequest).toMatchObject({
+      sectionId: board,
+      ids: [checklistObj],
+      reveal: true,
+      select: false,
+      focusSurface: false,
+    })
+    expect(routingState.focusedSectionKey).toBe(entryId)
+    expect(document.activeElement).toBe(label)
+    expect(row.classList.contains('section-target-flash')).toBe(true)
+  })
+
+  // FR-CANVAS-241
+  it('resolves a nested canvas table row UUID, centers the canvas viewport on the table object, and focuses its cell', () => {
+    const objectEl = document.createElement('div')
+    objectEl.dataset.canvasObject = tableObj
+    const embed = document.createElement('section')
+    embed.dataset.canvasEmbed = 'table'
+    embed.dataset.pageSection = tableObj
+    const tr = document.createElement('tr')
+    tr.dataset.tableRowRef = rowId
+    const cell = document.createElement('td')
+    cell.dataset.tableCell = `${rowId}|col`
+    cell.tabIndex = 0
+    tr.append(cell)
+    embed.append(tr)
+    objectEl.append(embed)
+    surface.append(objectEl)
+
+    routingState.focusedSectionKey = rowId
+    restoreFocusKey(rowId)
+
+    expect(canvasState.selectRequest).toMatchObject({
+      sectionId: board,
+      ids: [tableObj],
+      reveal: true,
+      select: false,
+      focusSurface: false,
+    })
+    expect(routingState.focusedSectionKey).toBe(rowId)
+    expect(document.activeElement).toBe(cell)
+    expect(tr.classList.contains('section-target-flash')).toBe(true)
+  })
+
+  // FR-CANVAS-241: read-only table headers emit `data-column-id` without `data-table-column`.
+  it('resolves a read-only canvas table column UUID using data-column-id', () => {
+    const objectEl = document.createElement('div')
+    objectEl.dataset.canvasObject = tableObj
+    const embed = document.createElement('section')
+    embed.dataset.canvasEmbed = 'table'
+    embed.dataset.pageSection = tableObj
+    const th = document.createElement('th')
+    th.dataset.columnId = colId
+    th.tabIndex = 0
+    embed.append(th)
+    objectEl.append(embed)
+    surface.append(objectEl)
+
+    routingState.focusedSectionKey = colId
+    restoreFocusKey(colId)
+
+    expect(canvasState.selectRequest).toMatchObject({
+      sectionId: board,
+      ids: [tableObj],
+      reveal: true,
+      select: false,
+      focusSurface: false,
+    })
+    expect(routingState.focusedSectionKey).toBe(colId)
+    expect(th.classList.contains('section-target-flash')).toBe(true)
+  })
+
+  // FR-NAV-016
+  it('clears focus to page root when a block UUID does not exist on the open page', () => {
+    routingState.focusedSectionKey = gone
+    restoreFocusKey(gone)
     expect(canvasState.selectRequest).toBeNull()
-    expect(routingState.focusedSectionKey).toBe(board)
-    expect(focused).toHaveBeenCalledWith(board)
+    expect(routingState.focusedSectionKey).toBeNull()
   })
 })
 
-describe('the address of a canvas selection', () => {
-  // FR-CANVAS-193
-  it('names the selected objects while the canvas has the focus, and the block once none is', () => {
+describe('the single-block address of a canvas selection (FR-CANVAS-240)', () => {
+  // FR-CANVAS-240
+  it('names a single selected object UUID while the canvas has focus, and the canvas UUID once empty', () => {
     routingState.focusedSectionKey = board
     reportCanvasRouteSelection(board, [first, second])
-    expect(routingState.focusedSectionKey).toBe(
-      canvasFocusKey(board, [first, second]),
-    )
-    // Focusing the canvas keeps the objects in the address.
+    expect(routingState.focusedSectionKey).toBe(first)
+
+    // Focusing the canvas keeps the primary selected object UUID in the address.
     surface.focus()
     handleSectionFocusIn({ target: surface } as unknown as FocusEvent)
-    expect(routingState.focusedSectionKey).toBe(
-      canvasFocusKey(board, [first, second]),
-    )
+    expect(routingState.focusedSectionKey).toBe(first)
+
     reportCanvasRouteSelection(board, [])
     expect(routingState.focusedSectionKey).toBe(board)
   })
 
-  // FR-CANVAS-193
-  it('names objects selected before the focus moved into the canvas', () => {
-    routingState.focusedSectionKey = 'title'
+  // FR-CANVAS-240
+  it('names an object selected before focus moved into the canvas', () => {
+    routingState.focusedSectionKey = null
     reportCanvasRouteSelection(board, [second])
-    expect(routingState.focusedSectionKey).toBe('title')
+    expect(routingState.focusedSectionKey).toBeNull()
     handleSectionFocusIn({ target: surface } as unknown as FocusEvent)
-    expect(routingState.focusedSectionKey).toBe(canvasFocusKey(board, [second]))
+    expect(routingState.focusedSectionKey).toBe(second)
   })
 
-  // FR-CANVAS-193, FR-CANVAS-234: focusing a checklist entry inside an
-  // embedded canvas checklist resolves to the enclosing canvas block rather
-  // than leaking the inner checklist object id or raw `checklist:` entry key.
-  it('resolves focus inside an embedded canvas checklist to the enclosing canvas block', () => {
+  // FR-CANVAS-240, FR-NAV-016: clicking a checklist entry inside an owned
+  // canvas checklist names that entry UUID, and clicking the window drag handle
+  // transitions cleanly to the checklist object UUID.
+  it('tracks an owned canvas checklist entry UUID and transitions to the object UUID when its handle is selected', () => {
+    const objectEl = document.createElement('div')
+    objectEl.dataset.canvasObject = checklistObj
     const embed = document.createElement('section')
     embed.dataset.canvasEmbed = 'checklist'
-    embed.dataset.pageSection = first
+    embed.dataset.pageSection = checklistObj
     const row = document.createElement('div')
-    row.dataset.focusKey = 'checklist:entry-1'
+    row.dataset.focusKey = `checklist:${entryId}`
     row.tabIndex = 0
     embed.append(row)
-    surface.append(embed)
+    objectEl.append(embed)
+    surface.append(objectEl)
 
     handleSectionFocusIn({ target: row } as unknown as FocusEvent)
-    expect(routingState.focusedSectionKey).toBe(board)
+    expect(routingState.focusedSectionKey).toBe(entryId)
+
+    // An empty selection report while editing the entry does not clobber it.
+    reportCanvasRouteSelection(board, [])
+    expect(routingState.focusedSectionKey).toBe(entryId)
+
+    // Selecting the checklist window drag handle updates the route to the object UUID.
+    reportCanvasRouteSelection(board, [checklistObj])
+    expect(routingState.focusedSectionKey).toBe(checklistObj)
+  })
+
+  // FR-NAV-016: content inside a view block (e.g. a ViewCanvas showing another
+  // page's canvas checklist) anchors to the open page's own view block UUID.
+  it('anchors focus inside a foreign-page canvas view to the open page view block UUID', () => {
+    const foreignEntry = newSectionId()
+    const viewEl = document.createElement('section')
+    viewEl.dataset.pageSection = viewBlock
+    viewEl.dataset.viewLink = viewBlock
+    const foreignEmbed = document.createElement('section')
+    foreignEmbed.dataset.canvasEmbed = 'checklist'
+    foreignEmbed.dataset.pageSection = canvasObjectId(
+      '0190a000-0000-7000-8000-00000000f999',
+    )
+    const row = document.createElement('div')
+    row.dataset.focusKey = `checklist:${foreignEntry}`
+    row.tabIndex = 0
+    foreignEmbed.append(row)
+    viewEl.append(foreignEmbed)
+    editor.append(viewEl)
+
+    handleSectionFocusIn({ target: row } as unknown as FocusEvent)
+    expect(routingState.focusedSectionKey).toBe(viewBlock)
   })
 })

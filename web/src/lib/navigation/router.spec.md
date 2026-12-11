@@ -1,6 +1,6 @@
 # Router Specification
 
-Status: implemented (2026-12-10)
+Status: implemented (2026-12-11)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -8,10 +8,10 @@ Scope: the hash route shape, the focused place the URL names while the user
 works in a page, the browser tab title, and where the top bar sits. Breadcrumb and folder navigation behavior is still a gap (see
 the gap register); this spec covers the route itself.
 
-Implemented by: `router.ts`, `focusNavigation.ts`, `canvasFocusKey.ts`, and the route-sync effect
+Implemented by: `router.ts`, `blockPath.ts`, `focusNavigation.ts`, and the route-sync effect
 (`syncRouteHash` in `web/src/lib/app/core/routing.svelte.ts`); the top bar's place
 in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
-`web/src/app.css`.
+`web/src/styles/shell.css`.
 
 ## Actors
 
@@ -20,23 +20,26 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
 
 ## Definitions
 
-- **Focus key** — stable identifier for the focused page area: a page section,
-  a checklist entry, a table cell, a selection of objects of a canvas
-  (`canvas:<block>|<object>,<object>…`, `FR-CANVAS-193`, `FR-CANVAS-194`), or
-  the page title.
-- **Section anchor** — the `/s/<focus-key>` suffix of a page route.
-- **Route focus key** — the focus key encoded in the section anchor.
+- **Focus key** — stable block UUID for the focused page area (a top-level page
+  section, a canvas object, a checklist entry, or a table row, including nested
+  blocks inside a canvas-hosted checklist or table; `FR-NAV-016`,
+  `FR-CANVAS-240`, DR-0097). Presence awareness separately tracks finer-grained
+  keys such as `title`, `checklist:<entry>`, and `row|column` cell positions.
+- **Block anchor** — the `/<block-id>` suffix of a canonical page route
+  (`#/p/<page-id>/<block-id>`, superseding the legacy `/s/<focus-key>` segment
+  per `FR-NAV-016` and DR-0097).
+- **Route focus key** — the single block UUID encoded in the block anchor.
 
 ## Route shape
 
-- **FR-NAV-001** When the app opens a page, the system shall encode the folder
+- **FR-NAV-001** *(amended by `FR-NAV-015`, `FR-NAV-016`, DR-0097)* When the app opens a page, the system shall encode the folder
   key, the page id, and the focused place in the hash route, and shall parse
   that route back into the same folder, page, and focused place.
 
-- **FR-NAV-007** When a signed-in member opens a page's automations, one of
+- **FR-NAV-007** *(route prefix amended by `FR-NAV-015`, DR-0097)* When a signed-in member opens a page's automations, one of
   them, or a new one, the system shall name it in the page's route
-  (`…/p/<page>/automations`, `…/automations/<automation>`,
-  `…/automations/new`), add a history entry for each, show what such a route
+  (`#/p/<page>/automations`, `#/p/<page>/automations/<automation>`,
+  `#/p/<page>/automations/new`), add a history entry for each, show what such a route
   names when it is opened, reloaded, or reached with back and forward, and
   show the page's automations for an automation the page does not hold;
   the app opened later starts at the page, not its automations.
@@ -51,11 +54,11 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   subscriptions and transient state before showing the sign-in screen, preserve
   the route in the address, and offer a **Back** action on the sign-in screen
   that returns to that public route.
-- **FR-NAV-010** When a member opens or navigates within a nested `Map List`
+- **FR-NAV-010** *(route prefix amended by `FR-NAV-015`, DR-0097)* When a member opens or navigates within a nested `Map List`
   flow canvas inside an automation editor (existing or new, up to nesting depth
   6), the system shall encode the nested map block chain in the hash route
-  (`…/p/<page>/automations/<automation>/map/<node-id>[/<child-id>…]` and
-  `…/p/<page>/automations/new/map/<node-id>[/<child-id>…]`), push a history
+  (`#/p/<page>/automations/<automation>/map/<node-id>[/<child-id>…]` and
+  `#/p/<page>/automations/new/map/<node-id>[/<child-id>…]`), push a history
   entry on in-app scope navigation, restore that nested scope on direct open,
   reload, and browser Back/Forward without pushing duplicate entries, fall back
   to the deepest valid ancestor scope (or root flow) while canonicalizing the
@@ -98,10 +101,35 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   nested automation flow breadcrumbs shall render in the primary text color
   (`var(--text)`) rather than muted grey, keeping only the structural separators
   visually muted.
+- **FR-NAV-015** *(amends `FR-NAV-001`, `FR-NAV-007`, `FR-NAV-010`, DR-0097)*
+  When the app opens a page, the system shall emit flat canonical hash routes
+  without a `/w/<folder-key>` prefix (`#/p/<page-id>`,
+  `#/p/<page-id>/<block-id>`, and `#/p/<page-id>/automations…`), keeping
+  `#/w/<folder-key>` only when a folder is shown without an open page, and
+  shall resolve the open page's owning folder from the workspace page tree to
+  drive breadcrumbs and sidebar selection.
+- **FR-NAV-016** *(amends `FR-NAV-001`, `FR-NAV-002`, DR-0097)* When focus
+  enters a block owned by the open page (a top-level section, a canvas object,
+  a checklist entry, or a table row or column, including nested blocks inside a
+  canvas-hosted checklist or table), the system shall encode only that single
+  deepest block UUID in `#/p/<page-id>/<block-id>`, omit any block segment
+  while the page title is focused (`#/p/<page-id>`), anchor view-hosted foreign
+  content to the open page's own `view` block or canvas view object UUID, and
+  resolve the ancestor chain inside the open page's CRDT when opening or
+  restoring `#/p/<page-id>/<block-id>` (keeping the target scrolled into view
+  as lazy blocks above it finish expanding, and clearing and canonicalizing
+  unknown block UUIDs back to `#/p/<page-id>`).
+- **FR-NAV-017** *(DR-0097)* When a legacy hash route
+  (`#/w/<folder-key>/p/<page-id>…`, `…/s/<focus-key>`, or `…/f/<focus-key>`,
+  including legacy `canvas:`, `cell:`, `toc:`, or `checklist:` focus keys) is
+  parsed or opened, the system shall map it to the matching page and single
+  block UUID (or page root when no block UUID applies) and canonicalize the
+  address in place via `replaceState` without pushing a duplicate history
+  entry.
 
 ## Focus and the URL
 
-- **FR-NAV-002** When focus enters a checklist entry, the system shall name the
+- **FR-NAV-002** *(amended by `FR-NAV-016`, DR-0097)* When focus enters a checklist entry, the system shall name the
   checklist's page section in the section anchor instead of the individual
   entry.
 - **FR-NAV-003** While focus moves between controls inside the focused page
@@ -131,22 +159,21 @@ Canonical shapes:
 
 ```text
 #/                                  no folder or page
-#/w/<folder-key>                    folder
-#/w/<folder-key>/p/<page-id>        page in a folder
-#/p/<page-id>                       page without a folder key
-.../p/<page-id>/s/<focus-key>       focused page area
-.../p/<page-id>/automations                     the page's automations (FR-NAV-007)
-.../p/<page-id>/automations/new                 a new automation
-.../p/<page-id>/automations/new/map/<n1>[/…]    nested Map List inside a new automation (FR-NAV-010)
-.../p/<page-id>/automations/<id>                one automation
-.../p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List inside an automation (FR-NAV-010)
+#/w/<folder-key>                    folder (no open page)
+#/p/<page-id>                       page (folder resolved from workspace tree; FR-NAV-015)
+#/p/<page-id>/<block-id>            single deepest block UUID on the page (FR-NAV-016)
+#/p/<page-id>/automations                     the page's automations (FR-NAV-007, FR-NAV-015)
+#/p/<page-id>/automations/new                 a new automation
+#/p/<page-id>/automations/new/map/<n1>[/…]    nested Map List inside a new automation (FR-NAV-010)
+#/p/<page-id>/automations/<id>                one automation
+#/p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List inside an automation (FR-NAV-010)
 #/settings/<tab>                                settings tab (user|users|offline|plugins)
 #/settings/plugins/store                                       plugins Store tab (FR-NAV-012)
 #/settings/plugins/store/install/<index-id>/<plugin-id>/<ver>  plugin install screen (FR-NAV-013)
 #/settings/plugins/sources                                     plugins Sources tab (FR-NAV-012)
-#/settings/plugins/installed/<alias>                           installed plugin detail view (FR-NAV-012)
-#/settings/plugins/installed/<alias>/settings                  installed plugin detail with inline settings open (FR-NAV-012)
-#/settings/plugins/installed/<alias>/update                    installed plugin update review screen (FR-NAV-013)
+#/settings/plugins/installed/<id>                              installed plugin detail view (FR-NAV-012)
+#/settings/plugins/installed/<id>/settings                     installed plugin detail with inline settings open (FR-NAV-012)
+#/settings/plugins/installed/<id>/update                       installed plugin update review screen (FR-NAV-013)
 ```
 
 The top bar is a sibling of the page's scroller (`.main`) in the same grid
@@ -159,15 +186,19 @@ be grabbed once the page has scrolled. `.app-shell.page-dragging` (from
 bar's pointer events during a page drag (`FR-NAV-006`).
 
 `syncRouteHash` only writes the hash when it differs from `location.hash`, so a
-focus that already matches the URL does not touch history. Checklist entries
-report their entry key for presence, while `routeFocusKeyFromTarget` maps that
-key to the containing `[data-page-section]` for the URL.
+focus that already matches the URL does not touch history. Presence awareness
+continues to publish granular keys (`title`, `checklist:<entry>`, `row|column`
+cell positions), while `routeFocusKeyFromTarget` resolves the single deepest
+block UUID belonging to the open page (`FR-NAV-016`).
 
-A canvas selection's key is `canvas:<block>|<object>,<object>…`
-(`canvasFocusKey.ts`): `PageCanvas.svelte` sets it as the selection changes,
-the focus handlers in `presence.ts` keep it while the canvas has the
-focus, and `restoreFocusKey` asks the canvas to reveal and select the objects
-it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
+When opening or restoring `#/p/<page-id>/<block-id>`, `resolvePageBlock`
+(`blockPath.ts`) walks the open page's CRDT hierarchy (`blocks` and `inside`)
+to determine whether `<block-id>` is a top-level section, a top-level checklist
+entry or table row/column, a canvas object, or a nested entry/row/column inside
+a canvas-hosted checklist or table. For any canvas-related target,
+`restoreFocusKey` (`presence.ts`) scrolls the page to the owning canvas block
+and asks `CanvasBlock.svelte` (`revealCanvasObjects`) to center the
+non-maximized canvas viewport on the target canvas object (`FR-CANVAS-241`).
 
 ## Acceptance criteria
 
@@ -236,3 +267,20 @@ it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
 - `FR-NAV-014` — `Breadcrumb.test.ts` and running-app verification confirm
   breadcrumb links, folders, and leaf segments inherit primary text color
   (`var(--text)`) while separators stay muted (`var(--muted)`).
+- `FR-NAV-015`, `FR-NAV-016`, `FR-NAV-017` — `router.test.ts` round-trips
+  `#/p/<page-id>`, `#/p/<page-id>/<block-id>`, `#/p/<page-id>/automations…`,
+  and folder-only `#/w/<folder-key>`, rejects malformed non-UUID block
+  segments, and maps legacy `#/w/<folder>/p/<page>…`, `…/s/<focus>`, and
+  `…/f/<focus>` links (including legacy `canvas:`, `cell:`, `toc:`,
+  `checklist:`, and `title` keys) into canonical single-block routes;
+  `blockPath.test.ts` verifies ancestor resolution across top-level sections,
+  checklist entries, table rows/columns, canvas objects, and nested canvas
+  checklist/table children; `focusNavigation.browser.test.ts`,
+  `presence.canvas.test.ts`, `presence.svelte.test.ts`, and
+  `routing.svelte.test.ts` verify deepest own-page block UUID extraction,
+  view-block foreign-ID isolation, folder resolution from `pageFolderMap`,
+  in-place `replaceState` canonicalization, and focus restoration. Running app:
+  opening a page emits `#/p/<page-id>` with folder breadcrumbs intact, focusing
+  blocks/entries/canvas objects emits `#/p/<page-id>/<block-id>`, and opening
+  or reloading a canvas-related block UUID scrolls to the canvas and centers
+  the non-maximized canvas viewport on that object.
