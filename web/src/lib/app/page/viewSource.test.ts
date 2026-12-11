@@ -253,11 +253,30 @@ describe('view target', () => {
 })
 
 describe('view source picker', () => {
-  // FR-SECTION-054, FR-SECTION-078
-  it('opens on the current block and lists the blocks of a chosen page', () => {
+  // FR-SECTION-054, FR-SECTION-078, FR-SECTION-151
+  it('opens on the current block, anchors to the inline remap control, and lists the blocks of a chosen page', () => {
     openViewSourceEditor(viewId)
     const editor = viewSourceState.viewSourceEditor
     if (!editor) throw new Error('picker missing')
+    expect(editor.anchor).toBe(
+      `[data-view-remap="${viewId}"], [data-view-draft="${viewId}"]`,
+    )
+    const host = document.createElement('section')
+    host.setAttribute('data-view-link', viewId)
+    const remapButton = document.createElement('button')
+    remapButton.setAttribute('data-view-remap', viewId)
+    host.append(remapButton)
+    document.body.append(host)
+    try {
+      expect(document.querySelector(editor.anchor)).toBe(remapButton)
+      remapButton.remove()
+      const draftButton = document.createElement('button')
+      draftButton.setAttribute('data-view-draft', viewId)
+      host.append(draftButton)
+      expect(document.querySelector(editor.anchor)).toBe(draftButton)
+    } finally {
+      host.remove()
+    }
     expect(editor.docId).toBe(SOURCE)
     expect(editor.block).toBe(firstChecklist)
     expect(fake.held[SOURCE]).toBe(1)

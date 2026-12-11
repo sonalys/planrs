@@ -230,4 +230,16 @@ describe('ViewSourceEditorPanel', () => {
     expect(hint?.textContent).toContain('copies the viewed items')
     expect(hint?.textContent).toContain('edit them independently')
   })
+
+  // FR-SECTION-151
+  it('claims focus on existing views so Escape dismisses immediately', async () => {
+    const { user, onclose } = setup({ docId: PAGE, block: 'title' })
+    const panel = screen.getByRole('group', { name: 'Link view source' })
+
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    expect(panel).toHaveFocus()
+
+    await user.keyboard('{Escape}')
+    expect(onclose).toHaveBeenCalledTimes(1)
+  })
 })

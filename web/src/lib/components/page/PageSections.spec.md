@@ -240,9 +240,10 @@ that cannot be drawn costs.
   between two blocks of the page, the system shall keep the selection out of
   the chrome of the block below, and on release the caret shall be in the
   page text nearest to the press.
-- **FR-SECTION-020** A view's source control shall be a chain icon in the page
-  gutter, outside the view's content, on a view of every kind of block, and
-  on a view whose block is gone or cannot be read.
+- **FR-SECTION-020** (amended by `FR-SECTION-151`) A view's source control
+  shall be a chain icon on a view of every kind of block, and on a view whose
+  block is gone or cannot be read (previously placed in the page gutter outside
+  the view's content; moved into the inline source banner by `FR-SECTION-151`).
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
   shall leave the widget frame non-editable and shall not move focus or the
   caret to the page editor.
@@ -609,12 +610,19 @@ of headings in a right-hand panel. `FR-SECTION-013` names what it lists.
   that checklist is removed from its page, the view shall show no entries
   and say so in its place (`FR-SECTION-081`). A checklist that names a list
   document of its own keeps showing that list's entries.
-- **FR-SECTION-128** Every live view block shall show a subtle resting source
-  indicator and, when its source page is readable, an **Open source page**
-  action on the view chrome and inside the view source picker; its gutter
-  source control shall remain subtly visible at rest and stay inside the block
-  bounds on narrow screens (`<= 560px`), and non-table views shall not carry
-  `table-block` styling.
+- **FR-SECTION-128** (amended by `FR-SECTION-151`) Every live view block shall
+  show a subtle resting source indicator and, when its source page is readable,
+  an **Open source page** action on the view chrome and inside the view source
+  picker; non-table views shall not carry `table-block` styling. (Gutter source
+  control placement superseded by inline banner placement in `FR-SECTION-151`.)
+- **FR-SECTION-151** (amends `FR-SECTION-020`, `FR-SECTION-128`) Live view
+  blocks shall omit the separate left-gutter chain button; instead, the leading
+  chain icon in the view's inline source banner (`.view-block-source`) shall
+  serve as the **Change view source** button for page writers (`pageCanWrite`)
+  — opening the view source picker anchored directly to that chain button — and
+  as a non-interactive decorative icon for read-only viewers, while the
+  adjacent **Open source page** button shows only the source page title and
+  navigation cue (`↗`) without a duplicate chain icon.
 - **FR-SECTION-129** Read-only views shall suppress misleading editing cues:
   read-only table view cells shall not expose `role="button"` or place
   non-interactive cells in the Tab order, read-only table views shall hide
@@ -1113,19 +1121,20 @@ block's text and labels as `FR-SECTION-124` says.
   first checkbox until release, and a key typed after release lands at the
   end of the paragraph; confirmed by the reporter in their own Firefox
   (`activatePageSelectionBridge` in `pageSelectionBridge.ts`).
-- `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
-  view, asserts the source control is a chain icon with no label text, and
-  checks its right edge stays outside the block content; it also finds the
-  control on a table view and on a view whose block is gone, and
-  `PageSections.test.ts` finds it on a view that cannot be resolved.
-- `FR-SECTION-054` — `PageSections.view.browser.test.ts` presses the gutter
-  control of a checklist view and of a table view and asserts each asks for the
-  source picker of its own block, and that a reader of the page gets no
-  control. `viewSource.test.ts` opens the picker on the view's page and block
-  and saves `{ $ref, block }` in place (`saveViewSource` in
-  `viewSource.svelte.ts`). Verified in the running app on the "All features"
-  page: the text view's picker opens with its block chosen, and ArrowDown,
-  Enter, Enter turns it into a view of the source's checklist.
+- `FR-SECTION-020` (amended by `FR-SECTION-151`) —
+  `PageSections.view.browser.test.ts` renders a checklist view, asserts the
+  source control is a single chain icon with no label text inside
+  `.view-block-source` before **Open source page**; it also finds the control
+  on a table view and on a view whose block is gone, and `PageSections.test.ts`
+  finds it on a view that cannot be resolved.
+- `FR-SECTION-054` — `PageSections.view.browser.test.ts` presses the inline
+  banner chain button (`FR-SECTION-151`) of a checklist view and of a table
+  view and asserts each asks for the source picker of its own block, and that a
+  reader of the page gets no control. `viewSource.test.ts` opens the picker on
+  the view's page and block and saves `{ $ref, block }` in place
+  (`saveViewSource` in `viewSource.svelte.ts`). Verified in the running app on
+  the "All features" page: the text view's picker opens with its block chosen,
+  and ArrowDown, Enter, Enter turns it into a view of the source's checklist.
 - `FR-SECTION-055` — `viewSource.test.ts` undoes and redoes a change of block.
   Verified in the running app: `Ctrl+Z` after that change shows the text block
   again and `Ctrl+Shift+Z` the checklist.
@@ -1267,11 +1276,30 @@ block's text and labels as `FR-SECTION-124` says.
 - `FR-SECTION-127` — `sectionCommands.svelte.test.ts` inserts a checklist block
   via `applyTextSectionCommand`, mounts its checklist widget asynchronously,
   and asserts `settle()` polls until the draft label editor receives focus.
-- `FR-SECTION-128` — `PageSections.view.browser.test.ts` asserts live view
-  blocks render a resting source indicator with **Open source page**, keep
-  non-table views free of `.table-block`, and keep `.view-source-link` inside
-  block bounds at narrow mobile width; `ViewSourceEditorPanel.test.ts` asserts
-  **Open source page** links to the chosen source page.
+- `FR-SECTION-128` (amended by `FR-SECTION-151`) —
+  `PageSections.view.browser.test.ts` asserts live view blocks render a resting
+  inline source banner with **Open source page**, keep non-table views free of
+  `.table-block`, and keep `.view-source-link` inside block bounds at narrow
+  mobile width; `ViewSourceEditorPanel.test.ts` asserts **Open source page**
+  links to the chosen source page.
+- `FR-SECTION-151` — `PageSections.view.browser.test.ts` asserts live view
+  blocks render a single inline `.view-source-link` (**Change view source**,
+  `>= 24×24`, `data-view-remap`) at the start of `.view-block-source`
+  immediately before `.view-open-source` (no separate left-gutter button, no
+  duplicate chain SVG inside **Open source page** or `.view-source-static`),
+  keeps checklist view banner focus from triggering the whole-block checklist
+  focus outline, verifies `floatAnchoredPanel` anchors directly beneath each
+  view's `[data-view-remap]` button, keeps it clickable on checklist, table,
+  and missing-block views for writers, and replaces it with a static decorative
+  `.view-source-icon` for readers (including error views); `PageSections.test.ts`
+  verifies the shared `.view-block-source` layout and lack of SVG inside **Open
+  source page**; `viewSource.test.ts` verifies `openViewSourceEditor` anchors
+  to `[data-view-remap]` (falling back to `[data-view-draft]` for drafts)
+  rather than the outer `[data-view-link]` section;
+  `ViewSourceEditorPanel.test.ts` verifies existing-view pickers claim focus so
+  Escape dismisses immediately (`PageBlockRenderer.svelte`,
+  `PageViewSourceEditor.svelte`, `ViewSourceEditorPanel.svelte`,
+  `viewSource.svelte.ts`, `page-blocks.css`).
 - `FR-SECTION-129` — `ViewTableCell.browser.test.ts` asserts read-only view
   cells omit `role="button"` and use `tabindex="-1"` while keeping click focus
   and arrow navigation; `blocks.css` hides `.view-block .table-column-resizer`

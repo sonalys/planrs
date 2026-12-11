@@ -194,6 +194,7 @@
   ariaLabel="Link view source"
   {position}
   keepFocus={[editor.anchor]}
+  focusPanel={editor.docId !== null}
   {unpublished}
   {onclose}
 >

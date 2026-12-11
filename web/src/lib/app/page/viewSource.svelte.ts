@@ -136,7 +136,9 @@ export function openViewSourceEditor(sectionId: SectionId): void {
   const link = findPageSection(sectionId)?.view ?? null
   const docId = link?.$ref ?? null
   viewSourceState.viewSourceEditor = {
-    anchor: `[data-view-link="${sectionId}"]`,
+    // FR-SECTION-151: anchor directly to the clicked inline remap chain button
+    // (or the draft view button for unlinked views), never the outer section.
+    anchor: `[data-view-remap="${sectionId}"], [data-view-draft="${sectionId}"]`,
     sectionId,
     docId,
     block: link?.block ?? null,
