@@ -1,7 +1,5 @@
 import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
 import {
-  anchorFacing,
-  anchorPoint,
   arrowLineStyle,
   atLeastSize,
   CANVAS_ANCHOR_REACH,
@@ -9,6 +7,7 @@ import {
   CANVAS_MIN_HEIGHT,
   type CanvasAnchor,
   type CanvasChange,
+  type CanvasFontSize,
   type CanvasHandle,
   type CanvasObject,
   type CanvasObjectInit,
@@ -16,8 +15,10 @@ import {
   type CanvasShape,
   type CanvasStyle,
   type CanvasValues,
+  canvasFontMetrics,
   canvasObjectAt,
   nearestAnchor,
+  nearestBorderHover,
   pathBounds,
   type Point,
   type Rect,
@@ -122,8 +123,7 @@ interface PointerMoveSample {
 export const DRAG_THRESHOLD = 3
 const DOT_REACH = 10
 const MIDDLE_PASTE_MS = 1000
-const TEXT_FONT_SIZE = 16
-const TEXT_LINE_HEIGHT = 20
+const BORDER_HOVER_REACH = 24
 
 export function isLocked(
   object: CanvasObject,
@@ -161,49 +161,18 @@ export function blockContentBox(
   }
 }
 
-/**
- * FR-CANVAS-096, FR-CANVAS-217: place each connector dot outside its
- * connection point, pushing diagonal anchors of small ellipses past the
- * selection frame corner so they never collide with corner resize handles.
- */
-export function connectorStyle(
-  object: CanvasObject,
-  anchor: CanvasAnchor,
-  bounds: Rect,
-  zoom: number,
-): { left: string; top: string } {
-  const at = anchorPoint(object, anchor)
-  const facing = anchorFacing(anchor)
-  let x = at.x - bounds.x
-  let y = at.y - bounds.y
-  if (object.shape === 'ellipse' && facing.x !== 0 && facing.y !== 0) {
-    const reach = 20 / zoom
-    const handleX = facing.x > 0 ? bounds.width + 4 / zoom : -4 / zoom
-    const handleY = facing.y > 0 ? bounds.height + 4 / zoom : -4 / zoom
-    const naiveX = x + facing.x * reach
-    const naiveY = y + facing.y * reach
-    const distScreen = Math.hypot(naiveX - handleX, naiveY - handleY) * zoom
-    if (distScreen < 26) {
-      x = facing.x > 0 ? bounds.width : 0
-      y = facing.y > 0 ? bounds.height : 0
-    }
-  }
-  return {
-    left: `calc(${x}px + ${facing.x} * var(--reach) - var(--handle) / 2)`,
-    top: `calc(${y}px + ${facing.y} * var(--reach) - var(--handle) / 2)`,
-  }
-}
-
 export function measureCanvasText(
   text: string,
   surface: HTMLDivElement | null,
+  fontSize: CanvasFontSize = 'm',
 ): { width: number; height: number } {
+  const { px, lineHeight } = canvasFontMetrics(fontSize)
   const lines = text === '' ? [''] : text.split('\n')
   let width = 0
   try {
     const context = document.createElement('canvas').getContext('2d')
     if (context && surface) {
-      context.font = `${TEXT_FONT_SIZE}px ${getComputedStyle(surface).fontFamily}`
+      context.font = `${px}px ${getComputedStyle(surface).fontFamily}`
       for (const line of lines) {
         width = Math.max(width, context.measureText(line).width)
       }
@@ -212,11 +181,11 @@ export function measureCanvasText(
     width = 0
   }
   if (width === 0) {
-    width = Math.max(...lines.map((line) => line.length)) * 8.5
+    width = Math.max(...lines.map((line) => line.length)) * (px * 0.54)
   }
   return {
     width: Math.max(24, Math.ceil(width) + 12),
-    height: lines.length * TEXT_LINE_HEIGHT + 8,
+    height: lines.length * lineHeight + 8,
   }
 }
 
@@ -608,9 +577,35 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       }
     }
     const active = ctx.getGesture()
-    if (!active && ctx.getTool() === 'arrow' && ctx.getCanWrite()) {
-      // FR-CANVAS-099: show the points the arrow tool would start from.
-      ctx.setHover({ at: point, target: attachAt(point, null) })
+    if (!active && ctx.getCanWrite()) {
+      const tool = ctx.getTool()
+      if (tool === 'arrow') {
+        // FR-CANVAS-099: show the points the arrow tool would start from.
+        ctx.setHover({ at: point, target: attachAt(point, null) })
+        return
+      }
+      if (tool === 'select' && !ctx.getPanning() && !ctx.hasEditing()) {
+        // FR-CANVAS-227: hovering near the border of an unselected shape
+        // proposes a connector dot directly on its outline without selecting.
+        const selectedIds = new Set(ctx.getSelection())
+        const candidates = ctx
+          .getShown()
+          .filter(
+            (object) => object.shape !== 'arrow' && !selectedIds.has(object.id),
+          )
+        const near = nearestBorderHover(
+          candidates,
+          point,
+          BORDER_HOVER_REACH / viewport.zoom,
+        )
+        ctx.setHover(
+          near
+            ? { at: point, target: { id: near.object.id, anchor: near.anchor } }
+            : null,
+        )
+        return
+      }
+      ctx.setHover(null)
       return
     }
     if (!active || active.kind === 'height' || active.kind === 'pinch') return
@@ -927,23 +922,28 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
       capture()
       return
     }
-    const single = ctx.getSingle()
     const connector = target?.closest<HTMLElement>('[data-canvas-connector]')
-    if (connector && canWrite && single && single.shape !== 'arrow') {
-      // FR-CANVAS-096: pull an arrow out of a connection point of the shape;
-      // it starts at that point.
+    if (connector && canWrite) {
+      // FR-CANVAS-096, FR-CANVAS-227: pull an arrow directly from the hovered
+      // border dot on an unselected shape without requiring selection first.
       const anchor = connector.dataset.canvasConnector as CanvasAnchor
-      ctx.setGesture({
-        kind: 'arrow',
-        from: single.id,
-        anchor,
-        start: point,
-        current: point,
-        target: null,
-        moved: false,
-      })
-      capture()
-      return
+      const fromId =
+        (connector.dataset.canvasConnectorObject as DocumentId | undefined) ??
+        ctx.getSingle()?.id
+      if (fromId) {
+        ctx.setHover(null)
+        ctx.setGesture({
+          kind: 'arrow',
+          from: fromId,
+          anchor,
+          start: point,
+          current: point,
+          target: null,
+          moved: false,
+        })
+        capture()
+        return
+      }
     }
     const selectionBounds = ctx.getSelectionBounds()
     const handle = target?.closest<HTMLElement>('[data-canvas-handle]')
@@ -1076,8 +1076,9 @@ export function createCanvasGestureController(ctx: CanvasGestureContext) {
         points: [],
         stroke: style.stroke,
         stroke_width: style.stroke_width,
-        // FR-CANVAS-164: a new arrow has a line, whatever shapes get.
+        // FR-CANVAS-164, FR-CANVAS-228: a new arrow keeps a line and chosen bend style.
         stroke_style: arrowLineStyle(style.stroke_style),
+        arrow_style: style.arrow_style,
       })
       return
     }

@@ -411,8 +411,10 @@ function compileTriggerEvent(
           : (event.args?.[i] ?? { kind: 'empty' as const })
       const compiled = compileSlotInner(slot, slotCtx)
       if (!compiled) {
-        // Keep unparameterized so Rust header validator reports the missing argument(s).
-        return target
+        // FR-AUTO-293: omit incomplete parameterized trigger headers from WASM
+        // compilation so draft blocks do not emit premature 0-arg errors;
+        // `graphProblems()` reports the missing input port cleanly.
+        return ''
       }
       renderedArgs.push(compiled)
     }
@@ -539,14 +541,6 @@ export function compileTriggersToHeaderWithMeta(
     }
   }
   return { xml: wrapCodeXml(parts.join(', ')), triggerNodes }
-}
-
-/** Compiles one or more Trigger nodes (resolving wired `arg:*` ports per node) into a canonical header XML document (`FR-AUTO-280`). */
-export function compileTriggersToHeaderXml(
-  triggerIds: readonly string[],
-  ctx: CompileCtx,
-): string {
-  return compileTriggersToHeaderWithMeta(triggerIds, ctx).xml
 }
 
 // ---------------------------------------------------------------------------

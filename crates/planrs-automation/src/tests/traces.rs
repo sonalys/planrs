@@ -1326,3 +1326,359 @@ fn shape1_foreach_and_call_early_errors_record_failed_trace_step() {
         last.error
     );
 }
+
+// FR-AUTO-296: Flow reference reads record timed `TraceStepKind::Read` steps
+// for references actually read along the taken path and omit unread references
+// from untaken branches.
+#[test]
+fn flow_reference_reads_emit_timed_read_steps_for_taken_branch_only() {
+    let props = BTreeMap::from([
+        (
+            P_TITLE,
+            ("Title", json!({ "type": "string", "value": "go" })),
+        ),
+        (P_OUT, ("Out", json!({ "type": "string", "value": "" }))),
+        (
+            P_COPY,
+            ("Copy", json!({ "type": "string", "value": "unused" })),
+        ),
+    ]);
+    let raw = json!({
+        "name": "Timed read flow",
+        "rules": [{
+            "on": code_xml(&format!("{}.changed", prop_xml(P_TITLE))),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [{
+                "op": "leaf",
+                "node_id": "c1",
+                "expr": code_xml(&format!("{} == \"go\"", prop_xml(P_TITLE)))
+            }],
+            "then": [{
+                "kind": "if",
+                "condition": {
+                    "op": "leaf",
+                    "node_id": "c2",
+                    "expr": code_xml("true")
+                },
+                "then": [{
+                    "kind": "set",
+                    "target": target_prop(P_OUT),
+                    "value": code_xml(&prop_xml(P_TITLE)),
+                    "trace": { "node_id": "a1", "label": "Write Out" }
+                }],
+                "else": [{
+                    "kind": "set",
+                    "target": target_prop(P_OUT),
+                    "value": code_xml(&prop_xml(P_COPY)),
+                    "trace": { "node_id": "a2", "label": "Write Fallback" }
+                }]
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                {
+                    "id": "v_title",
+                    "kind": "value_source",
+                    "pos": { "x": 40, "y": 40 },
+                    "data": {
+                        "ref": {
+                            "kind": "page_value",
+                            "attrs": { "doc": PAGE, "property": P_TITLE }
+                        }
+                    }
+                },
+                {
+                    "id": "v_copy",
+                    "kind": "value_source",
+                    "pos": { "x": 40, "y": 140 },
+                    "data": {
+                        "ref": {
+                            "kind": "page_value",
+                            "attrs": { "doc": PAGE, "property": P_COPY }
+                        }
+                    }
+                },
+                { "id": "t1", "kind": "trigger", "pos": { "x": 40, "y": 240 }, "data": {} },
+                { "id": "c1", "kind": "condition", "pos": { "x": 320, "y": 40 }, "data": {} },
+                { "id": "a1", "kind": "set", "pos": { "x": 600, "y": 40 }, "data": {} },
+                { "id": "a2", "kind": "set", "pos": { "x": 600, "y": 140 }, "data": {} }
+            ],
+            "edges": [
+                { "id": "e1", "kind": "data", "fromNodeId": "v_title", "fromPortId": "out", "toNodeId": "c1", "toPortId": "left" },
+                { "id": "e2", "kind": "data", "fromNodeId": "v_title", "fromPortId": "out", "toNodeId": "a1", "toPortId": "value" },
+                { "id": "e3", "kind": "data", "fromNodeId": "v_copy", "fromPortId": "out", "toNodeId": "a2", "toPortId": "value" }
+            ]
+        }
+    });
+    let automation = parse_with(&raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&automation).unwrap();
+    let labels = labels_of(&automation);
+    let stored = stored_map(&props);
+    let previous = BTreeMap::from([(
+        Location::property(None, "Title".to_owned()),
+        Some(json!({ "type": "string", "value": "stop" })),
+    )]);
+    let fired = fired(&automation, &stored, &previous).unwrap();
+
+    let ticks = Cell::new(100_u64);
+    let clock = || {
+        let now = ticks.get();
+        ticks.set(now + 7);
+        now
+    };
+    let traced = run_in_traced(
+        &automation,
+        &stored,
+        &previous,
+        &Members::new(),
+        &Members::new(),
+        &fired,
+        1_700_000_000_000,
+        Some(&clock),
+        Some(&labels),
+    )
+    .unwrap();
+
+    let read_steps: Vec<&TraceStep> = traced
+        .steps
+        .iter()
+        .filter(|s| s.kind == TraceStepKind::Read)
+        .collect();
+    assert_eq!(
+        read_steps.len(),
+        1,
+        "only taken-branch reference should emit a Read step: {read_steps:?}"
+    );
+    assert_eq!(read_steps[0].node_id.as_deref(), Some("v_title"));
+    assert_eq!(read_steps[0].status, TraceStepStatus::Ok);
+    assert!(
+        read_steps[0].duration_us >= 7,
+        "expected measured read duration, got {}",
+        read_steps[0].duration_us
+    );
+    assert_eq!(read_steps[0].output, Some(json!("go")));
+    assert!(
+        traced
+            .steps
+            .iter()
+            .all(|s| s.node_id.as_deref() != Some("v_copy")),
+        "unread reference from untaken else branch must not appear in trace"
+    );
+}
+
+// FR-AUTO-296: Write-only reference cards, legacy `target` wires, and untaken-branch
+// duplicate `value_source` cards for the same property must never emit `Read` steps,
+// while `logic_gate` predicates, `map_list` inner reads, and projected dict paths do.
+#[test]
+fn flow_read_index_excludes_write_only_and_untaken_duplicates_and_projects_paths() {
+    const P_META: &str = "01950000-0000-7000-8000-000000000105";
+    const P_TAGS: &str = "01950000-0000-7000-8000-000000000106";
+    let props = BTreeMap::from([
+        (
+            P_TITLE,
+            ("Title", json!({ "type": "string", "value": "go" })),
+        ),
+        (P_OUT, ("Out", json!({ "type": "string", "value": "" }))),
+        (
+            P_META,
+            (
+                "Meta",
+                json!({
+                    "type": "dict",
+                    "value": { "owner": { "type": "string", "value": "ada" } }
+                }),
+            ),
+        ),
+        (
+            P_TAGS,
+            (
+                "Tags",
+                json!({
+                    "type": "list",
+                    "item_type": "string",
+                    "value": ["a", "b"]
+                }),
+            ),
+        ),
+    ]);
+    let raw = json!({
+        "name": "Scoped read attribution",
+        "rules": [{
+            "on": code_xml(&format!("{}.changed", prop_xml(P_TITLE))),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [{
+                "op": "leaf",
+                "node_id": "c_title",
+                "expr": code_xml(&format!("{} == \"go\"", prop_xml(P_TITLE)))
+            }],
+            "then": [
+                {
+                    "kind": "let",
+                    "name": "_cond_val",
+                    "value": code_xml(&format!(
+                        "if {} == \"go\" {{ {}.owner }} else {{ \"none\" }}",
+                        prop_xml(P_TITLE),
+                        prop_xml(P_META)
+                    )),
+                    "trace": { "node_id": "tx_cond", "kind": "transform", "label": "Choose owner" }
+                },
+                {
+                    "kind": "let",
+                    "name": "_mapped",
+                    "value": code_xml(&format!(
+                        "map({}, |item| item + \"-\" + {})",
+                        prop_xml(P_TAGS),
+                        prop_xml(P_TITLE)
+                    )),
+                    "trace": { "node_id": "map_1", "kind": "transform", "label": "Map tags" }
+                },
+                {
+                    "kind": "set",
+                    "target": target_prop(P_OUT),
+                    "value": code_xml("_cond_val"),
+                    "trace": { "node_id": "v_out_write", "label": "Set Out" }
+                },
+                {
+                    "kind": "if",
+                    "condition": {
+                        "op": "leaf",
+                        "node_id": "c_never",
+                        "expr": code_xml("false")
+                    },
+                    "then": [{
+                        "kind": "set",
+                        "target": target_prop(P_OUT),
+                        "value": code_xml(&prop_xml(P_TITLE)),
+                        "trace": { "node_id": "a_untaken", "label": "Untaken write" }
+                    }]
+                }
+            ]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                { "id": "t1", "kind": "trigger", "pos": { "x": 0, "y": 0 }, "data": {} },
+                {
+                    "id": "v_title_taken",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 100 },
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_TITLE } } }
+                },
+                {
+                    "id": "v_title_untaken",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 200 },
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_TITLE } } }
+                },
+                {
+                    "id": "v_title_legacy_target",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 300 },
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_TITLE } } }
+                },
+                {
+                    "id": "v_meta_owner",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 400 },
+                    "data": {
+                        "ref": {
+                            "kind": "page_value",
+                            "attrs": { "doc": PAGE, "property": P_META },
+                            "path": ["owner"]
+                        }
+                    }
+                },
+                {
+                    "id": "v_tags",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 500 },
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_TAGS } } }
+                },
+                {
+                    "id": "v_inner_title",
+                    "kind": "value_source",
+                    "pos": { "x": 40, "y": 40 },
+                    "parentLoopId": "map_1",
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_TITLE } } }
+                },
+                {
+                    "id": "v_out_write",
+                    "kind": "value_source",
+                    "pos": { "x": 600, "y": 100 },
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_OUT } } }
+                },
+                { "id": "c_title", "kind": "condition", "pos": { "x": 200, "y": 0 }, "data": {} },
+                { "id": "gate_and", "kind": "logic_gate", "pos": { "x": 360, "y": 0 }, "data": { "op": "and" } },
+                { "id": "tx_cond", "kind": "transform", "pos": { "x": 520, "y": 0 }, "data": {} },
+                { "id": "map_1", "kind": "map_list", "pos": { "x": 520, "y": 240 }, "data": {} },
+                { "id": "inner_end", "kind": "loop_end", "pos": { "x": 260, "y": 40 }, "parentLoopId": "map_1", "data": {} },
+                { "id": "c_never", "kind": "condition", "pos": { "x": 200, "y": 240 }, "data": {} },
+                { "id": "a_untaken", "kind": "set", "pos": { "x": 700, "y": 240 }, "data": {} }
+            ],
+            "edges": [
+                { "id": "e1", "kind": "data", "fromNodeId": "v_title_taken", "fromPortId": "out", "toNodeId": "c_title", "toPortId": "left" },
+                { "id": "e2", "kind": "bool", "fromNodeId": "c_title", "fromPortId": "out", "toNodeId": "gate_and", "toPortId": "in:0" },
+                { "id": "e3", "kind": "bool", "fromNodeId": "gate_and", "fromPortId": "out", "toNodeId": "tx_cond", "toPortId": "when" },
+                { "id": "e4", "kind": "data", "fromNodeId": "v_meta_owner", "fromPortId": "out", "toNodeId": "tx_cond", "toPortId": "then_val" },
+                { "id": "e5", "kind": "data", "fromNodeId": "v_tags", "fromPortId": "out", "toNodeId": "map_1", "toPortId": "list" },
+                { "id": "e6", "kind": "data", "fromNodeId": "v_inner_title", "fromPortId": "out", "toNodeId": "inner_end", "toPortId": "result" },
+                { "id": "e7", "kind": "data", "fromNodeId": "tx_cond", "fromPortId": "out", "toNodeId": "v_out_write", "toPortId": "set" },
+                { "id": "e8", "kind": "data", "fromNodeId": "v_title_untaken", "fromPortId": "out", "toNodeId": "a_untaken", "toPortId": "value" },
+                { "id": "e9", "kind": "data", "fromNodeId": "v_title_legacy_target", "fromPortId": "out", "toNodeId": "a_untaken", "toPortId": "target" }
+            ]
+        }
+    });
+    let automation = parse_with(&raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&automation).unwrap();
+    let labels = labels_of(&automation);
+    let stored = stored_map(&props);
+    let previous = BTreeMap::from([(
+        Location::property(None, "Title".to_owned()),
+        Some(json!({ "type": "string", "value": "stop" })),
+    )]);
+    let fired = fired(&automation, &stored, &previous).unwrap();
+    let traced = run_in_traced(
+        &automation,
+        &stored,
+        &previous,
+        &Members::new(),
+        &Members::new(),
+        &fired,
+        1_700_000_000_000,
+        None,
+        Some(&labels),
+    )
+    .unwrap();
+
+    let read_ids: BTreeMap<&str, Option<&Value>> = traced
+        .steps
+        .iter()
+        .filter(|s| s.kind == TraceStepKind::Read)
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s.output.as_ref())))
+        .collect();
+
+    assert!(read_ids.contains_key("v_title_taken"), "{read_ids:?}");
+    assert!(read_ids.contains_key("v_meta_owner"), "{read_ids:?}");
+    assert!(read_ids.contains_key("v_tags"), "{read_ids:?}");
+    assert!(read_ids.contains_key("v_inner_title"), "{read_ids:?}");
+    assert_eq!(
+        read_ids.get("v_meta_owner").copied().flatten(),
+        Some(&json!("ada")),
+        "dict path projection should record projected value, not entire dict"
+    );
+    assert!(
+        !read_ids.contains_key("v_title_untaken"),
+        "untaken-branch duplicate value_source must not emit Read"
+    );
+    assert!(
+        !read_ids.contains_key("v_title_legacy_target"),
+        "legacy toPortId==target card must not emit Read"
+    );
+    assert!(
+        !read_ids.contains_key("v_out_write"),
+        "write-only value_source card must not emit Read"
+    );
+}

@@ -18,6 +18,7 @@ export {
   errorHighlightsForGraph,
   errorScopeForProblem,
   graphProblems,
+  isIncompleteProblem,
   mapProblemsToNodes,
   visibleFlowProblems,
 } from './flowDiagnostics'
@@ -60,4 +61,6 @@ export { nodeSummary, summarizeMapListChain } from './flowSummaries'
 export {
   buildFlowTraceOverlay,
   type FlowTraceOverlay,
+  resolveTraceStepGates,
+  type TraceGateValue,
 } from './flowTraceOverlay'

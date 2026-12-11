@@ -654,12 +654,57 @@ async fn installing_checks_the_display_name_settings_and_grants_and_renaming_pre
         .install(
             &index,
             "Backup",
-            json!({ "limits": { "memory_mib": 4096, "call_timeout_ms": 1000 } }),
+            json!({
+                "limits": {
+                    "memory_mib": 4096,
+                    "call_timeout_ms": 1000,
+                    "request_timeout_ms": 999_999
+                }
+            }),
         )
         .await
         .unwrap();
     assert_eq!(capped.limits.memory_mib, Limits::MAX.memory_mib);
     assert_eq!(capped.limits.call_timeout_ms, 1000);
+    assert_eq!(
+        capped.limits.request_timeout_ms,
+        Limits::MAX.request_timeout_ms
+    );
+
+    // FR-PLUGIN-103: API install and PATCH update enforce `Limits::MIN` floors and persist `request_timeout_ms`.
+    let floored = world
+        .install(
+            &index,
+            "Floored",
+            json!({
+                "limits": {
+                    "memory_mib": 0,
+                    "call_timeout_ms": 1,
+                    "request_timeout_ms": 1
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(floored.limits.memory_mib, Limits::MIN.memory_mib);
+    assert_eq!(floored.limits.call_timeout_ms, Limits::MIN.call_timeout_ms);
+    assert_eq!(
+        floored.limits.request_timeout_ms,
+        Limits::MIN.request_timeout_ms
+    );
+
+    let patched = world
+        .plugins
+        .update(
+            floored.id,
+            serde_json::from_value(json!({
+                "limits": { "request_timeout_ms": 2500 }
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched.limits.request_timeout_ms, 2500);
 }
 
 // FR-PLUGIN-031, FR-PLUGIN-032, FR-PLUGIN-033, FR-PLUGIN-034

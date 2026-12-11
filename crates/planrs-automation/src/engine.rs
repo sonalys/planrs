@@ -86,6 +86,13 @@ const OVER_BUDGET: &str = "the run takes too many operations";
 /// What stops an expression past its own operations.
 const OVER_LIMIT: &str = "the expression takes too many operations";
 
+/// Ensures the thread-local Rhai engine is initialized before trace timing starts
+/// so the first expression step does not absorb one-time engine construction cost
+/// (`FR-AUTO-289`, `FR-AUTO-296`).
+pub(crate) fn warm_engine() {
+    ENGINE.with(|_| {});
+}
+
 /// Starts counting an expression's operations afresh, as [`evaluate`]
 /// does.
 pub(crate) fn start_expression() {

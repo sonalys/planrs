@@ -125,6 +125,7 @@ function installation(overrides: Partial<Installation> = {}): Installation {
     limits: {
       memory_mib: 16,
       call_timeout_ms: 10000,
+      request_timeout_ms: 5000,
       requests_per_call: 2,
       storage_bytes: 16384,
       background_allowed: false,
@@ -332,6 +333,7 @@ describe('the full-page settings, secrets, and sandbox form', () => {
     expect(patch.limits).toEqual({
       memory_mib: 16,
       call_timeout_ms: 10000,
+      request_timeout_ms: 5000,
       requests_per_call: 2,
       storage_bytes: 16384,
       background_allowed: false,
@@ -579,10 +581,15 @@ describe('installing a version on the full-page screen', () => {
     const turnOnSwitch = screen.getByRole('checkbox', { name: /Turn on/ })
     expect(turnOnSwitch).toHaveAttribute('switch')
     expect(turnOnSwitch).toBeChecked()
-    // Resource limits start collapsed with a concise live summary.
+    // FR-PLUGIN-104: primary Install button lives in the top detail hero card.
+    const installBtn = screen.getByRole('button', { name: 'Install' })
+    expect(installBtn.closest('.detail-hero')).not.toBeNull()
+    // Resource limits start collapsed with a concise live summary including HTTP timeout (FR-PLUGIN-103).
     const limitsToggle = screen.getByRole('button', { name: /Resource limits/ })
     expect(limitsToggle).toHaveAttribute('aria-expanded', 'false')
-    expect(limitsToggle.textContent).toMatch(/32 MiB · 10 s · 4 req\/call · 64/)
+    expect(limitsToggle.textContent).toMatch(/32 MiB · 10 s call · 5 s HTTP · 4 req\/call · 64/)
+    await user.click(limitsToggle)
+    expect(screen.getByLabelText('HTTP request timeout (milliseconds)')).toHaveValue(5000)
   })
 
   // FR-PLUGIN-010, FR-PLUGIN-013

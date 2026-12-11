@@ -9,6 +9,7 @@
     CANVAS_ANCHORS,
     type CanvasObject,
     type CanvasStyle,
+    type CanvasValues,
     canvasObjectAt,
     canvasPaint,
     nearestAnchor,
@@ -17,6 +18,7 @@
     type Point,
     routeArrow,
   } from '@/lib/models/canvas/canvas'
+  import type { DocumentId } from '@/lib/models/ids'
   import type { Attachment, Gesture, Tool } from './canvasGestures'
 
   interface Props {
@@ -24,6 +26,8 @@
     outlines: ReadonlyMap<string, CanvasObject>
     paths: ReadonlyMap<string, readonly Point[]>
     routes: ReadonlyMap<string, ArrowRoute>
+    selection: DocumentId[]
+    canWrite: boolean
     gesture: Gesture | null
     tool: Tool
     hover: { at: Point; target: Attachment | null } | null
@@ -37,6 +41,8 @@
     outlines,
     paths,
     routes,
+    selection,
+    canWrite,
     gesture,
     tool,
     hover,
@@ -48,8 +54,17 @@
   // Screen pixels a stretch needs before it offers a dot to pull out.
   const MIDPOINT_ROOM = 36
 
-  // FR-CANVAS-099: the arrow being drawn, or the selected arrow while one of
-  // its ends is dragged, to where its end would be attached.
+  function curveDashArray(
+    strokeStyle: CanvasValues['stroke_style'],
+    strokeWidth: number,
+  ): string | undefined {
+    if (strokeStyle === 'dashed') return `${strokeWidth * 3.5} ${strokeWidth * 2.5}`
+    if (strokeStyle === 'dotted') return `0.5 ${strokeWidth * 2.4}`
+    return undefined
+  }
+
+  // FR-CANVAS-099, FR-CANVAS-228: the arrow being drawn, or the selected arrow
+  // while one of its ends is dragged, to where its end would be attached.
   const arrowPreview = $derived.by(() => {
     const active = gesture
     if (active?.kind !== 'arrow' && active?.kind !== 'end') return null
@@ -64,9 +79,15 @@
       if (!from || (!target && canvasObjectAt([from], active.current))) {
         return null
       }
+      const route = routeArrow(
+        { object: from, anchor: active.anchor },
+        [],
+        moving,
+        style.arrow_style,
+      )
       return {
-        path: routeArrow({ object: from, anchor: active.anchor }, [], moving)
-          .path,
+        path: route.path,
+        svgPath: route.svgPath,
         ...style,
         stroke_style: arrowLineStyle(style.stroke_style),
         detached: !target,
@@ -78,7 +99,13 @@
     // Over the shape at its other end, a release changes nothing: the arrow
     // is shown as it is.
     if (!target && canvasObjectAt([fixed], active.current)) {
-      return { ...arrow, path: paths.get(arrow.id) ?? [], detached: false }
+      const existing = routes.get(arrow.id)
+      return {
+        ...arrow,
+        path: existing?.path ?? paths.get(arrow.id) ?? [],
+        svgPath: existing?.svgPath,
+        detached: false,
+      }
     }
     const other: ArrowEnd = {
       object: fixed,
@@ -91,9 +118,14 @@
       target && target.id !== previousEnd ? [] : arrow.points
     const route =
       active.end === 'start'
-        ? routeArrow(moving, previewPoints, other)
-        : routeArrow(other, previewPoints, moving)
-    return { ...arrow, path: route.path, detached: !target }
+        ? routeArrow(moving, previewPoints, other, arrow.arrow_style)
+        : routeArrow(other, previewPoints, moving, arrow.arrow_style)
+    return {
+      ...arrow,
+      path: route.path,
+      svgPath: route.svgPath,
+      detached: !target,
+    }
   })
 
   // FR-CANVAS-099: the shape whose connection points are shown, and the one
@@ -121,6 +153,21 @@
       (CANVAS_ANCHOR_REACH * 3) / zoom,
     )
     return near ? { object: near.object, active: null } : null
+  })
+
+  // FR-CANVAS-227: hovering near the border of an unselected shape with the
+  // selection tool proposes a single border connector dot directly on its outline.
+  const hoverConnector = $derived.by(() => {
+    if (!canWrite || tool !== 'select' || gesture || !hover?.target?.anchor) {
+      return null
+    }
+    const object = outlines.get(hover.target.id)
+    if (!object || selection.includes(object.id)) return null
+    return {
+      object,
+      anchor: hover.target.anchor,
+      at: anchorPoint(object, hover.target.anchor),
+    }
   })
 
   const hideEditedArrowHandles = $derived(
@@ -154,12 +201,29 @@
     class="canvas-object canvas-arrow pending"
     class:detached={arrowPreview.detached}
   >
-    {@render strokes(
-      pathSegments(arrowPreview.path),
-      canvasPaint(arrowPreview.stroke, 'stroke'),
-      arrowPreview.stroke_width,
-      arrowPreview.stroke_style,
-    )}
+    {#if arrowPreview.svgPath}
+      <svg class="canvas-arrow-curve" width="1" height="1" aria-hidden="true">
+        <path
+          class="canvas-curve-path"
+          d={arrowPreview.svgPath}
+          fill="none"
+          stroke={canvasPaint(arrowPreview.stroke, 'stroke')}
+          stroke-width={arrowPreview.stroke_width}
+          stroke-dasharray={curveDashArray(
+            arrowPreview.stroke_style,
+            arrowPreview.stroke_width,
+          )}
+          stroke-linecap="round"
+        />
+      </svg>
+    {:else}
+      {@render strokes(
+        pathSegments(arrowPreview.path),
+        canvasPaint(arrowPreview.stroke, 'stroke'),
+        arrowPreview.stroke_width,
+        arrowPreview.stroke_style,
+      )}
+    {/if}
     {@render strokes(
       arrowHead(arrowPreview.path, arrowPreview.stroke_width),
       canvasPaint(arrowPreview.stroke, 'stroke'),
@@ -184,19 +248,32 @@
   {/each}
 {/if}
 
+{#if hoverConnector}
+  <!-- FR-CANVAS-227: hover-proposed border connector dot on an unselected shape. -->
+  <span
+    class="canvas-connector"
+    data-canvas-connector={hoverConnector.anchor}
+    data-canvas-connector-object={hoverConnector.object.id}
+    title="Drag to another object to draw an arrow"
+    aria-hidden="true"
+    style:left={`${hoverConnector.at.x}px`}
+    style:top={`${hoverConnector.at.y}px`}
+  ></span>
+{/if}
+
 {#if editedArrow && !hideEditedArrowHandles}
   {@const path = editedRoute?.path ?? []}
-  {#each path.slice(0, -1) as from, index (index)}
-    {@const to = path[index + 1] as Point}
+  {@const midpoints = editedRoute?.midpoints ?? []}
+  {#each midpoints as mp, index (index)}
     <!-- A stretch too short to hold a dot beside its ends has none. -->
-    {#if (Math.abs(to.x - from.x) + Math.abs(to.y - from.y)) * zoom >= MIDPOINT_ROOM}
+    {#if mp.span * zoom >= MIDPOINT_ROOM}
       <span
         class="canvas-dot ghost"
-        data-canvas-midpoint={editedRoute?.legs[index] ?? index}
+        data-canvas-midpoint={mp.leg}
         title="Drag to add a waypoint"
         aria-hidden="true"
-        style:left={`${(from.x + to.x) / 2}px`}
-        style:top={`${(from.y + to.y) / 2}px`}
+        style:left={`${mp.point.x}px`}
+        style:top={`${mp.point.y}px`}
       ></span>
     {/if}
   {/each}

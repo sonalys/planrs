@@ -294,6 +294,9 @@ name = "Demo"
 version = "1.2.0"
 host = "planrs:plugin@0.1.0"
 
+[sandbox]
+request_timeout_ms = 12000
+
 [sandbox.background]
 summary = "Polls target health faster."
 requests_per_minute = 90
@@ -337,6 +340,16 @@ events_per_minute = 80
             "missing `{expected}` in {codes2:?}"
         );
     }
+
+    // FR-PLUGIN-103: specifically assert `request_timeout_ms` limit increase warning.
+    assert!(
+        report2.changes.iter().any(|c| {
+            c.code == "limit_increase_requested"
+                && c.subject.as_deref() == Some("request_timeout_ms")
+        }),
+        "expected limit_increase_requested warning for request_timeout_ms in {:?}",
+        report2.changes
+    );
 
     // Removing the background activity and trigger altogether is breaking.
     let report3 = diff_installation(

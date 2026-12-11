@@ -140,6 +140,18 @@
   {/if}
   {#if showActions}
     <div class="page-actions" role="group" aria-label="Page actions">
+      {#if oncopypagelink}
+        <button
+          type="button"
+          class="icon-button borderless"
+          title="Copy link to page"
+          aria-label="Copy link to page"
+          onmousedown={(event) => event.preventDefault()}
+          onclick={oncopypagelink}
+        >
+          <Icon name="copy" />
+        </button>
+      {/if}
       {#if canSharePage && onsharepage}
         <button
           type="button"
@@ -164,18 +176,6 @@
           {#if automationsErrored}
             <span class="page-action-error-dot" aria-hidden="true"></span>
           {/if}
-        </button>
-      {/if}
-      {#if oncopypagelink}
-        <button
-          type="button"
-          class="icon-button borderless"
-          title="Copy link to page"
-          aria-label="Copy link to page"
-          onmousedown={(event) => event.preventDefault()}
-          onclick={oncopypagelink}
-        >
-          <Icon name="copy" />
         </button>
       {/if}
       {#if !selectedDeletedAt && onopenofflinemenu}

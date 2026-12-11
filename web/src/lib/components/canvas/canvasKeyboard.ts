@@ -1,6 +1,8 @@
 import { htmlIsLoneLink } from '@/lib/editor/clipboardHtml'
 import { transferImageFiles } from '@/lib/editor/imageFiles'
 import {
+  CANVAS_ARROW_STYLES,
+  type CanvasArrowStyle,
   type CanvasObject,
   type Point,
   toCanvasPoint,
@@ -74,6 +76,9 @@ export interface CanvasKeyboardContext {
   hasGesture: () => boolean
   hasMenu: () => boolean
   closeMenu: () => void
+  hasArrowBend: () => boolean
+  closeArrowBend: () => void
+  chooseArrowStyle: (style: CanvasArrowStyle) => void
   hasEditing: () => boolean
   cancelEditing: () => void
   commitEditing: (refocus?: boolean) => void
@@ -84,7 +89,7 @@ export interface CanvasKeyboardContext {
   commitDrafts: () => void
   isRecentMiddleClick: () => boolean
   openMenu: (screen: Point) => void
-  chooseTool: (tool: Tool) => void
+  chooseTool: (tool: Tool, opts?: { fromKey?: boolean }) => void
   groupSelected: () => void
   ungroupSelected: () => void
   duplicateSelected: () => Promise<void>
@@ -189,16 +194,39 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
    * exits full screen even when focus is not directly on `.canvas-surface`.
    */
   function handleRootKeydown(event: KeyboardEvent): void {
-    if (ctx.isDestroyed() || event.key !== 'Escape' || event.defaultPrevented) {
-      return
-    }
+    if (ctx.isDestroyed() || event.defaultPrevented) return
     const surface = ctx.getSurface()
+    // FR-CANVAS-228: while the arrow bend chooser is open, numeric keys pick
+    // Straight (1), Curved (2), or Elbow (3) even when focus is on the toolbar.
+    if (
+      ctx.hasArrowBend() &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      const bend = CANVAS_ARROW_STYLES.find((entry) => entry.key === event.key)
+      if (bend) {
+        event.preventDefault()
+        event.stopPropagation()
+        ctx.chooseArrowStyle(bend.value)
+        surface?.focus({ preventScroll: true })
+        return
+      }
+    }
+    if (event.key !== 'Escape') return
     if (event.target === surface) return
     if (
       ctx.hasEditing() ||
       ctx.hasEditingValue() ||
       focusedBlockContent(event.target)
     ) {
+      return
+    }
+    if (ctx.hasArrowBend()) {
+      event.preventDefault()
+      event.stopPropagation()
+      ctx.closeArrowBend()
+      surface?.focus({ preventScroll: true })
       return
     }
     if (ctx.hasMenu()) {
@@ -270,7 +298,8 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     event.preventDefault()
     event.stopPropagation()
     flushNudge()
-    if (ctx.hasMenu()) ctx.closeMenu()
+    if (ctx.hasArrowBend()) ctx.closeArrowBend()
+    else if (ctx.hasMenu()) ctx.closeMenu()
     else if (ctx.hasGesture()) ctx.cancelActiveGesture()
     else if (ctx.getTool() !== 'select') ctx.setTool('select')
     else if (ctx.getSelection().length > 0) ctx.setSelection([])
@@ -320,7 +349,8 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     if (event.key === 'Escape') {
       ctx.bumpCreateGeneration()
       flushNudge()
-      if (ctx.hasMenu()) ctx.closeMenu()
+      if (ctx.hasArrowBend()) ctx.closeArrowBend()
+      else if (ctx.hasMenu()) ctx.closeMenu()
       else if (ctx.hasGesture()) ctx.cancelActiveGesture()
       else if (ctx.getTool() !== 'select') ctx.setTool('select')
       else if (ctx.getSelection().length > 0) ctx.setSelection([])
@@ -430,6 +460,16 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       return
     }
     const key = event.key.toLowerCase()
+    if (ctx.hasArrowBend() && canWrite) {
+      // FR-CANVAS-228: pressing 1/2/3 while the arrow bend chooser is open
+      // selects Straight / Curved / Elbow and closes the chooser.
+      const bend = CANVAS_ARROW_STYLES.find((entry) => entry.key === key)
+      if (bend) {
+        ctx.chooseArrowStyle(bend.value)
+        handled()
+        return
+      }
+    }
     if (key === ADD_PAGE_KEY && canWrite) {
       // FR-CANVAS-170: the key of "Add an object from a page".
       ctx.setEntered(true)
@@ -446,7 +486,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     }
     const match = TOOLS.find((entry) => entry.key === key || entry.digit === key)
     if (match) {
-      ctx.chooseTool(match.tool)
+      ctx.chooseTool(match.tool, { fromKey: true })
       handled()
     }
   }

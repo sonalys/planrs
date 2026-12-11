@@ -8,10 +8,12 @@ import {
   arrowPath,
   arrowRoute,
   CANVAS_ANCHORS,
+  CANVAS_FONT_SIZES,
   type CanvasAnchor,
   type CanvasValues,
   type CanvasHandle,
   nearestAnchor,
+  nearestBorderHover,
   type Point,
   type Rect,
   routeArrow,
@@ -539,11 +541,14 @@ describe('canvas object looks', () => {
     ).toBe('orange')
   })
 
-  // FR-CANVAS-145, FR-CANVAS-167
+  // FR-CANVAS-145, FR-CANVAS-167, FR-CANVAS-228, FR-CANVAS-229
   it('reads a remembered style, and the default for any look not offered', () => {
     const defaults = {
       stroke: 'ink',
       fill: 'transparent',
+      text_color: 'ink',
+      font_size: 'm',
+      arrow_style: 'elbow',
       stroke_width: 2,
       stroke_style: 'solid',
       corner: 'round',
@@ -556,6 +561,9 @@ describe('canvas object looks', () => {
     const chosen = {
       stroke: 'red',
       fill: 'blue',
+      text_color: 'green',
+      font_size: 'xl',
+      arrow_style: 'curved',
       stroke_width: 4,
       stroke_style: 'none',
       corner: 'sharp',
@@ -567,6 +575,9 @@ describe('canvas object looks', () => {
       readCanvasStyle({
         stroke: '#ff0000',
         fill: 'nope',
+        text_color: 'nope',
+        font_size: 'huge',
+        arrow_style: 'zigzag',
         stroke_width: 3,
         stroke_style: 'wavy',
         corner: 1,
@@ -1380,9 +1391,10 @@ describe('revealViewport', () => {
 })
 
 describe('property link compatibility and linked page titles', () => {
-  // FR-CANVAS-211
+  // FR-CANVAS-211, FR-CANVAS-231, FR-CANVAS-232
   it('filters document property types by compatibility with the canvas property', () => {
-    for (const numeric of [
+    // Position and size properties cannot be linked to page properties (FR-CANVAS-232).
+    for (const disallowed of [
       'x',
       'y',
       'width',
@@ -1390,26 +1402,23 @@ describe('property link compatibility and linked page titles', () => {
       'stroke_width',
       'scale',
     ] as const) {
-      expect(isCompatibleCanvasPropertyType(numeric, 'integer')).toBe(true)
-      expect(isCompatibleCanvasPropertyType(numeric, 'float')).toBe(true)
-      for (const bad of [
+      for (const candidate of [
+        'integer',
+        'float',
         'string',
         'boolean',
         'color',
         'date',
         'list',
         'dict',
-        'reference',
-        'user',
-        'url',
-        'coordinates',
       ]) {
-        expect(isCompatibleCanvasPropertyType(numeric, bad), `${numeric}/${bad}`).toBe(
-          false,
-        )
+        expect(
+          isCompatibleCanvasPropertyType(disallowed, candidate),
+          `${disallowed}/${candidate}`,
+        ).toBe(false)
       }
     }
-    for (const ink of ['fill', 'stroke'] as const) {
+    for (const ink of ['fill', 'stroke', 'text_color'] as const) {
       expect(isCompatibleCanvasPropertyType(ink, 'string')).toBe(true)
       expect(isCompatibleCanvasPropertyType(ink, 'color')).toBe(true)
       for (const bad of ['integer', 'float', 'boolean', 'date', 'list', 'dict']) {
@@ -1456,5 +1465,84 @@ describe('property link compatibility and linked page titles', () => {
     expect(joinLinkedPageTitle('📄 ', '🚀 Launch')).toBe('🚀 Launch')
     expect(joinLinkedPageTitle('📄 ', '   ')).toBe('📄 Untitled')
     expect(joinLinkedPageTitle('', 'Updated')).toBe('Updated')
+  })
+})
+
+describe('hover border connectors, curved/straight arrows, and text sizing', () => {
+  // FR-CANVAS-227
+  it('proposes the nearest border anchor only when hovering near an unselected shape border', () => {
+    const rect = {
+      id: 'obj-1',
+      shape: 'rectangle' as const,
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 80,
+    }
+    // Hovering right outside the east border proposes 'e' at the shape edge (220, 140).
+    const east = nearestBorderHover([rect], { x: 226, y: 140 }, 16)
+    expect(east?.object.id).toBe('obj-1')
+    expect(east?.anchor).toBe('e')
+    expect(anchorPoint(rect, 'e')).toEqual({ x: 220, y: 140 })
+
+    // Hovering inside near the top edge proposes 'n' at (160, 100).
+    const north = nearestBorderHover([rect], { x: 162, y: 106 }, 16)
+    expect(north?.object.id).toBe('obj-1')
+    expect(north?.anchor).toBe('n')
+
+    // Hovering deep in the center or far outside proposes no border dot.
+    expect(nearestBorderHover([rect], { x: 160, y: 140 }, 16)).toBeNull()
+    expect(nearestBorderHover([rect], { x: 320, y: 140 }, 16)).toBeNull()
+  })
+
+  // FR-CANVAS-228
+  it('routes straight, curved, and elbow arrows cleanly with distinct geometry', () => {
+    const straight = routeArrow(
+      { x: 0, y: 0 },
+      [],
+      { x: 200, y: 100 },
+      'straight',
+    )
+    expect(straight.path).toEqual([
+      { x: 0, y: 0 },
+      { x: 200, y: 100 },
+    ])
+    expect(straight.svgPath).toBeUndefined()
+
+    const boxA = { shape: 'rectangle' as const, x: 0, y: 0, width: 80, height: 60 }
+    const boxB = { shape: 'rectangle' as const, x: 240, y: 100, width: 80, height: 60 }
+    const curved = routeArrow(
+      { object: boxA, anchor: 'e' },
+      [],
+      { object: boxB, anchor: 'w' },
+      'curved',
+    )
+    expect(curved.svgPath).toMatch(/^M 80 30 C /)
+    expect(curved.path.length).toBeGreaterThan(8)
+    expect(curved.path[0]).toEqual({ x: 80, y: 30 })
+    expect(curved.path.at(-1)).toEqual({ x: 240, y: 130 })
+  })
+
+  // FR-CANVAS-229
+  it('resolves independent text_color and font_size presets', () => {
+    const obj = resolveCanvasObject(
+      object,
+      {
+        shape: 'rectangle',
+        stroke: 'red',
+        text_color: 'blue',
+        font_size: 'xl',
+      },
+      true,
+      () => undefined,
+    )
+    expect(obj.stroke).toBe('red')
+    expect(obj.text_color).toBe('blue')
+    expect(obj.font_size).toBe('xl')
+    const medium = CANVAS_FONT_SIZES.find((entry) => entry.value === 'm')
+    const xlarge = CANVAS_FONT_SIZES.find((entry) => entry.value === 'xl')
+    expect(medium).toBeDefined()
+    expect(xlarge).toBeDefined()
+    expect(xlarge?.px ?? 0).toBeGreaterThan(medium?.px ?? 0)
   })
 })

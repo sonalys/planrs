@@ -42,6 +42,7 @@ import {
   isReferenceWriteGate,
   isTriggerSpecificRef,
   isTypeCompatible,
+  isUnwiredReadValueTriggerSource,
   isWritableReferenceNode,
   type LogicGateOp,
   loopContainerItemName,
@@ -990,7 +991,7 @@ export function addNode(
           kind: 'list_item',
           source: null,
           mode: 'first',
-          index: { kind: 'literal', valueType: 'integer', value: 0 },
+          index: { kind: 'empty' },
         },
         outputType: { type: 'any' },
       }
@@ -1055,7 +1056,7 @@ export function addNode(
           kind: 'math',
           op: 'add',
           left: { kind: 'empty' },
-          right: { kind: 'literal', valueType: 'integer', value: 1 },
+          right: { kind: 'empty' },
         },
         outputType: { type: 'float' },
       }
@@ -1071,7 +1072,7 @@ export function addNode(
           kind: 'date_calc',
           op: 'add_days',
           base: { kind: 'empty' },
-          amount: { kind: 'literal', valueType: 'integer', value: 7 },
+          amount: { kind: 'empty' },
         },
         outputType: { type: 'time' },
       }
@@ -1883,16 +1884,44 @@ export function canConnectPorts(
       }
     }
 
+    // FR-AUTO-294: pulling `When` (`then`) on an unwired `Read Value` simulates
+    // converting it into a `value_change` Trigger for downstream validation.
+    const convertsReadValueToTrigger =
+      fromPortId === 'then' &&
+      isUnwiredReadValueTriggerSource(graph, fromNode, values)
+    const simulatedNodes = convertsReadValueToTrigger
+      ? {
+          ...graph.nodes,
+          [fromNodeId]: {
+            id: fromNodeId,
+            category: 'trigger' as const,
+            kind: 'trigger' as const,
+            pos: fromNode.pos,
+            events: [
+              {
+                kind: 'value_change' as const,
+                attrs: { ...fromNode.ref.attrs },
+                ...(fromNode.ref.column ? { column: fromNode.ref.column } : {}),
+                ...(fromNode.ref.field ? { field: fromNode.ref.field } : {}),
+                ...(fromNode.ref.path?.length ? { keys: [...fromNode.ref.path] } : {}),
+                event: 'changed' as const,
+              },
+            ],
+          },
+        }
+      : graph.nodes
+
     // Simulate adding edge to check MAX_EVENTS & FR-AUTO-133 across reachable downstream actions/plugins
     const simulated: FlowGraph = {
       ...graph,
+      nodes: simulatedNodes,
       edges: [
         ...graph.edges,
         {
           id: '__sim',
           kind: 'bool',
           fromNodeId,
-          fromPortId,
+          fromPortId: convertsReadValueToTrigger ? 'out' : fromPortId,
           toNodeId,
           toPortId,
         },
@@ -2238,6 +2267,7 @@ export function connectPorts(
   toPortId: string,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  opts?: { convertReadValueToTrigger?: boolean },
 ): FlowGraph {
   const check = canConnectPorts(
     graph,
@@ -2259,9 +2289,58 @@ export function connectPorts(
   )
   if (!fromPort) return graph
 
+  let actualFromPortId = fromPortId
   let actualToPortId = toPortId
   let nextId = graph.nextId
   const nextNodes: Record<string, FlowNode> = { ...graph.nodes }
+
+  // FR-AUTO-294: pulling the `When` (`then`) output gate of an unwired
+  // `Read Value` block converts it in-place into a `value_change` Trigger
+  // (keeping any pre-existing outgoing `Value` data wires intact via a
+  // companion `Read Value` block when needed).
+  let repointOutgoingDataTo: string | null = null
+  if (
+    fromPort.kind === 'bool' &&
+    fromPortId === 'then' &&
+    opts?.convertReadValueToTrigger !== false &&
+    isUnwiredReadValueTriggerSource(graph, fromNode, values)
+  ) {
+    const ref = fromNode.ref
+    const hasOutgoingData = graph.edges.some(
+      (e) => e.kind === 'data' && e.fromNodeId === fromNodeId,
+    )
+    if (hasOutgoingData) {
+      const companionId = `n${nextId}`
+      nextId += 1
+      nextNodes[companionId] = {
+        ...fromNode,
+        id: companionId,
+        pos: snapToFlowGrid({
+          x: fromNode.pos.x,
+          y: fromNode.pos.y + 112,
+        }),
+      }
+      repointOutgoingDataTo = companionId
+    }
+    const triggerNode: TriggerNode = {
+      id: fromNodeId,
+      category: 'trigger',
+      kind: 'trigger',
+      pos: fromNode.pos,
+      events: [
+        {
+          kind: 'value_change',
+          attrs: { ...ref.attrs },
+          ...(ref.column ? { column: ref.column } : {}),
+          ...(ref.field ? { field: ref.field } : {}),
+          ...(ref.path?.length ? { keys: [...ref.path] } : {}),
+          event: 'changed',
+        },
+      ],
+    }
+    nextNodes[fromNodeId] = triggerNode
+    actualFromPortId = 'out'
+  }
 
   if (toNode.kind === 'logic_gate') {
     if (toPortId === 'in:add') {
@@ -2430,7 +2509,7 @@ export function connectPorts(
       : toNode.kind === 'loop_end' && actualToPortId === 'discard'
         ? 'keep'
         : null
-  const nextEdges = isMultiArityTarget
+  const rawEdges = isMultiArityTarget
     ? [...graph.edges]
     : graph.edges.filter(
         (e) =>
@@ -2445,19 +2524,26 @@ export function connectPorts(
                 e.fromPortId === 'always'))
           ),
       )
+  const nextEdges = repointOutgoingDataTo
+    ? rawEdges.map((e) =>
+        e.kind === 'data' && e.fromNodeId === fromNodeId
+          ? { ...e, fromNodeId: repointOutgoingDataTo }
+          : e,
+      )
+    : rawEdges
 
   nextEdges.push({
     id: makeEdgeId(
       fromPort.kind,
       fromNodeId,
-      fromPortId,
+      actualFromPortId,
       toNodeId,
       actualToPortId,
       nextEdges,
     ),
     kind: fromPort.kind,
     fromNodeId,
-    fromPortId,
+    fromPortId: actualFromPortId,
     toNodeId,
     toPortId: actualToPortId,
   })

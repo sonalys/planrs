@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
@@ -107,6 +107,9 @@ describe('PageMeta', () => {
       updated.compareDocumentPosition(actions) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+    // FR-SECTION-149: Copy link appears first in the page action icon row.
+    const actionButtons = within(actions).getAllByRole('button')
+    expect(actionButtons[0]).toHaveAccessibleName('Copy link to page')
 
     await fireEvent.click(screen.getByRole('button', { name: 'Share page' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Automations' }))

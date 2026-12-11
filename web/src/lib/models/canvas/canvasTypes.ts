@@ -27,14 +27,77 @@ export const CANVAS_PROPERTIES = [
   'text',
   'fill',
   'stroke',
+  'text_color',
+  'font_size',
   'stroke_width',
   'stroke_style',
+  'arrow_style',
   'corner',
   'text_align',
   'text_valign',
   'scale',
 ] as const
 export type CanvasProperty = (typeof CANVAS_PROPERTIES)[number]
+
+/** FR-CANVAS-231, FR-CANVAS-232: canvas properties that may link to a page property (position/size excluded). */
+const CANVAS_LINKABLE_PROPERTIES = [
+  'text',
+  'fill',
+  'stroke',
+  'text_color',
+] as const satisfies ReadonlyArray<CanvasProperty>
+type CanvasLinkableProperty = (typeof CANVAS_LINKABLE_PROPERTIES)[number]
+
+export function isLinkableCanvasProperty(
+  property: CanvasProperty,
+): property is CanvasLinkableProperty {
+  return (CANVAS_LINKABLE_PROPERTIES as readonly string[]).includes(property)
+}
+
+/** FR-CANVAS-229: offered canvas text sizes with pixel font size and line height. */
+export const CANVAS_FONT_SIZES = [
+  { value: 's', label: 'Small text', short: 'S', px: 13, lineHeight: 18 },
+  { value: 'm', label: 'Medium text', short: 'M', px: 16, lineHeight: 20 },
+  { value: 'l', label: 'Large text', short: 'L', px: 22, lineHeight: 28 },
+  { value: 'xl', label: 'Extra large text', short: 'XL', px: 30, lineHeight: 36 },
+] as const
+export type CanvasFontSize = (typeof CANVAS_FONT_SIZES)[number]['value']
+
+export function canvasFontMetrics(size: CanvasFontSize): {
+  px: number
+  lineHeight: number
+} {
+  return (
+    CANVAS_FONT_SIZES.find((entry) => entry.value === size) ??
+    CANVAS_FONT_SIZES[1]
+  )
+}
+
+/** FR-CANVAS-228: offered arrow bend / routing styles. */
+export const CANVAS_ARROW_STYLES = [
+  {
+    value: 'straight',
+    label: 'Straight arrow',
+    shortLabel: 'Straight',
+    key: '1',
+    icon: 'arrow-straight',
+  },
+  {
+    value: 'curved',
+    label: 'Curved arrow',
+    shortLabel: 'Curved',
+    key: '2',
+    icon: 'arrow-curved',
+  },
+  {
+    value: 'elbow',
+    label: 'Elbow arrow',
+    shortLabel: 'Elbow',
+    key: '3',
+    icon: 'arrow-elbow',
+  },
+] as const
+export type CanvasArrowStyle = (typeof CANVAS_ARROW_STYLES)[number]['value']
 
 export interface Point {
   x: number
@@ -128,9 +191,15 @@ export interface CanvasValues {
   text: string
   fill: CanvasInk | 'transparent'
   stroke: CanvasInk
+  /** FR-CANVAS-229: independent text ink (separate from border stroke). */
+  text_color: CanvasInk
+  /** FR-CANVAS-229: text size token (`s` | `m` | `l` | `xl`). */
+  font_size: CanvasFontSize
   stroke_width: number
   /** FR-CANVAS-158: `none` draws no outline around a shape. */
   stroke_style: 'none' | 'solid' | 'dashed' | 'dotted'
+  /** FR-CANVAS-228: arrow bend / routing style (`straight` | `curved` | `elbow`). */
+  arrow_style: CanvasArrowStyle
   corner: 'round' | 'sharp'
   text_align: 'left' | 'center' | 'right'
   text_valign: 'top' | 'middle' | 'bottom'
@@ -145,7 +214,9 @@ export interface CanvasValues {
 /** The values each canvas property with a fixed set of choices may take. */
 export const CANVAS_CHOICES = {
   shape: CANVAS_SHAPES,
+  font_size: ['s', 'm', 'l', 'xl'],
   stroke_style: ['none', 'solid', 'dashed', 'dotted'],
+  arrow_style: ['straight', 'curved', 'elbow'],
   corner: ['round', 'sharp'],
   text_align: ['left', 'center', 'right'],
   text_valign: ['top', 'middle', 'bottom'],
@@ -230,8 +301,11 @@ export const CANVAS_PROPERTY_LABELS: Record<CanvasProperty, string> = {
   text: 'Text',
   fill: 'Background',
   stroke: 'Stroke',
+  text_color: 'Text colour',
+  font_size: 'Text size',
   stroke_width: 'Stroke width',
   stroke_style: 'Stroke style',
+  arrow_style: 'Arrow bend',
   corner: 'Corners',
   text_align: 'Text align',
   text_valign: 'Vertical align',
@@ -278,8 +352,11 @@ export type CanvasStyle = Pick<
   CanvasValues,
   | 'stroke'
   | 'fill'
+  | 'text_color'
+  | 'font_size'
   | 'stroke_width'
   | 'stroke_style'
+  | 'arrow_style'
   | 'corner'
   | 'text_align'
   | 'text_valign'
@@ -288,8 +365,11 @@ export type CanvasStyle = Pick<
 export const CANVAS_STYLE_PROPERTIES = [
   'stroke',
   'fill',
+  'text_color',
+  'font_size',
   'stroke_width',
   'stroke_style',
+  'arrow_style',
   'corner',
   'text_align',
   'text_valign',
@@ -310,8 +390,11 @@ export const CANVAS_DEFAULTS: CanvasValues = {
   // FR-CANVAS-145: the Ink stroke and no background.
   fill: 'transparent',
   stroke: 'ink',
+  text_color: 'ink',
+  font_size: 'm',
   stroke_width: 2,
   stroke_style: 'solid',
+  arrow_style: 'elbow',
   corner: 'round',
   text_align: 'center',
   text_valign: 'middle',

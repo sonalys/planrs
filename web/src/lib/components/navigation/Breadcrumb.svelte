@@ -408,7 +408,7 @@
     flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
-    color: var(--muted);
+    color: var(--text);
     font-size: 13px;
   }
 
@@ -442,6 +442,7 @@
 
   .breadcrumb-separator {
     flex: none;
+    color: var(--muted);
     opacity: 0.55;
   }
 
@@ -485,6 +486,8 @@
   }
 
   .breadcrumb-link:focus-visible {
+    position: relative;
+    z-index: 1;
     border-radius: 3px;
     outline: 2px solid var(--accent);
     outline-offset: 2px;

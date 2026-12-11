@@ -47,6 +47,7 @@ import {
   spawnConstantForPort,
   spawnValueForPort,
   tidyFlowLayout,
+  type TransformConfig,
   type TriggerEvent,
   updateNode,
   upstreamTriggerIds,
@@ -367,6 +368,7 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       pos?: NodePosition
       ref?: ValueRef
       value?: SlotValue
+      transformConfig?: TransformConfig
       connectGate?: boolean
       pluginInstallationId?: string
       functionName?: string
@@ -385,6 +387,9 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
       values,
       catalog: deps.getCatalog(),
       ...(target.connectGate ? { connectGate: true } : {}),
+      ...(target.transformConfig
+        ? { transformConfig: target.transformConfig }
+        : {}),
       ...(target.pluginInstallationId
         ? { pluginInstallationId: target.pluginInstallationId }
         : {}),
@@ -402,43 +407,6 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     deps.history.commit(res.graph)
     deps.setSelectedNodeId(res.nodeId)
     deps.announce(kind === 'trigger' ? 'Trigger added' : 'Block added')
-  }
-
-  function handleAddSharedTrigger(existingTriggerId: string): void {
-    if (!deps.canEdit()) return
-    const graph = deps.getGraph()
-    const existing = graph.nodes[existingTriggerId]
-    if (existing?.kind !== 'trigger') return
-    const values = deps.getValues()
-    const catalog = deps.getCatalog()
-    const preferred = snapToFlowGrid({
-      x: existing.pos.x,
-      y: existing.pos.y + 140,
-    })
-    const res = addNode(graph, 'trigger', {
-      pos: preferred,
-      values,
-      catalog,
-    })
-    if (!res) return
-    let next = res.graph
-    const outgoingWhen = graph.edges.filter(
-      (e) => e.kind === 'bool' && e.fromNodeId === existingTriggerId,
-    )
-    for (const edge of outgoingWhen) {
-      next = connectPorts(
-        next,
-        res.nodeId,
-        'out',
-        edge.toNodeId,
-        edge.toPortId,
-        values,
-        catalog,
-      )
-    }
-    deps.history.commit(next)
-    deps.setSelectedNodeId(res.nodeId)
-    deps.announce('Converging trigger added')
   }
 
   function handleSplitTrigger(triggerNodeId: string): void {
@@ -884,7 +852,6 @@ export function createFlowGraphActions(deps: FlowGraphActionsDeps) {
     handleFlipFilterEndPort,
     handleUpdateNode,
     handleAddStep,
-    handleAddSharedTrigger,
     handleSplitTrigger,
     handleCreateDropNode,
     handleSpawnValueForPort,

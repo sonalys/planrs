@@ -11,6 +11,7 @@ export type TraceStatus = 'ran' | 'skipped' | 'failed'
 
 export type TraceStepKind =
   | 'trigger'
+  | 'read'
   | 'condition'
   | 'logic_gate'
   | 'transform'
@@ -122,6 +123,7 @@ const VALID_TRIGGER_KINDS = new Set<TraceTriggerKind>([
 const VALID_STATUSES = new Set<TraceStatus>(['ran', 'skipped', 'failed'])
 const VALID_STEP_KINDS = new Set<TraceStepKind>([
   'trigger',
+  'read',
   'condition',
   'logic_gate',
   'transform',

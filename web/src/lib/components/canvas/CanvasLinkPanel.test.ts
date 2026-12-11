@@ -20,7 +20,7 @@ describe('CanvasLinkPanel', () => {
       },
     )
     anchorX = document.createElement('button')
-    anchorX.setAttribute('data-canvas-link', 'x')
+    anchorX.setAttribute('data-canvas-link', 'text_color')
     anchorX.getBoundingClientRect = () => new DOMRect(100, 100, 24, 24)
     document.body.appendChild(anchorX)
     anchorFill = document.createElement('button')
@@ -42,8 +42,8 @@ describe('CanvasLinkPanel', () => {
       props: {
         editor: {
           objectId: OBJECT,
-          property: 'x',
-          anchor: '[data-canvas-link="x"]',
+          property: 'text_color',
+          anchor: '[data-canvas-link="text_color"]',
           docId: PAGE,
           path: '',
           loading: false,
@@ -60,7 +60,7 @@ describe('CanvasLinkPanel', () => {
       },
     })
 
-    expect(screen.getByText('Link X to a page property')).toBeTruthy()
+    expect(screen.getByText('Link Text colour to a page property')).toBeTruthy()
     expect(
       screen.getByText(
         'Stays in sync with the page — edits update the page when writable.',
@@ -68,7 +68,7 @@ describe('CanvasLinkPanel', () => {
     ).toBeTruthy()
     await vi.waitFor(() =>
       expect(screen.getByRole('status').textContent?.trim()).toBe(
-        'This page has no number properties compatible with X.',
+        'This page has no text or colour properties compatible with Text colour.',
       ),
     )
     const submit = screen.getByRole('button', { name: 'Link property' })

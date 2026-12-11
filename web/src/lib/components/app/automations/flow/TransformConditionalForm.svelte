@@ -1,10 +1,8 @@
 <!--
   @component
-  Pure `If / Else` (`conditional`) transform category subform (`FR-AUTO-263`, DR-0087):
-  - `When` accepts a wired boolean expression (from Condition / Logic Gate) or an
-    optional inline `ConditionGroupForm` fallback when unwired.
-  - `Then` and `Else` accept wired values or inline `SlotValueField` entries of
-    compatible type `T`, outputting `T`.
+  Pure `If / Else` (`conditional`) transform category subform (`FR-AUTO-263`, `FR-AUTO-294`):
+  - `When` / `Condition`, `Then`, and `Else` are strictly wired from visible
+    canvas blocks (no hidden inline conditions or literal inputs).
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
@@ -12,20 +10,14 @@
   import type { DslType } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
-    compactTypeLabel,
-    createEmptyConditionGroup,
-    type DataPill,
     effectivePortSlot,
     type FlowGraph,
-    flowTypeLabel,
     isTypeCompatible,
     resolveSlotValueType,
     type TransformConfig,
   } from '@/lib/models/automations/flowGraph'
-  import ConditionGroupForm from './ConditionGroupForm.svelte'
   import FlowRefText from './FlowRefText.svelte'
-  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
-  import TransformWiredPortPill from './TransformWiredPortPill.svelte'
+  import WiredPortField from './WiredPortField.svelte'
   import { resolveWiredTransformPort } from './transformFormHelpers'
 
   type ConditionalConfig = Extract<TransformConfig, { kind: 'conditional' }>
@@ -35,9 +27,7 @@
     config: ConditionalConfig
     graph: FlowGraph
     values: ExpressionValues
-    pills: readonly DataPill[]
     catalog: PluginCatalog | null
-    exprContext: FlowExpressionContext
     disabled?: boolean
     onchange: (next: ConditionalConfig) => void
     ondisconnect?: (edgeId: string) => void
@@ -50,11 +40,9 @@
     config,
     graph,
     values,
-    pills,
     catalog,
-    exprContext,
     disabled = false,
-    onchange,
+    onchange: _onchange,
     ondisconnect,
     onselectnode,
     onrequestvalue,
@@ -128,16 +116,12 @@
       isTypeCompatible(thenType, elseType) ||
       isTypeCompatible(elseType, thenType),
   )
-
-  const hasInlineCondition = $derived(
-    Boolean(config.condition && config.condition.rows.length > 0),
-  )
 </script>
 
 <div class="flow-field">
   <div class="flow-inspector-section-head">
     <span class="flow-field-label">{predicateLabel}</span>
-    <span class="flow-type-badge" title="boolean">bool</span>
+    <span class="flow-type-badge">bool</span>
   </div>
   {#if wiredWhenEdge && wiredWhenLabel}
     <div class="flow-wired-pill-row">
@@ -147,7 +131,7 @@
         onclick={() => onselectnode?.(wiredWhenEdge.fromNodeId)}
       >
         <FlowRefText text={wiredWhenLabel} />
-        <span class="flow-type-badge" title="boolean">bool</span>
+        <span class="flow-type-badge">bool</span>
       </button>
       {#if !disabled && ondisconnect}
         <button
@@ -161,121 +145,31 @@
         </button>
       {/if}
     </div>
-  {:else if hasInlineCondition && config.condition}
-    <ConditionGroupForm
-      group={config.condition}
-      {graph}
-      {values}
-      {pills}
-      {catalog}
-      {exprContext}
-      {disabled}
-      heading="Condition"
-      onchange={(condition) => onchange({ ...config, condition })}
-    />
-    {#if !disabled}
-      <div>
-        <button
-          type="button"
-          class="secondary small"
-          onclick={() => onchange({ ...config, condition: undefined })}
-        >
-          Clear inline condition
-        </button>
-      </div>
-    {/if}
   {:else}
     <p class="muted small" style="margin: 0;">
-      Wire a Condition or Logic Gate into the <strong>{predicateLabel}</strong> port on the canvas,
-      or add an inline condition below.
+      Wire a Condition or Logic Gate into the <strong>{predicateLabel}</strong> port on the canvas.
     </p>
-    {#if !disabled}
-      <div>
-        <button
-          type="button"
-          class="secondary small"
-          onclick={() =>
-            onchange({ ...config, condition: createEmptyConditionGroup() })}
-        >
-          <Icon name="plus" size={12} /> Add inline condition
-        </button>
-      </div>
-    {/if}
   {/if}
 </div>
 
-<div class="flow-field">
-  <div class="flow-inspector-section-head">
-    <span class="flow-field-label">Then</span>
-    {#if !wiredThen && expectedThenType}
-      <span class="flow-type-badge" title={flowTypeLabel(expectedThenType)}>
-        {compactTypeLabel(expectedThenType)}
-      </span>
-    {/if}
-  </div>
-  {#if wiredThen}
-    <TransformWiredPortPill
-      wired={wiredThen}
-      portLabel="Then"
-      incompatible={!branchesCompatible}
-      {disabled}
-      {onselectnode}
-      {ondisconnect}
-    />
-  {:else}
-    <SlotValueField
-      value={config.whenTrue}
-      label="Then value"
-      expectedType={expectedThenType}
-      {values}
-      {graph}
-      {pills}
-      {exprContext}
-      {disabled}
-      allowTemplate={!expectedThenType || expectedThenType.type === 'string'}
-      allowClear={true}
-      onconnectvalue={onrequestvalue
-        ? (anchor) => onrequestvalue('then', anchor)
-        : undefined}
-      onchange={(whenTrue) => onchange({ ...config, whenTrue })}
-    />
-  {/if}
-</div>
+<WiredPortField
+  label="Then"
+  wired={wiredThen}
+  expectedType={expectedThenType}
+  incompatible={Boolean(wiredThen && !branchesCompatible)}
+  {disabled}
+  {onselectnode}
+  {ondisconnect}
+  onconnect={onrequestvalue ? (anchor) => onrequestvalue('then', anchor) : undefined}
+/>
 
-<div class="flow-field">
-  <div class="flow-inspector-section-head">
-    <span class="flow-field-label">Else</span>
-    {#if !wiredElse && expectedElseType}
-      <span class="flow-type-badge" title={flowTypeLabel(expectedElseType)}>
-        {compactTypeLabel(expectedElseType)}
-      </span>
-    {/if}
-  </div>
-  {#if wiredElse}
-    <TransformWiredPortPill
-      wired={wiredElse}
-      portLabel="Else"
-      incompatible={!branchesCompatible}
-      {disabled}
-      {onselectnode}
-      {ondisconnect}
-    />
-  {:else}
-    <SlotValueField
-      value={config.whenFalse}
-      label="Else value"
-      expectedType={expectedElseType}
-      {values}
-      {graph}
-      {pills}
-      {exprContext}
-      {disabled}
-      allowTemplate={!expectedElseType || expectedElseType.type === 'string'}
-      allowClear={true}
-      onconnectvalue={onrequestvalue
-        ? (anchor) => onrequestvalue('else', anchor)
-        : undefined}
-      onchange={(whenFalse) => onchange({ ...config, whenFalse })}
-    />
-  {/if}
-</div>
+<WiredPortField
+  label="Else"
+  wired={wiredElse}
+  expectedType={expectedElseType}
+  incompatible={Boolean(wiredElse && !branchesCompatible)}
+  {disabled}
+  {onselectnode}
+  {ondisconnect}
+  onconnect={onrequestvalue ? (anchor) => onrequestvalue('else', anchor) : undefined}
+/>

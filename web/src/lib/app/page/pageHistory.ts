@@ -99,6 +99,14 @@ export async function stepPageHistory(
   }
 }
 
+export function clearPageHistory(): void {
+  pageHistory = []
+  pageRedoHistory = []
+  pendingHistoryBatch = []
+  checklistReorderState.pendingChecklistIndentHistory = null
+  pageUndoTimeline.clear()
+}
+
 export function handlePageHistoryShortcut(event: KeyboardEvent): boolean {
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return false
   const key = event.key.toLowerCase()

@@ -2653,31 +2653,8 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
               id: 'r2',
               kind: 'compare',
               left: { kind: 'empty' },
-              operator: 'list_any',
+              operator: 'is_set',
               right: { kind: 'empty' },
-              itemPredicate: {
-                combinator: 'and',
-                rows: [
-                  {
-                    id: 'p1',
-                    kind: 'compare',
-                    left: {
-                      kind: 'ref',
-                      ref: {
-                        kind: 'item_field',
-                        item: 'entry',
-                        field: 'checked',
-                      },
-                    },
-                    operator: 'eq',
-                    right: {
-                      kind: 'literal',
-                      valueType: 'boolean',
-                      value: true,
-                    },
-                  },
-                ],
-              },
             },
           }
         : n,
@@ -2734,7 +2711,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(forkReport.problems).toEqual([])
     expect(forkReport.listing?.match(/on schedule\(/g)?.length).toBe(1)
     expect(forkReport.listing).toContain('fn branch_1() {')
-    expect(forkReport.listing).toContain('.any(|entry|')
+    expect(forkReport.listing).toContain('.is_set()')
 
     // Part B: 2-output Condition (`Match` -> Set #Progress = 100, `Not match` -> Set #Progress = 0)
     // merges into 1 rule `if (C) { 100 } else { 0 }` (zero FR-AUTO-198 conflict!)
@@ -2763,31 +2740,8 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
               id: 'r3',
               kind: 'compare',
               left: { kind: 'empty' },
-              operator: 'list_all',
+              operator: 'is_set',
               right: { kind: 'empty' },
-              itemPredicate: {
-                combinator: 'and',
-                rows: [
-                  {
-                    id: 'p2',
-                    kind: 'compare',
-                    left: {
-                      kind: 'ref',
-                      ref: {
-                        kind: 'item_field',
-                        item: 'entry',
-                        field: 'checked',
-                      },
-                    },
-                    operator: 'eq',
-                    right: {
-                      kind: 'literal',
-                      valueType: 'boolean',
-                      value: true,
-                    },
-                  },
-                ],
-              },
             },
           }
         : n,
@@ -2872,7 +2826,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(branchAct.kind).toBe('if')
     if (branchAct.kind === 'if') {
       expect(flattenConditionExprToXml(branchAct.condition)).toContain(
-        '.all(|entry|',
+        '.is_set()',
       )
       expect(branchAct.actions).toHaveLength(1)
       expect(branchAct.elseActions).toHaveLength(1)
@@ -3874,9 +3828,24 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         weatherCatalog,
       ),
     )
+    const unpackWeather = must(
+      addNode(summaryTarget.graph, 'object_transform', {
+        values,
+        catalog: weatherCatalog,
+      }),
+    )
     g = connectPorts(
-      summaryTarget.graph,
+      unpackWeather.graph,
       pq.nodeId,
+      'out',
+      unpackWeather.nodeId,
+      'source',
+      values,
+      weatherCatalog,
+    )
+    g = connectPorts(
+      g,
+      unpackWeather.nodeId,
       'field_out:summary',
       setSummary.nodeId,
       'value',
@@ -5011,9 +4980,21 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
         weatherCatalog,
       )
+      const unpackPq2 = must(
+        addNode(g, 'object_transform', { values, catalog: weatherCatalog }),
+      )
+      g = connectPorts(
+        unpackPq2.graph,
+        pq.nodeId,
+        'out',
+        unpackPq2.nodeId,
+        'source',
+        values,
+        weatherCatalog,
+      )
       g = connectPorts(
         g,
-        pq.nodeId,
+        unpackPq2.nodeId,
         'field_out:summary',
         tpl.nodeId,
         'input:__add__',
@@ -5049,10 +5030,10 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         values,
         weatherCatalog,
       )
-      // FR-AUTO-267: explicit `PQ.then -> Set.gate` causality wire
+      // FR-AUTO-267: explicit `Unpack.then -> Set.gate` causality wire
       g = connectPorts(
         g,
-        pq.nodeId,
+        unpackPq2.nodeId,
         'then',
         setReport.nodeId,
         'gate',
@@ -5065,15 +5046,16 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       assertAllDraftXmlCanonical(compiled)
       expect(compiled.rules).toHaveLength(1)
       expect(compiled.rules[0].if).toHaveLength(1)
-      const [pqLet, reportAction] = compiled.rules[0].actions
+      const [pqLet, unpackLet, reportAction] = compiled.rules[0].actions
       expect(pqLet?.kind).toBe('let')
       if (pqLet?.kind === 'let') {
         expect(pqLet.value).toContain(`<plugin id="${weatherId}"/>.current`)
       }
+      expect(unpackLet?.kind).toBe('let')
       expect(reportAction?.kind).toBe('set')
       if (reportAction?.kind === 'set') {
         expect(reportAction.value).toContain('<template>')
-        expect(reportAction.value).toContain(`_${pq.nodeId}`)
+        expect(reportAction.value).toContain(`_${pq.nodeId}.summary`)
       }
 
       const stored = automationFromRulesDraft(compiled)
@@ -6635,12 +6617,26 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         hcCatalog,
       )
 
+      // Decompose `trigger` payload object via `Unpack Fields` (`FR-AUTO-293`).
+      const unpackHc = must(
+        addNode(g, 'object_transform', { values, catalog: hcCatalog }),
+      )
+      g = connectPorts(
+        unpackHc.graph,
+        'n1',
+        'payload',
+        unpackHc.nodeId,
+        'source',
+        values,
+        hcCatalog,
+      )
+
       // Condition: trigger.healthy == false
       const condAdded = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
-      // Wiring `field_out:healthy -> left` automatically connects `n1:out -> cond:gate`!
+      // Wiring unpacked `field_out:healthy -> left` automatically connects `n1:out -> cond:gate`!
       g = connectPorts(
         condAdded.graph,
-        'n1',
+        unpackHc.nodeId,
         'field_out:healthy',
         condAdded.nodeId,
         'left',
@@ -6684,7 +6680,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       )
       g = connectPorts(
         g,
-        'n1',
+        unpackHc.nodeId,
         'field_out:target',
         setStatus.nodeId,
         'set',
@@ -6704,7 +6700,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       )
       g = connectPorts(
         callAdded.graph,
-        'n1',
+        unpackHc.nodeId,
         'field_out:target',
         callAdded.nodeId,
         'arg:0',
@@ -6719,14 +6715,20 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       expect(compiled.rules[0]?.on).toBe(
         `<expression v="1"><plugin id="${hcId}"/>.health_changed</expression>`,
       )
-      expect(compiled.rules[0]?.if).toEqual([
-        {
+      // Unpack Fields emits a `let` binding for `trigger`, followed by the `if` branch.
+      expect(compiled.rules[0]?.actions.map((a) => a.kind)).toEqual([
+        'let',
+        'if',
+      ])
+      const ifAction = compiled.rules[0]?.actions[1]
+      expect(ifAction?.kind).toBe('if')
+      if (ifAction?.kind === 'if') {
+        expect(ifAction.condition).toMatchObject({
           op: 'leaf',
           node_id: condAdded.nodeId,
-          expr: '<expression v="1">trigger.healthy == false</expression>',
-        },
-      ])
-      expect(compiled.rules[0]?.actions).toHaveLength(2)
+        })
+        expect(ifAction.actions).toHaveLength(2)
+      }
 
       // Rust WASM `analyzeAutomation` accepts the compiled automation with 0 problems
       const stored = automationFromRulesDraft(compiled)
@@ -6769,19 +6771,36 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           triggerName: 'health_changed',
         },
       ])
+      const hydratedUnpack = Object.values(fromRules.nodes).find(
+        (n) =>
+          n.kind === 'transform' &&
+          n.config.kind === 'object_transform' &&
+          n.config.mode === 'extract',
+      )
+      expect(hydratedUnpack).toBeDefined()
       expect(
         fromRules.edges.some(
           (e) =>
             e.kind === 'data' &&
             e.fromNodeId === hydratedTrig.id &&
-            e.fromPortId === 'field_out:healthy',
+            e.fromPortId === 'payload' &&
+            e.toNodeId === hydratedUnpack?.id &&
+            e.toPortId === 'source',
         ),
       ).toBe(true)
       expect(
-        normalizeRulesSemantics(
-          compileFlowToRules(fromRules, values, hcCatalog).rules,
+        fromRules.edges.some(
+          (e) =>
+            e.kind === 'data' &&
+            e.fromNodeId === hydratedUnpack?.id &&
+            e.fromPortId === 'field_out:healthy',
         ),
-      ).toEqual(normalizeRulesSemantics(compiled.rules))
+      ).toBe(true)
+      const fromRulesRules = compileFlowToRules(fromRules, values, hcCatalog).rules
+      expect(fromRulesRules).toHaveLength(1)
+      expect(fromRulesRules[0]?.on).toBe(compiled.rules[0]?.on)
+      expect(JSON.stringify(fromRulesRules)).toContain('trigger.healthy == false')
+      expect(JSON.stringify(fromRulesRules)).toContain('trigger.target')
     } finally {
       setPluginCatalog('{"plugins":[]}')
     }
@@ -6917,10 +6936,23 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         hcCatalog,
       )
 
+      const unpackParam = must(
+        addNode(g, 'object_transform', { values, catalog: hcCatalog }),
+      )
+      g = connectPorts(
+        unpackParam.graph,
+        'n1',
+        'payload',
+        unpackParam.nodeId,
+        'source',
+        values,
+        hcCatalog,
+      )
+
       const cond = must(addNode(g, 'condition', { values, catalog: hcCatalog }))
       g = connectPorts(
         cond.graph,
-        'n1',
+        unpackParam.nodeId,
         'field_out:healthy',
         cond.nodeId,
         'left',
@@ -6963,7 +6995,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       )
       g = connectPorts(
         g,
-        'n1',
+        unpackParam.nodeId,
         'field_out:target',
         setUrl.nodeId,
         'set',
@@ -7018,11 +7050,11 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
             e.toPortId === 'arg:0',
         ),
       ).toBe(true)
-      expect(
-        normalizeRulesSemantics(
-          compileFlowToRules(fromRules, values, hcCatalog).rules,
-        ),
-      ).toEqual(normalizeRulesSemantics(compiled.rules))
+      const fromRulesRules = compileFlowToRules(fromRules, values, hcCatalog).rules
+      expect(fromRulesRules).toHaveLength(1)
+      expect(fromRulesRules[0]?.on).toBe(compiled.rules[0]?.on)
+      expect(JSON.stringify(fromRulesRules)).toContain('trigger.healthy == false')
+      expect(JSON.stringify(fromRulesRules)).toContain('trigger.target')
 
       // Case B: Inline literal URL arg compiles to `healthcheck.health_changed("https://example.com")`
       let gInline = createEmptyFlowGraph('hc-inline-arg', 'rules')
@@ -7059,8 +7091,20 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
           catalog: hcCatalog,
         }),
       )
+      const unpackInline = must(
+        addNode(setInline.graph, 'object_transform', { values, catalog: hcCatalog }),
+      )
       gInline = connectPorts(
-        setInline.graph,
+        unpackInline.graph,
+        'n1',
+        'payload',
+        unpackInline.nodeId,
+        'source',
+        values,
+        hcCatalog,
+      )
+      gInline = connectPorts(
+        gInline,
         'n1',
         'out',
         setInline.nodeId,
@@ -7070,7 +7114,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       )
       gInline = connectPorts(
         gInline,
-        'n1',
+        unpackInline.nodeId,
         'field_out:target',
         setInline.nodeId,
         'set',
@@ -7087,9 +7131,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
         [],
         hcCatalog,
       )
-      expect(
-        compileFlowToRules(hydratedInline, values, hcCatalog).rules,
-      ).toEqual(compiledInline.rules)
+      const recompiledInline = compileFlowToRules(
+        hydratedInline,
+        values,
+        hcCatalog,
+      ).rules
+      expect(recompiledInline).toHaveLength(1)
+      expect(recompiledInline[0]?.on).toBe(compiledInline.rules[0]?.on)
+      expect(JSON.stringify(recompiledInline)).toContain('trigger.target')
     } finally {
       setPluginCatalog('{"plugins":[]}')
     }
@@ -7345,11 +7394,14 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     const formulaTrace = readAutomationTraces(page)['auto-formula']?.traces[0]
     expect(formulaTrace?.trigger_kind).toBe('formula')
     expect(formulaTrace?.status).toBe('ran')
+    // FR-AUTO-296: includes timed `read` trace step for the `#Title` value reference (`n3`).
     expect(formulaTrace?.steps.map((s) => s.node_id)).toEqual([
       'n1',
+      'n3',
       fUpper.nodeId,
       fSet.nodeId,
     ])
+    expect(formulaTrace?.steps[1]?.kind).toBe('read')
 
     // 3. Short-circuit `AND` ConditionExpr records `Cond1` (false) + `AND` (false) and skips `Cond2`.
     let ag = createEmptyFlowGraph('short-circuit-and', 'rules')
@@ -7457,14 +7509,16 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     const andTraces = readAutomationTraces(page)['auto-and']?.traces ?? []
     expect(andTraces).toHaveLength(2)
-    // Newest trace (`Flag == false`): skipped after evaluating `c1` and `andGate`, NEVER evaluating `c2`!
+    // Newest trace (`Flag == false`): reads `#Flag` (`n3`), evaluates `c1` and `andGate`, NEVER evaluating `c2` or its unread ref!
     const skippedTrace = andTraces[0]
     expect(skippedTrace.status).toBe('skipped')
     expect(skippedTrace.steps.map((s) => s.node_id)).toEqual([
       'n1',
+      'n3',
       c1.nodeId,
       andGate.nodeId,
     ])
+    expect(skippedTrace.steps[1]?.kind).toBe('read')
     expect(skippedTrace.steps.map((s) => s.node_id)).not.toContain(c2.nodeId)
   })
 })

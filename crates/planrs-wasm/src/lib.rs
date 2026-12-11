@@ -49,7 +49,7 @@ mod clock {
             clippy::cast_precision_loss,
             reason = "clamped to non-negative finite microseconds within JS safe int range"
         )]
-        let value = us.min(planrs_automation::MAX_JS_SAFE_UINT as f64) as u64;
+        let value = us.round().min(planrs_automation::MAX_JS_SAFE_UINT as f64) as u64;
         value
     }
 }

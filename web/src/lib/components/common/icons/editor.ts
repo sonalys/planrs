@@ -222,4 +222,28 @@ export const editorIcons = {
       { type: 'path', d: 'M3 6h.01M3 12h.01M3 18h.01' },
     ],
   },
+  undo: {
+    viewBox: '0 0 16 16',
+    width: 14,
+    height: 14,
+    strokeWidth: 1.6,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M5.5 4.25 2.5 7.25l3 3' },
+      { type: 'path', d: 'M3 7.25h6.25a4 4 0 1 1 0 8H6.5' },
+    ],
+  },
+  redo: {
+    viewBox: '0 0 16 16',
+    width: 14,
+    height: 14,
+    strokeWidth: 1.6,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M10.5 4.25 13.5 7.25l-3 3' },
+      { type: 'path', d: 'M13 7.25H6.75a4 4 0 1 0 0 8H9.5' },
+    ],
+  },
 } satisfies Record<string, IconDefinition>

@@ -6,6 +6,9 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
     ...actual,
     pluginsApi: {
       ...actual.pluginsApi,
+      installations: vi.fn(),
+      indexes: vi.fn(),
+      store: vi.fn(),
       logs: vi.fn(),
       install: vi.fn(),
       update: vi.fn(),
@@ -23,6 +26,7 @@ import {
   PluginProblemsError,
   pluginsApi,
 } from '@/lib/api/plugins'
+import { connectionState } from '@/lib/app/core/connection.svelte'
 import { dialogsState, runConfirm } from '@/lib/app/core/dialogs.svelte'
 import { refreshPluginCatalog } from './pluginCatalog.svelte'
 import {
@@ -34,6 +38,8 @@ import {
   installPlugin,
   installationStatus,
   isSafeBundledIcon,
+  loadPlugins,
+  loadStore,
   pluginsState,
   removeInstallation,
   renameInstallation,
@@ -183,14 +189,20 @@ describe('installation state and the install form', () => {
     ).toEqual({ kind: 'failed', step: 'compile', message: 'bad magic', at: '2026-12-04T10:00:00Z' })
   })
 
-  // FR-PLUGIN-016, FR-PLUGIN-092
+  // FR-PLUGIN-016, FR-PLUGIN-092, FR-PLUGIN-103
   it('starts the limits from the request, capped at the maxima', () => {
     expect(
-      requestedLimits({ memory_mib: 128, call_timeout_ms: 5000, requests_per_call: 99 }),
+      requestedLimits({
+        memory_mib: 512,
+        call_timeout_ms: 5000,
+        request_timeout_ms: 90_000,
+        requests_per_call: 99,
+      }),
     ).toEqual({
-      memory_mib: 64,
+      memory_mib: 256,
       call_timeout_ms: 5000,
-      requests_per_call: 16,
+      request_timeout_ms: 30_000,
+      requests_per_call: 32,
       storage_bytes: 64 * 1024,
       background_allowed: false,
       background_requests_per_minute: 30,
@@ -207,10 +219,11 @@ describe('installation state and the install form', () => {
     ).toEqual({
       memory_mib: 32,
       call_timeout_ms: 10_000,
+      request_timeout_ms: 5_000,
       requests_per_call: 4,
       storage_bytes: 64 * 1024,
       background_allowed: true,
-      background_requests_per_minute: 120,
+      background_requests_per_minute: 300,
       background_events_per_minute: 12,
     })
   })
@@ -407,5 +420,29 @@ describe('bundled icons and capabilities', () => {
     vi.mocked(pluginsApi.restartBackground).mockResolvedValueOnce(inst)
     await restartBackground(inst)
     expect(pluginsApi.restartBackground).toHaveBeenCalledWith('hc-1')
+  })
+
+  // FR-PLUGIN-105
+  it('skips plugin and store fetches while offline and reports a plain connection message', async () => {
+    vi.mocked(pluginsApi.installations).mockReset()
+    vi.mocked(pluginsApi.indexes).mockReset()
+    vi.mocked(pluginsApi.store).mockReset()
+    const prevOnline = connectionState.networkOnline
+    connectionState.networkOnline = false
+    pluginsState.error = ''
+    pluginsState.storeError = ''
+    try {
+      await loadPlugins()
+      await loadStore()
+      expect(pluginsApi.installations).not.toHaveBeenCalled()
+      expect(pluginsApi.indexes).not.toHaveBeenCalled()
+      expect(pluginsApi.store).not.toHaveBeenCalled()
+      expect(pluginsState.error).toBe('Plugins need a connection.')
+      expect(pluginsState.storeError).toBe('Plugins need a connection.')
+    } finally {
+      connectionState.networkOnline = prevOnline
+      pluginsState.error = ''
+      pluginsState.storeError = ''
+    }
   })
 })

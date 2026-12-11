@@ -49,19 +49,13 @@
   $effect.pre(() => {
     keepFocusSelectors.splice(0, keepFocusSelectors.length, editor.anchor)
   })
-  // FR-CANVAS-211: explain why a chosen page offers no compatible properties.
+  // FR-CANVAS-211, FR-CANVAS-231, FR-CANVAS-232: explain why a chosen page offers no compatible properties.
   const emptyFieldsMessage = $derived.by(() => {
     if (
-      editor.property === 'x' ||
-      editor.property === 'y' ||
-      editor.property === 'width' ||
-      editor.property === 'height' ||
-      editor.property === 'stroke_width' ||
-      editor.property === 'scale'
+      editor.property === 'fill' ||
+      editor.property === 'stroke' ||
+      editor.property === 'text_color'
     ) {
-      return `This page has no number properties compatible with ${label}.`
-    }
-    if (editor.property === 'fill' || editor.property === 'stroke') {
       return `This page has no text or colour properties compatible with ${label}.`
     }
     return `This page has no properties compatible with ${label}.`

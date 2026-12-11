@@ -89,6 +89,7 @@ pub enum TraceStatus {
 #[serde(rename_all = "snake_case")]
 pub enum TraceStepKind {
     Trigger,
+    Read,
     Condition,
     LogicGate,
     Transform,
@@ -109,6 +110,7 @@ impl TraceStepKind {
     pub fn from_hint(hint: &str) -> Option<Self> {
         match hint {
             "trigger" => Some(Self::Trigger),
+            "read" => Some(Self::Read),
             "condition" => Some(Self::Condition),
             "logic_gate" => Some(Self::LogicGate),
             "transform" => Some(Self::Transform),
@@ -513,6 +515,7 @@ pub(crate) struct TraceCollector<'a> {
     added_plugin_us: u64,
     labels: BTreeMap<String, String>,
     steps: Vec<TraceStep>,
+    recorded_reads: BTreeSet<String>,
     truncated: bool,
 }
 
@@ -529,8 +532,25 @@ impl<'a> TraceCollector<'a> {
             added_plugin_us: 0,
             labels,
             steps: Vec::new(),
+            recorded_reads: BTreeSet::new(),
             truncated: false,
         }
+    }
+
+    /// Raw monotonic clock reading in microseconds (`0` when no clock was injected).
+    pub(crate) fn raw_clock_us(&self) -> u64 {
+        self.clock.map_or(0, |f| f())
+    }
+
+    /// Marks `node_id` as having recorded its `Read` step for the active rule.
+    /// Returns `true` the first time it is recorded.
+    pub(crate) fn mark_read_node(&mut self, node_id: &str) -> bool {
+        self.recorded_reads.insert(node_id.to_owned())
+    }
+
+    /// Resets per-rule recorded read-node deduplication before starting a rule.
+    pub(crate) fn clear_recorded_reads(&mut self) {
+        self.recorded_reads.clear();
     }
 
     /// Re-anchors the run start to the first execution step so pre-execution

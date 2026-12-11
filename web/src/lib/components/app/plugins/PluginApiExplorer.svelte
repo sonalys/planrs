@@ -6,8 +6,12 @@
    * with search, kind filtering, sort ordering, expand/collapse all, and
    * pretty-formatted flow-editor `{ field: type }` schemas.
    */
-  import Chip, { type ChipTone } from '@/lib/components/common/Chip.svelte'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import SchemaBlock, {
+    prettySchemaLines,
+    type SchemaLine,
+  } from '@/lib/components/common/SchemaBlock.svelte'
   import SegmentedControl, {
     type SegmentedOption,
   } from '@/lib/components/forms/SegmentedControl.svelte'
@@ -28,15 +32,6 @@
   type ApiKind = 'trigger' | 'query' | 'action'
   type KindFilter = 'all' | ApiKind
   type SortOrder = 'kind' | 'name-asc' | 'name-desc'
-
-  interface SchemaLine {
-    indent: number
-    prefix?: string
-    key?: string
-    type?: string
-    suffix?: string
-    doc?: string
-  }
 
   interface ApiItem {
     id: string
@@ -71,12 +66,6 @@
     action: 'Action',
   }
 
-  const KIND_TONES: Record<ApiKind, ChipTone> = {
-    trigger: 'warn',
-    query: 'accent',
-    action: 'good',
-  }
-
   const KIND_FILTER_LABELS: Record<ApiKind, string> = {
     trigger: 'Triggers',
     query: 'Queries',
@@ -89,64 +78,6 @@
   let kindFilter = $state<KindFilter>('all')
   let sortOrder = $state<SortOrder>('kind')
   let expandedIds = $state<Record<string, boolean>>({})
-
-  function appendRecordLines(
-    lines: SchemaLine[],
-    fields: Record<string, DslType>,
-    indent: number,
-    docs?: Record<string, string>,
-  ): void {
-    const entries = Object.entries(fields)
-    for (const [index, [name, fieldType]] of entries.entries()) {
-      const comma = index < entries.length - 1 ? ',' : ''
-      const doc = docs?.[name]?.trim()
-      if (doc) {
-        for (const docLine of doc.split('\n')) {
-          lines.push({ indent, doc: docLine.trim() })
-        }
-      }
-      if (fieldType.type === 'record' && Object.keys(fieldType.fields).length > 0) {
-        lines.push({ indent, key: name, suffix: '{' })
-        appendRecordLines(lines, fieldType.fields, indent + 1)
-        lines.push({ indent, suffix: `}${comma}` })
-      } else if (
-        fieldType.type === 'list' &&
-        fieldType.item?.type === 'record' &&
-        Object.keys(fieldType.item.fields).length > 0
-      ) {
-        lines.push({ indent, key: name, suffix: '[]{' })
-        appendRecordLines(lines, fieldType.item.fields, indent + 1)
-        lines.push({ indent, suffix: `}${comma}` })
-      } else {
-        lines.push({
-          indent,
-          key: name,
-          type: flowTypeLabel(fieldType),
-          suffix: comma,
-        })
-      }
-    }
-  }
-
-  function prettySchemaLines(type: DslType, docs?: Record<string, string>): SchemaLine[] {
-    if (type.type === 'record' && Object.keys(type.fields).length > 0) {
-      const lines: SchemaLine[] = [{ indent: 0, prefix: '{' }]
-      appendRecordLines(lines, type.fields, 1, docs)
-      lines.push({ indent: 0, suffix: '}' })
-      return lines
-    }
-    if (
-      type.type === 'list' &&
-      type.item?.type === 'record' &&
-      Object.keys(type.item.fields).length > 0
-    ) {
-      const lines: SchemaLine[] = [{ indent: 0, prefix: '[]{' }]
-      appendRecordLines(lines, type.item.fields, 1, docs)
-      lines.push({ indent: 0, suffix: '}' })
-      return lines
-    }
-    return []
-  }
 
   function collectFieldNames(type: DslType): string[] {
     if (type.type === 'record') {
@@ -294,10 +225,6 @@
   }
 </script>
 
-{#snippet prettySchema(lines: SchemaLine[], label: string)}
-  <pre class="schema-block" aria-label={label}><code>{#each lines as line, index (index)}{'  '.repeat(line.indent)}{#if line.doc}<span class="schema-doc">// {line.doc}</span>{:else}{#if line.prefix}<span class="schema-brace">{line.prefix}</span>{/if}{#if line.key}<span class="schema-key">{line.key}</span><span class="schema-brace">: </span>{/if}{#if line.type}<span class="schema-type">{line.type}</span>{/if}{#if line.suffix}<span class="schema-brace">{line.suffix}</span>{/if}{/if}{#if index < lines.length - 1}{'\n'}{/if}{/each}</code></pre>
-{/snippet}
-
 {#if allItems.length > 0}
   <section class="card api-explorer-card" aria-labelledby={`${uid}-api-title`}>
     <div class="api-explorer-head">
@@ -402,9 +329,9 @@
                   {/if}
                 </span>
               </span>
-              <Chip tone={KIND_TONES[item.kind]}>
-                {KIND_LABELS[item.kind]}
-              </Chip>
+              <span class="api-kind-badge" data-kind={item.kind}>
+                <Chip size="sm">{KIND_LABELS[item.kind]}</Chip>
+              </span>
             </button>
 
             <div id={panelId} class="api-card-body" hidden={!isOpen}>
@@ -438,7 +365,10 @@
                 {#if item.schemaLines.length > 0}
                   <div class="api-detail-section">
                     <span class="api-section-label">{item.schemaHeading}</span>
-                    {@render prettySchema(item.schemaLines, item.schemaAriaLabel)}
+                    <SchemaBlock
+                      lines={item.schemaLines}
+                      ariaLabel={item.schemaAriaLabel}
+                    />
                   </div>
                 {:else if item.inlineReturn}
                   <div class="api-detail-section">
@@ -751,25 +681,39 @@
     font-size: 0.8rem;
   }
 
-  .schema-block {
-    margin: 0;
-    padding: 0.55rem 0.75rem;
-    border-radius: var(--radius-md, 6px);
-    border: 1px solid var(--border);
-    background: var(--bg);
-    font-family: var(--mono);
-    font-size: 0.78rem;
-    line-height: 1.5;
-    white-space: pre;
-    overflow-x: auto;
+  .api-kind-badge {
+    flex-shrink: 0;
   }
 
-  .schema-block code {
-    padding: 0;
-    background: transparent;
-    font-size: inherit;
-    color: inherit;
-    overflow-wrap: normal;
+  .api-kind-badge :global(.chip) {
+    --api-kind-fg: var(--text);
+    --api-kind-bg: var(--surface);
+    color: var(--api-kind-fg);
+    background: color-mix(in oklab, var(--api-kind-bg) 72%, var(--surface));
+    border-color: color-mix(in oklab, var(--api-kind-fg) 15%, var(--border));
+  }
+
+  .api-kind-badge[data-kind='trigger'] :global(.chip) {
+    --api-kind-fg: var(--flow-cat-trigger, #4658b5);
+    --api-kind-bg: var(--flow-cat-trigger-bg, #eef0fa);
+  }
+
+  .api-kind-badge[data-kind='query'] :global(.chip) {
+    --api-kind-fg: var(--flow-cat-plugin, #2466a8);
+    --api-kind-bg: var(--flow-cat-plugin-bg, #eaf2fb);
+  }
+
+  .api-kind-badge[data-kind='action'] :global(.chip) {
+    --api-kind-fg: var(--flow-cat-action, #1d7a4f);
+    --api-kind-bg: var(--flow-cat-action-bg, #e8f5ee);
+  }
+
+  @media (forced-colors: active) {
+    .api-kind-badge :global(.chip) {
+      border-color: CanvasText;
+      color: CanvasText;
+      background: Canvas;
+    }
   }
 
   .schema-brace {
@@ -782,11 +726,6 @@
 
   .schema-type {
     color: var(--accent);
-  }
-
-  .schema-doc {
-    color: var(--muted);
-    opacity: 0.8;
   }
 
   @media (prefers-reduced-motion: reduce) {

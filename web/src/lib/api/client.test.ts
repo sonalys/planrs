@@ -64,3 +64,48 @@ describe('an ended session', () => {
     expect(isSessionEndedError(error)).toBe(true)
   })
 })
+
+describe('HTML gateway error sanitization', () => {
+  // FR-PLUGIN-105
+  it('replaces reverse-proxy HTML 502/503/504 pages with a plain reachability message', async () => {
+    const html =
+      '<!doctype html> <html lang="en" class="dark"><head><title>NetBird Service</title></head><body>502</body></html>'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(html, {
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          }),
+      ),
+    )
+    const error = await api.listUsers().catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).status).toBe(502)
+    expect((error as ApiError).message).toBe(
+      'Could not reach the server (HTTP 502).',
+    )
+    expect((error as ApiError).message).not.toContain('<html')
+  })
+
+  // FR-PLUGIN-105
+  it('suppresses raw HTML on non-gateway HTTP errors even without text/html Content-Type', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('<!doctype html><html><body>Error</body></html>', {
+            status: 500,
+            statusText: 'Internal Server Error',
+          }),
+      ),
+    )
+    const error = await api.listUsers().catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).message).toBe(
+      'Request failed (500 Internal Server Error).',
+    )
+  })
+})

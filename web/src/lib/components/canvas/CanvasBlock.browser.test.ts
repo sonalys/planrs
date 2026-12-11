@@ -30,8 +30,11 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     text: '',
     fill: 'transparent',
     stroke: 'ink',
+    text_color: 'ink',
+    font_size: 'm',
     stroke_width: 2,
     stroke_style: 'solid',
+    arrow_style: 'elbow',
     corner: 'round',
     text_align: 'center',
     text_valign: 'middle',
@@ -847,6 +850,10 @@ describe('CanvasBlock usability in Chromium', () => {
         onexit: vi.fn(),
         onvalue: vi.fn(),
         oninsert: vi.fn(),
+        canUndo: true,
+        canRedo: false,
+        onundo: vi.fn(),
+        onredo: vi.fn(),
       },
     })
     const surface = container.querySelector<HTMLElement>('.canvas-surface')
@@ -855,6 +862,14 @@ describe('CanvasBlock usability in Chromium', () => {
     expect(getComputedStyle(surface).contain).toMatch(
       /^(content|layout style paint)$/,
     )
+
+    // FR-CANVAS-233: shared Undo/Redo island sits directly above Zoom at bottom-left.
+    const historyGroup = screen.getByRole('group', { name: 'History' })
+    const zoomGroup = screen.getByRole('group', { name: 'Zoom' })
+    const historyRect = historyGroup.getBoundingClientRect()
+    const zoomRect = zoomGroup.getBoundingClientRect()
+    expect(historyRect.bottom).toBeLessThanOrEqual(zoomRect.top + 1)
+    expect(Math.abs(historyRect.left - zoomRect.left)).toBeLessThanOrEqual(1)
 
     // Floating toolbar, Next object panel, and Insert menu remain unclipped.
     await userEvent.click(screen.getByRole('button', { name: 'Rectangle' }))

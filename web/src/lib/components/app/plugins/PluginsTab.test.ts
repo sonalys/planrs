@@ -8,6 +8,8 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
     ...actual,
     pluginsApi: {
       ...actual.pluginsApi,
+      installations: vi.fn(),
+      indexes: vi.fn(),
       update: vi.fn(),
       logs: vi.fn(),
       store: vi.fn(),
@@ -24,6 +26,7 @@ vi.mock('@/lib/app/plugins/pluginCatalog.svelte', () => ({
   refreshPluginCatalog: vi.fn(async () => {}),
 }))
 
+import { ApiError } from '@/lib/api/client'
 import { type Installation, pluginsApi } from '@/lib/api/plugins'
 import { LOG_POLL_MS, pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import PluginsTab from './PluginsTab.svelte'
@@ -74,6 +77,7 @@ function installation(overrides: Partial<Installation>): Installation {
     limits: {
       memory_mib: 16,
       call_timeout_ms: 10000,
+      request_timeout_ms: 5000,
       requests_per_call: 2,
       storage_bytes: 16384,
       background_allowed: false,
@@ -132,6 +136,8 @@ describe('the Plugins tab', () => {
         load_error: { step: 'compile', message: 'not a component', at: '2026-12-04T10:00:00Z' },
       }),
     ]
+    vi.mocked(pluginsApi.installations).mockReset()
+    vi.mocked(pluginsApi.indexes).mockReset()
     vi.mocked(pluginsApi.update).mockReset()
     vi.mocked(pluginsApi.logs).mockReset()
     vi.mocked(pluginsApi.logs).mockResolvedValue([])
@@ -481,6 +487,7 @@ describe('the Plugins tab', () => {
       limits: {
         memory_mib: 16,
         call_timeout_ms: 10_000,
+        request_timeout_ms: 5_000,
         requests_per_call: 4,
         storage_bytes: 65_536,
         background_allowed: true,
@@ -960,5 +967,58 @@ describe('the Plugins tab', () => {
         { replace: true },
       )
     })
+  })
+
+  // FR-PLUGIN-105: offline and unreachable states show clean connection/retry cards
+  // instead of misreporting "No plugins installed yet" or dumping raw HTML.
+  it('shows a calm offline state instead of "No plugins installed yet" when offline or unreachable', async () => {
+    pluginsState.loaded = false
+    pluginsState.installations = []
+    pluginsState.store = null
+    pluginsState.error = 'Plugins need a connection.'
+    pluginsState.storeError = 'Plugins need a connection.'
+
+    const { rerender } = render(PluginsTab, { online: false })
+    expect(screen.getByRole('heading', { name: 'Plugins need a connection' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'No plugins installed yet' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
+    expect(pluginsApi.store).not.toHaveBeenCalled()
+
+    // Reconnecting while the server/proxy answers HTTP 502 auto-retries and surfaces
+    // the plain error message + enabled Try again (never "No plugins installed yet" or raw HTML).
+    vi.mocked(pluginsApi.installations).mockRejectedValueOnce(
+      new ApiError(502, 'Could not reach the server (HTTP 502).'),
+    )
+    vi.mocked(pluginsApi.indexes).mockResolvedValueOnce([])
+    vi.mocked(pluginsApi.store).mockRejectedValueOnce(
+      new ApiError(502, 'Could not reach the server (HTTP 502).'),
+    )
+    await rerender({ online: true })
+    expect(
+      await screen.findByRole('heading', { name: 'Could not load plugins' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'No plugins installed yet' })).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not reach the server (HTTP 502).')
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+
+    // Store and Sources tabs also show calm offline/unreachable cards rather than empty-catalog copy.
+    await rerender({ online: false, pluginsRoute: { tab: 'store' } })
+    expect(
+      screen.getByRole('heading', { name: 'Plugin store needs a connection' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
+
+    await rerender({ online: false, pluginsRoute: { tab: 'sources' } })
+    expect(
+      screen.getByRole('heading', { name: 'Plugin sources need a connection' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('No store indexes added yet.')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
+
+    await rerender({ online: true, pluginsRoute: { tab: 'sources' } })
+    expect(
+      await screen.findByRole('heading', { name: 'Could not load plugin sources' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
   })
 })

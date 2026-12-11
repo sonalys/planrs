@@ -29,8 +29,14 @@ describe('icons', () => {
 
   it('keeps raw SVG markup inside the Icon component', () => {
     const src = join(import.meta.dirname, '..')
-    // FlowEdgeSvg renders dynamic cubic-Bezier diagram wires (DR-0076), not UI icons.
-    const allowedSvg = ['Icon.svelte', 'FlowEdgeSvg.svelte']
+    // FlowEdgeSvg, CanvasObjectLayer, and CanvasArrowLayer render dynamic cubic-Bezier
+    // diagram wires/arrows (DR-0076, FR-CANVAS-228), not UI icons.
+    const allowedSvg = [
+      'Icon.svelte',
+      'FlowEdgeSvg.svelte',
+      'CanvasObjectLayer.svelte',
+      'CanvasArrowLayer.svelte',
+    ]
     const offenders = svelteFiles(src).filter(
       (file) =>
         !allowedSvg.some((name) => file.endsWith(name)) &&

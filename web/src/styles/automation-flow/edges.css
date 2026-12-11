@@ -126,6 +126,10 @@
   box-shadow: var(--flow-card-shadow);
 }
 
+.flow-edge-type-tooltip.below {
+  transform: translate(-50%, 0);
+}
+
 /* Inline '+' splice and '×' disconnect controls: revealed only when hovering, touching, or focusing that wire */
 .flow-edge-actions {
   --flow-edge-btn-size: 22px;

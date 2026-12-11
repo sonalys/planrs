@@ -836,6 +836,19 @@ fn check_sandbox(
             ),
         );
     }
+    if next_limits.request_timeout_ms > current.limits.request_timeout_ms {
+        push(
+            out,
+            ChangeSeverity::Warning,
+            ChangeCategory::Sandbox,
+            "limit_increase_requested",
+            Some("request_timeout_ms".to_owned()),
+            format!(
+                "Requests higher HTTP request timeout ({} ms vs current {} ms).",
+                next_limits.request_timeout_ms, current.limits.request_timeout_ms
+            ),
+        );
+    }
     if next_limits.requests_per_call > current.limits.requests_per_call {
         push(
             out,

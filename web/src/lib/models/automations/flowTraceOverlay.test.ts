@@ -27,6 +27,7 @@ import {
   connectPorts,
   createEmptyFlowGraph,
   type FlowGraph,
+  resolveTraceStepGates,
   spawnConstantForPort,
   spawnValueForPort,
   updateNode,
@@ -1073,5 +1074,224 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
     const overlayTrue = buildFlowTraceOverlay(g, trueTrace)
     expect(overlayTrue.visitedNodeIds.has('passNot')).toBe(false)
     expect(overlayTrue.visitedEdgeIds.has('e_gate_not')).toBe(false)
+  })
+
+  // FR-AUTO-296: timed reference `read` steps mark Value Source cards visited/ok
+  // with duration, and `resolveTraceStepGates` maps inputs/outputs onto canvas gates.
+  it('marks read reference steps green with duration and resolves gate-matched inputs and outputs', () => {
+    const scoreProp = '0190a000-0000-7000-8000-000000000701'
+    const vals = makeValues(DOC, [{ id: scoreProp, name: 'Score', type: 'integer' }])
+    const g: FlowGraph = {
+      id: 'gate-trace',
+      name: 'Gate trace',
+      enabled: true,
+      mode: 'rules',
+      nextId: 20,
+      nodes: {
+        t1: {
+          id: 't1',
+          category: 'trigger',
+          pos: { x: 0, y: 0 },
+          kind: 'trigger',
+          events: [
+            {
+              kind: 'value_change',
+              attrs: { doc: DOC, property: scoreProp },
+              event: 'changed',
+            },
+          ],
+        },
+        v1: {
+          id: 'v1',
+          category: 'value_source',
+          pos: { x: 0, y: 120 },
+          kind: 'value_source',
+          ref: { kind: 'page_value', attrs: { doc: DOC, property: scoreProp } },
+        },
+        m1: {
+          id: 'm1',
+          category: 'transform',
+          pos: { x: 240, y: 0 },
+          kind: 'transform',
+          config: {
+            kind: 'math',
+            op: 'mul',
+            left: { kind: 'empty' },
+            right: { kind: 'literal', valueType: 'float', value: 1.5 },
+          },
+        },
+        r1: {
+          id: 'r1',
+          category: 'transform',
+          pos: { x: 480, y: 0 },
+          kind: 'transform',
+          config: {
+            kind: 'math',
+            op: 'round',
+            left: { kind: 'empty' },
+          },
+        },
+        obj1: {
+          id: 'obj1',
+          category: 'transform',
+          pos: { x: 720, y: 0 },
+          kind: 'transform',
+          config: {
+            kind: 'object_transform',
+            mode: 'object',
+            source: null,
+            itemName: '',
+            fields: [
+              { id: 'f0', key: 'score', value: { kind: 'empty' } },
+            ],
+          },
+        },
+      },
+      edges: [
+        {
+          id: 'e_t_m',
+          kind: 'bool',
+          fromNodeId: 't1',
+          fromPortId: 'out',
+          toNodeId: 'm1',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e_v_m',
+          kind: 'data',
+          fromNodeId: 'v1',
+          fromPortId: 'out',
+          toNodeId: 'm1',
+          toPortId: 'left',
+        },
+        {
+          id: 'e_m_r_g',
+          kind: 'bool',
+          fromNodeId: 'm1',
+          fromPortId: 'then',
+          toNodeId: 'r1',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e_m_r_d',
+          kind: 'data',
+          fromNodeId: 'm1',
+          fromPortId: 'out',
+          toNodeId: 'r1',
+          toPortId: 'left',
+        },
+        {
+          id: 'e_r_o_g',
+          kind: 'bool',
+          fromNodeId: 'r1',
+          fromPortId: 'then',
+          toNodeId: 'obj1',
+          toPortId: 'gate',
+        },
+        {
+          id: 'e_r_o_d',
+          kind: 'data',
+          fromNodeId: 'r1',
+          fromPortId: 'out',
+          toNodeId: 'obj1',
+          toPortId: 'field:f0',
+        },
+      ],
+    }
+
+    const trace = makeTrace({
+      steps: [
+        {
+          index: 0,
+          node_id: 't1',
+          kind: 'trigger',
+          label: 'When Score changes',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 4,
+          output: 90,
+        },
+        {
+          index: 1,
+          node_id: 'v1',
+          kind: 'read',
+          label: '#Score',
+          status: 'ok',
+          started_offset_us: 4,
+          duration_us: 9,
+          output: 90,
+        },
+        {
+          index: 2,
+          node_id: 'm1',
+          kind: 'transform',
+          label: 'Multiply',
+          status: 'ok',
+          started_offset_us: 13,
+          duration_us: 12,
+          input: { Score: 90 },
+          output: 135,
+        },
+        {
+          index: 3,
+          node_id: 'r1',
+          kind: 'transform',
+          label: 'Round',
+          status: 'ok',
+          started_offset_us: 25,
+          duration_us: 6,
+          input: { Multiply: 135 },
+          output: 135,
+        },
+        {
+          index: 4,
+          node_id: 'obj1',
+          kind: 'transform',
+          label: 'Object { score }',
+          status: 'ok',
+          started_offset_us: 31,
+          duration_us: 8,
+          input: { Round: 135 },
+          output: { score: 135 },
+        },
+      ],
+    })
+
+    const overlay = buildFlowTraceOverlay(g, trace)
+    expect(overlay.visitedNodeIds.has('v1')).toBe(true)
+    expect(overlay.statusByNodeId.get('v1')).toBe('ok')
+    expect(overlay.durationByNodeId.get('v1')).toBe(9)
+
+    const roundGates = resolveTraceStepGates(
+      trace.steps[3],
+      trace,
+      g,
+      vals,
+      null,
+    )
+    expect(roundGates?.inputs.map((i) => [i.label, i.value])).toEqual([
+      ['When', true],
+      ['Left', 135],
+    ])
+    expect(roundGates?.outputs.map((o) => [o.label, o.value])).toEqual([
+      ['Then', true],
+      ['Result', 135],
+    ])
+
+    const objGates = resolveTraceStepGates(
+      trace.steps[4],
+      trace,
+      g,
+      vals,
+      null,
+    )
+    expect(objGates?.inputs.map((i) => [i.label, i.value])).toEqual([
+      ['When', true],
+      ['score', 135],
+    ])
+    expect(objGates?.outputs.map((o) => [o.label, o.value])).toEqual([
+      ['Then', true],
+      ['Object', { score: 135 }],
+    ])
   })
 })

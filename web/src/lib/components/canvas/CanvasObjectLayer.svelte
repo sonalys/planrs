@@ -34,7 +34,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     arrowHead,
-    CANVAS_ANCHORS,
+    type ArrowRoute,
     CANVAS_DEFAULTS,
     CANVAS_HANDLES,
     type CanvasLink,
@@ -42,6 +42,7 @@
     type CanvasStyle,
     type CanvasValues,
     canvasBlockTitle,
+    canvasFontMetrics,
     canvasPaint,
     canvasPlainText,
     diamondClipPaths,
@@ -57,12 +58,13 @@
     type CanvasEmbedContext,
   } from '@/lib/models/canvas/canvasBlock'
   import { BLOCK_ICONS } from './CanvasInsertMenu.svelte'
-  import { blockContentBox, connectorStyle, isLocked } from './canvasGestures'
+  import { blockContentBox, isLocked } from './canvasGestures'
 
   interface Props {
     sectionId: string
     shown: CanvasObject[]
     paths: ReadonlyMap<string, readonly Point[]>
+    routes: ReadonlyMap<string, ArrowRoute>
     selection: DocumentId[]
     selections: AwarenessCanvasSelection[]
     hiddenArrowId: DocumentId | null
@@ -80,7 +82,6 @@
     selectionBounds: Rect | null
     selectedGroup: boolean
     selectedShapes: CanvasObject[]
-    single: CanvasObject | null
     onEditInput: (value: string) => void
     onEditorKeydown: (event: KeyboardEvent) => void
     onTitleKeydown: (event: KeyboardEvent) => void
@@ -92,6 +93,7 @@
     sectionId,
     shown,
     paths,
+    routes,
     selection,
     selections,
     hiddenArrowId,
@@ -109,13 +111,21 @@
     selectionBounds,
     selectedGroup,
     selectedShapes,
-    single,
     onEditInput,
     onEditorKeydown,
     onTitleKeydown,
     onCommitEditing,
     onCollapseExpanded,
   }: Props = $props()
+
+  function curveDashArray(
+    strokeStyle: CanvasValues['stroke_style'],
+    strokeWidth: number,
+  ): string | undefined {
+    if (strokeStyle === 'dashed') return `${strokeWidth * 3.5} ${strokeWidth * 2.5}`
+    if (strokeStyle === 'dotted') return `0.5 ${strokeWidth * 2.4}`
+    return undefined
+  }
 
   const ALIGN = { left: 'flex-start', center: 'center', right: 'flex-end' }
   const VALIGN = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }
@@ -315,22 +325,46 @@
 
 {#each shown as object (object.id)}
   {#if object.shape === 'arrow'}
-    {@const path = paths.get(object.id)}
-    {#if path && hiddenArrowId !== object.id}
+    {@const route = routes.get(object.id)}
+    {@const path = route?.path}
+    {#if route && path && hiddenArrowId !== object.id}
       <div
         class="canvas-object canvas-arrow"
         class:selected={selection.includes(object.id)}
         data-canvas-object={object.id}
         data-shape="arrow"
+        data-arrow-style={object.arrow_style}
         role="img"
         aria-label="Arrow"
       >
-        {@render strokes(
-          pathSegments(path),
-          canvasPaint(object.stroke, 'stroke'),
-          object.stroke_width,
-          object.stroke_style,
-        )}
+        {#if route.svgPath}
+          <svg
+            class="canvas-arrow-curve"
+            width="1"
+            height="1"
+            aria-hidden="true"
+          >
+            <path
+              class="canvas-curve-path"
+              d={route.svgPath}
+              fill="none"
+              stroke={canvasPaint(object.stroke, 'stroke')}
+              stroke-width={object.stroke_width}
+              stroke-dasharray={curveDashArray(
+                object.stroke_style,
+                object.stroke_width,
+              )}
+              stroke-linecap="round"
+            />
+          </svg>
+        {:else}
+          {@render strokes(
+            pathSegments(path),
+            canvasPaint(object.stroke, 'stroke'),
+            object.stroke_width,
+            object.stroke_style,
+          )}
+        {/if}
         {@render strokes(
           arrowHead(path, object.stroke_width),
           canvasPaint(object.stroke, 'stroke'),
@@ -431,19 +465,23 @@
       </div>
     </div>
   {:else}
+    {@const font = canvasFontMetrics(object.font_size)}
     <div
       class="canvas-object"
       class:selected={selection.includes(object.id)}
       class:text-shape={object.shape === 'text'}
       data-canvas-object={object.id}
       data-shape={object.shape}
+      data-font-size={object.font_size}
       role="img"
       aria-label={shapeLabel(object)}
       style:left={`${object.x}px`}
       style:top={`${object.y}px`}
       style:width={`${object.width}px`}
       style:height={`${object.height}px`}
-      style:color={canvasPaint(object.stroke, 'stroke')}
+      style:color={canvasPaint(object.text_color, 'stroke')}
+      style:--canvas-text-size={`${font.px}px`}
+      style:--canvas-text-leading={`${font.lineHeight}px`}
       style:justify-content={ALIGN[object.text_align]}
       style:align-items={VALIGN[object.text_valign]}
       style:text-align={object.text_align}
@@ -575,6 +613,8 @@
       {/each}
     {/if}
     {#if canWrite}
+      <!-- FR-CANVAS-227: selection frame shows resize handles only; arrow dots
+           are proposed directly on shape borders on hover without selection. -->
       {#each CANVAS_HANDLES as handle (handle)}
         <span
           class="canvas-handle"
@@ -582,26 +622,6 @@
           aria-hidden="true"
         ></span>
       {/each}
-      {#if single && single.shape !== 'arrow'}
-        <!-- FR-CANVAS-096, FR-CANVAS-217: a dot beyond each connection
-             point, offset clear of corner resize handles on ellipses. -->
-        {#each CANVAS_ANCHORS as anchor (anchor)}
-          {@const pos = connectorStyle(
-            single,
-            anchor,
-            selectionBounds,
-            viewportZoom,
-          )}
-          <span
-            class="canvas-handle canvas-connector"
-            data-canvas-connector={anchor}
-            title="Drag to another object to draw an arrow"
-            aria-hidden="true"
-            style:left={pos.left}
-            style:top={pos.top}
-          ></span>
-        {/each}
-      {/if}
     {/if}
   </div>
 {/if}

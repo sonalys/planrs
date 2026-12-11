@@ -3,9 +3,11 @@
 //! change values, running `ForEach` / `If` / `Invoke` / `Call` actions, and
 //! combining writes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use planrs_richtext::expression::{Expression, ItemField, Part as TemplatePart, Piece, ValueNode};
+use planrs_richtext::expression::{
+    Expression, ItemField, Part as TemplatePart, Piece, ValueAt, ValueNode,
+};
 use serde_json::{Value, json};
 
 use crate::analysis::Problem;
@@ -20,7 +22,7 @@ use crate::dsl::{Env, Plugins, Type};
 use crate::engine::{self, Bindings, Item, change_name, dynamic_preview};
 use crate::model::{
     Automation, ConditionExpr, Handle, Location, MAX_ACTION_DEPTH, Members, Part, Rule, RuleAction,
-    RuleFunction, Slot, Target, TraceMeta, Trigger,
+    RuleFunction, Slot, StoredFlowGraph, Target, TraceMeta, Trigger,
 };
 use crate::plugins::{
     PluginCatalog, PluginTriggerSubscriptionKey, RecordedPluginCall, canonical_trigger_inputs,
@@ -277,6 +279,281 @@ fn failed(rule: usize, function: Option<&str>, part: Part, error: RunError) -> F
     }
 }
 
+/// Indexed flow reference-read (`value_source`) node metadata for attributing
+/// timed `TraceStepKind::Read` steps back to canvas Read Value blocks (`FR-AUTO-296`).
+#[derive(Debug, Clone)]
+struct FlowReadNode {
+    node_id: String,
+    base_var: String,
+    of: Option<String>,
+    path: Vec<String>,
+    column: Option<String>,
+    field: Option<String>,
+}
+
+impl FlowReadNode {
+    fn matches(&self, base_var: &str, of: Option<&str>) -> bool {
+        self.base_var == base_var && self.of.as_deref() == of
+    }
+
+    /// Projects a full variable preview along any optional dict `path`,
+    /// table `column`, or checklist `field` projection declared on the card.
+    fn project_preview(&self, preview: Value) -> Value {
+        if !self.path.is_empty() {
+            let mut cur = &preview;
+            let mut ok = true;
+            for key in &self.path {
+                if let Some(next) = cur.as_object().and_then(|obj| obj.get(key)) {
+                    cur = next;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                return cur.clone();
+            }
+            return preview;
+        }
+        let key = self.column.as_deref().or(self.field.as_deref());
+        if let Some(key) = key {
+            match &preview {
+                Value::Array(items) => {
+                    let projected: Vec<Value> = items
+                        .iter()
+                        .map(|item| {
+                            item.as_object()
+                                .and_then(|obj| obj.get(key))
+                                .cloned()
+                                .unwrap_or(Value::Null)
+                        })
+                        .collect();
+                    return Value::Array(projected);
+                }
+                Value::Object(obj) => {
+                    if let Some(found) = obj.get(key) {
+                        return found.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+        preview
+    }
+}
+
+/// Flow-graph lookup of reference-read (`value_source`) nodes and incoming edges.
+#[derive(Debug, Default)]
+struct FlowReadIndex {
+    nodes: Vec<FlowReadNode>,
+    node_by_id: BTreeMap<String, usize>,
+    inputs_by_target: BTreeMap<String, Vec<(String, String)>>,
+    children_by_loop: BTreeMap<String, Vec<String>>,
+}
+
+impl FlowReadIndex {
+    fn from_flow(flow: Option<&StoredFlowGraph>) -> Self {
+        let Some(flow) = flow else {
+            return Self::default();
+        };
+        let mut read_source_ids: BTreeSet<&str> = BTreeSet::new();
+        for edge in &flow.edges {
+            if edge.kind == "data" && edge.from_port_id == "out" && edge.to_port_id != "target" {
+                read_source_ids.insert(edge.from_node_id.as_str());
+            }
+        }
+        let mut index = Self::default();
+        let mut node_kinds: BTreeMap<&str, &str> = BTreeMap::new();
+        for node in &flow.nodes {
+            node_kinds.insert(node.id.as_str(), node.kind.as_str());
+            if let Some(parent_id) = node.parent_loop_id.as_deref().filter(|s| !s.is_empty()) {
+                index
+                    .children_by_loop
+                    .entry(parent_id.to_owned())
+                    .or_default()
+                    .push(node.id.clone());
+            }
+            if node.kind != "value_source" || !read_source_ids.contains(node.id.as_str()) {
+                continue;
+            }
+            if node.data.0.get("value").is_some_and(|v| !v.is_null()) {
+                continue;
+            }
+            let Some(ref_obj) = node.data.0.get("ref").and_then(Value::as_object) else {
+                continue;
+            };
+            if ref_obj.get("kind").and_then(Value::as_str) != Some("page_value") {
+                continue;
+            }
+            let Some(attrs) = ref_obj.get("attrs").and_then(Value::as_object) else {
+                continue;
+            };
+            let Some(doc) = attrs
+                .get("doc")
+                .or_else(|| attrs.get("document"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let at = if let Some(property) = attrs
+                .get("property")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                ValueAt::Property {
+                    property: property.to_owned(),
+                }
+            } else if let Some(block) = attrs
+                .get("block")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                match (
+                    attrs
+                        .get("row")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()),
+                    attrs
+                        .get("column")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()),
+                    attrs
+                        .get("field")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()),
+                ) {
+                    (Some(row), Some(column), _) => ValueAt::Cell {
+                        block: block.to_owned(),
+                        row: row.to_owned(),
+                        column: column.to_owned(),
+                    },
+                    (Some(row), None, _) => ValueAt::Row {
+                        block: block.to_owned(),
+                        row: row.to_owned(),
+                    },
+                    (None, None, Some(field)) => ValueAt::Field {
+                        block: block.to_owned(),
+                        field: field.to_owned(),
+                    },
+                    _ => ValueAt::Block {
+                        block: block.to_owned(),
+                    },
+                }
+            } else {
+                continue;
+            };
+            let base_var = value_name(&ValueNode {
+                doc: doc.to_owned(),
+                at,
+                of: None,
+            });
+            let of = ref_obj
+                .get("of")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let path = ref_obj
+                .get("path")
+                .and_then(Value::as_array)
+                .map_or_default(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                });
+            let column = ref_obj
+                .get("column")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let field = ref_obj
+                .get("field")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let parsed = FlowReadNode {
+                node_id: node.id.clone(),
+                base_var,
+                of,
+                path,
+                column,
+                field,
+            };
+            let idx = index.nodes.len();
+            index.node_by_id.insert(parsed.node_id.clone(), idx);
+            index.nodes.push(parsed);
+        }
+        if index.nodes.is_empty() {
+            return index;
+        }
+        for edge in &flow.edges {
+            let is_data_read = edge.kind == "data" && edge.to_port_id != "target";
+            let is_predicate_bool = edge.kind == "bool"
+                && (edge.to_port_id == "when"
+                    || node_kinds.get(edge.to_node_id.as_str()).copied() == Some("logic_gate"));
+            if is_data_read || is_predicate_bool {
+                index
+                    .inputs_by_target
+                    .entry(edge.to_node_id.clone())
+                    .or_default()
+                    .push((edge.from_node_id.clone(), edge.from_port_id.clone()));
+            }
+        }
+        index
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    fn matching_nodes(
+        &self,
+        step_node_id: Option<&str>,
+        base_var: &str,
+        of: Option<&str>,
+    ) -> Vec<&FlowReadNode> {
+        let mut matched: Vec<&FlowReadNode> = Vec::new();
+        let mut matched_ids: BTreeSet<&str> = BTreeSet::new();
+        let Some(target_id) = step_node_id else {
+            return matched;
+        };
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
+        visited.insert(target_id.to_owned());
+        queue.push_back(target_id.to_owned());
+        while let Some(cur) = queue.pop_front() {
+            if let Some(children) = self.children_by_loop.get(&cur) {
+                for child_id in children {
+                    if visited.insert(child_id.clone()) {
+                        queue.push_back(child_id.clone());
+                    }
+                }
+            }
+            if let Some(in_edges) = self.inputs_by_target.get(&cur) {
+                for (from_id, from_port) in in_edges {
+                    if let Some(&idx) = self.node_by_id.get(from_id) {
+                        let node = &self.nodes[idx];
+                        if from_port == "out"
+                            && node.matches(base_var, of)
+                            && matched_ids.insert(node.node_id.as_str())
+                        {
+                            matched.push(node);
+                        }
+                        continue;
+                    }
+                    if visited.insert(from_id.clone()) {
+                        queue.push_back(from_id.clone());
+                    }
+                }
+            }
+        }
+        matched
+    }
+}
+
 /// What a run of one rule reads and writes into.
 struct RuleInputs<'a> {
     automation: &'a Automation,
@@ -285,6 +562,8 @@ struct RuleInputs<'a> {
     catalog: &'a PluginCatalog,
     fn_map: BTreeMap<&'a str, &'a RuleFunction>,
     fn_scopes: BTreeMap<String, ScopeRule>,
+    flow_reads: FlowReadIndex,
+    read_durations: BTreeMap<String, u64>,
 }
 
 /// Pre-compiled boolean condition tree inside a `ForEach` body (`DR-0096`).
@@ -521,6 +800,64 @@ fn collect_value_nodes<'a>(doc: &'a Expression, out: &mut Vec<&'a ValueNode>) {
     }
 }
 
+/// Records timed `TraceStepKind::Read` steps for any visual flow reference
+/// (`value_source`) blocks read by `doc` during an executed step (`FR-AUTO-296`).
+fn record_doc_reads(
+    inputs: &RuleInputs<'_>,
+    step_node_id: Option<&str>,
+    doc: &Expression,
+    bindings: &Bindings,
+    collector: &mut TraceCollector<'_>,
+) {
+    if inputs.flow_reads.is_empty() {
+        return;
+    }
+    let mut nodes = Vec::new();
+    collect_value_nodes(doc, &mut nodes);
+    for vn in nodes {
+        let base = value_name(vn);
+        let of = vn.of.map(planrs_richtext::expression::Of::name);
+        let var_name = match of {
+            Some(part) => change_name(part, &base),
+            None => base.clone(),
+        };
+        let matching = inputs.flow_reads.matching_nodes(step_node_id, &base, of);
+        for read_node in matching {
+            if !collector.mark_read_node(&read_node.node_id) {
+                continue;
+            }
+            let read_us = inputs
+                .read_durations
+                .get(&var_name)
+                .or_else(|| inputs.read_durations.get(&base))
+                .copied()
+                .unwrap_or(0);
+            let label = match of {
+                Some(part) => format!("{part}({})", collector.label_for(&base)),
+                None => collector.label_for(&base).to_owned(),
+            };
+            let output = bindings
+                .preview(&var_name)
+                .map(|preview| read_node.project_preview(preview));
+            let start = collector.begin_step();
+            collector.finish_step(
+                start,
+                StepRecord {
+                    node_id: Some(read_node.node_id.clone()),
+                    kind: TraceStepKind::Read,
+                    label,
+                    status: TraceStepStatus::Ok,
+                    branch: None,
+                    input: None,
+                    output,
+                    error: None,
+                    extra_plugin_us: read_us,
+                },
+            );
+        }
+    }
+}
+
 /// Extracts labeled previews of every variable referenced by `doc` / `rhai`
 /// from already-evaluated `bindings` (zero extra evaluation, `DR-0096`).
 fn extract_doc_inputs(
@@ -686,6 +1023,7 @@ fn eval_condition_expr(
                         rendered
                     }
                 });
+            record_doc_reads(inputs, node_id.as_deref(), expr, bindings, collector);
             let start = collector.begin_step();
             crate::plugins::clear_step_calls();
             let document = match RunDoc::new(expr, (None, env, scope), inputs.catalog, bindings) {
@@ -1008,6 +1346,7 @@ fn exec_actions(
                             format!("Set {target_label}")
                         }
                     });
+                record_doc_reads(inputs, node_id.as_deref(), value, bindings, collector);
                 let start = collector.begin_step();
                 crate::plugins::clear_step_calls();
                 let document = match RunDoc::new(value, (None, env, scope), catalog, bindings) {
@@ -1147,8 +1486,9 @@ fn exec_actions(
                 then,
                 trace,
             } => {
-                let start = collector.begin_step();
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
+                record_doc_reads(inputs, node_id.as_deref(), list, bindings, collector);
+                let start = collector.begin_step();
                 let default_label = trace
                     .as_ref()
                     .and_then(|m| m.label.clone())
@@ -1441,8 +1781,9 @@ fn exec_actions(
             // FR-AUTO-132 (DR-0073): the command is made once its turn
             // comes; the actions after it read its answer by its name.
             RuleAction::Call { value, name, trace } => {
-                let start = collector.begin_step();
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
+                record_doc_reads(inputs, node_id.as_deref(), value, bindings, collector);
+                let start = collector.begin_step();
                 let explicit_label = trace
                     .as_ref()
                     .and_then(|m| m.label.clone())
@@ -1550,8 +1891,9 @@ fn exec_actions(
             // evaluated once in causal order so fan-out wires avoid double
             // evaluation and each data-flow block records one traced step.
             RuleAction::Let { name, value, trace } => {
-                let start = collector.begin_step();
                 let node_id = trace.as_ref().map(|m| m.node_id.clone());
+                record_doc_reads(inputs, node_id.as_deref(), value, bindings, collector);
+                let start = collector.begin_step();
                 let step_kind = trace
                     .as_ref()
                     .and_then(|m| m.kind.as_deref())
@@ -1565,6 +1907,7 @@ fn exec_actions(
                     let rendered = crate::listing::document_text(value, "", collector.labels());
                     if rendered.is_empty() {
                         match step_kind {
+                            TraceStepKind::Read => "Read value".to_owned(),
                             TraceStepKind::PluginQuery => "Plugin query".to_owned(),
                             TraceStepKind::MapList => "Map list".to_owned(),
                             TraceStepKind::FilterList => "Filter list".to_owned(),
@@ -1859,6 +2202,7 @@ fn record_rule_triggers(
     fired: &Fired,
     now: i64,
     snapshot: &[(String, Value, Type)],
+    bindings: &Bindings,
     base: &Env,
     collector: &mut TraceCollector<'_>,
 ) {
@@ -1962,6 +2306,15 @@ fn record_rule_triggers(
                     .flatten()
                 })
                 .or_else(|| rule.trigger_nodes.first());
+            if let (Some(on_doc), Some(meta)) = (rule.on.as_ref(), matching_meta) {
+                record_doc_reads(
+                    inputs,
+                    Some(meta.node_id.as_str()),
+                    on_doc,
+                    bindings,
+                    collector,
+                );
+            }
             emit(
                 collector,
                 matching_meta,
@@ -2081,7 +2434,10 @@ fn run_rule(
 ) -> Result<RuleRun, Failure> {
     let automation = inputs.automation;
     let rule = &automation.rules[index];
-    record_rule_triggers(inputs, rule, scope, fired, now, snapshot, base, collector);
+    collector.clear_recorded_reads();
+    record_rule_triggers(
+        inputs, rule, scope, fired, now, snapshot, bindings, base, collector,
+    );
     let mut env = base.clone();
     if let Some(value) = &scope.scope
         && let Some(handle) = automation.context.get(value)
@@ -2278,17 +2634,21 @@ pub(crate) fn run_rules(
 ) -> Result<Outcome, Failure> {
     let values = Values { stored, previous };
     let env = env_of(&automation.context);
-    let snapshot: Vec<(String, Value, Type)> = automation
-        .context
-        .iter()
-        .map(|(name, handle)| {
-            (
-                name.clone(),
-                variable(&values, lists, name, handle, false),
-                handle.ty(),
-            )
-        })
-        .collect();
+    let flow_reads = FlowReadIndex::from_flow(automation.flow.as_ref());
+    let mut read_durations = BTreeMap::new();
+    let mut snapshot: Vec<(String, Value, Type)> = Vec::with_capacity(automation.context.len());
+    for (name, handle) in &automation.context {
+        let val = if flow_reads.is_empty() {
+            variable(&values, lists, name, handle, false)
+        } else {
+            let t0 = collector.raw_clock_us();
+            let val = variable(&values, lists, name, handle, false);
+            let elapsed = collector.raw_clock_us().saturating_sub(t0);
+            read_durations.insert(name.clone(), elapsed);
+            val
+        };
+        snapshot.push((name.clone(), val, handle.ty()));
+    }
     let matching: Vec<usize> = match fired {
         Fired::Rules { rules } => rules.clone(),
         // A minute due starts each rule whose header holds a schedule.
@@ -2383,13 +2743,17 @@ pub(crate) fn run_rules(
         catalog,
         fn_map,
         fn_scopes,
+        flow_reads,
+        read_durations,
     };
     let default_scope = ScopeRule::default();
     let mut ran_functions = BTreeSet::new();
     let mut combined = Combined::default();
     let mut runs = Vec::new();
-    // Re-anchor trace start right before execution so setup/compilation time
-    // does not leave a leading void before `steps[0]` (`FR-AUTO-289`).
+    // Warm the thread-local Rhai engine and re-anchor trace start right before
+    // execution so setup/cold-start time does not distort `steps[0]` or the
+    // first expression step (`FR-AUTO-289`, `FR-AUTO-296`).
+    engine::warm_engine();
     collector.reset_start();
     for index in matching {
         if index >= automation.rules.len() {

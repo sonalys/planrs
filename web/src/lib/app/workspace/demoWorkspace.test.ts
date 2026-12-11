@@ -1193,6 +1193,70 @@ describe('FR-SEED-025 gallery automations', () => {
               ).toBe(false)
             }
           }
+
+          // FR-AUTO-292: every edge in root and inner map scopes keeps its `+`/`×`
+          // controls and hover type tooltip clear of intermediate cards.
+          const scopes: Array<string | null> = [
+            null,
+            ...Object.values(hydrated.nodes)
+              .filter(
+                (n) => n.kind === 'map_list' || n.kind === 'filter_list',
+              )
+              .map((n) => n.id),
+          ]
+          for (const scope of scopes) {
+            const scopeLayout = computeFlowLayout(
+              hydrated,
+              values,
+              undefined,
+              scope,
+            )
+            const scopeRects = Object.values(scopeLayout.nodes)
+            for (const laid of scopeLayout.edges) {
+              const actionBox = {
+                x: laid.mid.x - 17,
+                y: laid.mid.y - 14,
+                width: 52,
+                height: 28,
+              }
+              const label = laid.dataType ?? laid.label ?? ''
+              const tipW = Math.max(40, label.length * 7 + 16)
+              const tipBox = {
+                x: laid.mid.x - tipW / 2,
+                y:
+                  laid.tooltipPlacement === 'below'
+                    ? laid.mid.y + 22
+                    : laid.mid.y - 46,
+                width: tipW,
+                height: 24,
+              }
+              for (const rect of scopeRects) {
+                const actionHit =
+                  actionBox.x < rect.x + rect.width &&
+                  actionBox.x + actionBox.width > rect.x &&
+                  actionBox.y < rect.y + rect.height &&
+                  actionBox.y + actionBox.height > rect.y
+                expect(
+                  actionHit,
+                  `${automation.name}: edge ${laid.edge.id} actions overlap node ${rect.id}`,
+                ).toBe(false)
+                if (
+                  rect.id !== laid.edge.fromNodeId &&
+                  rect.id !== laid.edge.toNodeId
+                ) {
+                  const tipHit =
+                    tipBox.x < rect.x + rect.width &&
+                    tipBox.x + tipBox.width > rect.x &&
+                    tipBox.y < rect.y + rect.height &&
+                    tipBox.y + tipBox.height > rect.y
+                  expect(
+                    tipHit,
+                    `${automation.name}: edge ${laid.edge.id} tooltip overlaps intermediate node ${rect.id}`,
+                  ).toBe(false)
+                }
+              }
+            }
+          }
         }
 
         // Automation 1: trigger, conditions, AND gate, math (mul + round), template, compose object, 2 Set actions.

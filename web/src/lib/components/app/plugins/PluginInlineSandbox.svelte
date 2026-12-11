@@ -12,7 +12,9 @@
     type FieldProblem,
     type Grant,
     type Installation,
+    LIMIT_DEFAULTS,
     LIMIT_MAXIMA,
+    LIMIT_MINIMA,
     type Limits,
     type NumericLimitKey,
     type SettingValue,
@@ -60,20 +62,26 @@
     {
       key: 'memory_mib',
       label: 'Memory (MiB)',
-      hint: `Up to ${LIMIT_MAXIMA.memory_mib} MiB`,
-      min: 1,
+      hint: `${LIMIT_MINIMA.memory_mib}–${LIMIT_MAXIMA.memory_mib} MiB`,
+      min: LIMIT_MINIMA.memory_mib,
     },
     {
       key: 'call_timeout_ms',
       label: 'Call timeout (ms)',
-      hint: `Up to ${LIMIT_MAXIMA.call_timeout_ms} ms`,
-      min: 100,
+      hint: `${LIMIT_MINIMA.call_timeout_ms}–${LIMIT_MAXIMA.call_timeout_ms.toLocaleString()} ms`,
+      min: LIMIT_MINIMA.call_timeout_ms,
+    },
+    {
+      key: 'request_timeout_ms',
+      label: 'HTTP request timeout (ms)',
+      hint: `${LIMIT_MINIMA.request_timeout_ms}–${LIMIT_MAXIMA.request_timeout_ms.toLocaleString()} ms`,
+      min: LIMIT_MINIMA.request_timeout_ms,
     },
     {
       key: 'requests_per_call',
       label: 'Requests per call',
-      hint: `Up to ${LIMIT_MAXIMA.requests_per_call}`,
-      min: 0,
+      hint: `${LIMIT_MINIMA.requests_per_call}–${LIMIT_MAXIMA.requests_per_call}`,
+      min: LIMIT_MINIMA.requests_per_call,
     },
   ]
 
@@ -86,14 +94,14 @@
     {
       key: 'background_requests_per_minute',
       label: 'Requests / minute',
-      hint: `0–${LIMIT_MAXIMA.background_requests_per_minute}`,
-      min: 0,
+      hint: `${LIMIT_MINIMA.background_requests_per_minute}–${LIMIT_MAXIMA.background_requests_per_minute}`,
+      min: LIMIT_MINIMA.background_requests_per_minute,
     },
     {
       key: 'background_events_per_minute',
       label: 'Events / minute',
-      hint: `0–${LIMIT_MAXIMA.background_events_per_minute}`,
-      min: 0,
+      hint: `${LIMIT_MINIMA.background_events_per_minute}–${LIMIT_MAXIMA.background_events_per_minute}`,
+      min: LIMIT_MINIMA.background_events_per_minute,
     },
   ]
 
@@ -108,12 +116,13 @@
   let extras = $state<ExtraGrant[]>([])
   let backgroundAllowed = $state(false)
   let limits = $state<Record<NumericLimitKey, number | ''>>({
-    memory_mib: 16,
-    call_timeout_ms: 10_000,
-    requests_per_call: 2,
-    storage_bytes: 16_384,
-    background_requests_per_minute: 30,
-    background_events_per_minute: 30,
+    memory_mib: LIMIT_DEFAULTS.memory_mib,
+    call_timeout_ms: LIMIT_DEFAULTS.call_timeout_ms,
+    request_timeout_ms: LIMIT_DEFAULTS.request_timeout_ms,
+    requests_per_call: LIMIT_DEFAULTS.requests_per_call,
+    storage_bytes: LIMIT_DEFAULTS.storage_bytes,
+    background_requests_per_minute: LIMIT_DEFAULTS.background_requests_per_minute,
+    background_events_per_minute: LIMIT_DEFAULTS.background_events_per_minute,
   })
   let saving = $state(false)
   let saveError = $state('')
@@ -170,6 +179,7 @@
     limits = {
       memory_mib: inst.limits.memory_mib,
       call_timeout_ms: inst.limits.call_timeout_ms,
+      request_timeout_ms: inst.limits.request_timeout_ms ?? LIMIT_DEFAULTS.request_timeout_ms,
       requests_per_call: inst.limits.requests_per_call,
       storage_bytes: inst.limits.storage_bytes,
       background_requests_per_minute: inst.limits.background_requests_per_minute,
@@ -231,11 +241,14 @@
     const fallback = requestedLimits(manifest.sandbox)
     const pick = (key: NumericLimitKey): number => {
       const value = limits[key]
-      return value === '' ? fallback[key] : Math.min(Number(value), LIMIT_MAXIMA[key])
+      return value === ''
+        ? fallback[key]
+        : Math.max(LIMIT_MINIMA[key], Math.min(Number(value), LIMIT_MAXIMA[key]))
     }
     return {
       memory_mib: pick('memory_mib'),
       call_timeout_ms: pick('call_timeout_ms'),
+      request_timeout_ms: pick('request_timeout_ms'),
       requests_per_call: pick('requests_per_call'),
       storage_bytes: pick('storage_bytes'),
       background_allowed: backgroundRequest ? backgroundAllowed : false,

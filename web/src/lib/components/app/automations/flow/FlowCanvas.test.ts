@@ -549,7 +549,7 @@ describe('FlowCanvas', () => {
         .map((el) => el.getAttribute('aria-label')),
     ).toEqual(['Values', 'Slack'])
     await fireEvent.click(
-      within(valueMenu).getByRole('button', { name: /Value Input/ }),
+      within(valueMenu).getByRole('button', { name: /Page Value/ }),
     )
     expect(handlers.onaddstep).toHaveBeenCalledWith({}, 'value_source')
     await fireEvent.click(
@@ -581,7 +581,7 @@ describe('FlowCanvas', () => {
     await fireEvent.keyDown(surface, { key: '2' })
     const shortcutValueMenu = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
-      within(shortcutValueMenu).getByRole('button', { name: /Value Input/ }),
+      within(shortcutValueMenu).getByRole('button', { name: /Page Value/ }),
     )
     expect(handlers.onaddstep).toHaveBeenCalledWith({}, 'value_source')
     await fireEvent.keyDown(surface, { key: 't' })
@@ -925,7 +925,9 @@ describe('FlowCanvas', () => {
     expect(
       triggerCard.querySelector('[data-flow-remote-selection="Bob"]'),
     ).toBeInTheDocument()
-    expect(within(triggerCard).getByText('1 issue')).toBeInTheDocument()
+    // FR-AUTO-295: header omits the old `1 issue` chip; error state stays via `.has-error` and aria-label.
+    expect(within(triggerCard).queryByText('1 issue')).toBeNull()
+    expect(triggerCard.getAttribute('aria-label')).toContain('1 error')
 
     const loopEl = container.querySelector<HTMLElement>(
       `[data-node-id="${loopId}"]`,
@@ -1652,12 +1654,14 @@ describe('FlowCanvas', () => {
       ontidy: vi.fn(),
     })
 
-    // FR-AUTO-255: offending input port gets .port-error with contextual tooltip
+    // FR-AUTO-255, FR-AUTO-295: offending input port gets `.port-error` and red gate label
+    // with accessible `aria-label`, and omits native `title` tooltips on gates.
     const errPort = container.querySelector<HTMLButtonElement>(
       `[data-port-node-id="${addedSet.nodeId}"][data-port-side="in"][data-port-id="value"]`,
     )
     expect(errPort).toHaveClass('port-error')
-    expect(errPort?.getAttribute('title')).toContain(
+    expect(errPort?.getAttribute('title')).toBeNull()
+    expect(errPort?.getAttribute('aria-label')).toContain(
       'Type mismatch on Value input',
     )
 
@@ -2493,5 +2497,58 @@ describe('FlowCanvas', () => {
     // Dimmed edge gradient pauses directional <animateTransform> shimmer
     const animCount = container.querySelectorAll('linearGradient animateTransform').length
     expect(animCount).toBe(2)
+  })
+
+  // FR-AUTO-292: when a block is selected, its connected arrows paint strictly above all other arrows
+  it('renders the selected block arrows last in SVG paint order above all other arrows', () => {
+    let graph = createEmptyFlowGraph('selected-edge-priority')
+    const trigId = Object.keys(graph.nodes)[0]
+    const cond = addNode(graph, 'condition', { afterNodeId: trigId, values: VALUES })
+    if (!cond) throw new Error('expected condition')
+    graph = cond.graph
+    const thenSet = addNode(graph, 'set', { afterNodeId: cond.nodeId, values: VALUES })
+    if (!thenSet) throw new Error('expected then set')
+    graph = thenSet.graph
+    const elseSet = addNode(graph, 'set', { values: VALUES })
+    if (!elseSet) throw new Error('expected else set')
+    graph = connectPorts(
+      elseSet.graph,
+      cond.nodeId,
+      'else',
+      elseSet.nodeId,
+      'gate',
+      VALUES,
+    )
+    graph = tidyFlowLayout(graph, VALUES)
+
+    // Select the Trigger block (whose edge was added FIRST in graph.edges):
+    // SVG paint order must raise trigId's edge strictly above cond->thenSet and cond->elseSet.
+    const layout = computeFlowLayout(graph, VALUES)
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: null,
+      selectedNodeId: trigId,
+      canEdit: true,
+      problemsByNode: {},
+      errorNodeIds: new Set<string>(),
+      focusedErrorNodeIds: new Set<string>(),
+      collisionNodeIds: new Set<string>(),
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      oninsertstep: vi.fn(),
+      onconnectports: vi.fn(),
+      ondisconnectedge: vi.fn(),
+      onremovenode: vi.fn(),
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+    })
+
+    const paths = [...container.querySelectorAll<SVGPathElement>('path.flow-edge-path')]
+    expect(paths.length).toBe(3)
+    const lastPath = paths[paths.length - 1]
+    expect(lastPath.dataset.fromNode).toBe(trigId)
+    expect(lastPath).toHaveClass('highlighted')
   })
 })

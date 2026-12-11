@@ -1111,8 +1111,10 @@ fn run_checked(
     };
     let mut bindings = Bindings::values(handles, now, &fired.script_value(), (old, old_type))
         .map_err(|error| Failure::one(Part::Definition, error))?;
-    // Re-anchor trace start right before execution so setup/compilation time
-    // does not leave a leading void before `steps[0]` (`FR-AUTO-289`).
+    // Warm the thread-local Rhai engine and re-anchor trace start right before
+    // execution so setup/cold-start time does not distort `steps[0]` or the
+    // first expression step (`FR-AUTO-289`, `FR-AUTO-296`).
+    engine::warm_engine();
     collector.reset_start();
     // Record trigger step for legacy shape-1 execution (`DR-0096`).
     let trig_start = collector.begin_step();

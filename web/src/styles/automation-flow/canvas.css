@@ -261,6 +261,11 @@
 }
 
 /* Full-bleed AutomationsPage shell when the visual flow editor is open */
+.main:has(> .automations-page.flow-open) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
 .automations-page.flow-open {
   display: flex;
   flex: 1 1 auto;
@@ -332,23 +337,46 @@
   background: var(--flow-canvas-bg);
 }
 
-/* Top bar */
+/* Top bar: Row 1 right-aligned Back; Row 2 stretching Name + Cancel/Save; Row 3 Enabled/Parallelism/pills */
 .flow-topbar {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  min-height: 54px;
-  padding: 8px 16px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 16px 8px;
   background: var(--page);
   border-bottom: 1px solid var(--border);
   z-index: var(--z-sticky);
 }
 
-.flow-topbar-left > button,
-.flow-topbar-right > button {
+.flow-topbar-back-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.flow-topbar-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.flow-topbar-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.flow-topbar-back-row > button,
+.flow-topbar-meta > button,
+.flow-topbar-actions > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -360,20 +388,17 @@
   box-sizing: border-box;
 }
 
-.flow-topbar-left > button > span,
-.flow-topbar-right > button > span {
+.flow-topbar-back-row > button > span,
+.flow-topbar-meta > button > span,
+.flow-topbar-actions > button > span {
   display: inline-flex;
   align-items: center;
   line-height: 1;
 }
 
 .flow-topbar .settings-back {
+  flex: none;
   padding-inline: 8px;
-}
-
-.flow-topbar .flow-topbar-icon-btn {
-  min-inline-size: 28px;
-  padding-inline: 6px;
 }
 
 .flow-topbar .flow-concurrency-control {
@@ -468,22 +493,6 @@
   color: #fff;
 }
 
-.flow-topbar-history {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.flow-topbar-history > button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-block-size: 28px;
-  block-size: 28px;
-  line-height: 1;
-  box-sizing: border-box;
-}
-
 .flow-object-fields {
   display: flex;
   flex-direction: column;
@@ -575,35 +584,30 @@
   cursor: pointer;
 }
 
-.flow-topbar-left,
-.flow-topbar-right {
+.flow-topbar-meta,
+.flow-topbar-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 6px 8px;
   min-width: 0;
 }
 
-.flow-topbar-left {
-  flex: 1 1 260px;
+.flow-topbar-actions {
+  margin-inline-start: auto;
 }
 
 .flow-name-group {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  flex: 1 1 130px;
-  max-width: 240px;
-}
-
-.flow-name-group:has(.flow-name-error) {
-  max-width: 460px;
+  min-width: 160px;
+  flex: 1 1 200px;
 }
 
 .flow-name-input {
   width: 100%;
-  min-width: 110px;
+  min-width: 0;
   padding: 5px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -658,9 +662,7 @@
 }
 
 .flow-pill-offline {
-  border-color: color-mix(in oklab, var(--good) 40%, var(--border));
-  background: var(--good-bg);
-  color: var(--good);
+  color: var(--muted);
 }
 
 .flow-pill-server {
@@ -718,6 +720,13 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.flow-global-issue-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
 }
 
 .flow-validation-item-btn {
@@ -780,6 +789,7 @@
   min-inline-size: 0;
   min-block-size: 0;
   overflow: clip;
+  container: flow-canvas / inline-size;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -868,7 +878,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--muted);
+  color: var(--text);
   font: inherit;
   font-size: var(--text-xs);
   font-weight: 500;
@@ -985,20 +995,63 @@
   transform-origin: 0 0;
 }
 
-/* Floating bottom bar: Zoom/Fit/Tidy + Postman-style Block Add Bar */
+/* Floating top-right expand/collapse control matching Diagram Canvas (FR-AUTO-292) */
+.flow-expand-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: var(--z-toolbar);
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  border: 1px solid var(--canvas-line, var(--border-strong));
+  border-radius: var(--radius-lg, 8px);
+  background: var(--canvas-island, var(--page));
+  color: var(--canvas-ink, var(--text));
+  box-shadow: var(--canvas-island-shadow, var(--shadow));
+  cursor: pointer;
+}
+
+.flow-canvas-shell.in-map-scope .flow-expand-btn {
+  top: 50px;
+}
+
+.flow-expand-btn:focus-visible {
+  outline: 2px solid var(--canvas-accent, var(--accent));
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .flow-expand-btn:hover {
+    background: var(--canvas-island-hover, var(--hover));
+  }
+}
+
+/* Floating bottom bar: History stacked above Zoom/Fit/Tidy + Responsive Block Add Bar (FR-AUTO-292) */
 .flow-canvas-bottom-bar {
   position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 16px;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
   z-index: var(--z-toolbar);
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   pointer-events: none;
   -webkit-user-select: none;
   user-select: none;
+}
+
+.flow-canvas-bottom-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  max-inline-size: 100%;
+  pointer-events: none;
 }
 
 .flow-controls-island,
@@ -1006,10 +1059,11 @@
 .flow-block-bar {
   pointer-events: auto;
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex: none;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
+  gap: 3px;
+  padding: 3px;
   border: 1px solid var(--canvas-line, var(--border-strong));
   border-radius: var(--radius-lg);
   background: var(--canvas-island, var(--page));
@@ -1038,9 +1092,9 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-inline-size: 28px;
+  min-inline-size: 26px;
   min-block-size: 28px;
-  padding: 4px 8px;
+  padding: 4px 7px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
@@ -1049,7 +1103,13 @@
   font-size: var(--text-xs);
   font-weight: 600;
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.flow-tool-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .flow-tool-btn.has-key {
@@ -1092,21 +1152,180 @@
 }
 
 @media (hover: hover) {
-  .flow-tool-btn:hover:not([aria-disabled="true"]) {
+  .flow-tool-btn:hover:not([aria-disabled="true"]):not(:disabled) {
     background: var(--hover);
   }
 }
 
-.flow-zoom-readout {
-  min-inline-size: 48px;
-  padding-inline: 6px;
-  text-align: center;
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--text-xs);
+/* Compact mobile/narrow + Add block trigger & anchored list popover (FR-AUTO-292) */
+.flow-block-add-compact {
+  display: none;
+  padding: 0;
+  overflow: hidden;
+}
+
+.flow-block-compact-trigger {
+  anchor-name: var(--flow-add-anchor);
+  min-block-size: 34px;
+  block-size: 34px;
+  border: 0;
+  border-radius: calc(var(--radius-lg) - 1px);
+  padding: 0 9px;
+}
+
+.flow-block-compact-trigger:focus-visible {
+  outline-offset: -2px;
+}
+
+.flow-block-compact-trigger.has-key {
+  padding-inline-end: 18px;
+}
+
+.flow-block-compact-trigger .flow-tool-key {
+  inset-inline-end: 5px;
+  inset-block-end: 4px;
+}
+
+.flow-compact-add-popover {
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 168px;
+  padding: 5px;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--page);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  z-index: var(--z-popover);
+}
+
+.flow-compact-add-popover:is(:popover-open, .\:popover-open) {
+  display: flex;
+}
+
+@supports (position-area: block-start) {
+  .flow-compact-add-popover[popover] {
+    position-anchor: var(--flow-add-anchor);
+    inset: auto;
+    margin: 0 0 8px;
+    position-area: block-start span-inline-end;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-start) {
+  .flow-compact-add-popover[popover] {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+.flow-compact-add-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 550;
+  text-align: start;
+  cursor: pointer;
+}
+
+.flow-compact-add-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.flow-compact-add-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .flow-compact-add-item:hover:not(:disabled) {
+    background: var(--hover);
+  }
+}
+
+.flow-compact-add-key {
+  margin-inline-start: auto;
   color: var(--muted);
-  -webkit-user-select: none;
-  user-select: none;
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+}
+
+@media (max-width: 600px) {
+  .flow-block-bar {
+    display: none;
+  }
+  .flow-block-add-compact {
+    display: inline-flex;
+  }
+}
+
+@supports (container-type: inline-size) {
+  @media (max-width: 600px) {
+    .flow-block-bar {
+      display: inline-flex;
+    }
+    .flow-block-add-compact {
+      display: none;
+    }
+  }
+
+  @container flow-canvas (inline-size <= 590px) {
+    .flow-block-bar {
+      display: none;
+    }
+    .flow-block-add-compact {
+      display: inline-flex;
+    }
+  }
+
+  @container flow-canvas (inline-size <= 540px) {
+    .flow-canvas-bottom-bar {
+      left: 8px;
+      right: 8px;
+      bottom: 8px;
+      gap: 6px;
+    }
+    .flow-canvas-bottom-row {
+      gap: 6px;
+    }
+    .flow-tool-label {
+      display: none;
+    }
+    .flow-toolbar .flow-tool-btn.has-key {
+      padding-inline-end: 7px;
+    }
+    .flow-toolbar .flow-tool-key {
+      display: none;
+    }
+  }
+}
+
+.flow-pill-unsaved {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: color-mix(in oklab, var(--warn) 30%, var(--border));
+}
+
+.flow-unsaved-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
 }
 
 /* Searchable + Add Step Palette Popover (viewport-aware-dropdowns) */

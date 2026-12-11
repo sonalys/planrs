@@ -16,6 +16,8 @@
     switch (kind) {
       case 'trigger':
         return 'trigger'
+      case 'read':
+        return 'value'
       case 'condition':
         return 'condition'
       case 'logic_gate':
@@ -42,6 +44,8 @@
     switch (kind) {
       case 'trigger':
         return 'Trigger'
+      case 'read':
+        return 'Read value'
       case 'condition':
         return 'Condition'
       case 'logic_gate':
@@ -73,16 +77,23 @@
 <script lang="ts">
   import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import type {
+    AutomationTrace,
+    PluginCatalog,
+    TraceStatus,
+    TraceStep,
+    TraceTriggerKind,
+  } from '@/lib/models/automations/automations'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
-    type AutomationTrace,
     formatRunTime,
     formatTraceDuration,
     safeIsoTimestamp,
-    type TraceStatus,
-    type TraceStep,
-    type TraceTriggerKind,
   } from '@/lib/models/automations/automations'
-  import type { FlowTraceOverlay } from '@/lib/models/automations/flowGraph'
+  import type {
+    FlowGraph,
+    FlowTraceOverlay,
+  } from '@/lib/models/automations/flowGraph'
   import FlowIcon from './FlowIcon.svelte'
   import FlowTraceStepDetail from './FlowTraceStepDetail.svelte'
 
@@ -93,6 +104,9 @@
     selectedStepIndex: number | null
     overlay: FlowTraceOverlay | null
     graphNodeIds: ReadonlySet<string>
+    graph?: FlowGraph | null
+    values?: ExpressionValues | null
+    catalog?: PluginCatalog | null
     now?: number
     onselectrun: (runId: string) => void
     onselectstep: (step: TraceStep) => void
@@ -105,6 +119,9 @@
     selectedStepIndex,
     overlay,
     graphNodeIds,
+    graph = null,
+    values = null,
+    catalog = null,
     now = Date.now(),
     onselectrun,
     onselectstep,
@@ -147,20 +164,16 @@
     if (rawTimelineTotalUs === 0) {
       return [{ us: 0, pct: 0, mid: false }]
     }
-    if (rawTimelineTotalUs < 3) {
+    if (rawTimelineTotalUs < 2) {
       return [
         { us: 0, pct: 0, mid: false },
         { us: rawTimelineTotalUs, pct: 100, mid: false },
       ]
     }
-    const t1 = Math.round(rawTimelineTotalUs / 3)
-    const t2 = Math.round((rawTimelineTotalUs * 2) / 3)
+    const midUs = Math.round(rawTimelineTotalUs / 2)
     const ticks: AxisTick[] = [{ us: 0, pct: 0, mid: false }]
-    if (t1 > 0 && t1 < rawTimelineTotalUs) {
-      ticks.push({ us: t1, pct: 100 / 3, mid: true })
-    }
-    if (t2 > t1 && t2 < rawTimelineTotalUs) {
-      ticks.push({ us: t2, pct: 200 / 3, mid: true })
+    if (midUs > 0 && midUs < rawTimelineTotalUs) {
+      ticks.push({ us: midUs, pct: 50, mid: true })
     }
     ticks.push({ us: rawTimelineTotalUs, pct: 100, mid: false })
     return ticks
@@ -218,16 +231,28 @@
     if (step.status === 'error') return { label: 'error', variant: 'bad' }
     if (step.status === 'skipped') return { label: 'skipped', variant: 'muted' }
     if (!step.branch) return null
-    if (step.branch === 'then' || step.branch === 'true') {
+    if (step.branch === 'then') {
       return { label: step.branch, variant: 'accent' }
     }
-    if (step.branch === 'else' || step.branch === 'false') {
+    if (step.branch === 'else') {
       return { label: step.branch, variant: 'muted' }
     }
     if (step.branch === 'already_ran') {
       return { label: 'already ran', variant: 'muted' }
     }
     return null
+  }
+
+  function stepDurationText(durationUs: number, origin: AutomationTrace['origin']): string {
+    if (durationUs <= 0 && origin === 'server') return '< 1 µs'
+    return formatTraceDuration(durationUs)
+  }
+
+  function stepDurationTitle(durationUs: number, origin: AutomationTrace['origin']): string | undefined {
+    if (durationUs > 0) return undefined
+    return origin === 'server'
+      ? 'Completed in under 1 µs'
+      : 'Completed within one browser timer tick (browsers coarsen performance.now() to 0.1–1 ms for security)'
   }
 
   function barGeometry(step: TraceStep): { leftPct: number; widthPct: number } {
@@ -493,8 +518,7 @@
 
                     <span class="trace-bar-track" aria-hidden="true">
                       <span class="trace-gridline" style:left="0%"></span>
-                      <span class="trace-gridline" style:left="33.333%"></span>
-                      <span class="trace-gridline" style:left="66.667%"></span>
+                      <span class="trace-gridline" style:left="50%"></span>
                       <span class="trace-gridline" style:left="100%"></span>
                       <span
                         class="trace-bar"
@@ -506,8 +530,11 @@
                       ></span>
                     </span>
 
-                    <span class="trace-step-duration tabular">
-                      {formatTraceDuration(step.duration_us)}
+                    <span
+                      class="trace-step-duration tabular"
+                      title={stepDurationTitle(step.duration_us, selectedTrace.origin)}
+                    >
+                      {stepDurationText(step.duration_us, selectedTrace.origin)}
                     </span>
                   </button>
                 {/each}
@@ -517,9 +544,14 @@
         {/if}
       </section>
 
-      <!-- Pane 3: Step Detail (Input / Output / Error JSON Inspector) -->
+      <!-- Pane 3: Step Detail (Gate-matched Input / Output / Error Inspector) -->
       <FlowTraceStepDetail
         step={selectedStep}
+        trace={selectedTrace}
+        origin={selectedTrace?.origin ?? 'client'}
+        {graph}
+        {values}
+        {catalog}
         stepIcon={selectedStep ? flowStepIcon(selectedStep.kind) : 'info'}
         stepKindLabel={selectedStep ? flowStepKindLabel(selectedStep.kind) : ''}
         nodeMissing={Boolean(

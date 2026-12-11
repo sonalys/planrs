@@ -663,6 +663,7 @@ export function graphProblems(
         problems.push({
           part: 'definition',
           nodeId: node.id,
+          portId: 'list',
           incomplete: true,
           message: `${label}: connect or pick a list`,
         })
@@ -689,6 +690,7 @@ export function graphProblems(
           problems.push({
             part: 'definition',
             nodeId: endNode?.id ?? node.id,
+            portIds: ['keep', 'discard'],
             live: true,
             incomplete: false,
             message: 'Filter List: connect either Keep or Discard (not both)',
@@ -697,6 +699,7 @@ export function graphProblems(
           problems.push({
             part: 'definition',
             nodeId: node.id,
+            portIds: ['keep', 'discard'],
             incomplete: true,
             message: 'Filter List: connect a condition to Keep or Discard',
           })
@@ -709,6 +712,7 @@ export function graphProblems(
           problems.push({
             part: 'definition',
             nodeId: node.id,
+            portId: 'result',
             incomplete: true,
             message: 'Map List: connect a value or transform to Mapped item',
           })
@@ -723,6 +727,7 @@ export function graphProblems(
           problems.push({
             part: 'definition',
             nodeId: node.id,
+            portId: `pass:${inp.id}`,
             live: true,
             incomplete: false,
             message: `${label}: pass-through input names must start with a letter or underscore`,
@@ -731,6 +736,7 @@ export function graphProblems(
           problems.push({
             part: 'definition',
             nodeId: node.id,
+            portId: `pass:${inp.id}`,
             live: true,
             incomplete: false,
             message: `${label}: duplicate pass-through input name "${trimmed}"`,
@@ -747,6 +753,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: `pass:${inp.id}`,
               incomplete: true,
               message: `${label}: connect a value to "${trimmed || inp.id}" or remove it`,
             })
@@ -815,6 +822,7 @@ export function graphProblems(
                   part: 'header',
                   rule: ruleIdx,
                   nodeId: node.id,
+                  portId,
                   live: true,
                   incomplete: false,
                   message: badReason,
@@ -835,6 +843,7 @@ export function graphProblems(
                     part: 'header',
                     rule: ruleIdx,
                     nodeId: node.id,
+                    portId,
                     live: true,
                     incomplete: false,
                     message: `Type mismatch: ${param.name} expects ${flowTypeLabel(param.type)}, got ${flowTypeLabel(srcType)}`,
@@ -853,6 +862,7 @@ export function graphProblems(
                   part: 'header',
                   rule: ruleIdx,
                   nodeId: node.id,
+                  portId,
                   live: true,
                   incomplete: false,
                   message: `${pluginLabel}.${ev.triggerName}: "${param.name}" must start with http:// or https://`,
@@ -862,8 +872,9 @@ export function graphProblems(
                   part: 'header',
                   rule: ruleIdx,
                   nodeId: node.id,
+                  portId,
                   incomplete: true,
-                  message: `${pluginLabel}.${ev.triggerName}: connect or enter "${param.name}"`,
+                  message: `${pluginLabel}.${ev.triggerName}: connect "${param.name}"`,
                 })
               }
             }
@@ -900,6 +911,7 @@ export function graphProblems(
               part: 'action',
               index: 0,
               nodeId: node.id,
+              portId: writeKind === 'append' ? 'append' : 'set',
               incomplete: true,
               message: `Connect a value to Set ${valueSourceDisplayLabel(node, values, graph)}`,
             })
@@ -920,6 +932,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: `input:${inp.id}`,
               live: true,
               incomplete: false,
               message:
@@ -929,6 +942,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: `input:${inp.id}`,
               live: true,
               incomplete: false,
               message: `Text template: duplicate input name "#${trimmed}"`,
@@ -946,6 +960,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: `input:${seg.inputId}`,
               incomplete: true,
               message: `Text template: connect a value to "#${inp?.key.trim() || seg.inputId}" or remove it`,
             })
@@ -984,6 +999,20 @@ export function graphProblems(
     }
 
     if (node.kind === 'condition') {
+      const missingPorts: string[] = []
+      if (node.row.kind === 'compare') {
+        const leftSlot = effectivePortSlot(graph, node.id, 'left', node.row.left)
+        if (!isSlotComplete(leftSlot, graph)) missingPorts.push('left')
+        if (operatorSpec(node.row.operator).takesRight) {
+          const rightSlot = effectivePortSlot(
+            graph,
+            node.id,
+            'right',
+            node.row.right,
+          )
+          if (!isSlotComplete(rightSlot, graph)) missingPorts.push('right')
+        }
+      }
       for (const message of conditionRowMessages(
         node.row,
         graph,
@@ -995,6 +1024,11 @@ export function graphProblems(
           part: 'condition',
           index: 0,
           nodeId: node.id,
+          ...(missingPorts.length === 1
+            ? { portId: missingPorts[0] }
+            : missingPorts.length > 1
+              ? { portIds: missingPorts }
+              : {}),
           incomplete: true,
           message,
         })
@@ -1010,6 +1044,7 @@ export function graphProblems(
             part: 'condition',
             index: 0,
             nodeId: node.id,
+            portId: 'in:0',
             incomplete: allBoolInputs.length === 0,
             live:
               allBoolInputs.length > 1 ||
@@ -1023,6 +1058,7 @@ export function graphProblems(
           part: 'condition',
           index: 0,
           nodeId: node.id,
+          portIds: ['in:0', 'in:1'],
           incomplete: true,
           message: `${label} gate: connect at least one trigger or condition, or remove this gate`,
         })
@@ -1035,6 +1071,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'source',
               incomplete: true,
               message:
                 'Filter Rows: connect or pick a table, checklist, or list',
@@ -1059,6 +1096,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'source',
               incomplete: true,
               message: 'Aggregate: connect or pick a table, checklist, or list',
             })
@@ -1070,6 +1108,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'source',
               incomplete: true,
               message: 'Get List Item: connect a list, table, or checklist',
             })
@@ -1085,8 +1124,9 @@ export function graphProblems(
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
+                portId: 'index',
                 incomplete: true,
-                message: 'Get List Item: enter or connect a 0-based index',
+                message: 'Get List Item: connect a 0-based index',
               })
             }
           }
@@ -1099,6 +1139,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'source',
               incomplete: true,
               message:
                 cfg.mode === 'extract'
@@ -1114,6 +1155,7 @@ export function graphProblems(
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
+                portId: 'field:__add__',
                 incomplete: true,
                 message: 'Compose List: drop or add at least one item',
               })
@@ -1132,6 +1174,7 @@ export function graphProblems(
                   problems.push({
                     part: 'definition',
                     nodeId: node.id,
+                    portId: `field:${row.id}`,
                     incomplete: true,
                     message: `Compose List: connect a value block for Item ${idx + 1}`,
                   })
@@ -1148,6 +1191,7 @@ export function graphProblems(
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
+                portId: 'field:__add__',
                 incomplete: true,
                 message: 'Compose Object: drop or add at least one named field',
               })
@@ -1168,6 +1212,7 @@ export function graphProblems(
                   problems.push({
                     part: 'definition',
                     nodeId: node.id,
+                    portId: `field:${row.id}`,
                     incomplete: true,
                     message: `${title}: connect a value block for "${row.key.trim()}"`,
                   })
@@ -1183,8 +1228,9 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'left',
               incomplete: true,
-              message: 'Math: connect or enter the left value',
+              message: 'Math: connect the left value',
             })
           }
           const arity = mathOpSpec(cfg.op).arity
@@ -1194,20 +1240,27 @@ export function graphProblems(
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
+                portId: 'right',
                 incomplete: true,
-                message: 'Math: connect or enter the right value',
+                message: 'Math: connect the right value',
               })
             }
           }
           if (arity === 'ternary') {
             const min = effectivePortSlot(graph, node.id, 'min', cfg.min)
             const max = effectivePortSlot(graph, node.id, 'max', cfg.max)
-            if (!isSlotComplete(min, graph) || !isSlotComplete(max, graph)) {
+            const missingBounds: string[] = []
+            if (!isSlotComplete(min, graph)) missingBounds.push('min')
+            if (!isSlotComplete(max, graph)) missingBounds.push('max')
+            if (missingBounds.length > 0) {
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
+                ...(missingBounds.length === 1
+                  ? { portId: missingBounds[0] }
+                  : { portIds: missingBounds }),
                 incomplete: true,
-                message: 'Math (clamp): enter both minimum and maximum bounds',
+                message: 'Clamp: connect both minimum and maximum bounds',
               })
             }
           }
@@ -1219,8 +1272,9 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'base',
               incomplete: true,
-              message: 'Date calculation: connect or pick a date value',
+              message: 'Date calculation: connect a date value',
             })
           }
           if (dateOpSpec(cfg.op).takesAmount) {
@@ -1229,8 +1283,9 @@ export function graphProblems(
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
+                portId: 'amount',
                 incomplete: true,
-                message: 'Date calculation: enter an amount',
+                message: 'Date calculation: connect an amount',
               })
             }
           }
@@ -1242,8 +1297,9 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'input',
               incomplete: true,
-              message: 'Text transform: connect or enter a text value',
+              message: 'Text transform: connect a text value',
             })
           }
           break
@@ -1257,10 +1313,11 @@ export function graphProblems(
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
+                portId: 'when',
                 incomplete: true,
                 message: node.parentLoopId
-                  ? 'If / Else: connect a Condition to When or configure an inline condition'
-                  : 'If / Else: connect a Condition block to Condition or configure an inline condition',
+                  ? 'If / Else: connect a Condition to When'
+                  : 'If / Else: connect a Condition block to Condition',
               })
             } else {
               for (const message of conditionGroupMessages(
@@ -1271,6 +1328,7 @@ export function graphProblems(
                 problems.push({
                   part: 'definition',
                   nodeId: node.id,
+                  portId: 'when',
                   incomplete: true,
                   message,
                 })
@@ -1293,16 +1351,18 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'then',
               incomplete: true,
-              message: 'If / Else: connect or enter the Then value',
+              message: 'If / Else: connect the Then value',
             })
           }
           if (!isSlotComplete(elseSlot, graph)) {
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'else',
               incomplete: true,
-              message: 'If / Else: connect or enter the Else value',
+              message: 'If / Else: connect the Else value',
             })
           }
           if (
@@ -1331,6 +1391,7 @@ export function graphProblems(
               problems.push({
                 part: 'definition',
                 nodeId: node.id,
+                portIds: ['then', 'else'],
                 live: true,
                 incomplete: false,
                 message: `If / Else: Then (${flowTypeLabel(thenType)}) and Else (${flowTypeLabel(elseType)}) must produce compatible types`,
@@ -1386,8 +1447,9 @@ export function graphProblems(
                 problems.push({
                   part: 'definition',
                   nodeId: node.id,
+                  portId: `arg:${i}`,
                   incomplete: true,
-                  message: `Plugin query: connect or enter ${paramName}`,
+                  message: `Plugin query: connect ${paramName}`,
                 })
               }
             }
@@ -1405,6 +1467,7 @@ export function graphProblems(
             problems.push({
               part: 'definition',
               nodeId: node.id,
+              portId: 'gate',
               live: true,
               incomplete: false,
               message: 'Plugin queries require a scheduled trigger',
@@ -1431,6 +1494,7 @@ export function graphProblems(
           part: 'action',
           index: 0,
           nodeId: node.id,
+          portId: 'target',
           live: true,
           incomplete: false,
           message:
@@ -1445,6 +1509,7 @@ export function graphProblems(
           part: 'action',
           index: 0,
           nodeId: node.id,
+          portId: 'value',
           incomplete: true,
           message:
             node.kind === 'append'
@@ -1503,8 +1568,9 @@ export function graphProblems(
               part: 'action',
               index: 0,
               nodeId: node.id,
+              portId: `arg:${idx}`,
               incomplete: true,
-              message: `Plugin command: connect or enter ${paramName}`,
+              message: `Plugin command: connect ${paramName}`,
             })
           } else {
             collectConditionalSlotProblems(eff, graph, node.id, problems)
@@ -1525,11 +1591,13 @@ export function graphProblems(
       (node.kind !== 'value_source' || isRefWrite)
     ) {
       const pushCausalityProblem = (message: string): void => {
+        const gatePort = node.kind === 'logic_gate' ? 'in:0' : 'gate'
         if (node.kind === 'condition' || node.kind === 'logic_gate') {
           problems.push({
             part: 'condition',
             index: 0,
             nodeId: node.id,
+            portId: gatePort,
             live: true,
             incomplete: false,
             message,
@@ -1538,6 +1606,7 @@ export function graphProblems(
           problems.push({
             part: 'definition',
             nodeId: node.id,
+            portId: gatePort,
             live: true,
             incomplete: false,
             message,
@@ -1547,6 +1616,7 @@ export function graphProblems(
             part: 'action',
             index: 0,
             nodeId: node.id,
+            portId: gatePort,
             live: true,
             incomplete: false,
             message,
@@ -1693,6 +1763,7 @@ export function graphProblems(
       problems.push({
         part: 'definition',
         nodeId: node.id,
+        portId: 'gate',
         live: true,
         incomplete: false,
         message: 'Plugin queries require a scheduled trigger',
@@ -1718,6 +1789,7 @@ export function graphProblems(
         part: 'action',
         index: 0,
         nodeId: node.id,
+        portId: 'target',
         live: true,
         incomplete: false,
         message:
@@ -1747,6 +1819,7 @@ export function graphProblems(
       problems.push({
         part: 'definition',
         nodeId: endNode.id,
+        portIds: ['keep', 'discard'],
         live: true,
         incomplete: false,
         message: 'Filter List: connect either Keep or Discard (not both)',
@@ -1809,6 +1882,7 @@ export function graphProblems(
                 : 'action',
           index: 0,
           nodeId: toNode.id,
+          portId: edge.toPortId,
           live: true,
           incomplete: false,
           message: `Type mismatch: ${portLabel} expects ${flowTypeLabel(toExpected)}, got ${flowTypeLabel(fromType)}`,
@@ -1832,41 +1906,65 @@ export function graphProblems(
 
 const ONBOARDING_INCOMPLETE_RE =
   /^(needs a name|needs an action|needs a trigger|needs a value|needs a list|needs an event|pick a |pick what |write an? |connect |enter )/i
+const MISSING_TRIGGER_ARG_RE =
+  /^The trigger [‘'"].+[’'"] expects (\d+) argument\(s\) .+, got (\d+)$/i
 
-function isIncompleteProblem(problem: FlowProblem): boolean {
+export function isIncompleteProblem(problem: FlowProblem): boolean {
   if (problem.incomplete === true) return true
   if (problem.incomplete === false || problem.live === true) return false
+  const trimmed = problem.message.trim()
+  const missingTriggerArg = MISSING_TRIGGER_ARG_RE.exec(trimmed)
+  if (
+    missingTriggerArg &&
+    Number(missingTriggerArg[2]) < Number(missingTriggerArg[1])
+  ) {
+    return true
+  }
   if (problem.positions !== undefined) return false
-  return ONBOARDING_INCOMPLETE_RE.test(problem.message.trim())
+  return ONBOARDING_INCOMPLETE_RE.test(trimmed)
 }
 
 /**
  * Filters combined WASM + client `FlowProblem`s for calm new-flow onboarding
- * (`DR-0076`, `DR-0077`): on a brand-new flow before Save is attempted,
- * suppresses incomplete/unconfigured notices while surfacing real semantic
- * errors immediately.
+ * and draft-node editing (`DR-0076`, `DR-0077`, `FR-AUTO-293`): before Save is
+ * attempted, suppresses incomplete/unconfigured notices on brand-new flows and
+ * on newly added draft nodes while still surfacing real semantic errors
+ * immediately.
  */
 export function visibleFlowProblems(
   problems: readonly FlowProblem[],
-  options: { isNew: boolean; saveAttempted: boolean },
+  options: {
+    isNew: boolean
+    saveAttempted: boolean
+    draftNodeIds?: ReadonlySet<string>
+    resolveNodeId?: (problem: FlowProblem) => string
+  },
 ): FlowProblem[] {
-  if (!options.isNew || options.saveAttempted) return [...problems]
-  return problems.filter((p) => !isIncompleteProblem(p))
+  if (options.saveAttempted) return [...problems]
+  if (options.isNew) return problems.filter((p) => !isIncompleteProblem(p))
+  if (options.draftNodeIds && options.draftNodeIds.size > 0) {
+    return problems.filter((p) => {
+      if (!isIncompleteProblem(p)) return true
+      const resolvedId = p.nodeId ?? options.resolveNodeId?.(p)
+      return !(resolvedId && options.draftNodeIds?.has(resolvedId))
+    })
+  }
+  return [...problems]
 }
 
-/** Maps Rust `AutomationProblem[]` (by `nodeId`, `function`, or `rule`, `part`, `index` via `ruleMap`) to canvas `nodeId`s. */
+/** Maps Rust `AutomationProblem[]` / `FlowProblem[]` (by `nodeId`, `function`, or `rule`, `part`, `index` via `ruleMap`) to canvas `nodeId`s. */
 export function mapProblemsToNodes(
   graph: FlowGraph,
-  problems: readonly AutomationProblem[],
+  problems: readonly FlowProblem[],
   ruleMap?: readonly CompiledRuleNodeMap[],
   functionMap?: Readonly<Record<string, CompiledFunctionNodeMap>>,
 ): {
-  byNode: Record<string, AutomationProblem[]>
-  global: AutomationProblem[]
+  byNode: Record<string, FlowProblem[]>
+  global: FlowProblem[]
 } {
-  const byNode: Record<string, AutomationProblem[]> = {}
-  const global: AutomationProblem[] = []
-  const push = (id: string, problem: AutomationProblem): void => {
+  const byNode: Record<string, FlowProblem[]> = {}
+  const global: FlowProblem[] = []
+  const push = (id: string, problem: FlowProblem): void => {
     const list = byNode[id]
     if (list) list.push(problem)
     else byNode[id] = [problem]
@@ -2460,9 +2558,9 @@ export function errorHighlightsForGraph(
 export function aggregatedProblemsForScope(
   graph: FlowGraph,
   mapNodeId: string,
-  byNode: Readonly<Record<string, readonly AutomationProblem[]>>,
-): AutomationProblem[] {
-  const out: AutomationProblem[] = []
+  byNode: Readonly<Record<string, readonly FlowProblem[]>>,
+): FlowProblem[] {
+  const out: FlowProblem[] = []
   const own = byNode[mapNodeId]
   if (own) out.push(...own)
   for (const [nid, list] of Object.entries(byNode)) {

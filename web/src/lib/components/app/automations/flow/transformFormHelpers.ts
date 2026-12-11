@@ -240,8 +240,3 @@ export function nextObjectFieldId(
   while (taken.has(`f${i}`)) i += 1
   return `f${i}`
 }
-
-export function pillValueKey(ref: ValueRef | null): string {
-  if (!ref) return ''
-  return JSON.stringify(ref)
-}

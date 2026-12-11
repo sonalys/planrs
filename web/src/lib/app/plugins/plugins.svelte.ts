@@ -16,6 +16,7 @@ import {
   type Inspection,
   LIMIT_DEFAULTS,
   LIMIT_MAXIMA,
+  LIMIT_MINIMA,
   type Limits,
   type LogLine,
   type PluginIndex,
@@ -30,8 +31,18 @@ import {
   type UpgradeRequest,
   pluginsApi,
 } from '@/lib/api/plugins'
+import { connectionState } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
 import { refreshPluginCatalog } from './pluginCatalog.svelte'
+
+const PLUGINS_OFFLINE_MESSAGE = 'Plugins need a connection.'
+
+function pluginsOnline(): boolean {
+  return (
+    connectionState.networkOnline &&
+    (typeof navigator === 'undefined' || navigator.onLine)
+  )
+}
 
 function messageOf(error: unknown): string {
   if (error instanceof NetworkError) return 'No connection to the server.'
@@ -70,8 +81,12 @@ function failed(error: unknown): void {
   pluginsState.error = messageOf(error)
 }
 
-/** FR-PLUGIN-023: installations and indexes, read again. */
+/** FR-PLUGIN-023, FR-PLUGIN-105: installations and indexes, read again. */
 export async function loadPlugins(): Promise<void> {
+  if (!pluginsOnline()) {
+    pluginsState.error = PLUGINS_OFFLINE_MESSAGE
+    return
+  }
   pluginsState.loading = true
   pluginsState.error = ''
   try {
@@ -91,8 +106,12 @@ export async function loadPlugins(): Promise<void> {
   }
 }
 
-/** FR-PLUGIN-004, FR-PLUGIN-082: every index's plugins and available updates. */
+/** FR-PLUGIN-004, FR-PLUGIN-082, FR-PLUGIN-105: every index's plugins and available updates. */
 export async function loadStore(): Promise<void> {
+  if (!pluginsOnline()) {
+    pluginsState.storeError = PLUGINS_OFFLINE_MESSAGE
+    return
+  }
   pluginsState.storeLoading = true
   pluginsState.storeError = ''
   try {
@@ -572,37 +591,60 @@ export function requestedDestinations(
   })
 }
 
-/** The limits the manifest asks for, capped at the maxima (FR-PLUGIN-016, FR-PLUGIN-092). */
+/** The limits the manifest asks for, clamped to server bounds (FR-PLUGIN-016, FR-PLUGIN-092, FR-PLUGIN-103). */
 export function requestedLimits(sandbox: SandboxRequest | undefined): Limits {
   const bg = sandbox?.background ?? null
-  const clamp = (value: number | undefined, fallback: number, max: number): number =>
-    typeof value === 'number' && Number.isFinite(value) ? Math.min(value, max) : fallback
+  const clamp = (
+    value: number | undefined,
+    fallback: number,
+    min: number,
+    max: number,
+  ): number =>
+    typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(min, Math.min(value, max))
+      : fallback
   return {
-    memory_mib: clamp(sandbox?.memory_mib, LIMIT_DEFAULTS.memory_mib, LIMIT_MAXIMA.memory_mib),
+    memory_mib: clamp(
+      sandbox?.memory_mib,
+      LIMIT_DEFAULTS.memory_mib,
+      LIMIT_MINIMA.memory_mib,
+      LIMIT_MAXIMA.memory_mib,
+    ),
     call_timeout_ms: clamp(
       sandbox?.call_timeout_ms,
       LIMIT_DEFAULTS.call_timeout_ms,
+      LIMIT_MINIMA.call_timeout_ms,
       LIMIT_MAXIMA.call_timeout_ms,
+    ),
+    request_timeout_ms: clamp(
+      sandbox?.request_timeout_ms,
+      LIMIT_DEFAULTS.request_timeout_ms,
+      LIMIT_MINIMA.request_timeout_ms,
+      LIMIT_MAXIMA.request_timeout_ms,
     ),
     requests_per_call: clamp(
       sandbox?.requests_per_call,
       LIMIT_DEFAULTS.requests_per_call,
+      LIMIT_MINIMA.requests_per_call,
       LIMIT_MAXIMA.requests_per_call,
     ),
     storage_bytes: clamp(
       sandbox?.storage_bytes,
       LIMIT_DEFAULTS.storage_bytes,
+      LIMIT_MINIMA.storage_bytes,
       LIMIT_MAXIMA.storage_bytes,
     ),
     background_allowed: bg !== null,
     background_requests_per_minute: clamp(
       bg?.requests_per_minute,
       LIMIT_DEFAULTS.background_requests_per_minute,
+      LIMIT_MINIMA.background_requests_per_minute,
       LIMIT_MAXIMA.background_requests_per_minute,
     ),
     background_events_per_minute: clamp(
       bg?.events_per_minute,
       LIMIT_DEFAULTS.background_events_per_minute,
+      LIMIT_MINIMA.background_events_per_minute,
       LIMIT_MAXIMA.background_events_per_minute,
     ),
   }

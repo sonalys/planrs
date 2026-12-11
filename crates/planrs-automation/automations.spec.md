@@ -2497,10 +2497,10 @@ by their installation's immutable UUID (`DR-0095`).
   automation's last run errored, and the last-run status in the automation editor
   header (while continuing to show server schedule next-run times and
   authorization errors when present).
-- **FR-AUTO-289** (DR-0096) Each recorded execution trace shall capture its
+- **FR-AUTO-289** (DR-0096; extended by `FR-AUTO-296`) Each recorded execution trace shall capture its
   origin (client or server), trigger kind, overall outcome (ran, skipped, or
   failed), start timestamp, total duration, error message when failed, and an
-  ordered timeline of every executed block (triggers, conditions, logic gates,
+  ordered timeline of every executed block (triggers, reference reads, conditions, logic gates,
   transforms, plugin queries, list map and filter blocks, writes, plugin
   commands, loops, and branches) with each block's kind, display label, status,
   branch taken when applicable, start offset relative to the run start,
@@ -2518,15 +2518,89 @@ by their installation's immutable UUID (`DR-0095`).
   sub-canvases when needed), and display a clear notice when the flow graph
   has changed since that run without preventing inspection of the recorded
   steps.
-- **FR-AUTO-291** (DR-0096) The visual flow editor shall provide a collapsible,
-  resizable bottom dock housing a **Runs & Timeline** panel alongside **Rhai &
-  Diagnostics**, displaying a selector of up to the 10 most recent runs (with
-  status, origin, relative and exact timestamp, and total duration), a
+- **FR-AUTO-291** (DR-0096; amended by `FR-AUTO-292`) The visual flow editor
+  shall provide a collapsible, resizable bottom dock housing a **Runs &
+  Timeline** panel, displaying a selector of up to the 10 most recent runs
+  (with status, origin, relative and exact timestamp, and total duration), a
   chronological block-by-block timeline waterfall (proportional start offset
   and duration bars with block kind, display label, and outcome or branch),
   and a detail inspector presenting the selected block's formatted input,
   output, and error payload; the legacy automation editor shall display a
   compact collapsible history of recent runs when traces exist.
+- **FR-AUTO-292** In the visual flow editor, the system shall omit the
+  **Rhai & Diagnostics** dock tab (keeping the bottom dock focused on **Runs &
+  Timeline**), structure the top header with a right-aligned **Back** button on
+  the top row (directly above **Cancel** / **Save**, matching other sub-pages),
+  a full-width stretching automation Name field alongside collaboration,
+  unsaved-changes, **Cancel**, and **Save** on the main row below it, and
+  **Enabled**, the Parallelism selector, and the concise neutral **Offline**
+  (with tooltip explaining it runs on device) / **Runs on server** pill on the
+  row below that, float the fullscreen expand/collapse button at the top-right
+  corner inside the flow canvas matching the diagram canvas, keep the node
+  inspector closed by default when loading or refreshing an existing automation
+  (opening it only when creating a brand-new automation or selecting a block),
+  omit the topbar last-run chip
+  (keeping run status and history in the bottom **Runs & Timeline** dock), reuse
+  the shared **Zoom** (`−`, reset `%`, `+`) and **Undo / Redo** components from
+  the diagram canvas (`FR-CANVAS-233`) with **Undo / Redo** stacked directly
+  above the zoom controls in the bottom-left floating controls, wrap the full
+  block-creation bar cleanly onto a second row below the zoom/view toolbar on
+  desktop when horizontal canvas width is tight and collapse it into a single
+  expandable `+ Add` button menu (with `A` keyboard shortcut and edge-to-edge
+  hover fill) only on narrow/mobile canvas widths where the full bar would not
+  fit on one row, omit outer `.main` scrollbar gutters while the full-bleed
+  flow editor is open on mobile viewports, render the selected block's
+  connected arrows strictly above all other arrows, reveal wire `+` insert and
+  `×` disconnect controls only when the wire is clicked or one of its connected
+  blocks is selected or focused (never on passive hover), and display a
+  reactive unsaved-changes indicator in the editor header whenever the graph
+  differs from its saved state.
+- **FR-AUTO-293** In the visual flow editor, picking a plugin trigger shall not
+  pre-select an unconfigured parameterized trigger or surface immediate
+  missing-argument errors while newly added blocks remain in a draft state
+  before Save; plugin triggers and plugin queries returning objects shall expose
+  a single typed object output port (`trigger` / `Result`) rather than
+  duplicating every property as an extra output port (fields are decomposed via
+  `Unpack Fields` when needed), and the trigger inspector shall display event
+  payload outputs using the same formatted schema block as the plugin page.
+- **FR-AUTO-294** On the root rules flow canvas, when a writable `Read Value`
+  block has nothing wired on its input side (`When`, `Set`, `Add item`), its
+  top-right boolean output port shall read `When`, and pulling or connecting it
+  to a downstream block (directly or via wire-drop) shall convert that `Read
+  Value` block into a `Trigger` watching that page value for changes (preserving
+  any already-connected `Value` output wires via a companion `Read Value` block
+  when needed).
+- **FR-AUTO-295** In the visual flow editor, the system shall omit the **Add
+  converging trigger** action, disallow hidden inline input values and hidden
+  inline expression modes in node inspectors (requiring visible canvas blocks
+  wired into data input ports, extending `FR-AUTO-266` across all inputs),
+  disallow changing a configured card's type or plugin call from the inspector
+  sidebar (requiring a new card to be created), omit native `title` tooltips on
+  input and output gates while preserving accessible `aria-label` names, and
+  highlight errored input/output gate label text in red (`var(--bad)`) in place
+  of the card header `N issue` chip.
+- **FR-AUTO-296** While an execution trace is active in the visual flow editor,
+  the system shall prevent clicking or hovering canvas blocks from opening the
+  node editor inspector or the block delete tray (synchronizing only trace step
+  selection), render a timer icon (rather than a
+  checkmark) on succeeded per-block duration badges, smoothly center the canvas
+  viewport on the selected block when a timeline step is chosen (honoring
+  reduced-motion preferences), omit boolean `True`/`False` branch chips on
+  condition timeline rows, warm the Rhai execution engine before anchoring
+  run-start timing so the first expression step does not absorb cold-start
+  overhead, use concise human-readable default labels for math and date
+  transforms (e.g. `Multiply`, `Round`, `Add days` instead of `Math (mul)`),
+  display step inputs and outputs keyed by each block's actual flow-editor
+  input and output gate names with per-gate value rendering (inline primitives
+  and formatted object/array previews instead of a single synthetic JSON wrapper),
+  and record timed `read` trace steps for flow reference reads so read reference
+  blocks render green with their measured read duration while unread references
+  stay dimmed; intermediate time-scale axis ticks shall adapt to the ruler's
+  inline width so labels never overlap, the trace dock toggle shall span the
+  entire Runs & Timeline header bar (including its animated down/up chevron
+  with unified full-width hover fill) and expand/collapse the dock smoothly
+  without auto-entering a trace until a run is selected, and clicking **Exit
+  trace** shall clear the execution overlay and minimize the trace dock panel.
 
 ## Non-functional requirements
 
@@ -2603,6 +2677,24 @@ by their installation's immutable UUID (`DR-0095`).
   v8 verification (`make wire-check`, `web/src/lib/api/wire.test.ts`,
   `web/src/lib/editor/schemaFingerprint.test.ts`) and a live running-app
   browser check across light/dark themes and desktop/mobile viewports.
+- `FR-AUTO-292`–`FR-AUTO-296` — `crates/planrs-automation/src/tests/traces.rs`,
+  `web/src/lib/models/automations/flowGraph.test.ts`,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts`,
+  `web/src/lib/models/automations/flowTraceOverlay.test.ts`,
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.usability.test.ts`,
+  and `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts`
+  (bottom dock Runs-only layout, bottom Undo/Redo, compact zoom, narrow `+`
+  block-picker menu, unsaved indicator, plugin trigger draft state without
+  premature errors, single object output port on plugin triggers/queries,
+  formatted schema payload preview, `Read Value` → `Trigger` conversion on
+  `When` output pull, visible-blocks-only inputs, immutable configured card
+  types in sidebar, no port `title` tooltips, red errored port label text
+  replacing header issue chips, active-trace hiding of the topbar last-run
+  chip, trace-mode suppression of editor inspector and block delete tray,
+  timer icon on succeeded trace duration badges, and timed `read` trace steps
+  coloring read reference blocks green).
 
 - `FR-AUTO-130`–`FR-AUTO-138`, `FR-AUTO-275`–`FR-AUTO-283` (DR-0073, DR-0093, DR-0095) — the plugin tests of
   `crates/planrs-automation` (`src/lib.rs`, `src/dsl/check.rs`,

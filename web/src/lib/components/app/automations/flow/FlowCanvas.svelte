@@ -24,7 +24,7 @@
   } from '@/lib/collab/awareness'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import type { AutomationProblem, DslType } from '@/lib/models/automations/automations'
+  import type { DslType } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
     type AddableNodeKind,
@@ -39,6 +39,7 @@
     droppableStepsForPort,
     type FlowGraph,
     type FlowPaletteGroup,
+    type FlowProblem,
     type FlowTraceOverlay,
     findLoopStartNode,
     flowTypeLabel,
@@ -54,6 +55,7 @@
     resolveLoopItemType,
     resolveMapListOutputType,
     type SlotValue,
+    type TransformConfig,
     type TriggerEvent,
     type ValuePortCreateOption,
     type ValueRef,
@@ -134,7 +136,7 @@
     layout: FlowLayout
     values: ExpressionValues
     catalog: PluginCatalog | null
-    problemsByNode: Readonly<Record<string, AutomationProblem[]>>
+    problemsByNode: Readonly<Record<string, FlowProblem[]>>
     errorNodeIds?: ReadonlySet<string>
     errorEdgeIds?: ReadonlySet<string>
     focusedErrorNodeIds?: ReadonlySet<string>
@@ -144,6 +146,10 @@
     /** Active `map_list` scope stack (empty = root canvas; `FR-AUTO-261`). */
     mapStack?: readonly string[]
     canEdit: boolean
+    expanded?: boolean
+    canUndo?: boolean
+    canRedo?: boolean
+    isMacPlatform?: boolean
     /** FR-AUTO-235: remote collaborators' live pointers, selections, views, and followed view. */
     remotePointers?: readonly AwarenessFlowPointer[]
     remoteSelections?: readonly AwarenessFlowSelection[]
@@ -166,6 +172,7 @@
         pos?: NodePosition
         ref?: ValueRef
         value?: SlotValue
+        transformConfig?: TransformConfig
         connectGate?: boolean
         pluginInstallationId?: string
         functionName?: string
@@ -215,6 +222,9 @@
     onmovenodeend?: (nodeId: string) => void
     onrenameport?: (nodeId: string, portId: string, name: string) => void
     ontidy: () => void
+    ontoggleexpanded?: () => void
+    onundo?: () => void
+    onredo?: () => void
     onpointer?: (point: { x: number; y: number } | null) => void
     onview?: (view: { x: number; y: number; zoom: number } | null) => void
     onstopfollow?: () => void
@@ -234,6 +244,10 @@
     selectedNodeId,
     mapStack = [],
     canEdit,
+    expanded = false,
+    canUndo = false,
+    canRedo = false,
+    isMacPlatform = false,
     remotePointers = [],
     remoteSelections = [],
     remoteViews = [],
@@ -259,6 +273,9 @@
     onmovenodeend,
     onrenameport,
     ontidy,
+    ontoggleexpanded,
+    onundo,
+    onredo,
     onpointer,
     onview,
     onstopfollow,
@@ -329,6 +346,7 @@
 
   let hoveredNodeId = $state<string | null>(null)
   let focusedNodeId = $state<string | null>(null)
+  let domFocusedNodeId = $state<string | null>(null)
   let touchDeleteNodeId = $state<string | null>(null)
   let lastSelectedId = untrack(() => selectedNodeId)
   let lastNodeCount = untrack(() => Object.keys(graph.nodes).length)
@@ -377,11 +395,60 @@
     return btn ?? surface ?? document.body
   }
 
+  let cameraAnimFrame: number | null = null
+
+  function cancelCameraAnimation(): void {
+    if (cameraAnimFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(cameraAnimFrame)
+    }
+    cameraAnimFrame = null
+  }
+
+  function animateViewportTo(target: Viewport, durationMs = 260): void {
+    cancelCameraAnimation()
+    if (
+      prefersReducedMotion ||
+      typeof requestAnimationFrame !== 'function' ||
+      durationMs <= 0
+    ) {
+      gestures.moveView(target)
+      return
+    }
+    const start = { ...viewport }
+    if (
+      Math.abs(target.x - start.x) < 0.5 &&
+      Math.abs(target.y - start.y) < 0.5 &&
+      Math.abs(target.zoom - start.zoom) < 0.002
+    ) {
+      gestures.moveView(target)
+      return
+    }
+    preInspectorViewport = null
+    const startedAt = performance.now()
+    const step = (now: number) => {
+      const elapsed = now - startedAt
+      const rawT = Math.min(1, Math.max(0, elapsed / durationMs))
+      const eased = 1 - (1 - rawT) ** 3
+      viewport = {
+        x: start.x + (target.x - start.x) * eased,
+        y: start.y + (target.y - start.y) * eased,
+        zoom: start.zoom + (target.zoom - start.zoom) * eased,
+      }
+      if (rawT < 1) {
+        cameraAnimFrame = requestAnimationFrame(step)
+      } else {
+        cameraAnimFrame = null
+      }
+    }
+    cameraAnimFrame = requestAnimationFrame(step)
+  }
+
   const gestures = createFlowCanvasGestures({
     getSurface: () => surface,
     getSurfaceSize: () => surfaceSize,
     getViewport: () => viewport,
     setViewport: (next) => {
+      cancelCameraAnimation()
       preInspectorViewport = null
       viewport = next
     },
@@ -435,21 +502,32 @@
     onMoveNodeStart: (nodeId) => onmovenodestart?.(nodeId),
     onMoveNodeEnd: (nodeId) => onmovenodeend?.(nodeId),
     onRemoveNode: handleRemoveNode,
-    onAddStep: (kind) =>
-      onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind),
+    onAddStep: (kind) => {
+      toolbarRef?.closeCompactAddMenu()
+      onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind)
+    },
     onFit: handleFitClick,
     onTidy: handleTidy,
     onPointer: (pt) => onpointer?.(pt),
     onStopFollow: () => onstopfollow?.(),
     onCloseMap: () => onclosemap?.(),
-    openFilteredPalette: (mode: ToolbarPaletteMode) =>
+    openAddMenu: () => {
+      if (toolbarRef?.openCompactAddMenu()) return
+      openPalette(
+        { parentLoopId: activeScopeId ?? undefined },
+        anchorForButtonOrSurface(toolbarRef?.getButtonAnchor('trigger') ?? null),
+      )
+    },
+    openFilteredPalette: (mode: ToolbarPaletteMode) => {
+      toolbarRef?.closeCompactAddMenu()
       openPalette(
         {
           parentLoopId: activeScopeId ?? undefined,
           filterGroups: toolbarPaletteGroupsFor(mode),
         },
         anchorForButtonOrSurface(toolbarRef?.getButtonAnchor(mode) ?? null),
-      ),
+      )
+    },
     openBridgePalette,
     openWireDropPalette,
     openValuePickerForPort,
@@ -677,10 +755,19 @@
     return byNode
   })
 
-  // FR-AUTO-255: highlight offending input ports directly on cards when an error edge terminates there
-  // or when a required Set / Append Target port is missing.
+  // FR-AUTO-255, FR-AUTO-295: highlight offending port labels directly in red on cards
+  // from explicit problem `portId` / `portIds` metadata, error edges, and fallback checks.
   const errorPortsByNode = $derived.by(() => {
     const byNode: Record<string, Record<string, string>> = {}
+    const markPort = (nodeId: string, side: 'in' | 'out', portId: string, message: string) => {
+      let map = byNode[nodeId]
+      if (!map) {
+        map = {}
+        byNode[nodeId] = map
+      }
+      const key = `${side}:${portId}`
+      if (!map[key]) map[key] = message
+    }
     for (const laid of layout.edges) {
       if (!errorEdgeIds.has(laid.edge.id)) continue
       const targetId = laid.edge.toNodeId
@@ -688,67 +775,37 @@
       const msg =
         targetProblems[0]?.message ??
         (laid.dataType ? `Incompatible connection (${laid.dataType})` : 'Connection issue')
-      let map = byNode[targetId]
-      if (!map) {
-        map = {}
-        byNode[targetId] = map
-      }
-      map[`in:${laid.toPortId}`] = msg
+      markPort(targetId, 'in', laid.toPortId, msg)
     }
     for (const [nodeId, probs] of Object.entries(problemsByNode)) {
       const node = graph.nodes[nodeId]
       if (!node) continue
-      if (node.kind === 'set' || node.kind === 'append') {
-        const targetProb = probs.find((p) => /target|list or checklist/i.test(p.message))
-        if (targetProb) {
-          let map = byNode[nodeId]
-          if (!map) {
-            map = {}
-            byNode[nodeId] = map
-          }
-          if (!map['in:target']) {
-            map['in:target'] = targetProb.message
+      for (const prob of probs) {
+        const side = prob.portSide ?? 'in'
+        if (prob.portId) {
+          markPort(nodeId, side, prob.portId, prob.message)
+        }
+        if (prob.portIds) {
+          for (const pid of prob.portIds) {
+            markPort(nodeId, side, pid, prob.message)
           }
         }
+      }
+      if (node.kind === 'set' || node.kind === 'append') {
+        const targetProb = probs.find((p) => /target|list or checklist/i.test(p.message))
+        if (targetProb) markPort(nodeId, 'in', 'target', targetProb.message)
       }
       if (node.kind === 'value_source' && isReferenceWriteGate(graph, node, values)) {
         const setProb = probs.find((p) => /Connect a value to Set/i.test(p.message))
-        if (setProb) {
-          let map = byNode[nodeId]
-          if (!map) {
-            map = {}
-            byNode[nodeId] = map
-          }
-          if (!map['in:set']) {
-            map['in:set'] = setProb.message
-          }
-        }
+        if (setProb) markPort(nodeId, 'in', 'set', setProb.message)
         const appendProb = probs.find((p) =>
           /Connect an item to Add item|Add item is not available/i.test(p.message),
         )
-        if (appendProb) {
-          let map = byNode[nodeId]
-          if (!map) {
-            map = {}
-            byNode[nodeId] = map
-          }
-          if (!map['in:append']) {
-            map['in:append'] = appendProb.message
-          }
-        }
+        if (appendProb) markPort(nodeId, 'in', 'append', appendProb.message)
       }
       if (!node.parentLoopId) {
         const whenProb = probs.find((p) => /^Connect When\b/i.test(p.message))
-        if (whenProb) {
-          let map = byNode[nodeId]
-          if (!map) {
-            map = {}
-            byNode[nodeId] = map
-          }
-          if (!map['in:gate']) {
-            map['in:gate'] = whenProb.message
-          }
-        }
+        if (whenProb) markPort(nodeId, 'in', 'gate', whenProb.message)
       }
     }
     return byNode
@@ -838,6 +895,7 @@
         path: laid.d,
         midX: laid.mid.x,
         midY: laid.mid.y,
+        tooltipPlacement: laid.tooltipPlacement,
         label: laid.dataType ?? laid.label,
         valueTypeName: laid.valueType?.type,
         error: errorEdgeIds.has(laid.edge.id),
@@ -1000,6 +1058,7 @@
   })
 
   onDestroy(() => {
+    cancelCameraAnimation()
     if (wireNoticeTimer) clearTimeout(wireNoticeTimer)
     onpointer?.(null)
     onview?.(null)
@@ -1517,11 +1576,38 @@
     focusNodeById(nodeId, opts)
   }
 
-  /** Pans `nodeId` into view without stealing DOM focus (e.g. when arrowing through timeline rows). */
-  export function revealNode(nodeId: string): void {
+  /**
+   * Pans (or smoothly centers) `nodeId` in view without stealing DOM focus
+   * (e.g. when selecting or arrowing through execution trace timeline rows, FR-AUTO-296).
+   */
+  export function revealNode(
+    nodeId: string,
+    opts?: { center?: boolean; smooth?: boolean },
+  ): void {
     focusedNodeId = nodeId
     const rect = layout.nodes[nodeId]
-    if (rect) ensureNodeVisible(rect)
+    if (!rect) return
+    if (opts?.center && surfaceSize.width > 0 && surfaceSize.height > 0) {
+      const usableHeight = Math.max(120, surfaceSize.height - bottomBarClearance())
+      const maxFitZoom = Math.min(
+        1.2,
+        (surfaceSize.width - 96) / Math.max(1, rect.width),
+        (usableHeight - 96) / Math.max(1, rect.height),
+      )
+      const targetZoom = Math.max(
+        0.5,
+        Math.min(Math.max(viewport.zoom, 0.85), maxFitZoom),
+      )
+      const target: Viewport = {
+        zoom: targetZoom,
+        x: surfaceSize.width / 2 - (rect.x + rect.width / 2) * targetZoom,
+        y: usableHeight / 2 - (rect.y + rect.height / 2) * targetZoom,
+      }
+      if (opts.smooth) animateViewportTo(target)
+      else gestures.moveView(target)
+      return
+    }
+    ensureNodeVisible(rect)
   }
 
   function focusNodeById(nodeId: string, opts?: { pan?: boolean }): void {
@@ -1548,7 +1634,7 @@
       focusNodeById(next)
       return
     }
-    if (event.key === '+' && canEdit) {
+    if (event.key === '+' && canEdit && !traceOverlay) {
       const node = graph.nodes[nodeId]
       const el = surface?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nodeId)}"]`)
       if (node && el) {
@@ -1564,7 +1650,7 @@
       }
       return
     }
-    if ((event.key === 'Delete' || event.key === 'Backspace') && canEdit) {
+    if ((event.key === 'Delete' || event.key === 'Backspace') && canEdit && !traceOverlay) {
       event.stopPropagation()
       const node = graph.nodes[nodeId]
       if (node && isDeletableNode(graph, node)) {
@@ -1672,6 +1758,16 @@
     onpointercancel={gestures.handlePointerUp}
     onpointerleave={gestures.handlePointerLeave}
     onclick={gestures.handleSurfaceClick}
+    onfocusin={(event) => {
+      const target = event.target instanceof HTMLElement ? event.target : null
+      const card = target?.closest<HTMLElement>('[data-node-id]')
+      domFocusedNodeId = card?.dataset.nodeId ?? null
+    }}
+    onfocusout={(event) => {
+      const next = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null
+      const card = next?.closest<HTMLElement>('[data-node-id]')
+      domFocusedNodeId = card?.dataset.nodeId ?? null
+    }}
     onkeydown={(event) => {
       if (event.key === 'Escape' && event.target === event.currentTarget) {
         if (selectedNodeId) {
@@ -1696,8 +1792,10 @@
       <FlowEdgeSvg
         edges={renderEdges}
         {draftWire}
+        selectedNodeId={traceOverlay ? null : selectedNodeId}
+        focusedNodeId={traceOverlay ? null : domFocusedNodeId}
         {highlightedNodeId}
-        {canEdit}
+        canEdit={canEdit && !traceOverlay}
         animateFlow={!wireMotionPaused && !prefersReducedMotion}
         oninsert={handleEdgeInsert}
         ondisconnect={handleEdgeDisconnect}
@@ -1761,11 +1859,11 @@
             ports={rect.ports}
             portStates={portStatesByNode[node.id] ?? {}}
             errorPorts={errorPortsByNode[node.id] ?? {}}
-            selected={selectedNodeId === node.id}
+            selected={!traceOverlay && selectedNodeId === node.id}
             focused={activeFocusId === node.id}
             {canEdit}
-            deletable={isDeletableNode(graph, node)}
-            touchDeleteOpen={touchDeleteNodeId === node.id}
+            deletable={!traceOverlay && isDeletableNode(graph, node)}
+            touchDeleteOpen={!traceOverlay && touchDeleteNodeId === node.id}
             errorCount={problems.length}
             errorSummary={problemSummary(problems)}
             errorRelated={errorNodeIds.has(node.id) || (isMapNode && problems.length > 0)}
@@ -1866,10 +1964,26 @@
     </div>
   {/if}
 
+  {#if ontoggleexpanded}
+    <button
+      type="button"
+      class="flow-expand-btn"
+      aria-label={expanded ? 'Exit fullscreen' : 'Fullscreen'}
+      aria-pressed={expanded ? 'true' : 'false'}
+      title={expanded ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
+      onclick={ontoggleexpanded}
+    >
+      <Icon name={expanded ? 'collapse' : 'expand'} size={16} />
+    </button>
+  {/if}
+
   <FlowToolbar
     bind:this={toolbarRef}
     zoom={viewport.zoom}
     {canEdit}
+    {canUndo}
+    {canRedo}
+    {isMacPlatform}
     {isFormula}
     {inMapScope}
     {atNodeLimit}
@@ -1879,6 +1993,8 @@
     onresetzoom={gestures.resetZoom}
     onfit={handleFitClick}
     ontidy={handleTidy}
+    {onundo}
+    {onredo}
     ontogglewiremotion={() => (wireMotionPaused = !wireMotionPaused)}
     onaddstep={(kind) =>
       onaddstep(activeScopeId ? { parentLoopId: activeScopeId } : {}, kind)}

@@ -513,6 +513,7 @@ export interface FlowCanvasGestureHost {
   onPointer?: (point: { x: number; y: number } | null) => void
   onStopFollow?: () => void
   onCloseMap?: () => void
+  openAddMenu?: () => void
   openFilteredPalette: (mode: ToolbarPaletteMode) => void
   openBridgePalette: (
     fromNodeId: string,
@@ -1514,6 +1515,14 @@ export function createFlowCanvasGestures(host: FlowCanvasGestureHost) {
     const isFormula = host.isFormula()
     const inMapScope = host.isInMapScope?.() ?? false
     const atNodeLimit = host.atNodeLimit()
+
+    if (key === 'a') {
+      if (!atNodeLimit) {
+        event.preventDefault()
+        host.openAddMenu?.()
+      }
+      return
+    }
 
     if (event.key === '1') {
       if (!isFormula && !inMapScope && !atNodeLimit) {

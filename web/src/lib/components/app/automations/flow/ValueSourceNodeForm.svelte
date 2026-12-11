@@ -1,36 +1,27 @@
 <!--
   @component
   First-class `ValueSourceNode` Inspector form (DR-0077, FR-AUTO-229, FR-AUTO-233,
-  FR-AUTO-234, FR-AUTO-238):
-  - Supports Page/Context reference (`!node.value`), Constant literal (Text,
-    Number, Yes/No, Date, Person), Object / Checklist item (`record` with
-    wireable `field:<key>` left input ports), Text Template, Clear `()`, and
-    Expression escape hatch.
-  - Lets users inspect/disconnect outgoing data wires and wire outputs by
-    keyboard to any compatible downstream block port.
+  FR-AUTO-234, FR-AUTO-238, FR-AUTO-294):
+  - Fixed per-card kind (Page/Context reference, Constant literal, Object,
+    Text Template, or Clear `()`) — create a new card from the toolbar to use
+    a different value kind.
+  - Write-gate inputs (`Set`, `Add item`) are strictly wired via visible canvas
+    blocks (`WiredPortField`).
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
-  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
-  import { authState } from '@/lib/app/core/auth.svelte'
   import { pageBlock } from '@/lib/app/automations/automationValues'
+  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
   import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import { referencesState } from '@/lib/app/page/references.svelte'
-  import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import ValueTreePicker from '@/lib/components/app/automations/ValueTreePicker.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
-  import type { DslType } from '@/lib/models/automations/automations'
-  import { compileSlotToXml } from '@/lib/models/automations/flowCompile'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
     compactTypeLabel,
     type DataPill,
-    edgeSourceSlot,
-    effectiveValueSourceSlot,
     type FlowGraph,
-    flowTypeLabel,
-    incomingDataEdge,
     isAppendableReferenceNode,
     isTypeCompatible,
     isWritableReferenceNode,
@@ -38,12 +29,8 @@
     recordShapeOf,
     referenceWriteActionKind,
     resolvePortExpectedType,
-    resolvePortOutputType,
-    resolveSlotValueType,
     resolveValueSourceType,
     type SlotValue,
-    slotShortSummary,
-    transformDefaultLabel,
     type ValueRef,
     type ValueSourceNode,
     valueSourceDisplayLabel,
@@ -52,9 +39,10 @@
   import { memberDisplayName } from '@/lib/models/workspace/users'
   import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
   import FlowRefText from './FlowRefText.svelte'
-  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
   import TemplatePillInput, { type TemplateInputItem } from './TemplatePillInput.svelte'
   import TransformWiredPortPill from './TransformWiredPortPill.svelte'
+  import WiredPortField from './WiredPortField.svelte'
+  import { resolveWiredTransformPort } from './transformFormHelpers'
 
   interface Props {
     node: ValueSourceNode
@@ -62,7 +50,6 @@
     values: ExpressionValues
     pills?: readonly DataPill[]
     catalog: PluginCatalog | null
-    exprContext?: FlowExpressionContext
     disabled?: boolean
     onrebind: (ref: ValueRef) => void
     onchange?: (next: ValueSourceNode) => void
@@ -77,7 +64,6 @@
     values,
     pills = [],
     catalog,
-    exprContext,
     disabled = false,
     onrebind,
     onchange,
@@ -90,7 +76,6 @@
   let picker = $state<ValueTreePicker | null>(null)
   let specialChoice = $state('')
 
-  const names = $derived(valueNames(values))
   const specialPills = $derived(
     pills.filter((p) => p.group === 'trigger' || p.group === 'loop' || p.group === 'time'),
   )
@@ -125,57 +110,6 @@
     }
   }
 
-  function switchMode(mode: ValueMode): void {
-    if (disabled || mode === activeMode) return
-    if (mode === 'ref') {
-      const { value: _v, recordType: _rt, ...rest } = node
-      emitNode(rest)
-    } else if (mode === 'literal') {
-      emitNode({
-        ...node,
-        value: { kind: 'literal', valueType: 'string', value: '' },
-        recordType: undefined,
-      })
-    } else if (mode === 'record') {
-      emitNode({
-        ...node,
-        value: {
-          kind: 'record',
-          fields: {},
-        },
-        recordType: undefined,
-      })
-    } else if (mode === 'template') {
-      const seedText =
-        node.value?.kind === 'literal' && typeof node.value.value === 'string'
-          ? node.value.value
-          : ''
-      emitNode({
-        ...node,
-        value: {
-          kind: 'template',
-          segments: [{ kind: 'text', text: seedText }],
-          inputs: [],
-        },
-        recordType: undefined,
-      })
-    } else if (mode === 'clear') {
-      emitNode({
-        ...node,
-        value: { kind: 'clear' },
-        recordType: undefined,
-      })
-    } else {
-      const eff = effectiveValueSourceSlot(graph, node)
-      const seeded = compileSlotToXml(eff, graph, catalog, values)
-      emitNode({
-        ...node,
-        value: { kind: 'expr', xml: seeded },
-        recordType: undefined,
-      })
-    }
-  }
-
   function setLiteralType(nextType: LiteralValueType): void {
     const defaultVal: string | number | boolean =
       nextType === 'boolean'
@@ -205,38 +139,11 @@
     emitNode({ ...node, recordType: undefined })
   }
 
-  function wiredInput(portId: string): {
-    edgeId: string
-    fromNodeId: string
-    label: string
-    type: DslType
-  } | null {
-    const edge = incomingDataEdge(graph, node.id, portId)
-    if (!edge) return null
-    const fromNode = graph.nodes[edge.fromNodeId]
-    if (!fromNode) return null
-    const slot = edgeSourceSlot(graph, edge)
-    const ty =
-      resolvePortOutputType(fromNode, edge.fromPortId, graph, values, catalog) ??
-      (slot ? resolveSlotValueType(slot, graph, values, catalog) : { type: 'any' as const })
-    const label =
-      fromNode.kind === 'value_source'
-        ? valueSourceDisplayLabel(fromNode, values, graph)
-        : fromNode.kind === 'transform'
-          ? fromNode.label?.trim() ||
-            transformDefaultLabel(fromNode, values, graph, undefined, catalog)
-          : slot
-            ? slotShortSummary(slot, values, graph)
-            : edge.fromNodeId
-    return { edgeId: edge.id, fromNodeId: edge.fromNodeId, label, type: ty }
+  function wiredInput(portId: string) {
+    return resolveWiredTransformPort(graph, node.id, portId, values, catalog)
   }
 
-  function wiredField(key: string): {
-    edgeId: string
-    fromNodeId: string
-    label: string
-    type: DslType
-  } | null {
+  function wiredField(key: string) {
     return wiredInput(`field:${key}`)
   }
 
@@ -260,15 +167,6 @@
     const { value: _v, recordType: _rt, ...rest } = node
     emitNode({ ...rest, ref: { kind: 'page_value', attrs: { ...found.attrs } } })
   }
-
-  const kindOptions = $derived([
-    { value: 'ref', label: 'Page value' },
-    { value: 'literal', label: 'Constant' },
-    { value: 'record', label: 'Object' },
-    { value: 'template', label: 'Text template' },
-    { value: 'clear', label: 'Clear ()' },
-    ...(exprContext ? [{ value: 'expr', label: 'Expression' }] : []),
-  ])
 
   const specialOptions = $derived([
     { value: '', label: 'Clock, trigger, or loop value' },
@@ -322,38 +220,15 @@
       ? resolvePortExpectedType(node, 'append', graph, values, catalog)
       : null,
   )
-
-  function clearInlineWrite(): void {
-    const { writeOp: _op, writeValue: _wv, ...rest } = node
-    emitNode(rest)
-  }
 </script>
 
 <div class="flow-inspector-section">
-  {#if !disabled && onchange}
-    <div class="flow-field">
-      <div class="flow-inspector-section-head">
-        <label for={`${uid}-val-kind`}>Kind</label>
-        <span class="flow-type-badge" title={flowTypeLabel(valueType)}>
-          {compactTypeLabel(valueType)}
-        </span>
-      </div>
-      <Select
-        id={`${uid}-val-kind`}
-        ariaLabel="Kind"
-        value={activeMode}
-        options={kindOptions}
-        onchange={(v) => switchMode(v as ValueMode)}
-      />
-    </div>
-  {:else}
-    <div class="flow-inspector-section-head">
-      <span class="flow-inspector-label">Type</span>
-      <span class="flow-type-badge" title={flowTypeLabel(valueType)}>
-        {compactTypeLabel(valueType)}
-      </span>
-    </div>
-  {/if}
+  <div class="flow-inspector-section-head">
+    <span class="flow-inspector-label">Type</span>
+    <span class="flow-type-badge">
+      {compactTypeLabel(valueType)}
+    </span>
+  </div>
 
   {#if activeMode === 'ref'}
     <div class="flow-wired-pill-row">
@@ -410,112 +285,39 @@
           {/if}
         </p>
 
-        <div class="flow-field">
-          <span class="flow-field-label">Set</span>
-          {#if wiredSetPort}
-            <TransformWiredPortPill
-              wired={wiredSetPort}
-              portLabel="Set"
-              incompatible={Boolean(
-                setExpectedType &&
-                  wiredSetPort.type.type !== 'nothing' &&
-                  !isTypeCompatible(wiredSetPort.type, setExpectedType),
-              )}
-              {disabled}
-              {onselectnode}
-              {ondisconnect}
-            />
-          {:else if activeWriteOp === 'set' && node.writeValue && node.writeValue.kind !== 'empty' && exprContext}
-            <SlotValueField
-              value={node.writeValue}
-              label="Set value"
-              expectedType={setExpectedType}
-              allowClear={true}
-              {values}
-              {graph}
-              {pills}
-              {exprContext}
-              {disabled}
-              onconnectvalue={onrequestvalue
-                ? (anchor) => onrequestvalue('set', anchor)
-                : undefined}
-              onchange={(nextVal) =>
-                emitNode({ ...node, writeOp: 'set', writeValue: nextVal })}
-            />
-            {#if !disabled}
-              <div>
-                <button type="button" class="secondary small" onclick={clearInlineWrite}>
-                  Clear write
-                </button>
-              </div>
-            {/if}
-          {:else if !disabled && onrequestvalue}
-            <div>
-              <button
-                type="button"
-                class="secondary small"
-                onclick={(event) => onrequestvalue('set', event.currentTarget)}
-              >
-                <Icon name="plus" size={12} /> Connect a value
-              </button>
-            </div>
-          {:else}
-            <span class="muted small">Not connected (read-only)</span>
-          {/if}
-        </div>
+        <WiredPortField
+          label="Set"
+          wired={wiredSetPort}
+          expectedType={setExpectedType}
+          incompatible={Boolean(
+            wiredSetPort &&
+              setExpectedType &&
+              wiredSetPort.type.type !== 'nothing' &&
+              !isTypeCompatible(wiredSetPort.type, setExpectedType),
+          )}
+          {disabled}
+          emptyText="Not connected (read-only)"
+          {onselectnode}
+          {ondisconnect}
+          onconnect={onrequestvalue ? (anchor) => onrequestvalue('set', anchor) : undefined}
+        />
 
         {#if appendableRef}
-          <div class="flow-field">
-            <span class="flow-field-label">Add item</span>
-            {#if wiredAppendPort}
-              <TransformWiredPortPill
-                wired={wiredAppendPort}
-                portLabel="Add item"
-                incompatible={Boolean(
-                  appendExpectedType &&
-                    !isTypeCompatible(wiredAppendPort.type, appendExpectedType),
-                )}
-                {disabled}
-                {onselectnode}
-                {ondisconnect}
-              />
-            {:else if activeWriteOp === 'append' && node.writeValue && node.writeValue.kind !== 'empty' && exprContext}
-              <SlotValueField
-                value={node.writeValue}
-                label="Item to add"
-                expectedType={appendExpectedType}
-                {values}
-                {graph}
-                {pills}
-                {exprContext}
-                {disabled}
-                onconnectvalue={onrequestvalue
-                  ? (anchor) => onrequestvalue('append', anchor)
-                  : undefined}
-                onchange={(nextVal) =>
-                  emitNode({ ...node, writeOp: 'append', writeValue: nextVal })}
-              />
-              {#if !disabled}
-                <div>
-                  <button type="button" class="secondary small" onclick={clearInlineWrite}>
-                    Clear write
-                  </button>
-                </div>
-              {/if}
-            {:else if !disabled && onrequestvalue}
-              <div>
-                <button
-                  type="button"
-                  class="secondary small"
-                  onclick={(event) => onrequestvalue('append', event.currentTarget)}
-                >
-                  <Icon name="plus" size={12} /> Connect an item
-                </button>
-              </div>
-            {:else}
-              <span class="muted small">Not connected</span>
-            {/if}
-          </div>
+          <WiredPortField
+            label="Add item"
+            wired={wiredAppendPort}
+            expectedType={appendExpectedType}
+            incompatible={Boolean(
+              wiredAppendPort &&
+                appendExpectedType &&
+                !isTypeCompatible(wiredAppendPort.type, appendExpectedType),
+            )}
+            {disabled}
+            buttonLabel="Connect an item"
+            {onselectnode}
+            {ondisconnect}
+            onconnect={onrequestvalue ? (anchor) => onrequestvalue('append', anchor) : undefined}
+          />
         {/if}
       </div>
     {/if}
@@ -798,24 +600,9 @@
       Outputs empty <code>()</code> to clear a target property or cell when wired into a
       reference block's <strong>Set</strong> port.
     </p>
-  {:else if activeMode === 'expr' && node.value?.kind === 'expr' && exprContext}
-    <div class="flow-field">
-      <span class="flow-field-label">Expression</span>
-      <ExpressionDocumentField
-        value={node.value.xml}
-        env={exprContext.env}
-        expected={null}
-        item={exprContext.item}
-        labels={exprContext.labels}
-        rule={exprContext.rule}
-        {values}
-        {names}
-        users={pagePropertiesState.propertyUserOptions}
-        currentUser={authState.currentUserSummary}
-        {disabled}
-        ariaLabel="Value expression"
-        onchange={(xml) => emitNode({ ...node, value: { kind: 'expr', xml } })}
-      />
-    </div>
+  {:else}
+    <p class="muted small" style="margin: 0;">
+      Legacy expression value — replace this block with visible value and transform blocks.
+    </p>
   {/if}
 </div>

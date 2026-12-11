@@ -1421,23 +1421,23 @@ describe('block objects', () => {
       properties: { title: '📄 Roadmap' },
     })
 
-    // Numeric canvas property `x` offers only integer/float fields.
-    openCanvasLinkEditor(sectionId, id, 'x', '[data-canvas-link="x"]')
-    chooseCanvasLinkDocument(source)
-    await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
-    expect(
-      canvasState.linkFieldOptions.map((option) => option.value).sort(),
-    ).toEqual(['Points', 'Ratio'])
+    // FR-CANVAS-232: Position/size properties cannot be linked to page properties.
     closeCanvasLinkEditor()
+    for (const disallowed of ['x', 'y', 'width', 'height', 'stroke_width', 'scale'] as const) {
+      openCanvasLinkEditor(sectionId, id, disallowed, `[data-canvas-link="${disallowed}"]`)
+      expect(canvasState.linkEditor).toBeNull()
+    }
 
-    // Ink canvas property `fill` offers only string and color fields.
-    openCanvasLinkEditor(sectionId, id, 'fill', '[data-canvas-link="fill"]')
-    chooseCanvasLinkDocument(source)
-    await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
-    expect(
-      canvasState.linkFieldOptions.map((option) => option.value).sort(),
-    ).toEqual(['Accent', 'Status', 'title'])
-    closeCanvasLinkEditor()
+    // Ink canvas properties (`fill`, `stroke`, `text_color`) offer only string and color fields.
+    for (const inkProp of ['fill', 'stroke', 'text_color'] as const) {
+      openCanvasLinkEditor(sectionId, id, inkProp, `[data-canvas-link="${inkProp}"]`)
+      chooseCanvasLinkDocument(source)
+      await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
+      expect(
+        canvasState.linkFieldOptions.map((option) => option.value).sort(),
+      ).toEqual(['Accent', 'Status', 'title'])
+      closeCanvasLinkEditor()
+    }
 
     // `text` accepts all property types (including boolean and list).
     openCanvasLinkEditor(sectionId, id, 'text', '[data-canvas-link="text"]')
@@ -1448,34 +1448,33 @@ describe('block objects', () => {
     ).toEqual(['Accent', 'Done', 'Points', 'Ratio', 'Status', 'Tags', 'title'])
     closeCanvasLinkEditor()
 
-    // A page with no numeric properties leaves the numeric list empty.
-    const textOnly = newDocumentId()
-    const textDoc = new WasmCrdtDocument()
-    textDoc.setProperty('title', JSON.stringify('📄 Notes'))
-    textDoc.setProperty('Status', JSON.stringify({ type: 'string', value: 'Draft' }))
-    server.documents.set(textOnly, textDoc)
+    // A page with only numeric properties (no title/string/color) leaves ink options empty.
+    const numOnly = newDocumentId()
+    const numDoc = new WasmCrdtDocument()
+    numDoc.setProperty('Points', JSON.stringify({ type: 'integer', value: 7 }))
+    server.documents.set(numOnly, numDoc)
     documentsState.documents = [
       ...documentsState.documents,
       {
-        id: textOnly,
+        id: numOnly,
         created_at: '',
         updated_at: '',
         deleted_at: null,
-        properties: { title: '📄 Notes' },
+        properties: { title: '📄 Metrics' },
       },
     ]
     vi.spyOn(workspace, 'getDocument').mockResolvedValue({
-      id: textOnly,
+      id: numOnly,
       created_at: '',
       updated_at: '',
       deleted_at: null,
-      properties: { title: '📄 Notes' },
+      properties: { title: '📄 Metrics' },
     })
-    openCanvasLinkEditor(sectionId, id, 'width', '[data-canvas-link="width"]')
-    chooseCanvasLinkDocument(textOnly)
+    openCanvasLinkEditor(sectionId, id, 'stroke', '[data-canvas-link="stroke"]')
+    chooseCanvasLinkDocument(numOnly)
     await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
-    expect(canvasState.linkFieldOptions).toEqual([])
-    expect(canvasState.linkEditor?.path).toBe('')
+    // Numeric `Points` is excluded for `stroke`; only string `title` remains.
+    expect(canvasState.linkFieldOptions.map((o) => o.value)).toEqual(['title'])
     closeCanvasLinkEditor()
   })
 

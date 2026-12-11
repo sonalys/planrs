@@ -4,7 +4,7 @@
  * `FR-AUTO-229`, `FR-AUTO-231`, `FR-AUTO-237`).
  */
 
-import type { Point } from '@/lib/models/canvas/canvas'
+import type { Point, Rect } from '@/lib/models/canvas/canvas'
 import type { DslType, PluginCatalog } from './automations'
 import type { ExpressionValues } from './expressionValues'
 import {
@@ -20,6 +20,7 @@ import {
   incomingDataEdge,
   isAppendableReferenceNode,
   isLoopContainerNode,
+  isUnwiredReadValueTriggerSource,
   isWritableReferenceNode,
   loopContainerItemName,
   loopItemFieldOutputs,
@@ -40,7 +41,6 @@ import {
   resolveTransformOutputType,
   targetExpectedType,
   transformFieldOutputs,
-  triggerPayloadFieldOutputs,
   valueSourceFieldKeys,
 } from './flowCatalog'
 
@@ -97,21 +97,270 @@ function gateRowCenter(rowIndex: number): number {
   )
 }
 
+function pointOnCubic(
+  p0: Point,
+  p1: Point,
+  p2: Point,
+  p3: Point,
+  t: number,
+): Point {
+  const u = 1 - t
+  const uu = u * u
+  const tt = t * t
+  const uuu = uu * u
+  const ttt = tt * t
+  return {
+    x: r(uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x),
+    y: r(uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y),
+  }
+}
+
+function actionBoxAt(pt: Point): Rect {
+  return {
+    x: pt.x - 18,
+    y: pt.y - 15,
+    width: 54,
+    height: 30,
+  }
+}
+
+function minClearanceFromRects(pt: Point, rects: readonly Rect[]): number {
+  let best = Number.POSITIVE_INFINITY
+  for (const rect of rects) {
+    const dx = Math.max(rect.x - pt.x, 0, pt.x - (rect.x + rect.width))
+    const dy = Math.max(rect.y - pt.y, 0, pt.y - (rect.y + rect.height))
+    if (dx === 0 && dy === 0) {
+      const depth = Math.min(
+        pt.x - rect.x,
+        rect.x + rect.width - pt.x,
+        pt.y - rect.y,
+        rect.y + rect.height - pt.y,
+      )
+      best = Math.min(best, -depth)
+    } else {
+      best = Math.min(best, Math.hypot(dx, dy))
+    }
+  }
+  return best
+}
+
+export interface EdgeDetourChannel {
+  minX: number
+  maxX: number
+  y: number
+}
+
+const OBSTACLE_HIT_PAD = 6
+const DETOUR_CLEARANCE = 32
+const DETOUR_SIDE_PAD = 14
+const DETOUR_LANE_GAP = 24
+
+function pointInExpandedRect(pt: Point, rect: Rect, pad: number): boolean {
+  return (
+    pt.x >= rect.x - pad &&
+    pt.x <= rect.x + rect.width + pad &&
+    pt.y >= rect.y - pad &&
+    pt.y <= rect.y + rect.height + pad
+  )
+}
+
+function rectsIntersect(a: Rect, b: Rect): boolean {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  )
+}
+
+function collectHitRects(
+  points: readonly Point[],
+  rects: readonly Rect[],
+  pad: number,
+): Rect[] {
+  const hits: Rect[] = []
+  for (const rect of rects) {
+    if (points.some((pt) => pointInExpandedRect(pt, rect, pad))) {
+      hits.push(rect)
+    }
+  }
+  return hits
+}
+
+function sampleCubicPoints(
+  p0: Point,
+  p1: Point,
+  p2: Point,
+  p3: Point,
+  steps: number,
+): Point[] {
+  const pts: Point[] = []
+  for (let i = 1; i < steps; i += 1) {
+    pts.push(pointOnCubic(p0, p1, p2, p3, i / steps))
+  }
+  return pts
+}
+
+function sampleSegmentPoints(a: Point, b: Point, steps: number): Point[] {
+  const pts: Point[] = []
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps
+    pts.push({ x: r(a.x + (b.x - a.x) * t), y: r(a.y + (b.y - a.y) * t) })
+  }
+  return pts
+}
+
+function computeTooltipPlacement(
+  mid: Point,
+  obstacles: readonly Rect[],
+  preferred: 'above' | 'below' = 'above',
+): 'above' | 'below' {
+  if (obstacles.length === 0) return preferred
+  const halfW = 84
+  const aboveBox: Rect = {
+    x: mid.x - halfW,
+    y: mid.y - 46,
+    width: halfW * 2,
+    height: 26,
+  }
+  const belowBox: Rect = {
+    x: mid.x - halfW,
+    y: mid.y + 20,
+    width: halfW * 2,
+    height: 26,
+  }
+  const aboveHits = obstacles.filter((o) => rectsIntersect(aboveBox, o)).length
+  const belowHits = obstacles.filter((o) => rectsIntersect(belowBox, o)).length
+  if (preferred === 'below') {
+    return belowHits <= aboveHits ? 'below' : 'above'
+  }
+  return aboveHits > 0 && belowHits < aboveHits ? 'below' : 'above'
+}
+
+interface DetourCandidate {
+  d: string
+  mid: Point
+  enterX: number
+  exitX: number
+  detourY: number
+  hits: number
+  cost: number
+  dir: 'above' | 'below'
+}
+
+function buildForwardDetourCandidate(
+  from: Point,
+  to: Point,
+  entryX: number,
+  initialHits: readonly Rect[],
+  obstacles: readonly Rect[],
+  dir: 'above' | 'below',
+  usedChannels?: readonly EdgeDetourChannel[],
+): DetourCandidate {
+  let obsLeft = Number.POSITIVE_INFINITY
+  let obsRight = Number.NEGATIVE_INFINITY
+  let obsTop = Number.POSITIVE_INFINITY
+  let obsBottom = Number.NEGATIVE_INFINITY
+  for (const rect of initialHits) {
+    if (rect.x < obsLeft) obsLeft = rect.x
+    if (rect.x + rect.width > obsRight) obsRight = rect.x + rect.width
+    if (rect.y < obsTop) obsTop = rect.y
+    if (rect.y + rect.height > obsBottom) obsBottom = rect.y + rect.height
+  }
+
+  let detourY =
+    dir === 'below' ? obsBottom + DETOUR_CLEARANCE : obsTop - DETOUR_CLEARANCE
+  let enterX = from.x + 16
+  let exitX = entryX - 16
+  let d = ''
+  let mid: Point = { x: r((from.x + entryX) / 2), y: r(detourY) }
+  let hits = 0
+
+  for (let round = 0; round < 4; round += 1) {
+    enterX = r(Math.max(from.x + 16, Math.min(entryX - 16, obsLeft - DETOUR_SIDE_PAD)))
+    exitX = r(Math.min(entryX - 16, Math.max(enterX, obsRight + DETOUR_SIDE_PAD)))
+
+    if (usedChannels && usedChannels.length > 0) {
+      let nudges = 0
+      while (
+        nudges < 8 &&
+        usedChannels.some(
+          (ch) =>
+            ch.minX <= exitX &&
+            ch.maxX >= enterX &&
+            Math.abs(ch.y - detourY) < DETOUR_LANE_GAP - 2,
+        )
+      ) {
+        detourY += dir === 'below' ? DETOUR_LANE_GAP : -DETOUR_LANE_GAP
+        nudges += 1
+      }
+    }
+
+    const y = r(detourY)
+    const dx1 = Math.max(1, enterX - from.x)
+    const dx2 = Math.max(1, entryX - exitX)
+    const c1 = Math.min(dx1 * 0.55, 120)
+    const c2 = Math.min(dx2 * 0.55, 120)
+
+    const p1: Point = { x: r(from.x + c1), y: r(from.y) }
+    const p2: Point = { x: r(enterX - c1), y }
+    const enterPt: Point = { x: enterX, y }
+    const exitPt: Point = { x: exitX, y }
+    const q1: Point = { x: r(exitX + c2), y }
+    const q2: Point = { x: r(entryX - c2), y: r(to.y) }
+    const entryPt: Point = { x: r(entryX), y: r(to.y) }
+
+    const midSeg = exitX > enterX ? ` L ${exitPt.x} ${exitPt.y}` : ''
+    d = `M ${r(from.x)} ${r(from.y)} C ${p1.x} ${p1.y}, ${p2.x} ${p2.y}, ${enterPt.x} ${enterPt.y}${midSeg} C ${q1.x} ${q1.y}, ${q2.x} ${q2.y}, ${entryPt.x} ${entryPt.y} L ${r(to.x)} ${r(to.y)}`
+    mid = { x: r((enterX + exitX) / 2), y }
+
+    const sampled = [
+      ...sampleCubicPoints(from, p1, p2, enterPt, 18),
+      ...(exitX > enterX ? sampleSegmentPoints(enterPt, exitPt, 18) : [enterPt]),
+      ...sampleCubicPoints(exitPt, q1, q2, entryPt, 18),
+    ]
+    const roundHits = collectHitRects(sampled, obstacles, OBSTACLE_HIT_PAD)
+    hits = roundHits.length
+    if (hits === 0) break
+
+    for (const rect of roundHits) {
+      if (rect.x < obsLeft) obsLeft = rect.x
+      if (rect.x + rect.width > obsRight) obsRight = rect.x + rect.width
+      if (dir === 'below') {
+        detourY = Math.max(detourY, rect.y + rect.height + DETOUR_CLEARANCE)
+      } else {
+        detourY = Math.min(detourY, rect.y - DETOUR_CLEARANCE)
+      }
+    }
+  }
+
+  const topEdgePenalty = dir === 'above' && detourY < 20 ? 80 : 0
+  const cost =
+    Math.abs(detourY - from.y) + Math.abs(detourY - to.y) + topEdgePenalty
+
+  return { d, mid, enterX, exitX, detourY: r(detourY), hits, cost, dir }
+}
+
 /**
  * Smooth horizontal cubic bezier curve between two ports (`from` -> `to`) plus
- * midpoint at `t = 0.5`.
+ * an obstacle-free midpoint on the curve and tooltip placement (`above` or
+ * `below`).
  *
- * Finishes with an 18px horizontal lead-in segment (`L to.x to.y`) whose C1
- * tangent matches the Bezier entry control point `c2 = (entryX - curve, to.y)`.
- * Because the SVG arrowhead marker spans `15px` back from `to.x` along the
- * horizontal end tangent, ending on a true horizontal stub guarantees the wire
- * enters the dead center of the arrowhead's base even on arbitrarily steep or
- * backward-looping wires.
+ * When intermediate node cards (`obstacles`) obstruct the default cubic path,
+ * routes a G1-continuous 3-segment curve cleanly around those cards so the
+ * wire remains continuously visible, never hides behind intermediate cards,
+ * and places its `+`/`×` controls and hover tooltip on the unobstructed span.
+ *
+ * Always finishes with an 18px horizontal lead-in segment (`L to.x to.y`)
+ * whose tangent matches the final Bezier entry control point so SVG arrowheads
+ * lock dead-center onto the target port even on steep or detoured wires.
  */
 export function cubicBezierPath(
   from: Point,
   to: Point,
-): { d: string; mid: Point } {
+  obstacles?: readonly Rect[],
+  usedChannels?: EdgeDetourChannel[],
+): { d: string; mid: Point; tooltipPlacement: 'above' | 'below' } {
   const leadIn = 18
   const entryX = to.x - leadIn
   const dx = entryX - from.x
@@ -120,16 +369,108 @@ export function cubicBezierPath(
     36,
     Math.min(180, Math.abs(dx) * 0.48 + Math.min(72, Math.abs(dy) * 0.16) + 20),
   )
-  const c1x = from.x + curve
-  const c1y = from.y
-  const c2x = entryX - curve
-  const c2y = to.y
-  const d = `M ${r(from.x)} ${r(from.y)} C ${r(c1x)} ${r(c1y)}, ${r(c2x)} ${r(c2y)}, ${r(entryX)} ${r(to.y)} L ${r(to.x)} ${r(to.y)}`
-  const mid: Point = {
-    x: r((from.x + 3 * c1x + 3 * c2x + entryX) / 8),
-    y: r((from.y + 3 * c1y + 3 * c2y + to.y) / 8),
+  const p1: Point = { x: from.x + curve, y: from.y }
+  const p2: Point = { x: entryX - curve, y: to.y }
+  const p3: Point = { x: entryX, y: to.y }
+  const defaultD = `M ${r(from.x)} ${r(from.y)} C ${r(p1.x)} ${r(p1.y)}, ${r(p2.x)} ${r(p2.y)}, ${r(p3.x)} ${r(p3.y)} L ${r(to.x)} ${r(to.y)}`
+  let mid = pointOnCubic(from, p1, p2, p3, 0.5)
+
+  const relevantObstacles =
+    obstacles && obstacles.length > 0
+      ? obstacles.filter(
+          (rect) =>
+            !pointInExpandedRect(from, rect, 1) &&
+            !pointInExpandedRect(to, rect, 1),
+        )
+      : []
+
+  if (relevantObstacles.length > 0) {
+    const defaultSamples = sampleCubicPoints(from, p1, p2, p3, 48)
+    const defaultHits = collectHitRects(
+      defaultSamples,
+      relevantObstacles,
+      OBSTACLE_HIT_PAD,
+    )
+
+    if (defaultHits.length > 0 && entryX > from.x + 32) {
+      const below = buildForwardDetourCandidate(
+        from,
+        to,
+        entryX,
+        defaultHits,
+        relevantObstacles,
+        'below',
+        usedChannels,
+      )
+      const above = buildForwardDetourCandidate(
+        from,
+        to,
+        entryX,
+        defaultHits,
+        relevantObstacles,
+        'above',
+        usedChannels,
+      )
+      const winner =
+        below.hits !== above.hits
+          ? below.hits < above.hits
+            ? below
+            : above
+          : below.cost <= above.cost
+            ? below
+            : above
+
+      if (usedChannels) {
+        usedChannels.push({
+          minX: winner.enterX,
+          maxX: winner.exitX,
+          y: winner.detourY,
+        })
+      }
+      return {
+        d: winner.d,
+        mid: winner.mid,
+        tooltipPlacement: computeTooltipPlacement(
+          winner.mid,
+          relevantObstacles,
+          winner.dir,
+        ),
+      }
+    }
+
+    // Fallback for tight/diagonal/backward wires whose `+`/`×` pill overlaps an obstacle
+    const allBlocking = obstacles ?? relevantObstacles
+    const midBoxHits = allBlocking.filter((rect) =>
+      rectsIntersect(actionBoxAt(mid), rect),
+    ).length
+    const centerClearance = minClearanceFromRects(mid, relevantObstacles)
+    if (midBoxHits > 0 || centerClearance < 14) {
+      let bestPoint = mid
+      let bestHits = midBoxHits
+      let bestScore = Math.min(centerClearance, 36)
+      for (let step = 4; step <= 46; step += 1) {
+        const t = step / 50
+        const pt = pointOnCubic(from, p1, p2, p3, t)
+        const boxHits = allBlocking.filter((rect) =>
+          rectsIntersect(actionBoxAt(pt), rect),
+        ).length
+        const clearance = minClearanceFromRects(pt, relevantObstacles)
+        const score = Math.min(clearance, 36) - Math.abs(t - 0.5) * 14
+        if (boxHits < bestHits || (boxHits === bestHits && score > bestScore)) {
+          bestHits = boxHits
+          bestScore = score
+          bestPoint = pt
+        }
+      }
+      mid = bestPoint
+    }
   }
-  return { d, mid }
+
+  return {
+    d: defaultD,
+    mid,
+    tooltipPlacement: computeTooltipPlacement(mid, relevantObstacles, 'above'),
+  }
 }
 
 /**
@@ -209,48 +550,44 @@ export function computeNodePorts(
           })
         }
 
+        // FR-AUTO-293: plugin triggers expose a single typed `trigger` object
+        // output port rather than duplicating every record property as an extra
+        // port (fields are decomposed via `Unpack Fields` when needed).
         const payloadType = info?.trigger.payload ?? { type: 'any' as const }
-        const seenPortIds = new Set<string>(['out', 'payload'])
-        rightPorts.push({
-          id: 'payload',
-          side: 'out',
-          kind: 'data',
-          label: 'trigger',
-          valueType: payloadType,
-          offsetY: portRowCenter(rightPorts.length),
-        })
-        for (const fo of triggerPayloadFieldOutputs(node, catalog)) {
-          if (seenPortIds.has(fo.portId)) continue
-          seenPortIds.add(fo.portId)
+        if (payloadType.type !== 'nothing') {
           rightPorts.push({
-            id: fo.portId,
+            id: 'payload',
             side: 'out',
             kind: 'data',
-            label: fo.label,
-            valueType: fo.type,
+            label: 'trigger',
+            valueType: payloadType,
             offsetY: portRowCenter(rightPorts.length),
           })
         }
-        // Preserve already-wired `field_out:*` ports while catalog is unavailable/offline.
-        if (!info) {
-          for (const e of graph.edges) {
-            if (e.kind !== 'data' || e.fromNodeId !== node.id) continue
-            if (
-              !e.fromPortId.startsWith('field_out:') ||
-              seenPortIds.has(e.fromPortId)
-            ) {
-              continue
-            }
-            seenPortIds.add(e.fromPortId)
-            rightPorts.push({
-              id: e.fromPortId,
-              side: 'out',
-              kind: 'data',
-              label: e.fromPortId.slice('field_out:'.length),
-              valueType: { type: 'any' },
-              offsetY: portRowCenter(rightPorts.length),
-            })
+        // Preserve already-wired legacy `field_out:*` edges so pre-existing saved
+        // graphs keep valid data ports rather than falling back to boolean `When`.
+        const seenLegacyFields = new Set<string>(rightPorts.map((p) => p.id))
+        for (const e of graph.edges) {
+          if (
+            e.kind !== 'data' ||
+            e.fromNodeId !== node.id ||
+            !e.fromPortId.startsWith('field_out:') ||
+            seenLegacyFields.has(e.fromPortId)
+          ) {
+            continue
           }
+          seenLegacyFields.add(e.fromPortId)
+          rightPorts.push({
+            id: e.fromPortId,
+            side: 'out',
+            kind: 'data',
+            label: e.fromPortId.slice('field_out:'.length),
+            valueType:
+              resolvePortOutputType(node, e.fromPortId, graph, values, catalog) ?? {
+                type: 'any',
+              },
+            offsetY: portRowCenter(rightPorts.length),
+          })
         }
       }
       return [...leftPorts, ...rightPorts]
@@ -394,12 +731,17 @@ export function computeNodePorts(
             offsetY: portRowCenter(2),
           })
         }
+        const unwiredTriggerSource = isUnwiredReadValueTriggerSource(
+          graph,
+          node,
+          values,
+        )
         const rightPorts: NodePort[] = [
           {
             id: 'then',
             side: 'out',
             kind: 'bool',
-            label: 'Then',
+            label: unwiredTriggerSource ? 'When' : 'Then',
             valueType: { type: 'boolean' },
             offsetY: portRowCenter(0),
           },
@@ -916,6 +1258,33 @@ export function computeNodePorts(
           offsetY: portRowCenter(rightPorts.length),
         })
       })
+      if (cfg.kind === 'plugin_query') {
+        // Preserve already-wired legacy `field_out:*` edges on saved Plugin Query
+        // cards so they keep valid data ports rather than attaching to `Then`.
+        const seenLegacyFields = new Set<string>(rightPorts.map((p) => p.id))
+        for (const e of graph.edges) {
+          if (
+            e.kind !== 'data' ||
+            e.fromNodeId !== node.id ||
+            !e.fromPortId.startsWith('field_out:') ||
+            seenLegacyFields.has(e.fromPortId)
+          ) {
+            continue
+          }
+          seenLegacyFields.add(e.fromPortId)
+          rightPorts.push({
+            id: e.fromPortId,
+            side: 'out',
+            kind: 'data',
+            label: e.fromPortId.slice('field_out:'.length),
+            valueType:
+              resolvePortOutputType(node, e.fromPortId, graph, values, catalog) ?? {
+                type: 'any',
+              },
+            offsetY: portRowCenter(rightPorts.length),
+          })
+        }
+      }
       return [...leftPorts, ...rightPorts]
     }
 

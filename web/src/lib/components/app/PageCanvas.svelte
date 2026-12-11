@@ -56,10 +56,23 @@
   import { reportCanvasRouteSelection } from '@/lib/app/page/presence'
   import { openUserProfile } from '@/lib/app/core/routing.svelte'
   import { focusAdjacentPageSection } from '@/lib/app/page/pageSections.svelte'
+  import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
 
   /** Binds a canvas block of the open page to the canvas module (DR-0028). */
   let { section }: { section: PageSectionEntry } = $props()
+
+  let canUndo = $state(pageUndoTimeline.can('undo'))
+  let canRedo = $state(pageUndoTimeline.can('redo'))
+
+  $effect(() => {
+    const syncHistory = () => {
+      canUndo = pageUndoTimeline.can('undo')
+      canRedo = pageUndoTimeline.can('redo')
+    }
+    syncHistory()
+    return pageUndoTimeline.subscribe(syncHistory)
+  })
 
   const editor = $derived(
     canvasState.linkEditor?.sectionId === section.id
@@ -157,6 +170,10 @@
   oninsert={(kind, at) => void insertCanvasBlock(section.id, kind, at)}
   onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
   onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}
+  {canUndo}
+  {canRedo}
+  onundo={() => void pageUndoTimeline.step('undo')}
+  onredo={() => void pageUndoTimeline.step('redo')}
 />
 {:else}
   <div

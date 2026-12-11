@@ -72,6 +72,28 @@ export const canvasIcons = {
     strokeWidth: 1.5,
     shapes: [{ type: 'path', d: 'M4 16L16 4m-6 0h6v6' }],
   },
+  // FR-CANVAS-228: straight, curved, and elbow arrow bend icons.
+  'arrow-straight': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 1.5,
+    shapes: [{ type: 'path', d: 'M4 16L16 4m-5.5 0H16v5.5' }],
+  },
+  'arrow-curved': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 1.5,
+    shapes: [{ type: 'path', d: 'M3.5 15.5C3.5 9.5 9.5 4.5 16 4.5m-4.5-2L16 4.5l-2 4.5' }],
+  },
+  'arrow-elbow': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 1.5,
+    shapes: [{ type: 'path', d: 'M3.5 15.5h6.5v-11h6.5m-3.5-3 3.5 3-3.5 3' }],
+  },
   text: {
     viewBox: '0 0 20 20',
     width: 18,

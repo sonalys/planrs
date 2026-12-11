@@ -46,7 +46,6 @@ import {
   transformFieldOutputs,
   type TransformNode,
   type TriggerNode,
-  triggerPayloadFieldOutputs,
   triggerScopeOf,
   upstreamTriggerIds,
   type ValueRef,
@@ -185,30 +184,15 @@ export function availableDataPills(
         ? `${info?.pluginName ?? 'Missing plugin'}.${ev.triggerName}`
         : 'Plugin trigger'
     const payloadType = info?.trigger.payload ?? { type: 'any' as const }
-    pills.push({
-      id: `trigger:payload:${pluginTriggerNode.id}`,
-      label: 'trigger',
-      group: 'trigger',
-      detail: `${trigLabel} event payload`,
-      type: payloadType,
-      typeLabel: flowTypeLabel(payloadType),
-      ref: { kind: 'trigger_payload', nodeId: pluginTriggerNode.id },
-      sourceNodeId: pluginTriggerNode.id,
-    })
-    for (const fo of triggerPayloadFieldOutputs(pluginTriggerNode, catalog)) {
-      const fieldName = fo.portId.slice('field_out:'.length)
+    if (payloadType.type !== 'nothing') {
       pills.push({
-        id: `trigger:payload:${pluginTriggerNode.id}:${fieldName}`,
-        label: `trigger.${fieldName}`,
+        id: `trigger:payload:${pluginTriggerNode.id}`,
+        label: 'trigger',
         group: 'trigger',
-        detail: info?.trigger.fields?.[fieldName] || `${trigLabel} payload field`,
-        type: fo.type,
-        typeLabel: flowTypeLabel(fo.type),
-        ref: {
-          kind: 'trigger_payload',
-          nodeId: pluginTriggerNode.id,
-          field: fieldName,
-        },
+        detail: `${trigLabel} event payload`,
+        type: payloadType,
+        typeLabel: flowTypeLabel(payloadType),
+        ref: { kind: 'trigger_payload', nodeId: pluginTriggerNode.id },
         sourceNodeId: pluginTriggerNode.id,
       })
     }

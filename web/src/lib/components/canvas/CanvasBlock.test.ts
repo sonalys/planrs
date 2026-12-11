@@ -112,8 +112,11 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     text: 'Plan',
     fill: 'transparent',
     stroke: 'ink',
+    text_color: 'ink',
+    font_size: 'm',
     stroke_width: 2,
     stroke_style: 'solid',
+    arrow_style: 'elbow',
     corner: 'round',
     text_align: 'center',
     text_valign: 'middle',
@@ -737,8 +740,11 @@ describe('CanvasBlock', () => {
     const nextStyle: CanvasStyle = {
       stroke: 'red',
       fill: 'yellow',
+      text_color: 'ink',
+      font_size: 'm',
       stroke_width: 4,
       stroke_style: 'dotted',
+      arrow_style: 'elbow',
       corner: 'sharp',
       text_align: 'left',
       text_valign: 'bottom',
@@ -810,7 +816,7 @@ describe('CanvasBlock', () => {
       }),
     )
     await fireEvent.keyDown(surface, { key: 't' })
-    await fireEvent.click(screen.getByRole('tab', { name: 'Text' }))
+    // Text tool shows Text controls directly without a Card tab (FR-CANVAS-230).
     await fireEvent.click(screen.getByRole('button', { name: 'Align text left' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Align text top' }))
     await pointer('pointerdown', 400, 300)
@@ -993,26 +999,28 @@ describe('CanvasBlock', () => {
     expect(onchange).toHaveBeenCalledWith([
       { id: first, values: { stroke: 'teal' } },
     ])
-    // The Data tab names an ink as its swatch does.
-    await fireEvent.click(screen.getByRole('tab', { name: 'Data' }))
-    const shown = (name: string) =>
-      Array.from(
-        document.querySelectorAll('.canvas-data-row'),
-        (row) => [
-          row.querySelector('.canvas-data-name')?.textContent?.trim(),
-          row.querySelector('.canvas-data-value')?.textContent?.trim(),
-        ],
-      ).find(([label]) => label === name)?.[1]
-    expect(shown('Stroke')).toBe('Red')
-    expect(shown('Background')).toBe('None')
+    // Text colour lives in the Text tab independently of border Stroke (FR-CANVAS-229).
+    await fireEvent.click(screen.getByRole('tab', { name: 'Text' }))
+    expect(swatches('Text colour')).toEqual(
+      inks.map(({ name, label }) => ({
+        name: `Text colour ${label.toLowerCase()}`,
+        title: label,
+        pressed: String(name === 'ink'),
+        paint: `var(--ink-${name}-stroke)`,
+      })),
+    )
+    // Position tab shows editable X/Y/Width/Height without link controls (FR-CANVAS-230, FR-CANVAS-232).
+    await fireEvent.click(screen.getByRole('tab', { name: 'Position' }))
+    expect(screen.getByRole('spinbutton', { name: 'X' })).toHaveValue(100)
+    expect(screen.queryByRole('button', { name: /Link X/i })).toBeNull()
   })
 
-  // FR-CANVAS-143
+  // FR-CANVAS-143, FR-CANVAS-229
   it('draws strokes, text, and backgrounds in the variables of their inks', () => {
     const arrow = documentId('0190a000-0000-7000-8000-00000000d0a3')
     const { container } = setup({
       objects: [
-        shape(first, { stroke: 'red', fill: 'yellow' }),
+        shape(first, { stroke: 'red', fill: 'yellow', text_color: 'blue' }),
         shape(second, {
           x: 300,
           shape: 'diamond',
@@ -1036,11 +1044,15 @@ describe('CanvasBlock', () => {
         (node) => node.getAttribute('style') ?? '',
       ).join(' ')
 
+    // Text colour uses `text_color` independently of border `stroke` (FR-CANVAS-229).
     expect(drawn(first)?.getAttribute('style')).toContain(
-      'color: var(--ink-red-stroke)',
+      'color: var(--ink-blue-stroke)',
     )
     expect(styles(first)).toContain('var(--ink-red-stroke)')
     expect(styles(first)).toContain('var(--ink-yellow-fill)')
+    expect(drawn(second)?.getAttribute('style')).toContain(
+      'color: var(--ink-ink-stroke)',
+    )
     expect(styles(second)).toContain('var(--ink-blue-stroke)')
     expect(styles(second)).toContain('var(--ink-green-fill)')
     expect(styles(arrow)).toContain('var(--ink-violet-stroke)')
@@ -1091,18 +1103,28 @@ describe('CanvasBlock', () => {
     expect(screen.getByRole('img', { name: 'Arrow' })).toBeTruthy()
   })
 
-  // FR-CANVAS-096, FR-CANVAS-097
-  it('pulls an arrow out of a dot beside the selected shape', async () => {
+  // FR-CANVAS-096, FR-CANVAS-097, FR-CANVAS-227
+  it('proposes a border arrow dot on hover without selection, leaving the selection box for resize only', async () => {
     const { pointer, oncreate, container } = setup()
+    // Selecting a shape shows resize handles only — zero connector dots on the selection box.
     await pointer('pointerdown', 150, 130)
     await pointer('pointerup', 150, 130)
+    expect(container.querySelectorAll('[data-canvas-handle]')).toHaveLength(8)
+    expect(container.querySelectorAll('[data-canvas-connector]')).toHaveLength(0)
+
+    // Deselect, then hover near the east border of the first shape (x=200, y=130):
+    // one border connector dot appears directly on the shape outline.
+    await pointer('pointerdown', 10, 10)
+    await pointer('pointerup', 10, 10)
+    await pointer('pointermove', 204, 130)
+    await nextFrame()
     const dots = container.querySelectorAll('[data-canvas-connector]')
-    expect(dots).toHaveLength(8)
+    expect(dots).toHaveLength(1)
     const east = container.querySelector('[data-canvas-connector="e"]')
     if (!east) throw new Error('no east dot')
     await fireEvent(
       east,
-      new MouseEvent('pointerdown', { bubbles: true, clientX: 220, clientY: 130 }),
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 200, clientY: 130 }),
     )
     await pointer('pointermove', 300, 140)
     await nextFrame()
@@ -1126,16 +1148,17 @@ describe('CanvasBlock', () => {
     )
   })
 
-  // FR-CANVAS-099, FR-CANVAS-091
+  // FR-CANVAS-099, FR-CANVAS-091, FR-CANVAS-227
   it('catches the ends of an arrow on the nearest connection point', async () => {
     const { pointer, oncreate, container } = setup()
-    await pointer('pointerdown', 150, 130)
-    await pointer('pointerup', 150, 130)
+    // Hover near the south-east corner of the unselected first shape (200, 160).
+    await pointer('pointermove', 202, 162)
+    await nextFrame()
     const corner = container.querySelector('[data-canvas-connector="se"]')
     if (!corner) throw new Error('no corner dot')
     await fireEvent(
       corner,
-      new MouseEvent('pointerdown', { bubbles: true, clientX: 220, clientY: 180 }),
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 200, clientY: 160 }),
     )
     // Near the ellipse, its points are shown; within reach of the left one,
     // that point is taken.
@@ -1234,21 +1257,21 @@ describe('CanvasBlock', () => {
     expect(onchange).toHaveBeenCalledTimes(2)
   })
 
-  // FR-CANVAS-091, FR-CANVAS-096
+  // FR-CANVAS-091, FR-CANVAS-096, FR-CANVAS-227
   it('makes no arrow from a click, however near a point it is', async () => {
     const { pointer, oncreate, container, surface } = setup({
       objects: [shape(first), shape(second, { x: 210, y: 100 })],
     })
-    // The second box's left point is within reach of the first's right.
-    await pointer('pointerdown', 150, 130)
-    await pointer('pointerup', 150, 130)
+    // Hover near the east border of the first shape (inside its right edge, away from second at x=210) without selecting it.
+    await pointer('pointermove', 192, 130)
+    await nextFrame()
     const east = container.querySelector('[data-canvas-connector="e"]')
     if (!east) throw new Error('no east dot')
     await fireEvent(
       east,
-      new MouseEvent('pointerdown', { bubbles: true, clientX: 220, clientY: 130 }),
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 200, clientY: 130 }),
     )
-    await pointer('pointerup', 220, 130)
+    await pointer('pointerup', 200, 130)
     await fireEvent.keyDown(surface, { key: 'a' })
     await pointer('pointerdown', 205, 130)
     await pointer('pointermove', 206, 131)
@@ -2158,7 +2181,18 @@ describe('CanvasBlock', () => {
       expect.objectContaining({ x: expect.any(Number) }),
       expect.objectContaining({ fill: 'red' }),
     )
-    await properties(150, 130, 'Data')
+    // FR-CANVAS-231: Color links sit inline in the Card tab, text link in the Text tab.
+    await properties(150, 130, 'Card')
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Link Stroke to a page property' }),
+    )
+    expect(onlink).toHaveBeenLastCalledWith(
+      first,
+      'stroke',
+      expect.stringContaining('data-canvas-link="stroke"'),
+      expect.anything(),
+    )
+    await fireEvent.click(screen.getByRole('tab', { name: 'Text' }))
     const dataValue = document.querySelector<HTMLElement>(
       '.canvas-data-row.linked .canvas-data-value',
     )
@@ -2170,15 +2204,6 @@ describe('CanvasBlock', () => {
     expect(dataValue?.querySelector('.canvas-data-prop')?.textContent).toBe(
       ' · Title',
     )
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Link X to a page property' }),
-    )
-    expect(onlink).toHaveBeenLastCalledWith(
-      first,
-      'x',
-      expect.stringContaining('data-canvas-link="x"'),
-      expect.anything(),
-    )
     await fireEvent.click(screen.getByRole('button', { name: 'Unlink Text' }))
     expect(onunlink).toHaveBeenCalledWith(first, 'text')
   })
@@ -2188,8 +2213,11 @@ describe('CanvasBlock', () => {
     const nextStyle: CanvasStyle = {
       stroke: 'blue',
       fill: 'yellow',
+      text_color: 'ink',
+      font_size: 'm',
       stroke_width: 4,
       stroke_style: 'dashed',
+      arrow_style: 'elbow',
       corner: 'sharp',
       text_align: 'left',
       text_valign: 'top',
@@ -2817,11 +2845,11 @@ describe('block objects', () => {
   const tabNames = () =>
     screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())
 
-  // FR-CANVAS-195
+  // FR-CANVAS-195, FR-CANVAS-230
   it('offers a block object its frame style and no text alignment', async () => {
     const { properties, onchange } = setupBlocks()
     await properties(150, 110)
-    expect(tabNames()).toEqual(['Style', 'Data'])
+    expect(tabNames()).toEqual(['Card', 'Position'])
     for (const name of ['Stroke blue', 'Background blue', 'No border', 'Straight corners']) {
       expect(screen.getByRole('button', { name })).toBeTruthy()
     }
@@ -2831,7 +2859,7 @@ describe('block objects', () => {
     ])
   })
 
-  // FR-CANVAS-195, FR-CANVAS-196
+  // FR-CANVAS-195, FR-CANVAS-196, FR-CANVAS-230
   it('offers one image object its fit', async () => {
     const onimagefit = vi.fn()
     const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
@@ -2840,7 +2868,7 @@ describe('block objects', () => {
       objects: [blockObject(blockId, { block: image })],
     })
     await properties(150, 110)
-    expect(tabNames()).toEqual(['Style', 'Image', 'Data'])
+    expect(tabNames()).toEqual(['Card', 'Image', 'Position'])
     await fireEvent.click(screen.getByRole('tab', { name: 'Image' }))
     const fit = screen.getByRole('button', { name: 'Fit image' })
     expect(fit.getAttribute('aria-pressed')).toBe('true')
@@ -2852,7 +2880,7 @@ describe('block objects', () => {
     expect(onchange).not.toHaveBeenCalled()
   })
 
-  // FR-CANVAS-195
+  // FR-CANVAS-195, FR-CANVAS-230
   it('offers one link object its card layout', async () => {
     const onlinklayout = vi.fn()
     const link = { href: 'https://example.com/' }
@@ -2861,7 +2889,7 @@ describe('block objects', () => {
       objects: [blockObject(blockId, { block: { type: 'link', link } })],
     })
     await properties(150, 110, 'Link')
-    expect(tabNames()).toEqual(['Style', 'Link', 'Data'])
+    expect(tabNames()).toEqual(['Card', 'Link', 'Position'])
     // A wide box without a stored layout shows the image beside the text.
     const side = screen.getByRole('button', { name: 'Image beside text' })
     expect(side.getAttribute('aria-pressed')).toBe('true')
@@ -2871,22 +2899,22 @@ describe('block objects', () => {
     expect(onlinklayout).toHaveBeenCalledExactlyOnceWith(blockId, link, 'stacked')
   })
 
-  // FR-CANVAS-195
+  // FR-CANVAS-195, FR-CANVAS-230
   it('offers no fit or layout where it cannot be stored, or to a link without one', async () => {
     const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
     const view = setupBlocks({ objects: [blockObject(blockId, { block: image })] })
     await view.properties(150, 110)
-    expect(tabNames()).toEqual(['Style', 'Data'])
+    expect(tabNames()).toEqual(['Card', 'Position'])
     view.unmount()
     const empty = setupBlocks({
       onlinklayout: vi.fn(),
       objects: [blockObject(blockId, { block: { type: 'link', link: null } })],
     })
     await empty.properties(150, 110)
-    expect(tabNames()).toEqual(['Style', 'Data'])
+    expect(tabNames()).toEqual(['Card', 'Position'])
   })
 
-  // FR-CANVAS-195
+  // FR-CANVAS-195, FR-CANVAS-230
   it('aligns the text of the shapes only, with block objects selected too', async () => {
     const { surface, properties, onchange, selectedIds } = setupBlocks()
     await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
@@ -2896,8 +2924,8 @@ describe('block objects', () => {
     expect(onchange).toHaveBeenCalledExactlyOnceWith([
       { id: second, values: { text_align: 'left' } },
     ])
-    // The style still changes both.
-    await fireEvent.click(screen.getByRole('tab', { name: 'Style' }))
+    // The card style still changes both.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Card' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Dashed border' }))
     expect(onchange).toHaveBeenLastCalledWith([
       { id: blockId, values: { stroke_style: 'dashed' } },
@@ -3071,10 +3099,10 @@ describe('block objects', () => {
     await view.pointer('pointerup', 150, 140)
   })
 
-  // FR-CANVAS-201
+  // FR-CANVAS-201, FR-CANVAS-230
   it('shows a block object scale and sets it back to 100%', async () => {
     const view = setupBlocks({ objects: [blockObject(blockId, { scale: 2 })] })
-    await view.properties(150, 110)
+    await view.properties(150, 110, 'Position')
     const shownScale = () =>
       view.container.querySelector('[data-canvas-scale]')?.textContent?.trim()
     expect(shownScale()).toBe('200%')
@@ -3093,7 +3121,7 @@ describe('block objects', () => {
     view.unmount()
     // A shape has no scale.
     const shapes = setupBlocks()
-    await shapes.properties(550, 130)
+    await shapes.properties(550, 130, 'Position')
     expect(screen.queryByRole('button', { name: 'Reset to 100%' })).toBeNull()
   })
 
@@ -3497,12 +3525,13 @@ describe('canvas usability regressions', () => {
         shape(made, { shape: 'diamond', x: 500, y: 100, text: 'Review?' }),
       ],
     })
-    // Text tool hides Background, Width, Border, and Corners.
+    // Text tool shows Text controls (Color, Size) and hides Background, Width, Border, and Corners (FR-CANVAS-229, FR-CANVAS-230).
     await fireEvent.click(within(container).getByRole('button', { name: 'Text' }))
     const textPanel = within(container).getByRole('group', {
       name: 'Style of the next object',
     })
-    expect(within(textPanel).getByText('Stroke')).toBeTruthy()
+    expect(within(textPanel).getByRole('group', { name: 'Text colour' })).toBeTruthy()
+    expect(within(textPanel).getByRole('group', { name: 'Text size' })).toBeTruthy()
     expect(within(textPanel).queryByText('Background')).toBeNull()
     expect(within(textPanel).queryByText('Width')).toBeNull()
     expect(within(textPanel).queryByText('Border')).toBeNull()
@@ -3587,11 +3616,11 @@ describe('canvas usability regressions', () => {
       'Linked to Read-only checklist · Title (read-only). Open page',
     )
 
-    // Data tab explains two-way sync.
-    await properties(150, 130, 'Data')
+    // Text tab explains two-way sync for linked text (FR-CANVAS-231).
+    await properties(150, 130, 'Text')
     expect(
       within(container).getByText(
-        'Link a property to another page. Edits update the page when writable.',
+        'Stays in sync with the page — edits update the page when writable.',
       ),
     ).toBeTruthy()
     await fireEvent.click(
@@ -4060,5 +4089,151 @@ describe('CanvasBlock pointermove and route performance', () => {
     } finally {
       stringifySpy.mockRestore()
     }
+  })
+
+  // FR-CANVAS-228
+  it('opens the arrow bend chooser on second toolbar click or A/5 shortcut and creates curved or straight arrows', async () => {
+    const onstyle = vi.fn()
+    const { container, surface, drag, oncreate } = setup({
+      onstyle,
+      objects: [
+        shape(first, { x: 100, y: 100, width: 100, height: 60 }),
+        shape(second, { x: 320, y: 160, width: 100, height: 60 }),
+      ],
+    })
+    const arrowBtn = within(container).getByRole('button', { name: 'Arrow' })
+    // First click activates the Arrow tool; popover stays closed.
+    await fireEvent.click(arrowBtn)
+    expect(within(container).queryByRole('menu', { name: 'Arrow bend' })).toBeNull()
+    // Second click opens the bend chooser.
+    await fireEvent.click(arrowBtn)
+    expect(within(container).getByRole('menu', { name: 'Arrow bend' })).toBeTruthy()
+    // Selecting Curved closes the chooser and remembers arrow_style: 'curved'.
+    await fireEvent.click(
+      container.querySelector('[data-canvas-arrow-style="curved"]') as Element,
+    )
+    expect(onstyle).toHaveBeenLastCalledWith(
+      expect.objectContaining({ arrow_style: 'curved' }),
+    )
+    expect(within(container).queryByRole('menu', { name: 'Arrow bend' })).toBeNull()
+
+    // Pressing `a` (or `5`) activates Arrow and opens the bend chooser so `1` picks Straight.
+    await fireEvent.keyDown(surface, { key: 'v' })
+    await fireEvent.keyDown(surface, { key: 'a' })
+    expect(within(container).getByRole('menu', { name: 'Arrow bend' })).toBeTruthy()
+    await fireEvent.keyDown(surface, { key: '1' })
+    expect(onstyle).toHaveBeenLastCalledWith(
+      expect.objectContaining({ arrow_style: 'straight' }),
+    )
+    expect(within(container).queryByRole('menu', { name: 'Arrow bend' })).toBeNull()
+
+    await drag([150, 130], [370, 190])
+    expect(oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        shape: 'arrow',
+        arrow_style: 'straight',
+      }),
+    )
+  })
+
+  // FR-CANVAS-229, FR-CANVAS-230, FR-CANVAS-232
+  it('supports independent text colour, text size presets, and editable Position inputs without pos/size linking', async () => {
+    const { properties, onchange } = setup({
+      objects: [shape(first, { x: 100, y: 120, width: 140, height: 80, text: 'Hello' })],
+    })
+    await properties(150, 150, 'Text')
+    await fireEvent.click(screen.getByRole('button', { name: 'Text colour purple' }))
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: first, values: { text_color: 'purple' } },
+    ])
+    await fireEvent.click(screen.getByRole('button', { name: 'Large text' }))
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: first, values: { font_size: 'l' } },
+    ])
+
+    await fireEvent.click(screen.getByRole('tab', { name: 'Position' }))
+    const xInput = screen.getByRole('spinbutton', { name: 'X' })
+    await fireEvent.change(xInput, { target: { value: '180' } })
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: first, values: { x: 180 } },
+    ])
+    // Position/size linking is disallowed.
+    for (const disallowed of ['x', 'y', 'width', 'height']) {
+      expect(document.querySelector(`[data-canvas-link="${disallowed}"]`)).toBeNull()
+    }
+  })
+
+  // FR-CANVAS-233
+  it('renders shared Undo and Redo controls above Zoom for writers and omits them for readers', async () => {
+    const onundo = vi.fn()
+    const onredo = vi.fn()
+    const writable = setup({
+      canWrite: true,
+      canUndo: true,
+      canRedo: false,
+      onundo,
+      onredo,
+    })
+
+    const controls = writable.container.querySelector('.canvas-bottom-controls')
+    expect(controls).not.toBeNull()
+    const history = within(controls as HTMLElement).getByRole('group', {
+      name: 'History',
+    })
+    const zoom = within(controls as HTMLElement).getByRole('group', {
+      name: 'Zoom',
+    })
+    // Undo/Redo sits above Zoom in DOM order within the bottom-left column.
+    expect(
+      Boolean(
+        history.compareDocumentPosition(zoom) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true)
+
+    const undoBtn = within(history).getByRole('button', {
+      name: 'Undo',
+    }) as HTMLButtonElement
+    const redoBtn = within(history).getByRole('button', {
+      name: 'Redo',
+    }) as HTMLButtonElement
+    expect(undoBtn.disabled).toBe(false)
+    expect(redoBtn.disabled).toBe(true)
+    await fireEvent.click(undoBtn)
+    expect(onundo).toHaveBeenCalledTimes(1)
+
+    await writable.rerender({
+      sectionId: 'canvas-history-rerender',
+      objects: [shape(first)],
+      height: 420,
+      canWrite: true,
+      canUndo: false,
+      canRedo: true,
+      onundo,
+      onredo,
+      oncreate: vi.fn(async () => null),
+      onchange: vi.fn(),
+      onremove: vi.fn(),
+      onduplicate: vi.fn(async () => []),
+      onlayer: vi.fn(),
+      onheight: vi.fn(),
+      onlink: vi.fn(),
+      onunlink: vi.fn(),
+      onpointer: vi.fn(),
+      onselection: vi.fn(),
+      onview: vi.fn(),
+      onexit: vi.fn(),
+      onvalue: vi.fn(),
+    })
+    expect(undoBtn.disabled).toBe(true)
+    expect(redoBtn.disabled).toBe(false)
+    await fireEvent.click(redoBtn)
+    expect(onredo).toHaveBeenCalledTimes(1)
+
+    writable.unmount()
+
+    // Read-only canvas omits Undo/Redo while keeping Zoom.
+    setup({ canWrite: false, canUndo: true, canRedo: true, onundo, onredo })
+    expect(screen.queryByRole('group', { name: 'History' })).toBeNull()
+    expect(screen.getByRole('group', { name: 'Zoom' })).toBeTruthy()
   })
 })

@@ -7,7 +7,6 @@
  * here: the list is read from the tree each time it is built.
  */
 import type { PageVariable } from './automations'
-import type { ExpressionNames, NodeAttrs } from './expressionSchema'
 
 /** The node a pick writes. */
 type ExpressionValueNode = 'value' | 'item' | 'column'
@@ -192,35 +191,6 @@ export function matchingValues(
     if (words.every((word) => said.includes(word))) found.push(value)
   }
   return found
-}
-
-/**
- * The names a field draws its value and column nodes with, from what `#`
- * lists (DR-0074 package P3): a value by its node's ids (`of` aside), a
- * column by its id; null for one the page no longer holds.
- */
-export function valueNames(
-  values: ExpressionValues,
-): Pick<ExpressionNames, 'value' | 'column'> {
-  return {
-    value(attrs: NodeAttrs): string | null {
-      const held = Object.entries(attrs).filter(
-        ([name, id]) => name !== 'of' && typeof id === 'string' && id !== '',
-      )
-      const found = values.values.find(
-        (value) =>
-          value.node === 'value' &&
-          Object.keys(value.attrs).length === held.length &&
-          held.every(([name, id]) => value.attrs[name] === id),
-      )
-      return found?.name ?? null
-    },
-    column(id: string): string | null {
-      return (
-        values.columns.find((value) => value.attrs.id === id)?.name ?? null
-      )
-    },
-  }
 }
 
 /**

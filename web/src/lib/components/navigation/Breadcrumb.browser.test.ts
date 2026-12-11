@@ -94,6 +94,12 @@ describe('Breadcrumb collapsing in a real browser', () => {
     expect(
       screen.queryByRole('button', { name: /Show full path/ }),
     ).not.toBeInTheDocument()
+    // FR-NAV-014: ancestor breadcrumb parts render in normal body text color rather than muted grey.
+    const ancestor = within(list).getByText('Workspace')
+    const current = within(list).getByText('Private notes')
+    expect(getComputedStyle(ancestor).color).toBe(
+      getComputedStyle(current).color,
+    )
   })
 
   it('keeps the deepest crumbs and opens the full path when space is tight', async () => {

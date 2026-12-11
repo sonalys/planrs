@@ -327,4 +327,35 @@ describe('the documents the canvases of a page name', () => {
       vi.useRealTimers()
     }
   })
+
+  // FR-SYNC-045: Settings -> Offline hides default Rotate (`auto`) documents
+  // while keeping explicitly pinned/excluded rules visible and preserving storage totals.
+  it('filters default Rotate rows from offlineStorageRows while keeping pinned/excluded rules', () => {
+    const pinnedId = newDocumentId()
+    const excludedId = newDocumentId()
+    const rotateId = newDocumentId()
+    const prevPolicies = { ...offlineState.offlinePolicies }
+    const prevRecent = [...offlineState.offlineRecent]
+    try {
+      offlineState.offlinePolicies = {
+        [pinnedId]: 'pinned',
+        [excludedId]: 'excluded',
+        [rotateId]: 'auto',
+      }
+      offlineState.offlineRecent = [
+        { id: rotateId, accessedAt: Date.now() },
+        { id: pinnedId, accessedAt: Date.now() - 1000 },
+      ]
+      const ids = offlineState.offlineStorageRows.map((row) => row.id)
+      expect(ids).toContain(pinnedId)
+      expect(ids).toContain(excludedId)
+      expect(ids).not.toContain(rotateId)
+      expect(
+        offlineState.offlineStorageRows.every((row) => row.policy !== 'auto'),
+      ).toBe(true)
+    } finally {
+      offlineState.offlinePolicies = prevPolicies
+      offlineState.offlineRecent = prevRecent
+    }
+  })
 })

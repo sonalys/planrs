@@ -48,11 +48,14 @@
 </script>
 
 <script lang="ts">
+  import HistoryControls from '@/lib/components/common/HistoryControls.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import ZoomControl from '@/lib/components/common/ZoomControl.svelte'
   import {
     type AddableNodeKind,
     MAX_FLOW_NODES,
   } from '@/lib/models/automations/flowGraph'
+  import { positionFloatingPanel } from '@/lib/utils/floatingPanel'
   import FlowIcon from './FlowIcon.svelte'
 
   interface Props {
@@ -63,11 +66,16 @@
     atNodeLimit: boolean
     prefersReducedMotion: boolean
     wireMotionPaused: boolean
+    canUndo?: boolean
+    canRedo?: boolean
+    isMacPlatform?: boolean
     onzoomstep: (direction: 1 | -1) => void
     onresetzoom: () => void
     onfit: () => void
     ontidy: () => void
     ontogglewiremotion: () => void
+    onundo?: () => void
+    onredo?: () => void
     onaddstep: (kind: AddableNodeKind) => void
     onopenfilteredpalette: (mode: ToolbarPaletteMode, anchor: HTMLElement) => void
   }
@@ -80,14 +88,23 @@
     atNodeLimit,
     prefersReducedMotion,
     wireMotionPaused,
+    canUndo = false,
+    canRedo = false,
+    isMacPlatform = false,
     onzoomstep,
     onresetzoom,
     onfit,
     ontidy,
     ontogglewiremotion,
+    onundo,
+    onredo,
     onaddstep,
     onopenfilteredpalette,
   }: Props = $props()
+
+  const uid = $props.id()
+  const compactMenuId = `${uid}-add-block-list`
+  const compactAnchorName = `--flow-add-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`
 
   let containerEl = $state<HTMLDivElement | null>(null)
   let toolbarEl = $state<HTMLDivElement | null>(null)
@@ -96,10 +113,81 @@
   let valueBtnEl = $state<HTMLButtonElement | null>(null)
   let transformBtnEl = $state<HTMLButtonElement | null>(null)
   let actionBtnEl = $state<HTMLButtonElement | null>(null)
+  let compactAddBtnEl = $state<HTMLButtonElement | null>(null)
+  let compactMenuEl = $state<HTMLDivElement | null>(null)
+  let compactMenuOpen = $state(false)
+
+  const nativePopover =
+    typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover')
+  const nativeAnchorPos =
+    typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-start')
 
   const triggerDisabled = $derived(isFormula || inMapScope || atNodeLimit)
   const logicDisabled = $derived((isFormula && !inMapScope) || atNodeLimit)
   const actionDisabled = $derived(inMapScope || atNodeLimit)
+
+  $effect(() => {
+    if (nativeAnchorPos || !compactMenuOpen || !compactMenuEl) return
+    const handle = positionFloatingPanel(
+      compactMenuEl,
+      () => compactAddBtnEl,
+      { width: 'panel', minWidth: 200 },
+    )
+    return () => handle.destroy()
+  })
+
+  function closeCompactMenu(): void {
+    if (nativePopover && compactMenuEl?.matches?.(':popover-open')) {
+      compactMenuEl.hidePopover()
+    }
+    compactMenuOpen = false
+  }
+
+  function handleCompactTriggerClick(): void {
+    if (nativePopover) return
+    compactMenuOpen = !compactMenuOpen
+  }
+
+  function handleCompactMenuToggle(event: ToggleEvent): void {
+    compactMenuOpen = event.newState === 'open'
+  }
+
+  $effect(() => {
+    if (nativePopover || !compactMenuOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (
+        target &&
+        (compactMenuEl?.contains(target) || compactAddBtnEl?.contains(target))
+      ) {
+        return
+      }
+      compactMenuOpen = false
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      compactMenuOpen = false
+      compactAddBtnEl?.focus()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  })
+
+  function pickCompactPalette(mode: ToolbarPaletteMode): void {
+    closeCompactMenu()
+    const anchor = compactAddBtnEl ?? containerEl
+    if (anchor) onopenfilteredpalette(mode, anchor)
+  }
+
+  function pickCompactStep(kind: AddableNodeKind): void {
+    closeCompactMenu()
+    onaddstep(kind)
+  }
 
   function wireToolbarRoving(bar: HTMLDivElement): () => void {
     const getItems = () =>
@@ -160,6 +248,22 @@
     return wireToolbarRoving(bar)
   })
 
+  export function openCompactAddMenu(): boolean {
+    if (atNodeLimit || !compactAddBtnEl || compactAddBtnEl.offsetParent === null) {
+      return false
+    }
+    if (nativePopover && compactMenuEl) {
+      compactMenuEl.togglePopover()
+      return true
+    }
+    compactMenuOpen = !compactMenuOpen
+    return true
+  }
+
+  export function closeCompactAddMenu(): void {
+    closeCompactMenu()
+  }
+
   export function getClearance(): number {
     if (!containerEl) return 76
     const rect = containerEl.getBoundingClientRect()
@@ -169,14 +273,33 @@
   export function getButtonAnchor(
     kind: ToolbarPaletteMode,
   ): HTMLButtonElement | null {
-    if (kind === 'trigger') return triggerBtnEl
-    if (kind === 'value') return valueBtnEl
-    if (kind === 'transform') return transformBtnEl
-    return actionBtnEl
+    const primary =
+      kind === 'trigger'
+        ? triggerBtnEl
+        : kind === 'value'
+          ? valueBtnEl
+          : kind === 'transform'
+            ? transformBtnEl
+            : actionBtnEl
+    if (primary && primary.offsetParent !== null) return primary
+    if (compactAddBtnEl && compactAddBtnEl.offsetParent !== null) return compactAddBtnEl
+    return primary ?? compactAddBtnEl
   }
 </script>
 
 <div class="flow-canvas-bottom-bar" bind:this={containerEl}>
+  {#if canEdit && onundo && onredo}
+    <HistoryControls
+      class="flow-history-island"
+      {canUndo}
+      {canRedo}
+      {isMacPlatform}
+      {onundo}
+      {onredo}
+    />
+  {/if}
+
+  <div class="flow-canvas-bottom-row">
   <div
     class="flow-controls-island flow-toolbar"
     role="toolbar"
@@ -184,36 +307,18 @@
     aria-label="Canvas controls"
     bind:this={toolbarEl}
   >
-    <div class="flow-controls-group" role="group" aria-label="Zoom">
-      <button
-        type="button"
-        class="flow-tool-btn has-key"
-        aria-label="Zoom out"
-        title="Zoom out (-)"
-        onclick={() => onzoomstep(-1)}
-      >
-        <FlowIcon name="zoom-out" size={15} />
-        <span class="flow-tool-key" aria-hidden="true">-</span>
-      </button>
-      <button
-        type="button"
-        class="flow-tool-btn flow-zoom-readout"
-        aria-label="Reset zoom"
-        title="Reset zoom (0)"
-        onclick={onresetzoom}
-      >
-        <span>{Math.round(zoom * 100)}%</span>
-      </button>
-      <button
-        type="button"
-        class="flow-tool-btn has-key"
-        aria-label="Zoom in"
-        title="Zoom in (+)"
-        onclick={() => onzoomstep(1)}
-      >
-        <FlowIcon name="zoom-in" size={15} />
-        <span class="flow-tool-key" aria-hidden="true">+</span>
-      </button>
+    <ZoomControl
+      variant="inline"
+      class="flow-zoom-group"
+      {zoom}
+      {onzoomstep}
+      {onresetzoom}
+      zoomOutTitle="Zoom out (-)"
+      resetTitle="Reset zoom (0)"
+      zoomInTitle="Zoom in (+)"
+    />
+    <span class="flow-controls-separator" role="separator" aria-orientation="vertical"></span>
+    <div class="flow-controls-group" role="group" aria-label="View">
       <button
         type="button"
         class="flow-tool-btn has-key"
@@ -222,13 +327,10 @@
         onclick={onfit}
       >
         <FlowIcon name="fit" size={15} />
-        <span>Fit</span>
+        <span class="flow-tool-label">Fit</span>
         <span class="flow-tool-key" aria-hidden="true">F</span>
       </button>
-    </div>
-    {#if canEdit}
-      <span class="flow-controls-separator" role="separator" aria-orientation="vertical"></span>
-      <div class="flow-controls-group" role="group" aria-label="Layout">
+      {#if canEdit}
         <button
           type="button"
           class="flow-tool-btn has-key"
@@ -237,11 +339,11 @@
           onclick={ontidy}
         >
           <FlowIcon name="tidy" size={15} />
-          <span>Tidy</span>
+          <span class="flow-tool-label">Tidy</span>
           <span class="flow-tool-key" aria-hidden="true">T</span>
         </button>
-      </div>
-    {/if}
+      {/if}
+    </div>
     {#if !prefersReducedMotion}
       <span class="flow-controls-separator" role="separator" aria-orientation="vertical"></span>
       <div class="flow-controls-group" role="group" aria-label="Wire motion">
@@ -259,6 +361,113 @@
   </div>
 
   {#if canEdit}
+    <div class="flow-controls-island flow-block-add-compact">
+      <button
+        bind:this={compactAddBtnEl}
+        type="button"
+        class="flow-tool-btn has-key flow-block-compact-trigger"
+        popovertarget={atNodeLimit ? undefined : compactMenuId}
+        style:--flow-add-anchor={compactAnchorName}
+        aria-label="Add block"
+        aria-expanded={compactMenuOpen ? 'true' : 'false'}
+        aria-controls={compactMenuId}
+        title={atNodeLimit ? `Maximum of ${MAX_FLOW_NODES} blocks reached` : 'Add block (A)'}
+        aria-disabled={atNodeLimit ? 'true' : undefined}
+        onclick={() => {
+          if (atNodeLimit) return
+          handleCompactTriggerClick()
+        }}
+      >
+        <Icon name="plus" size={14} />
+        <span>Add</span>
+        <span class="flow-tool-key" aria-hidden="true">A</span>
+      </button>
+      <div
+        bind:this={compactMenuEl}
+        id={compactMenuId}
+        class="flow-compact-add-popover"
+        popover="auto"
+        role="group"
+        aria-label="Add block"
+        style:--flow-add-anchor={compactAnchorName}
+        style:display={!nativePopover && compactMenuOpen ? 'flex' : undefined}
+        hidden={!nativePopover && !compactMenuOpen}
+        ontoggle={handleCompactMenuToggle}
+      >
+        <button
+          type="button"
+          class="flow-compact-add-item"
+          disabled={triggerDisabled}
+          onclick={() => {
+            if (!triggerDisabled) pickCompactPalette('trigger')
+          }}
+        >
+          <Icon name="plus" size={13} />
+          <span>Trigger</span>
+          <span class="flow-compact-add-key" aria-hidden="true">1</span>
+        </button>
+        <button
+          type="button"
+          class="flow-compact-add-item"
+          disabled={atNodeLimit}
+          onclick={() => {
+            if (!atNodeLimit) pickCompactPalette('value')
+          }}
+        >
+          <Icon name="plus" size={13} />
+          <span>Value</span>
+          <span class="flow-compact-add-key" aria-hidden="true">2</span>
+        </button>
+        <button
+          type="button"
+          class="flow-compact-add-item"
+          disabled={logicDisabled}
+          onclick={() => {
+            if (!logicDisabled) pickCompactStep('condition')
+          }}
+        >
+          <Icon name="plus" size={13} />
+          <span>Condition</span>
+          <span class="flow-compact-add-key" aria-hidden="true">3</span>
+        </button>
+        <button
+          type="button"
+          class="flow-compact-add-item"
+          disabled={logicDisabled}
+          onclick={() => {
+            if (!logicDisabled) pickCompactStep('logic_gate')
+          }}
+        >
+          <Icon name="plus" size={13} />
+          <span>AND / OR</span>
+          <span class="flow-compact-add-key" aria-hidden="true">4</span>
+        </button>
+        <button
+          type="button"
+          class="flow-compact-add-item"
+          disabled={atNodeLimit}
+          onclick={() => {
+            if (!atNodeLimit) pickCompactPalette('transform')
+          }}
+        >
+          <Icon name="plus" size={13} />
+          <span>Transform</span>
+          <span class="flow-compact-add-key" aria-hidden="true">5</span>
+        </button>
+        <button
+          type="button"
+          class="flow-compact-add-item"
+          disabled={actionDisabled}
+          onclick={() => {
+            if (!actionDisabled) pickCompactPalette('action')
+          }}
+        >
+          <Icon name="plus" size={13} />
+          <span>Action</span>
+          <span class="flow-compact-add-key" aria-hidden="true">6</span>
+        </button>
+      </div>
+    </div>
     <div
       class="flow-controls-island flow-block-bar"
       role="toolbar"
@@ -390,4 +599,5 @@
       </div>
     </div>
   {/if}
+  </div>
 </div>

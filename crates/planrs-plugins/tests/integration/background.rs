@@ -152,6 +152,7 @@ fn fixture_spec(mode: &str) -> LoadSpec {
     load.limits = Limits {
         memory_mib: 16,
         call_timeout_ms: 400,
+        request_timeout_ms: 250,
         requests_per_call: 2,
         storage_bytes: 512,
         background_allowed: true,
@@ -750,5 +751,89 @@ async fn healthcheck_monitor_plugin_detects_unhealthy_and_recovery_transitions()
     assert_eq!(
         bad_checked["error"],
         json!("Expected HTTP 200, 204, got HTTP 503")
+    );
+}
+
+// FR-PLUGIN-103: Background outbound HTTP uses `request_timeout_ms` rather than `call_timeout_ms`.
+#[tokio::test]
+async fn background_http_uses_request_timeout_ms() {
+    struct CaptureBgTimeoutTransport {
+        seen_timeout: Mutex<Option<Duration>>,
+        notify: Notify,
+    }
+
+    #[async_trait]
+    impl Transport for CaptureBgTimeoutTransport {
+        async fn send(
+            &self,
+            _request: HttpRequest,
+            _grant: &Grant,
+            limits: &TransportLimits,
+        ) -> Result<HttpResponse, HttpFailure> {
+            *self.seen_timeout.lock().unwrap() = Some(limits.timeout);
+            self.notify.notify_waiters();
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: b"ok".to_vec(),
+            })
+        }
+    }
+
+    let runtime = Runtime::new().unwrap();
+    let mut settings = Map::new();
+    settings.insert("interval_seconds".to_owned(), json!(5));
+    settings.insert("failure_threshold".to_owned(), json!(1));
+    settings.insert("expected_status".to_owned(), json!("200"));
+    let loaded = Arc::new(
+        runtime
+            .load(LoadSpec {
+                installation_id: "hc-bg-timeout".to_owned(),
+                revision: 1,
+                bytes: HEALTHCHECK.into(),
+                sha256: None,
+                settings,
+                secrets: BTreeMap::new(),
+                grants: vec![https("*.example.com")],
+                limits: Limits {
+                    call_timeout_ms: 15_000,
+                    request_timeout_ms: 420,
+                    background_allowed: true,
+                    background_requests_per_minute: 60,
+                    background_events_per_minute: 60,
+                    ..Limits::default()
+                },
+            })
+            .await
+            .unwrap(),
+    );
+    let host = Arc::new(RecordingHost::default());
+    *host.subscriptions.lock().unwrap() = vec![TriggerSubscription {
+        trigger: "became_healthy".to_owned(),
+        inputs_json: json!(["https://bg.example.com/ping"]).to_string(),
+    }];
+    let transport = Arc::new(CaptureBgTimeoutTransport {
+        seen_timeout: Mutex::new(None),
+        notify: Notify::new(),
+    });
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let task = tokio::spawn({
+        let loaded = Arc::clone(&loaded);
+        let transport = Arc::clone(&transport);
+        let host = Arc::clone(&host);
+        async move {
+            loaded
+                .run_background(transport, host, stop_rx, Duration::from_millis(10))
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), transport.notify.notified())
+        .await
+        .expect("expected background HTTP probe");
+    let _ = stop_tx.send(true);
+    assert_eq!(task.await.unwrap(), BackgroundExit::Stopped);
+    assert_eq!(
+        *transport.seen_timeout.lock().unwrap(),
+        Some(Duration::from_millis(420))
     );
 }

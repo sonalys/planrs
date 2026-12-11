@@ -57,6 +57,15 @@
   }: Props = $props()
 
   const uid = $props.id()
+
+  // FR-SYNC-045: show only pages explicitly set to Always keep (`pinned`) or Never cache (`excluded`).
+  const visibleRows = $derived(
+    offlineStorageRows.filter(
+      (entry) =>
+        !entry.isIndex &&
+        (entry.policy === 'pinned' || entry.policy === 'excluded'),
+    ),
+  )
 </script>
 
 <section class="card settings-card">
@@ -133,9 +142,10 @@
 <section class="card settings-card">
   <div class="settings-card-head">
     <div>
-      <h3>Offline pages</h3>
+      <h3>Offline page rules</h3>
       <p class="muted small">
-        Most recently opened first. Set a rule per page.
+        Pages set to Always keep or Never cache. Pages left on Rotate are
+        managed automatically.
       </p>
     </div>
     <button
@@ -157,11 +167,13 @@
   {/if}
   {#if offlineStorageLoading}
     <p class="muted small">Checking local storage…</p>
-  {:else if offlineStorageRows.length === 0}
-    <p class="settings-empty">No pages cached offline yet.</p>
+  {:else if visibleRows.length === 0}
+    <p class="settings-empty">
+      No custom page rules set yet.
+    </p>
   {:else}
     <ul class="offline-pages">
-      {#each offlineStorageRows as entry (entry.id)}
+      {#each visibleRows as entry (entry.id)}
         <li class="offline-page-row">
           <div class="offline-page-info">
             <span class="offline-page-title">{entry.title}</span>

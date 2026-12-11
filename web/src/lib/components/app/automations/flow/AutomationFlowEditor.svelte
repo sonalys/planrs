@@ -2,21 +2,21 @@
   @component
   Graph-First Visual Automation Flow Canvas Editor (DR-0077, FR-AUTO-229–FR-AUTO-237):
   - Top bar: Back, Name, Enabled, Flow / Formula pill (+ Convert to Triggered
-    Flow for formulas), Runs offline / Runs on server pill, Collaborators,
+    Flow for formulas), Offline / Runs on server pill, Collaborators,
     Fullscreen, Cancel, Save (single Tidy button lives in bottom Canvas Controls
     island beside Fit — zero redundant chrome!)
   - Full-bleed non-moving Graph-First pan/zoom FlowCanvas (20px grid snap,
     Canvas shortcuts & keycaps, pull-to-spawn Value picker, first-class Plugin
     Queries & Calls) + docked desktop / slide-over mobile FlowInspector
-  - Calm new-automation onboarding (`visibleFlowProblems`)
-  - Collapsible bottom Rhai & Diagnostics drawer
+  - Calm new-automation onboarding and per-block draft grace state (`visibleFlowProblems`)
+  - Collapsible bottom Runs & Timeline drawer
   - Live WASM validation via `analyze`, `FR-AUTO-032` error summary on failed
     save, `FR-AUTO-033` read-only view, `FR-AUTO-035` unsaved draft persistence,
     and `FR-AUTO-235` real-time Flow Awareness
 -->
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
-  import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
+  import type { ExpressionLabels } from '@/lib/api/wasm'
   import { pageAutomationTraceSummary } from '@/lib/app/automations/automations.svelte'
   import { pageExpressionValues } from '@/lib/app/automations/automationValues'
   import { announceStatus } from '@/lib/app/core/notices.svelte'
@@ -43,19 +43,13 @@
     type AutomationTraceSummary,
     type ConcurrencyPolicy,
     type DslType,
-    formatRunTime,
     locationLabels,
     normalizeConcurrencyPolicy,
-    partLabel,
-    safeIsoTimestamp,
     type SchedulePreview,
     type ScheduleTrigger,
     type TraceStep,
   } from '@/lib/models/automations/automations'
-  import {
-    compileFlowWithMap,
-    compileTriggersToHeaderXml,
-  } from '@/lib/models/automations/flowCompile'
+  import { compileFlowWithMap } from '@/lib/models/automations/flowCompile'
   import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
   import {
     buildFlowTraceOverlay,
@@ -69,11 +63,10 @@
     type FlowTraceOverlay,
     findLoopStartNode,
     graphProblems,
+    isIncompleteProblem,
     isLoopContainerNode,
     mapAncestorIds,
     mapProblemsToNodes,
-    type TriggerNode,
-    upstreamTriggerIds,
     visibleFlowProblems,
   } from '@/lib/models/automations/flowGraph'
   import { computeFlowLayout } from '@/lib/models/automations/flowLayout'
@@ -105,8 +98,8 @@
     labelledby?: string
     /** What the core says of the draft, as it would be stored. */
     analyze: (draft: RulesDraft) => AutomationReport
-    /** The types and names the draft's fields are checked with. */
-    context: (draft: RulesDraft) => { env: Record<string, DslType>; labels: ExpressionLabels }
+    /** Optional legacy expression context provider (retained for caller compatibility). */
+    context?: (draft: RulesDraft) => { env: Record<string, DslType>; labels: ExpressionLabels }
     /** FR-AUTO-070: live offline next-runs preview for schedules. */
     preview?: (trigger: ScheduleTrigger) => SchedulePreview
     onsave: (draft: RulesDraft) => boolean
@@ -132,14 +125,14 @@
 
   let {
     draft,
-    page,
+    page: _page,
     pageTitle = '',
     creating = false,
     canEdit,
     titleId,
     labelledby,
     analyze,
-    context,
+    context: _context,
     preview,
     onsave,
     oncancel,
@@ -225,13 +218,7 @@
   )
 
   let selectedNodeId = $state<string | null>(
-    untrack(() => {
-      const deepScopeId =
-        initialValidMapStack[initialValidMapStack.length - 1] ?? null
-      return deepScopeId
-        ? (findLoopStartNode(graph, deepScopeId)?.id ?? null)
-        : firstRootNodeId(graph)
-    }),
+    untrack(() => (creating ? firstRootNodeId(graph) : null)),
   )
   /** Active `Map List` expansion breadcrumb stack (`FR-AUTO-261`, `FR-NAV-010`, DR-0087). */
   let activeMapStack = $state<string[]>(initialValidMapStack)
@@ -253,8 +240,6 @@
   let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null
   let saveFeedbackSignature: string | null = null
   let dockOpen = $state(false)
-  let activeDockTab = $state<'runs' | 'diagnostics'>('runs')
-  let focusedDockTab = $state<'runs' | 'diagnostics'>('runs')
   const DOCK_MIN_HEIGHT = 180
   const DOCK_DEFAULT_HEIGHT = 280
   let dockHeight = $state(DOCK_DEFAULT_HEIGHT)
@@ -262,7 +247,6 @@
   let cleanupDockResize: (() => void) | null = null
   let selectedRunId = $state<string | null>(null)
   let selectedStepIndex = $state<number | null>(null)
-  let dockTabsEl = $state<HTMLDivElement | null>(null)
   let expanded = $state(false)
   // FR-AUTO-235: collaborator member key (`awarenessMemberKey`) currently being followed.
   let following = $state<string | null>(null)
@@ -409,7 +393,6 @@
       : (remoteViews.find((v) => memberKey(v) === following) ?? null),
   )
 
-  let diagnosticsBodyEl = $state<HTMLElement | null>(null)
   let saveBtnEl = $state<HTMLButtonElement | null>(null)
   let saveLabelEl = $state<HTMLSpanElement | null>(null)
   let saveBtnWidth = $state<number | null>(null)
@@ -421,7 +404,6 @@
   const compiled = $derived(compileFlowWithMap($state.snapshot(graph), baseValues, catalog))
   const compiledDraft = $derived(compiled.draft)
   const report = $derived(analyze(compiledDraft))
-  const checked = $derived(context(compiledDraft))
 
   // FR-AUTO-195 / FR-AUTO-228: keep Formula auto-watched source card live as actions change.
   const displayGraph = $derived.by<FlowGraph>(() => {
@@ -491,6 +473,7 @@
   function selectTraceRun(runId: string): void {
     const run = traces.find((t) => t.run_id === runId)
     if (!run) return
+    selectedNodeId = null
     selectedRunId = run.run_id
     selectedStepIndex = defaultStepIndexForTrace(run)
   }
@@ -498,6 +481,7 @@
   function clearSelectedTrace(): void {
     selectedRunId = null
     selectedStepIndex = null
+    dockOpen = false
   }
 
   $effect(() => {
@@ -506,75 +490,19 @@
     }
   })
 
-  function scrollDockTabIntoView(tab: 'runs' | 'diagnostics'): void {
-    const btn = dockTabsEl?.querySelector<HTMLButtonElement>(
-      `[data-dock-tab="${tab}"]`,
-    )
-    btn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }
-
-  function openRunsDock(selectLatest = false): void {
-    activeDockTab = 'runs'
-    focusedDockTab = 'runs'
-    dockOpen = true
-    if ((selectLatest || selectedRunId === null) && traces.length > 0) {
-      selectTraceRun(traces[0].run_id)
-    }
-    scrollDockTabIntoView('runs')
-  }
-
-  function toggleDockTab(tab: 'runs' | 'diagnostics'): void {
-    focusedDockTab = tab
-    if (dockOpen && activeDockTab === tab) {
-      dockOpen = false
-      return
-    }
-    activeDockTab = tab
-    dockOpen = true
-    if (tab === 'runs' && selectedRunId === null && traces.length > 0) {
-      selectTraceRun(traces[0].run_id)
-    }
-    scrollDockTabIntoView(tab)
+  function toggleRunsDock(): void {
+    dockOpen = !dockOpen
   }
 
   function handleSelectTraceStep(step: TraceStep): void {
     selectedStepIndex = step.index
     if (step.node_id && displayGraph.nodes[step.node_id]) {
-      focusNodeAcrossScopes(step.node_id, { focusCard: false })
+      focusNodeAcrossScopes(step.node_id, {
+        focusCard: false,
+        selectNode: false,
+        centerSmooth: true,
+      })
     }
-  }
-
-  function handleDockTabKeyDown(event: KeyboardEvent): void {
-    if (
-      event.key !== 'ArrowLeft' &&
-      event.key !== 'ArrowRight' &&
-      event.key !== 'Home' &&
-      event.key !== 'End'
-    ) {
-      return
-    }
-    const buttons = dockTabsEl
-      ? [...dockTabsEl.querySelectorAll<HTMLButtonElement>('.flow-dock-tab')]
-      : []
-    if (buttons.length < 2) return
-    const current = buttons.indexOf(event.currentTarget as HTMLButtonElement)
-    if (current < 0) return
-    event.preventDefault()
-    const nextIdx =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? buttons.length - 1
-          : event.key === 'ArrowRight'
-            ? (current + 1) % buttons.length
-            : (current - 1 + buttons.length) % buttons.length
-    const nextBtn = buttons[nextIdx]
-    const nextTab = nextBtn?.dataset.dockTab
-    if (nextTab === 'runs' || nextTab === 'diagnostics') {
-      focusedDockTab = nextTab
-    }
-    nextBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-    nextBtn?.focus()
   }
 
   function handleDockResizePointerDown(event: PointerEvent): void {
@@ -831,8 +759,74 @@
       report.problems,
     ),
   )
+
+  // FR-AUTO-293: Newly added nodes enter a calm draft grace state until their
+  // required inputs are wired or Save is attempted, avoiding instant errors
+  // when selecting a parameterized plugin trigger or placing a new block.
+  let knownNodeIds = untrack(() => new Set(Object.keys(graph.nodes)))
+  let draftNodeIds = $state<Set<string>>(new Set())
+
+  $effect(() => {
+    const currentIds = Object.keys(displayGraph.nodes)
+    const nextKnown = new Set(knownNodeIds)
+    const nextDrafts = new Set(untrack(() => draftNodeIds))
+    let changed = false
+
+    for (const id of currentIds) {
+      if (!nextKnown.has(id)) {
+        nextKnown.add(id)
+        nextDrafts.add(id)
+        changed = true
+      }
+    }
+    for (const id of [...nextDrafts]) {
+      if (!displayGraph.nodes[id]) {
+        nextDrafts.delete(id)
+        changed = true
+      }
+    }
+    knownNodeIds = nextKnown
+    if (changed) draftNodeIds = nextDrafts
+  })
+
+  $effect(() => {
+    if (draftNodeIds.size === 0) return
+    const probs = liveProblems
+    const ruleMap = compiled.ruleNodeMap
+    const fnMap = compiled.functionNodeMap
+    const g = displayGraph
+    untrack(() => {
+      const incompleteNodes = new Set<string>()
+      for (const p of probs) {
+        if (!isIncompleteProblem(p)) continue
+        const tid = p.nodeId ?? resolveProblemNodeId(g, p, ruleMap, fnMap)
+        if (tid) incompleteNodes.add(tid)
+      }
+      let changed = false
+      const nextDrafts = new Set(draftNodeIds)
+      for (const id of [...nextDrafts]) {
+        if (!incompleteNodes.has(id)) {
+          nextDrafts.delete(id)
+          changed = true
+        }
+      }
+      if (changed) draftNodeIds = nextDrafts
+    })
+  })
+
   const displayedProblems = $derived(
-    visibleFlowProblems(liveProblems, { isNew, saveAttempted: triedSave }),
+    visibleFlowProblems(liveProblems, {
+      isNew,
+      saveAttempted: triedSave,
+      draftNodeIds,
+      resolveNodeId: (p) =>
+        resolveProblemNodeId(
+          displayGraph,
+          p,
+          compiled.ruleNodeMap,
+          compiled.functionNodeMap,
+        ),
+    }),
   )
   const mappedProblems = $derived(
     mapProblemsToNodes(
@@ -896,12 +890,6 @@
     }
   })
 
-  const hasAnyTriggerEvent = $derived(
-    Object.values(displayGraph.nodes).some((n) =>
-      n.kind === 'trigger' ? n.events.length > 0 : n.kind === 'formula_source',
-    ),
-  )
-
   const collisionNodeIds = $derived(
     detectCollisionNodeIds(graph, compiled.ruleNodeMap, baseValues),
   )
@@ -917,29 +905,6 @@
   })
 
   const inspectorValues = $derived(pageExpressionValues(selectedLoopBlock))
-
-  const selectedHeaderRule = $derived<ExpressionRule>({ header: true, page, now })
-  const selectedBodyRule = $derived.by<ExpressionRule>(() => {
-    if (!selectedNode) return { on: '', page, now }
-    if (graph.mode === 'formula') return { formula: true, page, now }
-    let triggerIds = upstreamTriggerIds(graph, selectedNode.id)
-    if (triggerIds.length === 0) {
-      const allTriggers = Object.values(graph.nodes).filter(
-        (n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId,
-      )
-      if (allTriggers.length === 1) triggerIds = [allTriggers[0].id]
-    }
-    return {
-      on: compileTriggersToHeaderXml(triggerIds, {
-        graph,
-        visited: new Set(),
-        values: baseValues,
-        catalog,
-      }),
-      page,
-      now,
-    }
-  })
 
   function handleStopFollowing(): void {
     if (following === null) return
@@ -996,10 +961,15 @@
     return JSON.stringify(automationFromRulesDraft(d))
   }
 
-  let baselineSignature = untrack(() =>
-    isRestored ? '' : draftSignature(compiledDraft),
+  let baselineSignature = $state(
+    untrack(() => (isRestored ? '' : draftSignature(compiledDraft))),
   )
   let hasReportedDirty = untrack(() => isRestored)
+
+  const currentSignature = $derived(draftSignature(compiledDraft))
+  const isDirty = $derived(
+    canEdit && (userMutated || isRestored) && currentSignature !== baselineSignature,
+  )
 
   // FR-AUTO-035: emit unsaved changes only after an actual user mutation differs
   // from the clean baseline, and emit `null` when reverted back to baseline.
@@ -1175,8 +1145,43 @@
 
   function handleEditNode(id: string): void {
     pinnedProblem = null
+    if (traceOverlay) {
+      const nodeSteps = traceOverlay.stepsByNodeId.get(id)
+      if (nodeSteps && nodeSteps.length > 0) {
+        selectedStepIndex = nodeSteps[0].index
+      }
+      return
+    }
     selectedNodeId = id
     void tick().then(() => inspectorRef?.focusFirstControl())
+  }
+
+  function handleInspectorUpdateNode(
+    nodeId: string,
+    updater: (node: FlowNode) => FlowNode,
+  ): void {
+    const prev = graph.nodes[nodeId]
+    actions.handleUpdateNode(nodeId, updater)
+    const next = graph.nodes[nodeId]
+    // FR-AUTO-293: entering or switching to a plugin trigger enters the calm
+    // draft grace state so authors can pick a trigger and wire its inputs
+    // before incomplete-argument errors appear.
+    if (prev?.kind === 'trigger' && next?.kind === 'trigger') {
+      const prevEv = prev.events[0]
+      const nextEv = next.events[0]
+      if (
+        nextEv?.kind === 'plugin_trigger' &&
+        (prevEv?.kind !== 'plugin_trigger' ||
+          prevEv.pluginInstallationId !== nextEv.pluginInstallationId ||
+          prevEv.triggerName !== nextEv.triggerName)
+      ) {
+        if (!draftNodeIds.has(nodeId)) {
+          const nextDrafts = new Set(draftNodeIds)
+          nextDrafts.add(nodeId)
+          draftNodeIds = nextDrafts
+        }
+      }
+    }
   }
 
   function handleInspectorClose(): void {
@@ -1195,7 +1200,7 @@
 
   function focusNodeAcrossScopes(
     tid: string,
-    opts?: { focusCard?: boolean },
+    opts?: { focusCard?: boolean; selectNode?: boolean; centerSmooth?: boolean },
   ): void {
     const ancestors = mapAncestorIds(graph, tid)
     const sameScope =
@@ -1205,29 +1210,24 @@
       activeMapStack = ancestors
       syncRouteMapStack(ancestors, true)
     }
-    selectedNodeId = tid
-    void tick().then(() => {
-      if (opts?.focusCard === false) canvasRef?.revealNode(tid)
-      else canvasRef?.focusNode(tid)
-    })
-  }
-
-  function focusProblem(problem: FlowProblem): void {
-    pinnedProblem = problem
-    const tid = resolveProblemNodeId(
-      graph,
-      problem,
-      compiled.ruleNodeMap,
-      compiled.functionNodeMap,
-    )
-    if (tid && graph.nodes[tid]) {
-      focusNodeAcrossScopes(tid)
+    if (opts?.selectNode !== false) {
+      selectedNodeId = tid
     }
+    void tick().then(() => {
+      if (opts?.focusCard === false) {
+        canvasRef?.revealNode(
+          tid,
+          opts.centerSmooth ? { center: true, smooth: true } : undefined,
+        )
+      } else {
+        canvasRef?.focusNode(tid)
+      }
+    })
   }
 
   // FR-AUTO-255, FR-AUTO-265: jump directly to the first affected node (expanding
   // ancestor Map List scopes if needed, opening its inspector, and panning it into view),
-  // or focus Name / open Rhai & Diagnostics when unanchored.
+  // or focus Name / announce when unanchored.
   async function focusFirstIssue(
     problems: readonly FlowProblem[],
     ruleMap: typeof compiled.ruleNodeMap,
@@ -1252,12 +1252,8 @@
     }
     if (problems.length > 0) {
       pinnedProblem = problems[0] ?? null
-      activeDockTab = 'diagnostics'
-      dockOpen = true
-      await tick()
-      diagnosticsBodyEl
-        ?.querySelector<HTMLButtonElement>('.flow-validation-item-btn')
-        ?.focus()
+      const msg = problems[0]?.message
+      if (msg) announceStatus(msg)
     }
   }
 
@@ -1312,6 +1308,7 @@
     )
     if (snapshot.name.trim() !== '' && snapshotProblems.length === 0 && onsave(snapshot)) {
       triedSave = false
+      draftNodeIds = new Set()
       baselineSignature = draftSignature(snapshot)
       userMutated = false
       isRestored = false
@@ -1364,12 +1361,6 @@
   const totalSaveIssues = $derived(
     activeSaveProblems.length + (graph.name.trim() === '' ? 1 : 0),
   )
-  const diagnosticsErrorCount = $derived(
-    displayedProblems.length + (missingNameError ? 1 : 0),
-  )
-  const diagnosticsProblemList = $derived(
-    displayedProblems.length > 0 ? displayedProblems : liveProblems,
-  )
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1393,9 +1384,9 @@
     {/if}
   </h1>
 
-  <!-- Top bar (uniform 28px centered buttons; single Tidy button lives in bottom Canvas Controls island) -->
+  <!-- Top bar (Row 1: right-aligned Back; Row 2: stretching Name + actions; Row 3: Enabled, Parallelism & status pills) -->
   <header class="flow-topbar">
-    <div class="flow-topbar-left">
+    <div class="flow-topbar-back-row">
       <button
         type="button"
         class="settings-back"
@@ -1406,7 +1397,9 @@
         <Icon name="arrow-left" />
         <span>Back</span>
       </button>
+    </div>
 
+    <div class="flow-topbar-primary">
       <div class="flow-name-group">
         <label for={`${uid}-name`} class="visually-hidden">Name</label>
         <input
@@ -1432,190 +1425,151 @@
         {/if}
       </div>
 
-      <label class="automation-check">
-        <input
-          type="checkbox"
-          class="property-boolean"
-          disabled={!canEdit}
-          checked={graph.enabled}
-          onchange={(event) => actions.handleToggleEnabled(event.currentTarget.checked)}
-        />
-        <span>Enabled</span>
-      </label>
+      <div class="flow-topbar-actions">
+        {#if collaborators.length > 0}
+          <div class="flow-presence">
+            <PresenceAvatars
+              users={collaborators}
+              onpick={handlePickCollaborator}
+              picked={collaborators.find((p) => memberKey(p) === following)?.clientId ?? null}
+              pickLabel={(user, isPicked) => {
+                if (isPicked) return `Stop following ${user.name}`
+                const key = memberKey(user)
+                const hasView = remoteViews.some((v) => memberKey(v) === key)
+                return hasView
+                  ? `Follow ${user.name}`
+                  : `${user.name} is viewing this automation`
+              }}
+            />
+          </div>
+        {/if}
 
-      <div class="flow-concurrency-control">
-        <Select
-          id={`${uid}-concurrency`}
-          ariaLabel="Parallelism"
-          disabled={!canEdit}
-          value={normalizeConcurrencyPolicy(graph.concurrency)}
-          options={[
-            { value: 'single', label: 'Limit to 1 at a time' },
-            { value: 'parallel', label: 'Allow parallel' },
-            { value: 'abort_previous', label: 'Abort previous' },
-          ]}
-          onchange={(value) => actions.handleSetConcurrency(value as ConcurrencyPolicy)}
-        />
-      </div>
+        {#if isDirty}
+          <span class="flow-pill flow-pill-unsaved">
+            <span class="flow-unsaved-dot" aria-hidden="true"></span>
+            <span>Unsaved changes</span>
+          </span>
+        {/if}
 
-      {#if graph.mode === 'formula'}
-        <span class="flow-pill flow-pill-formula">
-          <FlowIcon name="formula" size={12} />
-          <span>Formula</span>
-        </span>
-      {/if}
-
-      {#if canEdit && graph.mode === 'formula'}
-        <button
-          type="button"
-          class="secondary small"
-          onclick={actions.handleConvertFormula}
-        >
-          <span>Convert to Triggered Flow</span>
+        <button type="button" class="secondary small" onclick={handleCancel}>
+          <span>{canEdit ? 'Cancel' : 'Back to the list'}</span>
         </button>
-      {/if}
 
-      {#if report.analysis?.runs_offline}
-        <span class="flow-pill flow-pill-offline">
-          <Icon name="check" size={12} />
-          <span>Runs offline</span>
-        </span>
-      {:else if report.analysis?.needs_server}
-        <span class="flow-pill flow-pill-server">
-          <Icon name="clock" size={12} />
-          <span>Runs on server</span>
-        </span>
-      {/if}
-
-      {#if !creating && resolvedTraceSummary.last_run_at !== null}
-        {@const lastRunIso = safeIsoTimestamp(resolvedTraceSummary.last_run_at)}
-        {#if lastRunIso}
-          {@const lastRunRel = formatRunTime(lastRunIso, null, now)}
+        {#if canEdit}
           <button
-            type="button"
-            class="flow-pill flow-pill-lastrun"
-            class:is-error={resolvedTraceSummary.last_run_errored}
-            class:is-ok={!resolvedTraceSummary.last_run_errored &&
-              resolvedTraceSummary.last_status === 'ran'}
-            class:is-skipped={resolvedTraceSummary.last_status === 'skipped'}
-            title={resolvedTraceSummary.last_run_errored
-              ? `Last run failed (${lastRunIso})${resolvedTraceSummary.last_error ? `: ${resolvedTraceSummary.last_error}` : ''} — click to inspect timeline`
-              : `Last run ${lastRunIso} — click to inspect timeline`}
-            onclick={() => openRunsDock(true)}
+            type="submit"
+            class="small flow-save-btn"
+            class:saved={saveFeedback === 'saved'}
+            class:save-error={saveFeedback === 'error'}
+            data-save-state={saveFeedback}
+            aria-label="Save automation"
+            bind:this={saveBtnEl}
+            style:width={saveBtnWidth !== null ? `${saveBtnWidth}px` : undefined}
           >
-            {#if resolvedTraceSummary.last_run_errored}
-              <Icon name="alert-circle" size={12} />
-              <span class="flow-pill-lastrun-text tabular">Failed {lastRunRel}</span>
-            {:else if resolvedTraceSummary.last_status === 'skipped'}
-              <Icon name="clock" size={12} />
-              <span class="flow-pill-lastrun-text tabular">Skipped {lastRunRel}</span>
-            {:else}
-              <Icon name="check" size={12} />
-              <span class="flow-pill-lastrun-text tabular">Ran {lastRunRel}</span>
-            {/if}
+            <span class="flow-save-btn-state" bind:this={saveLabelEl}>
+              {#key saveFeedback}
+                <span class="flow-save-btn-content">
+                  {#if saveFeedback === 'saved'}
+                    <Icon name="check" size={13} />
+                    <span>Saved</span>
+                  {:else if saveFeedback === 'error'}
+                    <Icon name="alert-circle" size={13} />
+                    <span>
+                      {totalSaveIssues === 1 ? 'Fix 1 issue' : `Fix ${totalSaveIssues} issues`}
+                    </span>
+                  {:else}
+                    <span>Save</span>
+                  {/if}
+                </span>
+              {/key}
+            </span>
           </button>
         {/if}
-      {/if}
-
-      {#if !canEdit}
-        <span class="flow-pill flow-pill-readonly">
-          <Icon name="eye" size={12} />
-          <span>Read-only</span>
-        </span>
-      {/if}
+      </div>
     </div>
 
-    <div class="flow-topbar-right">
-      {#if collaborators.length > 0}
-        <div class="flow-presence">
-          <PresenceAvatars
-            users={collaborators}
-            onpick={handlePickCollaborator}
-            picked={collaborators.find((p) => memberKey(p) === following)?.clientId ?? null}
-            pickLabel={(user, isPicked) => {
-              if (isPicked) return `Stop following ${user.name}`
-              const key = memberKey(user)
-              const hasView = remoteViews.some((v) => memberKey(v) === key)
-              return hasView
-                ? `Follow ${user.name}`
-                : `${user.name} is viewing this automation`
-            }}
+    <div class="flow-topbar-secondary">
+      <div class="flow-topbar-meta">
+        <label class="automation-check">
+          <input
+            type="checkbox"
+            class="property-boolean"
+            disabled={!canEdit}
+            checked={graph.enabled}
+            onchange={(event) => actions.handleToggleEnabled(event.currentTarget.checked)}
+          />
+          <span>Enabled</span>
+        </label>
+
+        <div class="flow-concurrency-control">
+          <Select
+            id={`${uid}-concurrency`}
+            ariaLabel="Parallelism"
+            disabled={!canEdit}
+            value={normalizeConcurrencyPolicy(graph.concurrency)}
+            options={[
+              { value: 'single', label: 'Limit to 1 at a time' },
+              { value: 'parallel', label: 'Allow parallel' },
+              { value: 'abort_previous', label: 'Abort previous' },
+            ]}
+            onchange={(value) => actions.handleSetConcurrency(value as ConcurrencyPolicy)}
           />
         </div>
-      {/if}
 
-      {#if canEdit}
-        <div class="flow-topbar-history" role="group" aria-label="History">
-          <button
-            type="button"
-            class="secondary small flow-topbar-icon-btn"
-            aria-label="Undo"
-            title={isMacPlatform ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)'}
-            disabled={!history.canUndo}
-            onclick={history.undo}
-          >
-            <FlowIcon name="undo" size={14} />
-          </button>
-          <button
-            type="button"
-            class="secondary small flow-topbar-icon-btn"
-            aria-label="Redo"
-            title={isMacPlatform ? 'Redo (⌘⇧Z)' : 'Redo (Ctrl+Shift+Z / Ctrl+Y)'}
-            disabled={!history.canRedo}
-            onclick={history.redo}
-          >
-            <FlowIcon name="redo" size={14} />
-          </button>
-        </div>
-      {/if}
-
-      <button
-        type="button"
-        class="secondary small flow-topbar-icon-btn"
-        aria-label={expanded ? 'Exit fullscreen' : 'Fullscreen'}
-        aria-pressed={expanded ? 'true' : 'false'}
-        title={expanded ? 'Exit fullscreen' : 'Fullscreen'}
-        onclick={() => (expanded = !expanded)}
-      >
-        <Icon name={expanded ? 'collapse' : 'expand'} size={13} />
-      </button>
-
-      <button type="button" class="secondary small" onclick={handleCancel}>
-        <span>{canEdit ? 'Cancel' : 'Back to the list'}</span>
-      </button>
-
-      {#if canEdit}
-        <button
-          type="submit"
-          class="small flow-save-btn"
-          class:saved={saveFeedback === 'saved'}
-          class:save-error={saveFeedback === 'error'}
-          data-save-state={saveFeedback}
-          aria-label="Save automation"
-          bind:this={saveBtnEl}
-          style:width={saveBtnWidth !== null ? `${saveBtnWidth}px` : undefined}
-        >
-          <span class="flow-save-btn-state" bind:this={saveLabelEl}>
-            {#key saveFeedback}
-              <span class="flow-save-btn-content">
-                {#if saveFeedback === 'saved'}
-                  <Icon name="check" size={13} />
-                  <span>Saved</span>
-                {:else if saveFeedback === 'error'}
-                  <Icon name="alert-circle" size={13} />
-                  <span>
-                    {totalSaveIssues === 1 ? 'Fix 1 issue' : `Fix ${totalSaveIssues} issues`}
-                  </span>
-                {:else}
-                  <span>Save</span>
-                {/if}
-              </span>
-            {/key}
+        {#if graph.mode === 'formula'}
+          <span class="flow-pill flow-pill-formula">
+            <FlowIcon name="formula" size={12} />
+            <span>Formula</span>
           </span>
-        </button>
-      {/if}
+        {/if}
+
+        {#if canEdit && graph.mode === 'formula'}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={actions.handleConvertFormula}
+          >
+            <span>Convert to Triggered Flow</span>
+          </button>
+        {/if}
+
+        {#if report.analysis?.runs_offline}
+          <span
+            class="flow-pill flow-pill-offline"
+            title="Runs locally on your device, even while offline."
+          >
+            <Icon name="check" size={12} />
+            <span>Offline</span>
+          </span>
+        {:else if report.analysis?.needs_server}
+          <span class="flow-pill flow-pill-server">
+            <Icon name="clock" size={12} />
+            <span>Runs on server</span>
+          </span>
+        {/if}
+
+        {#if !canEdit}
+          <span class="flow-pill flow-pill-readonly">
+            <Icon name="eye" size={12} />
+            <span>Read-only</span>
+          </span>
+        {/if}
+      </div>
     </div>
   </header>
+
+  {#if triedSave && mappedProblems.global.length > 0}
+    <div class="flow-validation-banner flow-global-issues" role="status">
+      <ul class="flow-validation-list">
+        {#each mappedProblems.global as problem (problem.message)}
+          <li class="flow-global-issue-item">
+            <Icon name="alert-circle" size={13} />
+            <span>{problem.message}</span>
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
 
   <!-- Main Workspace: Full-bleed Canvas + Docked / Slide-Over Inspector -->
   <div class="flow-workspace">
@@ -1634,6 +1588,11 @@
       {selectedNodeId}
       mapStack={activeMapStack}
       {canEdit}
+      {expanded}
+      ontoggleexpanded={() => (expanded = !expanded)}
+      canUndo={history.canUndo}
+      canRedo={history.canRedo}
+      {isMacPlatform}
       {remotePointers}
       {remoteSelections}
       {remoteViews}
@@ -1642,14 +1601,17 @@
       {traceFocusedNodeId}
       onselect={(id) => {
         pinnedProblem = null
-        selectedNodeId = id
-        if (id && traceOverlay) {
-          const nodeSteps = traceOverlay.stepsByNodeId.get(id)
-          if (nodeSteps && nodeSteps.length > 0) {
-            selectedStepIndex = nodeSteps[0].index
-            if (dockOpen) activeDockTab = 'runs'
+        if (traceOverlay) {
+          selectedNodeId = null
+          if (id) {
+            const nodeSteps = traceOverlay.stepsByNodeId.get(id)
+            if (nodeSteps && nodeSteps.length > 0) {
+              selectedStepIndex = nodeSteps[0].index
+            }
           }
+          return
         }
+        selectedNodeId = id
       }}
       oneditnode={handleEditNode}
       onopenmap={openMapScope}
@@ -1669,6 +1631,8 @@
       onmovenodeend={actions.handleMoveNodeEnd}
       onrenameport={actions.handleRenamePort}
       ontidy={actions.handleTidy}
+      onundo={history.undo}
+      onredo={history.redo}
       onpointer={handleCanvasPointer}
       onview={(view) => publishFlowView(automationId, view, activeScopeId)}
       onstopfollow={handleStopFollowing}
@@ -1676,19 +1640,15 @@
 
     <FlowInspector
       bind:this={inspectorRef}
-      node={selectedNode}
+      node={traceOverlay ? null : selectedNode}
       graph={displayGraph}
       values={inspectorValues}
       {catalog}
-      env={checked.env}
-      labels={checked.labels}
-      headerRule={selectedHeaderRule}
-      bodyRule={selectedBodyRule}
       problems={selectedNode ? (mappedProblems.byNode[selectedNode.id] ?? []) : []}
       onhoverproblem={(p) => (hoveredProblem = p)}
       {canEdit}
       {preview}
-      onupdate={actions.handleUpdateNode}
+      onupdate={handleInspectorUpdateNode}
       onremove={actions.handleRemoveNode}
       onmoveaction={actions.handleMoveAction}
       onrebindvalue={actions.handleRebindValueSource}
@@ -1701,7 +1661,6 @@
       onrequestvalue={handleRequestValueForPort}
       ondisconnectedge={actions.handleDisconnectEdge}
       onaddconditiontogate={actions.handleAddConditionToGate}
-      onaddsharedtrigger={actions.handleAddSharedTrigger}
       onsplittrigger={actions.handleSplitTrigger}
       onselectnode={(id) => focusNodeAcrossScopes(id)}
       onconvertformula={graph.mode === 'formula' ? actions.handleConvertFormula : undefined}
@@ -1710,8 +1669,8 @@
     />
   </div>
 
-  <!-- Collapsible, Resizable Bottom Dock: Runs & Timeline + Rhai & Diagnostics (DR-0096, FR-AUTO-008, FR-AUTO-230, FR-AUTO-291) -->
-  <div class="flow-bottom-dock flow-diagnostics-drawer flow-drawer">
+  <!-- Collapsible, Resizable Bottom Dock: Runs & Timeline (DR-0096, FR-AUTO-291) -->
+  <div class="flow-bottom-dock flow-drawer" class:expanded={dockOpen}>
     {#if dockOpen}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1730,110 +1689,56 @@
     {/if}
 
     <div class="flow-dock-header">
-      <div
-        class="flow-dock-tabs"
-        role="group"
-        aria-label="Bottom panels"
-        bind:this={dockTabsEl}
-      >
+      <div class="flow-dock-tabs">
         <button
           type="button"
           class="flow-dock-tab"
+          class:has-exit={Boolean(selectedTrace)}
           data-dock-tab="runs"
-          aria-expanded={dockOpen && activeDockTab === 'runs' ? 'true' : 'false'}
-          tabindex={focusedDockTab === 'runs' ? 0 : -1}
-          onfocus={() => {
-            focusedDockTab = 'runs'
-          }}
-          onclick={() => toggleDockTab('runs')}
-          onkeydown={handleDockTabKeyDown}
+          aria-expanded={dockOpen ? 'true' : 'false'}
+          aria-controls={`${uid}-runs-body`}
+          onclick={toggleRunsDock}
         >
-          <Icon name="clock" size={13} />
-          <span>Runs &amp; Timeline</span>
-          {#if resolvedTraceSummary.last_run_errored}
-            <span class="flow-status-badge error">
-              <Icon name="alert-circle" size={10} />
-              <span>Failed</span>
-            </span>
-          {/if}
-          {#if traces.length > 0}
-            <Chip size="sm" tabular>{traces.length}</Chip>
-          {/if}
-        </button>
-
-        <button
-          type="button"
-          class="flow-dock-tab"
-          data-dock-tab="diagnostics"
-          aria-expanded={dockOpen && activeDockTab === 'diagnostics' ? 'true' : 'false'}
-          tabindex={focusedDockTab === 'diagnostics' ? 0 : -1}
-          onfocus={() => {
-            focusedDockTab = 'diagnostics'
-          }}
-          onclick={() => toggleDockTab('diagnostics')}
-          onkeydown={handleDockTabKeyDown}
-        >
-          <FlowIcon name="code" size={13} />
-          <span>Rhai &amp; Diagnostics</span>
-          {#if diagnosticsErrorCount > 0}
-            <span class="flow-status-badge error">
-              <Icon name="alert-circle" size={11} />
-              <span>
-                {diagnosticsErrorCount === 1
-                  ? '1 issue'
-                  : `${diagnosticsErrorCount} issues`}
+          <span class="flow-dock-tab-label">
+            <Icon name="clock" size={13} />
+            <span>Runs &amp; Timeline</span>
+            {#if resolvedTraceSummary.last_run_errored}
+              <span class="flow-status-badge error">
+                <Icon name="alert-circle" size={10} />
+                <span>Failed</span>
               </span>
-            </span>
-          {:else if liveProblems.length > 0}
-            <span class="flow-status-badge neutral">
-              <span>{hasAnyTriggerEvent ? 'Draft in progress' : 'Pick a trigger to start'}</span>
-            </span>
-          {:else}
-            <span class="flow-status-badge valid flow-dock-valid-badge">
-              <Icon name="check" size={11} />
-              <span>Valid</span>
-            </span>
-          {/if}
+            {/if}
+            {#if traces.length > 0}
+              <Chip size="sm" tabular>{traces.length}</Chip>
+            {/if}
+          </span>
+          <Icon name="chevron-down" size={12} class="flow-dock-chevron" />
         </button>
       </div>
 
-      <div class="flow-dock-header-actions">
-        {#if selectedTrace}
+      {#if selectedTrace}
+        <div class="flow-dock-header-actions">
           <button
             type="button"
             class="flow-dock-exit-btn"
-            title="Clear execution path overlay"
+            title="Exit trace and minimize panel"
             onclick={clearSelectedTrace}
           >
             <Icon name="close" size={11} />
             <span>Exit trace</span>
           </button>
-        {/if}
-        <button
-          type="button"
-          class="flow-dock-collapse-btn"
-          aria-expanded={dockOpen ? 'true' : 'false'}
-          aria-label={dockOpen ? 'Collapse bottom panel' : 'Expand bottom panel'}
-          title={dockOpen ? 'Collapse bottom panel' : 'Expand bottom panel'}
-          onclick={() => {
-            if (dockOpen) {
-              dockOpen = false
-            } else {
-              dockOpen = true
-              if (activeDockTab === 'runs' && selectedRunId === null && traces.length > 0) {
-                selectTraceRun(traces[0].run_id)
-              }
-            }
-          }}
-        >
-          <Icon name={dockOpen ? 'chevron-down' : 'chevron-right'} size={12} />
-        </button>
-      </div>
+        </div>
+      {/if}
     </div>
 
-    {#if dockOpen}
-      <div class="flow-dock-body" style:height={`${dockHeight}px`}>
-        {#if activeDockTab === 'runs'}
+    <div
+      class="flow-dock-collapse"
+      class:expanded={dockOpen}
+      aria-hidden={dockOpen ? undefined : 'true'}
+      inert={!dockOpen}
+    >
+      <div class="flow-dock-collapse-inner">
+        <div class="flow-dock-body" style:height={`${dockHeight}px`}>
           <FlowTracePanel
             id={`${uid}-runs-body`}
             {traces}
@@ -1841,69 +1746,15 @@
             {selectedStepIndex}
             overlay={traceOverlay}
             {graphNodeIds}
+            {graph}
+            values={baseValues}
+            {catalog}
             {now}
             onselectrun={selectTraceRun}
             onselectstep={handleSelectTraceStep}
           />
-        {:else}
-          <div
-            id={`${uid}-diagnostics-body`}
-            class="flow-diagnostics-body"
-            bind:this={diagnosticsBodyEl}
-          >
-            <div>
-              <div class="flow-inspector-label" style="margin-bottom: 6px;">Generated Rhai</div>
-              <pre class="flow-rhai-code"><code>{report.listing ?? '// No compiled listing yet'}</code></pre>
-            </div>
-            <div>
-              <div class="flow-inspector-label" style="margin-bottom: 6px;">
-                {diagnosticsErrorCount > 0
-                  ? `Diagnostics (${diagnosticsErrorCount})`
-                  : liveProblems.length > 0
-                    ? `Draft items remaining (${liveProblems.length})`
-                    : 'Diagnostics (0)'}
-              </div>
-              {#if diagnosticsErrorCount === 0 && liveProblems.length === 0}
-                <p class="muted small" style="margin: 0;">No validation problems.</p>
-              {:else}
-                <ul class="flow-validation-list">
-                  {#if missingNameError}
-                    <li>
-                      <button
-                        type="button"
-                        class="flow-validation-item-btn"
-                        onclick={() => nameInput?.focus()}
-                      >
-                        Name: give it a name
-                      </button>
-                    </li>
-                  {/if}
-                  {#each diagnosticsProblemList as problem, idx (idx)}
-                    <li>
-                      <button
-                        type="button"
-                        class="flow-validation-item-btn"
-                        class:active={hoveredProblem === problem || pinnedProblem === problem}
-                        onpointerenter={() => (hoveredProblem = problem)}
-                        onpointerleave={() => {
-                          if (hoveredProblem === problem) hoveredProblem = null
-                        }}
-                        onfocus={() => (hoveredProblem = problem)}
-                        onblur={() => {
-                          if (hoveredProblem === problem) hoveredProblem = null
-                        }}
-                        onclick={() => focusProblem(problem)}
-                      >
-                        {partLabel(problem)}: {problem.message}
-                      </button>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
-            </div>
-          </div>
-        {/if}
+        </div>
       </div>
-    {/if}
+    </div>
   </div>
 </form>

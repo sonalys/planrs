@@ -94,6 +94,10 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   installation id does not exist), reflect the active screen in the topbar
   breadcrumb trail and browser tab title (`FR-NAV-004`), and wire the single
   top-right Settings Back button to return to the parent view.
+- **FR-NAV-014** Breadcrumb segment text in both the topbar breadcrumb trail and
+  nested automation flow breadcrumbs shall render in the primary text color
+  (`var(--text)`) rather than muted grey, keeping only the structural separators
+  visually muted.
 
 ## Focus and the URL
 
@@ -229,3 +233,6 @@ it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
   `SettingsPage.test.ts` and `PluginsTab.test.ts` verify deep-path install and
   update navigation, single top-right Back handling, and canonical fallback for
   unavailable targets.
+- `FR-NAV-014` — `Breadcrumb.test.ts` and running-app verification confirm
+  breadcrumb links, folders, and leaf segments inherit primary text color
+  (`var(--text)`) while separators stay muted (`var(--muted)`).
