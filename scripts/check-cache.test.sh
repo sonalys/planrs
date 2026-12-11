@@ -48,7 +48,7 @@ mkdir -p "$main_wt/scripts" "$main_wt/docs/specs" \
   "$main_wt/crates/planrs-api/tests" "$main_wt/crates/planrs-plugins/src" \
   "$main_wt/crates/planrs-wasm/src" \
   "$main_wt/plugins/index" "$main_wt/plugins/published" \
-  "$main_wt/web/src/lib/api" "$main_wt/web/src/test" "$main_wt/fixtures/rich-text/v1"
+  "$main_wt/web/src/lib/api" "$main_wt/web/src/test" "$main_wt/web/scripts" "$main_wt/fixtures/rich-text/v1"
 cp "$repo_root/scripts/check-cache.sh" \
   "$repo_root/scripts/worktree-target.sh" \
   "$main_wt/scripts/"
@@ -74,6 +74,7 @@ printf '# Published Plugins\n' >"$main_wt/plugins/published/README.md"
 printf '{"name":"web"}\n' >"$main_wt/web/package.json"
 printf 'lock\n' >"$main_wt/web/bun.lock"
 printf 'export const a = 1\n' >"$main_wt/web/src/app.ts"
+printf 'export const c = 1\n' >"$main_wt/web/scripts/devSessionCookie.ts"
 printf 'export const WIRE_VERSION = 1\n' >"$main_wt/web/src/lib/api/wire.ts"
 printf 'export const codec = 1\n' >"$main_wt/web/src/test/wireCodec.ts"
 printf 'Status: accepted\n' >"$main_wt/web/src/app.spec.md"
@@ -225,6 +226,20 @@ assert_eq ".agents/hooks.json edit affects only script-test" \
   "$(bash "$wt/scripts/check-cache.sh" affected --base main)" \
   "script-test"
 rm -rf "$wt/.agents"
+
+# 8c. Editing web/scripts/devSessionCookie.ts invalidates web-build and triggers script-test.
+k_build_before=$(bash "$wt/scripts/check-cache.sh" key web-build)
+k_script_before=$(bash "$wt/scripts/check-cache.sh" key script-test)
+printf '\nexport const d = 2\n' >>"$wt/web/scripts/devSessionCookie.ts"
+assert_neq "editing devSessionCookie.ts invalidates web-build key" \
+  "$(bash "$wt/scripts/check-cache.sh" key web-build)" "$k_build_before"
+assert_neq "editing devSessionCookie.ts invalidates script-test key" \
+  "$(bash "$wt/scripts/check-cache.sh" key script-test)" "$k_script_before"
+assert_contains "editing devSessionCookie.ts affects script-test" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main)" "script-test"
+assert_contains "editing devSessionCookie.ts affects web-build" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main)" "web-build"
+git -C "$wt" checkout -- web/scripts/devSessionCookie.ts
 
 # 9. PG env var changes test cache key (non-PG pass never satisfies PG run).
 k_nopg=$(PLANRS_TEST_DATABASE_URL="" AUTHZ_POSTGRES_URL="" bash "$wt/scripts/check-cache.sh" key test)

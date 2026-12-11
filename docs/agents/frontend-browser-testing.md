@@ -57,37 +57,48 @@ config afterwards; `git status` must stay clean.
 To look at the running app (screenshot, browser check, or API call), do not
 check ports, processes, containers, or `/tmp/opencode/deployments` first and do
 not read the scripts: `agent-env.sh up` reuses this checkout's preview when one
-is already running, picks free ports and a loopback host, builds server + WASM,
-signs in, and seeds demo content (use `up --empty` to skip demo seeding). A
-read-only look needs no worktree of its own.
+is already running, allocates the lowest free web port from `5173` on
+`localhost` (with per-port session cookie isolation in Vite's dev proxy), builds
+server + WASM, signs in, and seeds demo content (use `up --empty` to skip demo
+seeding). A read-only look needs no worktree of its own.
 
-1. Start the preview daemon from the checkout/worktree root (background /
-   daemon mode, no timeout):
+From the main checkout root, pass `--worktree <slug>` instead of chaining
+`cd .worktrees/<slug> && ...` and invoke `./scripts/agent-env.sh` directly so
+auto-approval prefix matching generalizes across worktrees:
+
+1. Start the preview daemon (background / daemon mode, no timeout; requires
+   Docker and host port binding):
    ```sh
-   bash scripts/agent-env.sh up
+   ./scripts/agent-env.sh up --worktree <slug>   # omit --worktree in the main checkout
    ```
-2. Wait until ready and get the URL, credentials, and page target:
+2. Wait until ready and get the URL, credentials, and page target (sandbox-safe:
+   detects supervisor liveness via `flock` and resolves seeded pages offline
+   from `/tmp/opencode/deployments/<name>.pages.json` without network access):
    ```sh
-   bash scripts/agent-env.sh wait --page "Feature tour"   # omit --page for welcome page
+   ./scripts/agent-env.sh wait --worktree <slug> --page "Feature tour"   # omit --page for welcome page
    ```
-   Prints `ready <url>`, `env: <file>`, `username: <name>`,
+   Prints `ready http://localhost:<port>/`, `env: <file>`, `username: <name>`,
    `password: <password>`, `containers: <names>`, `pids: ...`, and
    `page: <target-url>`.
 3. Open or inspect the preview:
    - **Interactive inspection (`browser` subagent):** delegate `page: <target-url>`
      (or `ready <url>`) and the printed `username`/`password` to the `browser`
-     subagent.
+     subagent. Allowing `localhost` (or `localhost:5173` / `localhost:5174`) in
+     Antigravity **Settings > Browser > Browser Actuation Rules** avoids
+     repeated browser access prompts across worktrees.
    - **Headless screenshot (fast non-interactive check):** run
-     `bash scripts/agent-env.sh shot --page "Feature tour"` (optional `--full`,
-     `--width`, `--height`, `--out FILE`) and inspect the printed PNG path with
-     `read_file`. Do not write ad-hoc Playwright scripts for screenshots.
+     `./scripts/agent-env.sh shot --worktree <slug> --page "Feature tour"`
+     (optional `--full`, `--width`, `--height`, `--out FILE`) and inspect the
+     printed PNG path with `read_file`. Do not write ad-hoc Playwright scripts
+     for screenshots.
 
-`bash scripts/agent-env.sh blocks --page "Feature tour"` prints stored blocks
-(e.g. `blocks: text×10, checklist, view(canvas)`) without a browser. Both `shot`
-and `blocks` append a compact 1-line `telemetry:` footer summarizing traces,
-SQL counts, and any backend/browser errors emitted during the check (DR-0088).
-For deeper inspection, run `bash scripts/agent-env.sh mark` before an action
-and `bash scripts/agent-env.sh inspect [digest|errors|sql|http|auth|ws|crdt|frontend|trace <prefix>] --since <mark>`
+`./scripts/agent-env.sh blocks --worktree <slug> --page "Feature tour"` prints
+stored blocks (e.g. `blocks: text×10, checklist, view(canvas)`) without a
+browser. Both `shot` and `blocks` append a compact 1-line `telemetry:` footer
+summarizing traces, SQL counts, and any backend/browser errors emitted during
+the check (DR-0088). For deeper inspection, run
+`./scripts/agent-env.sh mark --worktree <slug>` before an action and
+`./scripts/agent-env.sh inspect [digest|errors|sql|http|auth|ws|crdt|frontend|trace <prefix>] --worktree <slug> --since <mark>`
 afterward (see [`workspace-workflow.md`](workspace-workflow.md#token-efficient-telemetry-queries-dr-0088));
 pass `--otlp-forward <url>` to `up` if you also want to tee OTLP to a local UI
 (such as Grafana `otel-lgtm` or Aspire Dashboard). For API checks, reuse the
@@ -98,10 +109,10 @@ Leave the daemon running when finished so the user can inspect or stop it. If
 the `up` task stops while you are working (e.g. user closed it and the preview
 no longer answers), do **not** restart `up` on your own — tell the user the
 preview is down and continue work that needs no preview. Run
-`bash scripts/agent-env.sh down` only when asked or before removing a worktree
-after merge (a preview cannot outlive its checkout). `up --fresh` discards a
-stale container; `up --rebuild` forces WASM rebuild. Never start the backend, Vite, or Postgres
-by hand when `agent-env.sh` works.
+`./scripts/agent-env.sh down --worktree <slug>` only when asked or before
+removing a worktree after merge (a preview cannot outlive its checkout).
+`up --fresh` discards a stale container; `up --rebuild` forces WASM rebuild.
+Never start the backend, Vite, or Postgres by hand when `agent-env.sh` works.
 
 Page blocks in the DOM are `section.page-block` elements carrying their id in
 `data-page-section` and a type class (`text-block`, `checklist-block`,
@@ -168,26 +179,23 @@ These are the steps `scripts/agent-env.sh` automates.
    Vitest run (`bun run test`, `bun run test:browser`) builds it first when
    it is missing or older than the Rust sources.
 
-5. **Vite on a session host and port.** Browsers keep cookies per host, not
-   per port, and every session's browser tabs share one cookie jar. Two
-   previews on `127.0.0.1` therefore share the session cookie: signing in or
-   out of one signs the other in or out. Give the preview a loopback address
-   of its own (Linux routes all of `127.0.0.0/8` to loopback, and browsers
-   treat it as a secure origin), derived from the same slug as the ports:
+5. **Vite on `localhost` with per-port cookie isolation.** Browsers keep cookies
+   per host, not per port, so two previews on `localhost` would share the
+   default `session` cookie unless isolated. Pass `PLANRS_DEV_SESSION_COOKIE`
+   (and `PLANRS_DEV_PREVIEW_ID` to shed stale storage on recycled ports) so
+   Vite's dev proxy rewrites the session cookie per port:
 
    ```sh
-   WEB_HOST=127.0.$((slug / 256)).$((slug % 256 + 2))   # never 127.0.0.1
    PLANRS_API_TARGET=http://127.0.0.1:<backend-port> \
-   bun run --cwd web dev --host "$WEB_HOST" --port <port> --strictPort
+   PLANRS_DEV_SESSION_COOKIE=planrs_session_<port> \
+   PLANRS_DEV_PREVIEW_ID=<worktree>-$(date +%s) \
+   bun run --cwd web dev --host localhost --port <port> --strictPort
    ```
 
-   Only the address the browser opens needs to differ; the backend may stay
-   on `127.0.0.1`, since Vite proxies `/api` to it.
-
-   Record `WEB_HOST`, the PID, and the log path under
-   `/tmp/opencode/deployments/`. Open `http://$WEB_HOST:<port>/`, and use that
-   same host, not `127.0.0.1` or `localhost`, for the app and Playwright so the
-   session cookie matches.
+   Record `WEB_HOST=localhost`, `SESSION_COOKIE`, the PID, and the log path
+   under `/tmp/opencode/deployments/`. Open `http://localhost:<port>/` and pass
+   the same port everywhere (and `PLANRS_DEV_SESSION_COOKIE` when injecting
+   cookies via Playwright).
 
 6. **First visitor creates the admin.** The setup screen calls `POST /api/setup`;
    the workspace starts empty. To get the demo pages, click **Add demo content**
@@ -420,8 +428,8 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
 | Symptom | Cause / fix |
 | --- | --- |
 | `input[type="text"]` waits forever | Username input has no `type` attribute; use `input[autocomplete="username"]` |
-| Login works once, second navigation fails | Cookie/host mismatch; use the session's own `WEB_HOST` everywhere and wait for the form |
-| Signed out for no reason, or signed in as someone else | Another session's preview shares your host; move yours to its own `WEB_HOST` (step 5 of "Manual reference") |
+| Login works once, second navigation fails | Cookie/host mismatch; use the preview's exact `http://localhost:<port>/` origin and its `SESSION_COOKIE` everywhere |
+| Signed out for no reason, or signed in as someone else | Another preview on `localhost` shares the default `session` cookie; run through `agent-env.sh` or set `PLANRS_DEV_SESSION_COOKIE=planrs_session_<port>` |
 | Click test passes but users see a jump | `click()` releases before measuring; hold the mouse button |
 | Drag selects a whole widget instead of text | Synthetic events or a path that never crosses an editor boundary; use real mouse moves in steps |
 | Toolbar looks below the selection | Check the centered editor's toolbar, not every `.rich-text-toolbar`; filter `parentElement === document.body` |

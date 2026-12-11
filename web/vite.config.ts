@@ -6,6 +6,14 @@ import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig, type Plugin } from 'vite'
 import {
+  buildPreviewStorageResetScript,
+  previewResetSetCookies,
+  resolveDevPreviewId,
+  resolveDevSessionCookieName,
+  rewriteRequestCookieHeader,
+  rewriteSetCookieHeaders,
+} from './scripts/devSessionCookie.ts'
+import {
   buildOfflineAssetManifest,
   isPrecompressibleAsset,
   stampServiceWorkerVersion,
@@ -174,8 +182,7 @@ function agentOtelProxy(otelUrl: string): Plugin {
           void fetch(`${targetBase}${subPath}`, {
             method: 'POST',
             headers: {
-              'content-type':
-                req.headers['content-type'] ?? 'application/json',
+              'content-type': req.headers['content-type'] ?? 'application/json',
             },
             body: new Uint8Array(body),
           }).catch(() => {
@@ -190,6 +197,102 @@ function agentOtelProxy(otelUrl: string): Plugin {
   }
 }
 
+/**
+ * Dev-only cookie and storage isolation for `scripts/agent-env.sh` previews on
+ * `http://localhost:<port>/`. Rewrites the preview's per-port session cookie
+ * name into Axum's `session` cookie on `/api` HTTP + WebSocket requests, and
+ * sheds stale cookies/storage when a port is recycled by a new preview.
+ */
+function agentPreviewIsolation(
+  sessionCookieName: string | null,
+  previewId: string | null,
+): Plugin {
+  return {
+    name: 'planrs-agent-preview-isolation',
+    apply: 'serve',
+    configureServer(server) {
+      const rewriteIncoming = (headers: Record<string, unknown>): void => {
+        if (!sessionCookieName) return
+        const raw = headers.cookie
+        const normalized =
+          typeof raw === 'string' || Array.isArray(raw)
+            ? (raw as string | string[])
+            : undefined
+        const rewritten = rewriteRequestCookieHeader(
+          normalized,
+          sessionCookieName,
+        )
+        if (rewritten) {
+          headers.cookie = rewritten
+        } else {
+          delete headers.cookie
+        }
+      }
+
+      if (sessionCookieName) {
+        // Pre-middleware runs before Vite's proxyMiddleware so http-proxy sees
+        // the rewritten Cookie header directly on both HTTP and WS upgrades.
+        server.middlewares.use('/api', (req, _res, next) => {
+          rewriteIncoming(req.headers)
+          next()
+        })
+        server.httpServer?.prependListener('upgrade', (req) => {
+          const url = req.url ?? ''
+          if (
+            url === '/api' ||
+            url.startsWith('/api/') ||
+            url.startsWith('/api?')
+          ) {
+            rewriteIncoming(req.headers)
+          }
+        })
+      }
+
+      if (!sessionCookieName || !previewId) return
+
+      // Post-hook runs after Vite's HMR ping and HTML fallback middlewares
+      // (which rewrite `/`, `/index.html`, and SPA routes to `/index.html`)
+      // and right before `indexHtmlMiddleware` serves the document.
+      return () => {
+        server.middlewares.use((req, res, next) => {
+          const pathname = (req.url ?? '').split('?')[0]
+          if (req.method === 'GET' && pathname === '/index.html') {
+            const cookies = previewResetSetCookies(
+              req.headers.cookie,
+              sessionCookieName,
+              previewId,
+            )
+            if (cookies.length > 0) {
+              const existing = res.getHeader('Set-Cookie')
+              const merged =
+                existing === undefined
+                  ? cookies
+                  : Array.isArray(existing)
+                    ? [...existing.map(String), ...cookies]
+                    : [String(existing), ...cookies]
+              res.setHeader('Set-Cookie', merged)
+            }
+          }
+          next()
+        })
+      }
+    },
+    transformIndexHtml(html) {
+      if (!previewId) return html
+      return {
+        html,
+        tags: [
+          {
+            tag: 'script',
+            injectTo: 'head-prepend',
+            children: buildPreviewStorageResetScript(previewId),
+          },
+        ],
+      }
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ command }) => {
   const buildVersion =
@@ -199,6 +302,14 @@ export default defineConfig(({ command }) => {
       : ''
   const agentOtelUrl =
     command === 'serve' ? (process.env.PLANRS_AGENT_OTEL_URL?.trim() ?? '') : ''
+  const devSessionCookie =
+    command === 'serve'
+      ? resolveDevSessionCookieName(process.env.PLANRS_DEV_SESSION_COOKIE)
+      : null
+  const devPreviewId =
+    command === 'serve'
+      ? resolveDevPreviewId(process.env.PLANRS_DEV_PREVIEW_ID)
+      : null
 
   return {
     define: {
@@ -210,6 +321,7 @@ export default defineConfig(({ command }) => {
       offlineAssetManifest(buildVersion),
       precompressAssets(),
       agentOtelProxy(agentOtelUrl),
+      agentPreviewIsolation(devSessionCookie, devPreviewId),
     ],
     resolve: {
       alias: {
@@ -282,6 +394,24 @@ export default defineConfig(({ command }) => {
         '/api': {
           target: process.env.PLANRS_API_TARGET ?? 'http://127.0.0.1:3000',
           ws: true,
+          ...(devSessionCookie
+            ? {
+                configure(proxy) {
+                  proxy.on('proxyRes', (proxyRes) => {
+                    const rewritten = rewriteSetCookieHeaders(
+                      proxyRes.headers['set-cookie'],
+                      devSessionCookie,
+                      devPreviewId,
+                    )
+                    if (rewritten !== undefined) {
+                      proxyRes.headers['set-cookie'] = Array.isArray(rewritten)
+                        ? rewritten
+                        : [rewritten]
+                    }
+                  })
+                },
+              }
+            : {}),
         },
       },
     },

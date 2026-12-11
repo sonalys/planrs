@@ -1,34 +1,45 @@
 #!/usr/bin/env bash
 # A signed-in preview of this checkout in three calls: a Postgres container
-# of its own, this checkout's server binary and WASM core, Vite on a
-# loopback address of its own, an administrator, and the demo content. It
-# automates "Run the real app" in docs/agents/frontend-browser-testing.md.
+# of its own, this checkout's server binary and WASM core, Vite on
+# `http://localhost:<port>/` with a per-port dev session cookie, an
+# administrator, and the demo content. It automates "Run the real app" in
+# docs/agents/frontend-browser-testing.md.
 #
-#   scripts/agent-env.sh up [--empty] [--fresh] [--rebuild] [--otlp-forward URL]
-#   scripts/agent-env.sh wait [--page TITLE] [--timeout SECONDS]
-#   scripts/agent-env.sh shot [--page TITLE] [--out FILE] [--width N]
-#                             [--height N] [--full]
-#   scripts/agent-env.sh blocks [--page TITLE]
-#   scripts/agent-env.sh mark
-#   scripts/agent-env.sh inspect [digest|errors|http|sql|auth|ws|crdt|cache|
+#   scripts/agent-env.sh up [--worktree SLUG|PATH] [--empty] [--fresh]
+#                           [--rebuild] [--otlp-forward URL]
+#   scripts/agent-env.sh wait [--worktree SLUG|PATH] [--page TITLE]
+#                             [--timeout SECONDS]
+#   scripts/agent-env.sh shot [--worktree SLUG|PATH] [--page TITLE]
+#                             [--out FILE] [--width N] [--height N] [--full]
+#   scripts/agent-env.sh blocks [--worktree SLUG|PATH] [--page TITLE]
+#   scripts/agent-env.sh mark [--worktree SLUG|PATH]
+#   scripts/agent-env.sh inspect [--worktree SLUG|PATH]
+#                                [digest|errors|http|sql|auth|ws|crdt|cache|
 #                                 automation|plugins|audit|frontend|traces|
 #                                 logs|metrics|trace ID|span ID|
 #                                 baseline save NAME|diff NAME|query SQL] [flags]
-#   scripts/agent-env.sh run -- <command...>
-#   scripts/agent-env.sh status
-#   scripts/agent-env.sh down
+#   scripts/agent-env.sh run [--worktree SLUG|PATH] -- <command...>
+#   scripts/agent-env.sh status [--worktree SLUG|PATH]
+#   scripts/agent-env.sh down [--worktree SLUG|PATH]
+#
+# `--worktree SLUG|PATH` targets a linked worktree (e.g. `.worktrees/<slug>`)
+# directly from the main checkout root without `cd ... &&`, keeping command
+# prefixes stable for auto-approval. `wait` and `status` use a shared `flock`
+# lockfile and cached page map under `/tmp/opencode/deployments` so they work
+# inside PID- and network-isolated terminal sandboxes.
 #
 # 1. `up` is a foreground supervisor, safe to run at any time without
-#    checking anything first. Launch it as a daemon (`IsDaemon: true`) at the
-#    checkout root so it stays running as a background task the user can stop.
-#    It builds and starts everything on free ports, signs in
-#    (creating the administrator on a fresh database), and adds the demo
-#    content unless `--empty`. It prints `ready <url>`, `env: <file>`,
-#    `username: <name>`, `password: <password>`, `containers: <names>`,
-#    `pids: supervisor <pid>, backend <pid> (<addr>), vite <pid> (<addr>),
-#    reaper <pid>`, and how to stop it, or `failed: <step>` and the end of
-#    that step's log. When a preview of this checkout is already running,
-#    it starts nothing and prints what `wait` prints.
+#    checking anything first. Launch it as a daemon (`IsDaemon: true`) so it
+#    stays running as a background task the user can stop. It builds and
+#    starts everything on free ports (allocating the lowest free web port from
+#    5173 on `localhost` with per-port cookie isolation), signs in (creating
+#    the administrator on a fresh database), and adds the demo content unless
+#    `--empty`. It prints `ready <url>`, `env: <file>`, `username: <name>`,
+#    `password: <password>`, `containers: <names>`, `pids: supervisor <pid>,
+#    backend <pid> (<addr>), vite <pid> (<addr>), reaper <pid>`, and how to
+#    stop it, or `failed: <step>` and the end of that step's log. When a
+#    preview of this checkout is already running, it starts nothing and prints
+#    what `wait` prints.
 # 2. `wait` blocks until the preview is ready and prints the same `ready`,
 #    `env`, `username`, `password`, `containers`, and `pids` lines, then
 #    `page: <url>`, the target URL for the welcome page or the page `--page`
@@ -62,7 +73,83 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 script=$root/scripts/$(basename "${BASH_SOURCE[0]}")
-caller_dir=$PWD
+caller_dir=${PLANRS_AGENT_ENV_CALLER_DIR:-$PWD}
+unset PLANRS_AGENT_ENV_CALLER_DIR
+
+# Extract optional `--worktree <slug|path>` anywhere before `--` so callers can
+# run `./scripts/agent-env.sh <cmd> --worktree <slug>` from the main checkout
+# root without `cd ... &&` (preserving stable command prefixes).
+worktree_arg=''
+forwarded_args=()
+stop_worktree_parse=0
+while (($#)); do
+  if ((stop_worktree_parse)); then
+    forwarded_args+=("$1")
+    shift
+    continue
+  fi
+  case $1 in
+    --)
+      stop_worktree_parse=1
+      forwarded_args+=("$1")
+      shift
+      ;;
+    --worktree)
+      if (($# < 2)) || [[ -z $2 ]]; then
+        echo "failed: --worktree needs a slug or path" >&2
+        exit 2
+      fi
+      worktree_arg=$2
+      shift 2
+      ;;
+    --worktree=*)
+      worktree_arg=${1#--worktree=}
+      if [[ -z $worktree_arg ]]; then
+        echo "failed: --worktree needs a slug or path" >&2
+        exit 2
+      fi
+      shift
+      ;;
+    *)
+      forwarded_args+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [[ -n $worktree_arg ]]; then
+  target_root=''
+  if [[ $worktree_arg != */* && $worktree_arg != "." && $worktree_arg != ".." ]]; then
+    # For bare slugs, check `.worktrees/<slug>` first so top-level repo
+    # directories (e.g. `docs`, `web`, `src`) never shadow a linked worktree.
+    common_dir=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null || true)
+    if [[ -n $common_dir ]]; then
+      common_abs=$(cd "$root" && cd "$common_dir" && pwd)
+      main_root=$(dirname "$common_abs")
+    else
+      main_root=$root
+    fi
+    if [[ -f "$main_root/.worktrees/$worktree_arg/scripts/agent-env.sh" ]]; then
+      target_root=$(cd "$main_root/.worktrees/$worktree_arg" && pwd)
+    fi
+  fi
+  if [[ -z $target_root && -f "$worktree_arg/scripts/agent-env.sh" ]]; then
+    target_root=$(cd "$worktree_arg" && pwd)
+  elif [[ -z $target_root && -f "$root/$worktree_arg/scripts/agent-env.sh" ]]; then
+    target_root=$(cd "$root/$worktree_arg" && pwd)
+  fi
+  if [[ -z $target_root || ! -f $target_root/scripts/agent-env.sh ]]; then
+    echo "failed: worktree not found: $worktree_arg" >&2
+    exit 2
+  fi
+  if [[ $target_root != "$root" ]]; then
+    export PLANRS_AGENT_ENV_CALLER_DIR="$caller_dir"
+    cd "$target_root"
+    exec bash "$target_root/scripts/agent-env.sh" ${forwarded_args[@]+"${forwarded_args[@]}"}
+  fi
+fi
+set -- ${forwarded_args[@]+"${forwarded_args[@]}"}
+
 cd "$root"
 
 name=$(basename "$root")
@@ -71,8 +158,10 @@ if [[ ! $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   exit 1
 fi
 
-deploy=/tmp/opencode/deployments
+deploy=${PLANRS_AGENT_DEPLOY_DIR:-/tmp/opencode/deployments}
 env_file=$deploy/$name.env
+supervisor_lock=$deploy/$name.lock
+pages_file=$deploy/$name.pages.json
 container=$name-pg
 backend_bin=$deploy/$name.planrs
 supervisor_log=$deploy/$name.agent-env.log
@@ -152,6 +241,7 @@ read_env() {
 }
 
 state=starting app_port='' web_port='' db_port='' otel_port='' web_host='' web_url=''
+session_cookie='' preview_id=''
 database_url='' pg_container='' backend_pid='' vite_pid='' otel_pid=''
 supervisor_start='' reaper_pid='' step='' step_pid=''
 
@@ -161,6 +251,7 @@ write_env() {
 STATE=$state
 SUPERVISOR_PID=$$
 SUPERVISOR_START=$supervisor_start
+SUPERVISOR_LOCK=$supervisor_lock
 REAPER_PID=$reaper_pid
 STEP=$step
 STEP_PID=$step_pid
@@ -171,6 +262,9 @@ DB_PORT=$db_port
 OTEL_PORT=$otel_port
 WEB_HOST=$web_host
 WEB_URL=$web_url
+SESSION_COOKIE=$session_cookie
+PREVIEW_ID=$preview_id
+PAGES_FILE=$pages_file
 DATABASE_URL=$database_url
 PG_CONTAINER=$pg_container
 BACKEND_BIN=$backend_bin
@@ -261,7 +355,23 @@ is_supervisor() { # pid [start]
   [[ $(cmdline "$pid") == *agent-env.sh* ]]
 }
 
+# True when an exclusive flock is currently held on $1. Opens read-only
+# without O_CREAT (never recreating an unlinked lockfile) and checks the
+# explicit contention exit code so non-contention errors never read as "live".
+# Works across Linux PID namespaces (including terminal sandboxes where /proc
+# hides host PIDs) as long as the deployment directory is shared.
+lock_held() { # lock_file
+  [[ -f ${1:-} ]] || return 1
+  local rc=0
+  { { flock -n -E 42 7; } 7<"$1"; } 2>/dev/null || rc=$?
+  ((rc == 42))
+}
+
 live_supervisor() {
+  if [[ -n ${E[SUPERVISOR_LOCK]:-} ]]; then
+    lock_held "${E[SUPERVISOR_LOCK]}"
+    return
+  fi
   is_supervisor "${E[SUPERVISOR_PID]:-}" "${E[SUPERVISOR_START]:-}"
 }
 
@@ -337,19 +447,19 @@ step_marker() { # step
 # This checkout's files in the deployments folder, removed on a clean stop:
 # nothing there then looks like a preview that is still running.
 forget_preview() {
-  rm -f "$env_file" "$credentials_file" "$cookie_jar" "$backend_bin" \
+  rm -f "$env_file" "$pages_file" "$credentials_file" "$cookie_jar" "$backend_bin" \
     "$otel_db" "$otel_db-wal" "$otel_db-shm" \
-    "${preview_logs[@]}" "$deploy/$name".*.png
+    "${preview_logs[@]}" "$deploy/$name".*.png "$supervisor_lock"
 }
 
 # Remove this checkout's container, and confirm it is gone: a removal that
 # a killed supervisor started may still be in flight. The session
 # credentials and cookies go with the database they open.
 remove_container() {
-  rm -f "$credentials_file" "$cookie_jar"
+  rm -f "$credentials_file" "$cookie_jar" "$pages_file"
   for _ in {1..10}; do
-    "$docker" rm -f -v "$container" >/dev/null 2>&1 8<&- || true
-    "$docker" container inspect "$container" >/dev/null 2>&1 8<&- || return 0
+    "$docker" rm -f -v "$container" >/dev/null 2>&1 8<&- 9<&- || true
+    "$docker" container inspect "$container" >/dev/null 2>&1 8<&- 9<&- || return 0
     sleep 0.5
   done
 }
@@ -385,24 +495,47 @@ clean_recorded() {
 }
 
 # Hold the lock every checkout takes to claim a preview or clean one up.
+deploy_locked=0
 lock_deploy() {
+  ((deploy_locked)) && return 0
   mkdir -p "$deploy"
   exec 8<"$deploy"
   flock 8
+  deploy_locked=1
 }
 
-# --- Ports and hosts --------------------------------------------------------
+unlock_deploy() {
+  ((deploy_locked)) || return 0
+  exec 8<&-
+  deploy_locked=0
+}
+
+# --- Ports ------------------------------------------------------------------
 
 slug=$(basename "$root" | cksum | awk '{print $1 % 1000}')
 claimed=''
 
-# Ports and hosts recorded by every other checkout's env file.
+# True when another checkout's preview env file belongs to a live preview.
+other_preview_live() { # env_file
+  local f=$1 lock='' sup=''
+  lock=$(sed -n 's/^SUPERVISOR_LOCK=//p' "$f" | head -n1)
+  if [[ -n $lock ]]; then
+    lock_held "$lock"
+    return
+  fi
+  sup=$(sed -n 's/^SUPERVISOR_PID=//p' "$f" | head -n1)
+  [[ -z $sup ]] && return 0
+  [[ -d /proc/$sup ]]
+}
+
+# Ports recorded by every other live checkout's env file.
 load_claimed() {
   local f
   claimed=''
   for f in "$deploy"/*.env; do
     [[ -e $f && $f != "$env_file" ]] || continue
-    claimed+=$(grep -hE '^(APP_PORT|WEB_PORT|DB_PORT|OTEL_PORT|WEB_HOST)=' "$f" | cut -d= -f2 || true)
+    other_preview_live "$f" || continue
+    claimed+=$(grep -hE '^(APP_PORT|WEB_PORT|DB_PORT|OTEL_PORT)=' "$f" | cut -d= -f2 || true)
     claimed+=$'\n'
   done
 }
@@ -420,24 +553,6 @@ pick_port() { # base variable
   done
   claimed+=$p$'\n'
   printf -v "$2" '%s' "$p"
-}
-
-# 127.0.<n/256>.<n%256+2>, as the manual recipe; the few slugs whose last
-# octet would pass 254 move to 127.0.4-7.x. Never 127.0.0.1.
-pick_host() {
-  local n=$slug a b
-  for _ in {1..50}; do
-    a=$((n / 256 % 4)) b=$((n % 256 + 2))
-    if ((b > 254)); then
-      a=$((a + 4)) b=$((b - 253))
-    fi
-    if ! is_claimed "127.0.$a.$b"; then
-      echo "127.0.$a.$b"
-      return 0
-    fi
-    n=$((n + 1))
-  done
-  return 1
 }
 
 # --- Waiting ----------------------------------------------------------------
@@ -474,18 +589,35 @@ wait_ready() { # timeout [seen]
 
 # The lines of a ready preview: its URL, the administrator's username and
 # password, its containers, and the target `page: <url>` for the welcome page
-# or the page titled $1. The page is looked up through the API with the
-# session's cookie jar.
+# or the page titled $1. Resolves from the cached pages snapshot first so
+# `wait` works inside no-network terminal sandboxes, falling back to live API
+# lookup for newly created pages or older previews.
 print_ready() { # [page]
-  local args=() target_line
+  local args=() target_line='' cached_pages=${E[PAGES_FILE]:-$pages_file}
+  local cookie_name=${E[SESSION_COOKIE]:-session}
   if [[ -n ${1:-} ]]; then
     args+=(--page "$1")
   fi
-  target_line=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --page-only "${args[@]}") ||
-    return 1
-  ready_line "${E[WEB_URL]}"
-  access_lines
-  printf '%s\n' "$target_line"
+  if [[ -r $cached_pages ]]; then
+    if target_line=$("${session_cmd[@]}" --pages-file "$cached_pages" --page-only "${args[@]}" 2>/dev/null); then
+      ready_line "${E[WEB_URL]}"
+      access_lines
+      printf '%s\n' "$target_line"
+      return 0
+    fi
+  fi
+  if target_line=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --cookie-name "$cookie_name" --write-pages "$cached_pages" --page-only "${args[@]}" 2>/dev/null); then
+    ready_line "${E[WEB_URL]}"
+    access_lines
+    printf '%s\n' "$target_line"
+    return 0
+  fi
+  if [[ -r $cached_pages ]]; then
+    "${session_cmd[@]}" --pages-file "$cached_pages" --page-only "${args[@]}"
+  else
+    "${session_cmd[@]}" --url "${E[WEB_URL]}" --cookie-name "$cookie_name" --page-only "${args[@]}"
+  fi
+  return 1
 }
 
 # --- Supervisor -------------------------------------------------------------
@@ -524,21 +656,30 @@ teardown() {
     stop_targets "$t"
   fi
   if [[ -n $pg_owned ]]; then
-    rm -f "$credentials_file" "$cookie_jar"
-    setsid "$docker" rm -f -v "$container" >/dev/null 2>&1 </dev/null &
+    rm -f "$credentials_file" "$cookie_jar" "$pages_file"
+    setsid "$docker" rm -f -v "$container" >/dev/null 2>&1 </dev/null 9<&- &
     rm_pid=$!
     wait "$rm_pid" || true
     remove_container
   fi
+  lock_deploy
   if read_env && [[ ${E[SUPERVISOR_PID]:-} == "$$" ]]; then
+    # Remove the env file and release fd 9 before unlinking the lockfile under
+    # lock_deploy so a restarting `up` never acquires a flock on an unlinked
+    # inode or loses freshly created logs.
+    rm -f "$env_file"
+    exec 9<&- 2>/dev/null || true
     if [[ -n $failed ]]; then
       # Keep the logs of the failure; the next `up` overwrites them.
-      rm -f "$env_file" "$backend_bin" "$deploy/$name".*.png
+      rm -f "$pages_file" "$backend_bin" "$deploy/$name".*.png "$supervisor_lock"
       [[ -s $reaper_log ]] || rm -f "$reaper_log"
     else
       forget_preview
     fi
+  else
+    exec 9<&- 2>/dev/null || true
   fi
+  unlock_deploy
   if [[ -n $signalled ]]; then
     printf 'stopped\n' 2>/dev/null || true
   fi
@@ -550,7 +691,7 @@ run_step() { # step log command...
   local log=$2 status=0
   step=$1
   shift 2
-  setsid "$@" >"$log" 2>&1 </dev/null &
+  setsid "$@" >"$log" 2>&1 </dev/null 9<&- &
   step_pid=$!
   write_env
   wait "$step_pid" || status=$?
@@ -563,13 +704,13 @@ run_step() { # step log command...
 # replacing it when it does not (its port may be taken by now).
 start_postgres() {
   : >"$pg_log"
-  if "$docker" container inspect "$container" >/dev/null 2>&1; then
-    if "$docker" start "$container" >>"$pg_log" 2>&1; then
+  if "$docker" container inspect "$container" >/dev/null 2>&1 9<&-; then
+    if "$docker" start "$container" >>"$pg_log" 2>&1 9<&-; then
       return 0
     fi
     remove_container
     load_claimed
-    claimed+=$app_port$'\n'$web_port$'\n'
+    claimed+=$app_port$'\n'$web_port$'\n'$otel_port$'\n'
     pick_port $((5432 + slug)) db_port
     database_url=postgres://planrs:planrs@127.0.0.1:$db_port/planrs
     write_env
@@ -577,7 +718,7 @@ start_postgres() {
   "$docker" run -d --name "$container" \
     --label "planrs.agent-env=$root" \
     -e POSTGRES_USER=planrs -e POSTGRES_PASSWORD=planrs -e POSTGRES_DB=planrs \
-    -p "127.0.0.1:$db_port:5432" postgres:19-alpine >>"$pg_log" 2>&1 ||
+    -p "127.0.0.1:$db_port:5432" postgres:19-alpine >>"$pg_log" 2>&1 9<&- ||
     fail "postgres" "$pg_log"
 }
 
@@ -588,7 +729,7 @@ start_postgres() {
 start_reaper() {
   reaper_pid=$(
     setsid bash "$script" __reap "$$" "$supervisor_start" \
-      </dev/null >"$reaper_log" 2>&1 8<&- &
+      </dev/null >"$reaper_log" 2>&1 8<&- 9<&- &
     echo $!
   )
 }
@@ -638,7 +779,7 @@ cmd_up() {
   if read_env; then
     if live_supervisor && [[ ${E[STATE]:-} == stopping ]]; then
       # A preview on its way out: start this one once it is gone.
-      exec 8<&-
+      unlock_deploy
       for _ in {1..600}; do
         live_supervisor || break
         sleep 0.1
@@ -651,7 +792,7 @@ cmd_up() {
       exec bash "$script" up "${args[@]}"
     fi
     if live_supervisor; then
-      exec 8<&-
+      unlock_deploy
       if [[ -n $fresh ]]; then
         echo "failed: a preview is already running; run 'bash scripts/agent-env.sh down' first" >&2
         return 1
@@ -660,7 +801,7 @@ cmd_up() {
       return
     fi
     if [[ -z ${E[SUPERVISOR_PID]:-} ]]; then
-      exec 8<&-
+      unlock_deploy
       echo "failed: $env_file records a preview started by hand; stop it first (bash scripts/agent-env.sh down)" >&2
       return 1
     fi
@@ -668,16 +809,21 @@ cmd_up() {
     # too): stop its processes, and keep its container for reuse unless
     # --fresh asks otherwise.
     stop_recorded
-    rm -f "$env_file"
+    rm -f "$env_file" "$pages_file"
   fi
 
   if [[ -n $fresh ]]; then
     remove_container
   fi
 
+  # Hold an exclusive flock for the supervisor's lifetime so `wait` and
+  # `status` detect liveness across PID namespaces without inspecting /proc.
+  exec 9>>"$supervisor_lock"
+  flock -w 2 9 || fail "supervisor lock"
+
   load_claimed
-  if "$docker" container inspect "$container" >/dev/null 2>&1 8<&-; then
-    db_port=$("$docker" container inspect "$container" 8<&- \
+  if "$docker" container inspect "$container" >/dev/null 2>&1 8<&- 9<&-; then
+    db_port=$("$docker" container inspect "$container" 8<&- 9<&- \
       --format '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostPort}}{{end}}{{end}}' \
       2>/dev/null || true)
     [[ $db_port =~ ^[0-9]+$ ]] || fail "postgres: cannot read the port of the existing container $container"
@@ -685,16 +831,21 @@ cmd_up() {
   else
     pick_port $((5432 + slug)) db_port
   fi
+  # Allocate the lowest free web port from 5173 on localhost (with per-port
+  # session cookie isolation in Vite) so previews reuse localhost:5173 / 5174
+  # instead of a fresh 127.0.x.y:<random> origin for every worktree.
+  pick_port 5173 web_port
   pick_port $((3000 + slug)) app_port
-  pick_port $((5173 + slug)) web_port
   pick_port $((4318 + slug)) otel_port
-  web_host=$(pick_host) || fail "host allocation"
+  web_host=localhost
   web_url=http://$web_host:$web_port/
+  session_cookie=planrs_session_$web_port
+  preview_id=${name}-$(date +%s)-$$
   database_url=postgres://planrs:planrs@127.0.0.1:$db_port/planrs
   pg_container=$container
   supervisor_start=$(start_of $$)
   # Logs and telemetry a failed start left behind would read as this one's.
-  rm -f "${preview_logs[@]}" "$otel_db" "$otel_db-wal" "$otel_db-shm"
+  rm -f "${preview_logs[@]}" "$pages_file" "$otel_db" "$otel_db-wal" "$otel_db-shm"
   : >"$supervisor_log"
   write_env
 
@@ -703,7 +854,7 @@ cmd_up() {
   trap teardown EXIT
   trap 'signalled=1; exit 0' HUP TERM
   trap 'signalled=1; exit 130' INT
-  exec 8<&-
+  unlock_deploy
   start_reaper
   write_env
 
@@ -726,14 +877,14 @@ cmd_up() {
 
   local ok=''
   for _ in {1..120}; do
-    if "$docker" exec "$container" pg_isready -q -h 127.0.0.1 -U planrs -d planrs >>"$pg_log" 2>&1; then
+    if "$docker" exec "$container" pg_isready -q -h 127.0.0.1 -U planrs -d planrs >>"$pg_log" 2>&1 9<&-; then
       ok=1
       break
     fi
     sleep 0.5
   done
   if [[ -z $ok ]]; then
-    "$docker" logs --tail 20 "$container" >>"$pg_log" 2>&1 || true
+    "$docker" logs --tail 20 "$container" >>"$pg_log" 2>&1 9<&- || true
     fail "postgres" "$pg_log"
   fi
 
@@ -741,7 +892,7 @@ cmd_up() {
   if [[ -n $otlp_forward ]]; then
     otel_args+=(--forward "$otlp_forward")
   fi
-  setsid "${otel_cmd[@]}" "${otel_args[@]}" >"$otel_log" 2>&1 </dev/null &
+  setsid "${otel_cmd[@]}" "${otel_args[@]}" >"$otel_log" 2>&1 </dev/null 9<&- &
   otel_pid=$!
   write_env
   ok=''
@@ -765,7 +916,7 @@ cmd_up() {
     OTEL_BSP_SCHEDULE_DELAY=100 \
     OTEL_BLRP_SCHEDULE_DELAY=100 \
     RUST_LOG="${RUST_LOG:-info,sqlx::query=debug,planrs::adapters::document_cache=debug,planrs::controller::automations=debug}" \
-    setsid "$backend_bin" >"$backend_log" 2>&1 </dev/null &
+    setsid "$backend_bin" >"$backend_log" 2>&1 </dev/null 9<&- &
   backend_pid=$!
   write_env
   ok=''
@@ -781,8 +932,10 @@ cmd_up() {
 
   PLANRS_API_TARGET=http://127.0.0.1:$app_port \
     PLANRS_AGENT_OTEL_URL=http://127.0.0.1:$otel_port \
+    PLANRS_DEV_SESSION_COOKIE=$session_cookie \
+    PLANRS_DEV_PREVIEW_ID=$preview_id \
     setsid bun run --cwd web dev --host "$web_host" --port "$web_port" --strictPort \
-    >"$vite_log" 2>&1 </dev/null &
+    >"$vite_log" 2>&1 </dev/null 9<&- &
   vite_pid=$!
   write_env
   ok=''
@@ -797,8 +950,8 @@ cmd_up() {
   [[ -n $ok ]] || fail "vite" "$vite_log"
 
   # Sign in, creating the administrator on a fresh database, and add the
-  # demo content, so `wait` can hand out a signed-in tab.
-  local session_args=(--url "$web_url")
+  # demo content, so `wait` can hand out a signed-in tab without HTTP.
+  local session_args=(--url "$web_url" --cookie-name "$session_cookie" --write-pages "$pages_file")
   if [[ -z $empty ]]; then
     session_args+=(--demo)
   fi
@@ -895,7 +1048,7 @@ cmd_shot() {
   if [[ -f ${E[OTEL_DB]:-$otel_db} ]]; then
     mark=$("${otel_cmd[@]}" mark --db "${E[OTEL_DB]:-$otel_db}" 2>/dev/null || true)
   fi
-  target=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --target-json "${page[@]}") ||
+  target=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --cookie-name "${E[SESSION_COOKIE]:-session}" --target-json "${page[@]}") ||
     return 1
   if [[ -z $out ]]; then
     out=$deploy/$name.$(sed -n 's/.*"slug":"\([^"]*\)".*/\1/p' <<<"$target").png
@@ -938,7 +1091,7 @@ cmd_blocks() {
   if [[ -f ${E[OTEL_DB]:-$otel_db} ]]; then
     mark=$("${otel_cmd[@]}" mark --db "${E[OTEL_DB]:-$otel_db}" 2>/dev/null || true)
   fi
-  "${session_cmd[@]}" --url "${E[WEB_URL]}" --blocks "${page[@]}"
+  "${session_cmd[@]}" --url "${E[WEB_URL]}" --cookie-name "${E[SESSION_COOKIE]:-session}" --blocks "${page[@]}"
   if [[ -n $mark ]]; then
     sleep 0.2
     "${otel_cmd[@]}" footer --db "${E[OTEL_DB]:-$otel_db}" --since "$mark" \
@@ -997,6 +1150,10 @@ cmd_run() {
 }
 
 cmd_status() {
+  if (($#)); then
+    echo "failed: unknown option $1" >&2
+    return 2
+  fi
   if read_env && live_supervisor; then
     if [[ ${E[STATE]:-} == ready ]]; then
       echo "running ${E[WEB_URL]}"
@@ -1010,6 +1167,10 @@ cmd_status() {
 }
 
 cmd_down() {
+  if (($#)); then
+    echo "failed: unknown option $1" >&2
+    return 2
+  fi
   read_env || return 0
   local sup=${E[SUPERVISOR_PID]:-} start=${E[SUPERVISOR_START]:-}
   if is_supervisor "$sup" "$start"; then
@@ -1020,7 +1181,14 @@ cmd_down() {
     done
     if is_supervisor "$sup" "$start"; then
       kill -KILL "$sup" 2>/dev/null || true
+      for _ in {1..50}; do
+        live_supervisor || break
+        sleep 0.1
+      done
     fi
+  elif live_supervisor; then
+    echo "failed: preview supervisor (pid ${sup:-unknown}) is running in another PID namespace; re-run 'down' outside the sandbox" >&2
+    return 1
   fi
   # Whatever a killed supervisor, or a preview started by hand, left behind,
   # unless its reaper got there first.
@@ -1028,6 +1196,7 @@ cmd_down() {
   if read_env && ! live_supervisor; then
     clean_recorded
   fi
+  unlock_deploy
 }
 
 cmd=${1:-up}
@@ -1041,8 +1210,8 @@ case $cmd in
   mark) cmd_mark "$@" ;;
   inspect) cmd_inspect "$@" ;;
   run) cmd_run "$@" ;;
-  status) cmd_status ;;
-  down) cmd_down ;;
+  status) cmd_status "$@" ;;
+  down) cmd_down "$@" ;;
   __reap) cmd_reap "$@" ;;
   -h | --help | help) usage ;;
   *)

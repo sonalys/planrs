@@ -8,7 +8,9 @@
  * `scripts/agent-session.sh`, which pass:
  *
  *   --url <web-url> --credentials <file> --cookies <jar> --log <file>
- *   [--demo] [--page TITLE] [--user NAME] [--page-only]
+ *   [--cookie-name NAME] [--write-pages FILE] [--demo] [--page TITLE]
+ *   [--user NAME] [--page-only]
+ *   --pages-file <file> --page-only [--page TITLE]
  *
  * It prints `signed in as …` (unless --page-only) and `page: <url>`, the
  * target URL for the welcome page or the page --page names. On failure it
@@ -23,15 +25,12 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs'
-import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import type { WasmCrdtDocument } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
-import { readIndex, seedIndex } from '@/lib/collab/indexDocument'
-import {
-  addDemoContent,
-  type DemoFolders,
-  type DemoSeedPort,
-  findDemoFolders,
+import type {
+  DemoFolders,
+  DemoSeedPort,
 } from '@/lib/app/workspace/demoWorkspace'
 import {
   INDEX_CONTENT_TYPE,
@@ -39,10 +38,13 @@ import {
   PAGE_TEMPLATE_SECTIONS,
 } from '@/lib/models/documentShapes'
 import { newDocumentId, tryUserId } from '@/lib/models/ids'
-import type { IndexTree } from '@/lib/models/workspace/indexTree'
 import { splitPageName } from '@/lib/models/page/pageModel'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { initSync } from '@/wasm/planrs.js'
+import type { IndexTree } from '@/lib/models/workspace/indexTree'
+import {
+  DEFAULT_SESSION_COOKIE_NAME,
+  isValidCookieName,
+} from './devSessionCookie'
 
 /** A failure to report as `failed: <message>`, with the log when it helps. */
 class Failure extends Error {
@@ -59,6 +61,11 @@ interface Options {
   credentials: string
   cookies: string
   log: string
+  cookieName: string
+  /** Optional path to persist the page list for sandbox-safe offline `wait`. */
+  writePages: string | null
+  /** Optional path to read a cached page list offline without HTTP. */
+  pagesFile: string | null
   demo: boolean
   pageOnly: boolean
   /** Print the page's blocks instead of the target URL line. */
@@ -102,11 +109,25 @@ function parseOptions(argv: readonly string[]): Options {
       false,
     )
   }
+  const cookieName =
+    values.get('cookie-name')?.trim() || DEFAULT_SESSION_COOKIE_NAME
+  if (!isValidCookieName(cookieName)) {
+    throw new Failure(
+      '--cookie-name takes letters, numbers, hyphens, and underscores',
+      false,
+    )
+  }
+  const pagesFile = values.get('pages-file')?.trim() || null
   return {
-    url: required('url'),
-    credentials: required('credentials'),
-    cookies: required('cookies'),
-    log: required('log'),
+    url: pagesFile ? (values.get('url') ?? '') : required('url'),
+    credentials: pagesFile
+      ? (values.get('credentials') ?? '')
+      : required('credentials'),
+    cookies: pagesFile ? (values.get('cookies') ?? '') : required('cookies'),
+    log: pagesFile ? (values.get('log') ?? '') : required('log'),
+    cookieName,
+    writePages: values.get('write-pages')?.trim() || null,
+    pagesFile,
     demo: switches.has('--demo'),
     pageOnly: switches.has('--page-only'),
     blocks: switches.has('--blocks'),
@@ -138,6 +159,7 @@ function errorMessage(error: unknown): string {
 }
 
 function log(line: string): void {
+  if (!options.log) return
   appendFileSync(options.log, `${line}\n`)
 }
 
@@ -164,7 +186,7 @@ async function request(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   }
-  if (sessionCookie) headers.Cookie = `session=${sessionCookie}`
+  if (sessionCookie) headers.Cookie = `${options.cookieName}=${sessionCookie}`
   try {
     const response = await fetch(new URL(path, options.url), {
       method,
@@ -238,10 +260,11 @@ function newPassword(): string {
  * Netscape cookie jar for `curl -b`.
  */
 function keepSession(answer: Answer): void {
+  const prefix = `${options.cookieName}=`
   const cookie = answer.headers
     .getSetCookie()
-    .find((value) => value.startsWith('session='))
-  const token = cookie?.slice('session='.length).split(';')[0]
+    .find((value) => value.startsWith(prefix))
+  const token = cookie?.slice(prefix.length).split(';')[0]
   if (!cookie || !token) throw new Failure('no session cookie in the answer')
   sessionCookie = token
   const maxAge = Number(/Max-Age=(\d+)/i.exec(cookie)?.[1] ?? 86_400)
@@ -249,7 +272,7 @@ function keepSession(answer: Answer): void {
   const host = new URL(options.url).hostname
   writePrivate(
     options.cookies,
-    `# Netscape HTTP Cookie File\n#HttpOnly_${host}\tFALSE\t/\tFALSE\t${expires}\tsession\t${token}\n`,
+    `# Netscape HTTP Cookie File\n#HttpOnly_${host}\tFALSE\t/\tFALSE\t${expires}\t${options.cookieName}\t${token}\n`,
   )
 }
 
@@ -308,7 +331,7 @@ function readJarToken(): string | null {
   if (!existsSync(options.cookies)) return null
   for (const line of readFileSync(options.cookies, 'utf8').split('\n')) {
     const fields = line.split('\t')
-    if (fields[5] === 'session' && fields[6]) return fields[6]
+    if (fields[5] === options.cookieName && fields[6]) return fields[6]
   }
   return null
 }
@@ -387,7 +410,7 @@ async function listDocuments(
 let wasmLoaded = false
 
 /** Load the WASM core once, from the bytes `bun run build:wasm` made. */
-function loadWasm(): void {
+async function loadWasm(): Promise<void> {
   if (wasmLoaded) return
   const wasm = new URL('../src/wasm/planrs_bg.wasm', import.meta.url)
   if (!existsSync(wasm)) {
@@ -396,13 +419,15 @@ function loadWasm(): void {
       false,
     )
   }
+  const { initSync } = await import('@/wasm/planrs.js')
   initSync({ module: readFileSync(wasm) })
   wasmLoaded = true
 }
 
 /** A document's content, from its stored updates; the caller frees it. */
 async function loadDocument(id: string): Promise<WasmCrdtDocument> {
-  loadWasm()
+  await loadWasm()
+  const { WasmCrdtDocument: CrdtDocument } = await import('@/lib/api/wasm')
   const updates: string[] = []
   let before: string | null = null
   do {
@@ -423,7 +448,7 @@ async function loadDocument(id: string): Promise<WasmCrdtDocument> {
     updates.push(...data.documentEvents.items.map((item) => item.updateBase64))
     before = data.documentEvents.nextCursor
   } while (before)
-  const document = new WasmCrdtDocument()
+  const document = new CrdtDocument()
   try {
     // The events come newest first.
     for (const update of updates.reverse()) {
@@ -438,6 +463,7 @@ async function loadDocument(id: string): Promise<WasmCrdtDocument> {
 
 /** The index's folder tree, from the document's stored updates. */
 async function readIndexTree(id: string): Promise<IndexTree> {
+  const { readIndex } = await import('@/lib/collab/indexDocument')
   const document = await loadDocument(id)
   try {
     return readIndex(document)
@@ -452,6 +478,7 @@ const blocksByPage = new Map<string, PageSectionEntry[]>()
 async function pageBlocks(pageId: string): Promise<PageSectionEntry[]> {
   const known = blocksByPage.get(pageId)
   if (known) return known
+  const { parseSnapshot } = await import('@/lib/api/wasm')
   const document = await loadDocument(pageId)
   try {
     const blocks = parseSnapshot(document).blocks ?? []
@@ -540,6 +567,7 @@ async function applyRelationChanges(
  * the socket does.
  */
 async function ensureFolders(): Promise<DemoFolders> {
+  const { findDemoFolders } = await import('@/lib/app/workspace/demoWorkspace')
   const [index] = await listDocuments({ content_type: INDEX_CONTENT_TYPE })
   if (index) {
     const folders = findDemoFolders(await readIndexTree(index.id))
@@ -551,7 +579,10 @@ async function ensureFolders(): Promise<DemoFolders> {
     }
     return folders
   }
-  const document = new WasmCrdtDocument()
+  await loadWasm()
+  const { WasmCrdtDocument: CrdtDocument } = await import('@/lib/api/wasm')
+  const { readIndex, seedIndex } = await import('@/lib/collab/indexDocument')
+  const document = new CrdtDocument()
   let update: Uint8Array
   let folders: DemoFolders | null
   try {
@@ -578,7 +609,8 @@ async function seedDemo(): Promise<string | null> {
   const me = await currentUser()
   const ownerId = tryUserId(me?.id ?? '')
   if (!me || !ownerId) throw new Failure('demo: no signed-in user')
-  loadWasm()
+  await loadWasm()
+  const { addDemoContent } = await import('@/lib/app/workspace/demoWorkspace')
   // The planner writes the shared page's public link from the app's origin
   // (FR-PROP-064), which in a browser is `location`.
   Object.defineProperty(globalThis, 'location', {
@@ -658,15 +690,22 @@ interface Target {
   title: string | null
 }
 
-async function chooseTarget(
+interface PagesSnapshot {
+  url: string
+  defaultPage: string
+  pages: Page[]
+}
+
+function choosePage(
   pages: readonly Page[],
+  wanted: string | null,
   welcomeId: string | null,
-): Promise<Target> {
-  const page = options.page
-    ? findPage(pages, options.page)
+): Page | null {
+  const page = wanted
+    ? findPage(pages, wanted)
     : (pages.find((candidate) => candidate.id === welcomeId) ??
       findPage(pages, WELCOME_TITLE))
-  if (options.page && !page) {
+  if (wanted && !page) {
     const titles = [
       ...new Set(
         pages
@@ -675,19 +714,69 @@ async function chooseTarget(
       ),
     ].sort((a, b) => a.localeCompare(b))
     throw new Failure(
-      `no page titled "${options.page}"; pages: ${titles.join(', ') || 'none'}`,
+      `no page titled "${wanted}"; pages: ${titles.join(', ') || 'none'}`,
       false,
     )
   }
+  return page
+}
+
+async function chooseTarget(
+  pages: readonly Page[],
+  welcomeId: string | null,
+  needBlockId: boolean,
+): Promise<Target> {
+  const page = choosePage(pages, options.page, welcomeId)
   if (!page) {
     return { url: options.url, pageId: null, blockId: null, title: null }
   }
   return {
     url: `${options.url}#/p/${page.id}`,
     pageId: page.id,
-    blockId: await lastBlockId(page.id),
+    blockId: needBlockId ? await lastBlockId(page.id) : null,
     title: page.title,
   }
+}
+
+function writePagesSnapshot(
+  path: string,
+  baseUrl: string,
+  pages: readonly Page[],
+  welcomeId: string | null,
+): void {
+  const defaultPage = choosePage(pages, null, welcomeId)
+  const snapshot: PagesSnapshot = {
+    url: baseUrl,
+    defaultPage: defaultPage ? `${baseUrl}#/p/${defaultPage.id}` : baseUrl,
+    pages: [...pages],
+  }
+  writePrivate(path, `${JSON.stringify(snapshot, null, 2)}\n`)
+}
+
+function resolveOfflinePage(pagesFile: string): string {
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(pagesFile, 'utf8'))
+  } catch (error) {
+    throw new Failure(
+      `reading cached pages (${pagesFile}): ${errorMessage(error)}`,
+      false,
+    )
+  }
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    typeof (raw as PagesSnapshot).url !== 'string' ||
+    !Array.isArray((raw as PagesSnapshot).pages)
+  ) {
+    throw new Failure(`invalid cached pages file: ${pagesFile}`, false)
+  }
+  const snapshot = raw as PagesSnapshot
+  if (!options.page) {
+    return snapshot.defaultPage || snapshot.url
+  }
+  const page = choosePage(snapshot.pages, options.page, null)
+  return page ? `${snapshot.url}#/p/${page.id}` : snapshot.url
 }
 
 /** What scripts/agent-shot.mjs needs to open the target signed in. */
@@ -702,12 +791,17 @@ function targetJson(target: Target): string {
     slug,
     host: new URL(options.url).hostname,
     cookie: sessionCookie,
+    cookieName: options.cookieName,
   })
 }
 
 // --- Output ----------------------------------------------------------------------
 
 async function main(): Promise<void> {
+  if (options.pagesFile) {
+    console.log(`page: ${resolveOfflinePage(options.pagesFile)}`)
+    return
+  }
   const credentials = await ensureSession()
   const welcomeId = options.demo ? await seedDemo() : null
   const pages = describePages(
@@ -716,7 +810,10 @@ async function main(): Promise<void> {
   if (options.demo && pages.length === 0) {
     throw new Failure('demo: no pages after adding the demo content')
   }
-  const target = await chooseTarget(pages, welcomeId)
+  if (options.writePages) {
+    writePagesSnapshot(options.writePages, options.url, pages, welcomeId)
+  }
+  const target = await chooseTarget(pages, welcomeId, options.targetJson)
   if (options.blocks) {
     console.log(`blocks: ${await describeBlocks(target.pageId)}`)
     return
@@ -736,9 +833,14 @@ async function main(): Promise<void> {
 try {
   await main()
 } catch (error) {
-  log(`failed: ${errorMessage(error)}`)
+  if (!options.pagesFile) log(`failed: ${errorMessage(error)}`)
   console.error(`failed: ${errorMessage(error)}`)
-  if (!(error instanceof Failure) || error.showLog) {
+  if (
+    !options.pagesFile &&
+    (!(error instanceof Failure) || error.showLog) &&
+    options.log &&
+    existsSync(options.log)
+  ) {
     const lines = readFileSync(options.log, 'utf8').trimEnd().split('\n')
     console.error(lines.slice(-20).join('\n'))
   }

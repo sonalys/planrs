@@ -70,7 +70,7 @@ rulebook and index; read linked runbooks only when the task needs them.
    `make merge-land` (pre-flight cached checks → FIFO queue → rebase → affected
    checks → `--no-ff` merge onto `main`). Never resolve conflicts or re-run
    checks in the main checkout. Afterward, stop any preview
-   (`bash scripts/agent-env.sh down` in the worktree), remove the worktree and
+   (`./scripts/agent-env.sh down --worktree <slug>`), remove the worktree and
    merged branch, and run `make cache-prune` from the main checkout.
 
 ## Documentation map
