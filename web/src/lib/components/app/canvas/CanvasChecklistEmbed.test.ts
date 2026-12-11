@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { checklistEntriesState } from '@/lib/app/page/checklistEntries.svelte'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { newDocumentId } from '@/lib/models/ids'
+import { newCanvasObjectId } from '@/lib/models/ids'
 import CanvasChecklistEmbed from './CanvasChecklistEmbed.svelte'
 
 /*
@@ -20,7 +20,7 @@ vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
   forgetCanvasState: () => {},
 }))
 
-const OBJECT = newDocumentId()
+const OBJECT = newCanvasObjectId()
 
 function context(
   overrides: Partial<CanvasEmbedContext> = {},

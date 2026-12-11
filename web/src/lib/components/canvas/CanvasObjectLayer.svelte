@@ -3,7 +3,7 @@
   import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
   import type PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
   import type { CanvasShape, Rect } from '@/lib/models/canvas/canvas'
-  import type { DocumentId } from '@/lib/models/ids'
+  import type { CanvasObjectId } from '@/lib/models/ids'
 
   type DisplayProps = ComponentProps<typeof PropertyValueDisplay>
   type EditorProps = ComponentProps<typeof PropertyValueEditor>
@@ -18,7 +18,7 @@
   }
 
   export interface CanvasEditingState {
-    id: DocumentId
+    id: CanvasObjectId
     value: string
     titlePrefix?: string
   }
@@ -65,9 +65,9 @@
     shown: CanvasObject[]
     paths: ReadonlyMap<string, readonly Point[]>
     routes: ReadonlyMap<string, ArrowRoute>
-    selection: DocumentId[]
+    selection: CanvasObjectId[]
     selections: AwarenessCanvasSelection[]
-    hiddenArrowId: DocumentId | null
+    hiddenArrowId: CanvasObjectId | null
     canWrite: boolean
     inView: boolean
     viewportZoom: number

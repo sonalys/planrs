@@ -3,7 +3,6 @@ import type { ColumnId, DocumentId, SectionId, TableRowKey } from '@/lib/models/
 import { parseLinkValue } from './link'
 import { tableColumnType } from './properties'
 import type {
-  CanvasSectionConfig,
   CoreBlock,
   ImageBlockConfig,
   LinkBlockConfig,
@@ -65,6 +64,45 @@ export const APP_BLOCK_KEYS = [
   'link',
 ] as const
 
+/**
+ * FR-COLLAB-085 (DR-0060 stage 4): the optional height field stored in
+ * `map:fields` on a `canvas` block.
+ */
+export const CANVAS_HEIGHT_FIELD = 'height'
+
+/**
+ * FR-COLLAB-086, FR-COLLAB-087 (DR-0060 stage 4): the 25 fields a canvas
+ * object holds in `map:fields`, matching `CANVAS_OBJECT_FIELDS` in
+ * `crates/planrs-crdt/src/blocks.rs`.
+ */
+export const CANVAS_OBJECT_FIELDS = [
+  'shape',
+  'x',
+  'y',
+  'width',
+  'height',
+  'text',
+  'fill',
+  'stroke',
+  'text_color',
+  'font_size',
+  'stroke_width',
+  'stroke_style',
+  'arrow_style',
+  'corner',
+  'text_align',
+  'text_valign',
+  'scale',
+  'block',
+  'title',
+  'group',
+  'start',
+  'end',
+  'start_anchor',
+  'end_anchor',
+  'points',
+] as const
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -79,19 +117,6 @@ function positive(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? value
     : undefined
-}
-
-function canvasConfig(value: unknown): CanvasSectionConfig {
-  const canvas = isRecord(value) ? value : {}
-  const objects = Array.isArray(canvas.objects) ? canvas.objects : []
-  const height = positive(canvas.height)
-  return {
-    objects: objects.flatMap((object) => {
-      const ref = isRecord(object) ? name(object.$ref) : null
-      return ref === null ? [] : [{ $ref: ref as DocumentId }]
-    }),
-    ...(height !== undefined ? { height } : {}),
-  }
 }
 
 function imageConfig(value: unknown): ImageBlockConfig | undefined {
@@ -156,7 +181,9 @@ const APP_BLOCK_READERS: Record<
   // FR-TABLE-106: legacy `block.table` is never read; columns and rows live
   // as child `column` and `row` blocks inside the `table` block.
   table: () => undefined,
-  canvas: canvasConfig,
+  // FR-CANVAS-235: legacy `block.canvas` is never read; objects live as child
+  // blocks inside the `canvas` block and height lives in `map:fields`.
+  canvas: () => undefined,
   image: imageConfig,
   link: linkConfig,
 }
@@ -167,10 +194,11 @@ const APP_BLOCK_READERS: Record<
  * kept as stored, a type the app does not know included
  * (`isKnownPageBlockType`), and is empty when it holds no text. Each name the
  * app owns (`APP_BLOCK_KEYS`) that holds another type reads as its zero value
- * or as missing: `value` empty, `level` the default, a `table` or `canvas`
- * with only the columns, rows, cells, and objects it can read, an `image`,
- * `link`, `view`, or `checklist` it cannot read as none. Any other name passes
- * through as stored. The stored block is never changed.
+ * or as missing: `value` empty, `level` the default, legacy `table` and
+ * `canvas` payloads ignored, an `image`, `link`, `view`, or `checklist` it
+ * cannot read as none; a `canvas` block's `height` field is normalized to a
+ * positive number or omitted. Any other name passes through as stored. The
+ * stored block is never changed.
  */
 export function normalizePageBlock(raw: unknown): PageSectionEntry | null {
   if (!isRecord(raw)) return null
@@ -183,6 +211,11 @@ export function normalizePageBlock(raw: unknown): PageSectionEntry | null {
     const value = read(raw[key])
     if (value === undefined) delete block[key]
     else block[key] = value
+  }
+  if (block.type === 'canvas' && CANVAS_HEIGHT_FIELD in raw) {
+    const height = positive(raw[CANVAS_HEIGHT_FIELD])
+    if (height === undefined) delete block[CANVAS_HEIGHT_FIELD]
+    else block[CANVAS_HEIGHT_FIELD] = height
   }
   return block as unknown as PageSectionEntry
 }

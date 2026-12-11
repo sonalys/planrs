@@ -1273,7 +1273,7 @@ describe('PageSections caret after a block from a press beside it', () => {
         block: trySectionId(textA) as SectionId,
       },
     }),
-    section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
+    section(canvasBlock, { type: 'canvas' }),
     // Narrower than the page: the block hugs the image (FR-IMAGE-010).
     // Nothing serves the blob, so its message stands in the image's box.
     section(imageBlock, {
@@ -1862,7 +1862,7 @@ describe('PageSections caret before a block', () => {
   // FR-SECTION-095, FR-SECTION-092
   it('steps after an opaque block above with Backspace or Left, and keeps still before the first block', async () => {
     const { caret, onRemoveBlockEnd } = await setupBefore([
-      section(canvasAbove, { type: 'canvas', canvas: { objects: [] } }),
+      section(canvasAbove, { type: 'canvas' }),
       centredImage(picture),
       section(below, { type: 'text', value: '<p>text below</p>' }),
     ])
@@ -1902,7 +1902,7 @@ describe('PageSections caret before a block', () => {
   it('takes a first canvas up to the title with ArrowUp, never with ArrowLeft', async () => {
     const { caret, container } = await setupBefore(
       [
-        section(canvasAbove, { type: 'canvas', canvas: { objects: [] } }),
+        section(canvasAbove, { type: 'canvas' }),
         centredImage(picture),
         section(below, { type: 'text', value: '<p>text below</p>' }),
       ],
@@ -2124,7 +2124,7 @@ describe('PageSections drag selection at the height of a block', () => {
           type: 'text',
           value: '<p>middle text between the blocks</p>',
         }),
-        section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
+        section(canvasBlock, { type: 'canvas' }),
         section(tableBlock, { type: 'table' }),
         section(tailText, { type: 'text', value: '<p>tail text after the blocks</p>' }),
       ],
@@ -2680,7 +2680,7 @@ describe('PageSections drag selection over the gaps between blocks', () => {
             height: 60,
           },
         }),
-        section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
+        section(canvasBlock, { type: 'canvas' }),
         section(tailText, { type: 'text', value: '<p>tail one</p><p>tail two</p>' }),
       ],
       newSectionAfterKey: null,
@@ -3136,7 +3136,7 @@ describe('PageSections drag selection of the first and last blocks', () => {
               height: 80,
             },
           })
-        : section(id, { type: 'canvas', canvas: { objects: [] } })
+        : section(id, { type: 'canvas' })
 
   /** A page of a block of `kind` between two paragraphs, at the top or end. */
   async function setupEdge(kind: Kind, at: 'first' | 'last') {
@@ -3508,7 +3508,6 @@ describe('opaque blocks selected tint vs focused outline', () => {
 
     const viewedCanvas = section('0190a000-0000-7000-8000-000000000f21', {
       type: 'canvas',
-      canvas: { objects: [] },
     })
     const viewedTable = section('0190a000-0000-7000-8000-000000000f22', {
       type: 'table',
@@ -3523,7 +3522,7 @@ describe('opaque blocks selected tint vs focused outline', () => {
 
     const allSections: PageSectionEntry[] = [
       section(beforeId, { type: 'text', value: '<p>Leading paragraph</p>' }),
-      section(canvasId, { type: 'canvas', canvas: { objects: [] } }),
+      section(canvasId, { type: 'canvas' }),
       section(imageId, {
         type: 'image',
         image: {

@@ -19,12 +19,15 @@ import {
 import { authState } from '@/lib/app/core/auth.svelte'
 import { workspace } from '@/lib/app/core/connection.svelte'
 import { documentsState } from '@/lib/app/core/documents.svelte'
-import { IMAGE_SHARE_WARNING, shareImagesWith } from '@/lib/app/page/imageUpload.svelte'
+import {
+  canvasBlockBlobs,
+  IMAGE_SHARE_WARNING,
+  shareImagesWith,
+} from '@/lib/app/page/imageUpload.svelte'
 import { propertyLinkImages, shareLinkImagesWith } from '@/lib/app/page/linkPreviews'
 import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
 import { sidebarActionsState } from './sidebarActions.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
-import { documentParent } from '@/lib/app/page/tableRows.svelte'
 import {
   resolvePageTree,
   workspaceIndexState,
@@ -78,10 +81,10 @@ async function duplicatePage(
       : (documentsState.pageTitles[id] ?? '📄 Untitled')
   const baseTitle = sourceTitle.trim() || '📄 Untitled'
   const copyTitle = `${baseTitle} copy`
-  // FR-DOC-011: copy the page with the documents that are only parts of it,
-  // as one all-or-nothing batch, whether or not the user may edit it.
-  // Cloning goes through the server, so every copy keeps its source's
-  // author and grants (DR-0016).
+  // FR-DOC-011, DR-0060 stage 4: copy the page as a single document clone
+  // (checklists, tables, and canvas objects live inside the page CRDT).
+  // Cloning goes through the server, so the copy keeps its source's author and
+  // grants (DR-0016).
   const plan = await planDeepClone({
     rootId: id,
     rootProperties: { ...(propertiesOverride ?? {}) },
@@ -90,13 +93,10 @@ async function duplicatePage(
       documentId === id
         ? Promise.resolve(state)
         : readPageState(documentId).catch(() => null),
-    // A lookup that fails rejects, and the duplication with it: guessing
-    // "not a part" would leave the copy sharing entries with the original.
-    parentOf: documentParent,
     newId: newDocumentId,
   })
   if (!plan) {
-    throw new Error('The page or one of its parts could not be read')
+    throw new Error('The page could not be read')
   }
   const created = await workspace.applyDocumentBatch(plan.operations)
   const createdIds = new Set(created.map((document) => document.id))
@@ -110,34 +110,24 @@ async function duplicatePage(
     ...documentsState.pageTitles,
     [plan.rootId]: copyTitle || '📄 Untitled',
   }
-  // FR-PROP-071, FR-TABLE-109: each copy's readers may read the thumbnails of
+  // FR-PROP-071, FR-TABLE-109: the copy's readers may read the thumbnails of
   // the links in the properties and table row cells copied from its source.
-  const linksShared = await Promise.all(
-    plan.operations.map(async (operation) => {
-      const sourceId = operation.sourceId
-      if (!sourceId) return true
-      let properties: Record<string, unknown> = sourceSnapshot.properties
-      if (sourceId === id) {
-        properties = {
-          ...sourceSnapshot.properties,
-          ...tableInsideCellValues(sourceSnapshot.inside),
-        }
-      } else {
-        const part = await readPageState(sourceId).catch(() => null)
-        if (!part) return true
-        const document = loadedCopy(part, sourceId)
-        properties = parseSnapshot(document).properties
-      }
-      return shareLinkImagesWith(propertyLinkImages(properties), operation.id)
+  const linksShared = await shareLinkImagesWith(
+    propertyLinkImages({
+      ...sourceSnapshot.properties,
+      ...tableInsideCellValues(sourceSnapshot.inside),
     }),
+    plan.rootId,
   )
-  // FR-IMAGE-023: the copy's readers may read the images its blocks show.
-  // The blocks come from a stored page: only valid blob ids are sent.
+  // FR-IMAGE-023, FR-CANVAS-237: the copy's readers may read the images and
+  // link thumbnails its blocks and canvas objects show.
+  const allInsideBlocks = Object.values(sourceSnapshot.inside ?? {}).flat()
   const imagesShared = await shareImagesWith(
     sourceSnapshot.blocks ?? [],
     plan.rootId,
+    canvasBlockBlobs(allInsideBlocks),
   )
-  return imagesShared && linksShared.every(Boolean)
+  return imagesShared && linksShared
 }
 
 /**

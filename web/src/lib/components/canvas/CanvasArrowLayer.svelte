@@ -18,7 +18,7 @@
     type Point,
     routeArrow,
   } from '@/lib/models/canvas/canvas'
-  import type { DocumentId } from '@/lib/models/ids'
+  import type { CanvasObjectId } from '@/lib/models/ids'
   import type { Attachment, Gesture, Tool } from './canvasGestures'
 
   interface Props {
@@ -26,7 +26,7 @@
     outlines: ReadonlyMap<string, CanvasObject>
     paths: ReadonlyMap<string, readonly Point[]>
     routes: ReadonlyMap<string, ArrowRoute>
-    selection: DocumentId[]
+    selection: CanvasObjectId[]
     canWrite: boolean
     gesture: Gesture | null
     tool: Tool

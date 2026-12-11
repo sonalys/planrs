@@ -1,16 +1,19 @@
 import { cacheJson } from '@/lib/api/offline'
+import { setBlockFields } from '@/lib/api/wasm'
 import { requirePageWrite } from '@/lib/app/core/access.svelte'
+import { writePageBlocks } from '@/lib/app/page/pageDocument.svelte'
+import { findPageSection } from '@/lib/app/page/pageSections.svelte'
 import {
   CANVAS_MAX_HEIGHT,
   CANVAS_MIN_HEIGHT,
   type CanvasStyle,
 } from '@/lib/models/canvas/canvas'
-import type { DocumentId } from '@/lib/models/ids'
-import { CANVAS_STYLE_KEY, canvasState, saveCanvasList } from './canvas.svelte'
+import type { CanvasObjectId } from '@/lib/models/ids'
+import { CANVAS_STYLE_KEY, canvasState } from './canvas.svelte'
 
 /**
  * Canvas viewport, height, selection reveal, and device style preferences
- * (FR-CANVAS-003, FR-CANVAS-167, FR-CANVAS-173, FR-CANVAS-194).
+ * (FR-CANVAS-003, FR-CANVAS-167, FR-CANVAS-173, FR-CANVAS-194, FR-COLLAB-085).
  */
 
 let selectKey = 0
@@ -21,18 +24,22 @@ export function chooseCanvasStyle(style: CanvasStyle): void {
   cacheJson(CANVAS_STYLE_KEY, style)
 }
 
-/** FR-CANVAS-003: remember the height a writer gave the canvas. */
+/**
+ * FR-CANVAS-003, FR-CANVAS-037, FR-COLLAB-085: remember the height a writer
+ * gave the canvas in `map:fields` (`<sectionId>|height`), without recording a
+ * page history step.
+ */
 export async function setCanvasHeight(
   sectionId: string,
   height: number,
 ): Promise<void> {
   if (!requirePageWrite()) return
-  saveCanvasList(
-    sectionId,
-    {},
-    Math.round(
-      Math.min(CANVAS_MAX_HEIGHT, Math.max(CANVAS_MIN_HEIGHT, height)),
-    ),
+  if (findPageSection(sectionId)?.type !== 'canvas') return
+  const clamped = Math.round(
+    Math.min(CANVAS_MAX_HEIGHT, Math.max(CANVAS_MIN_HEIGHT, height)),
+  )
+  writePageBlocks((page, made) =>
+    made(setBlockFields(page, sectionId, { height: clamped })),
   )
 }
 
@@ -42,7 +49,7 @@ export async function setCanvasHeight(
  */
 export function requestCanvasSelection(
   sectionId: string,
-  ids: DocumentId[],
+  ids: CanvasObjectId[],
   reveal = false,
 ): void {
   selectKey += 1
@@ -55,7 +62,10 @@ export function requestCanvasSelection(
  * FR-CANVAS-194: the canvas selects these objects once they are drawn,
  * centres its view on them, and takes the focus.
  */
-export function revealCanvasObjects(sectionId: string, ids: DocumentId[]): void {
+export function revealCanvasObjects(
+  sectionId: string,
+  ids: CanvasObjectId[],
+): void {
   requestCanvasSelection(sectionId, ids, true)
 }
 

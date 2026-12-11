@@ -32,7 +32,6 @@ import type {
 
 export type {
   DocumentEventMessage,
-  SectionEventMessage,
   SubscriptionMode,
 }
 

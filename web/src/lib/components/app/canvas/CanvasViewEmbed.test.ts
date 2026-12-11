@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { newDocumentId, newSectionId } from '@/lib/models/ids'
+import { newCanvasObjectId, newDocumentId, newSectionId } from '@/lib/models/ids'
 import type { ViewBlockConfig, ViewTarget } from '@/lib/models/types'
 import CanvasViewEmbed from './CanvasViewEmbed.svelte'
 
@@ -62,7 +62,7 @@ vi.mock('@/lib/app/page/viewPreviews', async (importOriginal) => ({
   loadChecklistPreview: async () => ({ entries: [], total: 0 }),
 }))
 
-const OBJECT = newDocumentId()
+const OBJECT = newCanvasObjectId()
 const PAGE = newDocumentId()
 
 function context(
@@ -184,7 +184,7 @@ describe('view object with a source', () => {
     const block = newSectionId()
     fake.targets[block] = {
       status: 'ready',
-      block: { id: block, type: 'canvas', canvas: { objects: [] } },
+      block: { id: block, type: 'canvas' },
       content: null,
     }
     const { container } = render(CanvasViewEmbed, {

@@ -9,7 +9,7 @@ import {
   type Viewport,
   withGroups,
 } from '@/lib/models/canvas/canvas'
-import type { DocumentId } from '@/lib/models/ids'
+import type { CanvasObjectId } from '@/lib/models/ids'
 import { loneLink } from '@/lib/models/page/link'
 import { type Draft, isLocked, type Tool } from './canvasGestures'
 
@@ -67,8 +67,8 @@ export interface CanvasKeyboardContext {
   getObjects: () => CanvasObject[]
   getShown: () => CanvasObject[]
   getSelected: () => CanvasObject[]
-  getSelection: () => DocumentId[]
-  setSelection: (next: DocumentId[]) => void
+  getSelection: () => CanvasObjectId[]
+  setSelection: (next: CanvasObjectId[]) => void
   getSingle: () => CanvasObject | null
   getPaths: () => ReadonlyMap<string, readonly Point[]>
   getDrafts: () => Record<string, Draft>
@@ -180,7 +180,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     if (event.defaultPrevented && !prosemirrorPlainEscapes.has(event)) return
     event.preventDefault()
     event.stopPropagation()
-    const id = content.dataset.canvasBlockContent as DocumentId | undefined
+    const id = content.dataset.canvasBlockContent as CanvasObjectId | undefined
     ctx.setEntered(true)
     ctx.setTool('select')
     ctx.closeMenu()

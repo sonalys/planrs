@@ -22,7 +22,6 @@
   import {
     applyCanvasChanges,
     canvasLinkEditorLinked,
-    canvasLoading,
     canvasObjects,
     canvasState,
     chooseCanvasLinkDocument,
@@ -80,7 +79,7 @@
       : null,
   )
   const CanvasBlock = $derived(lazyCanvasBlock.get())
-  const canvasHeight = $derived(section.canvas?.height ?? CANVAS_DEFAULT_HEIGHT)
+  const canvasHeight = $derived(section.height ?? CANVAS_DEFAULT_HEIGHT)
 </script>
 
 {#snippet linkForm()}
@@ -116,7 +115,6 @@
   objects={canvasObjects(section)}
   height={canvasHeight}
   canWrite={accessState.pageCanWrite}
-  loading={canvasLoading(section)}
   pointers={pageDocumentState.remotePointers[section.id] ?? []}
   selections={pageDocumentState.remoteCanvasSelections[section.id] ?? []}
   people={pageDocumentState.awarenessUsers}

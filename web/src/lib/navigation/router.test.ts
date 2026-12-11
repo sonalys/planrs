@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canvasObjectId,
   documentId,
   tryDocumentId,
   WORKSPACE_FOLDER_KEY,
@@ -219,8 +220,8 @@ describe('page routes', () => {
     const pageId = tryDocumentId('0190a000-0000-7000-8000-000000000001')
     if (!pageId) throw new Error('fixture page missing')
     const focus = canvasFocusKey('01a227b5-461d-77a3-b84a-5dd3e2d44f24', [
-      documentId('0190a000-0000-7000-8000-00000000c002'),
-      documentId('0190a000-0000-7000-8000-00000000c001'),
+      canvasObjectId('0190a000-0000-7000-8000-00000000c002'),
+      canvasObjectId('0190a000-0000-7000-8000-00000000c001'),
     ])
     const hash = routeHash(WORKSPACE_FOLDER_KEY, pageId, focus)
 

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import type { CanvasObject } from '@/lib/models/canvas/canvas'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { documentId, type DocumentId } from '@/lib/models/ids'
+import { canvasObjectId, type CanvasObjectId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 import CanvasLinkEmbed from '@/lib/components/app/canvas/CanvasLinkEmbed.svelte'
 
@@ -15,11 +15,11 @@ import CanvasLinkEmbed from '@/lib/components/app/canvas/CanvasLinkEmbed.svelte'
  * cannot capture a pointer, so only a real browser shows that.
  */
 
-const first = documentId('0190a000-0000-7000-8000-00000000e001')
-const second = documentId('0190a000-0000-7000-8000-00000000e002')
-const arrow = documentId('0190a000-0000-7000-8000-00000000e003')
+const first = canvasObjectId('0190a000-0000-7000-8000-00000000e001')
+const second = canvasObjectId('0190a000-0000-7000-8000-00000000e002')
+const arrow = canvasObjectId('0190a000-0000-7000-8000-00000000e003')
 
-function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject {
+function shape(id: CanvasObjectId, values: Partial<CanvasObject> = {}): CanvasObject {
   return {
     id,
     shape: 'rectangle',
@@ -368,8 +368,8 @@ async function mouse(
 }
 
 describe('CanvasBlock block objects with real input', () => {
-  const lower = documentId('0190a000-0000-7000-8000-00000000e004')
-  const upper = documentId('0190a000-0000-7000-8000-00000000e005')
+  const lower = canvasObjectId('0190a000-0000-7000-8000-00000000e004')
+  const upper = canvasObjectId('0190a000-0000-7000-8000-00000000e005')
 
   /**
    * Block objects whose content is a button over a layer of its own, raised
@@ -405,7 +405,7 @@ describe('CanvasBlock block objects with real input', () => {
         onvalue: vi.fn(),
       },
     })
-    const bar = (id: DocumentId) => {
+    const bar = (id: CanvasObjectId) => {
       const element = view.container.querySelector<HTMLElement>(
         `[data-canvas-block-bar="${id}"]`,
       )
@@ -419,7 +419,7 @@ describe('CanvasBlock block objects with real input', () => {
     return { ...view, onchange, bar, selected }
   }
 
-  const blockObject = (id: DocumentId, values: Partial<CanvasObject> = {}) =>
+  const blockObject = (id: CanvasObjectId, values: Partial<CanvasObject> = {}) =>
     shape(id, {
       shape: 'block',
       width: 300,
@@ -595,7 +595,7 @@ describe('CanvasBlock usability in Chromium', () => {
   // FR-CANVAS-189
   it('returns focus and selection to the canvas when Escape is pressed inside an embedded ProseMirror checklist editor', async () => {
     await page.viewport(1024, 768)
-    const checklistId = documentId('0190a000-0000-7000-8000-00000000e011')
+    const checklistId = canvasObjectId('0190a000-0000-7000-8000-00000000e011')
     block += 1
     const blockContent = createRawSnippet<[CanvasEmbedContext]>(() => ({
       render: () => `<div data-test-checklist-host></div>`,

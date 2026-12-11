@@ -135,7 +135,7 @@ function setup(): HTMLElement {
         id: table,
         type: 'table',
       },
-      { id: canvas, type: 'canvas', canvas: { objects: [] } },
+      { id: canvas, type: 'canvas' },
       text('<p>After</p>'),
     ],
     lists: { [checklist]: entries(['first entry', 'second entry']) },

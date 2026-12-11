@@ -22,12 +22,13 @@ import {
   focusElementForKey,
   focusKeyFromSelection,
   focusKeyFromTarget,
+  routeFocusKeyFromSelection,
   routeFocusKeyFromTarget,
   scrollToTarget,
   shouldClearSectionFocus,
   tableCellPositionFromTarget,
 } from '@/lib/navigation/focusNavigation'
-import type { DocumentId } from '@/lib/models/ids'
+import type { CanvasObjectId } from '@/lib/models/ids'
 import {
   canvasFocusKey,
   parseCanvasFocusKey,
@@ -41,7 +42,10 @@ import {
   parseTableCellFocusKey,
   tableCellFocusKey,
 } from '@/lib/table/tableCells'
-import { revealCanvasObjects } from '@/lib/app/canvas/canvas.svelte'
+import {
+  canvasObjectIds,
+  revealCanvasObjects,
+} from '@/lib/app/canvas/canvas.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { findPageSection, pageSectionsState } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
@@ -375,7 +379,7 @@ export function clearFlowAwareness(automationId?: string): void {
 let suppressFocusClearUntil = 0
 
 /** FR-CANVAS-193: what each canvas block of the open page has selected. */
-const canvasSelections = new Map<string, DocumentId[]>()
+const canvasSelections = new Map<string, CanvasObjectId[]>()
 
 /**
  * FR-CANVAS-193: the route key for a key naming a canvas block names the
@@ -394,7 +398,7 @@ function canvasRouteKey(key: string | null): string | null {
  */
 export function reportCanvasRouteSelection(
   sectionId: string,
-  ids: readonly DocumentId[],
+  ids: readonly CanvasObjectId[],
 ): void {
   if (ids.length > 0) canvasSelections.set(sectionId, [...ids])
   else canvasSelections.delete(sectionId)
@@ -412,11 +416,11 @@ export function reportCanvasRouteSelection(
 
 /**
  * FR-CANVAS-194: show the objects a canvas key names. Objects the canvas no
- * longer lists are left out; with none left the key falls back to the block.
+ * longer holds are left out; with none left the key falls back to the block.
  */
 function restoreCanvasFocus(
   key: string,
-  canvas: { sectionId: string; ids: DocumentId[] },
+  canvas: { sectionId: string; ids: CanvasObjectId[] },
   attempt: number,
   focusEditor: boolean,
 ): void {
@@ -430,9 +434,7 @@ function restoreCanvasFocus(
     }
     return
   }
-  const listed = new Set<string>(
-    (section.canvas?.objects ?? []).map((entry) => entry.$ref),
-  )
+  const listed = new Set<string>(canvasObjectIds(canvas.sectionId))
   const ids = canvas.ids.filter((id) => listed.has(id))
   if (section.type !== 'canvas' || ids.length === 0) {
     routingState.focusedSectionKey = canvas.sectionId
@@ -651,7 +653,7 @@ export function syncFlowSectionFocus(): void {
   }
   const key = focusKeyFromSelection()
   if (!key) return
-  const routeKey = canvasRouteKey(key)
+  const routeKey = canvasRouteKey(routeFocusKeyFromSelection() ?? key)
   if (routeKey === routingState.focusedSectionKey) return
   routingState.focusedSectionKey = routeKey
   publishCollabFocus(key)

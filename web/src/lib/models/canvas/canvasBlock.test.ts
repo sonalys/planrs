@@ -9,11 +9,18 @@ import {
   canvasBlockRect,
   canvasBlockStoredValue,
   canvasLinkLayout,
+  canvasObjectBlockType,
   canvasTableCopy,
   inCanvasBlockContent,
+  isCanvasObjectBlock,
   readCanvasBlock,
 } from './canvasBlock'
-import { documentId, newColumnId, newRowId } from '@/lib/models/ids'
+import {
+  canvasObjectId,
+  documentId,
+  newColumnId,
+  newRowId,
+} from '@/lib/models/ids'
 
 /*
  * Requirements: the value a block object keeps in its document
@@ -123,12 +130,13 @@ describe('reading a block value', () => {
     expect(readCanvasBlock(raw)).toEqual({ type: 'table' })
   })
 
-  // FR-CANVAS-220: copying a canvas table object with fresh id generators remaps
-  // column/row ids and cell keys; without them (page deep clone) it keeps ids.
+  // FR-CANVAS-220, FR-CANVAS-234: copying a canvas table object produces child
+  // `column` and `row` blocks inside `copyId`; with fresh id generators it
+  // remaps column/row ids and cell keys, without them it keeps ids.
   it('copies a canvas table object into fresh column and row blocks', () => {
     const col = newColumnId()
     const rowId = newRowId()
-    const copyId = documentId('0190a000-0000-7000-8000-00000000b099')
+    const copyId = canvasObjectId('0190a000-0000-7000-8000-00000000b099')
     const blocks = [
       { id: col, type: 'column', name: 'Status', columnType: 'string' },
       { id: 'foreign', type: 'note', text: 'skip' },
@@ -138,19 +146,15 @@ describe('reading a block value', () => {
         [col]: { type: 'string', value: 'Ready' },
       },
     ]
-    const samePage = canvasTableCopy(blocks, copyId, 'canvas-1', {
+    const samePage = canvasTableCopy(blocks, copyId, {
       column: newColumnId,
       row: newRowId,
     })
-    expect(samePage).toHaveLength(3)
-    expect(samePage[0]).toEqual({
-      block: { id: copyId, type: 'table' },
-      parent: 'canvas-1',
-    })
-    const copiedCol = samePage[1]?.block as Record<string, unknown>
-    const copiedRow = samePage[2]?.block as Record<string, unknown>
+    expect(samePage).toHaveLength(2)
+    const copiedCol = samePage[0]?.block as Record<string, unknown>
+    const copiedRow = samePage[1]?.block as Record<string, unknown>
+    expect(samePage[0]?.parent).toBe(copyId)
     expect(samePage[1]?.parent).toBe(copyId)
-    expect(samePage[2]?.parent).toBe(copyId)
     expect(copiedCol.id).not.toBe(col)
     expect(copiedCol.name).toBe('Status')
     expect(copiedCol.columnType).toBe('string')
@@ -161,15 +165,45 @@ describe('reading a block value', () => {
     })
     expect(copiedRow[col]).toBeUndefined()
 
-    const pageClone = canvasTableCopy(blocks, copyId, 'canvas-1')
-    const cloneCol = pageClone[1]?.block as Record<string, unknown> | undefined
-    const cloneRow = pageClone[2]?.block as Record<string, unknown> | undefined
+    const pageClone = canvasTableCopy(blocks, copyId)
+    expect(pageClone).toHaveLength(2)
+    const cloneCol = pageClone[0]?.block as Record<string, unknown> | undefined
+    const cloneRow = pageClone[1]?.block as Record<string, unknown> | undefined
     expect(cloneCol?.id).toBe(col)
     expect(cloneRow?.id).toBe(rowId)
     expect(cloneRow?.[col]).toEqual({
       type: 'string',
       value: 'Ready',
     })
+  })
+
+  // FR-CANVAS-234: block types inside a canvas block.
+  it('maps canvas object kinds to block types and recognizes canvas object blocks', () => {
+    expect(canvasObjectBlockType(null)).toBe('canvas_object')
+    expect(canvasObjectBlockType({ type: 'image', image: { blob } })).toBe(
+      'canvas_object',
+    )
+    expect(canvasObjectBlockType({ type: 'checklist' })).toBe('checklist')
+    expect(canvasObjectBlockType({ type: 'table' })).toBe('table')
+    expect(isCanvasObjectBlock({ id: 'o1', type: 'canvas_object' })).toBe(true)
+    expect(
+      isCanvasObjectBlock({
+        id: 'o2',
+        type: 'checklist',
+        block: { type: 'checklist' },
+      }),
+    ).toBe(true)
+    expect(
+      isCanvasObjectBlock({
+        id: 'o3',
+        type: 'table',
+        block: { type: 'table' },
+      }),
+    ).toBe(true)
+    expect(isCanvasObjectBlock({ id: 'o2b', type: 'checklist' })).toBe(false)
+    expect(isCanvasObjectBlock({ id: 'o3b', type: 'table' })).toBe(false)
+    expect(isCanvasObjectBlock({ id: 'o4', type: 'entry' })).toBe(false)
+    expect(isCanvasObjectBlock({ id: 'o5', type: 'row' })).toBe(false)
   })
 
   // FR-CANVAS-182, FR-CHECK-090: a checklist object stored naming a list

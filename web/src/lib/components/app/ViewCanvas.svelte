@@ -9,7 +9,7 @@
   import { propertyLabel } from '@/lib/models/page/properties'
   import type { PageSectionEntry } from '@/lib/models/types'
   import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
-  import { canvasLoading, canvasObjects } from '@/lib/app/canvas/canvas.svelte'
+  import { canvasObjects } from '@/lib/app/canvas/canvas.svelte'
   import { pageTitle } from '@/lib/app/core/documents.svelte'
   import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import { focusAdjacentPageSection } from '@/lib/app/page/pageSections.svelte'
@@ -38,7 +38,7 @@
   function ignore(): void {}
 
   const CanvasBlock = $derived(lazyCanvasBlock.get())
-  const canvasHeight = $derived(canvas.canvas?.height ?? CANVAS_DEFAULT_HEIGHT)
+  const canvasHeight = $derived(canvas.height ?? CANVAS_DEFAULT_HEIGHT)
 </script>
 
 <!-- FR-CANVAS-188: block objects of a viewed canvas change nothing. -->
@@ -50,10 +50,9 @@
 {#if CanvasBlock}
 <CanvasBlock
   sectionId={section.id}
-  objects={canvasObjects(canvas, false)}
+  objects={canvasObjects(canvas, false, section.view?.$ref)}
   height={canvasHeight}
   canWrite={false}
-  loading={canvasLoading(canvas)}
   values={{
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,

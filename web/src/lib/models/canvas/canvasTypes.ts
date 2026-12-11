@@ -1,5 +1,5 @@
 import type { CanvasBlockValue } from './canvasBlock'
-import type { DocumentId } from '@/lib/models/ids'
+import type { CanvasObjectId, DocumentId } from '@/lib/models/ids'
 
 /**
  * Core canvas types, constants, named inks, and style primitives
@@ -228,14 +228,14 @@ export interface CanvasLink {
 }
 
 export interface CanvasObject extends CanvasValues {
-  id: DocumentId
+  id: CanvasObjectId
   /** The canvas properties that are read from another document. */
   links: Partial<Record<CanvasProperty, CanvasLink>>
   /** The canvas properties the viewer cannot change from the canvas. */
   locked: CanvasProperty[]
   /** An arrow: the objects it leaves and reaches, and the dots it passes. */
-  start: DocumentId | null
-  end: DocumentId | null
+  start: CanvasObjectId | null
+  end: CanvasObjectId | null
   /**
    * FR-CANVAS-097: the connection point each end is attached at; null when
    * the end is attached to its object without a point.
@@ -268,7 +268,7 @@ export interface CanvasObject extends CanvasValues {
 
 /** New values for some canvas properties of one object. */
 export interface CanvasChange {
-  id: DocumentId
+  id: CanvasObjectId
   /**
    * `group: null` takes the object out of its group; an anchor of null
    * attaches that end of an arrow without a point.
@@ -276,8 +276,8 @@ export interface CanvasChange {
   values: Partial<CanvasValues> & {
     points?: Point[]
     group?: string | null
-    start?: DocumentId
-    end?: DocumentId
+    start?: CanvasObjectId
+    end?: CanvasObjectId
     start_anchor?: CanvasAnchor | null
     end_anchor?: CanvasAnchor | null
   }
@@ -285,8 +285,8 @@ export interface CanvasChange {
 
 /** What a new object starts with; an arrow also names its two objects. */
 export type CanvasObjectInit = Partial<CanvasValues> & {
-  start?: DocumentId
-  end?: DocumentId
+  start?: CanvasObjectId
+  end?: CanvasObjectId
   start_anchor?: CanvasAnchor
   end_anchor?: CanvasAnchor
   points?: Point[]

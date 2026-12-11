@@ -1,6 +1,10 @@
 import { errorText } from '@/lib/api/wasm'
 import type { CanvasBlockValue } from '@/lib/models/canvas/canvasBlock'
-import { type DocumentId, trySectionId } from '@/lib/models/ids'
+import {
+  type CanvasObjectId,
+  type DocumentId,
+  trySectionId,
+} from '@/lib/models/ids'
 import type { ViewBlockConfig, ViewSourceEditorState } from '@/lib/models/types'
 import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
 import { saveCanvasBlock } from './canvas.svelte'
@@ -28,12 +32,12 @@ export function newCanvasValueText(kind: 'list' | 'dict'): unknown {
 }
 
 /** The anchor the picker of a view object floats against. */
-export function canvasViewAnchor(objectId: DocumentId): string {
+export function canvasViewAnchor(objectId: CanvasObjectId): string {
   return `[data-canvas-view-link="${objectId}"]`
 }
 
 interface CanvasViewPicker {
-  objectId: DocumentId
+  objectId: CanvasObjectId
   /** What the object showed when the picker opened. */
   initial: ViewBlockConfig | null
   editor: ViewSourceEditorState
@@ -67,7 +71,7 @@ function holdPickerSource(pageId: DocumentId | null): void {
  * it shows now. Only a writer of the page opens it (FR-CANVAS-188).
  */
 export function openCanvasViewPicker(
-  objectId: DocumentId,
+  objectId: CanvasObjectId,
   current: ViewBlockConfig | null,
 ): void {
   if (!accessState.pageCanWrite) return
@@ -107,7 +111,7 @@ export function chooseCanvasViewBlock(blockId: string): void {
 }
 
 /** Close the picker; a view object without a source keeps waiting for one. */
-export function closeCanvasViewPicker(objectId?: DocumentId): void {
+export function closeCanvasViewPicker(objectId?: CanvasObjectId): void {
   const picker = canvasViewPickerState.picker
   if (!picker || (objectId && picker.objectId !== objectId)) return
   canvasViewPickerState.picker = null

@@ -13,6 +13,8 @@ import { BREAK_NODE } from '@/lib/editor/storedNames'
 import {
   arrowPath,
   boundsOf,
+  CANVAS_PROPERTIES,
+  canvasLink,
   type CanvasLinkTarget,
   type CanvasObject,
   type CanvasShape,
@@ -25,9 +27,11 @@ import {
 import {
   CANVAS_BLOCK_PROPERTY,
   type CanvasBlockKind,
+  isCanvasObjectBlock,
   readCanvasBlock,
 } from '@/lib/models/canvas/canvasBlock'
 import {
+  type CanvasObjectId,
   type DocumentId,
   tryDocumentId,
   tryUserId,
@@ -37,11 +41,7 @@ import { propertyEntry } from '@/lib/models/page/properties'
 import { OFFLINE_REFERENCE } from '@/lib/models/page/references'
 import { tableFromBlocks } from '@/lib/models/page/tableView'
 import { memberDisplayName } from '@/lib/models/workspace/users'
-import type {
-  CanvasSectionConfig,
-  CoreBlock,
-  PageSectionEntry,
-} from '@/lib/models/types'
+import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 
 /**
  * FR-SECTION-078: the small, read-only previews of a page's blocks shown by
@@ -280,7 +280,7 @@ export function loadTablePreview(
 }
 
 interface CanvasPreviewShape extends Rect {
-  id: DocumentId
+  id: CanvasObjectId
   shape: CanvasShape
   fill: CanvasValues['fill']
   stroke: CanvasValues['stroke']
@@ -300,48 +300,57 @@ export interface CanvasPreview {
   shapes: CanvasPreviewShape[]
   /** What the shapes cover together, or null when nothing is drawn. */
   bounds: Rect | null
+  /** Total objects held by the canvas, including any past preview cap. */
+  total?: number
 }
 
 /**
- * A canvas block's objects, bottom to top, and the area they cover. An
- * object the canvas lists twice is drawn once, at its first place, as the
- * canvas draws it (`canvasOrders`; DR-0067).
+ * FR-SECTION-078, FR-CANVAS-234 (DR-0060 stage 4): a canvas block's object
+ * blocks read directly from `inside`, bottom to top, and the area they cover.
+ * Only external linked property targets are fetched via `previewDocument`.
  */
 export async function loadCanvasPreview(
-  canvas: CanvasSectionConfig,
+  blocks: readonly CoreBlock[],
 ): Promise<CanvasPreview> {
-  const refs = [
-    ...new Set(
-      (canvas.objects ?? []).flatMap(({ $ref }) => {
-        const id = tryDocumentId($ref)
-        return id ? [id] : []
-      }),
-    ),
-  ].slice(0, CANVAS_PREVIEW_OBJECTS)
-  const read = await Promise.all(refs.map((id) => previewDocument(id)))
-  const known = new Map<DocumentId, CanvasLinkTarget>()
-  refs.forEach((id, index) => {
-    const values = read[index]
-    if (values)
-      known.set(id, { properties: values.properties, writable: false })
+  const seen = new Set<string>()
+  const all = blocks.filter((block) => {
+    if (!isCanvasObjectBlock(block) || seen.has(block.id)) return false
+    seen.add(block.id)
+    return true
   })
-  const objects: CanvasObject[] = refs.flatMap((id) => {
-    const target = known.get(id)
-    return target
-      ? [
-          resolveCanvasObject(id, target.properties, false, (linked) =>
-            known.get(linked),
-          ),
-        ]
-      : []
+  const shown = all.slice(0, CANVAS_PREVIEW_OBJECTS)
+  const externalRefs = new Set<DocumentId>()
+  for (const block of shown) {
+    for (const property of CANVAS_PROPERTIES) {
+      const link = canvasLink(block[property])
+      if (link) externalRefs.add(link.$ref)
+    }
+  }
+  const refList = [...externalRefs]
+  const read = await Promise.all(refList.map((id) => previewDocument(id)))
+  const externalTargets = new Map<DocumentId, CanvasLinkTarget>()
+  refList.forEach((id, index) => {
+    const values = read[index]
+    if (values) {
+      externalTargets.set(id, {
+        properties: values.properties,
+        writable: false,
+      })
+    }
+  })
+  const byId = new Map<CanvasObjectId, CoreBlock>()
+  const objects: CanvasObject[] = shown.map((block) => {
+    const id = block.id as CanvasObjectId
+    byId.set(id, block)
+    return resolveCanvasObject(id, block, false, (linked) =>
+      externalTargets.get(linked),
+    )
   })
   const outlines = new Map(objects.map((object) => [object.id, object]))
   const shapes = objects.flatMap((object): CanvasPreviewShape[] => {
     // FR-CANVAS-190: an object is a block when its `block` value reads as
     // one, whatever its shape says.
-    const block = readCanvasBlock(
-      known.get(object.id)?.properties[CANVAS_BLOCK_PROPERTY],
-    )
+    const block = readCanvasBlock(byId.get(object.id)?.[CANVAS_BLOCK_PROPERTY])
     const path =
       !block && object.shape === 'arrow' ? arrowPath(object, outlines) : null
     if (!block && object.shape === 'arrow' && !path) return []
@@ -369,7 +378,7 @@ export async function loadCanvasPreview(
       return rect ? [rect] : []
     }),
   )
-  return { shapes, bounds }
+  return { shapes, bounds, total: all.length }
 }
 
 /** What a block is, as the picker names it. */
@@ -400,13 +409,15 @@ function plural(count: number, one: string, many: string): string {
 
 /**
  * How much a block holds, shown beside its kind: "3 columns · 12 rows".
- * `entries` is a checklist's entry count and `tableCounts` is a table's
- * column and row counts once read from `inside`.
+ * `entries` is a checklist's entry count, `tableCounts` is a table's column
+ * and row counts, and `canvasObjects` is a canvas's object count once read
+ * from `inside`.
  */
 export function blockCountLabel(
   block: PageSectionEntry,
   entries: number | null = null,
   tableCounts: { columns: number; rows: number } | null = null,
+  canvasObjects: number | null = null,
 ): string {
   if (block.type === 'checklist') {
     return entries === null ? '' : plural(entries, 'entry', 'entries')
@@ -420,7 +431,7 @@ export function blockCountLabel(
         ].join(' · ')
   }
   if (block.type === 'canvas') {
-    return plural(block.canvas?.objects?.length ?? 0, 'object', 'objects')
+    return canvasObjects === null ? '' : plural(canvasObjects, 'object', 'objects')
   }
   return ''
 }

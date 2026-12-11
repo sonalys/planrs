@@ -1,7 +1,11 @@
 # DR-0029: A canvas object is a document; a canvas property may be a reference
 
-Status: accepted (2026-12-01); the list kept in the block is superseded by
-DR-0031
+Status: superseded (2026-12-11) by
+[DR-0060](0060-document-schema.md) stage 4 (canvas objects are blocks of the
+page inside the `canvas` block, with their properties in `map:fields` and zero
+object documents; linked properties referencing external page documents, view
+state locality, and awareness pointers remain; the list kept in the block was
+previously superseded by DR-0031)
 
 ## Context
 

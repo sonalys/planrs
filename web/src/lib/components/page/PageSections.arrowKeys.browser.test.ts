@@ -111,7 +111,6 @@ const BLOCKS = {
   [BlockType.Canvas]: () => ({
     id: nextBlockId(),
     type: 'canvas',
-    canvas: { objects: [] },
   }),
   [BlockType.Image]: () => ({
     id: nextBlockId(),

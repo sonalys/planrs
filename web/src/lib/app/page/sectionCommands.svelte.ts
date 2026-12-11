@@ -111,7 +111,7 @@ function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
   }
   if (type === 'canvas') {
     return {
-      block: { id: sectionId, type, canvas: { objects: [] } },
+      block: { id: sectionId, type },
       settle: async () => {
         // FR-CANVAS-002: a new canvas takes the focus, so its shortcuts
         // work without a click and typing does not continue above it.

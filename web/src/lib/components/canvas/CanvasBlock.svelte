@@ -63,7 +63,7 @@
     type CanvasLinkConfig,
     canvasBlockBarHeight,
   } from '@/lib/models/canvas/canvasBlock'
-  import type { DocumentId, UserId } from '@/lib/models/ids'
+  import type { CanvasObjectId, UserId } from '@/lib/models/ids'
   import { propertyEntry } from '@/lib/models/page/properties'
   import CanvasArrowLayer from './CanvasArrowLayer.svelte'
   import CanvasObjectLayer, {
@@ -110,18 +110,18 @@
     onview?: (view: { x: number; y: number; zoom: number } | null) => void
     onopenuser?: (id: UserId) => void
     linkLabel?: (link: CanvasLink) => string
-    oncreate: (values: CanvasObjectInit) => Promise<DocumentId | null>
+    oncreate: (values: CanvasObjectInit) => Promise<CanvasObjectId | null>
     onchange: (changes: CanvasChange[]) => void
-    onremove: (ids: DocumentId[]) => void
-    onduplicate: (ids: DocumentId[]) => Promise<DocumentId[]>
-    onlayer: (ids: DocumentId[], move: CanvasLayerMove) => void
+    onremove: (ids: CanvasObjectId[]) => void
+    onduplicate: (ids: CanvasObjectId[]) => Promise<CanvasObjectId[]>
+    onlayer: (ids: CanvasObjectId[], move: CanvasLayerMove) => void
     onheight: (height: number) => void
     /**
      * Open the link form. For a new object (no `objectId`), `init` holds the
      * looks it starts with (FR-CANVAS-166, FR-CANVAS-168).
      */
     onlink: (
-      objectId: DocumentId | null,
+      objectId: CanvasObjectId | null,
       property: CanvasProperty,
       anchor: string,
       at: Point,
@@ -134,10 +134,10 @@
      */
     nextStyle?: CanvasStyle
     onstyle?: (style: CanvasStyle) => void
-    onunlink: (objectId: DocumentId, property: CanvasProperty) => void
+    onunlink: (objectId: CanvasObjectId, property: CanvasProperty) => void
     onpointer?: (point: Point | null) => void
     /** FR-CANVAS-062: the objects this viewer has selected, as they change. */
-    onselection?: (ids: DocumentId[]) => void
+    onselection?: (ids: CanvasObjectId[]) => void
     /**
      * Leave the canvas for the block above (-1) or below (1). A `sideways`
      * move (ArrowLeft) stays among the page's blocks; ArrowUp from the first
@@ -158,23 +158,23 @@
      */
     values?: CanvasValueContext
     /** FR-CANVAS-131: store an edited typed value of an object's text. */
-    onvalue?: (objectId: DocumentId, value: unknown) => void
+    onvalue?: (objectId: CanvasObjectId, value: unknown) => void
     /**
      * FR-CANVAS-191: store the name of a list or dictionary object, which is
      * kept apart from its value. Left out where nothing may be renamed.
      */
-    onrename?: (objectId: DocumentId, title: string) => void
+    onrename?: (objectId: CanvasObjectId, title: string) => void
     /**
      * FR-CANVAS-195, FR-CANVAS-196: store an image object's fit. Left out
      * where it may not be changed.
      */
-    onimagefit?: (objectId: DocumentId, fit: CanvasImageFit) => void
+    onimagefit?: (objectId: CanvasObjectId, fit: CanvasImageFit) => void
     /**
      * FR-CANVAS-195: store a link object's card layout, for its `link`.
      * Left out where it may not be changed.
      */
     onlinklayout?: (
-      objectId: DocumentId,
+      objectId: CanvasObjectId,
       link: CanvasLinkConfig,
       layout: 'side' | 'stacked',
     ) => void
@@ -197,7 +197,7 @@
      * centres the view on them, zooming out until they fit, and focuses the
      * canvas; it leaves out objects that are not drawn once loading is done.
      */
-    selectRequest?: { ids: DocumentId[]; key: number; reveal?: boolean } | null
+    selectRequest?: { ids: CanvasObjectId[]; key: number; reveal?: boolean } | null
     /** FR-CANVAS-233: live page undo/redo availability and actions. */
     canUndo?: boolean
     canRedo?: boolean
@@ -260,7 +260,7 @@
   let popoverRef = $state<CanvasPropertyPopover | null>(null)
 
   let tool = $state<Tool>('select')
-  let selection = $state<DocumentId[]>([])
+  let selection = $state<CanvasObjectId[]>([])
   let viewport = $state<Viewport>({ x: 0, y: 0, zoom: 1 })
   let gesture = $state<Gesture | null>(null)
   let drafts = $state<Record<string, Draft>>({})
@@ -273,7 +273,7 @@
   let expanded = $state(false)
   /** FR-CANVAS-224: true while the viewer has entered the canvas (arrows captured). */
   let entered = $state(false)
-  let editingValue = $state<DocumentId | null>(null)
+  let editingValue = $state<CanvasObjectId | null>(null)
   let nextPanelCollapsed = $state(false)
   let feedback = $state<string | null>(null)
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null
@@ -769,7 +769,7 @@
     return !isLocked(object, 'text') && object.textValue === undefined
   }
 
-  function focusBlockContent(id: DocumentId): boolean {
+  function focusBlockContent(id: CanvasObjectId): boolean {
     const content = surface?.querySelector<HTMLElement>(
       `[data-canvas-block-content="${CSS.escape(id)}"]`,
     )
@@ -781,7 +781,7 @@
     return true
   }
 
-  function focusLinkAddressInput(id: DocumentId): boolean {
+  function focusLinkAddressInput(id: CanvasObjectId): boolean {
     const content = surface?.querySelector<HTMLElement>(
       `[data-canvas-block-content="${CSS.escape(id)}"]`,
     )
@@ -795,7 +795,7 @@
     return focusBlockContent(id)
   }
 
-  function grouped(ids: readonly DocumentId[]): DocumentId[] {
+  function grouped(ids: readonly CanvasObjectId[]): CanvasObjectId[] {
     return withGroups(shown, ids)
   }
 

@@ -155,14 +155,18 @@ function blocks(page: Planned): Array<Record<string, unknown>> {
 describe('planDemoWorkspace', () => {
   beforeAll(() => initWasm())
 
-  // FR-SEED-001, FR-SEED-002, FR-SEED-017, NFR-SEED-001: ten pages and
-  // seven canvas objects; checklist entries are blocks of their pages.
-  it('plans every demo page and its parts as one batch, parents first', () => {
-    const { operations, documents, pages, page, welcomeId } = plan()
+  // FR-SEED-001, FR-SEED-002, FR-SEED-017, FR-SEED-024, FR-SEED-026, NFR-SEED-001:
+  // ten pages and zero part documents; checklist entries, table columns/rows,
+  // and canvas objects are blocks inside their pages.
+  it('plans every demo page as one batch with zero part documents', () => {
+    const { operations, pages, page, welcomeId } = plan()
 
-    expect(operations).toHaveLength(17)
+    expect(operations).toHaveLength(10)
     expect(
       operations.every(({ properties }) => properties.content_type === 'page'),
+    ).toBe(true)
+    expect(
+      operations.every(({ properties }) => properties.parent === undefined),
     ).toBe(true)
     expect(new Set(operations.map(({ id }) => id)).size).toBe(operations.length)
     expect(
@@ -170,13 +174,6 @@ describe('planDemoWorkspace', () => {
     ).toEqual([...PAGE_NAMES].sort())
     for (const { snapshot } of pages) {
       expect(snapshot.shape?.name).toBe('page')
-    }
-
-    const position = new Map(operations.map(({ id }, index) => [id, index]))
-    for (const [index, { operation }] of documents.entries()) {
-      const parent = operation.properties.parent
-      if (typeof parent !== 'string') continue
-      expect(position.get(parent as DocumentId)).toBeLessThan(index)
     }
 
     const welcome = page('👋 Welcome to planrs')
@@ -228,9 +225,10 @@ describe('planDemoWorkspace', () => {
     expect(statuses).toBeGreaterThan(0)
   })
 
-  // FR-SEED-022 (DR-0068 6a-3c): pages are read by id, so the demo writes
-  // a page's user properties by id by default, and its parts by name.
-  it('writes its pages by id by default and its parts by name', () => {
+  // FR-SEED-022, FR-SEED-026 (DR-0068 6a-3c, DR-0060 stage 4): pages are read
+  // by id, so the demo writes every page's user properties by id by default
+  // and emits zero part documents.
+  it('writes its pages by id by default and emits zero part documents', () => {
     expect(pagesById()).toBe(true)
     const planned = planDemoWorkspace(
       {
@@ -258,30 +256,16 @@ describe('planDemoWorkspace', () => {
     const parts = planned.operations.filter(
       ({ properties }) => typeof properties.parent === 'string',
     )
-    expect(parts.length).toBeGreaterThan(0)
-    for (const part of parts) {
-      const copy = new WasmCrdtDocument()
-      try {
-        if (part.update) copy.applyUpdate(part.update)
-        expect(propertiesById(copy)).toEqual([])
-        expect(parseSnapshot(copy).properties.source).toEqual(
-          expect.any(String),
-        )
-      } finally {
-        copy.free()
-      }
-    }
+    expect(parts).toHaveLength(0)
   })
 
-  // FR-SEED-002, FR-SEED-017
+  // FR-SEED-002, FR-SEED-017, FR-SEED-026
   it('gives every checklist block entry blocks of its own, written with its page', () => {
     const { documents, pages, page } = plan()
-    // Only canvas objects are parts: no checklist has a list or entry
-    // document.
-    for (const { snapshot, operation } of documents) {
-      if (typeof operation.properties.parent !== 'string') continue
-      expect(typeof snapshot.properties.source).toBe('string')
-    }
+    // Zero part documents exist in the demo workspace.
+    expect(
+      documents.filter(({ operation }) => operation.properties.parent !== undefined),
+    ).toHaveLength(0)
     const entryIds = new Set<string>()
     let checklists = 0
     for (const current of pages) {
@@ -560,34 +544,30 @@ describe('planDemoWorkspace', () => {
     })
   })
 
-  // FR-SEED-008
-  it('gives the gallery one canvas whose objects and arrows are its parts', () => {
-    const { documents, page } = plan()
+  // FR-SEED-008, FR-SEED-026, FR-CANVAS-234, FR-CANVAS-236
+  it('gives the gallery one canvas whose objects and arrows are child canvas_object blocks', () => {
+    const { page } = plan()
     const gallery = page('🧪 All features')
     const canvases = blocks(gallery).filter((block) => block.type === 'canvas')
     expect(canvases).toHaveLength(1)
-    const canvas = canvases[0] as {
-      id: string
-      canvas: { objects: Array<{ $ref: DocumentId }>; height: number }
-    }
+    const canvas = canvases[0] as { id: string; type: string; height?: number }
     expect(blocks(gallery).at(-1)).toBe(canvases[0])
-    expect(canvas.canvas.height).toBe(420)
-    expect(canvas.canvas.objects).toHaveLength(7)
+    expect(Object.keys(canvas).sort()).toEqual(['height', 'id', 'type'])
+    expect(canvas.height).toBe(420)
 
-    const byId = new Map(documents.map((entry) => [entry.operation.id, entry]))
+    const objects = gallery.snapshot.inside?.[canvas.id] ?? []
+    expect(objects).toHaveLength(7)
+
     const inks: string[] = CANVAS_INKS.map((ink) => ink.name)
     const shapes = new Set<string>()
     const shapeIds = new Set<string>()
     const referencedTexts: unknown[] = []
-    const arrows: StoredProperties[] = []
+    const arrows: Array<Record<string, unknown>> = []
     let dashedSharpBoxes = 0
-    for (const { $ref } of canvas.canvas.objects) {
-      const object = byId.get($ref)
-      expect(object?.operation.properties.parent).toBe(gallery.operation.id)
-      const raw = object?.snapshot.properties ?? {}
-      expect(raw.source).toBe(canvas.id)
-      expect(raw.title).toBe('')
-      const properties = raw as StoredProperties
+    for (const object of objects) {
+      expect(object.type).toBe('canvas_object')
+      expect(object.parent).toBe(canvas.id)
+      const properties = object as unknown as StoredProperties
       expect(properties.stroke_width?.type).toBe('integer')
       // FR-CANVAS-144: every stroke and background is an ink's name.
       expect(properties.stroke).toEqual({ type: 'string', value: 'ink' })
@@ -596,10 +576,10 @@ describe('planDemoWorkspace', () => {
         expect([...inks, 'transparent']).toContain(properties.fill.value)
       }
       if (properties.shape?.value === 'arrow') {
-        arrows.push(properties)
+        arrows.push(object)
         continue
       }
-      shapeIds.add($ref)
+      shapeIds.add(object.id)
       if (
         properties.stroke_style?.value === 'dashed' &&
         properties.corner?.value === 'sharp'
@@ -616,15 +596,20 @@ describe('planDemoWorkspace', () => {
     expect(arrows).toHaveLength(2)
     let bent = 0
     for (const arrow of arrows) {
-      for (const key of ['start', 'end']) {
-        expect(arrow[key]?.type).toBe('reference')
-        const end = arrow[key]?.value as { $ref: string }
-        expect(shapeIds.has(end.$ref)).toBe(true)
+      // FR-CANVAS-236: arrow endpoints are plain canvas object block id strings.
+      for (const key of ['start', 'end'] as const) {
+        expect(typeof arrow[key]).toBe('string')
+        expect(shapeIds.has(arrow[key] as string)).toBe(true)
       }
-      expect(arrow.start?.value).not.toEqual(arrow.end?.value)
-      expect(arrow.points?.type).toBe('list')
-      expect(arrow.points?.item_type).toBe('float')
-      const points = arrow.points?.value as number[]
+      expect(arrow.start).not.toBe(arrow.end)
+      const storedPoints = arrow.points as {
+        type?: string
+        item_type?: string
+        value?: number[]
+      }
+      expect(storedPoints?.type).toBe('list')
+      expect(storedPoints?.item_type).toBe('float')
+      const points = storedPoints?.value ?? []
       expect(points.length % 2).toBe(0)
       if (points.length > 0) bent += 1
     }
@@ -642,15 +627,15 @@ describe('planDemoWorkspace', () => {
 
   // FR-SEED-023
   it('frames every seeded canvas shape and arrow bend clear of the floating toolbar and bottom zoom', () => {
-    const { documents, page } = plan()
+    const { page } = plan()
     const gallery = page('🧪 All features')
     const canvas = blocks(gallery).find((block) => block.type === 'canvas') as {
-      canvas: { objects: Array<{ $ref: DocumentId }>; height: number }
+      id: string
     }
-    const byId = new Map(documents.map((entry) => [entry.operation.id, entry]))
-    for (const { $ref } of canvas.canvas.objects) {
-      const properties = (byId.get($ref)?.snapshot.properties ??
-        {}) as StoredProperties
+    const objects = gallery.snapshot.inside?.[canvas.id] ?? []
+    expect(objects).toHaveLength(7)
+    for (const object of objects) {
+      const properties = object as unknown as StoredProperties
       if (properties.shape?.value === 'arrow') {
         const points = (properties.points?.value as number[] | undefined) ?? []
         for (let index = 1; index < points.length; index += 2) {
@@ -786,7 +771,7 @@ describe('addDemoContent', () => {
     expect(workspace.applyDocumentBatch).toHaveBeenCalledOnce()
     const [operations] = workspace.applyDocumentBatch.mock
       .calls[0] as unknown as [DocumentBatchOperation[]]
-    expect(operations).toHaveLength(17)
+    expect(operations).toHaveLength(10)
     // The pages go in the folders the port found.
     const folders = new Set(
       operations.map(({ properties }) => properties.folder).filter(Boolean),

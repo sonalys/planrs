@@ -100,23 +100,10 @@ function expectPageField(key: string, stored: unknown, shown: unknown): void {
       // FR-TABLE-106: legacy `block.table` payload is unread.
       expect(shown).toBeUndefined()
       return
-    case 'canvas': {
-      expect(isRecord(shown)).toBe(true)
-      const canvas = shown as Record<string, unknown>
-      const from = isRecord(stored) ? stored : {}
-      const objects = Array.isArray(from.objects) ? from.objects : []
-      expect(canvas.objects).toEqual(
-        objects.flatMap((object) =>
-          isRecord(object) && isName(object.$ref)
-            ? [{ $ref: object.$ref }]
-            : [],
-        ),
-      )
-      expect(canvas.height).toBe(
-        isPositive(from.height) ? from.height : undefined,
-      )
+    case 'canvas':
+      // FR-CANVAS-234 (DR-0060 stage 4): legacy `block.canvas` payload is unread.
+      expect(shown).toBeUndefined()
       return
-    }
     case 'image': {
       if (!isRecord(stored) || !isName(stored.blob)) {
         expect(shown).toBeUndefined()
@@ -236,6 +223,17 @@ describe('normalizePageBlock with arbitrary values', () => {
         expect(typeof block?.type).toBe('string')
       }
       expect(JSON.stringify(raw)).toBe(before)
+    }
+  })
+  // FR-COLLAB-085: a canvas block keeps a positive finite height and drops any other value.
+  it('normalizes canvas height when positive and omits invalid heights', () => {
+    expect(
+      normalizePageBlock({ id: 'cv1', type: 'canvas', height: 520 })?.height,
+    ).toBe(520)
+    for (const invalid of [0, -10, Number.NaN, '500', null, true]) {
+      expect(
+        normalizePageBlock({ id: 'cv1', type: 'canvas', height: invalid }),
+      ).not.toHaveProperty('height')
     }
   })
 })

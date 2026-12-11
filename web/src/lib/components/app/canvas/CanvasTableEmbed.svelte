@@ -7,11 +7,7 @@
   import PageViewTableCell from '@/lib/components/app/PageViewTableCell.svelte'
   import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
   import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
-  import {
-    blockTableConfig,
-    linkedTablePage,
-  } from '@/lib/app/page/blockTables.svelte'
-  import { retainViewSource } from '@/lib/app/page/viewSources.svelte'
+  import { blockTableConfig } from '@/lib/app/page/blockTables.svelte'
   import {
     activateTableSection,
     tableCellsState,
@@ -49,13 +45,7 @@
   let { ctx }: { ctx: CanvasEmbedContext } = $props()
 
   const id = $derived(ctx.objectId as string)
-  // FR-CANVAS-221: an object another page owns is read from that page, kept
-  // open while it is shown, and is read only here.
-  const linkedPage = $derived(ctx.inView ? null : linkedTablePage(id))
-  $effect(() => {
-    if (linkedPage) return retainViewSource(linkedPage)
-  })
-  const readOnly = $derived(!ctx.canWrite || linkedPage !== null)
+  const readOnly = $derived(!ctx.canWrite)
   const config = $derived(blockTableConfig(id))
   const name = $derived(ctx.text.trim() || 'Table')
 </script>

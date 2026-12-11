@@ -1,4 +1,4 @@
-import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
+import { type CanvasObjectId, tryCanvasObjectId } from '@/lib/models/ids'
 
 /** FR-CANVAS-193: the prefix of a focus key that names objects of a canvas. */
 const CANVAS_FOCUS_PREFIX = 'canvas:'
@@ -10,7 +10,7 @@ const CANVAS_FOCUS_PREFIX = 'canvas:'
  */
 export function canvasFocusKey(
   sectionId: string,
-  ids: readonly DocumentId[],
+  ids: readonly CanvasObjectId[],
 ): string {
   if (ids.length === 0) return sectionId
   return `${CANVAS_FOCUS_PREFIX}${sectionId}|${ids.join(',')}`
@@ -22,14 +22,14 @@ export function canvasFocusKey(
  */
 export function parseCanvasFocusKey(
   key: string | null | undefined,
-): { sectionId: string; ids: DocumentId[] } | null {
+): { sectionId: string; ids: CanvasObjectId[] } | null {
   if (!key?.startsWith(CANVAS_FOCUS_PREFIX)) return null
   const rest = key.slice(CANVAS_FOCUS_PREFIX.length)
   const bar = rest.indexOf('|')
   if (bar <= 0) return null
-  const ids: DocumentId[] = []
+  const ids: CanvasObjectId[] = []
   for (const part of rest.slice(bar + 1).split(',')) {
-    const id = tryDocumentId(part)
+    const id = tryCanvasObjectId(part)
     if (!id) return null
     if (!ids.includes(id)) ids.push(id)
   }

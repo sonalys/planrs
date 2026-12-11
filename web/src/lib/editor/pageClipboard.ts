@@ -12,21 +12,25 @@ import {
   linkBlockLayout,
   parseLinkValue,
 } from '@/lib/models/page/link'
+import { remappedArrowEnds } from '@/lib/models/canvas/canvas'
 import {
+  type CanvasObjectId,
   type ColumnId,
+  newCanvasObjectId,
   newColumnId,
   newRowId,
   type SectionId,
   type TableRowKey,
+  tryCanvasObjectId,
   tryColumnId,
   tryDocumentId,
   trySectionId,
   tryTableRowKey,
+  uuidv7,
 } from '@/lib/models/ids'
 import { tableColumnType } from '@/lib/models/page/properties'
 import { tableConfigToBlocks } from '@/lib/models/page/tableView'
 import type {
-  CanvasSectionConfig,
   ImageBlockConfig,
   LinkBlockConfig,
   PageSectionEntry,
@@ -56,6 +60,27 @@ const PAGE_CLIPBOARD_VERSION = 1
 
 type ViewLink = NonNullable<PageSectionEntry['view']>
 
+/**
+ * FR-CANVAS-239 (DR-0060 stage 4): one copied canvas object block with its
+ * stored fields and any nested checklist entries or table configuration.
+ */
+export interface CanvasClipboardObject {
+  id: CanvasObjectId
+  type: 'canvas_object' | 'checklist' | 'table'
+  fields: Record<string, unknown>
+  entries?: ChecklistClipboardEntry[]
+  table?: TableSectionConfig
+}
+
+/**
+ * FR-CANVAS-041, FR-CANVAS-239 (DR-0060 stage 4): a copied canvas block with
+ * its persisted height and ordered child object blocks.
+ */
+export interface CanvasClipboardConfig {
+  height?: number
+  objects: CanvasClipboardObject[]
+}
+
 export type PageClipboardBlock =
   /** The selected part of a text block, as rich-text HTML. */
   | { type: 'text'; html: string }
@@ -68,8 +93,8 @@ export type PageClipboardBlock =
   | { type: 'table'; table: TableSectionConfig }
   /** A view; a paste shows the same source again. */
   | { type: 'view'; view: ViewLink }
-  /** A canvas with the objects it lists; a paste copies the ones it owns. */
-  | { type: 'canvas'; canvas: CanvasSectionConfig }
+  /** A canvas with its child object blocks; a paste gives each object a fresh block id. */
+  | { type: 'canvas'; canvas: CanvasClipboardConfig }
   /** An image; a paste shows the same blob again (FR-IMAGE-021). */
   | { type: 'image'; image: ImageBlockConfig }
   /**
@@ -128,6 +153,97 @@ function parseTable(value: unknown): TableSectionConfig | null {
   return { columns, rows }
 }
 
+function parseCanvas(value: unknown): CanvasClipboardConfig | null {
+  if (!isRecord(value) || !Array.isArray(value.objects)) return null
+  const objects: CanvasClipboardObject[] = []
+  const seenIds = new Set<string>()
+  for (const raw of value.objects) {
+    if (!isRecord(raw)) return null
+    const id = tryCanvasObjectId(raw.id)
+    const type = raw.type
+    if (
+      !id ||
+      seenIds.has(id) ||
+      (type !== 'canvas_object' && type !== 'checklist' && type !== 'table') ||
+      !isRecord(raw.fields)
+    ) {
+      return null
+    }
+    seenIds.add(id)
+    let entries: ChecklistClipboardEntry[] | undefined
+    if (raw.entries !== undefined) {
+      if (!Array.isArray(raw.entries)) return null
+      if (!raw.entries.every((item) => isRecord(item))) return null
+      if (raw.entries.length > 0) {
+        const parsed = parseChecklistClipboard(
+          serializeChecklistClipboard(
+            raw.entries as unknown as ChecklistClipboardEntry[],
+          ),
+        )
+        // `parseChecklistClipboard` returns null when every entry is empty;
+        // normalize all-empty valid entry records to an empty list rather than
+        // failing the whole canvas paste.
+        entries = parsed ?? []
+      } else {
+        entries = []
+      }
+    }
+    let table: TableSectionConfig | undefined
+    if (raw.table !== undefined) {
+      const parsed = parseTable(raw.table)
+      if (!parsed) return null
+      table = parsed
+    }
+    const fields: Record<string, unknown> = {}
+    for (const [key, fieldValue] of Object.entries(raw.fields)) {
+      if (key === 'id' || key === 'type' || key === 'parent') continue
+      if (fieldValue !== undefined) fields[key] = fieldValue
+    }
+    objects.push({
+      id,
+      type,
+      fields,
+      ...(entries !== undefined ? { entries } : {}),
+      ...(table !== undefined ? { table } : {}),
+    })
+  }
+  const height = value.height
+  return {
+    objects,
+    ...(typeof height === 'number' && Number.isFinite(height) && height > 0
+      ? { height }
+      : {}),
+  }
+}
+
+function remapGroupField(
+  raw: unknown,
+  groups: Map<string, string>,
+): unknown {
+  if (typeof raw === 'string' && raw !== '') {
+    let next = groups.get(raw)
+    if (!next) {
+      next = uuidv7()
+      groups.set(raw, next)
+    }
+    return next
+  }
+  if (
+    isRecord(raw) &&
+    raw.type === 'string' &&
+    typeof raw.value === 'string' &&
+    raw.value !== ''
+  ) {
+    let next = groups.get(raw.value)
+    if (!next) {
+      next = uuidv7()
+      groups.set(raw.value, next)
+    }
+    return { type: 'string', value: next }
+  }
+  return raw
+}
+
 /** A block of a known kind that is left out, not the whole payload. */
 const DROPPED = Symbol('dropped')
 
@@ -153,25 +269,8 @@ function parseBlock(
     return table ? { type: 'table', table } : null
   }
   if (value.type === 'canvas') {
-    if (!isRecord(value.canvas) || !Array.isArray(value.canvas.objects)) {
-      return null
-    }
-    const objects: CanvasSectionConfig['objects'] = []
-    for (const object of value.canvas.objects) {
-      const ref = isRecord(object) ? tryDocumentId(object.$ref) : null
-      if (!ref) return null
-      objects.push({ $ref: ref })
-    }
-    const height = value.canvas.height
-    return {
-      type: 'canvas',
-      canvas: {
-        objects,
-        ...(typeof height === 'number' && Number.isFinite(height)
-          ? { height }
-          : {}),
-      },
-    }
+    const canvas = parseCanvas(value.canvas)
+    return canvas ? { type: 'canvas', canvas } : null
   }
   if (value.type === 'view') {
     if (!isRecord(value.view)) return null
@@ -309,17 +408,8 @@ export interface PageBlockPasteTools {
   /** Optional id generators for pasted table column/row blocks (FR-TABLE-109). */
   newColumnId?: () => ColumnId
   newRowId?: () => TableRowKey
-  /**
-   * Give a pasted canvas its own copies of the objects made for the copied
-   * canvas, with the blocks to add inside it (copies of its checklist
-   * objects' entries and table objects' columns/rows, FR-CANVAS-204,
-   * FR-CANVAS-220). `sectionId` is the pasted canvas's block. Without it the
-   * pasted canvas lists the copied one's objects.
-   */
-  cloneCanvas?: (
-    canvas: CanvasSectionConfig,
-    sectionId: SectionId,
-  ) => Promise<{ canvas: CanvasSectionConfig; inside: NewPageBlock[] }>
+  /** Optional id generator for pasted canvas object blocks (FR-CANVAS-239). */
+  newCanvasObjectId?: () => CanvasObjectId
 }
 
 /** What a paste of page blocks adds to the page. */
@@ -389,12 +479,65 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'canvas') {
+      // FR-CANVAS-041, FR-CANVAS-095, FR-CANVAS-239: a pasted canvas creates
+      // fresh object blocks inside the new `canvas` block, remaps arrow ends
+      // and groups, and creates fresh child blocks for checklist/table objects
+      // with zero object documents.
       const id = tools.newSectionId()
-      const cloned = tools.cloneCanvas
-        ? await tools.cloneCanvas(block.canvas, id)
-        : { canvas: block.canvas, inside: [] }
-      sections.push({ id, type: 'canvas', canvas: cloned.canvas })
-      inside.push(...cloned.inside)
+      const makeObjectId = tools.newCanvasObjectId ?? newCanvasObjectId
+      const idMap = new Map<CanvasObjectId, CanvasObjectId>()
+      for (const object of block.canvas.objects) {
+        idMap.set(object.id, makeObjectId())
+      }
+      const groupMap = new Map<string, string>()
+      sections.push({
+        id,
+        type: 'canvas',
+        ...(block.canvas.height !== undefined
+          ? { height: block.canvas.height }
+          : {}),
+      })
+      for (const object of block.canvas.objects) {
+        const copyId = idMap.get(object.id) ?? makeObjectId()
+        const copiedFields: Record<string, unknown> = structuredClone(
+          object.fields,
+        )
+        Object.assign(
+          copiedFields,
+          remappedArrowEnds(copiedFields, (end) => idMap.get(end)),
+        )
+        if ('group' in copiedFields) {
+          copiedFields.group = remapGroupField(copiedFields.group, groupMap)
+        }
+        inside.push({
+          block: {
+            id: copyId,
+            type: object.type,
+            ...copiedFields,
+          },
+          parent: id,
+        })
+        if (
+          object.type === 'checklist' &&
+          object.entries &&
+          object.entries.length > 0
+        ) {
+          const entries = clipboardEntryNewBlocks(
+            object.entries,
+            tools.newSectionId,
+            { normalize: true },
+          )
+          inside.push(...entries.map((entry) => ({ ...entry, parent: copyId })))
+        }
+        if (object.type === 'table' && object.table) {
+          inside.push(
+            ...tableConfigToBlocks(object.table, copyId, {
+              column: tools.newColumnId ?? newColumnId,
+              row: tools.newRowId ?? newRowId,
+            }),
+          )
+        }
+      }
       continue
     }
     if (!tools.checklists) continue

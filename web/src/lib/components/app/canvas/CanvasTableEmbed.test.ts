@@ -4,6 +4,7 @@ import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import {
+  newCanvasObjectId,
   newColumnId,
   newDocumentId,
   newRowId,
@@ -18,7 +19,7 @@ import CanvasTableEmbed from './CanvasTableEmbed.svelte'
  * change it or in a view of the canvas (FR-CANVAS-188, FR-CANVAS-221).
  */
 
-const OBJECT = newDocumentId()
+const OBJECT = newCanvasObjectId()
 const CANVAS_ID = newSectionId()
 const COLUMN = newColumnId()
 const ROW = newRowId()
@@ -39,7 +40,6 @@ vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
 const { pageDocumentState, refreshSnapshot } = await import(
   '@/lib/app/page/pageDocument.svelte'
 )
-const { pageSectionsState } = await import('@/lib/app/page/pageSections.svelte')
 const { routingState } = await import('@/lib/app/core/routing.svelte')
 
 let crdt: WasmCrdtDocument | null = null
@@ -53,12 +53,19 @@ function seedCanvasTable(): void {
     JSON.stringify({
       id: CANVAS_ID,
       type: 'canvas',
-      canvas: { objects: [{ $ref: OBJECT }] },
     }),
   )
   crdt.addBlocks(
     JSON.stringify([
-      { block: { id: OBJECT, type: 'table' }, parent: CANVAS_ID },
+      {
+        block: {
+          id: OBJECT,
+          type: 'table',
+          shape: 'block',
+          block: { type: 'table' },
+        },
+        parent: CANVAS_ID,
+      },
       {
         block: { id: COLUMN, type: 'column', name: 'Name', columnType: 'string' },
         parent: OBJECT,
@@ -69,7 +76,6 @@ function seedCanvasTable(): void {
   routingState.selectedId = newDocumentId()
   pageDocumentState.crdt = crdt
   refreshSnapshot()
-  pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
 }
 
 function context(

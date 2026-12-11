@@ -95,40 +95,42 @@ describe('snapshotBlobIds', () => {
             },
           },
         ],
+        canvas1: [
+          {
+            id: 'obj-img',
+            type: 'canvas_object',
+            [CANVAS_BLOCK_PROPERTY]: {
+              type: 'image',
+              image: { blob: canvasImgBlob },
+            },
+          },
+          {
+            id: 'obj-link',
+            type: 'canvas_object',
+            [CANVAS_BLOCK_PROPERTY]: {
+              type: 'link',
+              link: {
+                href: 'https://example.com/canvas',
+                preview: { title: 'Canvas', image: { blob: canvasLinkBlob } },
+              },
+            },
+          },
+        ],
       },
     })
 
+    // FR-IMAGE-063, FR-CANVAS-237: canvas image and link preview blobs live
+    // inside the page snapshot's `inside` map rather than object documents.
     expect(snapshotBlobIds(pageSnapshot)).toEqual([
       imgBlob,
       linkBlockBlob,
       urlPropBlob,
       urlListBlob,
       urlDictBlob,
+      canvasImgBlob,
+      canvasLinkBlob,
       tableCellBlob,
     ])
-
-    const canvasImageSnapshot = emptySnapshot({
-      properties: {
-        [CANVAS_BLOCK_PROPERTY]: {
-          type: 'image',
-          image: { blob: canvasImgBlob },
-        },
-      },
-    })
-    expect(snapshotBlobIds(canvasImageSnapshot)).toEqual([canvasImgBlob])
-
-    const canvasLinkSnapshot = emptySnapshot({
-      properties: {
-        [CANVAS_BLOCK_PROPERTY]: {
-          type: 'link',
-          link: {
-            href: 'https://example.com/canvas',
-            preview: { title: 'Canvas', image: { blob: canvasLinkBlob } },
-          },
-        },
-      },
-    })
-    expect(snapshotBlobIds(canvasLinkSnapshot)).toEqual([canvasLinkBlob])
   })
 
   it('returns an empty list for documents without blobs', () => {

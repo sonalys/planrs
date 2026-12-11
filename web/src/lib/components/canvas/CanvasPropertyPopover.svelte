@@ -1,10 +1,10 @@
 <script lang="ts" module>
   import type { Point } from '@/lib/models/canvas/canvas'
-  import type { DocumentId } from '@/lib/models/ids'
+  import type { CanvasObjectId } from '@/lib/models/ids'
 
   export type CanvasMenuState = Point & {
     view: 'menu' | 'properties'
-    dot?: { arrow: DocumentId; index: number; at: Point }
+    dot?: { arrow: CanvasObjectId; index: number; at: Point }
   }
 
   export type PanelTab = 'card' | 'text' | 'image' | 'link' | 'position'
@@ -78,7 +78,7 @@
     onGroupSelected: () => void
     onUngroupSelected: () => void
     onDuplicateSelected: () => void
-    onLayer: (ids: DocumentId[], move: CanvasLayerMove) => void
+    onLayer: (ids: CanvasObjectId[], move: CanvasLayerMove) => void
     onRemoveSelected: () => void
     onReopenNextPanel: () => void
     onSelectTab: (tab: PanelTab) => void
@@ -86,19 +86,19 @@
     onRefocus: (event: MouseEvent) => void
     onApplyStyle: (values: Partial<CanvasStyle>) => void
     onChange: (changes: CanvasChange[]) => void
-    onImageFit?: (objectId: DocumentId, fit: CanvasImageFit) => void
+    onImageFit?: (objectId: CanvasObjectId, fit: CanvasImageFit) => void
     onLinkLayout?: (
-      objectId: DocumentId,
+      objectId: CanvasObjectId,
       link: CanvasLinkConfig,
       layout: 'side' | 'stacked',
     ) => void
     onLink: (
-      objectId: DocumentId,
+      objectId: CanvasObjectId,
       property: CanvasProperty,
       anchor: string,
       at: Point,
     ) => void
-    onUnlink: (objectId: DocumentId, property: CanvasProperty) => void
+    onUnlink: (objectId: CanvasObjectId, property: CanvasProperty) => void
   }
 
   let {

@@ -1,5 +1,10 @@
 import * as Y from 'yjs'
-import { APP_BLOCK_KEYS, normalizePageBlock } from '@/lib/models/page/blockFields'
+import {
+  APP_BLOCK_KEYS,
+  CANVAS_HEIGHT_FIELD,
+  CANVAS_OBJECT_FIELDS,
+  normalizePageBlock,
+} from '@/lib/models/page/blockFields'
 import { sameValue } from '@/lib/utils/equality'
 import {
   addEntryLabel,
@@ -54,6 +59,78 @@ const BLOCK_FIELDS: Readonly<Record<string, readonly string[]>> = {
   column: ['name', 'columnType'],
 }
 
+function allFieldsInMap(type: string): boolean {
+  return type === 'row' || type === 'canvas_object'
+}
+
+/**
+ * Strips `parent` and any fields routed to `map:fields` out of `record` (in
+ * place) and returns `[name, value]` entries to store in `map:fields`
+ * (FR-COLLAB-080–087).
+ */
+function extractRoutedFields(
+  record: PageBlock,
+  type: string,
+): Array<[string, unknown]> {
+  delete record.parent
+  const fields: Array<[string, unknown]> = []
+  if (allFieldsInMap(type)) {
+    for (const name of Object.keys(record)) {
+      if (name === 'id' || name === 'type') continue
+      fields.push([name, record[name]])
+      delete record[name]
+    }
+    return fields
+  }
+  for (const name of BLOCK_FIELDS[type] ?? []) {
+    if (!(name in record)) continue
+    fields.push([name, record[name]])
+    delete record[name]
+  }
+  if (type === 'canvas' && CANVAS_HEIGHT_FIELD in record) {
+    fields.push([CANVAS_HEIGHT_FIELD, record[CANVAS_HEIGHT_FIELD]])
+    delete record[CANVAS_HEIGHT_FIELD]
+  } else if (type === 'checklist' || type === 'table') {
+    for (const name of CANVAS_OBJECT_FIELDS) {
+      if (!(name in record)) continue
+      fields.push([name, record[name]])
+      delete record[name]
+    }
+  }
+  return fields
+}
+
+/**
+ * DR-0068 (d): an entry's label lives in `text:labels`, never in `map:fields`.
+ * Removes `label` from `fields` when `type === 'entry'` and returns its plain
+ * string value if present.
+ */
+function extractEntryLabel(
+  type: string,
+  fields: Array<[string, unknown]>,
+): string | undefined {
+  if (type !== 'entry') return undefined
+  const at = fields.findIndex(([name]) => name === 'label')
+  if (at < 0) return undefined
+  const [, value] = fields.splice(at, 1)[0] ?? []
+  return typeof value === 'string' ? value : undefined
+}
+
+function writeFieldsMap(
+  fieldsRoot: Y.Map<unknown>,
+  id: string,
+  fields: ReadonlyArray<[string, unknown]>,
+): void {
+  for (const [name, value] of fields) {
+    const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
+    if (value === null) {
+      if (fieldsRoot.has(key)) fieldsRoot.delete(key)
+    } else if (!fieldsRoot.has(key) || !sameValue(fieldsRoot.get(key), value)) {
+      fieldsRoot.set(key, value)
+    }
+  }
+}
+
 /** Origin of a structural write the app makes to the page document. */
 export const PAGE_STRUCTURE_ORIGIN = 'planrs-page-structure'
 
@@ -106,8 +183,9 @@ export function observePageBlocks(
   source: Y.Doc | PageBlockRoots,
   listener: () => void,
 ): () => void {
-  // Where a block lies decides whether it is one of the page's blocks.
-  const { blocks, order, parents } = rootsOf(source)
+  // Where a block lies decides whether it is one of the page's blocks;
+  // a top-level canvas block's `height` field also lives in `map:fields`.
+  const { blocks, order, parents, fields } = rootsOf(source)
   let pending: Y.Transaction | null = null
   // A change of several roots in one transaction calls the listener once.
   const observer = (_event: unknown, transaction: Y.Transaction): void => {
@@ -115,13 +193,31 @@ export function observePageBlocks(
     pending = transaction
     listener()
   }
+  const heightSuffix = `${FIELD_KEY_SEPARATOR}${CANVAS_HEIGHT_FIELD}`
+  const fieldObserver = (
+    event: Y.YMapEvent<unknown>,
+    transaction: Y.Transaction,
+  ): void => {
+    if (pending === transaction) return
+    for (const key of event.keysChanged) {
+      if (!key.endsWith(heightSuffix)) continue
+      const id = key.slice(0, key.length - heightSuffix.length)
+      if (blocks.get(id)?.type === 'canvas' && !parents.has(id)) {
+        pending = transaction
+        listener()
+        return
+      }
+    }
+  }
   blocks.observe(observer)
   order.observe(observer)
   parents.observe(observer)
+  fields.observe(fieldObserver)
   return () => {
     blocks.unobserve(observer)
     order.unobserve(observer)
     parents.unobserve(observer)
+    fields.unobserve(fieldObserver)
   }
 }
 
@@ -226,9 +322,21 @@ function shownEntries(roots: PageBlockRoots): ShownEntry[] {
  * place.
  */
 export function shownPageBlocks(source: Y.Doc | PageBlockRoots): PageBlock[] {
-  return shownEntries(rootsOf(source)).map(({ block }) =>
-    structuredClone(block),
-  )
+  const roots = rootsOf(source)
+  return shownEntries(roots).map(({ block }) => {
+    const copy = structuredClone(block)
+    if (copy.type === 'canvas') {
+      // FR-COLLAB-085: read `height` only from `map:fields`, ignoring any copy
+      // in `map:blocks`.
+      delete copy[CANVAS_HEIGHT_FIELD]
+      const key = `${copy.id}${FIELD_KEY_SEPARATOR}${CANVAS_HEIGHT_FIELD}`
+      const height = roots.fields.get(key)
+      if (height !== undefined && !(height instanceof Y.AbstractType)) {
+        copy[CANVAS_HEIGHT_FIELD] = structuredClone(height)
+      }
+    }
+    return copy
+  })
 }
 
 /** Position of block `id` among the page's blocks, or -1. */
@@ -307,8 +415,9 @@ function mergedRecord(
 }
 
 /**
- * FR-COLLAB-042, FR-COLLAB-082: a block whose type a write changes loses, in
- * that write, the fields its old type declared — and for a `row` block, every
+ * FR-COLLAB-042, FR-COLLAB-082, FR-COLLAB-085, FR-COLLAB-086, FR-COLLAB-087:
+ * a block whose type a write changes loses, in that write, the fields its old
+ * type declared or routed — and for a `row` or `canvas_object` block, every
  * existing field in `map:fields` (except any incoming field names in `keep`).
  */
 function dropRetypedFields(
@@ -325,7 +434,7 @@ function dropRetypedFields(
   const old = type(before)
   const nextType = type(after)
   if (old === nextType) return
-  if (old === 'row') {
+  if (allFieldsInMap(old)) {
     const prefix = `${id}${FIELD_KEY_SEPARATOR}`
     for (const key of [...roots.fields.keys()]) {
       if (!key.startsWith(prefix)) continue
@@ -339,6 +448,21 @@ function dropRetypedFields(
     if (nextDeclared.has(name) || keep.has(name)) continue
     const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
     if (roots.fields.has(key)) roots.fields.delete(key)
+  }
+  if (old === 'canvas' && !keep.has(CANVAS_HEIGHT_FIELD)) {
+    const key = `${id}${FIELD_KEY_SEPARATOR}${CANVAS_HEIGHT_FIELD}`
+    if (roots.fields.has(key)) roots.fields.delete(key)
+  } else if (
+    (old === 'checklist' || old === 'table') &&
+    nextType !== 'canvas_object' &&
+    nextType !== 'checklist' &&
+    nextType !== 'table'
+  ) {
+    for (const name of CANVAS_OBJECT_FIELDS) {
+      if (keep.has(name)) continue
+      const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
+      if (roots.fields.has(key)) roots.fields.delete(key)
+    }
   }
   if (old === 'entry' && nextType !== 'entry' && roots.blocks.doc) {
     removeEntryLabels(roots.blocks.doc, new Set([id]))
@@ -360,19 +484,30 @@ export function setPageBlock(
   const id = blockId(block)
   if (pageBlockIndex(roots, id) < 0) return false
   const record = roots.blocks.get(id)
+  const wanted = stored(block)
+  const wantedType = typeof wanted.type === 'string' ? wanted.type : ''
+  const fields = extractRoutedFields(wanted, wantedType)
+  const entryLabel = extractEntryLabel(wantedType, fields)
   const next = mergedRecord(
     record,
-    stored(block),
+    wanted,
     shown ?? normalizePageBlock(record) ?? {},
   )
   if (!writesNothing(record, next)) roots.blocks.set(id, next)
-  dropRetypedFields(roots, id, record, next)
-  if (
-    (record as { type?: unknown } | undefined)?.type !== 'entry' &&
-    next.type === 'entry' &&
-    roots.blocks.doc
-  ) {
-    addEntryLabel(roots.blocks.doc, id, '')
+  dropRetypedFields(
+    roots,
+    id,
+    record,
+    next,
+    new Set(fields.map(([name]) => name)),
+  )
+  writeFieldsMap(roots.fields, id, fields)
+  if (next.type === 'entry' && roots.blocks.doc) {
+    if (entryLabel !== undefined) {
+      addEntryLabel(roots.blocks.doc, id, entryLabel)
+    } else if ((record as { type?: unknown } | undefined)?.type !== 'entry') {
+      addEntryLabel(roots.blocks.doc, id, '')
+    }
   }
   return true
 }
@@ -410,7 +545,15 @@ export function insertPageBlocks(
   if (at < 0) return false
   const ids = blocks.map((block) => {
     const id = blockId(block)
-    roots.blocks.set(id, stored(block))
+    const record = stored(block)
+    const type = typeof record.type === 'string' ? record.type : ''
+    const fields = extractRoutedFields(record, type)
+    const entryLabel = extractEntryLabel(type, fields)
+    roots.blocks.set(id, record)
+    writeFieldsMap(roots.fields, id, fields)
+    if (type === 'entry' && roots.blocks.doc) {
+      addEntryLabel(roots.blocks.doc, id, entryLabel ?? '')
+    }
     // A page block lies at the top.
     if (roots.parents.has(id)) roots.parents.delete(id)
     return id
@@ -469,22 +612,7 @@ export function addPageBlocks(
     }
     if (parent != null && (parent === id || !shown.has(parent))) continue
     const type = typeof record.type === 'string' ? record.type : ''
-    const fields: Array<[string, unknown]> = []
-    if (type === 'row') {
-      // FR-COLLAB-081: every non-`id`/`type`/`parent` key of a `row` block
-      // lives solely in `map:fields`.
-      for (const name of Object.keys(record)) {
-        if (name === 'id' || name === 'type') continue
-        fields.push([name, record[name]])
-        delete record[name]
-      }
-    } else {
-      for (const name of BLOCK_FIELDS[type] ?? []) {
-        if (!(name in record)) continue
-        fields.push([name, record[name]])
-        delete record[name]
-      }
-    }
+    const fields = extractRoutedFields(record as PageBlock, type)
     // DR-0068 (d): an entry's label lives in `text:labels`, never in a
     // field; an added entry gets its rich-text `NewPageBlock.label` when given,
     // or else the plain text its `label` field names (FR-CHECK-085).
@@ -526,17 +654,7 @@ export function addPageBlocks(
         addEntryLabel(roots.blocks.doc, id, '')
       }
     }
-    for (const [name, value] of fields) {
-      const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
-      if (value === null) {
-        if (roots.fields.has(key)) roots.fields.delete(key)
-      } else if (
-        !roots.fields.has(key) ||
-        !sameValue(roots.fields.get(key), value)
-      ) {
-        roots.fields.set(key, value)
-      }
-    }
+    writeFieldsMap(roots.fields, id, fields)
     if (!shown.has(id)) {
       // A place the list kept for a block that was gone is not its.
       deleteOrderIndexes(roots.order, orderIndexesOf(roots.order, id))
@@ -786,13 +904,32 @@ export function setPageBlocks(
   for (const block of values) {
     // The page's blocks lie at the top.
     if (roots.parents.has(block.id)) roots.parents.delete(block.id)
+    const type = typeof block.type === 'string' ? block.type : ''
+    const fields = extractRoutedFields(block, type)
+    const entryLabel = extractEntryLabel(type, fields)
     const record = roots.blocks.get(block.id)
     const written =
       record === undefined
         ? block
         : mergedRecord(record, block, normalizePageBlock(record) ?? {})
     if (!writesNothing(record, written)) roots.blocks.set(block.id, written)
-    if (record !== undefined) dropRetypedFields(roots, block.id, record, written)
+    if (record !== undefined) {
+      dropRetypedFields(
+        roots,
+        block.id,
+        record,
+        written,
+        new Set(fields.map(([name]) => name)),
+      )
+    }
+    writeFieldsMap(roots.fields, block.id, fields)
+    if (written.type === 'entry' && roots.blocks.doc) {
+      if (entryLabel !== undefined) {
+        addEntryLabel(roots.blocks.doc, block.id, entryLabel)
+      } else if ((record as { type?: unknown } | undefined)?.type !== 'entry') {
+        addEntryLabel(roots.blocks.doc, block.id, '')
+      }
+    }
   }
   const order = roots.order.toArray()
   const atTop = order.filter((id) => !inside.has(id))

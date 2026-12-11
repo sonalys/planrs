@@ -1,6 +1,10 @@
 import { COLLAB_COLORS } from '@/lib/utils/avatar'
-import { tryDocumentId, tryUserId } from '@/lib/models/ids'
-import type { DocumentId, UserId } from '@/lib/models/ids'
+import {
+  tryCanvasObjectId,
+  tryDocumentId,
+  tryUserId,
+} from '@/lib/models/ids'
+import type { CanvasObjectId, DocumentId, UserId } from '@/lib/models/ids'
 import { safeAvatarUrl } from '@/lib/models/workspace/users'
 
 /**
@@ -143,7 +147,7 @@ export interface AwarenessPointer extends AwarenessPresence {
 
 /** The objects another person has selected inside a canvas block. */
 export interface AwarenessCanvasSelection extends AwarenessPresence {
-  ids: DocumentId[]
+  ids: CanvasObjectId[]
 }
 
 /**
@@ -266,7 +270,7 @@ function normalizeCanvasView(
 
 function normalizeCanvasSelection(
   value: unknown,
-): { block: string; ids: DocumentId[] } | null {
+): { block: string; ids: CanvasObjectId[] } | null {
   if (!value || typeof value !== 'object') return null
   const { block, ids } = value as Record<string, unknown>
   if (typeof block !== 'string' || block === '' || !Array.isArray(ids)) {
@@ -274,8 +278,8 @@ function normalizeCanvasSelection(
   }
   const valid = ids
     .slice(0, MAX_CANVAS_SELECTION)
-    .map((id) => tryDocumentId(id))
-    .filter((id): id is DocumentId => id !== null)
+    .map((id) => tryCanvasObjectId(id))
+    .filter((id): id is CanvasObjectId => id !== null)
   return valid.length > 0 ? { block, ids: [...new Set(valid)] } : null
 }
 

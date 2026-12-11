@@ -48,7 +48,7 @@ const sourceBlocks: PageSectionEntry[] = [
     type: 'table',
   },
   { id: sourceText, type: 'text', value: '<p>source text</p>' },
-  { id: sourceCanvas, type: 'canvas', canvas: { objects: [] } },
+  { id: sourceCanvas, type: 'canvas' },
 ]
 
 /** What the app resolves a view to: its block by id on its page. */

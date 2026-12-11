@@ -2,11 +2,16 @@ import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import { declarePage, pagesById, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
-import type { CanvasValues } from '@/lib/models/canvas/canvas'
 import {
+  type CanvasValues,
+  objectRefStoredValue,
+} from '@/lib/models/canvas/canvas'
+import {
+  type CanvasObjectId,
   type DocumentId,
   type FolderKey,
   groupSubject,
+  newCanvasObjectId,
   newColumnId,
   newDocumentId,
   newRowId,
@@ -45,7 +50,7 @@ export interface DemoFolders {
 }
 
 export interface DemoWorkspacePlan {
-  /** Every seeded document; each part follows the page it belongs to. */
+  /** Every seeded page document (zero part documents). */
   operations: DocumentBatchOperation[]
   /** The public and member grants of the access fixtures (FR-SEED-003). */
   relations: RelationMutation[]
@@ -90,7 +95,20 @@ class TableBlockSpec {
   ) {}
 }
 
-type BlockSpec = Block | ChecklistBlockSpec | TableBlockSpec
+/**
+ * FR-SEED-026 (DR-0060 stage 4): a canvas block with its height and ordered
+ * `canvas_object` child blocks (shapes and arrows), written inside the page
+ * document with zero separate object documents.
+ */
+class CanvasBlockSpec {
+  constructor(
+    readonly id: string,
+    readonly height: number,
+    readonly objects: readonly Block[],
+  ) {}
+}
+
+type BlockSpec = Block | ChecklistBlockSpec | TableBlockSpec | CanvasBlockSpec
 
 interface PageSpec {
   id: DocumentId
@@ -200,6 +218,51 @@ function stringList(value: string[]) {
   return { type: 'list', item_type: 'string', value }
 }
 
+function canvasObjectBlock(id: CanvasObjectId, spec: CanvasObjectSpec): Block {
+  return {
+    id,
+    type: 'canvas_object',
+    shape: stringValue(spec.shape),
+    x: floatValue(spec.x),
+    y: floatValue(spec.y),
+    width: floatValue(spec.width),
+    height: floatValue(spec.height),
+    text: spec.text,
+    fill: stringValue(spec.fill),
+    stroke: stringValue('ink'),
+    stroke_width: { type: 'integer', value: 2 },
+    ...Object.fromEntries(
+      Object.entries(spec.style ?? {}).map(([name, value]) => [
+        name,
+        stringValue(value),
+      ]),
+    ),
+  }
+}
+
+function canvasArrowBlock(
+  start: CanvasObjectId,
+  end: CanvasObjectId,
+  points: ReadonlyArray<readonly [number, number]>,
+  strokeStyle: string,
+): Block {
+  return {
+    id: newCanvasObjectId(),
+    type: 'canvas_object',
+    shape: stringValue('arrow'),
+    start: objectRefStoredValue(start),
+    end: objectRefStoredValue(end),
+    points: {
+      type: 'list',
+      item_type: 'float',
+      value: points.flat(),
+    },
+    stroke: stringValue('ink'),
+    stroke_width: { type: 'integer', value: 2 },
+    stroke_style: stringValue(strokeStyle),
+  }
+}
+
 class DemoPlanner {
   readonly operations: DocumentBatchOperation[] = []
 
@@ -219,25 +282,12 @@ class DemoPlanner {
     }
   }
 
-  private part(parent: DocumentId, values: Properties): DocumentId {
-    const id = newDocumentId()
-    this.add(
-      id,
-      { content_type: this.options.pageContentType, parent },
-      (document) => {
-        for (const [name, value] of Object.entries(values)) {
-          writePageProperty(document, id, name, value)
-        }
-      },
-    )
-    return id
-  }
-
   /**
    * A page and its blocks; each checklist block holds its entries as entry
-   * blocks inside it (FR-SEED-017) and each table block holds its columns and
-   * plain rows as `column` and `row` blocks inside it (FR-SEED-024), with no
-   * separate row documents (DR-0060).
+   * blocks inside it (FR-SEED-017), each table block holds its columns and
+   * plain rows as `column` and `row` blocks inside it (FR-SEED-024), and each
+   * canvas block holds its shapes and arrows as `canvas_object` blocks inside
+   * it (FR-SEED-026), with zero part documents (DR-0060).
    */
   page(spec: PageSpec): void {
     const blocks: Block[] = []
@@ -279,6 +329,13 @@ class DemoPlanner {
         }
         continue
       }
+      if (block instanceof CanvasBlockSpec) {
+        blocks.push({ id: block.id, type: 'canvas', height: block.height })
+        for (const object of block.objects) {
+          inside.push({ block: object, parent: block.id })
+        }
+        continue
+      }
       blocks.push(block)
     }
     this.add(
@@ -303,62 +360,6 @@ class DemoPlanner {
         spec.afterWrite?.(document)
       },
     )
-  }
-
-  /** A canvas object or arrow: a part of the block `source` on `parent`. */
-  canvasPart(
-    parent: DocumentId,
-    source: string,
-    values: Properties,
-  ): DocumentId {
-    return this.part(parent, { title: '', source, ...values })
-  }
-
-  canvasObject(
-    parent: DocumentId,
-    source: string,
-    spec: CanvasObjectSpec,
-  ): DocumentId {
-    return this.canvasPart(parent, source, {
-      shape: stringValue(spec.shape),
-      x: floatValue(spec.x),
-      y: floatValue(spec.y),
-      width: floatValue(spec.width),
-      height: floatValue(spec.height),
-      text: spec.text,
-      fill: stringValue(spec.fill),
-      stroke: stringValue('ink'),
-      stroke_width: { type: 'integer', value: 2 },
-      ...Object.fromEntries(
-        Object.entries(spec.style ?? {}).map(([name, value]) => [
-          name,
-          stringValue(value),
-        ]),
-      ),
-    })
-  }
-
-  canvasArrow(
-    parent: DocumentId,
-    source: string,
-    start: DocumentId,
-    end: DocumentId,
-    points: ReadonlyArray<readonly [number, number]>,
-    strokeStyle: string,
-  ): DocumentId {
-    return this.canvasPart(parent, source, {
-      shape: stringValue('arrow'),
-      start: referenceValue(start),
-      end: referenceValue(end),
-      points: {
-        type: 'list',
-        item_type: 'float',
-        value: points.flat(),
-      },
-      stroke: stringValue('ink'),
-      stroke_width: { type: 'integer', value: 2 },
-      stroke_style: stringValue(strokeStyle),
-    })
   }
 }
 
@@ -632,12 +633,10 @@ export function planDemoWorkspace(
     properties: { Status: stringValue('Private') },
   })
 
-  // Canvas objects are parts of the canvas block: each one names the
-  // gallery as its parent and the block as its source. They are planned
-  // after the gallery page, which the batch must create first.
-  const galleryStart = planner.operations.length
-  // FR-SEED-023: placed below the top canvas toolbar (y = 10..56) and above
-  // the bottom zoom controls (y = 376..406) on the 420px canvas.
+  // FR-SEED-023, FR-SEED-026: canvas objects live as `canvas_object` blocks
+  // inside the gallery's canvas block (zero object documents), placed below the
+  // top canvas toolbar (y = 10..56) and above the bottom zoom controls
+  // (y = 376..406) on the 420px canvas.
   const shapeSpecs: CanvasObjectSpec[] = [
     {
       shape: 'rectangle',
@@ -673,7 +672,7 @@ export function planDemoWorkspace(
       y: 270,
       width: 256,
       height: 40,
-      text: stringValue('Every shape is a document'),
+      text: stringValue('Every shape is a block'),
       fill: 'transparent',
     },
     {
@@ -690,18 +689,22 @@ export function planDemoWorkspace(
       style: { stroke_style: 'dashed', corner: 'sharp' },
     },
   ]
-  const shapes = shapeSpecs.map((spec) =>
-    planner.canvasObject(gallery, canvasId, spec),
+  const shapeIds = shapeSpecs.map(() => newCanvasObjectId())
+  const shapeBlocks = shapeSpecs.map((spec, index) =>
+    canvasObjectBlock(shapeIds[index] as CanvasObjectId, spec),
   )
   // Arrows join the first three shapes and are listed after them, so they
   // stack on top. The second bends through a dot midway between the
   // "Review?" and "Ship" centres (326,140 and 546,140), 50 above.
-  const [plan, review, ship] = shapes
-  const arrows = [
-    planner.canvasArrow(gallery, canvasId, plan, review, [], 'solid'),
-    planner.canvasArrow(gallery, canvasId, review, ship, [[436, 90]], 'dotted'),
+  const [plan, review, ship] = shapeIds as [
+    CanvasObjectId,
+    CanvasObjectId,
+    CanvasObjectId,
   ]
-  const canvasParts = planner.operations.splice(galleryStart)
+  const arrowBlocks = [
+    canvasArrowBlock(plan, review, [], 'solid'),
+    canvasArrowBlock(review, ship, [[436, 90]], 'dotted'),
+  ]
 
   planner.page({
     id: gallery,
@@ -747,17 +750,9 @@ export function planDemoWorkspace(
       ),
       heading(2, 'Canvas'),
       text(
-        "<p>Every shape on this canvas is its own document, owned by the block as one of its parts. The red box takes its label from the read-only checklist page's title, so renaming that page renames the box.</p>",
+        "<p>Every shape on this canvas is stored as a block inside the page. The red box takes its label from the read-only checklist page's title, so renaming that page renames the box.</p>",
       ),
-      {
-        id: canvasId,
-        type: 'canvas',
-        // The order is the stacking order; the last object is on top.
-        canvas: {
-          objects: [...shapes, ...arrows].map((id) => ({ $ref: id })),
-          height: 420,
-        },
-      },
+      new CanvasBlockSpec(canvasId, 420, [...shapeBlocks, ...arrowBlocks]),
     ],
     properties: {
       Status: stringValue('Showcase'),
@@ -780,7 +775,6 @@ export function planDemoWorkspace(
     afterWrite: (document) =>
       seedGalleryAutomations(document, gallery, galleryChecklistId),
   })
-  planner.operations.push(...canvasParts)
 
   planner.page({
     id: welcome,

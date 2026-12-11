@@ -12,7 +12,6 @@ import {
   type DocumentId,
   newRowId,
   type TableRowKey,
-  tryDocumentId,
 } from '@/lib/models/ids'
 import { type PropertyType, tableColumnType } from '@/lib/models/page/properties'
 import { EMPTY_TABLE_CONFIG, tableFromBlocks } from '@/lib/models/page/tableView'
@@ -27,7 +26,6 @@ import {
 } from '@/lib/table/tableCells'
 import { sameValue } from '@/lib/utils/equality'
 import { canvasSectionEntry } from '@/lib/app/canvas/canvasSections.svelte'
-import { documentSummary } from '@/lib/app/core/documents.svelte'
 import {
   type PageBlocksWrite,
   pageDocumentState,
@@ -36,7 +34,6 @@ import {
 import { pushPageHistory } from './pageHistory'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
-import { tableDataState } from './tableData.svelte'
 import { viewSourceBlock, viewSourceBlocksInside } from './viewSources.svelte'
 
 /*
@@ -51,7 +48,7 @@ export interface BlockTableSource {
   pageId: DocumentId
   /** The `table` block id they lie inside. */
   blockId: string
-  /** Read-only view of another page's table (`FR-SECTION-133`, `FR-CANVAS-221`). */
+  /** Read-only view of another page's table (`FR-SECTION-133`, `FR-CANVAS-141`). */
   view: boolean
   /**
    * FR-CANVAS-181: for a table object of a canvas on the open page, the canvas
@@ -66,23 +63,6 @@ export interface BlockTableState {
   config: TableSectionConfig
   source: BlockTableSource
   blocks: readonly CoreBlock[]
-}
-
-/**
- * FR-CANVAS-221: the page a table object listed by a canvas of the open page
- * belongs to, when that is another page (an object a pasted canvas shares with
- * the page it came from). Null for an object of this page, or one whose page
- * is not known yet.
- */
-export function linkedTablePage(objectId: string): DocumentId | null {
-  const selected = routingState.selectedId
-  if (!selected) return null
-  const id = objectId as DocumentId
-  const parent =
-    documentSummary(id)?.properties.parent ??
-    tableDataState.tableDocValues[id]?.parent
-  const page = typeof parent === 'string' ? tryDocumentId(parent) : null
-  return page !== null && page !== selected ? page : null
 }
 
 function blockTableSource(
@@ -104,12 +84,6 @@ function blockTableSource(
     const pageId = routingState.selectedId
     if (!pageId) return null
     if (canvas) {
-      // FR-CANVAS-221: an object owned by another page is read from that page,
-      // read-only, as a view reads it.
-      const linked = linkedTablePage(section.id)
-      if (linked) {
-        return { pageId: linked, blockId: section.id, view: true, container: null }
-      }
       return {
         pageId,
         blockId: section.id,
@@ -186,14 +160,13 @@ function stripParent(block: CoreBlock): CoreBlock {
 /**
  * Verify that `state` can be written on `document`. For a canvas table object,
  * refuses the edit if its canvas block was removed from the page
- * (`FR-CANVAS-222`), and lazily creates the `table` block under the canvas if
- * absent (`FR-CANVAS-223`). Returns the `table` block id or `null` when the
- * target table is not writable or no longer on the page.
+ * (`FR-CANVAS-222`) or if the table object itself was removed from the canvas
+ * (`FR-CANVAS-234`), preventing recreation of a bare invisible container block.
  */
 function ensureWritableTable(
   document: WasmCrdtDocument,
   source: BlockTableSource,
-  made: (update: Uint8Array) => void,
+  _made: (update: Uint8Array) => void,
 ): string | null {
   if (source.view) return null
   if (source.container !== null) {
@@ -201,17 +174,7 @@ function ensureWritableTable(
       throw new Error('The canvas of this table is no longer on the page')
     }
     if (readBlock(document, source.blockId) === null) {
-      made(
-        document.addBlocks(
-          JSON.stringify([
-            {
-              block: { id: source.blockId, type: 'table' },
-              parent: source.container,
-              before: null,
-            },
-          ]),
-        ),
-      )
+      throw new Error('This table is no longer on the canvas')
     }
     return source.blockId
   }

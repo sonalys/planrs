@@ -3,7 +3,7 @@ import { flushSync } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SectionContent } from '@/lib/editor/sectionContent'
-import type { DocumentId, SectionId } from '@/lib/models/ids'
+import type { CanvasObjectId, DocumentId, SectionId } from '@/lib/models/ids'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import ViewBlockPreview from './ViewBlockPreview.svelte'
 import {
@@ -48,6 +48,8 @@ function setEntries(block: string, entries: readonly CoreBlock[]): void {
 const PAGE = '00000000-0000-4000-8000-000000000001' as DocumentId
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` as DocumentId
+const objId = (n: number) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` as CanvasObjectId
 
 function preview(block: PageSectionEntry) {
   return render(ViewBlockPreview, { props: { pageId: PAGE, block } })
@@ -447,7 +449,7 @@ describe('ViewBlockPreview', () => {
       shapes: [
         {
           ...shape,
-          id: id(30),
+          id: objId(30),
           shape: 'rectangle',
           x: 0,
           y: 0,
@@ -456,7 +458,7 @@ describe('ViewBlockPreview', () => {
         },
         {
           ...shape,
-          id: id(31),
+          id: objId(31),
           shape: 'ellipse',
           x: 200,
           y: 0,
@@ -467,7 +469,7 @@ describe('ViewBlockPreview', () => {
         },
         {
           ...shape,
-          id: id(32),
+          id: objId(32),
           shape: 'arrow',
           x: 0,
           y: 0,
@@ -481,12 +483,14 @@ describe('ViewBlockPreview', () => {
       ],
       bounds: { x: 0, y: 0, width: 280, height: 80 },
     })
+    setEntries('cv', [
+      { id: objId(30), type: 'canvas_object', parent: 'cv' },
+      { id: objId(31), type: 'canvas_object', parent: 'cv' },
+      { id: objId(32), type: 'canvas_object', parent: 'cv' },
+    ])
     const { container } = preview({
       id: 'cv' as SectionId,
       type: 'canvas',
-      canvas: {
-        objects: [{ $ref: id(30) }, { $ref: id(31) }, { $ref: id(32) }],
-      },
     })
 
     await waitFor(() =>
@@ -518,7 +522,7 @@ describe('ViewBlockPreview', () => {
     vi.mocked(loadCanvasPreview).mockResolvedValue({
       shapes: [
         {
-          id: id(40),
+          id: objId(40),
           shape: 'rectangle',
           x: 0,
           y: 0,
@@ -532,7 +536,7 @@ describe('ViewBlockPreview', () => {
           block: 'dict',
         },
         {
-          id: id(41),
+          id: objId(41),
           shape: 'rectangle',
           x: 320,
           y: 0,
@@ -548,10 +552,13 @@ describe('ViewBlockPreview', () => {
       ],
       bounds: { x: 0, y: 0, width: 420, height: 160 },
     })
+    setEntries('cv2', [
+      { id: objId(40), type: 'canvas_object', parent: 'cv2' },
+      { id: objId(41), type: 'canvas_object', parent: 'cv2' },
+    ])
     const { container } = preview({
       id: 'cv2' as SectionId,
       type: 'canvas',
-      canvas: { objects: [{ $ref: id(40) }, { $ref: id(41) }] },
     })
 
     await waitFor(() =>

@@ -23,6 +23,7 @@
 
 mod automations;
 mod blocks;
+mod canvas;
 mod core;
 mod labels;
 mod sync;

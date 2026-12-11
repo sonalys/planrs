@@ -5,7 +5,6 @@ import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
 import { moveItemByOffset, reorderItems } from '@/lib/drag/reorder'
 import {
   type ColumnId,
-  type DocumentId,
   newRowId,
   type TableRowKey,
   tryTableRowKey,
@@ -32,8 +31,6 @@ import {
   moveTableRowBlock,
   removeTableRowBlock,
 } from './blockTables.svelte'
-import { workspace } from '@/lib/app/core/connection.svelte'
-import { documentSummary } from '@/lib/app/core/documents.svelte'
 import { focusAdjacentPageSection } from './pageSections.svelte'
 import {
   activateTableSection,
@@ -52,17 +49,6 @@ class TableRowsState {
 }
 
 export const tableRowsState = new TableRowsState()
-
-/**
- * The document `id` is placed under. Asks when no summary is held, as
- * happens offline, and rejects when that lookup fails.
- * Preserved for canvas object parts and page duplication until DR-0060 stage 5.
- */
-export async function documentParent(id: DocumentId): Promise<string | null> {
-  const known = documentSummary(id) ?? (await workspace.getDocument(id))
-  const parent = known?.properties.parent
-  return typeof parent === 'string' ? parent : null
-}
 
 function isTableRowEmpty(row: TableRowConfig): boolean {
   return Object.values(row.cells).every((value) => tableCellDisplayEmpty(value))

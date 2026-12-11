@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import {
+  addPageBlocks,
   insertPageBlock,
   pageBlockRoots,
   REMOTE_ORIGIN,
@@ -44,22 +45,34 @@ afterEach(() => {
   pageDocumentState.collabDoc = null
   pageDocumentState.crdt = null
   pageDocumentState.socket = null
-  pageDocumentState.canvasOverlays = {}
   pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks: null }
 })
 
 describe('pageImageBlobs', () => {
-  it('lists the blobs of the image blocks in the block list', () => {
+  // FR-IMAGE-030, FR-CANVAS-237
+  it('lists the blobs of page image blocks and canvas image objects', () => {
     const doc = new Y.Doc()
-    setPageBlocks(pageBlockRoots(doc), [
+    const roots = pageBlockRoots(doc)
+    setPageBlocks(roots, [
       { id: 'a', type: 'image', image: { blob: 'b-1' } },
       { id: 'b', type: 'text', value: '<p>b-2</p>' },
       { id: 'c', type: 'image', image: null },
       { id: 'd', type: 'image', image: { blob: 'b-3' } },
+      { id: 'cv1', type: 'canvas' },
+    ])
+    addPageBlocks(roots, [
+      {
+        parent: 'cv1',
+        block: {
+          id: 'o1',
+          type: 'canvas_object',
+          block: { type: 'image', image: { blob: 'b-4' } },
+        },
+      },
     ])
     pageDocumentState.collabDoc = doc
 
-    expect([...pageImageBlobs()]).toEqual(['b-1', 'b-3'])
+    expect([...pageImageBlobs()]).toEqual(['b-1', 'b-3', 'b-4'])
   })
 
   it('lists none without an open page', () => {
@@ -165,19 +178,20 @@ describe('dragging page blocks', () => {
     ])
   })
 
-  it('writes a canvas block as stored, without what the page draws over it', async () => {
-    // FR-SECTION-114: the canvas's objects and height shown on the page
-    // come from entries of their own and are never written into the block.
+  it('keeps a canvas block height in map:fields without writing it into map:blocks on reorder', async () => {
+    // FR-SECTION-114, FR-COLLAB-085: canvas height lives in map:fields and
+    // survives block reordering without leaking into map:blocks.
     const canvas: PageSectionEntry = {
       id: 'k' as SectionId,
       type: 'canvas',
-      canvas: { objects: [] },
+      height: 560,
     }
     const doc = openPage([text('a'), canvas])
-    pageDocumentState.canvasOverlays = { k: { orders: {}, height: 999 } }
 
     expect(await movePageSectionsTo(['k'], null)).toBe(true)
     expect(stored(doc)).toEqual([canvas, text('a')])
+    expect(pageBlockRoots(doc).blocks.get('k')).toEqual({ id: 'k', type: 'canvas' })
+    expect(pageBlockRoots(doc).fields.get('k|height')).toBe(560)
   })
 })
 
@@ -186,21 +200,20 @@ describe('dragging page blocks', () => {
  * write changes only what differs from what it drew.
  */
 describe('blocks holding values of another type', () => {
-  // FR-SECTION-118, FR-SECTION-120
-  it('shows them as zero values, keeps an unknown type, and drops no block', () => {
+  // FR-SECTION-118, FR-SECTION-120, FR-CANVAS-234
+  it('shows them as zero values, ignores legacy canvas payloads, keeps an unknown type, and drops no block', () => {
     const blocks = [
       { id: 'h', type: 'heading', level: 'big', value: 7 },
-      { id: 'c', type: 'canvas', canvas: { objects: 'none' } },
+      { id: 'c', type: 'canvas', canvas: { objects: 'none' }, height: -5 },
       { id: 'u', type: 'poll', question: 'Why?' },
       'no block',
       { id: 'n' },
     ] as unknown as PageSectionEntry[]
     // What the core's snapshot gives the page.
     pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks }
-    pageDocumentState.canvasOverlays = { c: { orders: {} } } as never
     expect(pageSectionsState.pageSections).toEqual([
       { id: 'h', type: 'heading', value: '' },
-      { id: 'c', type: 'canvas', canvas: { objects: [] } },
+      { id: 'c', type: 'canvas' },
       { id: 'u', type: 'poll', question: 'Why?' },
       { id: 'n', type: '' },
     ])

@@ -4,7 +4,7 @@ import {
   type CreateCanvasBlock,
   canvasBlockRect,
 } from '@/lib/models/canvas/canvasBlock'
-import { newDocumentId } from '@/lib/models/ids'
+import { newCanvasObjectId } from '@/lib/models/ids'
 import { newTableBlocks } from '@/lib/models/page/tableView'
 import { createCanvasBlockObject } from './canvas.svelte'
 import {
@@ -51,20 +51,18 @@ export async function insertCanvasBlock(
       await insertCanvasLink(sectionId, null, at, create)
       return
     case 'table': {
-      // FR-CANVAS-181: a new table object carries its own `table` block inside
-      // the canvas block, initialized with a `Name` column and one empty row,
-      // creating no separate row documents.
-      const id = newDocumentId()
+      // FR-CANVAS-181, FR-CANVAS-234: a new table object is a `table` block
+      // inside the canvas block carrying its canvas geometry fields plus its
+      // initial `Name` column and one empty row, creating zero documents.
+      const id = newCanvasObjectId()
       const { inside } = newTableBlocks(id)
-      await create({ type: 'table' }, rect, {
-        id,
-        blocks: [{ block: { id, type: 'table' }, parent: sectionId }, ...inside],
-      })
+      await create({ type: 'table' }, rect, { id, blocks: inside })
       return
     }
     case 'checklist':
-      // FR-CANVAS-182, FR-CHECK-089: no list; its checklist block is
-      // written with its first entry.
+      // FR-CANVAS-182, FR-CANVAS-234: its `checklist` block is created inside
+      // the canvas block immediately with its canvas fields; entries attach
+      // inside it as they are added.
       await create({ type: 'checklist' }, rect)
       return
     case 'view':

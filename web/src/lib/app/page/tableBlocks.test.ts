@@ -20,8 +20,10 @@ import {
 import { canvasTableCopy } from '@/lib/models/canvas/canvasBlock'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
+  type CanvasObjectId,
   type ColumnId,
   type DocumentId,
+  newCanvasObjectId,
   newColumnId,
   newDocumentId,
   newRowId,
@@ -782,7 +784,11 @@ describe('viewed tables read live from the source page stream', () => {
 })
 
 describe('canvas table objects', () => {
-  function canvasTablePage(objectId: DocumentId, canvasId: string): Copy {
+  function canvasTablePage(
+    objectId: CanvasObjectId,
+    canvasId: string,
+    options?: { createBlock?: boolean },
+  ): Copy {
     const document = new WasmCrdtDocument()
     document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
     document.insertPageBlock(
@@ -790,36 +796,48 @@ describe('canvas table objects', () => {
       JSON.stringify({
         id: canvasId,
         type: 'canvas',
-        canvas: { objects: [{ $ref: objectId }] },
       }),
     )
-    tableDataState.tableDocValues = {
-      [objectId]: {
-        shape: 'block',
-        block: { type: 'table' },
-      },
+    if (options?.createBlock !== false) {
+      document.addBlocks(
+        JSON.stringify([
+          {
+            block: {
+              id: objectId,
+              type: 'table',
+              shape: 'block',
+              x: 0,
+              y: 0,
+              width: 320,
+              height: 200,
+              block: { type: 'table' },
+            },
+            parent: canvasId,
+            before: null,
+          },
+        ]),
+      )
     }
     const copy = copyOf(document)
     open(copy)
     return copy
   }
 
-  // FR-CANVAS-219, FR-CANVAS-220
+  // FR-CANVAS-219, FR-CANVAS-220, FR-CANVAS-234
   it('duplicates canvas table blocks independently and preserves concurrent edits on remove/undo', () => {
-    const objectId = newDocumentId()
-    const copyObjectId = newDocumentId()
+    const objectId = newCanvasObjectId()
+    const copyObjectId = newCanvasObjectId()
     const canvasId = newSectionId()
     const first = canvasTablePage(objectId, canvasId)
     const { columnId, rowId, inside } = newTableBlocks(objectId)
     first.document.addBlocks(
-      JSON.stringify([
-        { block: { id: objectId, type: 'table' }, parent: canvasId, before: null },
-        ...inside.map((entry) => ({
+      JSON.stringify(
+        inside.map((entry) => ({
           block: entry.block,
           parent: entry.parent ?? null,
           before: entry.before ?? null,
         })),
-      ]),
+      ),
     )
     refreshSnapshot()
     setTableCellField(objectId, rowId, columnId, { type: 'string', value: 'Canvas cell' })
@@ -829,30 +847,31 @@ describe('canvas table objects', () => {
     const copiedBlocks = canvasTableCopy(
       readBlocksInside(first.document, objectId),
       copyObjectId,
-      canvasId,
       { column: newColumnId, row: newRowId },
     )
-    first.document.setPageBlock(
-      0,
-      JSON.stringify({
-        id: canvasId,
-        type: 'canvas',
-        canvas: { objects: [{ $ref: objectId }, { $ref: copyObjectId }] },
-      }),
-    )
     first.document.addBlocks(
-      JSON.stringify(
-        copiedBlocks.map((entry) => ({
+      JSON.stringify([
+        {
+          block: {
+            id: copyObjectId,
+            type: 'table',
+            shape: 'block',
+            x: 20,
+            y: 20,
+            width: 320,
+            height: 200,
+            block: { type: 'table' },
+          },
+          parent: canvasId,
+          before: null,
+        },
+        ...copiedBlocks.map((entry) => ({
           block: entry.block,
           parent: entry.parent ?? null,
           before: entry.before ?? null,
         })),
-      ),
+      ]),
     )
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [copyObjectId]: { shape: 'block', block: { type: 'table' } },
-    }
     refreshSnapshot()
 
     const copyConfig = blockTableConfig(copyObjectId)
@@ -894,7 +913,20 @@ describe('canvas table objects', () => {
     open(first)
     const restoreUpdate = first.document.addBlocks(
       JSON.stringify([
-        { block: { id: objectId, type: 'table' }, parent: canvasId, before: null },
+        {
+          block: {
+            id: objectId,
+            type: 'table',
+            shape: 'block',
+            x: 0,
+            y: 0,
+            width: 320,
+            height: 200,
+            block: { type: 'table' },
+          },
+          parent: canvasId,
+          before: null,
+        },
         ...captured.map((block) => ({ block, parent: objectId, before: null })),
       ]),
     )
@@ -909,11 +941,12 @@ describe('canvas table objects', () => {
         restored.rows.find((r) => r.id === peerRow)?.cells[columnId],
       ).toEqual({ type: 'string', value: 'Peer row' })
     }
+    expect(made).toEqual({ local: 0, batches: 0 })
   })
 
-  // FR-CANVAS-221
-  it('reads a linked table object owned by another page read-only and writes nothing', () => {
-    const objectId = newDocumentId()
+  // FR-CANVAS-141, FR-CANVAS-188, FR-CANVAS-234
+  it('reads a table object on a viewed canvas read-only and writes nothing', () => {
+    const objectId = newCanvasObjectId()
     const ownerPage = newDocumentId()
     const ownerCanvas = newSectionId()
     const colId = newColumnId()
@@ -921,13 +954,22 @@ describe('canvas table objects', () => {
 
     const ownerDoc = new WasmCrdtDocument()
     ownerDoc.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
-    ownerDoc.insertPageBlock(
-      0,
-      JSON.stringify({ id: ownerCanvas, type: 'canvas', canvas: { objects: [{ $ref: objectId }] } }),
-    )
+    ownerDoc.insertPageBlock(0, JSON.stringify({ id: ownerCanvas, type: 'canvas' }))
     ownerDoc.addBlocks(
       JSON.stringify([
-        { block: { id: objectId, type: 'table' }, parent: ownerCanvas },
+        {
+          block: {
+            id: objectId,
+            type: 'table',
+            shape: 'block',
+            x: 0,
+            y: 0,
+            width: 320,
+            height: 200,
+            block: { type: 'table' },
+          },
+          parent: ownerCanvas,
+        },
         {
           block: { id: colId, type: 'column', name: 'Owner col', columnType: 'string' },
           parent: objectId,
@@ -944,16 +986,19 @@ describe('canvas table objects', () => {
     )
     syncViewedDoc(ownerPage, ownerDoc)
 
-    const host = canvasTablePage(objectId, newSectionId())
-    documentsState.documents = [
-      {
-        id: objectId,
-        created_at: '',
-        updated_at: '',
-        deleted_at: null,
-        properties: { parent: ownerPage },
-      },
-    ]
+    const viewId = newSectionId()
+    const hostDoc = new WasmCrdtDocument()
+    hostDoc.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    hostDoc.insertPageBlock(
+      0,
+      JSON.stringify({
+        id: viewId,
+        type: 'view',
+        view: { $ref: ownerPage, block: ownerCanvas },
+      }),
+    )
+    const host = copyOf(hostDoc)
+    open(host)
 
     const state = blockTableForSection(objectId)
     expect(state?.sourceId).toBe(ownerPage)
@@ -966,9 +1011,9 @@ describe('canvas table objects', () => {
     expect(host.sent).toHaveLength(0)
   })
 
-  // FR-CANVAS-222
-  it('refuses editing a canvas table whose canvas was removed and reports an error notice', () => {
-    const objectId = newDocumentId()
+  // FR-CANVAS-222, FR-CANVAS-234
+  it('refuses editing a canvas table whose canvas or table object was removed without recreating a zombie block', () => {
+    const objectId = newCanvasObjectId()
     const canvasId = newSectionId()
     const copy = canvasTablePage(objectId, canvasId)
     // Simulate remote canvas removal while local UI still shows it.
@@ -980,11 +1025,26 @@ describe('canvas table objects', () => {
     expect(copy.sent).toHaveLength(0)
     expect(noticesState.editorError).toContain('no longer on the page')
     expect(readBlock(copy.document, objectId)).toBeNull()
+
+    // Removing just the table object while the canvas stays also refuses cleanly
+    // instead of recreating an invisible bare `table` block.
+    clearNotices()
+    const secondObject = newCanvasObjectId()
+    const secondCanvas = newSectionId()
+    const copy2 = canvasTablePage(secondObject, secondCanvas)
+    copy2.document.removeBlockTrees(JSON.stringify([secondObject]))
+
+    const removedOutcome = addTableRowBlock(secondObject)
+    expect(removedOutcome.sent).toBe(false)
+    expect(removedOutcome.refused).not.toBeNull()
+    expect(copy2.sent).toHaveLength(0)
+    expect(noticesState.editorError).toContain('no longer on the canvas')
+    expect(readBlock(copy2.document, secondObject)).toBeNull()
   })
 
   // FR-CANVAS-223
-  it('converges when two devices concurrently initialize a canvas table or one removes the canvas while another edits', () => {
-    const objectId = newDocumentId()
+  it('converges when two devices concurrently edit a canvas table or one removes the canvas while another creates or edits it', () => {
+    const objectId = newCanvasObjectId()
     const canvasId = newSectionId()
     const first = canvasTablePage(objectId, canvasId)
     const second = secondCopy(first)
@@ -1008,18 +1068,41 @@ describe('canvas table objects', () => {
       ).toEqual(['A', 'B'])
     }
 
-    // Concurrent canvas removal while the other device initializes & edits a
-    // canvas table object converges with the table surfaced at page top on
+    // Concurrent canvas removal while the other device adds a table object &
+    // row inside that canvas converges with the table surfaced at page top on
     // both devices (FR-CANVAS-223).
-    const otherObjectId = newDocumentId()
+    const otherObjectId = newCanvasObjectId()
     const otherCanvasId = newSectionId()
-    const remover = canvasTablePage(otherObjectId, otherCanvasId)
+    const remover = canvasTablePage(otherObjectId, otherCanvasId, { createBlock: false })
     const editor = secondCopy(remover)
 
     remover.sent.push(remover.document.removeBlockTrees(JSON.stringify([otherCanvasId])))
-    open(editor)
     const rowLate = newRowId()
-    addTableRowBlock(otherObjectId, rowLate)
+    editor.sent.push(
+      editor.document.addBlocks(
+        JSON.stringify([
+          {
+            block: {
+              id: otherObjectId,
+              type: 'table',
+              shape: 'block',
+              x: 0,
+              y: 0,
+              width: 320,
+              height: 200,
+              block: { type: 'table' },
+            },
+            parent: otherCanvasId,
+            before: null,
+          },
+          {
+            block: { id: rowLate, type: 'row' },
+            parent: otherObjectId,
+            before: null,
+          },
+        ]),
+      ),
+    )
     exchange(remover, editor)
 
     for (const copy of [remover, editor]) {

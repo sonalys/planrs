@@ -26,7 +26,12 @@ import {
   type Point,
   roundCanvas,
 } from './canvasTypes'
-import { tryDocumentId, type DocumentId } from '@/lib/models/ids'
+import {
+  tryCanvasObjectId,
+  tryDocumentId,
+  type CanvasObjectId,
+  type DocumentId,
+} from '@/lib/models/ids'
 import {
   propertyEntry,
   propertyInputValue,
@@ -314,12 +319,12 @@ export interface CanvasLinkTarget {
 }
 
 /**
- * The object a canvas draws for a document. A property that is a reference
- * takes its value from the referenced document; a value that is missing or
- * not usable falls back to the default.
+ * The object a canvas draws for a canvas object block. A property that is a
+ * reference takes its value from the referenced document; a value that is
+ * missing or not usable falls back to the default.
  */
 export function resolveCanvasObject(
-  id: DocumentId,
+  id: CanvasObjectId,
   properties: Record<string, unknown>,
   writable: boolean,
   target: (id: DocumentId) => CanvasLinkTarget | undefined,
@@ -468,9 +473,14 @@ export function withGroups<T extends { id: string; group: string | null }>(
     .map((object) => object.id)
 }
 
-function readObjectRef(raw: unknown): DocumentId | null {
-  const value = storedValue(raw) as { $ref?: unknown } | null
-  return value && typeof value === 'object' ? tryDocumentId(value.$ref) : null
+export function readObjectRef(raw: unknown): CanvasObjectId | null {
+  if (typeof raw === 'string') return tryCanvasObjectId(raw)
+  const value = storedValue(raw)
+  if (typeof value === 'string') return tryCanvasObjectId(value)
+  if (value && typeof value === 'object') {
+    return tryCanvasObjectId((value as { $ref?: unknown }).$ref)
+  }
+  return null
 }
 
 function readPoints(raw: unknown): Point[] {
@@ -505,7 +515,7 @@ export function pointsStoredValue(points: readonly Point[]): unknown {
  */
 export function remappedArrowEnds(
   properties: Record<string, unknown>,
-  copyOf: (id: DocumentId) => DocumentId | undefined,
+  copyOf: (id: CanvasObjectId) => CanvasObjectId | undefined,
 ): Record<string, unknown> {
   const next: Record<string, unknown> = {}
   for (const end of ['start', 'end'] as const) {
@@ -516,9 +526,13 @@ export function remappedArrowEnds(
   return next
 }
 
-/** How the object at one end of an arrow is stored. */
-export function objectRefStoredValue(id: DocumentId): unknown {
-  return { type: 'reference', value: { $ref: id } }
+/**
+ * FR-CANVAS-236 (DR-0060 stage 4): how the object at one end of an arrow is
+ * stored — a plain sibling block ID string (never `{ $ref }`), so offline link
+ * prefetching treats no arrow endpoint as an external document.
+ */
+export function objectRefStoredValue(id: CanvasObjectId): unknown {
+  return id
 }
 
 /** An unknown or missing anchor attaches the end without a point. */
@@ -565,70 +579,6 @@ export function reorderCanvasObjects<T>(
       next[index] = below
       next[index - 1] = current
     }
-  }
-  return next
-}
-
-// The list of a canvas (DR-0031)
-
-/**
- * The place of every object a canvas lists, bottom to top. The list stored
- * in the block gives each of its objects the place it has there; an entry
- * of the page document moves an object, adds one, or (null) takes one off.
- */
-export function canvasOrders<T extends string>(
-  base: ReadonlyArray<{ $ref: T }>,
-  entries: Readonly<Record<string, number | null>> = {},
-): Array<{ id: T; order: number }> {
-  const orders = new Map<string, number>()
-  base.forEach((object, index) => {
-    if (!orders.has(object.$ref)) orders.set(object.$ref, index + 1)
-  })
-  for (const [id, order] of Object.entries(entries)) {
-    if (order === null) orders.delete(id)
-    else orders.set(id, order)
-  }
-  return [...orders]
-    .map(([id, order]) => ({ id: id as T, order }))
-    .sort(
-      (left, right) =>
-        left.order - right.order || (left.id < right.id ? -1 : 1),
-    )
-}
-
-/**
- * The places to give the objects that were moved so that the canvas lists
- * `list`. Only the moved objects are written: each run of them is spread
- * between the places of the objects it now sits between.
- */
-export function ordersForMove(
-  list: readonly string[],
-  moved: ReadonlySet<string>,
-  orders: ReadonlyMap<string, number>,
-): Record<string, number> {
-  const next: Record<string, number> = {}
-  let index = 0
-  while (index < list.length) {
-    if (!moved.has(list[index] as string)) {
-      index += 1
-      continue
-    }
-    let end = index
-    while (end < list.length && moved.has(list[end] as string)) end += 1
-    const below = index > 0 ? orders.get(list[index - 1] as string) : undefined
-    const above = end < list.length ? orders.get(list[end] as string) : undefined
-    const count = end - index
-    for (let step = 0; step < count; step += 1) {
-      next[list[index + step] as string] =
-        below !== undefined && above !== undefined
-          ? below + ((above - below) * (step + 1)) / (count + 1)
-          : below !== undefined
-            ? below + step + 1
-            : above !== undefined
-              ? above - (count - step)
-              : step + 1
-    }
-    index = end
   }
   return next
 }

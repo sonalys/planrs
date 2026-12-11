@@ -42,6 +42,7 @@ import {
   pathSegments,
   pointsStoredValue,
   linkedStoredValue,
+  objectRefStoredValue,
   readCanvasValue,
   recenter,
   revealViewport,
@@ -60,9 +61,10 @@ import {
   withGroups,
   zoomAt,
 } from './canvas'
-import { documentId } from '@/lib/models/ids'
+import { canvasObjectId, documentId } from '@/lib/models/ids'
 
-const object = documentId('0190a000-0000-7000-8000-00000000c001')
+const object = canvasObjectId('0190a000-0000-7000-8000-00000000c001')
+const otherObject = canvasObjectId('0190a000-0000-7000-8000-00000000c003')
 const page = documentId('0190a000-0000-7000-8000-00000000c002')
 
 const own = {
@@ -895,21 +897,34 @@ describe('arrows', () => {
     expect(arrow.end_anchor).toBeNull()
   })
 
-  // FR-CANVAS-095
-  it('rewrites only the ends of a copied arrow that were copied too', () => {
-    const copy = documentId('0190a000-0000-7000-8000-00000000c009')
-    const properties = {
-      start: { type: 'reference', value: { $ref: page } },
+  // FR-CANVAS-095, FR-CANVAS-236
+  it('stores arrow endpoints as plain block id strings and remaps only copied ends', () => {
+    const copy = canvasObjectId('0190a000-0000-7000-8000-00000000c009')
+    expect(objectRefStoredValue(copy)).toBe(copy)
+    const plainProperties = {
+      start: otherObject,
+      end: object,
+    }
+    expect(
+      remappedArrowEnds(plainProperties, (id) =>
+        id === otherObject ? copy : undefined,
+      ),
+    ).toEqual({ start: copy })
+    // Also tolerates legacy reference wrapper when remapping.
+    const legacyProperties = {
+      start: { type: 'reference', value: { $ref: otherObject } },
       end: { type: 'reference', value: { $ref: object } },
     }
     expect(
-      remappedArrowEnds(properties, (id) => (id === page ? copy : undefined)),
-    ).toEqual({ start: { type: 'reference', value: { $ref: copy } } })
+      remappedArrowEnds(legacyProperties, (id) =>
+        id === otherObject ? copy : undefined,
+      ),
+    ).toEqual({ start: copy })
     expect(remappedArrowEnds(own, () => copy)).toEqual({})
   })
 
-  // FR-CANVAS-092
-  it('reads and stores its dots as a flat list', () => {
+  // FR-CANVAS-092, FR-CANVAS-236
+  it('reads and stores its dots as a flat list and reads plain-string arrow ends', () => {
     const stored = pointsStoredValue([
       { x: 10, y: 20 },
       { x: 30.123, y: 40 },
@@ -923,14 +938,14 @@ describe('arrows', () => {
       object,
       {
         shape: { type: 'string', value: 'arrow' },
-        start: { type: 'reference', value: { $ref: page } },
-        end: { type: 'reference', value: { $ref: object } },
+        start: otherObject,
+        end: object,
         points: stored,
       },
       true,
       () => undefined,
     )
-    expect(arrow.start).toBe(page)
+    expect(arrow.start).toBe(otherObject)
     expect(arrow.end).toBe(object)
     // FR-CANVAS-097: no anchor stored, or one that is not a point: none.
     expect(arrow.start_anchor).toBeNull()

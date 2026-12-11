@@ -5,6 +5,7 @@ declare const sectionIdBrand: unique symbol
 declare const columnIdBrand: unique symbol
 declare const folderKeyBrand: unique symbol
 declare const rowIdBrand: unique symbol
+declare const canvasObjectIdBrand: unique symbol
 
 /** A canonical hyphenated UUID string. */
 export type Uuid = string & { readonly [uuidBrand]: true }
@@ -12,7 +13,7 @@ export type Uuid = string & { readonly [uuidBrand]: true }
 /** Stable identifier of a workspace user. */
 export type UserId = Uuid & { readonly [userIdBrand]: true }
 
-/** Stable identifier of a document (page, canvas object, or blob). */
+/** Stable identifier of a document (page or blob). */
 export type DocumentId = Uuid & { readonly [documentIdBrand]: true }
 
 /** Client-generated identifier of a page section. */
@@ -23,6 +24,9 @@ export type ColumnId = Uuid & { readonly [columnIdBrand]: true }
 
 /** Client-generated identifier of a table row block (DR-0060 stage 3). */
 export type RowId = Uuid & { readonly [rowIdBrand]: true }
+
+/** Client-generated identifier of a canvas object block (DR-0060 stage 4). */
+export type CanvasObjectId = Uuid & { readonly [canvasObjectIdBrand]: true }
 
 /** A folder path of UUID segments such as `<root-uuid>/<folder-uuid>`. */
 export type FolderKey = string & { readonly [folderKeyBrand]: true }
@@ -84,6 +88,10 @@ export function documentId(value: string): DocumentId {
   return required<DocumentId>(value, 'document id')
 }
 
+export function canvasObjectId(value: string): CanvasObjectId {
+  return required<CanvasObjectId>(value, 'canvas object id')
+}
+
 export function folderKey(value: string): FolderKey {
   const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
   if (!isUuidFolderPath(trimmed)) throw new Error('Invalid folder key')
@@ -100,6 +108,10 @@ export function tryColumnId(value: unknown): ColumnId | null {
 
 export function tryTableRowKey(value: unknown): TableRowKey | null {
   return isUuid(value) ? (value as TableRowKey) : null
+}
+
+export function tryCanvasObjectId(value: unknown): CanvasObjectId | null {
+  return isUuid(value) ? (value as CanvasObjectId) : null
 }
 
 export function tryDocumentId(value: unknown): DocumentId | null {
@@ -156,6 +168,10 @@ export function newColumnId(): ColumnId {
 
 export function newRowId(): RowId {
   return uuidv7() as RowId
+}
+
+export function newCanvasObjectId(): CanvasObjectId {
+  return uuidv7() as CanvasObjectId
 }
 
 const GROUP_SUBJECT_PATTERN = /^group:[a-z0-9_-]+$/

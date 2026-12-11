@@ -27,7 +27,6 @@ import type {
   AwarenessPointer,
   AwarenessPresence,
 } from '@/lib/collab/awareness'
-import type { CanvasOverlay } from '@/lib/collab/canvasObjects'
 import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
 import { BLOCK_CARET_SELECTOR } from '@/lib/editor/blockCaret'
 import type { DocumentId } from '@/lib/models/ids'
@@ -125,8 +124,6 @@ class PageDocumentState {
   )
   /** FR-AUTO-235: viewports of other people inside each automation flow canvas. */
   remoteFlowViews = $state.raw<Record<string, AwarenessFlowView[]>>({})
-  /** DR-0031: the objects each canvas of the page lists, by block id. */
-  canvasOverlays = $state.raw<Record<string, CanvasOverlay>>({})
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
   crdt: WasmCrdtDocument | null = null
   socket: DocumentSocket | null = null

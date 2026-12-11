@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasBlockValue } from '@/lib/models/canvas/canvasBlock'
-import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
+import { newCanvasObjectId, newDocumentId, newSectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
@@ -63,7 +63,7 @@ const {
   saveCanvasViewPicker,
 } = await import('./canvasViewObjects.svelte')
 
-const OBJECT = newDocumentId()
+const OBJECT = newCanvasObjectId()
 const PAGE = newDocumentId()
 const OTHER = newDocumentId()
 const text = newSectionId()
@@ -191,7 +191,7 @@ describe('view object picker', () => {
   // FR-CANVAS-183
   it('is closed by its own object only', () => {
     openCanvasViewPicker(OBJECT, null)
-    closeCanvasViewPicker(newDocumentId() as DocumentId)
+    closeCanvasViewPicker(newCanvasObjectId())
     expect(canvasViewPickerState.picker?.objectId).toBe(OBJECT)
     closeCanvasViewPicker(OBJECT)
     expect(canvasViewPickerState.picker).toBeNull()

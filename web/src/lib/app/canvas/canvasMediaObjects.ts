@@ -14,7 +14,7 @@ import {
   canvasImageFit,
 } from '@/lib/models/canvas/canvasBlock'
 import { imageDimension } from '@/lib/models/page/image'
-import type { DocumentId } from '@/lib/models/ids'
+import type { CanvasObjectId } from '@/lib/models/ids'
 import { type LinkCardLayout, type LinkPreview, linkHref } from '@/lib/models/page/link'
 import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
 import { canvasBlockObjects, saveCanvasBlock } from './canvas.svelte'
@@ -33,8 +33,8 @@ import { routingState } from '@/lib/app/core/routing.svelte'
  * DR-0057). An image object holds an image block's value, its blob uploaded
  * for the open page as an image block's is (FR-IMAGE-005, FR-IMAGE-030). A
  * link object holds a link block's value, or null until a writer gives it an
- * address; its preview's thumbnail is a blob the object document refers to
- * (FR-UNFURL-001).
+ * address; its preview's thumbnail is a blob the open page refers to
+ * (FR-CANVAS-237, FR-UNFURL-001).
  */
 
 /** FR-CANVAS-179: a new image's content box fits within this, in canvas units. */
@@ -198,27 +198,27 @@ export async function insertCanvasImages(
  * FR-CANVAS-180: link objects whose preview is being asked for and stored,
  * with the link it is asked for: a new address asks again (FR-CANVAS-192).
  */
-const loadingPreviews = new SvelteMap<DocumentId, string>()
+const loadingPreviews = new SvelteMap<CanvasObjectId, string>()
 
 /**
  * FR-CANVAS-180: link objects given their link on this device while their
- * preview could not be asked for (offline, or the object not yet on the
+ * preview could not be asked for (offline, or the page not yet on the
  * server); it is asked for when the connection is back.
  */
-const awaitingPreviews = new SvelteSet<DocumentId>()
+const awaitingPreviews = new SvelteSet<CanvasObjectId>()
 
 /** FR-LINK-005: the writer who asked sees the object's card loading. */
-export function canvasLinkLoading(objectId: DocumentId): boolean {
+export function canvasLinkLoading(objectId: CanvasObjectId): boolean {
   return loadingPreviews.has(objectId)
 }
 
 /** Whether the preview of link object `objectId` waits for the connection. */
-export function canvasLinkAwaitingPreview(objectId: DocumentId): boolean {
+export function canvasLinkAwaitingPreview(objectId: CanvasObjectId): boolean {
   return awaitingPreviews.has(objectId)
 }
 
 /** The link object `objectId`'s link, as the open page holds it now. */
-function currentLink(objectId: DocumentId): CanvasLinkConfig | null {
+function currentLink(objectId: CanvasObjectId): CanvasLinkConfig | null {
   const found = canvasBlockObjects().find((entry) => entry.objectId === objectId)
   return found?.block.type === 'link' ? found.block.link : null
 }
@@ -233,17 +233,17 @@ function linkBlockValue(link: CanvasLinkConfig | null): CanvasBlockValue {
 }
 
 /**
- * FR-CANVAS-180, FR-LINK-003, FR-LINK-004: ask for the preview of link object
- * `objectId`'s `href`, with the object document as the document its thumbnail
- * is a blob of, and store it in the object while the open page still holds it
- * with the same link. Only a writer asks. Offline, or while the object is not
- * on the server yet, nothing is asked and the preview waits for the
- * connection; a refused request stores nothing and shows no error. A
- * request for another link of the object replaces one still running
- * (FR-CANVAS-192). Resolves to whether a preview was stored.
+ * FR-CANVAS-180, FR-CANVAS-237, FR-LINK-003, FR-LINK-004: ask for the preview
+ * of link object `objectId`'s `href`, with the open page as the document its
+ * thumbnail is a blob of, and store it in the object while the open page still
+ * holds it with the same link. Only a writer asks. Offline, or while the page
+ * is not on the server yet, nothing is asked and the preview waits for the
+ * connection; a refused request stores nothing and shows no error. A request
+ * for another link of the object replaces one still running (FR-CANVAS-192).
+ * Resolves to whether a preview was stored.
  */
 export async function requestCanvasLinkPreview(
-  objectId: DocumentId,
+  objectId: CanvasObjectId,
   href: string,
 ): Promise<boolean> {
   const page = routingState.selectedId
@@ -257,18 +257,18 @@ export async function requestCanvasLinkPreview(
   /** A later request for another link of the object took over. */
   const replaced = () => loadingPreviews.get(objectId) !== href
   try {
-    if (isUnsyncedDocument(objectId)) {
-      // The endpoint needs a document the server has (FR-UNFURL-003).
+    if (isUnsyncedDocument(page)) {
+      // The endpoint needs a page document the server has (FR-UNFURL-003).
       await workspace.flushDocumentMutations().catch(() => false)
       if (replaced()) return false
-      if (isUnsyncedDocument(objectId)) {
+      if (isUnsyncedDocument(page)) {
         awaitingPreviews.add(objectId)
         return false
       }
     }
     let preview: LinkPreview | null
     try {
-      preview = await fetchLinkPreview(href, objectId)
+      preview = await fetchLinkPreview(href, page)
     } catch {
       preview = null
     }
@@ -321,7 +321,7 @@ export function canvasLinkAddress(text: string): string | null {
  * to show for an address that is not a link, or null.
  */
 export async function setCanvasLinkAddress(
-  objectId: DocumentId,
+  objectId: CanvasObjectId,
   text: string,
 ): Promise<string | null> {
   const href = canvasLinkAddress(text)
@@ -343,7 +343,7 @@ export async function setCanvasLinkAddress(
  * page's history.
  */
 export async function setCanvasLinkLayout(
-  objectId: DocumentId,
+  objectId: CanvasObjectId,
   link: CanvasLinkConfig,
   layout: LinkCardLayout,
 ): Promise<void> {
@@ -358,7 +358,7 @@ export async function setCanvasLinkLayout(
  * one step of the page's history. The fit it already has changes nothing.
  */
 export async function setCanvasImageFit(
-  objectId: DocumentId,
+  objectId: CanvasObjectId,
   fit: CanvasImageFit,
 ): Promise<void> {
   if (!requirePageWrite()) return

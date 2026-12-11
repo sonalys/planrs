@@ -1,15 +1,10 @@
 import { tick } from 'svelte'
-import * as Y from 'yjs'
-import { readPageState } from '@/lib/api/documentSockets'
-import { loadedCopy } from '@/lib/api/pageDeclaration'
 import {
   errorText,
-  parseSnapshot,
   readBlocksInside,
   readLabelRichText,
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import { forgetCanvasState } from '@/lib/app/canvas/canvas.svelte'
 import {
   canvasSectionEntry,
@@ -20,13 +15,8 @@ import {
   requireLocalWrite,
   requirePageWrite,
 } from '@/lib/app/core/access.svelte'
-import { workspace } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
-import {
-  documentsState,
-  PAGE_CONTENT_TYPE,
-  touchSelectedDocument,
-} from '@/lib/app/core/documents.svelte'
+import { touchSelectedDocument } from '@/lib/app/core/documents.svelte'
 import { noticesState, showWarning } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
 import {
@@ -48,35 +38,18 @@ import {
   pageSectionsFromClipboard,
 } from '@/lib/editor/pageClipboard'
 import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
-import { remappedArrowEnds } from '@/lib/models/canvas/canvas'
-import {
-  CANVAS_BLOCK_PROPERTY,
-  type CanvasBlockValue,
-  canvasBlockStoredValue,
-  canvasChecklistCopy,
-  canvasTableCopy,
-  readCanvasBlock,
-} from '@/lib/models/canvas/canvasBlock'
-import {
-  type DocumentId,
-  isDocumentId,
-  newColumnId,
-  newDocumentId,
-  newRowId,
-  newSectionId,
-} from '@/lib/models/ids'
-import { partSource } from '@/lib/models/page/properties'
+import { newCanvasObjectId, newSectionId } from '@/lib/models/ids'
 import { tableInsideCellValues } from '@/lib/models/page/tableView'
-import type {
-  CanvasSectionConfig,
-  CoreBlock,
-  PageSectionEntry,
-} from '@/lib/models/types'
+import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { focusTextSection } from '@/lib/navigation/focusNavigation'
 import { sameValue } from '@/lib/utils/equality'
 import { blockChecklistItems } from './blockChecklists.svelte'
 import { checklistReorderState } from './checklistReorder.svelte'
-import { IMAGE_SHARE_WARNING, shareImagesWith } from './imageUpload.svelte'
+import {
+  canvasBlockBlobs,
+  IMAGE_SHARE_WARNING,
+  shareImagesWith,
+} from './imageUpload.svelte'
 import { propertyLinkImages, shareLinkImagesWith } from './linkPreviews'
 import {
   flushCollabUpdates,
@@ -95,7 +68,7 @@ import {
 import { removeRichTextReferences } from './references.svelte'
 import { tableCellsState } from './tableCells.svelte'
 import { tableColumnsState } from './tableColumns.svelte'
-import { documentParent, tableRowsState } from './tableRows.svelte'
+import { tableRowsState } from './tableRows.svelte'
 
 type HeadingLevel = 1 | 2 | 3
 
@@ -314,183 +287,6 @@ export function removeCoveredSections(
 }
 
 /**
- * FR-CANVAS-204, FR-CANVAS-220: the child blocks of checklist or table object
- * `objectId`, read whole from the page it is on (the open page as it is now,
- * or another page as the device or the server holds it). Null when that page
- * cannot be read.
- */
-function readObjectInner(
-  document: WasmCrdtDocument,
-  objectId: DocumentId,
-): { blocks: CoreBlock[]; labels: ReadonlyMap<string, string> } {
-  const blocks = readBlocksInside(document, objectId)
-  const labels = new Map<string, string>()
-  for (const entry of blocks) {
-    if (entry.type !== 'entry') continue
-    const label = readLabelRichText(document, entry.id)
-    if (label !== undefined) labels.set(entry.id, label)
-  }
-  return { blocks, labels }
-}
-
-async function objectInnerBlocks(
-  objectId: DocumentId,
-): Promise<{ blocks: CoreBlock[]; labels: ReadonlyMap<string, string> } | null> {
-  try {
-    const from = await documentParent(objectId)
-    if (!from || !isDocumentId(from)) return null
-    const open = pageDocumentState.crdt
-    if (from === routingState.selectedId && open) {
-      return readObjectInner(open, objectId)
-    }
-    const page = loadedCopy(await readPageState(from), from)
-    return readObjectInner(page, objectId)
-  } catch {
-    return null
-  }
-}
-
-/**
- * FR-CANVAS-041: give a pasted canvas its own copies of the objects made for
- * the copied one. Each copy is placed under this page and names the pasted
- * canvas; a copied arrow joins the copies of its objects (FR-CANVAS-095). An
- * object that is not a part of the copied canvas stays shared. With the
- * canvas, the blocks that go inside it: copies of its checklist objects'
- * entries (FR-CANVAS-204) and table objects' columns and rows (FR-CANVAS-220).
- */
-async function cloneCanvasForPaste(
-  canvas: CanvasSectionConfig,
-  pageId: DocumentId | null,
-  sectionId: string,
-): Promise<{ canvas: CanvasSectionConfig; inside: NewPageBlock[] }> {
-  const unchanged = { canvas, inside: [] }
-  if (!pageId) return unchanged
-  const parts = new Map<DocumentId, WasmCrdtDocument>()
-  for (const object of canvas.objects) {
-    if (parts.has(object.$ref)) continue
-    try {
-      const document = loadedCopy(
-        await readPageState(object.$ref),
-        object.$ref,
-      )
-      if (partSource(parseSnapshot(document).properties) === null) continue
-      parts.set(object.$ref, document)
-    } catch {
-      // An unreadable object stays a link to the original.
-    }
-  }
-  if (parts.size === 0) return unchanged
-  const copies = new Map<DocumentId, DocumentId>(
-    [...parts.keys()].map((id) => [id, newDocumentId()]),
-  )
-  // FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220: checklist and table objects
-  // copy their child blocks inside the pasted canvas (zero row documents).
-  const blocks = new Map<DocumentId, CanvasBlockValue>()
-  const inside: NewPageBlock[] = []
-  for (const [id, document] of parts) {
-    const block = readCanvasBlock(
-      parseSnapshot(document).properties[CANVAS_BLOCK_PROPERTY],
-    )
-    const copyId = copies.get(id) as DocumentId
-    if (block?.type === 'checklist') {
-      const entries = await objectInnerBlocks(id)
-      if (!entries) {
-        parts.delete(id)
-        copies.delete(id)
-        continue
-      }
-      blocks.set(id, block)
-      inside.push(
-        ...canvasChecklistCopy(
-          entries.blocks,
-          copyId,
-          sectionId,
-          newSectionId,
-          (entryId) => entries.labels.get(entryId),
-        ),
-      )
-      continue
-    }
-    if (block?.type === 'table') {
-      const inner = await objectInnerBlocks(id)
-      if (!inner) {
-        parts.delete(id)
-        copies.delete(id)
-        continue
-      }
-      blocks.set(id, block)
-      inside.push(
-        ...canvasTableCopy(inner.blocks, copyId, sectionId, {
-          column: newColumnId,
-          row: newRowId,
-        }),
-      )
-    }
-  }
-  if (parts.size === 0) return unchanged
-  const operations: DocumentBatchOperation[] = [...parts].map(
-    ([id, document]) => {
-      const block = blocks.get(id)
-      const changes = {
-        source: sectionId,
-        ...remappedArrowEnds(parseSnapshot(document).properties, (end) =>
-          copies.get(end),
-        ),
-        ...(block
-          ? { [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(block) }
-          : {}),
-      }
-      const updates = Object.entries(changes)
-        .map(([name, value]) =>
-          document.setProperty(name, JSON.stringify(value)),
-        )
-        .filter((update) => update.length > 0)
-      return {
-        id: copies.get(id) as DocumentId,
-        sourceId: id,
-        properties: { content_type: PAGE_CONTENT_TYPE, parent: pageId },
-        ...(updates.length > 0
-          ? {
-              update:
-                updates.length === 1
-                  ? (updates[0] as Uint8Array)
-                  : Y.mergeUpdates(updates),
-            }
-          : {}),
-      }
-    },
-  )
-  try {
-    const created = await workspace.applyDocumentBatch(operations)
-    const ids = new Set(created.map((document) => document.id))
-    const objects = new Set<string>(copies.values())
-    documentsState.documents = [
-      ...created.map((document) =>
-        objects.has(document.id)
-          ? {
-              ...document,
-              properties: { ...document.properties, source: sectionId },
-            }
-          : document,
-      ),
-      ...documentsState.documents.filter((document) => !ids.has(document.id)),
-    ]
-    return {
-      canvas: {
-        ...canvas,
-        objects: canvas.objects.map((object) => ({
-          $ref: copies.get(object.$ref) ?? object.$ref,
-        })),
-      },
-      inside,
-    }
-  } catch {
-    // The objects could not be copied: the pasted canvas shows the originals.
-    return unchanged
-  }
-}
-
-/**
  * FR-SECTION-059: rebuild a copied run of blocks after the block that holds
  * the caret, in the copied order. An empty block under the caret is replaced,
  * so pasting a whole page into an empty one gives the same structure back.
@@ -510,14 +306,13 @@ export function pastePageBlocks(
   void (async () => {
     const { sections, inside } = await pageSectionsFromClipboard(blocks, {
       newSectionId,
+      newCanvasObjectId,
       checklists: pageSectionsState.isTemplatePage,
-      cloneCanvas: (canvas, sectionId) =>
-        cloneCanvasForPaste(canvas, pageId, sectionId),
     })
     if (sections.length === 0 || routingState.selectedId !== pageId) return
     // The page editor adds the blocks, to the text and to the block list,
     // with the blocks inside them (checklists' entries, tables' columns and
-    // rows, DR-0060), as one step of its history (DR-0026).
+    // rows, canvas object blocks, DR-0060), as one step of its history (DR-0026).
     const anchor = findPageSection(sectionId)
     const pasted = insert(sections, replaceEmpty, inside)
     if (!pasted) {
@@ -526,14 +321,19 @@ export function pastePageBlocks(
     }
     if (pasted.replaced && anchor) forgetSectionState(anchor)
     touchSelectedDocument()
-    // FR-IMAGE-022, FR-PROP-070: share image blocks and URL cell thumbnails.
+    // FR-IMAGE-022, FR-PROP-070, FR-CANVAS-237: share image blocks, canvas
+    // image/link blobs, and URL cell thumbnails with the destination page.
     if (pageId) {
       const pastedInsideBlocks = inside.map((item) => item.block as CoreBlock)
       const cellImages = propertyLinkImages(
         tableInsideCellValues({ pasted: pastedInsideBlocks }),
       )
       if (cellImages.length > 0) void shareLinkImagesWith(cellImages, pageId)
-      void shareImagesWith(sections, pageId).then((shared) => {
+      void shareImagesWith(
+        sections,
+        pageId,
+        canvasBlockBlobs(pastedInsideBlocks),
+      ).then((shared) => {
         if (!shared) showWarning(IMAGE_SHARE_WARNING)
       })
     }

@@ -3,23 +3,26 @@ import { readCanvasValue } from '@/lib/models/canvas/canvas'
 import {
   CANVAS_BLOCK_PROPERTY,
   type CanvasBlockValue,
+  isCanvasObjectBlock,
   readCanvasBlock,
 } from '@/lib/models/canvas/canvasBlock'
-import type { DocumentId, SectionId } from '@/lib/models/ids'
+import type { CanvasObjectId, SectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { canvasBlockObjects, saveCanvasBlock } from './canvas.svelte'
 import { noticesState } from '@/lib/app/core/notices.svelte'
 import { pageSectionsState } from '@/lib/app/page/pageSections.svelte'
-import { tableDataState } from '@/lib/app/page/tableData.svelte'
-import { viewSourceBlock } from '@/lib/app/page/viewSources.svelte'
+import {
+  viewSourceBlock,
+  viewSourceBlocksInside,
+} from '@/lib/app/page/viewSources.svelte'
 
 /**
  * Table, checklist, and view block objects on a canvas (FR-CANVAS-181,
  * FR-CANVAS-182, FR-CANVAS-183, DR-0057).
  *
  * Each such object is a **virtual section**: a page block entry whose id is
- * the object document's id. A checklist object's entries are entry blocks of
+ * the canvas object block's id (`FR-CANVAS-234`). A checklist object's entries are entry blocks of
  * the page inside a `checklist` block carrying the object's id inside the
  * canvas block (`FR-CANVAS-182`), and a table object's columns and plain rows
  * are `column` and `row` blocks inside a `table` block carrying the object's
@@ -27,11 +30,11 @@ import { viewSourceBlock } from '@/lib/app/page/viewSources.svelte'
  */
 
 export interface CanvasSectionEntry {
-  /** The virtual section; its id is the object's document id. */
+  /** The virtual section; its id is the object's block id. */
   section: PageSectionEntry
   /** The canvas block the object is drawn by (or the view that shows it). */
   canvasId: string
-  objectId: DocumentId
+  objectId: CanvasObjectId
   block: CanvasBlockValue
   /**
    * The object belongs to a canvas of another page that a view of this page
@@ -43,7 +46,7 @@ export interface CanvasSectionEntry {
 
 /** The virtual section a block object stands for, if its kind has one. */
 export function canvasVirtualSection(
-  objectId: DocumentId,
+  objectId: CanvasObjectId,
   block: CanvasBlockValue,
 ): PageSectionEntry | null {
   const id = objectId as string as SectionId
@@ -101,7 +104,7 @@ class CanvasSectionsState {
     )
     const add = (
       canvasId: string,
-      objectId: DocumentId,
+      objectId: CanvasObjectId,
       block: CanvasBlockValue,
     ) => {
       if (seen.has(objectId)) return
@@ -126,17 +129,17 @@ class CanvasSectionsState {
       add(sectionId, objectId, block)
     }
     // FR-CANVAS-141, FR-CANVAS-188: a canvas of another page that a view
-    // shows draws its block objects for a reader.
+    // shows draws its block objects for a reader, read directly from the
+    // viewed page's child blocks (`FR-CANVAS-234`).
     for (const section of pageSectionsState.pageSections) {
       if (section.type !== 'view' || section.draft || !section.view) continue
       const canvas = viewSourceBlock(section.view.$ref, section.view.block)
       if (canvas?.type !== 'canvas') continue
-      for (const object of canvas.canvas?.objects ?? []) {
-        const properties = tableDataState.tableDocValues[object.$ref]
-        if (!properties) continue
-        if (readCanvasValue('shape', properties.shape) !== 'block') continue
-        const block = readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
-        if (block) add(section.id, object.$ref, block)
+      for (const child of viewSourceBlocksInside(section.view.$ref, canvas.id)) {
+        if (!isCanvasObjectBlock(child)) continue
+        if (readCanvasValue('shape', child.shape) !== 'block') continue
+        const block = readCanvasBlock(child[CANVAS_BLOCK_PROPERTY])
+        if (block) add(section.id, child.id as CanvasObjectId, block)
       }
     }
     const last = this.#last

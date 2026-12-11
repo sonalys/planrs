@@ -4,10 +4,6 @@ import { DocumentSocket } from '@/lib/api/socket'
 import { initWasm, isWasmLoaded } from '@/lib/api/wasm'
 import { shownBlocksInside } from '@/lib/collab/blocksInside'
 import { entryLabelRichText } from '@/lib/collab/entryLabels.svelte'
-import {
-  type CanvasOverlay,
-  readCanvasOverlays,
-} from '@/lib/collab/canvasObjects'
 import { REMOTE_ORIGIN, shownPageBlocks } from '@/lib/collab/pageBlocks'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import {
@@ -15,7 +11,6 @@ import {
   sectionContent,
 } from '@/lib/editor/sectionContent'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
-import { canvasOrders } from '@/lib/models/canvas/canvas'
 import type { DocumentId } from '@/lib/models/ids'
 import type {
   CoreBlock,
@@ -151,35 +146,11 @@ function parseBlock(block: unknown): PageSectionEntry | null {
   return normalizePageBlock(block)
 }
 
-/**
- * DR-0031: a canvas lists what its block started with, as changed by the
- * entries of the page document. The open page does the same in
- * `pageSectionsState.pageSections`.
- */
-function withCanvasOverlay(
-  block: PageSectionEntry,
-  overlay: CanvasOverlay | undefined,
-): PageSectionEntry {
-  if (block.type !== 'canvas' || !overlay) return block
-  const objects = block.canvas?.objects ?? []
-  return {
-    ...block,
-    canvas: {
-      ...block.canvas,
-      objects: canvasOrders(objects, overlay.orders).map(({ id }) => ({
-        $ref: id,
-      })),
-      ...(overlay.height !== undefined ? { height: overlay.height } : {}),
-    },
-  }
-}
-
 function sourceBlocks(doc: Y.Doc): PageSectionEntry[] {
-  const overlays = readCanvasOverlays(doc)
   // FR-SECTION-112: each shown block once.
   return shownPageBlocks(doc).flatMap((shown) => {
     const block = parseBlock(shown)
-    return block ? [withCanvasOverlay(block, overlays[block.id])] : []
+    return block ? [block] : []
   })
 }
 

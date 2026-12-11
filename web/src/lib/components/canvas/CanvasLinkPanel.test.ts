@@ -1,10 +1,10 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { documentId } from '@/lib/models/ids'
+import { canvasObjectId, documentId } from '@/lib/models/ids'
 import CanvasLinkPanel from './CanvasLinkPanel.svelte'
 
 const PAGE = documentId('0190a000-0000-7000-8000-00000000a001')
-const OBJECT = documentId('0190a000-0000-7000-8000-00000000a002')
+const OBJECT = canvasObjectId('0190a000-0000-7000-8000-00000000a002')
 
 describe('CanvasLinkPanel', () => {
   let anchorX: HTMLButtonElement

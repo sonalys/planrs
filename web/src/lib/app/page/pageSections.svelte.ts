@@ -4,9 +4,13 @@ import {
 } from '@/lib/app/canvas/canvasSections.svelte'
 import { accessState } from '@/lib/app/core/access.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
+import { shownBlocksInside } from '@/lib/collab/blocksInside'
 import { shownPageBlocks } from '@/lib/collab/pageBlocks'
 import { isRichTextEmpty } from '@/lib/editor/richText'
-import { canvasOrders } from '@/lib/models/canvas/canvas'
+import {
+  CANVAS_BLOCK_PROPERTY,
+  readCanvasBlock,
+} from '@/lib/models/canvas/canvasBlock'
 import { newSectionId } from '@/lib/models/ids'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
 import { PAGE_SECTION_LABELS } from '@/lib/models/page/pageModel'
@@ -36,30 +40,12 @@ class PageSectionsState {
   flowRevision = $state(0)
   pageSections = $derived.by(() => {
     const blocks: unknown[] = pageDocumentState.snapshot.blocks ?? []
-    const overlays = pageDocumentState.canvasOverlays
     // DR-0067: each block read once into the shape the page draws, so one
     // value of another type shows as its zero value instead of failing the
     // page.
     return blocks.flatMap((raw) => {
       const block = normalizePageBlock(raw)
-      if (!block) return []
-      // DR-0031: a canvas lists what its block started with, as changed by
-      // the entries of the page document.
-      const overlay = block.type === 'canvas' ? overlays[block.id] : undefined
-      if (!overlay) return [block]
-      return [
-        {
-          ...block,
-          canvas: {
-            ...block.canvas,
-            objects: canvasOrders(
-              block.canvas?.objects ?? [],
-              overlay.orders,
-            ).map(({ id }) => ({ $ref: id })),
-            ...(overlay.height !== undefined ? { height: overlay.height } : {}),
-          },
-        },
-      ]
+      return block ? [block] : []
     })
   })
   /**
@@ -140,6 +126,14 @@ export function pageImageBlobs(): Set<string> {
     const block = shown as { type?: unknown; image?: { blob?: unknown } | null }
     const blob = block.image?.blob
     if (block.type === 'image' && typeof blob === 'string') blobs.add(blob)
+  }
+  // FR-CANVAS-237: image block objects inside the page's canvases hold blobs
+  // referred to by the page document.
+  for (const blocks of shownBlocksInside(doc).values()) {
+    for (const block of blocks) {
+      const canvasBlock = readCanvasBlock(block[CANVAS_BLOCK_PROPERTY])
+      if (canvasBlock?.type === 'image') blobs.add(canvasBlock.image.blob)
+    }
   }
   return blobs
 }

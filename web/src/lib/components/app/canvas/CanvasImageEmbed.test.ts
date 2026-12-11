@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectionState } from '@/lib/app/core/connection.svelte'
 import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
-import { documentId } from '@/lib/models/ids'
+import { canvasObjectId, documentId } from '@/lib/models/ids'
 import CanvasImageEmbed from './CanvasImageEmbed.svelte'
 
 /*
@@ -23,7 +23,7 @@ vi.mock('@/lib/app/canvas/canvasMediaObjects', () => ({
 }))
 
 const BLOB = documentId('0190a000-0000-7000-8000-0000000000c1')
-const OBJECT = documentId('0190a000-0000-7000-8000-0000000000b1')
+const OBJECT = canvasObjectId('0190a000-0000-7000-8000-0000000000b1')
 
 function context(options: Partial<CanvasEmbedContext> = {}): CanvasEmbedContext {
   return {

@@ -19,7 +19,7 @@ export function richTextRoot(section: string): string {
 
 /**
  * The name of a Yjs root that is a flat map of plain values, such as
- * `map:canvas-objects` (NFR-RELIABILITY-025, DR-0058). An object with an
+ * `map:blocks` or `map:fields` (NFR-RELIABILITY-025, DR-0058). An object with an
  * identity is an entry of such a map, keyed by its id; no entry is a shared
  * type. Every `Y.Map` root the client creates or reads is named through
  * this.
