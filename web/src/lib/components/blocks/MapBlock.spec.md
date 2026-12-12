@@ -5,27 +5,34 @@ Status: implemented (2026-12-12)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: interactive vector map cards (`map` opaque blocks) in pages — lazy online
-rendering via MapLibre GL JS and OpenFreeMap styles, canvas-matched selected
-active frame (`FR-MAP-018`), `Ctrl`/`Meta`+wheel zooming without browser page
-zoom (`FR-MAP-019`), viewport-preserving zoom without unintended pin
-re-centering (`FR-MAP-020`), pin placement and zoom persistence for writers,
-inline location editing from coordinates or map URLs, live linked location
-references to page `coordinates` properties, read-only view for readers, offline
-and WebGL-unavailable static coordinate card fallbacks with zero network
-requests when offline, reactive light/dark vector style switching, token-themed
-controls, and stacking isolation.
+rendering via MapLibre GL JS and OpenFreeMap styles, shared canvas-matched
+`ZoomControl`, recenter, and full-screen expand/collapse controls (`FR-MAP-017`,
+`FR-MAP-021`, `FR-MAP-022`), canvas-matched selected active frame (`FR-MAP-018`),
+`Ctrl`/`Meta`+wheel zooming without browser page zoom (`FR-MAP-019`),
+viewport-preserving zoom without unintended pin re-centering (`FR-MAP-020`),
+pin placement and zoom persistence for writers, inline location editing from
+coordinates or map URLs, live linked location references to page `coordinates`
+properties, read-only view for readers, offline and WebGL-unavailable static
+coordinate card fallbacks with zero network requests when offline, reactive
+light/dark vector style switching, token-themed controls, and stacking
+isolation.
 
 Implemented by: `MapBlock.svelte` (the map card, inline location editor,
-linked-property source selector, coordinate copy control, lazy MapLibre GL
-lifecycle, reactive theme switching, and offline/WebGL fallback),
+linked-property source selector, coordinate copy control, shared `ZoomControl`,
+recenter, and full-screen expand/collapse controls, lazy MapLibre GL lifecycle,
+reactive theme switching, and offline/WebGL fallback),
+`common/ZoomControl.svelte` (shared canvas/map zoom island),
 `models/page/map.ts` (`MapBlockConfig`, `MapLocationReference`,
 `DEFAULT_MAP_CONFIG`, tolerant `parseMapConfig`, `parseLocationInput`,
 `formatCoordinates`, `formatDecimalCoordinates`, and `osmExternalUrl`),
 `app/page/richBlocks.ts` (`setMapBlockConfig`), `app/page/references.svelte.ts`
 (live reference tracking for linked map blocks), `editor/pageClipboard.ts`
-(clipboard preservation of `ref`), and `styles/map-block.css` (`.map-card`,
-`.map-card-offline`, responsive `@container` layout, token-themed
-`.maplibregl-ctrl-*` controls, and stacking isolation below `--z-menu`).
+(clipboard preservation of `ref`), `styles/shell.css` (shared `.icon-button`
+chrome), `styles/editor.css` (`:where(.rich-text-content) a` prose link
+defaults), and `styles/map-block.css` (`.map-card`, `.map-card.expanded`,
+`.map-card-offline`, responsive `@container` layout, canvas-matched island
+tokens, token-themed `.maplibregl-ctrl-attrib`, and stacking isolation below
+`--z-menu`).
 
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md)
 (`FR-SECTION`), [`LinkBlock.spec.md`](../media/LinkBlock.spec.md) (`FR-LINK`),
@@ -79,17 +86,22 @@ offline.
   `dragRotate: false`, `pitchWithRotate: false`, `touchPitch: false`, rotation
   disabled, and `fill-extrusion` 3D layers hidden on `style.load`) centered on
   `[lng, lat]` at the block's zoom (falling back to the default map
-  configuration when missing or invalid) with compact attribution, zoom
-  navigation, and recenter controls, and display a custom SVG pin marker
-  anchored at the bottom on the block's coordinates; if WebGL initialization
-  fails, the block shall fall back cleanly to the static coordinate card with
-  `"Interactive map requires WebGL."` without throwing.
+  configuration when missing or invalid) with compact MapLibre attribution in
+  the bottom-right corner alongside the shared zoom, recenter, and full-screen
+  expand controls (`FR-MAP-017`, `FR-MAP-021`, `FR-MAP-022`), and display a
+  custom SVG pin marker anchored at the bottom on the block's coordinates; if
+  WebGL initialization fails, the block shall fall back cleanly to the static
+  coordinate card with `"Interactive map requires WebGL."` without throwing.
 - **FR-MAP-002** Every map block shall display its place label (when set), its
-  formatted coordinates, and uniform borderless icon-only header actions in
-  the order **Copy coordinates**, **Edit location** (when writable), and
-  **Open in OpenStreetMap** (an external link using the `external-link` icon
-  targeting the block's coordinates and zoom that opens in a new tab with
-  `rel="noopener noreferrer"` and `referrerpolicy="no-referrer"`).
+  formatted coordinates, and uniform borderless neutral icon-only header
+  actions reusing the shared `.icon-button` chrome and `<Icon>` component in
+  the order **Copy coordinates**, **Edit location** (when writable, using the
+  `pencil` icon), and **Open in OpenStreetMap** (an external link using the
+  `external-link` icon targeting the block's coordinates and zoom that opens in
+  a new tab with `rel="noopener noreferrer"` and `referrerpolicy="no-referrer"`,
+  rendered with neutral muted/text colors and no hover underline even when
+  mounted inside `.rich-text-content`, with a forced-colors system color
+  fallback).
 - **FR-MAP-003** When reading a stored or untrusted map configuration, the
   system shall require finite `lat` in `[-90, 90]` and finite `lng` in
   `[-180, 180]` (or a valid `ref` whose `$ref` is a document UUID and whose
@@ -150,11 +162,11 @@ offline.
   mode (respecting explicit `<meta name="color-scheme">` overrides and OS
   `prefers-color-scheme` changes reactively via `setStyle`), shall enforce
   flat 2D Mercator projection with any `fill-extrusion` layers hidden on every
-  `style.load`, shall theme MapLibre navigation, recenter, and compact
-  attribution controls with shared design tokens in both light and dark modes
-  without inverting button focus rings, and shall isolate MapLibre control
-  stacking below `--z-menu` so application popovers and menus are never
-  covered.
+  `style.load`, shall theme the floating island controls and compact
+  attribution control with shared design tokens in both light and dark modes
+  without CSS `invert()` filters, and shall isolate inline map control stacking
+  strictly below `--z-menu` so application popovers and menus are never covered
+  while using `--z-fullscreen` when expanded (`FR-MAP-022`).
 
 ### Linked location references
 
@@ -182,12 +194,13 @@ offline.
   shall offer an **Unlink** action that removes `ref` and persists the current
   resolved (or fallback) coordinates as a standalone manual map block.
 - **FR-MAP-017** While the interactive map is mounted, the system shall render
-  a **Recenter map on pin** button (`IControl`) directly below the zoom
-  navigation controls in the top-right corner with a token-themed `locate` SVG
-  icon; activating it shall smoothly recenter the camera onto the block's
-  stored `[lng, lat]` and `zoom` with `bearing: 0` and `pitch: 0` (using
-  `jumpTo` when `prefers-reduced-motion: reduce` is active) without modifying
-  stored coordinates or emitting `onChange`.
+  a **Recenter map on pin** island button using the shared `<Icon name="locate" />`
+  component stacked directly above `ZoomControl` (`FR-MAP-021`) in the
+  bottom-left corner of the map viewport in canvas-matched light, dark, and
+  forced-colors styling; activating it shall smoothly recenter the camera onto
+  the block's stored `[lng, lat]` and `zoom` with `bearing: 0` and `pitch: 0`
+  (using `jumpTo` when `prefers-reduced-motion: reduce` is active) without
+  modifying stored coordinates or emitting `onChange`.
 
 ### Selection state, wheel zoom, and viewport preservation
 
@@ -210,11 +223,41 @@ offline.
   or `Meta` (or while showing an offline/fallback card) shall leave scrolling
   and zooming to the page.
 - **FR-MAP-020** When a member zooms the interactive map in or out (via
-  `Ctrl`/`Meta`+wheel, zoom navigation controls, or touch pinch) while the
+  `Ctrl`/`Meta`+wheel, shared `ZoomControl` actions, or touch pinch) while the
   viewport is panned away from the pin, the system shall preserve the current
   viewport center/zoom anchor without re-centering onto the stored pin
   coordinates unless the stored pin coordinates change or the member activates
   **Recenter map on pin** (`FR-MAP-017`).
+
+### Canvas-matched zoom controls and full-screen expansion
+
+- **FR-MAP-021** While the interactive map is mounted, the system shall render
+  the shared `ZoomControl` (`variant="island"`) in the bottom-left corner of
+  the map viewport in the same visual style as `CanvasBlock` (light, dark, and
+  forced-colors tokens), displaying the live rounded map zoom level (`z1`–`z19`),
+  disabling **Zoom out** at `1` and **Zoom in** at `19`, stepping zoom by `±1`
+  clamped to `[1, 19]` and resetting to default zoom (`z13`) on center button
+  activation while preserving any panned viewport center (`FR-MAP-020`),
+  persisting zoom changes via `onChange` only when writable (`FR-MAP-006`,
+  `FR-MAP-010`), and keeping the map card selected (`FR-MAP-018`) with focus
+  contained inside `.map-card` (never leaking focus or a caret to `.ProseMirror`,
+  including when a boundary button disables).
+- **FR-MAP-022** While the interactive map is mounted, the system shall render
+  a canvas-matched full-screen toggle island button (`<Icon name="expand" />` /
+  `<Icon name="collapse" />`, `aria-pressed`) in the top-right corner of the
+  map viewport; activating it shall expand the map card to fill the viewport
+  (`position: fixed; inset: 0; z-index: var(--z-fullscreen)`) while preserving
+  its page slot height and resizing MapLibre (`map.resize()`) cleanly without
+  losing the current panned center or zoom; while expanded, plain mouse wheel
+  over the map viewport shall zoom smoothly anchored at the pointer (matching
+  `FR-CANVAS-070`), `Alt+ArrowUp`/`Alt+ArrowDown` page-block reordering shall
+  stay suspended, activating a linked source badge (`FR-MAP-013`) shall exit
+  full screen before navigating so the target property is not obscured, `Escape`
+  shall unwind dismissible popups/modals (without being blocked by persistent
+  `popover="manual"` chrome), then the inline location editor (`FR-MAP-009`),
+  and then collapse full screen while restoring focus inside the map card, and
+  transitioning to offline or non-interactive fallback shall automatically exit
+  full screen.
 
 ## Out of scope
 
@@ -233,7 +276,7 @@ offline.
   `ref` validation with and without fallback `lat`/`lng`, invalid shapes/NaN/
   out-of-range rejection), clipboard round-trip of `ref`, `parseLocationInput`,
   `formatCoordinates`, and `osmExternalUrl`.
-- `FR-MAP-001`, `FR-MAP-002`, `FR-MAP-004`–`FR-MAP-013`, `FR-MAP-015`–`FR-MAP-020` — `web/src/lib/components/blocks/MapBlock.test.ts` verifies
+- `FR-MAP-001`, `FR-MAP-002`, `FR-MAP-004`–`FR-MAP-013`, `FR-MAP-015`–`FR-MAP-022` — `web/src/lib/components/blocks/MapBlock.test.ts` and `web/src/lib/components/common/ZoomControl.test.ts` verify
   online lazy MapLibre GL mounting with explicit worker URL (`setWorkerUrl`),
   `[lng, lat]` order, strict 2D Mercator options (`pitch: 0`, `maxPitch: 0`,
   `dragRotate: false`, `pitchWithRotate: false`, `touchPitch: false`,
@@ -241,10 +284,17 @@ offline.
   `fill-extrusion` layer hiding, OpenFreeMap light (`bright`) and dark (`fiord`)
   style selection and reactive `setStyle` switching, custom SVG pin `Marker`
   (`anchor: 'bottom'`, `http://www.w3.org/2000/svg` namespace), compact
-  `AttributionControl`, `NavigationControl`, and **Recenter map on pin**
-  `IControl` (`easeTo`/`jumpTo` with `bearing: 0, pitch: 0` and zero `onChange`
-  mutation), icon-only header action order (**Copy coordinates** → **Edit
-  location** → **Open in OpenStreetMap** with `external-link` icon), fallback
+  `AttributionControl` (with zero MapLibre `NavigationControl`), shared
+  `ZoomControl` stepping/clamping `[1, 19]`, boundary disabling, default `z13`
+  reset, reader local zooming without `onChange`, and panned-center preservation
+  (`FR-MAP-021`), **Recenter map on pin** island button using shared `<Icon name="locate" />` (`easeTo`/`jumpTo` with `bearing: 0, pitch: 0` and zero `onChange`
+  mutation, `FR-MAP-017`), canvas-matched full-screen expand/collapse button
+  (`<Icon name="expand" />` / `<Icon name="collapse" />`), `map.resize()` on
+  expand/collapse, plain-wheel zooming while expanded, layered `Escape`
+  unwinding (editor before full screen), and automatic collapse when going
+  offline (`FR-MAP-022`), uniform borderless neutral `.icon-button` header
+  actions in exact order (**Copy coordinates** → **Edit location** → **Open in
+  OpenStreetMap** with `pencil` and `external-link` icons), fallback
   to `DEFAULT_MAP_CONFIG`, WebGL init failure graceful fallback
   (`"Interactive map requires WebGL."`), external OSM link attributes,
   click-to-move pin, drag-to-move pin, user zoom sync without programmatic
@@ -261,17 +311,23 @@ offline.
   disabled pin move while linked, redacted/offline/waiting states, IME-safe
   Enter and Escape handling, reader-only restrictions (`canWrite=false`),
   offline static card rendering with copy-coordinates live-region feedback and
-  zero MapLibre imports or network requests, and token-themed
-  `.maplibregl-ctrl-*` CSS below `--z-menu`.
-- `FR-MAP-018`, `FR-MAP-019`, `FR-MAP-020` — `web/src/lib/components/blocks/MapBlock.browser.test.ts`
+  zero MapLibre imports or network requests, and token-themed island and
+  `.maplibregl-ctrl-attrib` CSS isolated below `--z-menu` inline and using
+  `--z-fullscreen` when expanded.
+- `FR-MAP-002`, `FR-MAP-017`, `FR-MAP-018`, `FR-MAP-019`, `FR-MAP-020`, `FR-MAP-021`, `FR-MAP-022` — `web/src/lib/components/blocks/MapBlock.browser.test.ts`
   verifies in real Chromium that clicking or focusing an online or offline map
   card applies the exact same `--accent` blue active border/box-shadow as a
   selected `CanvasBlock` (light, dark, and forced colors, suppressed under
   `[data-in-selection]`), keeps focus inside `.map-card` without focusing an
   enclosing `contenteditable` editor or showing a stray caret when clicking
-  above **Copy coordinates**, cancels browser page zoom on `Ctrl`/`Meta`+wheel
-  without blocking plain wheel scroll, and preserves panned viewport center
-  across zoom updates without re-centering on the pin.
+  above **Copy coordinates** or interacting with `ZoomControl`, renders the
+  **Open in OpenStreetMap** external link inside `.rich-text-content` in the
+  same neutral color as the **Edit location** button (not blue `--accent`, with
+  zero hover underline), renders shared `ZoomControl` and **Recenter** in the
+  bottom-left island layout matching `CanvasBlock` and preserves panned center
+  across zoom button clicks and `Ctrl`/`Meta`+wheel zoom, and expands/collapses
+  to full screen (`position: fixed`, full viewport size, `map.resize()`, layered
+  `Escape` unwinding editor then full screen) cleanly.
 - `FR-MAP-014` — `web/src/lib/app/page/references.svelte.test.ts` verifies
   live tracking of linked map block references in `referencesState.referenceValues`
   for both current-page and cross-page `coordinates` properties, including

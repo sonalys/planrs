@@ -969,13 +969,16 @@
   background: none;
 }
 
-.rich-text-content a {
+/* Zero-specificity container wrapper so prose link defaults do not override
+   styled anchor controls inside embedded rich opaque blocks (FR-EMBED-014,
+   FR-MAP-002). */
+:where(.rich-text-content) a {
   color: var(--accent);
   text-decoration: none;
   cursor: pointer;
 }
 
-.rich-text-content a:hover {
+:where(.rich-text-content) a:hover {
   text-decoration: underline;
   text-decoration-thickness: 2px;
 }

@@ -96,36 +96,8 @@
   color: var(--muted);
 }
 
-.embed-icon-btn {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  min-inline-size: 28px;
-  min-block-size: 28px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted);
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
-}
-
-@media (hover: hover) {
-  .embed-icon-btn:hover {
-    background: var(--hover);
-    color: var(--text);
-    filter: none;
-  }
-}
-
-.embed-icon-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
+/* Header action icons inherit shared `.icon-button.borderless` chrome from
+   `shell.css` (FR-EMBED-014). */
 
 @container (min-width: 30rem) {
   .embed-header {
@@ -333,6 +305,8 @@
 
 @media (pointer: coarse) {
   .embed-icon-btn {
+    inline-size: 44px;
+    block-size: 44px;
     min-inline-size: 44px;
     min-block-size: 44px;
   }
@@ -345,17 +319,5 @@
 
   .embed-form-actions > button {
     min-block-size: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .embed-icon-btn {
-    transition: none;
-  }
-}
-
-@media (forced-colors: active) {
-  .embed-icon-btn:focus-visible {
-    outline-color: Highlight;
   }
 }

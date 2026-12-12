@@ -1,7 +1,8 @@
 <!--
   @component
-  Shared zoom control (`−`, reset percentage, `+`) reused across the diagram
-  canvas (`FR-CANVAS-233`) and the visual automation flow editor (`FR-AUTO-292`).
+  Shared zoom control (`−`, reset readout, `+`) reused across the diagram
+  canvas (`FR-CANVAS-233`), interactive map blocks (`FR-MAP-021`), and the
+  visual automation flow editor (`FR-AUTO-292`).
 -->
 <script lang="ts">
   interface Props {
@@ -9,8 +10,12 @@
     onzoomstep: (direction: 1 | -1) => void
     onresetzoom: () => void
     variant?: 'island' | 'inline'
+    displayValue?: string
+    canZoomOut?: boolean
+    canZoomIn?: boolean
     zoomOutTitle?: string
     resetTitle?: string
+    resetAriaLabel?: string
     zoomInTitle?: string
     class?: string
     onclick?: (event: MouseEvent) => void
@@ -21,14 +26,18 @@
     onzoomstep,
     onresetzoom,
     variant = 'island',
+    displayValue,
+    canZoomOut = true,
+    canZoomIn = true,
     zoomOutTitle = 'Zoom out',
     resetTitle = 'Reset zoom',
+    resetAriaLabel = 'Reset zoom',
     zoomInTitle = 'Zoom in',
     class: className = '',
     onclick,
   }: Props = $props()
 
-  const zoomPercent = $derived(`${Math.round(zoom * 100)}%`)
+  const zoomLabel = $derived(displayValue ?? `${Math.round(zoom * 100)}%`)
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -43,25 +52,31 @@
     class="zoom-control-btn zoom-control-step"
     aria-label="Zoom out"
     title={zoomOutTitle}
-    onclick={() => onzoomstep(-1)}
+    disabled={!canZoomOut}
+    onclick={() => {
+      if (canZoomOut) onzoomstep(-1)
+    }}
   >
     −
   </button>
   <button
     type="button"
     class="zoom-control-btn zoom-control-value"
-    aria-label="Reset zoom"
+    aria-label={resetAriaLabel}
     title={resetTitle}
     onclick={onresetzoom}
   >
-    {zoomPercent}
+    {zoomLabel}
   </button>
   <button
     type="button"
     class="zoom-control-btn zoom-control-step"
     aria-label="Zoom in"
     title={zoomInTitle}
-    onclick={() => onzoomstep(1)}
+    disabled={!canZoomIn}
+    onclick={() => {
+      if (canZoomIn) onzoomstep(1)
+    }}
   >
     +
   </button>
@@ -117,13 +132,18 @@
     color: var(--canvas-muted, var(--muted));
   }
 
+  .zoom-control-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
   .zoom-control-btn:focus-visible {
     outline: 2px solid var(--canvas-accent, var(--accent));
     outline-offset: 1px;
   }
 
   @media (hover: hover) {
-    .zoom-control-btn:hover {
+    .zoom-control-btn:hover:not(:disabled) {
       background: var(--canvas-island-hover, var(--hover));
       color: var(--canvas-ink, var(--text));
     }

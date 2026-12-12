@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EmbedBlockConfig } from '@/lib/models/page/embed'
@@ -234,6 +236,8 @@ describe('EmbedBlock', () => {
       const openLink = screen.getByRole('link', {
         name: /open original: architecture walkthrough/i,
       })
+      expect(openLink.classList.contains('icon-button')).toBe(true)
+      expect(openLink.classList.contains('borderless')).toBe(true)
       expect(openLink.getAttribute('href')).toBe(YOUTUBE_EMBED.url)
       expect(openLink.getAttribute('target')).toBe('_blank')
       expect(openLink.getAttribute('rel')).toBe('noopener noreferrer')
@@ -567,6 +571,8 @@ describe('EmbedBlock', () => {
       const openLink = screen.getByRole('link', {
         name: /open original: architecture walkthrough/i,
       })
+      expect(openLink.classList.contains('icon-button')).toBe(true)
+      expect(openLink.classList.contains('borderless')).toBe(true)
       expect(openLink.getAttribute('href')).toBe(YOUTUBE_EMBED.url)
       expect(openLink.getAttribute('rel')).toBe('noopener noreferrer')
       expect(openLink.getAttribute('target')).toBe('_blank')
@@ -604,6 +610,48 @@ describe('EmbedBlock', () => {
       expect(container.querySelector('form')).toBeNull()
       expect(container.querySelector('iframe')).toBeNull()
       expect(screen.queryByRole('button')).toBeNull()
+    })
+  })
+
+  // FR-EMBED-014: shared borderless neutral `.icon-button` chrome and shared icons
+  describe('neutral shared header actions (FR-EMBED-014)', () => {
+    it('reuses shared .icon-button.borderless and shared pencil/external-link icons with zero-specificity prose link defaults', () => {
+      render(EmbedBlock, {
+        embed: YOUTUBE_EMBED,
+        canWrite: true,
+        networkOnline: true,
+      })
+
+      const editBtn = screen.getByRole('button', {
+        name: /edit embed: architecture walkthrough/i,
+      })
+      const openLink = screen.getByRole('link', {
+        name: /open original: architecture walkthrough/i,
+      })
+
+      expect(editBtn.classList.contains('icon-button')).toBe(true)
+      expect(editBtn.classList.contains('borderless')).toBe(true)
+      expect(editBtn.classList.contains('embed-icon-btn')).toBe(true)
+      expect(editBtn.querySelector('svg.pencil-icon')).not.toBeNull()
+
+      expect(openLink.classList.contains('icon-button')).toBe(true)
+      expect(openLink.classList.contains('borderless')).toBe(true)
+      expect(openLink.classList.contains('embed-icon-btn')).toBe(true)
+      expect(openLink.querySelector('svg')).not.toBeNull()
+
+      const shellCss = readFileSync(
+        resolve(import.meta.dirname, '../../../styles/shell.css'),
+        'utf8',
+      )
+      const editorCss = readFileSync(
+        resolve(import.meta.dirname, '../../../styles/editor.css'),
+        'utf8',
+      )
+      expect(shellCss).toContain('.icon-button {')
+      expect(shellCss).toContain('text-decoration: none;')
+      expect(shellCss).toContain('a.icon-button {')
+      expect(editorCss).toContain(':where(.rich-text-content) a {')
+      expect(editorCss).toContain(':where(.rich-text-content) a:hover {')
     })
   })
 })

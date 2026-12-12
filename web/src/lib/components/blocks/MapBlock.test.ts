@@ -67,14 +67,18 @@ interface MockMapInstance {
   getStyle: Mock<() => { layers: Array<{ id: string; type: string }> }>
   setLayoutProperty: Mock<(id: string, name: string, value: unknown) => void>
   easeTo: Mock<
-    (opts: {
-      center?: [number, number]
-      zoom?: number
-      around?: { lat: number; lng: number } | [number, number]
-      bearing?: number
-      pitch?: number
-      duration?: number
-    }) => MockMapInstance
+    (
+      opts: {
+        center?: [number, number]
+        zoom?: number
+        around?: { lat: number; lng: number } | [number, number]
+        bearing?: number
+        pitch?: number
+        duration?: number
+        easeId?: string
+      },
+      eventData?: Record<string, unknown>,
+    ) => MockMapInstance
   >
   jumpTo: Mock<
     (opts: {
@@ -157,14 +161,18 @@ vi.mock('maplibre-gl', () => {
     getStyle: Mock<() => { layers: Array<{ id: string; type: string }> }>
     setLayoutProperty: Mock<(id: string, name: string, value: unknown) => void>
     easeTo: Mock<
-      (opts: {
-        center?: [number, number]
-        zoom?: number
-        around?: { lat: number; lng: number } | [number, number]
-        bearing?: number
-        pitch?: number
-        duration?: number
-      }) => MockMapInstance
+      (
+        opts: {
+          center?: [number, number]
+          zoom?: number
+          around?: { lat: number; lng: number } | [number, number]
+          bearing?: number
+          pitch?: number
+          duration?: number
+          easeId?: string
+        },
+        eventData?: Record<string, unknown>,
+      ) => MockMapInstance
     >
     jumpTo: Mock<
       (opts: {
@@ -236,21 +244,25 @@ vi.mock('maplibre-gl', () => {
       }))
       this.setLayoutProperty = vi.fn()
       this.easeTo = vi.fn(
-        (opts: {
-          center?: [number, number]
-          zoom?: number
-          around?: { lat: number; lng: number } | [number, number]
-          bearing?: number
-          pitch?: number
-          duration?: number
-        }) => {
+        (
+          opts: {
+            center?: [number, number]
+            zoom?: number
+            around?: { lat: number; lng: number } | [number, number]
+            bearing?: number
+            pitch?: number
+            duration?: number
+            easeId?: string
+          },
+          eventData?: Record<string, unknown>,
+        ) => {
           if (opts.center) {
             this.center = { lat: opts.center[1], lng: opts.center[0] }
           }
           if (opts.zoom !== undefined) {
             this.zoom = opts.zoom
           }
-          this.__emit('zoomend')
+          this.__emit('zoomend', eventData)
           return self
         },
       )
@@ -533,11 +545,24 @@ describe('MapBlock', () => {
       })),
     ).toEqual([
       { kind: 'attribution', options: { compact: true }, position: 'bottom-right' },
-      { kind: 'navigation', options: { showCompass: false }, position: 'top-right' },
-      { kind: 'custom', options: {}, position: 'top-right' },
     ])
+    expect(mockState.navigationControlSpy).not.toHaveBeenCalled()
 
-    // FR-MAP-017: Recenter control renders a token-themed locate SVG and snaps back without mutating coordinates.
+    // FR-MAP-017, FR-MAP-021, FR-MAP-022: shared bottom-left ZoomControl +
+    // Recenter islands and top-right Expand island render declaratively using <Icon>.
+    const zoomGroup = screen.getByRole('group', { name: 'Zoom' })
+    expect(zoomGroup.classList.contains('is-island')).toBe(true)
+    expect(screen.getByRole('button', { name: 'Reset zoom' }).textContent?.trim()).toBe(
+      `z${DEFAULT_MAP_CONFIG.zoom}`,
+    )
+
+    const expandBtn = screen.getByRole('button', {
+      name: 'Expand map to full screen',
+    })
+    expect(expandBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(expandBtn.querySelector('svg')).not.toBeNull()
+
+    // FR-MAP-017: Recenter control renders shared <Icon name="locate" /> and snaps back without mutating coordinates.
     const recenterBtn = screen.getByRole('button', {
       name: 'Recenter map on pin',
     })
@@ -568,7 +593,7 @@ describe('MapBlock', () => {
       DEFAULT_MAP_CONFIG.lat,
     ])
 
-    // FR-MAP-002: Header actions are icon-only in exact order: Copy -> Edit -> Open in OpenStreetMap.
+    // FR-MAP-002: Header actions reuse shared `.icon-button.borderless` in exact order: Copy -> Edit -> Open in OpenStreetMap.
     const actionControls = [
       ...container.querySelectorAll<HTMLElement>(
         '.map-card-actions button.map-card-icon-btn, .map-card-actions a.map-card-icon-btn',
@@ -578,6 +603,8 @@ describe('MapBlock', () => {
       actionControls.map((el) => el.getAttribute('aria-label')),
     ).toEqual(['Copy coordinates', 'Edit location', 'Open in OpenStreetMap'])
     for (const control of actionControls) {
+      expect(control.classList.contains('icon-button')).toBe(true)
+      expect(control.classList.contains('borderless')).toBe(true)
       expect(control.textContent?.trim()).toBe('')
       expect(control.querySelector('svg')).not.toBeNull()
     }
@@ -951,8 +978,8 @@ describe('MapBlock', () => {
     expect(secondMap.remove).toHaveBeenCalledTimes(1)
   })
 
-  // FR-MAP-012: MapLibre token-themed controls, no Leaflet remnants, no tile inversion, and z-index below --z-menu.
-  it('themes MapLibre controls, never inverts tiles, and isolates z-index below --z-menu', () => {
+  // FR-MAP-012, FR-MAP-021, FR-MAP-022: canvas-matched islands, token-themed attribution, zero CSS invert(), and z-index isolation.
+  it('themes floating islands and attribution without invert() filters and isolates inline z-index below --z-menu', () => {
     const cssPath = resolve(
       import.meta.dirname,
       '../../../styles/map-block.css',
@@ -963,38 +990,37 @@ describe('MapBlock', () => {
     expect(css).toContain('@container (min-width:')
     expect(css).toContain('@media (prefers-color-scheme: dark)')
     expect(css).toContain(
-      ':root:not(:has(> head > meta[name="color-scheme"][content="light"]))',
-    )
-    expect(css).toContain(
       ':root:has(> head > meta[name="color-scheme"][content="dark"])',
     )
-    expect(css).toContain('.maplibregl-ctrl-group')
+    expect(css).toContain(
+      ':root:has(> head > meta[name="color-scheme"][content="light"])',
+    )
+    expect(css).toContain('--canvas-island:')
+    expect(css).toContain('--canvas-island-shadow:')
+    expect(css).toContain('.map-card-bottom-controls')
+    expect(css).toContain('.map-card-expand')
+    expect(css).toContain('.map-card.expanded')
+    expect(css).toContain('z-index: var(--z-fullscreen)')
     expect(css).toContain('.maplibregl-ctrl-attrib')
+    expect(css).not.toContain('.maplibregl-ctrl-group')
+    expect(css).not.toContain('.maplibregl-ctrl-icon')
+    expect(css).not.toContain('invert(')
     expect(css).not.toContain('.leaflet-')
 
-    // Dark-mode invert() only targets inner MapLibre icon spans, never the vector
-    // map canvas/tiles and never the focusable attribution button itself (so its
-    // :focus-visible ring is never inverted).
-    const invertBlocks = [...css.matchAll(/([^{}]+)\{[^{}]*invert\(/g)]
-    expect(invertBlocks.length).toBeGreaterThanOrEqual(2)
-    for (const match of invertBlocks) {
-      expect(match[1]).toContain('.maplibregl-ctrl-icon')
-      expect(match[1]).not.toContain('.maplibregl-ctrl-attrib-button')
-    }
     expect(css).toContain('.maplibregl-ctrl-attrib-button::before')
     expect(css).toContain('background-color: var(--muted)')
     expect(css).toContain('forced-color-adjust: none')
     expect(css).toContain('mask:')
 
-    // All MapLibre control/overlay z-indices stay strictly below --z-menu (30).
+    // All inline MapLibre / floating control numeric z-indices stay strictly below --z-menu (30).
     for (const match of css.matchAll(/z-index:\s*(\d+)/g)) {
       expect(Number(match[1])).toBeLessThan(30)
     }
 
     // FR-MAP-018: selected map card mirrors CanvasBlock's accent active border
-    // and halo, suppresses under [data-in-selection], provides forced-colors
-    // Highlight outline fallback, and suppresses stray carets outside inputs.
-    expect(css).toContain('.map-card[data-map-selected]')
+    // and halo (scoped to :not(.expanded)), suppresses under [data-in-selection],
+    // provides forced-colors Highlight outline fallback, and suppresses stray carets outside inputs.
+    expect(css).toContain('.map-card:not(.expanded)[data-map-selected]')
     expect(css).toContain('inset 0 0 0 1px var(--accent)')
     expect(css).toContain('0 0 0 3px var(--accent-soft)')
     expect(css).toContain('.page-block-content[data-in-selection] .map-card')
@@ -1641,6 +1667,306 @@ describe('MapBlock', () => {
       })
       expect(screen.getByText('Waiting for linked coordinates…')).toBeTruthy()
       expect(mockState.mapSpy).not.toHaveBeenCalled()
+    })
+  })
+
+  // FR-MAP-021, FR-MAP-020, FR-MAP-018: shared ZoomControl stepping, bounds, reset, reader isolation, and panned-center preservation.
+  describe('shared ZoomControl integration (FR-MAP-021)', () => {
+    it('steps and resets zoom via shared ZoomControl, clamps [1, 19], persists for writers, and preserves panned center', async () => {
+      let currentMap: MapBlockConfig = { ...amsterdam, zoom: 18 }
+      const onChange = vi.fn((next: MapBlockConfig) => {
+        currentMap = next
+      })
+      const { container, rerender } = render(MapBlock, {
+        map: currentMap,
+        canWrite: true,
+        networkOnline: true,
+        onChange,
+      })
+
+      await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+      const mapInstance = mockState.maps[0]
+      const card = container.querySelector<HTMLElement>('article.map-card')
+      if (!mapInstance || !card) throw new Error('map not mounted')
+
+      // Pan away from the pin to Rotterdam before using ZoomControl.
+      const pannedCenter = { lat: 51.9244, lng: 4.4777 }
+      mapInstance.center = { ...pannedCenter }
+
+      const zoomOutBtn = screen.getByRole('button', {
+        name: 'Zoom out',
+      }) as HTMLButtonElement
+      const resetBtn = screen.getByRole('button', {
+        name: 'Reset zoom',
+      }) as HTMLButtonElement
+      const zoomInBtn = screen.getByRole('button', {
+        name: 'Zoom in',
+      }) as HTMLButtonElement
+
+      expect(resetBtn.textContent?.trim()).toBe('z18')
+      expect(zoomOutBtn.disabled).toBe(false)
+      expect(zoomInBtn.disabled).toBe(false)
+
+      // Step in 18 -> 19: disables + at MAX_MAP_ZOOM, persists zoom: 19, preserves panned center, keeps selected & focus inside card.
+      zoomInBtn.focus()
+      await fireEvent.click(zoomInBtn)
+      expect(mapInstance.easeTo).toHaveBeenCalledWith(
+        { zoom: 19, duration: 180, easeId: 'map-zoom-step' },
+        { mapZoomStepToken: expect.any(Number) },
+      )
+      expect(mapInstance.center).toEqual(pannedCenter)
+      expect(onChange).toHaveBeenLastCalledWith({
+        ...amsterdam,
+        zoom: 19,
+      })
+      expect(resetBtn.textContent?.trim()).toBe('z19')
+      expect(zoomInBtn.disabled).toBe(true)
+      expect(card.hasAttribute('data-map-selected')).toBe(true)
+
+      await rerender({
+        map: currentMap,
+        canWrite: true,
+        networkOnline: true,
+        onChange,
+      })
+      expect(mapInstance.jumpTo).not.toHaveBeenCalled()
+      expect(mapInstance.center).toEqual(pannedCenter)
+      await Promise.resolve()
+      expect(card.contains(document.activeElement)).toBe(true)
+
+      // Reset zoom returns to default z13 while still preserving panned center.
+      await fireEvent.click(resetBtn)
+      expect(mapInstance.easeTo).toHaveBeenLastCalledWith(
+        {
+          zoom: DEFAULT_MAP_CONFIG.zoom,
+          duration: 180,
+          easeId: 'map-zoom-step',
+        },
+        { mapZoomStepToken: expect.any(Number) },
+      )
+      expect(mapInstance.center).toEqual(pannedCenter)
+      expect(onChange).toHaveBeenLastCalledWith({
+        ...amsterdam,
+        zoom: DEFAULT_MAP_CONFIG.zoom,
+      })
+      expect(resetBtn.textContent?.trim()).toBe('z13')
+
+      await rerender({
+        map: currentMap,
+        canWrite: true,
+        networkOnline: true,
+        onChange,
+      })
+      expect(mapInstance.jumpTo).not.toHaveBeenCalled()
+      expect(mapInstance.center).toEqual(pannedCenter)
+
+      // Stepping down to MIN_MAP_ZOOM (1) disables Zoom out cleanly.
+      await rerender({
+        map: { ...amsterdam, zoom: 2 },
+        canWrite: true,
+        networkOnline: true,
+        onChange,
+      })
+      expect(resetBtn.textContent?.trim()).toBe('z2')
+      await fireEvent.click(zoomOutBtn)
+      expect(onChange).toHaveBeenLastCalledWith({
+        ...amsterdam,
+        zoom: 1,
+      })
+      expect(resetBtn.textContent?.trim()).toBe('z1')
+      expect(zoomOutBtn.disabled).toBe(true)
+    })
+
+    it('lets read-only viewers zoom locally with live readout updates without emitting onChange', async () => {
+      const onChange = vi.fn()
+      render(MapBlock, {
+        map: amsterdam,
+        canWrite: false,
+        networkOnline: true,
+        onChange,
+      })
+
+      await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+      const resetBtn = screen.getByRole('button', { name: 'Reset zoom' })
+      expect(resetBtn.textContent?.trim()).toBe('z13')
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+      expect(resetBtn.textContent?.trim()).toBe('z14')
+      expect(onChange).not.toHaveBeenCalled()
+
+      await fireEvent.click(resetBtn)
+      expect(resetBtn.textContent?.trim()).toBe('z13')
+      expect(onChange).not.toHaveBeenCalled()
+    })
+
+    // FR-MAP-021: rapid ZoomControl clicks while easeTo is in flight share easeId and ignore interrupted intermediate zoomend events.
+    it('accumulates rapid ZoomControl clicks across in-flight easeTo animations without flickering or dropping steps', async () => {
+      const onChange = vi.fn()
+      render(MapBlock, {
+        map: amsterdam,
+        canWrite: true,
+        networkOnline: true,
+        onChange,
+      })
+
+      await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+      const mapInstance = mockState.maps[0]
+      if (!mapInstance) throw new Error('map not mounted')
+
+      // Simulate MapLibre GL JS async easeTo where interrupting an in-flight ease
+      // emits an intermediate zoomend before the newer ease completes.
+      let activeEaseData: Record<string, unknown> | undefined
+      let targetZoom = mapInstance.zoom
+      mapInstance.easeTo.mockImplementation((opts, eventData) => {
+        if (activeEaseData) {
+          // Simulate intermediate zoomend from an interrupted animation (e.g. mid-flight at 13.3).
+          mapInstance.zoom = 13.3
+          mapInstance.__emit('zoomend', activeEaseData)
+        }
+        activeEaseData = eventData
+        if (opts.zoom !== undefined) targetZoom = opts.zoom
+        return mapInstance
+      })
+
+      const zoomInBtn = screen.getByRole('button', { name: 'Zoom in' })
+      const resetBtn = screen.getByRole('button', { name: 'Reset zoom' })
+
+      // Rapidly click + three times (13 -> 14 -> 15 -> 16) before any ease settles.
+      await fireEvent.click(zoomInBtn)
+      expect(resetBtn.textContent?.trim()).toBe('z14')
+      await fireEvent.click(zoomInBtn)
+      expect(resetBtn.textContent?.trim()).toBe('z15')
+      await fireEvent.click(zoomInBtn)
+      expect(resetBtn.textContent?.trim()).toBe('z16')
+      expect(onChange).not.toHaveBeenCalled()
+
+      // Every step passed the shared easeId so real MapLibre continues cleanly.
+      for (const call of mapInstance.easeTo.mock.calls) {
+        expect(call[0]?.easeId).toBe('map-zoom-step')
+      }
+
+      // Final zoomend arrives at z16 -> commits once with zoom: 16.
+      mapInstance.zoom = targetZoom
+      mapInstance.__emit('zoomend', activeEaseData)
+      expect(resetBtn.textContent?.trim()).toBe('z16')
+      expect(onChange).toHaveBeenCalledTimes(1)
+      expect(onChange).toHaveBeenCalledWith({ ...amsterdam, zoom: 16 })
+    })
+  })
+
+  // FR-MAP-022: canvas-matched full-screen expand/collapse, resize, plain wheel zoom, layered Escape, and offline auto-collapse.
+  describe('full-screen expand and collapse (FR-MAP-022)', () => {
+    it('expands and collapses full screen, resizes MapLibre, zooms on plain wheel while expanded, unwinds Escape in order, and exits when going offline', async () => {
+      const { container, rerender } = render(MapBlock, {
+        map: amsterdam,
+        canWrite: true,
+        networkOnline: true,
+      })
+
+      await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+      const mapInstance = mockState.maps[0]
+      const card = container.querySelector<HTMLElement>('article.map-card')
+      const viewport = container.querySelector<HTMLElement>('.map-card-viewport')
+      if (!mapInstance || !card || !viewport) throw new Error('map not mounted')
+
+      const pannedCenter = { lat: 51.9244, lng: 4.4777 }
+      mapInstance.center = { ...pannedCenter }
+
+      const expandBtn = screen.getByRole('button', {
+        name: 'Expand map to full screen',
+      })
+      expect(expandBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(card.classList.contains('expanded')).toBe(false)
+
+      // Expand to full screen -> resizes MapLibre and preserves panned center.
+      mapInstance.resize.mockClear()
+      await fireEvent.click(expandBtn)
+      expect(card.classList.contains('expanded')).toBe(true)
+      expect(expandBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(expandBtn.getAttribute('aria-label')).toBe('Exit full screen')
+      expect(mapInstance.resize).toHaveBeenCalled()
+      expect(mapInstance.center).toEqual(pannedCenter)
+
+      // While expanded, plain mouse wheel over viewport zooms smoothly without Ctrl/Meta.
+      const plainExpandedWheel = new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        deltaY: -200,
+      })
+      viewport.dispatchEvent(plainExpandedWheel)
+      expect(plainExpandedWheel.defaultPrevented).toBe(true)
+      expect(mapInstance.easeTo).toHaveBeenCalled()
+
+      // Layered Escape: open inline editor while expanded -> first Escape closes editor only, second Escape exits full screen.
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit location' }))
+      expect(screen.getByLabelText('Location or map URL')).toBeTruthy()
+
+      await fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(screen.queryByLabelText('Location or map URL')).toBeNull()
+      expect(card.classList.contains('expanded')).toBe(true)
+
+      mapInstance.resize.mockClear()
+      await fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(card.classList.contains('expanded')).toBe(false)
+      expect(expandBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(expandBtn.getAttribute('aria-label')).toBe(
+        'Expand map to full screen',
+      )
+      expect(mapInstance.resize).toHaveBeenCalled()
+      expect(mapInstance.center).toEqual(pannedCenter)
+
+      // Re-expand and transition offline -> full screen exits automatically.
+      await fireEvent.click(expandBtn)
+      expect(card.classList.contains('expanded')).toBe(true)
+      await rerender({
+        map: amsterdam,
+        canWrite: true,
+        networkOnline: false,
+      })
+      expect(card.classList.contains('expanded')).toBe(false)
+      expect(
+        screen.queryByRole('button', { name: /full screen/i }),
+      ).toBeNull()
+    })
+
+    // FR-MAP-022, FR-MAP-013: clicking a linked source badge while expanded exits full screen before navigating.
+    it('exits full screen before navigating when clicking a linked source badge', async () => {
+      const targetId = documentId('0190a000-0000-7000-8000-000000000099')
+      const openDocumentReference = vi.fn()
+      const { container } = render(MapBlock, {
+        map: {
+          ...amsterdam,
+          ref: { $ref: targetId, property: 'location' },
+        },
+        canWrite: false,
+        networkOnline: true,
+        linkOptions: [{ id: targetId, title: 'Venue Page' }],
+        referenceValues: {
+          [referenceValueKey(targetId, null, 'location')]: '52.3702, 4.8952',
+        },
+        openDocumentReference,
+      })
+
+      await vi.waitFor(() => expect(mockState.maps).toHaveLength(1))
+      const card = container.querySelector<HTMLElement>('article.map-card')
+      if (!card) throw new Error('map card missing')
+
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Expand map to full screen' }),
+      )
+      expect(card.classList.contains('expanded')).toBe(true)
+
+      await fireEvent.click(
+        screen.getByRole('button', {
+          name: /Open linked location: Venue Page/,
+        }),
+      )
+      expect(card.classList.contains('expanded')).toBe(false)
+      expect(openDocumentReference).toHaveBeenCalledWith(
+        targetId,
+        null,
+        'location',
+      )
     })
   })
 })
