@@ -29,13 +29,14 @@ describe('icons', () => {
 
   it('keeps raw SVG markup inside the Icon component', () => {
     const src = join(import.meta.dirname, '..')
-    // FlowEdgeSvg, CanvasObjectLayer, and CanvasArrowLayer render dynamic cubic-Bezier
-    // diagram wires/arrows (DR-0076, FR-CANVAS-228), not UI icons.
+    // FlowEdgeSvg, CanvasObjectLayer, CanvasArrowLayer, and MapLinkLayer render
+    // dynamic diagram wires/arrows (DR-0076, FR-CANVAS-228, FR-MAP-029), not UI icons.
     const allowedSvg = [
       'Icon.svelte',
       'FlowEdgeSvg.svelte',
       'CanvasObjectLayer.svelte',
       'CanvasArrowLayer.svelte',
+      'MapLinkLayer.svelte',
     ]
     const offenders = svelteFiles(src).filter(
       (file) =>
