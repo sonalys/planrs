@@ -29,7 +29,7 @@ export type RowId = Uuid & { readonly [rowIdBrand]: true }
 /** Client-generated identifier of a canvas object block (DR-0060 stage 4). */
 export type CanvasObjectId = Uuid & { readonly [canvasObjectIdBrand]: true }
 
-/** Client-generated identifier of a map object block (DR-0103). */
+/** Client-generated identifier of a map object block (DR-0104). */
 export type MapObjectId = Uuid & { readonly [mapObjectIdBrand]: true }
 
 /** A folder path of UUID segments such as `<root-uuid>/<folder-uuid>`. */

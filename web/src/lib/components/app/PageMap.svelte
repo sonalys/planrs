@@ -34,7 +34,7 @@
   import type { PageSectionEntry } from '@/lib/models/types'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
 
-  /** Binds a map block of the open page to the map module (DR-0028, DR-0103). */
+  /** Binds a map block of the open page to the map module (DR-0028, DR-0104). */
   let { section }: { section: PageSectionEntry } = $props()
 
   let canUndo = $state(pageUndoTimeline.can('undo'))

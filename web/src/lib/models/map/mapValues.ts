@@ -54,7 +54,7 @@ import {
 /**
  * Tolerant CRDT reading, linked-property resolution & write-through
  * serialization, color/icon validation, and endpoint remapping for canvas-style
- * map blocks (`FR-MAP-003`, `FR-MAP-028`–`FR-MAP-035`, DR-0103).
+ * map blocks (`FR-MAP-003`, `FR-MAP-028`–`FR-MAP-035`, DR-0104).
  */
 
 export function isMapObjectBlock(block: CoreBlock): boolean {

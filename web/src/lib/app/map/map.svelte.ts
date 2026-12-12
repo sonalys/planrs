@@ -68,7 +68,7 @@ import { type MapLinkEditor, mapLinkState } from './mapLinks.svelte'
 import { requestMapSelection } from './mapViewport'
 
 /**
- * Canvas-style map block store (`FR-MAP`, DR-0103).
+ * Canvas-style map block store (`FR-MAP`, DR-0104).
  *
  * Each pin or pin-to-pin link lives as a child `map_object` block inside its
  * owning `map` block, with all fields stored individually in `map:fields`

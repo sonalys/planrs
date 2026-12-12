@@ -1106,7 +1106,7 @@
     {@render blockEndCaret(section.id)}
   </section>
 {:else if section.type === 'map'}
-  <!-- DR-0103, FR-MAP-025: frameless canvas-like interactive map block. -->
+  <!-- DR-0104, FR-MAP-025: frameless canvas-like interactive map block. -->
   <section
     class="block map-section page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}

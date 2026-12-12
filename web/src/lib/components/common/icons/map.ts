@@ -1,6 +1,6 @@
 import type { IconDefinition } from './types'
 
-// FR-MAP-028, FR-MAP-029 (DR-0103): curated 16x16 map pin icons and link
+// FR-MAP-028, FR-MAP-029 (DR-0104): curated 16x16 map pin icons and link
 // arrowhead icons matching the application's stroke icon vocabulary.
 export const mapIcons = {
   'pin-dot': {

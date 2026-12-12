@@ -123,7 +123,7 @@ pub(crate) fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
 }
 
 /// The optional field a `canvas` or `map` block keeps in [`FIELDS_ROOT`]
-/// (DR-0060 stage 4, `FR-COLLAB-085`; DR-0103, `FR-COLLAB-091`). Unlike
+/// (DR-0060 stage 4, `FR-COLLAB-085`; DR-0104, `FR-COLLAB-091`). Unlike
 /// declared fields in [`block_fields`], an absent `height` is omitted rather
 /// than filled with a zero value.
 const CANVAS_HEIGHT_FIELD: &str = "height";
@@ -163,7 +163,7 @@ pub(crate) const CANVAS_OBJECT_FIELDS: &[&str] = &[
 
 /// Whether `block_type` stores every non-identity field exclusively in
 /// [`FIELDS_ROOT`] (`row` per FR-COLLAB-081, `canvas_object` per FR-COLLAB-086,
-/// `poll_option` and `comment` per DR-0099, `map_object` per DR-0103 /
+/// `poll_option` and `comment` per DR-0099, `map_object` per DR-0104 /
 /// FR-COLLAB-092).
 fn all_fields_in_map(block_type: &str) -> bool {
     matches!(

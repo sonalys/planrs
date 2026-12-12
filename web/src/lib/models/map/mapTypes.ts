@@ -3,7 +3,7 @@ import type { DocumentId, MapObjectId } from '@/lib/models/ids'
 
 /**
  * Pure domain types, constants, icon catalog, and ink palette for canvas-style
- * Map blocks (`map` + `map_object` child blocks, DR-0103).
+ * Map blocks (`map` + `map_object` child blocks, DR-0104).
  */
 
 export const MAP_OBJECT_BLOCK_TYPE = 'map_object' as const

@@ -303,7 +303,7 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
         continue
       }
       if (section.type === 'map') {
-        // FR-MAP-034 (DR-0103): a map is copied whole with its child objects.
+        // FR-MAP-034 (DR-0104): a map is copied whole with its child objects.
         if (!part.whole) continue
         blocks.push({
           type: 'map',

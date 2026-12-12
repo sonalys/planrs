@@ -5,7 +5,7 @@ Status: implemented (2026-12-12)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: canvas-style interactive vector map blocks (`map` opaque blocks,
-DR-0103) hosting multiple child pins and pin-to-pin links as CRDT child
+DR-0104) hosting multiple child pins and pin-to-pin links as CRDT child
 `map_object` blocks — no card top bar, full-screen expand/collapse, bottom-edge
 height resizing, floating writer toolbar, pin icon/color/name/coordinates
 editing, pin-to-pin linking via projected SVG overlay, live same-page and
@@ -44,14 +44,14 @@ Related specs: [`CanvasBlock.spec.md`](../canvas/CanvasBlock.spec.md)
 (`FR-COLLAB-091`, `FR-COLLAB-092`), DR-0044 (named inks), DR-0060 (CRDT block
 storage), DR-0067 (tolerant block reading), DR-0083 (frontend domain
 boundaries), DR-0086 (opaque block focus/selection & two-level entry), DR-0099
-(rich opaque page blocks), and DR-0103 (multi-pin canvas-style map blocks).
+(rich opaque page blocks), and DR-0104 (multi-pin canvas-style map blocks).
 
 ## Context
 
 A `map` block behaves like a `canvas` block over an interactive 2D Mercator
 vector map. Its height lives in `map:fields`, and its pins and pin-to-pin links
 live as child `map_object` blocks (`parent = mapId`) in `map:blocks`,
-`map:parents`, `list:display-order`, and `map:fields` (DR-0103, `FR-COLLAB-091`,
+`map:parents`, `list:display-order`, and `map:fields` (DR-0104, `FR-COLLAB-091`,
 `FR-COLLAB-092`). It has no card top bar; floating controls match `CanvasBlock`
 (top-center writer toolbar, top-right full-screen expand, bottom-left
 Undo/Redo + Fit all pins + ZoomControl, bottom-right OSMF attribution, and
@@ -73,7 +73,7 @@ dynamically instead of persisting a single camera position.
 - **Map block** — a page block of type `map` whose optional `height` (`160..1600`,
   default `420`) lives in `map:fields` and whose pins and links are child
   `map_object` blocks (`parent = mapId`). Legacy single-pin `block.map`
-  payloads are left unread (DR-0103).
+  payloads are left unread (DR-0104).
 - **Map pin** — a `map_object` child block with `kind: "pin"` holding
   `coordinates` (`{ lat, lng }`), `name`, `icon` (curated vector icon name or
   single emoji grapheme), and `color` (named canvas ink from `CANVAS_INKS` or
@@ -95,7 +95,7 @@ dynamically instead of persisting a single camera position.
 
 ### Online map rendering, theme, and attribution
 
-- **FR-MAP-001** *(amended by DR-0103)* When a map block is rendered while
+- **FR-MAP-001** *(amended by DR-0104)* When a map block is rendered while
   online (`networkOnline` is true), the system shall lazily load MapLibre GL JS
   and its stylesheet, mount a flat 2D Mercator OpenFreeMap vector map
   (`pitch: 0`, `maxPitch: 0`, `dragRotate: false`, `pitchWithRotate: false`,
@@ -108,11 +108,11 @@ dynamically instead of persisting a single camera position.
   SVG overlay for each resolved link (`FR-MAP-029`); if WebGL initialization
   fails, the block shall fall back cleanly to the static fallback surface with
   `"Interactive map requires WebGL."` without throwing.
-- **FR-MAP-002** Withdrawn (2026-12-12, DR-0103): single-pin card top bar
+- **FR-MAP-002** Withdrawn (2026-12-12, DR-0104): single-pin card top bar
   removed in favor of a canvas-style frameless surface with floating controls
   and per-pin inspection (`FR-MAP-025`, `FR-MAP-028`). The ID is retired and is
   not reused.
-- **FR-MAP-003** *(amended by DR-0103)* When reading stored or untrusted map
+- **FR-MAP-003** *(amended by DR-0104)* When reading stored or untrusted map
   blocks and `map_object` child blocks, the system shall leave legacy
   single-pin `block.map` records unread, clamp optional `map` block `height` to
   `[160, 1600]` (defaulting to `420`), validate pin `coordinates` (`lat` in
@@ -120,22 +120,22 @@ dynamically instead of persisting a single camera position.
   fall back to defaults for unknown/invalid `icon`, `color`, `stroke_style`, or
   `arrow`, ignore links missing valid distinct sibling endpoints, and never
   throw or mutate stored data (DR-0067).
-- **FR-MAP-004** Withdrawn (2026-12-12, DR-0103): single-pin click-to-move
+- **FR-MAP-004** Withdrawn (2026-12-12, DR-0104): single-pin click-to-move
   replaced by multi-pin tool placement (`FR-MAP-027`). The ID is retired and is
   not reused.
-- **FR-MAP-005** *(amended by DR-0103)* While online and writable (`canWrite`
+- **FR-MAP-005** *(amended by DR-0104)* While online and writable (`canWrite`
   is true), when a writer drags a pin whose `coordinates` property is not
   locked to a new position, the system shall update attached links live during
   the drag and commit the pin's new coordinates in one atomic page update and
   single-step history entry on drag end (writing through to a linked writable
   page property when linked, `FR-MAP-031`).
-- **FR-MAP-006** Withdrawn (2026-12-12, DR-0103): camera zoom is no longer
+- **FR-MAP-006** Withdrawn (2026-12-12, DR-0104): camera zoom is no longer
   persisted in the page document; viewport framing is driven dynamically by
   child objects (`FR-MAP-032`). The ID is retired and is not reused.
-- **FR-MAP-007** Withdrawn (2026-12-12, DR-0103): single-pin top-bar inline
+- **FR-MAP-007** Withdrawn (2026-12-12, DR-0104): single-pin top-bar inline
   editor replaced by floating pin/link property popovers (`FR-MAP-028`,
   `FR-MAP-030`). The ID is retired and is not reused.
-- **FR-MAP-008** *(amended by DR-0103)* When a writer enters a location in a
+- **FR-MAP-008** *(amended by DR-0104)* When a writer enters a location in a
   pin's coordinates input, the system shall parse `"lat, lng"`, `"lat lng"`,
   cardinal coordinate pairs, OpenStreetMap URLs (`#map=Z/LAT/LNG` and
   `?mlat=...&mlon=...`), Google Maps URLs (`@LAT,LNG,Zz` and `?q=LAT,LNG`), and
@@ -143,17 +143,17 @@ dynamically instead of persisting a single camera position.
   and refit the viewport to include the pin; when the input cannot be parsed,
   the system shall mark the input `aria-invalid="true"`, display an error
   message linked via `aria-describedby`, and keep the draft intact.
-- **FR-MAP-009** *(amended by DR-0103)* Inside pin and link property inputs,
+- **FR-MAP-009** *(amended by DR-0104)* Inside pin and link property inputs,
   pressing Enter shall commit only when no IME composition is active
   (`!event.isComposing && event.keyCode !== 229`), and pressing Escape shall
   unwind the active popover without losing focus inside the map block.
-- **FR-MAP-010** *(amended by DR-0103)* When the page is not writable
+- **FR-MAP-010** *(amended by DR-0104)* When the page is not writable
   (`canWrite` is false), the system shall hide the writer toolbar, height
   resize handle, and mutation actions, disable pin dragging, and ignore map
   mutations while still allowing readers to pan, zoom, fit all pins, expand
   full screen, select a pin to inspect its name, coordinates, or linked source
   badge, copy coordinates, and follow the external OpenStreetMap link.
-- **FR-MAP-011** *(amended by DR-0103)* When offline (`networkOnline` is
+- **FR-MAP-011** *(amended by DR-0104)* When offline (`networkOnline` is
   false), the system shall not load MapLibre GL JS or request map tiles, shall
   remove any mounted map instance when transitioning from online to offline or
   on unmount, and shall render a top-bar-free fallback surface showing the
@@ -172,20 +172,20 @@ dynamically instead of persisting a single camera position.
   modes without CSS `invert()` filters, and shall isolate inline map control
   stacking strictly below `--z-menu` so application popovers and menus are
   never covered while using `--z-fullscreen` when expanded (`FR-MAP-022`).
-- **FR-MAP-013** Withdrawn (2026-12-12, DR-0103): superseded by per-property
+- **FR-MAP-013** Withdrawn (2026-12-12, DR-0104): superseded by per-property
   pin/link page-property linking (`FR-MAP-030`, `FR-MAP-031`). The ID is
   retired and is not reused.
-- **FR-MAP-014** Withdrawn (2026-12-12, DR-0103): superseded by `map_object`
+- **FR-MAP-014** Withdrawn (2026-12-12, DR-0104): superseded by `map_object`
   linked-property tracking via `pagePropertiesState` and `tableData.svelte.ts`
   and multi-object clipboard preservation (`FR-MAP-031`, `FR-MAP-034`). The ID
   is retired and is not reused.
-- **FR-MAP-015** Withdrawn (2026-12-12, DR-0103): superseded by per-pin linked
+- **FR-MAP-015** Withdrawn (2026-12-12, DR-0104): superseded by per-pin linked
   property resolution, navigation, and unresolved-pin status (`FR-MAP-031`,
   `FR-MAP-035`). The ID is retired and is not reused.
-- **FR-MAP-016** Withdrawn (2026-12-12, DR-0103): superseded by per-property
+- **FR-MAP-016** Withdrawn (2026-12-12, DR-0104): superseded by per-property
   unlinking keeping the resolved value (`FR-MAP-031`). The ID is retired and is
   not reused.
-- **FR-MAP-017** *(amended by DR-0103)* While the interactive map is mounted,
+- **FR-MAP-017** *(amended by DR-0104)* While the interactive map is mounted,
   the system shall render a **Fit all pins** single-button floating island
   using the shared `<Icon name="locate" />` component stacked directly above
   `ZoomControl` (`FR-MAP-021`) in the bottom-left corner of the map viewport in
@@ -197,7 +197,7 @@ dynamically instead of persisting a single camera position.
   objects (`FR-MAP-032`, using instant `jumpTo`/`duration: 0` when
   `prefers-reduced-motion: reduce` is active) and re-enable automatic child
   viewport fitting without mutating stored data.
-- **FR-MAP-018** *(amended by DR-0103)* The map block shall adopt `CanvasBlock`
+- **FR-MAP-018** *(amended by DR-0104)* The map block shall adopt `CanvasBlock`
   two-level focus and active framing (DR-0086): arriving via page arrow
   navigation, Tab, or exiting via `Escape` shall show a crisp outer block focus
   outline; clicking inside the map, pressing `Enter` from outer focus, or using
@@ -222,7 +222,7 @@ dynamically instead of persisting a single camera position.
   the system shall preserve the current viewport center/zoom anchor without
   snapping back until the member activates **Fit all pins** (`FR-MAP-017`) or
   an explicit add-from-page / coordinate-input edit refits the view.
-- **FR-MAP-021** *(amended by DR-0103)* While the interactive map is mounted,
+- **FR-MAP-021** *(amended by DR-0104)* While the interactive map is mounted,
   the system shall render the shared `ZoomControl` (`variant="island"`) in the
   bottom-left corner of the map viewport in the same visual style and
   percentage UX as `CanvasBlock` (light, dark, and forced-colors tokens),
@@ -236,7 +236,7 @@ dynamically instead of persisting a single camera position.
   button activation while preserving any panned viewport center (`FR-MAP-020`)
   and mutating no stored block data, while keeping focus contained inside the
   map card.
-- **FR-MAP-022** *(amended by DR-0103)* While the interactive map is mounted,
+- **FR-MAP-022** *(amended by DR-0104)* While the interactive map is mounted,
   the system shall render a canvas-matched full-screen toggle island button
   (`<Icon name="expand" />` / `<Icon name="collapse" />`, `aria-pressed`) in
   the top-right corner of the map viewport (with `PresenceAvatars` beside it
@@ -272,11 +272,11 @@ dynamically instead of persisting a single camera position.
   and `<details open>`), and shall collapse on `Escape` when hovered or focused
   (WCAG 1.4.13 Dismissible) without interfering with popover or full-screen
   `Escape` unwinding when the attribution is not active.
-- **FR-MAP-024** Withdrawn (2026-12-12, DR-0103): superseded by per-pin linked
+- **FR-MAP-024** Withdrawn (2026-12-12, DR-0104): superseded by per-pin linked
   property badges inside the floating pin inspector and offline list
   (`FR-MAP-031`). The ID is retired and is not reused.
 
-### Canvas-style chrome, height, and history (DR-0103)
+### Canvas-style chrome, height, and history (DR-0104)
 
 - **FR-MAP-025** A map block shall render edge-to-edge inside its rounded card
   frame with no card top bar (`header`), keeping the floating top-right
@@ -291,7 +291,7 @@ dynamically instead of persisting a single camera position.
   inserting a new `/map` block shall insert an empty `map` block and move
   keyboard focus into its surface.
 
-### Multi-pin authoring, styling, and inspection (DR-0103)
+### Multi-pin authoring, styling, and inspection (DR-0104)
 
 - **FR-MAP-027** When writable (`canWrite` is true), the map shall display a
   floating top-center `role="toolbar"` (`focusgroup="toolbar wrap"` with a
@@ -312,7 +312,7 @@ dynamically instead of persisting a single camera position.
   writer shall open a context menu offering Properties, Link to pin (for pins),
   Copy coordinates, Open in OpenStreetMap, Duplicate, and Delete.
 
-### Pin-to-pin linking (DR-0103)
+### Pin-to-pin linking (DR-0104)
 
 - **FR-MAP-029** When writable (`canWrite` is true), a writer shall be able to
   connect two distinct pins on the same map using the **Link** tool (or
@@ -325,7 +325,7 @@ dynamically instead of persisting a single camera position.
   `arrow` (`none`, `end`, `both`), and deleting a pin shall atomically delete
   every link attached to it in the same page update and history step.
 
-### Linking pin and link properties to page properties (DR-0103)
+### Linking pin and link properties to page properties (DR-0104)
 
 - **FR-MAP-030** When editing a single pin or link, the floating property panel
   shall offer inline link/unlink controls beside `name`, `coordinates` (for
@@ -349,7 +349,7 @@ dynamically instead of persisting a single camera position.
   automatically unbind references targeting deleted pages (`unbindDeletedMapLinks`)
   to their last resolved value.
 
-### Content-driven viewport, concurrent CRDT storage, and copies (DR-0103)
+### Content-driven viewport, concurrent CRDT storage, and copies (DR-0104)
 
 - **FR-MAP-032** A map block's initial viewport (and any **Fit all pins**
   activation or auto-fit update before manual pan/zoom) shall frame all

@@ -1,4 +1,4 @@
-# DR-0103: Multi-pin canvas-style map blocks (`map` + `map_object` child blocks)
+# DR-0104: Multi-pin canvas-style map blocks (`map` + `map_object` child blocks)
 
 Status: accepted (2026-12-12; amends DR-0060, DR-0099)
 

@@ -489,7 +489,7 @@ describe('blocks inside a block, read from the JavaScript copy', () => {
     expect(shownBlocksInsideBlock(doc, 'cmts1')).toEqual([])
   })
 
-  // DR-0103, FR-COLLAB-091, FR-COLLAB-092, FR-MAP-033
+  // DR-0104, FR-COLLAB-091, FR-COLLAB-092, FR-MAP-033
   it('reads map_object child blocks from map:fields identically to the WASM core, ignores rogue record keys, and follows cascade removal', () => {
     const { doc, core, coreInside, wasm } = page()
     core((document) =>

@@ -22,7 +22,7 @@ import {
 import type { DocumentSummary, PageSectionEntry } from '@/lib/models/types'
 
 /*
- * Requirements (DR-0103): map blocks hold child `map_object` blocks in
+ * Requirements (DR-0104): map blocks hold child `map_object` blocks in
  * `map:fields` (`FR-COLLAB-091`, `FR-COLLAB-092`), write multi-object edits in
  * one atomic update and single undo step (`FR-MAP-033`), cascade pin deletion
  * to attached links (`FR-MAP-029`), link pin & link properties bidirectionally
@@ -183,7 +183,7 @@ function makeExternalPage(
   return id
 }
 
-describe('map app store (FR-MAP-026–FR-MAP-035, DR-0103)', () => {
+describe('map app store (FR-MAP-026–FR-MAP-035, DR-0104)', () => {
   beforeAll(async () => {
     await initWasm()
   })

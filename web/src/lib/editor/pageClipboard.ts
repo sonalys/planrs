@@ -119,7 +119,7 @@ export interface CanvasClipboardConfig {
 }
 
 /**
- * FR-MAP-034 (DR-0103): one copied map object block (`map_object`: pin or link).
+ * FR-MAP-034 (DR-0104): one copied map object block (`map_object`: pin or link).
  */
 export interface MapClipboardObject {
   id: MapObjectId
@@ -127,7 +127,7 @@ export interface MapClipboardObject {
 }
 
 /**
- * FR-MAP-034 (DR-0103): a copied map block with its persisted height and
+ * FR-MAP-034 (DR-0104): a copied map block with its persisted height and
  * ordered child `map_object` blocks.
  */
 export interface MapClipboardConfig {
@@ -185,7 +185,7 @@ export type PageClipboardBlock =
   | { type: 'link'; link: LinkBlockConfig }
   /** A poll and its option labels; a paste creates fresh unvoted option blocks (DR-0099). */
   | { type: 'poll'; poll: PollClipboardConfig }
-  /** A canvas-style map with its child `map_object` pins and links (DR-0103). */
+  /** A canvas-style map with its child `map_object` pins and links (DR-0104). */
   | { type: 'map'; map: MapClipboardConfig }
   /** A file card block; a paste references the same blob (FR-FILE-015). */
   | { type: 'file'; file: FileBlockConfig }
@@ -812,7 +812,7 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'map') {
-      // FR-MAP-034 (DR-0103): a pasted map creates fresh `map_object` child
+      // FR-MAP-034 (DR-0104): a pasted map creates fresh `map_object` child
       // blocks with remapped link endpoints and preserved height.
       const id = tools.newSectionId()
       const makeObjectId = tools.newMapObjectId ?? newMapObjectId

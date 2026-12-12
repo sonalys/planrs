@@ -48,7 +48,7 @@
   import MapToolbar, { type MapTool } from './MapToolbar.svelte'
 
   /**
-   * Canvas-style interactive vector map block (`FR-MAP`, DR-0103).
+   * Canvas-style interactive vector map block (`FR-MAP`, DR-0104).
    *
    * Frameless surface with no card top bar, full-screen expand/collapse,
    * multi-pin authoring (name, icon, color, coordinates), projected SVG

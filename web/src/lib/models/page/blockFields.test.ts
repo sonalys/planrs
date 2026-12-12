@@ -156,7 +156,7 @@ function expectPageField(key: string, stored: unknown, shown: unknown): void {
       return
     }
     case 'map':
-      // FR-MAP-003 (DR-0103): legacy `block.map` payload is unread.
+      // FR-MAP-003 (DR-0104): legacy `block.map` payload is unread.
       expect(shown).toBeUndefined()
       return
     case 'file': {

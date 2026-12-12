@@ -2419,7 +2419,7 @@ fn comment_replies_mentions_votes_and_utf8_emoji_reactions_merge_and_clean_up() 
     assert!(server.commenters().is_empty());
 }
 
-// DR-0103, FR-COLLAB-091, FR-MAP-026:
+// DR-0104, FR-COLLAB-091, FR-MAP-026:
 // A `map` block stores optional `height` solely in `map:fields` (omitting it
 // when unset and ignoring any `height` in `map:blocks`), preserves `height`
 // when retyped to `canvas`, and drops `height` when retyped to other types.
@@ -2512,7 +2512,7 @@ fn map_block_height_lives_solely_in_fields_and_drops_on_retype() {
     }
 }
 
-// DR-0103, FR-COLLAB-092, FR-MAP-033:
+// DR-0104, FR-COLLAB-092, FR-MAP-033:
 // Child `map_object` blocks keep all non-identity fields solely in `map:fields`,
 // merge concurrent disjoint pin/field edits cleanly, drop all fields on retype
 // (including overlapping names like `label` when retyping to `entry`), and

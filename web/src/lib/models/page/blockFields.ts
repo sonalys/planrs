@@ -204,7 +204,7 @@ const APP_BLOCK_READERS: Record<
   image: imageConfig,
   link: linkConfig,
   poll: parsePollConfig,
-  // FR-MAP-003 (DR-0103): legacy single-pin `block.map` is never read; pins
+  // FR-MAP-003 (DR-0104): legacy single-pin `block.map` is never read; pins
   // and links live as child `map_object` blocks and height lives in `map:fields`.
   map: () => undefined,
   file: parseFileConfig,

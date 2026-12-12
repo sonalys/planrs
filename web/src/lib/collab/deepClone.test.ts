@@ -625,7 +625,7 @@ describe('planDeepClone with arbitrary values', () => {
     }
   })
 
-  // FR-MAP-034, FR-COLLAB-091, FR-COLLAB-092 (DR-0103): duplicating a whole page
+  // FR-MAP-034, FR-COLLAB-091, FR-COLLAB-092 (DR-0104): duplicating a whole page
   // preserves its `map` block height, child `map_object` pins and links, and
   // shared external property references in one document clone with zero separate
   // object documents.

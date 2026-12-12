@@ -1190,7 +1190,7 @@ describe('poll_option and comment child blocks written through the JavaScript re
     expect(readBlock(wasm, 'c1')).toBeNull()
   })
 
-  // DR-0103, FR-COLLAB-091, FR-COLLAB-092, FR-MAP-026, FR-MAP-033
+  // DR-0104, FR-COLLAB-091, FR-COLLAB-092, FR-MAP-026, FR-MAP-033
   it('routes map height and map_object fields through map:fields, drops fields on retype, and cascades deletion with WASM parity', () => {
     const map = { id: 'm1', type: 'map', height: 420 }
     const { doc, wasm, write, ids } = page([text, map])
