@@ -275,7 +275,7 @@ style panel for the selection, and zoom controls in a corner.
   with one object selected, the system shall open its text for editing in
   place, and shall store the text when the editor loses focus or the writer
   presses Escape or Ctrl+Enter.
-- **FR-CANVAS-035** *(amended by `FR-CANVAS-228`–`FR-CANVAS-231`)* While a writer has a drawing tool, the system shall show
+- **FR-CANVAS-035** *(amended by `FR-CANVAS-228`–`FR-CANVAS-231`, `FR-CANVAS-246`)* While a writer activates a drawing tool's preset popup (`FR-CANVAS-246`), the system shall show
   a panel with the stroke colour, background colour, stroke width, border,
   corners, arrow bend (for arrows), text colour, text size, and text alignment the next object will get; in the property editor
   the same controls shall apply a choice to every selected object.
@@ -890,11 +890,11 @@ style panel for the selection, and zoom controls in a corner.
 
 ### Usability, responsive layout, and linking ergonomics
 
-- **FR-CANVAS-208** While the next-object style panel is shown for a drawing
-  tool (`FR-CANVAS-035`), the system shall offer a close control that hides
-  the panel without leaving the active drawing tool and replaces it with a
-  compact control to show the panel again; when the panel is taller than its
-  space, it shall scroll inside itself without cutting off its controls.
+- **FR-CANVAS-208** *(amended by `FR-CANVAS-246`)* While the next-object style panel is shown for a drawing
+  tool (`FR-CANVAS-035`, `FR-CANVAS-246`), the system shall offer a close control that hides
+  the panel without leaving the active drawing tool (and clicking the active
+  toolbar button toggles the panel open and closed); when the panel is taller
+  than its space, it shall scroll inside itself without cutting off its controls.
 - **FR-CANVAS-209** The style panel and property editor shall offer only the
   style controls that apply to the active tool or selection: a text tool or
   text-only selection shall offer stroke colour only (no background, width,
@@ -959,13 +959,12 @@ style panel for the selection, and zoom controls in a corner.
   or not the covering object is selected or excluded as the arrow's other end),
   while continuing to offer dots on any unoccluded border and connection points
   of that object.
-- **FR-CANVAS-228** Arrows shall support **straight**, **curved**, and **elbow**
+- **FR-CANVAS-228** *(amended by `FR-CANVAS-246`)* Arrows shall support **straight**, **curved**, and **elbow**
   bend styles stored in `arrow_style` (remembered as part of the next-object
-  style and editable in the arrow's **Card** tab); clicking the Arrow toolbar
-  button a second time while active shall open a bend-type chooser (`Straight`,
-  `Curved`, `Elbow`), and pressing the Arrow shortcut key (`A` or `5`) shall
-  select the Arrow tool and open the bend-type chooser with numeric shortcuts
-  (`1` Straight, `2` Curved, `3` Elbow).
+  style and editable in the anchored next-arrow style popup opened on a second
+  press of the Arrow tool and in the arrow's **Card** tab); pressing numeric
+  shortcuts (`1` Straight, `2` Curved, `3` Elbow) while the next-arrow preset
+  popup is open shall update `arrow_style` immediately.
 - **FR-CANVAS-229** Canvas shapes and text objects shall store an independent
   text colour (`text_color`, defaulting to `ink`, drawn separately from border
   `stroke`) and a text size (`font_size`: `s`, `m`, `l`, `xl`, defaulting to
@@ -1040,6 +1039,21 @@ style panel for the selection, and zoom controls in a corner.
   canvas object's text that is linked to a page's `title` (`FR-CANVAS-052`),
   the editor shall expose and store the full title string including any leading
   emoji directly without stripping or re-prepending an emoji prefix.
+- **FR-CANVAS-246** *(amends `FR-CANVAS-035`, `FR-CANVAS-208`, `FR-CANVAS-228`)*
+  Selecting an inactive drawing tool in the canvas toolbar (Rectangle, Ellipse,
+  Diamond, Arrow, or Text — by pointer or shortcut) shall activate that tool
+  using the last remembered preset without opening the next-object style popup;
+  pressing the already-active drawing tool button (or its shortcut) a second
+  time while the style popup is closed shall open the style popup anchored
+  directly below that active toolbar button (`position-area: block-end` with
+  viewport-aware fallbacks and a bounding-rect fallback); pressing the active
+  toolbar button again (or clicking the close control, pressing `Escape`, or
+  starting a drawing gesture on the canvas) shall close the style popup while
+  preserving the active tool and current preset settings.
+- **FR-CANVAS-247** When focus leaves the canvas card or the user clicks
+  outside the canvas card (excluding portaled overlays owned by the canvas such
+  as property link popups), the canvas shall dismiss any open tool preset popup,
+  property editor, or context menu without discarding saved preset settings.
 
 ## Non-functional requirements
 
@@ -1573,3 +1587,10 @@ style panel for the selection, and zoom controls in a corner.
   single-step undo/redo, and in-page page duplication, clipboard paste, views,
   and miniature previews; verified in the running app on the seeded gallery and
   feature-tour canvas view.
+- `FR-CANVAS-246`, `FR-CANVAS-247` — `CanvasBlock.test.ts` and
+  `CanvasBlock.browser.test.ts` verify that selecting a drawing tool once
+  activates it with the last preset and keeps the style popup closed, pressing
+  the already-active tool button a second time opens the style popup anchored
+  below that toolbar button, pressing it again closes the popup keeping current
+  settings, and blurring or clicking outside the canvas card dismisses open
+  popups.

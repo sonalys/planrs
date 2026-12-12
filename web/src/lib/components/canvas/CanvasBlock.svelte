@@ -273,7 +273,6 @@
   let gesture = $state<Gesture | null>(null)
   let drafts = $state<Record<string, Draft>>({})
   let menu = $state<CanvasMenuState | null>(null)
-  let arrowBendOpen = $state(false)
   let panelTab = $state<PanelTab>('card')
   let animating = false
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
@@ -282,7 +281,8 @@
   /** FR-CANVAS-224: true while the viewer has entered the canvas (arrows captured). */
   let entered = $state(false)
   let editingValue = $state<CanvasObjectId | null>(null)
-  let nextPanelCollapsed = $state(false)
+  /** FR-CANVAS-246: preset style popup starts closed and toggles on 2nd/3rd press of the active drawing tool. */
+  let nextPanelCollapsed = $state(true)
   let feedback = $state<string | null>(null)
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null
   let createGeneration = 0
@@ -487,12 +487,140 @@
     moveView({ ...viewport, x: viewport.x + dx, y: viewport.y + dy })
   }
 
-  /** FR-CANVAS-224: leaving the canvas block clears the entered state. */
-  function handleRootFocusOut(event: FocusEvent): void {
-    const next = event.relatedTarget
-    if (next instanceof Node && root?.contains(next)) return
+  function isPresetTool(candidate: Tool): boolean {
+    return (
+      candidate === 'rectangle' ||
+      candidate === 'ellipse' ||
+      candidate === 'diamond' ||
+      candidate === 'arrow' ||
+      candidate === 'text'
+    )
+  }
+
+  let pointerInsideRoot = false
+  let pointerInsideTimer: ReturnType<typeof setTimeout> | null = null
+  let focusOutTimer: ReturnType<typeof setTimeout> | null = null
+  let lastFocusedInside: HTMLElement | null = null
+
+  function clearPointerInsideRoot(): void {
+    pointerInsideRoot = false
+    if (pointerInsideTimer !== null) {
+      clearTimeout(pointerInsideTimer)
+      pointerInsideTimer = null
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(
+        'pointerup',
+        scheduleClearPointerInsideRoot,
+        true,
+      )
+      window.removeEventListener(
+        'pointercancel',
+        scheduleClearPointerInsideRoot,
+        true,
+      )
+    }
+  }
+
+  function scheduleClearPointerInsideRoot(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(
+        'pointerup',
+        scheduleClearPointerInsideRoot,
+        true,
+      )
+      window.removeEventListener(
+        'pointercancel',
+        scheduleClearPointerInsideRoot,
+        true,
+      )
+    }
+    if (pointerInsideTimer !== null) clearTimeout(pointerInsideTimer)
+    pointerInsideTimer = setTimeout(clearPointerInsideRoot, 0)
+  }
+
+  function markPointerInsideRoot(): void {
+    pointerInsideRoot = true
+    if (pointerInsideTimer !== null) clearTimeout(pointerInsideTimer)
+    if (typeof window !== 'undefined') {
+      window.addEventListener(
+        'pointerup',
+        scheduleClearPointerInsideRoot,
+        true,
+      )
+      window.addEventListener(
+        'pointercancel',
+        scheduleClearPointerInsideRoot,
+        true,
+      )
+    }
+    pointerInsideTimer = setTimeout(clearPointerInsideRoot, 1500)
+  }
+
+  function handleRootFocusIn(event: FocusEvent): void {
+    if (event.target instanceof HTMLElement) {
+      lastFocusedInside = event.target
+    }
+  }
+
+  function dismissPopupsOnLeave(): void {
+    if (focusOutTimer !== null) {
+      clearTimeout(focusOutTimer)
+      focusOutTimer = null
+    }
+    nextPanelCollapsed = true
+    menu = null
     if (!expanded) entered = false
   }
+
+  /** FR-CANVAS-224, FR-CANVAS-247: leaving the canvas card dismisses open popups and clears entered state. */
+  function handleRootFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget
+    if (next instanceof Node) {
+      if (root?.contains(next)) return
+      dismissPopupsOnLeave()
+      return
+    }
+    if (pointerInsideRoot) return
+    const leftTarget = event.target instanceof Node ? event.target : null
+    if (focusOutTimer !== null) clearTimeout(focusOutTimer)
+    focusOutTimer = setTimeout(() => {
+      focusOutTimer = null
+      if (destroyed || !root || pointerInsideRoot) return
+      const active = document.activeElement
+      if (active instanceof Node && root.contains(active)) return
+      if (
+        (leftTarget && !leftTarget.isConnected) ||
+        (lastFocusedInside && !lastFocusedInside.isConnected)
+      ) {
+        // A focused descendant was replaced or unmounted inside the card (e.g.
+        // SearchPicker input swap or Unlink button removal); forget it so a
+        // subsequent outside click/blur still dismisses popups cleanly.
+        lastFocusedInside = null
+        return
+      }
+      dismissPopupsOnLeave()
+    }, 0)
+  }
+
+  // FR-CANVAS-247: clicking anywhere outside the canvas card (including
+  // non-focusable page background) dismisses open popups immediately.
+  $effect(() => {
+    const hasOpenPopup =
+      (canWrite && !menuOpen && isPresetTool(tool) && !nextPanelCollapsed) ||
+      menu !== null
+    if (!hasOpenPopup) return
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (target instanceof Node && root?.contains(target)) return
+      clearPointerInsideRoot()
+      dismissPopupsOnLeave()
+    }
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true)
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown, true)
+    }
+  })
 
   function handleSurfacePointerDownCapture(event: PointerEvent): void {
     // Non-touch presses inside the canvas enter it immediately so arrow keys
@@ -684,7 +812,7 @@
     commitEditing,
     clearOverlays: () => {
       menu = null
-      arrowBendOpen = false
+      nextPanelCollapsed = true
       editingValue = null
     },
     bumpCreateGeneration: () => {
@@ -748,9 +876,10 @@
     closeMenu: () => {
       menu = null
     },
-    hasArrowBend: () => arrowBendOpen,
+    hasArrowBend: () =>
+      canWrite && !menuOpen && tool === 'arrow' && !nextPanelCollapsed,
     closeArrowBend: () => {
-      arrowBendOpen = false
+      nextPanelCollapsed = true
     },
     chooseArrowStyle,
     hasEditing: () => editing !== null,
@@ -767,7 +896,7 @@
     commitDrafts: () => gestures.commitDrafts(),
     isRecentMiddleClick: () => gestures.isRecentMiddleClick(),
     openMenu: (screen) => openMenu(screen),
-    chooseTool,
+    chooseTool: (next) => chooseTool(next, true),
     groupSelected,
     ungroupSelected,
     duplicateSelected,
@@ -777,6 +906,7 @@
     canInsert: () => Boolean(oninsert),
     openInsertMenu: (fromKey) => {
       if (!canWrite || !oninsert) return
+      nextPanelCollapsed = true
       toolbarRef?.openInsertMenu(fromKey)
     },
     toggleExpanded,
@@ -789,6 +919,8 @@
   onDestroy(() => {
     destroyed = true
     gestures.destroy()
+    clearPointerInsideRoot()
+    if (focusOutTimer !== null) clearTimeout(focusOutTimer)
     if (feedbackTimer) clearTimeout(feedbackTimer)
     keyboard.flushNudge()
     if (reportedSelection !== '') onselection?.([])
@@ -845,31 +977,31 @@
     return withGroups(shown, ids)
   }
 
-  function chooseTool(next: Tool, opts?: { fromKey?: boolean }): void {
+  function chooseTool(next: Tool, focusSurface = false): void {
     if (next !== 'hand' && next !== 'select' && !canWrite) return
     gestures.clearPendingMove()
     createGeneration += 1
     if (editing) commitEditing()
     menu = null
     editingValue = null
-    const wasArrow = tool === 'arrow'
+    const wasSame = tool === next
     tool = next
     hover = null
     if (next !== 'select') selection = []
-    // FR-CANVAS-228: clicking Arrow twice toggles the bend chooser; pressing
-    // the Arrow key (A / 5) selects Arrow and opens the bend chooser so 1/2/3
-    // can pick Straight / Curved / Elbow immediately.
-    if (next === 'arrow') {
-      arrowBendOpen = opts?.fromKey ? !arrowBendOpen : wasArrow ? !arrowBendOpen : false
+    // FR-CANVAS-246: 1st press selects the tool with the last preset and keeps
+    // the style popup closed; 2nd press opens the anchored style popup; 3rd
+    // press closes it keeping current settings.
+    if (isPresetTool(next)) {
+      nextPanelCollapsed = wasSame ? !nextPanelCollapsed : true
     } else {
-      arrowBendOpen = false
+      nextPanelCollapsed = true
     }
     entered = true
-    surface?.focus({ preventScroll: true })
+    if (focusSurface) surface?.focus({ preventScroll: true })
   }
 
   function chooseArrowStyle(nextStyle: CanvasArrowStyle): void {
-    arrowBendOpen = false
+    nextPanelCollapsed = true
     applyStyle({ arrow_style: nextStyle })
     surface?.focus({ preventScroll: true })
   }
@@ -972,6 +1104,7 @@
     if (hit && !selection.includes(hit.id)) selection = grouped([hit.id])
     if (selection.length === 0) return
     tool = 'select'
+    nextPanelCollapsed = true
     const bounds = surface?.getBoundingClientRect()
     const width = bounds?.width ?? 0
     const boundsHeight = bounds?.height ?? 0
@@ -1044,6 +1177,7 @@
     const allText =
       selected.length > 0 && selected.every((object) => object.shape === 'text')
     panelTab = allText ? 'text' : 'card'
+    nextPanelCollapsed = true
     menu = {
       view: 'properties',
       x: Math.round(x),
@@ -1243,6 +1377,7 @@
   }
 
   function refocus(event: MouseEvent): void {
+    if (event.detail === 0) return
     if ((event.target as HTMLElement | null)?.closest('summary, input')) {
       return
     }
@@ -1285,6 +1420,7 @@
     }
     const timing = { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
     menu = null
+    nextPanelCollapsed = true
     if (!expanded) {
       entered = true
       expanded = true
@@ -1323,6 +1459,7 @@
   }
 
   function addFromPage(): void {
+    nextPanelCollapsed = true
     const rect = surface?.getBoundingClientRect()
     const center = toCanvasPoint(viewport, {
       x: (rect?.width ?? 0) / 2,
@@ -1369,6 +1506,8 @@
     style:--canvas-inverse={1 / viewport.zoom}
     style:--canvas-follow={followed?.color}
     onkeydown={keyboard.handleRootKeydown}
+    onpointerdowncapture={markPointerInsideRoot}
+    onfocusin={handleRootFocusIn}
     onfocusout={handleRootFocusOut}
   >
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -1510,16 +1649,15 @@
       {canWrite}
       {tool}
       arrowStyle={style.arrow_style}
-      {arrowBendOpen}
+      nextPanelOpen={canWrite && !menuOpen && isPresetTool(tool) && !nextPanelCollapsed}
       hasInsert={Boolean(oninsert)}
       onChooseTool={chooseTool}
-      onChooseArrowStyle={chooseArrowStyle}
-      onCloseArrowBend={() => {
-        arrowBendOpen = false
-      }}
       onAddFromPage={addFromPage}
       onInsert={(kind) =>
         oninsert?.(kind, toCanvasPoint(viewport, gestures.viewCenter()))}
+      onOpenInsertMenu={() => {
+        nextPanelCollapsed = true
+      }}
       onFocusSurface={() => surface?.focus({ preventScroll: true })}
     />
 
@@ -1566,6 +1704,7 @@
 
     <CanvasPropertyPopover
       bind:this={popoverRef}
+      {uid}
       {canWrite}
       {tool}
       {shapeTool}
@@ -1585,6 +1724,7 @@
       {panelTab}
       {linkLabel}
       {linkAnchor}
+      getRoot={() => root}
       getSurface={() => surface}
       {toolbarClearTop}
       onAct={act}
@@ -1596,14 +1736,10 @@
       onDuplicateSelected={() => void duplicateSelected()}
       onLayer={onlayer}
       onRemoveSelected={removeSelected}
-      onReopenNextPanel={() => {
-        nextPanelCollapsed = false
-      }}
       onSelectTab={(tab) => {
         panelTab = tab
       }}
       onClosePanel={closePanel}
-      onRefocus={refocus}
       onApplyStyle={applyStyle}
       onChange={onchange}
       onImageFit={onimagefit}

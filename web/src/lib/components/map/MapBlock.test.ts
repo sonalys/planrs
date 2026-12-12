@@ -7,7 +7,7 @@ import MapBlock from './MapBlock.svelte'
 /*
  * Requirements: FR-MAP-001, FR-MAP-005, FR-MAP-008, FR-MAP-010, FR-MAP-011,
  * FR-MAP-012, FR-MAP-017, FR-MAP-018, FR-MAP-019, FR-MAP-020, FR-MAP-021,
- * FR-MAP-022, FR-MAP-023, FR-MAP-025–FR-MAP-035.
+ * FR-MAP-022, FR-MAP-023, FR-MAP-025–FR-MAP-037.
  */
 
 type Handler = (event?: unknown) => void
@@ -967,5 +967,244 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
           ?.textContent,
       ).toContain('WebGL'),
     )
+  })
+
+  // FR-MAP-036, FR-MAP-037
+  it('opens preset popups on second toolbar press or shortcut, closes on third press keeping settings, and dismisses popups on outside click or blur', async () => {
+    const oncreatepin = vi.fn(async () =>
+      mapObjectId('0190a000-0000-7000-8000-000000001099'),
+    )
+    const outside = document.createElement('div')
+    outside.textContent = 'Outside map card'
+    document.body.append(outside)
+    const otherBlockPopover = document.createElement('div')
+    otherBlockPopover.className = 'table-cell-setup floating'
+    document.body.append(otherBlockPopover)
+
+    const unplacedPin: MapPinObject = {
+      id: mapObjectId('0190a000-0000-7000-8000-000000001009'),
+      kind: 'pin',
+      coordinates: null,
+      coordinatesStatus: 'invalid',
+      name: 'Unplaced HQ',
+      icon: 'pin',
+      color: 'blue',
+      links: {},
+      locked: [],
+    }
+
+    try {
+      const { container } = render(MapBlock, {
+        props: {
+          sectionId: 'map-popups',
+          objects: [PIN_AMS, PIN_RTM, LINK_TRAIN, unplacedPin] as MapObject[],
+          canWrite: true,
+          networkOnline: true,
+          oncreatepin,
+        },
+      })
+      await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
+      const map = must(mapMocks.maps[0], 'map')
+
+      const surface = must(
+        container.querySelector<HTMLElement>('.map-surface'),
+        'map surface',
+      )
+      const pinBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="pin"]'),
+        'pin tool button',
+      )
+      const linkBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="link"]'),
+        'link tool button',
+      )
+
+      // 1st click of Pin activates tool using last preset without opening popup.
+      await fireEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(pinBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      // 2nd click of active Pin opens anchored preset popup.
+      await fireEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-expanded')).toBe('true')
+      const pinPanel = must(
+        container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
+        'pin preset panel',
+      )
+      expect(pinPanel.getAttribute('aria-label')).toBe('Style of the next pin')
+
+      // Pick Purple color and Star icon, then click Pin a 3rd time to close keeping settings.
+      const purpleBtn = must(
+        pinPanel.querySelector<HTMLButtonElement>(
+          'button[aria-label="Color purple"]',
+        ),
+        'purple color swatch',
+      )
+      const starBtn = must(
+        pinPanel.querySelector<HTMLButtonElement>(
+          'button[aria-label="Icon Star"]',
+        ),
+        'star icon button',
+      )
+      await fireEvent.click(purpleBtn)
+      await fireEvent.click(starBtn)
+      await fireEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(pinBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      // Placing a pin immediately uses the remembered preset.
+      map.emit('click', { lngLat: { lat: 52.1, lng: 4.7 } })
+      await waitFor(() =>
+        expect(oncreatepin).toHaveBeenCalledWith(
+          expect.objectContaining({
+            color: 'purple',
+            icon: 'star',
+          }),
+        ),
+      )
+
+      // Keyboard shortcut 1st -> 2nd -> 3rd press toggles preset popup cleanly.
+      await fireEvent.keyDown(surface, { key: 'l' })
+      expect(linkBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(linkBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      await fireEvent.keyDown(surface, { key: 'l' })
+      const linkPanel = must(
+        container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
+        'link preset panel',
+      )
+      expect(linkPanel.getAttribute('aria-label')).toBe(
+        'Style of the next link',
+      )
+      await fireEvent.keyDown(surface, { key: 'l' })
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+      expect(linkBtn.getAttribute('aria-pressed')).toBe('true')
+
+      // Reopen via shortcut and verify Escape closes popup keeping tool active.
+      await fireEvent.keyDown(surface, { key: 'l' })
+      const reopenedLinkPanel = must(
+        container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
+        'reopened link panel',
+      )
+      reopenedLinkPanel.focus()
+      await fireEvent.keyDown(reopenedLinkPanel, { key: 'Escape' })
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+      expect(linkBtn.getAttribute('aria-pressed')).toBe('true')
+
+      // Clicking a link while Link preset popup is open closes preset popup without spontaneous reopen.
+      await fireEvent.click(linkBtn)
+      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      const linkHit = must(
+        container.querySelector<SVGElement>(
+          `[data-map-link-id="${LINK_TRAIN.id}"]`,
+        ),
+        'rendered map link',
+      )
+      await fireEvent.click(linkHit)
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+      expect(container.querySelector('.map-panel')).not.toBeNull()
+      await fireEvent.click(
+        must(
+          container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Close properties panel"]',
+          ),
+          'close link inspector',
+        ),
+      )
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      // Dragging the map while a preset popup is open closes the popup.
+      await fireEvent.click(pinBtn)
+      await fireEvent.click(pinBtn)
+      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      map.emit('dragstart')
+      await waitFor(() =>
+        expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull(),
+      )
+
+      // Real EmojiPicker backdrop click closes ONLY the emoji picker, keeping the preset popup open;
+      // clicking another block's unrelated overlay dismisses the map popup.
+      await fireEvent.click(pinBtn)
+      const emojiBtn = must(
+        container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Choose emoji icon"]',
+        ),
+        'choose emoji icon button',
+      )
+      await fireEvent.click(emojiBtn)
+      await waitFor(() =>
+        expect(document.body.querySelector('.emoji-picker-backdrop')).not.toBeNull(),
+      )
+      const backdrop = must(
+        document.body.querySelector<HTMLButtonElement>('.emoji-picker-backdrop'),
+        'emoji picker backdrop',
+      )
+      await fireEvent.pointerDown(backdrop)
+      await fireEvent.click(backdrop)
+      await waitFor(() =>
+        expect(document.body.querySelector('.emoji-picker-portal')).toBeNull(),
+      )
+      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+
+      await fireEvent.pointerDown(otherBlockPopover)
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      // Reopen via active Pin, verify purple/star kept, and dismiss via focusout to outside element.
+      await fireEvent.click(pinBtn)
+      const reopened = must(
+        container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
+        'reopened pin panel',
+      )
+      expect(
+        reopened
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="Color purple"]',
+          )
+          ?.getAttribute('aria-pressed'),
+      ).toBe('true')
+      await fireEvent.focusOut(reopened, { relatedTarget: outside })
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      // Right-clicking a pin while preset popup is open closes preset popup so they never coexist.
+      await fireEvent.click(pinBtn)
+      expect(container.querySelector('.map-panel.tool-preset-panel')).not.toBeNull()
+      const markerBtn = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${PIN_AMS.id}"]`,
+        ),
+        'amsterdam pin marker',
+      )
+      await fireEvent.contextMenu(markerBtn, { clientX: 80, clientY: 90 })
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+      expect(container.querySelector('.map-menu')).not.toBeNull()
+      await fireEvent.pointerDown(outside)
+      expect(container.querySelector('.map-menu')).toBeNull()
+
+      // Pin properties inspector and unplaced-pins popover dismiss on outside click.
+      const selectBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="select"]'),
+        'select tool button',
+      )
+      await fireEvent.click(selectBtn)
+      await fireEvent.click(markerBtn)
+      expect(container.querySelector('.map-panel')).not.toBeNull()
+      await fireEvent.pointerDown(outside)
+      expect(container.querySelector('.map-panel')).toBeNull()
+
+      const unplacedPill = must(
+        container.querySelector<HTMLButtonElement>('.map-unplaced-pill'),
+        'unplaced pins pill',
+      )
+      await fireEvent.click(unplacedPill)
+      expect(container.querySelector('.map-unplaced-popover')).not.toBeNull()
+      await fireEvent.pointerDown(outside)
+      expect(container.querySelector('.map-unplaced-popover')).toBeNull()
+    } finally {
+      outside.remove()
+      otherBlockPopover.remove()
+    }
   })
 })

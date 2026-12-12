@@ -675,15 +675,44 @@
   outline-offset: 1px;
 }
 
-/* FR-MAP-028–031: Floating inspector, reopen pill, and context menu matching CanvasBlock. */
+/* FR-MAP-028–031, FR-MAP-036: Floating inspector, anchored preset popup, and context menu matching CanvasBlock. */
 .map-card .map-panel {
-  z-index: 11;
+  z-index: 2;
   box-sizing: border-box;
   inset-block-start: 56px;
   inset-inline-start: 10px;
   inline-size: 260px;
   max-block-size: min(calc(100% - 68px), max(100px, calc(100% - 190px)));
   overflow-x: hidden;
+}
+
+.map-card .map-panel.tool-preset-panel {
+  position: fixed;
+  inset: auto;
+  z-index: var(--z-sticky);
+  margin: 0;
+  max-block-size: min(440px, calc(100vh - 96px));
+  max-inline-size: calc(100vw - 16px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+}
+
+.map-card.expanded .map-panel.tool-preset-panel {
+  z-index: var(--z-toolbar);
+}
+
+@supports (position-area: block-end) {
+  .map-card .map-panel.tool-preset-panel {
+    position-area: block-end;
+    position-try-fallbacks:
+      --preset-bottom-start,
+      --preset-bottom-end,
+      flip-block,
+      --preset-top-start,
+      --preset-top-end;
+    position-visibility: anchors-visible;
+    margin-block: 10px;
+    margin-inline: 0;
+  }
 }
 
 .map-panel .canvas-field.wide {
@@ -695,42 +724,7 @@
 }
 
 .map-card .map-menu {
-  z-index: 12;
-}
-
-.map-card .map-panel-reopen {
-  position: absolute;
-  inset-block-start: 56px;
-  inset-inline-start: 10px;
-  z-index: 11;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-inline-size: 32px;
-  min-block-size: 30px;
-  margin: 0;
-  padding: 0 10px;
-  border: 1px solid var(--canvas-line);
-  border-radius: 8px;
-  background: var(--canvas-island);
-  box-shadow: var(--canvas-island-shadow);
-  color: var(--canvas-ink);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .map-card .map-panel-reopen:hover {
-    background:
-      linear-gradient(var(--canvas-island-hover), var(--canvas-island-hover)),
-      var(--canvas-island);
-  }
-}
-
-.map-card .map-panel-reopen:focus-visible {
-  outline: 2px solid var(--canvas-accent);
-  outline-offset: 1px;
+  z-index: 3;
 }
 
 .map-card .canvas-swatch {
@@ -1547,7 +1541,6 @@
   .map-toolbar,
   .map-card-expand,
   .map-card-recenter-btn,
-  .map-card .map-panel-reopen,
   .map-unplaced-pill,
   .map-card .maplibregl-ctrl-attrib,
   .map-card .maplibregl-ctrl-attrib.maplibregl-compact {

@@ -50,6 +50,7 @@
   } from './canvasGestures'
 
   interface Props {
+    uid: string
     canWrite: boolean
     tool: Tool
     shapeTool: boolean
@@ -69,6 +70,7 @@
     panelTab: PanelTab
     linkLabel: (link: CanvasLink) => string
     linkAnchor: (property: CanvasProperty) => string
+    getRoot: () => HTMLDivElement | null
     getSurface: () => HTMLDivElement | null
     toolbarClearTop: () => number
     onAct: (action: () => void) => void
@@ -80,10 +82,8 @@
     onDuplicateSelected: () => void
     onLayer: (ids: CanvasObjectId[], move: CanvasLayerMove) => void
     onRemoveSelected: () => void
-    onReopenNextPanel: () => void
     onSelectTab: (tab: PanelTab) => void
     onClosePanel: (event?: MouseEvent) => void
-    onRefocus: (event: MouseEvent) => void
     onApplyStyle: (values: Partial<CanvasStyle>) => void
     onChange: (changes: CanvasChange[]) => void
     onImageFit?: (objectId: CanvasObjectId, fit: CanvasImageFit) => void
@@ -102,6 +102,7 @@
   }
 
   let {
+    uid,
     canWrite,
     tool,
     shapeTool,
@@ -121,6 +122,7 @@
     panelTab,
     linkLabel,
     linkAnchor,
+    getRoot,
     getSurface,
     toolbarClearTop,
     onAct,
@@ -132,10 +134,8 @@
     onDuplicateSelected,
     onLayer,
     onRemoveSelected,
-    onReopenNextPanel,
     onSelectTab,
     onClosePanel,
-    onRefocus,
     onApplyStyle,
     onChange,
     onImageFit,
@@ -144,9 +144,20 @@
     onUnlink,
   }: Props = $props()
 
-  const uid = $props.id()
+  const ANCHOR_POS =
+    typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-end')
+  const toolAnchorName = $derived(
+    `--canvas-tool-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}-${tool}`,
+  )
+  const isToolPresetPanel = $derived(
+    canWrite && !menuOpen && (shapeTool || tool === 'arrow') && !nextPanelCollapsed,
+  )
+
   let panelEl = $state<HTMLDivElement | null>(null)
   let menuEl = $state<HTMLDivElement | null>(null)
+  let fallbackLeft = $state<number | null>(null)
+  let fallbackTop = $state<number | null>(null)
+  let fallbackVisible = $state(true)
 
   export function focusMenu(): void {
     menuEl?.focus({ preventScroll: true })
@@ -155,6 +166,60 @@
   export function focusPanel(): void {
     panelEl?.focus({ preventScroll: true })
   }
+
+  // FR-CANVAS-246: anchor the Next-object preset popup below its active toolbar
+  // button when CSS Anchor Positioning (`position-area: block-end`) is absent.
+  $effect(() => {
+    if (!isToolPresetPanel || !panelEl || ANCHOR_POS) {
+      fallbackLeft = null
+      fallbackTop = null
+      fallbackVisible = true
+      return
+    }
+    const node = panelEl
+    const activeTool = tool
+    const place = () => {
+      const anchor = getRoot()?.querySelector<HTMLElement>(
+        `[data-canvas-tool="${activeTool}"]`,
+      )
+      if (!anchor) return
+      const rect = anchor.getBoundingClientRect()
+      const anchorInView =
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight &&
+        rect.right > 0 &&
+        rect.left < window.innerWidth
+      fallbackVisible = anchorInView
+      if (!anchorInView) return
+      const width = node.offsetWidth || 248
+      const height = node.offsetHeight || 280
+      const left = Math.max(
+        8,
+        Math.min(
+          rect.left + rect.width / 2 - width / 2,
+          window.innerWidth - width - 8,
+        ),
+      )
+      const below = rect.bottom + 10
+      const top =
+        below + height > window.innerHeight - 8
+          ? Math.max(8, rect.top - 10 - height)
+          : below
+      fallbackLeft = Math.round(left)
+      fallbackTop = Math.round(top)
+    }
+    place()
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
+    observer?.observe(node)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  })
 
   // FR-CANVAS-148: the dot the menu was opened on, while it is still that
   // arrow's dot where it was.
@@ -343,7 +408,7 @@
   ]
 
   /** One choice of a style property, and the icon that draws what it does. */
-  type Choice = { value: string; label: string; icon?: IconName }
+  type Choice = { value: string; label: string; title?: string; icon?: IconName }
 
   // FR-CANVAS-158, FR-CANVAS-160: no border first, as no background is.
   const STROKE_STYLES: ReadonlyArray<
@@ -358,6 +423,7 @@
     CANVAS_ARROW_STYLES.map((entry) => ({
       value: entry.value,
       label: entry.label,
+      title: `${entry.label} — ${entry.key}`,
       icon: entry.icon,
     }))
   const CORNERS: ReadonlyArray<Choice> = [
@@ -561,7 +627,7 @@
         class:active={current === choice.value}
         aria-pressed={current === choice.value}
         aria-label={choice.label}
-        title={choice.label}
+        title={!menuOpen && choice.title ? choice.title : choice.label}
         data-choice={`${property}:${choice.value}`}
         onclick={() =>
           choose
@@ -750,20 +816,6 @@
   </div>
 {/if}
 
-{#if canWrite && !menuOpen && (shapeTool || tool === 'arrow') && nextPanelCollapsed}
-  <!-- FR-CANVAS-208: compact toggle to reopen the hidden Next object panel. -->
-  <button
-    type="button"
-    class="canvas-panel-reopen"
-    aria-label="Show style panel"
-    title="Show style panel"
-    onclick={onReopenNextPanel}
-  >
-    <Icon name="palette" size={14} />
-    <span>Style</span>
-  </button>
-{/if}
-
 {#if canWrite && (menuOpen || ((shapeTool || tool === 'arrow') && !nextPanelCollapsed))}
   {@const tabs = [
     // FR-CANVAS-230: core tabs renamed to Card, Text, Position.
@@ -781,18 +833,31 @@
   {@const tab = tabs.some((entry) => entry.id === panelTab)
     ? panelTab
     : ((tabs[0]?.id as PanelTab | undefined) ?? 'card')}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={panelEl}
     class="canvas-panel"
     class:floating={menuOpen}
+    class:tool-preset-panel={!menuOpen}
     role="group"
     tabindex="-1"
     aria-label={menuOpen ? 'Object properties' : 'Style of the next object'}
-    style:left={menuOpen && menu ? `${menu.x}px` : undefined}
-    style:top={menuOpen && menu ? `${menu.y}px` : undefined}
+    style:position-anchor={!menuOpen ? toolAnchorName : undefined}
+    style:left={menuOpen && menu
+      ? `${menu.x}px`
+      : fallbackLeft !== null
+        ? `${fallbackLeft}px`
+        : undefined}
+    style:top={menuOpen && menu
+      ? `${menu.y}px`
+      : fallbackTop !== null
+        ? `${fallbackTop}px`
+        : undefined}
+    style:visibility={!ANCHOR_POS &&
+    isToolPresetPanel &&
+    (fallbackLeft === null || !fallbackVisible)
+      ? 'hidden'
+      : undefined}
     use:keepInside={[menu, panelTab]}
-    onclick={onRefocus}
   >
     <div class="canvas-panel-head">
       <strong>{panelTitle}</strong>
@@ -836,6 +901,13 @@
       aria-labelledby={tabs.length > 1 ? `${uid}-tab-${tab}` : undefined}
     >
       {#if tab === 'card'}
+        {#if onlyArrows && hasArrows}
+          <!-- FR-CANVAS-228, FR-CANVAS-246: straight, curved, or elbow arrow bend at top of Arrow preset. -->
+          <div class="canvas-field">
+            <span class="canvas-field-name">Bend</span>
+            {@render choices('arrow_style', ARROW_BENDS, arrowStyleValue)}
+          </div>
+        {/if}
         <div class="canvas-field wide">
           <div class="canvas-field-head">
             <span class="canvas-field-name">Stroke</span>
@@ -885,8 +957,8 @@
             )}
           </div>
         {/if}
-        {#if hasArrows}
-          <!-- FR-CANVAS-228: straight, curved, or elbow arrow bend. -->
+        {#if hasArrows && !onlyArrows}
+          <!-- FR-CANVAS-228: straight, curved, or elbow arrow bend for mixed selections. -->
           <div class="canvas-field">
             <span class="canvas-field-name">Bend</span>
             {@render choices('arrow_style', ARROW_BENDS, arrowStyleValue)}

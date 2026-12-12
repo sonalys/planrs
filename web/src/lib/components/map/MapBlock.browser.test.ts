@@ -664,4 +664,111 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       console.error = origError
     }
   })
+
+  // FR-MAP-036, FR-MAP-037
+  it('anchors the map tool preset popup below the active toolbar button, closes on 3rd press keeping settings, and dismisses popups on outside click', async () => {
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside map paragraph'
+    outside.style.margin = '16px'
+    document.body.prepend(outside)
+    const markerStyle = document.createElement('style')
+    markerStyle.textContent =
+      '.maplibregl-marker { position: absolute; top: 0; left: 0; }'
+    document.head.append(markerStyle)
+
+    try {
+      const { container } = render(MapBlock, {
+        props: {
+          sectionId: 'map-browser-popups',
+          objects: [PIN_AMS, PIN_RTM] as MapObject[],
+          height: 220,
+          canWrite: true,
+          networkOnline: true,
+        },
+      })
+      await waitFor(() => expect(mockMaps).toHaveLength(1))
+
+      const pinBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="pin"]'),
+        'pin tool button',
+      )
+
+      // 1st click selects Pin using last preset; popup remains closed.
+      await userEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(pinBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      // 2nd click opens the anchored preset popup directly below the Pin button.
+      await userEvent.click(pinBtn)
+      const panel = must(
+        container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
+        'anchored map preset panel',
+      )
+      const panelStyle = getComputedStyle(panel)
+      expect(panelStyle.position).toBe('fixed')
+      // Inline preset popup stays below the sticky topbar (--z-topbar: 5).
+      expect(Number(panelStyle.zIndex)).toBeLessThan(5)
+
+      const btnRect = pinBtn.getBoundingClientRect()
+      const panelRect = panel.getBoundingClientRect()
+      expect(panelRect.top).toBeGreaterThanOrEqual(btnRect.bottom - 1)
+      expect(panelRect.top - btnRect.bottom).toBeLessThanOrEqual(24)
+      expect(panelRect.left).toBeGreaterThanOrEqual(0)
+      expect(panelRect.right).toBeLessThanOrEqual(window.innerWidth + 1)
+      expect(panelRect.height).toBeGreaterThanOrEqual(160)
+      const btnCenter = btnRect.left + btnRect.width / 2
+      const panelCenter = panelRect.left + panelRect.width / 2
+      expect(Math.abs(panelCenter - btnCenter)).toBeLessThanOrEqual(
+        panelRect.width / 2 + 12,
+      )
+
+      // Choose Green color and click Pin a 3rd time to close keeping settings.
+      const greenSwatch = must(
+        panel.querySelector<HTMLButtonElement>(
+          'button[aria-label="Color green"]',
+        ),
+        'green color swatch',
+      )
+      await userEvent.click(greenSwatch)
+      await userEvent.click(pinBtn)
+      expect(pinBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(pinBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      // Reopen to verify Green remained selected, then click outside card to dismiss.
+      await userEvent.click(pinBtn)
+      const reopened = must(
+        container.querySelector<HTMLElement>('.map-panel.tool-preset-panel'),
+        'reopened map preset panel',
+      )
+      expect(
+        reopened
+          .querySelector<HTMLButtonElement>('button[aria-label="Color green"]')
+          ?.getAttribute('aria-pressed'),
+      ).toBe('true')
+      await userEvent.click(outside)
+      expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
+
+      // Open pin inspector and confirm outside click dismisses it too.
+      const selectBtn = must(
+        container.querySelector<HTMLButtonElement>('[data-map-tool="select"]'),
+        'select tool button',
+      )
+      await userEvent.click(selectBtn)
+      const pinMarker = must(
+        container.querySelector<HTMLButtonElement>(
+          `[data-map-pin-id="${PIN_AMS.id}"]`,
+        ),
+        'amsterdam pin marker',
+      )
+      await userEvent.click(pinMarker)
+      expect(container.querySelector('.map-panel')).not.toBeNull()
+      await userEvent.click(outside)
+      expect(container.querySelector('.map-panel')).toBeNull()
+    } finally {
+      outside.remove()
+      markerStyle.remove()
+    }
+  })
 })
