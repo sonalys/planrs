@@ -1,7 +1,16 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import { newSectionId, userId } from '@/lib/models/ids'
-import type { PollOptionState } from '@/lib/models/page/poll'
+import { documentId, newSectionId, userId } from '@/lib/models/ids'
+import type { PollBlockConfig, PollOptionState } from '@/lib/models/page/poll'
+import type {
+  ReferenceDocumentOption,
+  ReferenceTargetDetails,
+} from '@/lib/models/page/referencePicker'
+import {
+  OFFLINE_REFERENCE,
+  REDACTED_REFERENCE,
+  referenceValueKey,
+} from '@/lib/models/page/references'
 import type { UserDirectoryEntry } from '@/lib/models/types'
 import PollBlock from './PollBlock.svelte'
 
@@ -388,5 +397,441 @@ describe('PollBlock', () => {
     expect(screen.queryByRole('button', { name: 'Edit poll' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Close poll' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Voters' })).toBeTruthy()
+  })
+
+  // FR-POLL-016, FR-POLL-017, FR-POLL-018, FR-POLL-019
+  describe('linked deadline property references (FR-POLL-016–FR-POLL-019)', () => {
+    const launchPageId = documentId('0190a000-0000-7000-8000-00000000bb01')
+    const notesPageId = documentId('0190a000-0000-7000-8000-00000000bb02')
+
+    const linkOptions: ReferenceDocumentOption[] = [
+      { id: launchPageId, title: 'Launch Plan' },
+      { id: notesPageId, title: 'Meeting Notes' },
+    ]
+
+    const targetDetails: Record<string, ReferenceTargetDetails> = {
+      [launchPageId]: {
+        properties: [
+          {
+            path: 'title',
+            label: 'Title',
+            depth: 0,
+            value: 'Launch Plan',
+            type: 'string',
+          },
+          {
+            path: 'due',
+            label: 'Due',
+            depth: 0,
+            value: '2026-12-20',
+            type: 'date',
+          },
+          {
+            path: 'closes_at',
+            label: 'Closes at',
+            depth: 0,
+            value: '2026-12-22T18:00:00Z',
+            type: 'string',
+          },
+        ],
+        sections: [],
+      },
+      [notesPageId]: {
+        properties: [
+          {
+            path: 'title',
+            label: 'Title',
+            depth: 0,
+            value: 'Meeting Notes',
+            type: 'string',
+          },
+        ],
+        sections: [],
+      },
+    }
+
+    // FR-POLL-016
+    it('lets a writer pick a page and date/datetime property, validates incomplete picks, and shows empty notice', async () => {
+      const onUpdatePoll = vi.fn()
+      const loadReferenceTarget = vi.fn(
+        async (id: typeof launchPageId) =>
+          targetDetails[id] ?? { properties: [], sections: [] },
+      )
+      const options = makeOptions([{ label: 'Yes' }, { label: 'No' }])
+
+      render(PollBlock, {
+        poll: {
+          question: 'Release ready?',
+          deadline: '2027-01-01T12:00:00.000Z',
+        },
+        options,
+        canWrite: true,
+        linkOptions,
+        loadReferenceTarget,
+        onUpdatePoll,
+      })
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit poll' }))
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Page property' }),
+      )
+
+      // Submitting before picking a page/property shows an alert error, wires
+      // aria-invalid + aria-describedby, and focuses SearchPicker without saving.
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Save settings' }),
+      )
+      expect(onUpdatePoll).not.toHaveBeenCalled()
+      const alertEl = screen.getByRole('alert')
+      expect(alertEl.textContent).toContain(
+        'Choose a page and a date or time property.',
+      )
+      const searchTrigger = screen.getByRole('button', { name: 'Search pages' })
+      expect(document.activeElement).toBe(searchTrigger)
+      expect(searchTrigger.getAttribute('aria-invalid')).toBe('true')
+      expect(searchTrigger.getAttribute('aria-describedby')).toBe(alertEl.id)
+
+      // Pick a page without date/time properties -> shows empty notice, and
+      // submitting focuses SearchPicker again with aria-invalid/aria-describedby.
+      await fireEvent.click(searchTrigger)
+      await fireEvent.click(
+        screen.getByRole('option', { name: 'Meeting Notes' }),
+      )
+      await vi.waitFor(() => {
+        expect(
+          screen.getByText('This page has no date or time properties.'),
+        ).toBeTruthy()
+      })
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Save settings' }),
+      )
+      expect(onUpdatePoll).not.toHaveBeenCalled()
+      const searchTriggerAfterEmpty = screen.getByRole('button', {
+        name: 'Search pages',
+      })
+      expect(document.activeElement).toBe(searchTriggerAfterEmpty)
+      expect(searchTriggerAfterEmpty.getAttribute('aria-invalid')).toBe('true')
+      expect(searchTriggerAfterEmpty.getAttribute('aria-describedby')).toBe(
+        alertEl.id,
+      )
+
+      // Pressing Escape from Page property mode closes editor and restores focus.
+      const pagePropBtn = screen.getByRole('button', { name: 'Page property' })
+      await fireEvent.keyDown(pagePropBtn, { key: 'Escape' })
+      const editBtn = screen.getByRole('button', { name: 'Edit poll' })
+      expect(editBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(editBtn)
+
+      // Re-open, select Launch Plan, verify both `date` and parseable-datetime `string` appear.
+      await fireEvent.click(editBtn)
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Page property' }),
+      )
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Search pages' }),
+      )
+      await fireEvent.click(
+        screen.getByRole('option', { name: 'Launch Plan' }),
+      )
+
+      const select = (await screen.findByLabelText(
+        'Date or time property',
+      )) as HTMLSelectElement
+      expect([...select.options].map((opt) => opt.value)).toEqual([
+        'due',
+        'closes_at',
+      ])
+
+      await fireEvent.change(select, { target: { value: 'closes_at' } })
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Save settings' }),
+      )
+
+      // Saves deadlineRef and omits static deadline.
+      expect(onUpdatePoll).toHaveBeenCalledWith({
+        question: 'Release ready?',
+        deadlineRef: { $ref: launchPageId, property: 'closes_at' },
+      })
+    })
+
+    // FR-POLL-018, FR-POLL-019
+    it('renders live linked deadlines, locks on expiry, navigates to source, preserves deadlineRef on close, and unlinks cleanly', async () => {
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(new Date('2026-12-20T23:59:55.000Z'))
+        const onUpdatePoll = vi.fn()
+        const openDocumentReference = vi.fn()
+        const loadReferenceTarget = vi.fn(
+          async (id: typeof launchPageId) =>
+            targetDetails[id] ?? { properties: [], sections: [] },
+        )
+        const linkedPoll: PollBlockConfig = {
+          question: 'Ship today?',
+          deadlineRef: { $ref: launchPageId, property: 'due' },
+        }
+        const refKey = referenceValueKey(launchPageId, null, 'due')
+        const options = makeOptions([{ label: 'Ship' }, { label: 'Wait' }])
+
+        const { rerender } = render(PollBlock, {
+          poll: linkedPoll,
+          options,
+          canWrite: true,
+          networkOnline: true,
+          linkOptions,
+          referenceValues: { [refKey]: '2026-12-20' },
+          loadReferenceTarget,
+          openDocumentReference,
+          onUpdatePoll,
+        })
+
+        // Open just before end of UTC day; countdown & clickable source badge shown.
+        expect(screen.getByText(/^Closes in .*End of .* \(UTC\)$/)).toBeTruthy()
+        for (const radio of screen.getAllByRole('radio')) {
+          expect((radio as HTMLInputElement).disabled).toBe(false)
+        }
+
+        // Source link opens target document & property.
+        await fireEvent.click(
+          screen.getByRole('button', {
+            name: 'Open linked deadline: Launch Plan · due',
+          }),
+        )
+        expect(openDocumentReference).toHaveBeenCalledWith(
+          launchPageId,
+          null,
+          'due',
+        )
+
+        // Manual Close poll preserves deadlineRef.
+        await fireEvent.click(
+          screen.getByRole('button', { name: 'Close poll' }),
+        )
+        expect(onUpdatePoll).toHaveBeenLastCalledWith({
+          question: 'Ship today?',
+          deadlineRef: { $ref: launchPageId, property: 'due' },
+          closed: true,
+        })
+        onUpdatePoll.mockClear()
+
+        // Crossing UTC midnight auto-locks voting and hides Close poll.
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(screen.getByText(/^Ended .* \(UTC\)$/)).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Close poll' })).toBeNull()
+        for (const radio of screen.getAllByRole('radio')) {
+          expect((radio as HTMLInputElement).disabled).toBe(true)
+        }
+
+        // Extending the linked property unlocks voting live.
+        await rerender({
+          poll: linkedPoll,
+          options,
+          canWrite: true,
+          networkOnline: true,
+          linkOptions,
+          referenceValues: { [refKey]: '2026-12-25' },
+          loadReferenceTarget,
+          openDocumentReference,
+          onUpdatePoll,
+        })
+        expect(screen.getByText(/^Closes in /)).toBeTruthy()
+        for (const radio of screen.getAllByRole('radio')) {
+          expect((radio as HTMLInputElement).disabled).toBe(false)
+        }
+
+        // Unlink removes deadlineRef and snapshots canonical UTC expiry timestamp.
+        await fireEvent.click(screen.getByRole('button', { name: 'Edit poll' }))
+        await fireEvent.click(screen.getByRole('button', { name: 'Unlink' }))
+        expect(onUpdatePoll).toHaveBeenCalledWith({
+          question: 'Ship today?',
+          deadline: '2026-12-26T00:00:00.000Z',
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    // FR-POLL-018, FR-POLL-019
+    it('shows clear notices and keeps voting open for redacted, offline, invalid, and missing linked deadlines', async () => {
+      const onUpdatePoll = vi.fn()
+      const linkedPoll: PollBlockConfig = {
+        question: 'Linked edge states',
+        deadlineRef: { $ref: launchPageId, property: 'due' },
+      }
+      const refKey = referenceValueKey(launchPageId, null, 'due')
+      const options = makeOptions([{ label: 'A' }, { label: 'B' }])
+
+      // Redacted: hides page title and property name, not clickable, voting open.
+      const { rerender } = render(PollBlock, {
+        poll: linkedPoll,
+        options,
+        canWrite: true,
+        networkOnline: true,
+        linkOptions,
+        referenceValues: { [refKey]: REDACTED_REFERENCE },
+        openDocumentReference: vi.fn(),
+        onUpdatePoll,
+      })
+
+      expect(screen.getByText(REDACTED_REFERENCE)).toBeTruthy()
+      expect(screen.queryByText(/Launch Plan/)).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: /Open linked deadline/ }),
+      ).toBeNull()
+      for (const radio of screen.getAllByRole('radio')) {
+        expect((radio as HTMLInputElement).disabled).toBe(false)
+      }
+
+      // Offline-unavailable (FR-ACCESS-012): hides source link/badge and never
+      // reveals the target property name or page title.
+      await rerender({
+        poll: linkedPoll,
+        options,
+        canWrite: true,
+        networkOnline: false,
+        linkOptions: [{ id: notesPageId, title: 'Meeting Notes' }],
+        referenceValues: { [refKey]: OFFLINE_REFERENCE },
+        openDocumentReference: vi.fn(),
+        onUpdatePoll,
+      })
+      expect(
+        screen.getByText('Linked deadline is not available offline.'),
+      ).toBeTruthy()
+      expect(screen.queryByText(/Launch Plan/)).toBeNull()
+      expect(screen.queryByText(/\bdue\b/i)).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: /Open linked deadline/ }),
+      ).toBeNull()
+      for (const radio of screen.getAllByRole('radio')) {
+        expect((radio as HTMLInputElement).disabled).toBe(false)
+      }
+
+      // Invalid property value.
+      await rerender({
+        poll: linkedPoll,
+        options,
+        canWrite: true,
+        networkOnline: true,
+        linkOptions,
+        referenceValues: { [refKey]: 'next tuesday maybe' },
+        onUpdatePoll,
+      })
+      expect(
+        screen.getByText('Linked property is not a valid date or time.'),
+      ).toBeTruthy()
+      for (const radio of screen.getAllByRole('radio')) {
+        expect((radio as HTMLInputElement).disabled).toBe(false)
+      }
+
+      // Empty / missing linked property, and Unlink when unresolved omits deadline.
+      await rerender({
+        poll: linkedPoll,
+        options,
+        canWrite: true,
+        networkOnline: true,
+        linkOptions,
+        referenceValues: {},
+        onUpdatePoll,
+      })
+      expect(
+        screen.getByText('Linked property has no deadline set.'),
+      ).toBeTruthy()
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit poll' }))
+      await fireEvent.click(screen.getByRole('button', { name: 'Unlink' }))
+      expect(onUpdatePoll).toHaveBeenCalledWith({
+        question: 'Linked edge states',
+      })
+    })
+
+    // FR-POLL-016, FR-POLL-018
+    it('preserves existing linked property during quick edits (even while loading or when value is TBD) and skips fetching redacted targets', async () => {
+      const onUpdatePoll = vi.fn()
+      const loadReferenceTarget = vi.fn(async () => ({
+        properties: [
+          {
+            path: 'due',
+            label: 'Due',
+            depth: 0,
+            value: '2026-12-20',
+            type: 'date',
+          },
+          {
+            path: 'cutoff',
+            label: 'Cutoff',
+            depth: 0,
+            value: 'TBD',
+            type: 'string',
+          },
+        ],
+        sections: [],
+      }))
+      const options = makeOptions([{ label: 'A' }, { label: 'B' }])
+
+      // Linked to string property `cutoff` whose value is currently 'TBD' on a
+      // page that also has a `date` property `due`: editing the question must
+      // NOT silently retarget to `due`.
+      const { rerender } = render(PollBlock, {
+        poll: {
+          question: 'Original Q',
+          deadlineRef: { $ref: launchPageId, property: 'cutoff' },
+        },
+        options,
+        canWrite: true,
+        networkOnline: true,
+        linkOptions,
+        referenceValues: {
+          [referenceValueKey(launchPageId, null, 'cutoff')]: 'TBD',
+        },
+        loadReferenceTarget,
+        onUpdatePoll,
+      })
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit poll' }))
+      await vi.waitFor(() => expect(loadReferenceTarget).toHaveBeenCalledTimes(1))
+      await fireEvent.input(screen.getByLabelText('Question'), {
+        target: { value: 'Updated Q' },
+      })
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Save settings' }),
+      )
+      expect(onUpdatePoll).toHaveBeenCalledWith({
+        question: 'Updated Q',
+        deadlineRef: { $ref: launchPageId, property: 'cutoff' },
+      })
+
+      // Opening Edit poll on a redacted target must NOT call loadReferenceTarget
+      // or show the empty-properties hint, and saving a question edit keeps the link.
+      onUpdatePoll.mockClear()
+      loadReferenceTarget.mockClear()
+      await rerender({
+        poll: {
+          question: 'Redacted poll',
+          deadlineRef: { $ref: launchPageId, property: 'due' },
+        },
+        options,
+        canWrite: true,
+        networkOnline: true,
+        linkOptions: [{ id: notesPageId, title: 'Meeting Notes' }],
+        referenceValues: {
+          [referenceValueKey(launchPageId, null, 'due')]: REDACTED_REFERENCE,
+        },
+        loadReferenceTarget,
+        onUpdatePoll,
+      })
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit poll' }))
+      expect(loadReferenceTarget).not.toHaveBeenCalled()
+      expect(
+        screen.queryByText('This page has no date or time properties.'),
+      ).toBeNull()
+      await fireEvent.input(screen.getByLabelText('Question'), {
+        target: { value: 'Redacted poll edited' },
+      })
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Save settings' }),
+      )
+      expect(onUpdatePoll).toHaveBeenCalledWith({
+        question: 'Redacted poll edited',
+        deadlineRef: { $ref: launchPageId, property: 'due' },
+      })
+    })
   })
 })

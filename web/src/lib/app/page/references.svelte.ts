@@ -11,6 +11,7 @@ import { sectionContent } from '@/lib/editor/sectionContent'
 import { REF_DOC_ATTR, REF_NODE } from '@/lib/editor/storedNames'
 import { normalizePageBlock } from '@/lib/models/page/blockFields'
 import { parseMapConfig } from '@/lib/models/page/map'
+import { parsePollConfig } from '@/lib/models/page/poll'
 import {
   type DocumentId,
   isDocumentId,
@@ -311,6 +312,27 @@ let mapBlockReferences = $derived.by((): PageReference[] => {
       id: map.ref.$ref,
       section: null,
       property: map.ref.property,
+    })
+  }
+  return refs
+})
+
+/**
+ * FR-POLL-017: collect `{ $ref, property }` deadline references stored on
+ * `poll` blocks so their resolved dates/datetimes stream live into
+ * `referenceValues` while respecting `FR-ACCESS` and `FR-ACCESS-012`.
+ */
+let pollBlockReferences = $derived.by((): PageReference[] => {
+  const blocks = pageDocumentState.snapshot.blocks ?? []
+  const refs: PageReference[] = []
+  for (const block of blocks) {
+    if (block.type !== 'poll') continue
+    const poll = parsePollConfig(block.poll)
+    if (!poll?.deadlineRef) continue
+    refs.push({
+      id: poll.deadlineRef.$ref,
+      section: null,
+      property: poll.deadlineRef.property,
     })
   }
   return refs
@@ -846,6 +868,7 @@ function refreshReferenceGraph(): void {
     pagePropertyReferences,
     tableCellReferences,
     mapBlockReferences,
+    pollBlockReferences,
   ]) {
     for (const reference of references) {
       roots.set(
@@ -987,6 +1010,7 @@ export function trackPagePropertyReferences() {
   pagePropertyReferences
   tableCellReferences
   mapBlockReferences
+  pollBlockReferences
   routingState.selectedId
   documentsState.documentMetadata
   refreshReferenceGraph()

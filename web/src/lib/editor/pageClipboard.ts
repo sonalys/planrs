@@ -723,7 +723,12 @@ export async function pageSectionsFromClipboard(
       sections.push({
         id,
         type: 'poll',
-        poll: { ...block.poll.poll },
+        poll: {
+          ...block.poll.poll,
+          ...(block.poll.poll.deadlineRef
+            ? { deadlineRef: { ...block.poll.poll.deadlineRef } }
+            : {}),
+        },
       })
       for (const option of block.poll.options) {
         inside.push({

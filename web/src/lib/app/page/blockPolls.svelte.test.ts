@@ -24,6 +24,11 @@ import {
   parsePollConfig,
 } from '@/lib/models/page/poll'
 import {
+  OFFLINE_REFERENCE,
+  REDACTED_REFERENCE,
+  referenceValueKey,
+} from '@/lib/models/page/references'
+import {
   addPollOption,
   blockPollOptions,
   removePollOption,
@@ -33,6 +38,7 @@ import {
 } from './blockPolls.svelte'
 import { pageDocumentState, refreshSnapshot } from './pageDocument.svelte'
 import { clearPageHistory, stepPageHistory } from './pageHistory'
+import { referencesState } from './references.svelte'
 
 const ALICE = userId('0190a000-0000-7000-8000-000000000301')
 const BOB = userId('0190a000-0000-7000-8000-000000000302')
@@ -115,6 +121,7 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
     accessState.pageCanWrite = true
     accessState.pageSchemaBlocked = false
     authState.session = { user_id: ALICE, username: 'alice' }
+    referencesState.referenceValues = {}
   })
 
   // FR-POLL-003, FR-POLL-005
@@ -304,6 +311,82 @@ describe('blockPolls CRDT mutations (DR-0099)', () => {
     ).toBe(true)
     expect(await togglePollVote(pollId, opt1)).toBe(true)
     expect(blockPollOptions(pollId)[0]?.voters).toEqual([ALICE])
+  })
+
+  // FR-POLL-016, FR-POLL-017, FR-POLL-018, FR-POLL-019
+  it('enforces live linked deadlineRef voting locks, supports fail-open states, and round-trips unlink with undo/redo', async () => {
+    const remoteDoc = newDocumentId()
+    const { replica, pollId, optionIds } = seedPollPage()
+    const [opt1] = optionIds
+    if (!opt1) throw new Error('missing option id')
+
+    const refKey = referenceValueKey(remoteDoc, null, 'due')
+
+    // Linking a remote property stores deadlineRef without static deadline.
+    expect(
+      await updatePollConfig(pollId, {
+        question: 'Linked poll',
+        deadlineRef: { $ref: remoteDoc, property: 'due' },
+      }),
+    ).toBe(true)
+    expect(parsePollConfig(readBlock(replica.document, pollId)?.poll)).toEqual({
+      question: 'Linked poll',
+      deadlineRef: { $ref: remoteDoc, property: 'due' },
+    })
+
+    // Expired linked date locks voting.
+    referencesState.referenceValues = { [refKey]: '2020-01-01' }
+    expect(await togglePollVote(pollId, opt1)).toBe(false)
+    expect(blockPollOptions(pollId)[0]?.voters).toEqual([])
+
+    // Redacted, offline, and missing linked values fail open for voting.
+    referencesState.referenceValues = { [refKey]: REDACTED_REFERENCE }
+    expect(await togglePollVote(pollId, opt1)).toBe(true)
+    expect(blockPollOptions(pollId)[0]?.voters).toEqual([ALICE])
+
+    referencesState.referenceValues = { [refKey]: OFFLINE_REFERENCE }
+    expect(await togglePollVote(pollId, opt1)).toBe(true)
+    expect(blockPollOptions(pollId)[0]?.voters).toEqual([])
+
+    // Future linked date allows voting; unlinking snapshots static deadline and supports undo.
+    referencesState.referenceValues = { [refKey]: '2099-06-15' }
+    expect(await togglePollVote(pollId, opt1)).toBe(true)
+    expect(blockPollOptions(pollId)[0]?.voters).toEqual([ALICE])
+
+    expect(
+      await updatePollConfig(pollId, {
+        question: 'Linked poll',
+        deadline: '2099-06-16T00:00:00.000Z',
+      }),
+    ).toBe(true)
+    expect(parsePollConfig(readBlock(replica.document, pollId)?.poll)).toEqual({
+      question: 'Linked poll',
+      deadline: '2099-06-16T00:00:00.000Z',
+    })
+
+    await stepPageHistory('undo')
+    expect(parsePollConfig(readBlock(replica.document, pollId)?.poll)).toEqual({
+      question: 'Linked poll',
+      deadlineRef: { $ref: remoteDoc, property: 'due' },
+    })
+
+    // Same-page property reference reads live page properties first, even if
+    // referencesState.referenceValues still holds a stale cached future date.
+    replica.document.setProperty(
+      'due',
+      JSON.stringify({ type: 'date', value: '2020-01-01' }),
+    )
+    refreshSnapshot()
+    referencesState.referenceValues = {
+      [referenceValueKey(pageId, null, 'due')]: '2099-01-01',
+    }
+    expect(
+      await updatePollConfig(pollId, {
+        question: 'Self-linked poll',
+        deadlineRef: { $ref: pageId, property: 'due' },
+      }),
+    ).toBe(true)
+    expect(await togglePollVote(pollId, opt1)).toBe(false)
   })
 
   // FR-POLL-014

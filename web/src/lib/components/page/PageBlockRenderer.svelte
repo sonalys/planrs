@@ -1078,8 +1078,13 @@
           poll={section.poll}
           options={pollOptionsFor?.(section.id) ?? []}
           canWrite={pageCanWrite && !pageReorderMode}
+          {networkOnline}
           currentUserId={currentUserSummary?.id ?? null}
           users={userDirectory}
+          {linkOptions}
+          {referenceValues}
+          {loadReferenceTarget}
+          {openDocumentReference}
           onVote={onPollVote
             ? (optionId) => onPollVote(section.id, optionId)
             : undefined}

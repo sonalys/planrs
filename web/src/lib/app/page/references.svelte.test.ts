@@ -399,6 +399,145 @@ describe('map block linked location references (FR-MAP-014)', () => {
   })
 })
 
+describe('poll block linked deadline references (FR-POLL-017)', () => {
+  afterEach(() => {
+    stopReferenceValueSubscriptions()
+    handlersOf.clear()
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: {},
+      sections: {},
+      blocks: [],
+    }
+    routingState.selectedId = null
+    accessOverrides.canRead = () => true
+    accessOverrides.offlineUnavailable = () => false
+  })
+
+  // FR-POLL-017
+  it('streams cross-page date/datetime updates live and resolves current-page properties without a socket', () => {
+    const currentPage = newDocumentId()
+    const remotePage = newDocumentId()
+    const pollRemoteId = newSectionId()
+    const pollSelfId = newSectionId()
+
+    routingState.selectedId = currentPage
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: {
+        due: { type: 'date', value: '2026-12-20' },
+      },
+      sections: {},
+      blocks: [
+        {
+          id: pollRemoteId,
+          type: 'poll',
+          poll: {
+            question: 'Remote deadline poll',
+            deadlineRef: { $ref: remotePage, property: 'closes_at' },
+          },
+        },
+        {
+          id: pollSelfId,
+          type: 'poll',
+          poll: {
+            question: 'Local deadline poll',
+            deadlineRef: { $ref: currentPage, property: 'due' },
+          },
+        },
+      ],
+    }
+
+    trackPagePropertyReferences()
+
+    // Current-page date property resolves immediately without opening a socket.
+    expect(handlersOf.has(currentPage)).toBe(false)
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(currentPage, null, 'due')
+      ],
+    ).toBe('2026-12-20')
+
+    // Editing current-page property refreshes live.
+    pageDocumentState.snapshot = {
+      ...pageDocumentState.snapshot,
+      properties: {
+        due: { type: 'date', value: '2027-01-15' },
+      },
+    }
+    trackPagePropertyReferences()
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(currentPage, null, 'due')
+      ],
+    ).toBe('2027-01-15')
+
+    // Remote-page property updates live via DocumentSocket onSectionEvent.
+    expect(handlersOf.has(remotePage)).toBe(true)
+    handlersOf.get(remotePage)?.onSectionEvent?.({
+      type: 'section_event',
+      document_id: remotePage,
+      id: 1,
+      section: 'properties',
+      present: true,
+      value: {
+        closes_at: { type: 'string', value: '2026-12-25T18:00:00Z' },
+      },
+    })
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(remotePage, null, 'closes_at')
+      ],
+    ).toBe('2026-12-25T18:00:00Z')
+  })
+
+  // FR-POLL-017, FR-POLL-018
+  it('marks unreadable and offline poll deadline targets as redacted or offline', () => {
+    const deniedPage = newDocumentId()
+    const offlinePage = newDocumentId()
+    accessOverrides.canRead = () => false
+    accessOverrides.offlineUnavailable = (id) => id === offlinePage
+
+    pageDocumentState.snapshot = {
+      shape: null,
+      properties: {},
+      sections: {},
+      blocks: [
+        {
+          id: newSectionId(),
+          type: 'poll',
+          poll: {
+            question: 'Secret deadline',
+            deadlineRef: { $ref: deniedPage, property: 'due' },
+          },
+        },
+        {
+          id: newSectionId(),
+          type: 'poll',
+          poll: {
+            question: 'Offline deadline',
+            deadlineRef: { $ref: offlinePage, property: 'due' },
+          },
+        },
+      ],
+    }
+
+    trackPagePropertyReferences()
+
+    expect(handlersOf.size).toBe(0)
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(deniedPage, null, 'due')
+      ],
+    ).toBe(REDACTED_REFERENCE)
+    expect(
+      referencesState.referenceValues[
+        referenceValueKey(offlinePage, null, 'due')
+      ],
+    ).toBe(OFFLINE_REFERENCE)
+  })
+})
+
 describe('modern text:body section references, plain labels, hydration, and refusal (FR-EDITOR-072)', () => {
   afterEach(() => {
     stopReferenceValueSubscriptions()
