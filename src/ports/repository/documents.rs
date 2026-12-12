@@ -224,6 +224,16 @@ pub trait DocumentRepository: Sync + Send {
         before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> RepositoryResult<Vec<DocumentMention>>;
+    /// The documents not in trash where `member` has an active comment
+    /// (`FR-COLLAB-089`), most recently commented first, each with when it
+    /// registered them; `before` is the `(commented_at, id)` of the last one
+    /// of the previous page. Who may read them is the caller's to check.
+    async fn list_documents_commented_by(
+        &self,
+        member: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DocumentComment>>;
     async fn update_document_properties(
         &self,
         id: DocumentId,
@@ -537,6 +547,13 @@ pub struct UserDocumentActivity {
 pub struct DocumentMention {
     pub document: DocumentSummary,
     pub mentioned_at: DateTime<Utc>,
+}
+
+/// A document where a member has an active comment, and when the update that
+/// registered the member was stored (`FR-COLLAB-089`).
+pub struct DocumentComment {
+    pub document: DocumentSummary,
+    pub commented_at: DateTime<Utc>,
 }
 
 /// Who writes under each CRDT client id of a document: the member who

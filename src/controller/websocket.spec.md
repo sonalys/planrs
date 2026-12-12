@@ -216,15 +216,15 @@ then the chunk's bytes.
   `schemaFingerprint.json`, whose wire versions strictly increase and end
   at the version the build speaks, so a changed schema cannot be recorded
   without a higher wire version.
-- `FR-WS-017` (DR-0068, accepted with package 5 step 5d-2): the stored
-  layout changed (the body root, the vocabulary, the labels), so the wire
-  version is 6: `wire.vectors.json` and the codecs are regenerated
-  (`make wire-check`), `schemaFingerprint.test.ts` ("matches the last
-  recorded wire version") holds the editor's schema to the wire-6 entry, and
-  `socketReconnect.test.ts` reloads a browser speaking another version. No
-  layout manifest is kept: the user decided legacy data is reseeded, and a
-  change of the vocabulary changes the editor's schema, which the
-  fingerprint covers (DR-0068, "Settled with package 5 step 5d-2").
+- `FR-WS-017` (DR-0068, accepted with package 5 step 5d-2; DR-0096 wire 8;
+  DR-0100 wire 9): adding `map:commenters` raises the wire version to 9;
+  `wire.vectors.json` and the codecs are regenerated (`make wire-check`),
+  `schemaFingerprint.test.ts` ("matches the last recorded wire version" and
+  the wire-9 layout bump check) holds the editor's schema to the wire-9
+  entry, and `socketReconnect.test.ts` reloads a browser speaking another
+  version. No layout manifest is kept: the user decided legacy data is
+  reseeded, and a change of the vocabulary changes the editor's schema, which
+  the fingerprint covers (DR-0068, "Settled with package 5 step 5d-2").
 - `FR-WS-015` — `subscriptions_in_one_frame_are_answered_together`,
   `a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions`,
   and `a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_time`

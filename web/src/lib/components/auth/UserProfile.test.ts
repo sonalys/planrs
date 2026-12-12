@@ -8,6 +8,7 @@ import type {
   DocumentSummary,
   Page,
   UserActivityEntry,
+  UserCommentEntry,
   UserMentionEntry,
 } from '@/lib/models/types'
 import type { AccountControls } from '@/lib/models/workspace/users'
@@ -46,6 +47,10 @@ function tagged(document: DocumentSummary): UserMentionEntry {
   return { document, mentioned_at: '2026-11-03T10:00:00Z' }
 }
 
+function commented(document: DocumentSummary): UserCommentEntry {
+  return { document, commented_at: '2026-12-03T10:00:00Z' }
+}
+
 /** None of a list, as every list of a profile answers it. */
 async function none<T>(): Promise<Page<T>> {
   return { items: [], next_cursor: null }
@@ -55,6 +60,7 @@ function setup(overrides: Partial<ComponentProps<typeof UserProfile>> = {}) {
   const roadmap = page('01', 'Roadmap')
   const notes = page('02', 'Notes')
   const standup = page('03', 'Standup')
+  const retro = page('04', 'Retro')
   const workspace = {
     userActivity: vi.fn(
       async (): Promise<Page<UserActivityEntry>> => ({
@@ -74,6 +80,12 @@ function setup(overrides: Partial<ComponentProps<typeof UserProfile>> = {}) {
         next_cursor: null,
       }),
     ),
+    userComments: vi.fn(
+      async (): Promise<Page<UserCommentEntry>> => ({
+        items: [commented(retro)],
+        next_cursor: null,
+      }),
+    ),
   }
   const onOpenDocument = vi.fn()
   const view = render(UserProfile, {
@@ -83,7 +95,7 @@ function setup(overrides: Partial<ComponentProps<typeof UserProfile>> = {}) {
     onOpenDocument,
     ...overrides,
   })
-  return { ...view, workspace, onOpenDocument, roadmap, notes, standup }
+  return { ...view, workspace, onOpenDocument, roadmap, notes, standup, retro }
 }
 
 describe('UserProfile', () => {
@@ -117,6 +129,7 @@ describe('UserProfile', () => {
         userActivity: vi.fn(none<UserActivityEntry>),
         userDocuments,
         userMentions: vi.fn(none<UserMentionEntry>),
+        userComments: vi.fn(none<UserCommentEntry>),
       },
     })
 
@@ -167,6 +180,7 @@ describe('UserProfile', () => {
         userActivity: vi.fn(none<UserActivityEntry>),
         userDocuments: vi.fn(none<DocumentSummary>),
         userMentions,
+        userComments: vi.fn(none<UserCommentEntry>),
       },
     })
 
@@ -191,14 +205,124 @@ describe('UserProfile', () => {
         userActivity: vi.fn(none<UserActivityEntry>),
         userDocuments: vi.fn(none<DocumentSummary>),
         userMentions,
+        userComments: vi.fn(none<UserCommentEntry>),
       },
     })
     const mentions = screen.getByRole('region', { name: 'Tagged in' })
 
-    expect(await within(mentions).findByText('Could not load.')).toBeVisible()
-    await user.click(within(mentions).getByRole('button', { name: 'Retry' }))
+    expect(await within(mentions).findByRole('alert')).toHaveTextContent(
+      'Could not load.',
+    )
+    await user.click(
+      within(mentions).getByRole('button', {
+        name: 'Retry loading tagged pages',
+      }),
+    )
     expect(
       await within(mentions).findByText('No pages you can read tag this member.'),
+    ).toBeVisible()
+  })
+
+  // FR-PROFILE-007, FR-PROFILE-002
+  it('lists the pages where the member commented, with when, and opens one', async () => {
+    const user = userEvent.setup()
+    const { onOpenDocument, retro, workspace } = setup()
+
+    const comments = screen.getByRole('region', { name: 'Commented on' })
+    const entry = await within(comments).findByRole('button', { name: /Retro/ })
+    expect(workspace.userComments).toHaveBeenCalledWith(alice, null, 20)
+    expect(within(entry).getByText('Commented')).toBeVisible()
+    expect(entry.querySelector('time')).toHaveAttribute(
+      'datetime',
+      '2026-12-03T10:00:00Z',
+    )
+    expect(within(comments).getByRole('list')).toBeVisible()
+
+    await user.click(entry)
+    expect(onOpenDocument).toHaveBeenCalledWith(retro.id)
+  })
+
+  // FR-PROFILE-003, FR-PROFILE-007
+  it('appends the next pages where the member commented when asked for more', async () => {
+    const user = userEvent.setup()
+    const userComments = vi
+      .fn<() => Promise<Page<UserCommentEntry>>>()
+      .mockResolvedValueOnce({
+        items: [commented(page('31', 'Recent thread'))],
+        next_cursor: 'cursor-3',
+      })
+      .mockResolvedValueOnce({
+        items: [commented(page('32', 'Earlier thread'))],
+        next_cursor: null,
+      })
+    setup({
+      workspace: {
+        userActivity: vi.fn(none<UserActivityEntry>),
+        userDocuments: vi.fn(none<DocumentSummary>),
+        userMentions: vi.fn(none<UserMentionEntry>),
+        userComments,
+      },
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Load more commented pages' }),
+    )
+
+    expect(await screen.findByText('Earlier thread')).toBeVisible()
+    expect(screen.getByText('Recent thread')).toBeVisible()
+    expect(userComments).toHaveBeenLastCalledWith(alice, 'cursor-3', 20)
+    expect(
+      screen.queryByRole('button', { name: 'Load more commented pages' }),
+    ).toBeNull()
+  })
+
+  // FR-PROFILE-008
+  it('says no page has comments by the member, and offers a retry when the list fails', async () => {
+    const user = userEvent.setup()
+    const userComments = vi
+      .fn<() => Promise<Page<UserCommentEntry>>>()
+      .mockRejectedValueOnce(new Error('Could not load comments.'))
+      .mockResolvedValueOnce({ items: [], next_cursor: null })
+    setup({
+      workspace: {
+        userActivity: vi.fn(none<UserActivityEntry>),
+        userDocuments: vi.fn(none<DocumentSummary>),
+        userMentions: vi.fn(none<UserMentionEntry>),
+        userComments,
+      },
+    })
+    const comments = screen.getByRole('region', { name: 'Commented on' })
+
+    const alert = await within(comments).findByRole('alert')
+    expect(alert).toHaveTextContent('Could not load comments.')
+    await user.click(
+      within(comments).getByRole('button', {
+        name: 'Retry loading commented pages',
+      }),
+    )
+    expect(
+      await within(comments).findByText(
+        'No pages you can read have comments by this member.',
+      ),
+    ).toBeVisible()
+  })
+
+  // FR-PROFILE-008
+  it('shows own-profile empty state when the member has no readable commented pages', async () => {
+    setup({
+      account: account(),
+      workspace: {
+        userActivity: vi.fn(none<UserActivityEntry>),
+        userDocuments: vi.fn(none<DocumentSummary>),
+        userMentions: vi.fn(none<UserMentionEntry>),
+        userComments: vi.fn(none<UserCommentEntry>),
+      },
+    })
+    const comments = screen.getByRole('region', { name: 'Commented on' })
+    expect(
+      await within(comments).findByText(
+        'No pages you can read have your comments yet.',
+      ),
     ).toBeVisible()
   })
 

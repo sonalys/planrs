@@ -14,6 +14,7 @@ import type {
   HistoryEvent,
   Page,
   UserActivityEntry,
+  UserCommentEntry,
   UserMentionEntry,
 } from '@/lib/models/types'
 import { MAX_ANCESTORS } from './documentAccess'
@@ -24,6 +25,7 @@ import {
   queueDocumentMutation,
   queueTrashMutation,
   readCachedState,
+  readCommentedDocuments,
   readJson,
   readJsonArray,
   readOfflineDocumentIds,
@@ -168,6 +170,16 @@ export interface WorkspaceSocket {
     before: string | null,
     limit: number,
   ): Promise<Page<UserMentionEntry>>
+  /**
+   * FR-PROFILE-007, FR-PROFILE-008: the documents where the member has an
+   * active comment and that the signed-in member may read, most recently
+   * commented first.
+   */
+  userComments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserCommentEntry>>
 }
 
 export function compactFilter(filter: DocumentFilter): Record<string, string> {
@@ -382,8 +394,8 @@ function cachedRelations(): AccessRelation[] {
   return session ? readJsonArray<AccessRelation>('accessRelations') : []
 }
 
-/** The time and document of a `userMentions` cursor, `<time>|<id>`. */
-function mentionCursorParts(
+/** The time and document of a `userMentions`/`userComments` cursor, `<time>|<id>`. */
+function documentTimeCursorParts(
   cursor: string | null,
 ): { at: string; id: string } | null {
   if (cursor === null) return null
@@ -392,13 +404,14 @@ function mentionCursorParts(
   return { at: cursor.slice(0, split), id: cursor.slice(split + 1) }
 }
 
-/** Whether an entry comes after the cursor, newest first then by id. */
-function mentionAfterCursor(
-  entry: UserMentionEntry,
+/** Whether a `(time, id)` pair comes after the cursor, newest first then by id. */
+function isAfterDocumentTimeCursor(
+  time: string,
+  id: string,
   cursor: { at: string; id: string },
 ): boolean {
-  const at = entry.mentioned_at.localeCompare(cursor.at)
-  return at < 0 || (at === 0 && entry.document.id.localeCompare(cursor.id) < 0)
+  const at = time.localeCompare(cursor.at)
+  return at < 0 || (at === 0 && id.localeCompare(cursor.id) < 0)
 }
 
 export class LocalWorkspaceSocket implements WorkspaceSocket {
@@ -833,9 +846,11 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
       if (!document || document.deleted_at) continue
       entries.push({ document, mentioned_at: since })
     }
-    const cursor = mentionCursorParts(before)
+    const cursor = documentTimeCursorParts(before)
     const remaining = cursor
-      ? entries.filter((entry) => mentionAfterCursor(entry, cursor))
+      ? entries.filter((entry) =>
+          isAfterDocumentTimeCursor(entry.mentioned_at, entry.document.id, cursor),
+        )
       : entries
     const size = Math.max(1, Math.floor(limit))
     const items = remaining.slice(0, size)
@@ -845,6 +860,47 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
       next_cursor:
         remaining.length > items.length && last
           ? `${last.mentioned_at}|${last.document.id}`
+          : null,
+    }
+  }
+
+  /**
+   * FR-PROFILE-008, DR-0100: the documents this device holds where the member
+   * has an active comment, among the summaries the server listed for the
+   * signed-in member (what they may read), leaving out the trash, most
+   * recently recorded first as the device saw it. Never unavailable: none is
+   * an empty page. The cursor is `<since>|<document id>`.
+   */
+  async userComments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserCommentEntry>> {
+    const commented = await readCommentedDocuments(userId)
+    if (commented.length === 0) return { items: [], next_cursor: null }
+    const summaries = new Map(
+      cachedDocuments().map((document) => [document.id, document]),
+    )
+    const entries: UserCommentEntry[] = []
+    for (const { id, since } of commented) {
+      const document = summaries.get(id)
+      if (!document || document.deleted_at) continue
+      entries.push({ document, commented_at: since })
+    }
+    const cursor = documentTimeCursorParts(before)
+    const remaining = cursor
+      ? entries.filter((entry) =>
+          isAfterDocumentTimeCursor(entry.commented_at, entry.document.id, cursor),
+        )
+      : entries
+    const size = Math.max(1, Math.floor(limit))
+    const items = remaining.slice(0, size)
+    const last = items.at(-1)
+    return {
+      items,
+      next_cursor:
+        remaining.length > items.length && last
+          ? `${last.commented_at}|${last.document.id}`
           : null,
     }
   }

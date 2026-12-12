@@ -13,14 +13,15 @@ use crate::{
         router::AppState,
     },
     ports::repository::{
-        DeleteRelationOutcome, DocumentId, DocumentMention, DocumentSummary, SubjectId, UserId,
+        DeleteRelationOutcome, DocumentComment, DocumentId, DocumentMention, DocumentSummary,
+        SubjectId, UserId,
     },
 };
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DeleteRelationInput,
     DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
-    UserActivityEntry as ApiUserActivityEntry, UserMentionEntry as ApiUserMentionEntry,
-    UserPageQuery, WorkspaceBackend, WorkspaceError,
+    UserActivityEntry as ApiUserActivityEntry, UserCommentEntry as ApiUserCommentEntry,
+    UserMentionEntry as ApiUserMentionEntry, UserPageQuery, WorkspaceBackend, WorkspaceError,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -692,6 +693,68 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
                 .collect(),
             next_cursor: next
                 .map(|(mentioned_at, id)| format!("{}|{id}", mentioned_at.to_rfc3339())),
+        })
+    }
+
+    async fn user_comments(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<ApiPage<ApiUserCommentEntry>, WorkspaceError> {
+        let before = parse_document_time_cursor(query.before.as_deref())
+            .map_err(|()| workspace_invalid("Invalid comment cursor"))?;
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        let (relations, first_rows) = tokio::try_join!(
+            effective_relations(self.state, self.principal),
+            self.state
+                .dependencies
+                .document_repository
+                .list_documents_commented_by(query.user_id, scan.before(), scan.batch()),
+        )
+        .map_err(workspace_backend_error)?;
+        let mut prefetched = Some(first_rows);
+        loop {
+            let mut rows = match prefetched.take() {
+                Some(rows) => rows,
+                None => self
+                    .state
+                    .dependencies
+                    .document_repository
+                    .list_documents_commented_by(query.user_id, scan.before(), scan.batch())
+                    .await
+                    .map_err(workspace_backend_error)?,
+            };
+            let fetched = rows.len();
+            let position = |entry: &DocumentComment| (entry.commented_at, entry.document.id);
+            let scanned_to = rows.last().map(position);
+            // FR-PROFILE-007: only what the caller may read is listed.
+            let documents = rows.iter().map(|entry| entry.document.clone()).collect();
+            let readable = filter_readable_documents_with_relations(
+                self.state,
+                self.principal,
+                &relations,
+                documents,
+            )
+            .await
+            .map_err(workspace_backend_error)?
+            .into_iter()
+            .map(|document| document.id)
+            .collect::<HashSet<_>>();
+            rows.retain(|entry| readable.contains(&entry.document.id));
+            if scan.absorb(fetched, scanned_to, rows, position) {
+                break;
+            }
+        }
+        let (comments, next) = scan.finish();
+        Ok(ApiPage {
+            items: comments
+                .into_iter()
+                .map(|entry| ApiUserCommentEntry {
+                    document: api_document_summary(entry.document),
+                    commented_at: entry.commented_at.to_rfc3339(),
+                })
+                .collect(),
+            next_cursor: next
+                .map(|(commented_at, id)| format!("{}|{id}", commented_at.to_rfc3339())),
         })
     }
 

@@ -189,8 +189,14 @@ async function write(
     await action(document, pageSocket)
     // FR-COLLAB-032: the members the document tags follow what the write
     // left in it; nothing is sent when they already do.
-    const reconciled = document.reconcileMentions()
-    if (!addsNothing(reconciled)) pageSocket.sendUpdate(reconciled)
+    const reconciledMentions = document.reconcileMentions()
+    if (!addsNothing(reconciledMentions)) pageSocket.sendUpdate(reconciledMentions)
+    // FR-COLLAB-090: the members who commented follow what the write left in
+    // it; nothing is sent when they already do.
+    const reconciledCommenters = document.reconcileCommenters()
+    if (!addsNothing(reconciledCommenters)) {
+      pageSocket.sendUpdate(reconciledCommenters)
+    }
     // FR-AUTO-015: what the automations the write triggered did.
     reportAutomationRuns(document.takeAutomationRuns())
     // FR-AUTO-044: what it changed, for automations of other documents.

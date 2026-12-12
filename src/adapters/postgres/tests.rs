@@ -69,6 +69,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             updated: false,
             clients: ClientOwners::new(),
             mentions: Vec::new(),
+            commenters: Vec::new(),
             automations: Vec::new(),
         },
         PlannedDocument {
@@ -80,6 +81,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             // The entry's writer, and the server.
             clients: ClientOwners::from([(7, Some(actor)), (9, None)]),
             mentions: vec![author, actor],
+            commenters: vec![actor, author],
             automations: Vec::new(),
         },
         PlannedDocument {
@@ -90,6 +92,7 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             updated: true,
             clients: ClientOwners::new(),
             mentions: Vec::new(),
+            commenters: Vec::new(),
             automations: Vec::new(),
         },
     ];
@@ -213,6 +216,16 @@ fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
             field(|copy| copy.timestamptz(edited_at)),
         ])
     );
+    // document_id, user_id, commented_at: FR-COLLAB-089, as of the
+    // document's last write.
+    assert_eq!(
+        decode(&rows.commenters.finish().unwrap()),
+        [actor, author].map(|member| vec![
+            uuid(ids[1]),
+            uuid(member.as_uuid()),
+            field(|copy| copy.timestamptz(edited_at)),
+        ])
+    );
 
     assert_eq!(
         rows.summaries
@@ -286,6 +299,7 @@ fn batch_rows_need_an_id_for_every_event() {
         updated: true,
         clients: ClientOwners::new(),
         mentions: Vec::new(),
+        commenters: Vec::new(),
         automations: Vec::new(),
     }];
     let now = Utc::now();

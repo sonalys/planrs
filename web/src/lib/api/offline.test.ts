@@ -29,6 +29,7 @@ import {
   queuePropertyPatch,
   queueTrashMutation,
   readCachedState,
+  readCommentedDocuments,
   readJson,
   readJsonArray,
   readOfflineDependencyIds,
@@ -236,8 +237,11 @@ describe('the rollback marker (DR-0051)', () => {
           mode === 'readwrite' &&
           ([] as string[]).concat(stores as string | string[]).includes('pending'),
       )
-      // FR-SYNC-044: whom the dropped copy tagged goes in the same one.
-      expect(writes).toEqual([[['pending', 'documents', 'mentions'], 'readwrite']])
+      // FR-SYNC-044, FR-SYNC-046: whom the dropped copy tagged and who
+      // commented go in the same one.
+      expect(writes).toEqual([
+        [['pending', 'documents', 'mentions', 'commenters'], 'readwrite'],
+      ])
     } finally {
       transactions.mockRestore()
     }
@@ -370,7 +374,10 @@ describe('whom a stored copy tags (DR-0061)', () => {
     try {
       await waitForStateFlush()
       const writes = transactions.mock.calls.filter(([, mode]) => mode === 'readwrite')
-      expect(writes).toContainEqual([['documents', 'mentions'], 'readwrite'])
+      expect(writes).toContainEqual([
+        ['documents', 'mentions', 'commenters'],
+        'readwrite',
+      ])
       expect(writes.filter(([stores]) => stores === 'mentions')).toEqual([])
     } finally {
       transactions.mockRestore()
@@ -482,6 +489,158 @@ describe('whom a stored copy tags (DR-0061)', () => {
     expect(await storedTagging(member)).toEqual([
       { id: newer, since: '2026-12-03T10:01:00.000Z' },
       { id: older, since: '2026-12-03T10:00:00.000Z' },
+    ])
+  })
+})
+
+describe('who commented on a stored copy (DR-0100)', () => {
+  // The database outlives each test: every test records members of its own.
+
+  /** What the device's store answers, read as a reloaded page would. */
+  async function storedCommented(member: string) {
+    vi.resetModules()
+    const reloaded = await import('./offline')
+    return reloaded.readCommentedDocuments(member)
+  }
+
+  async function newDocument(): Promise<WasmCrdtDocument> {
+    await initWasm()
+    return new WasmCrdtDocument()
+  }
+
+  // FR-SYNC-046: whether the change came from the server or this device, the
+  // members who commented on a copy are written in the transaction that stores it.
+  it('stores who commented on a copy with the copy, from the server and from local edits', async () => {
+    const alice = '0190a000-0000-7000-8000-00000000a140'
+    const bob = '0190a000-0000-7000-8000-00000000b140'
+    const id = documentId('0190a000-0000-7000-8000-000000001f40')
+    const source = await newDocument()
+    source.setCommenter(alice, true)
+    await cacheDocumentInitial(id, source.encodeState())
+    // A copy waiting in memory to be written counts already.
+    expect((await readCommentedDocuments(alice)).map((entry) => entry.id)).toEqual([
+      id,
+    ])
+
+    const transactions = vi.spyOn(IDBDatabase.prototype, 'transaction')
+    try {
+      await waitForStateFlush()
+      const writes = transactions.mock.calls.filter(([, mode]) => mode === 'readwrite')
+      expect(writes).toContainEqual([
+        ['documents', 'mentions', 'commenters'],
+        'readwrite',
+      ])
+      expect(writes.filter(([stores]) => stores === 'commenters')).toEqual([])
+    } finally {
+      transactions.mockRestore()
+    }
+    const [stored] = await storedCommented(alice)
+    expect(stored?.id).toBe(id)
+    expect(Number.isNaN(Date.parse(stored?.since ?? ''))).toBe(false)
+
+    // The server's update adds Bob; a local edit removes Alice.
+    await cacheDocumentUpdate(id, source.setCommenter(bob, true))
+    await cacheLocalUpdate(id, newUpdateKey(), source.setCommenter(alice, false))
+    // Memory wins over the store until the copy is written.
+    expect(await readCommentedDocuments(alice)).toEqual([])
+    await waitForStateFlush()
+
+    expect(await storedCommented(alice)).toEqual([])
+    expect((await storedCommented(bob)).map((entry) => entry.id)).toEqual([id])
+  })
+
+  // FR-SYNC-046: `since` is when the device first saw the member recorded.
+  it('keeps when a member was first seen commented across later changes', async () => {
+    const alice = '0190a000-0000-7000-8000-00000000a141'
+    const bob = '0190a000-0000-7000-8000-00000000b141'
+    const id = documentId('0190a000-0000-7000-8000-000000001f41')
+    const source = await newDocument()
+    await cacheLocalUpdate(id, newUpdateKey(), source.setCommenter(alice, true))
+    await waitForStateFlush()
+    const [first] = await storedCommented(alice)
+
+    await cacheDocumentUpdate(id, source.setProperty('title', JSON.stringify('Plan')))
+    await cacheDocumentUpdate(id, source.setCommenter(bob, true))
+    await waitForStateFlush()
+
+    const [later] = await storedCommented(alice)
+    expect(first?.since).toBeDefined()
+    expect(later).toEqual(first)
+    const [added] = await storedCommented(bob)
+    expect(added?.since.localeCompare(first?.since ?? '')).toBe(1)
+  })
+
+  // FR-SYNC-046: removed with the copy, and stored again with the copy that
+  // replaces one a rollback dropped (FR-SYNC-037).
+  it('removes who commented on a copy with the copy', async () => {
+    const alice = '0190a000-0000-7000-8000-00000000a142'
+    const bob = '0190a000-0000-7000-8000-00000000b142'
+    const id = documentId('0190a000-0000-7000-8000-000000001f42')
+    const source = await newDocument()
+    source.setCommenter(bob, true)
+    const state = source.encodeState()
+    await cacheDocumentInitial(id, state)
+    await waitForStateFlush()
+    const refused = newUpdateKey()
+    await cacheLocalUpdate(id, refused, source.setCommenter(alice, true))
+
+    await discardForRollback(id, refused)
+    expect(await readCommentedDocuments(bob)).toEqual([])
+    expect(await storedCommented(bob)).toEqual([])
+
+    await cacheDocumentInitial(id, state)
+    expect((await storedCommented(bob)).map((entry) => entry.id)).toEqual([id])
+    expect(await storedCommented(alice)).toEqual([])
+
+    await forgetDocument(id)
+    expect(await readCommentedDocuments(bob)).toEqual([])
+    expect(await storedCommented(bob)).toEqual([])
+  })
+
+  // FR-SYNC-046, FR-SYNC-037: a rollback to the confirmed state stores who
+  // commented in that state in the same transaction.
+  it('projects the copy a rollback to the confirmed state stores', async () => {
+    const alice = '0190a000-0000-7000-8000-00000000a143'
+    const bob = '0190a000-0000-7000-8000-00000000b143'
+    const id = documentId('0190a000-0000-7000-8000-000000001f43')
+    const source = await newDocument()
+    source.setCommenter(bob, true)
+    const confirmed = source.encodeState()
+    await cacheDocumentInitial(id, confirmed)
+    const refused = newUpdateKey()
+    await cacheLocalUpdate(id, refused, source.setCommenter(alice, true))
+    await waitForStateFlush()
+    expect((await storedCommented(alice)).map((entry) => entry.id)).toEqual([id])
+    const [bobBefore] = await storedCommented(bob)
+
+    await rollbackToConfirmed(id, refused, confirmed)
+
+    expect(await readCommentedDocuments(alice)).toEqual([])
+    expect(await storedCommented(alice)).toEqual([])
+    expect(await storedCommented(bob)).toEqual([bobBefore])
+  })
+
+  // FR-SYNC-046: most recently recorded first, then by id.
+  it('lists the documents where a member commented newest first', async () => {
+    const older = documentId('0190a000-0000-7000-8000-000000001f44')
+    const newer = documentId('0190a000-0000-7000-8000-000000001f45')
+    const member = '0190a000-0000-7000-8000-00000000c144'
+    const clock = vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      for (const [index, id] of [older, newer].entries()) {
+        clock.setSystemTime(Date.UTC(2026, 11, 12, 10, index))
+        const source = await newDocument()
+        source.setCommenter(member, true)
+        await cacheDocumentInitial(id, source.encodeState())
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    await waitForStateFlush()
+
+    expect(await storedCommented(member)).toEqual([
+      { id: newer, since: '2026-12-12T10:01:00.000Z' },
+      { id: older, since: '2026-12-12T10:00:00.000Z' },
     ])
   })
 })
@@ -774,6 +933,42 @@ describe('clearDeviceData', () => {
     )
   })
 
+  // FR-SYNC-046, FR-SESSION-004: clearing device data also clears the
+  // in-memory commenters cache (`onDeviceDataClear`) so un-flushed entries
+  // cannot leak into `readCommentedDocuments`.
+  it('clears the in-memory commenters cache alongside IndexedDB', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    await initWasm()
+    const offline = await import('./offline')
+    const { peekCommentersCache } = await import('./offlineCommentersStore')
+    const id = documentId('0190a000-0000-7000-8000-000000001f49')
+    const member = '0190a000-0000-7000-8000-00000000c149'
+    const doc = new WasmCrdtDocument()
+    try {
+      await offline.cacheLocalUpdate(
+        id,
+        newUpdateKey(),
+        doc.setCommenter(member, true),
+      )
+    } finally {
+      doc.free()
+    }
+    expect(peekCommentersCache(id)).not.toBeNull()
+    expect(
+      (await offline.readCommentedDocuments(member)).map((entry) => entry.id),
+    ).toEqual([id])
+
+    await offline.clearDeviceData()
+
+    expect(peekCommentersCache(id)).toBeNull()
+    expect(await offline.readCommentedDocuments(member)).toEqual([])
+    // Re-importing in a fresh session finds no stale commenter entries.
+    vi.resetModules()
+    const fresh = await import('./offline')
+    expect(await fresh.readCommentedDocuments(member)).toEqual([])
+  })
+
   // FR-SESSION-004: the page reloads after a clear; on its way out it writes
   // nothing, and the deleted database is not created again.
   it('writes nothing to the device afterwards', async () => {
@@ -925,7 +1120,7 @@ describe('database upgrade', () => {
     const record = await offline.readQueuedBlobUpload(blob)
     expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
     expect(await offline.readQueuedBlobUploadKey(blob)).toBe(record?.key)
-    expect(await offlineDatabaseVersion()).toBe(7)
+    expect(await offlineDatabaseVersion()).toBe(8)
   })
 
   // DR-0045: version 5 indexes the queued records of a version 4 database by
@@ -970,7 +1165,7 @@ describe('database upgrade', () => {
     const record = await offline.readQueuedBlobUpload(blob)
     expect(record?.kind).toBe('upload')
     expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
-    expect(await offlineDatabaseVersion()).toBe(7)
+    expect(await offlineDatabaseVersion()).toBe(8)
   })
 
   // FR-SYNC-044, DR-0061: version 6 adds whom each copy tags, indexed by
@@ -1005,9 +1200,9 @@ describe('database upgrade', () => {
     const offline = await import('./offline')
     expect((await offline.readPendingUpdates(id)).map((entry) => entry.key)).toEqual(['k-1'])
     expect(await offline.readTaggingDocuments(member)).toEqual([])
-    expect(await offlineDatabaseVersion()).toBe(7)
+    expect(await offlineDatabaseVersion()).toBe(8)
 
-    const db = await openOfflineDatabase(7)
+    const db = await openOfflineDatabase(8)
     try {
       const store = db.transaction('mentions', 'readonly').objectStore('mentions')
       expect(store.keyPath).toBe('id')
@@ -1056,7 +1251,62 @@ describe('database upgrade', () => {
     expect((await offline.readPendingUpdates(id)).map((entry) => entry.key)).toEqual(['k-1'])
     expect(await offline.cachedBlobCount()).toBe(0)
     expect(await offline.cachedBlobContentCount()).toBe(0)
-    expect(await offlineDatabaseVersion()).toBe(7)
+    expect(await offlineDatabaseVersion()).toBe(8)
+  })
+
+  // FR-SYNC-046, DR-0100: version 8 adds who commented on each copy, indexed by
+  // member, and keeps everything a version 7 database holds.
+  it('adds the store of who commented on each copy to a version 7 database and keeps its data', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const id = documentId('0190a000-0000-7000-8000-000000000f16')
+    const member = '0190a000-0000-7000-8000-00000000d144'
+    const old = await openOfflineDatabase(7, (db) => {
+      db.createObjectStore('documents', { keyPath: 'id' })
+      const pending = db.createObjectStore('pending', { keyPath: 'key' })
+      pending.createIndex('document', 'id', { unique: false })
+      db.createObjectStore('workspaceCore', { keyPath: 'id' })
+      const blobs = db.createObjectStore('blobs', { keyPath: 'key' })
+      blobs.createIndex('blob', 'blob', { unique: false })
+      blobs.createIndex('kindBlob', ['kind', 'blob'], { unique: false })
+      const mentions = db.createObjectStore('mentions', { keyPath: 'id' })
+      mentions.createIndex('member', 'members', {
+        unique: false,
+        multiEntry: true,
+      })
+      const blobEntries = db.createObjectStore('blobEntries', { keyPath: 'blob' })
+      blobEntries.createIndex('sha256', 'sha256', { unique: false })
+      blobEntries.createIndex('accessedAt', 'accessedAt', { unique: false })
+      db.createObjectStore('blobContents', { keyPath: 'sha256' })
+    })
+    await new Promise<void>((resolve, reject) => {
+      const transaction = old.transaction('pending', 'readwrite')
+      transaction.objectStore('pending').put({
+        key: 'k-1',
+        id,
+        update: new Uint8Array([3, 4]),
+        createdAt: 1,
+      })
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+    })
+    old.close()
+
+    const offline = await import('./offline')
+    expect((await offline.readPendingUpdates(id)).map((entry) => entry.key)).toEqual(['k-1'])
+    expect(await offline.readCommentedDocuments(member)).toEqual([])
+    expect(await offlineDatabaseVersion()).toBe(8)
+
+    const db = await openOfflineDatabase(8)
+    try {
+      const store = db.transaction('commenters', 'readonly').objectStore('commenters')
+      expect(store.keyPath).toBe('id')
+      const index = store.index('member')
+      expect(index.keyPath).toBe('members')
+      expect(index.multiEntry).toBe(true)
+    } finally {
+      db.close()
+    }
   })
 })
 
@@ -1184,7 +1434,7 @@ describe('another version of the app in another tab', () => {
     offline.onOfflineStorageProblem((problem) => problems.push(problem))
     expect(await offline.queuedBlobCount()).toBe(0)
 
-    ;(await openOfflineDatabase(8)).close()
+    ;(await openOfflineDatabase(9)).close()
 
     expect(problems).toEqual(['stale'])
     await expect(offline.queuedBlobCount()).rejects.toThrow(/reload/)
@@ -1196,7 +1446,7 @@ describe('another version of the app in another tab', () => {
   it('reports a database newer than this page', async () => {
     vi.resetModules()
     await deleteOfflineDatabase()
-    ;(await openOfflineDatabase(8)).close()
+    ;(await openOfflineDatabase(9)).close()
     const offline = await import('./offline')
     const problems: string[] = []
     offline.onOfflineStorageProblem((problem) => problems.push(problem))
@@ -1221,7 +1471,7 @@ describe('another version of the app in another tab', () => {
     old.close()
 
     expect(await count).toBe(0)
-    expect(await offlineDatabaseVersion()).toBe(7)
+    expect(await offlineDatabaseVersion()).toBe(8)
     await deleteOfflineDatabase()
   })
 })

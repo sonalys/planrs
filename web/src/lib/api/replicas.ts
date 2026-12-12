@@ -228,6 +228,9 @@ function perform(
     // FR-COLLAB-032: the members the document tags follow the change, in
     // the same write.
     doc.reconcileMentions(),
+    // FR-COLLAB-090: the members who commented follow the change, in the same
+    // write.
+    doc.reconcileCommenters(),
     // A write that changes nothing is stored already.
   ].filter((update) => !addsNothing(update))
   // FR-AUTO-015: what the automations the change triggered did.
@@ -348,7 +351,11 @@ function buildContent(
   // DR-0068 6a-3c: a page is declared from the content type it is made
   // with, so its content writes its user properties by id.
   declareFromRow(doc, id, contentType)
-  const updates = content(doc).filter((update) => update.length > 0)
+  const updates = [
+    ...content(doc),
+    doc.reconcileMentions(),
+    doc.reconcileCommenters(),
+  ].filter((update) => !addsNothing(update))
   const [first] = updates
   const update =
     updates.length === 0

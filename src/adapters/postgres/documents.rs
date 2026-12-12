@@ -20,14 +20,14 @@ use crate::{
     },
     crdt::CrdtDocument,
     ports::repository::{
-        AutomationSchedule, DocumentActivity, DocumentCommand, DocumentId, DocumentMention,
-        DocumentRepository, DocumentSummary, DocumentUpdate, DueAutomation, LoadedDocument,
-        NextRun, RepositoryError, RepositoryResult, ScheduledAutomation, ScheduledRun,
-        UpdateOutcome, UserDocumentActivity, UserId,
+        AutomationSchedule, DocumentActivity, DocumentCommand, DocumentComment, DocumentId,
+        DocumentMention, DocumentRepository, DocumentSummary, DocumentUpdate, DueAutomation,
+        LoadedDocument, NextRun, RepositoryError, RepositoryResult, ScheduledAutomation,
+        ScheduledRun, UpdateOutcome, UserDocumentActivity, UserId,
     },
     services::planning::{
-        clone_properties, learnt_schedule, next_scheduled_run, reread_schedule, tagged_members,
-        whole_milliseconds,
+        clone_properties, commented_members, learnt_schedule, next_scheduled_run, reread_schedule,
+        tagged_members, whole_milliseconds,
     },
 };
 
@@ -109,6 +109,12 @@ macro_rules! projected_properties {
 /// changed is the actor's and runs when its schedule says, counted from the
 /// change; one whose definition is as it was keeps its author, its next run,
 /// and its last result. A null `$9` leaves them.
+///
+/// When the change touched the register of the members with an active comment
+/// on the document, `$10` is every member it records now (`FR-COLLAB-089`):
+/// the members no longer registered are deleted, and the new ones recorded
+/// with the event's time; a member still registered keeps when they were
+/// first. A null `$10` leaves the members as they are.
 const APPEND_UPDATE: &str = concat!(
     "WITH live AS ( \
          SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
@@ -140,6 +146,16 @@ const APPEND_UPDATE: &str = concat!(
      tagged AS ( \
          INSERT INTO document_mentions (document_id, user_id, mentioned_at) \
          SELECT $1, member, event.created_at FROM event, unnest($8::uuid[]) AS member \
+         ON CONFLICT (document_id, user_id) DO NOTHING \
+     ), \
+     uncommented AS ( \
+         DELETE FROM document_comments \
+         WHERE document_id = $1 AND $10::uuid[] IS NOT NULL \
+           AND user_id <> ALL ($10::uuid[]) AND EXISTS (SELECT 1 FROM event) \
+     ), \
+     commented AS ( \
+         INSERT INTO document_comments (document_id, user_id, commented_at) \
+         SELECT $1, member, event.created_at FROM event, unnest($10::uuid[]) AS member \
          ON CONFLICT (document_id, user_id) DO NOTHING \
      ), \
      unscheduled AS ( \
@@ -361,6 +377,9 @@ impl DocumentStore for PgDocumentStore {
                         .collect(),
                 ))
             }))
+            // FR-COLLAB-089: who has an active comment on the document, when
+            // the change touched the register; null leaves the stored members.
+            .bind(append.commenters.map(member_uuids))
             .fetch_optional(&self.pool)
             .await
             .map_err(RepositoryError::storage(
@@ -521,6 +540,7 @@ impl DocumentRepository for PostgresRepository {
         // FR-AUTO-285: cloned documents start with an empty automation trace ledger.
         let mut cloned_doc = loaded.into_document();
         let mentions = tagged_members(&cloned_doc);
+        let commenters = commented_members(&cloned_doc);
         cloned_doc.clear_automation_traces();
         let state = cloned_doc.encode_state();
         let state = state.as_slice();
@@ -616,6 +636,20 @@ impl DocumentRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(
                 "Failed to record whom the cloned document tags",
+            ))?;
+        }
+        // FR-COLLAB-089: a copy carries its source's commenter projection.
+        if !commenters.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_comments (document_id, user_id, commented_at) \
+                 SELECT $1, member, now() FROM unnest($2::uuid[]) AS member",
+            )
+            .bind(id.as_uuid())
+            .bind(member_uuids(&commenters))
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to record who commented on the cloned document",
             ))?;
         }
         // FR-AUTO-021: a copy schedules what its source schedules, each
@@ -1044,6 +1078,48 @@ impl DocumentRepository for PostgresRepository {
                 Ok(DocumentMention {
                     document: document_summary_from_row(row)?,
                     mentioned_at: column(row, "mentioned_at")?,
+                })
+            })
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_documents_commented_by(
+        &self,
+        member: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DocumentComment>> {
+        let (before_commented_at, before_id) = match before {
+            Some((commented_at, id)) => (Some(commented_at), Some(id.as_uuid())),
+            None => (None, None),
+        };
+        let rows = sqlx::query(
+            "SELECT document.id, document.created_at, document.updated_at, document.deleted_at, \
+                    document.deleted_by, document.properties, comment.commented_at \
+             FROM document_comments comment \
+             JOIN documents document ON document.id = comment.document_id \
+             WHERE comment.user_id = $1 \
+               AND ($2::timestamptz IS NULL \
+                    OR (comment.commented_at, comment.document_id) < ($2::timestamptz, $3::uuid)) \
+               AND document.deleted_at IS NULL \
+             ORDER BY comment.commented_at DESC, comment.document_id DESC LIMIT $4",
+        )
+        .bind(member.as_uuid())
+        .bind(before_commented_at)
+        .bind(before_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list documents where a member has commented",
+        ))?;
+
+        rows.iter()
+            .map(|row| {
+                Ok(DocumentComment {
+                    document: document_summary_from_row(row)?,
+                    commented_at: column(row, "commented_at")?,
                 })
             })
             .collect()

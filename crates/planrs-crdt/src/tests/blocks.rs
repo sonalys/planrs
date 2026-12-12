@@ -1521,7 +1521,16 @@ fn no_field_value_stops_a_read_or_a_merge() {
         "b|x",
     ];
     let blocks = ["e1", "e2", "e3", "list", "v", "a"];
-    let types = ["entry", "checklist", "view", "text", "", "table"];
+    let types = [
+        "entry",
+        "checklist",
+        "view",
+        "text",
+        "",
+        "table",
+        "comments",
+        "comment",
+    ];
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for round in 0..rounds {
         let mut device = CrdtDocument::restore(&base, &[]).unwrap();
@@ -1582,6 +1591,7 @@ fn no_field_value_stops_a_read_or_a_merge() {
             .snapshot()
             .unwrap_or_else(|error| panic!("round {round}: {error}"));
         device.get_page_blocks().unwrap();
+        let _ = device.reconcile_commenters();
         for id in blocks {
             device.block(id).unwrap();
             device.blocks_inside(id).unwrap();
@@ -2321,6 +2331,9 @@ fn comment_replies_mentions_votes_and_utf8_emoji_reactions_merge_and_clean_up() 
     assert!(server.mentioned_members().contains("user-bob"));
     assert!(server.reconcile_mentions());
     assert_eq!(server.mentions(), vec!["user-bob".to_owned()]);
+    // FR-COLLAB-090: commenters scan picks up the active comment author only.
+    assert!(server.reconcile_commenters());
+    assert_eq!(server.commenters(), vec!["user-alice".to_owned()]);
 
     // Left switches like -> dislike atomically while right concurrently adds a
     // reply, dislikes, and reacts with a ZWJ emoji cluster.
@@ -2381,8 +2394,13 @@ fn comment_replies_mentions_votes_and_utf8_emoji_reactions_merge_and_clean_up() 
     assert_eq!(r1["replyTo"], json!("c1"));
     assert!(server.mentioned_members().contains("user-bob"));
     assert!(server.mentioned_members().contains("user-carol"));
+    assert!(server.reconcile_commenters());
+    assert_eq!(
+        server.commenters(),
+        vec!["user-alice".to_owned(), "user-bob".to_owned()]
+    );
 
-    // Deleting parent + reply atomically removes every field and clears mentions.
+    // Deleting parent + reply atomically removes every field and clears mentions and commenters.
     assert_eq!(
         server
             .remove_block_trees(&["c1".into(), "r1".into()])
@@ -2396,4 +2414,7 @@ fn comment_replies_mentions_votes_and_utf8_emoji_reactions_merge_and_clean_up() 
     assert!(server.mentioned_members().is_empty());
     assert!(server.reconcile_mentions());
     assert!(server.mentions().is_empty());
+    assert!(server.commented_members().is_empty());
+    assert!(server.reconcile_commenters());
+    assert!(server.commenters().is_empty());
 }

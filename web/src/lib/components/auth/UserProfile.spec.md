@@ -1,6 +1,6 @@
 # Member Profile Specification
 
-Status: implemented (2026-12-10)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -17,7 +17,11 @@ Implemented by: `UserProfile.svelte`, `AccountSettings.svelte`,
 `web/src/lib/app/workspace/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`; the
 tagged list by `userMentions` in `web/src/lib/api/workspaceSocket.ts` (the
 server's `userMentions` online, the device's `mentions` store in `offline.ts`
-offline) and `user_mentions` in `src/services/workspace.rs` (DR-0061).
+offline) and `user_mentions` in `src/services/workspace.rs` (DR-0061); the
+commented list by `userComments` in `web/src/lib/api/workspaceSocket.ts` (the
+server's `userComments` online, the device's `commenters` store in
+`offline.ts` offline) and `user_comments` in `src/services/workspace.rs`
+(DR-0100).
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-MEMBER-001` lets a user update their own profile),
@@ -56,6 +60,15 @@ pictures from single sign-on),
   the documents the device holds that tag the profile's member and that the
   viewing member may read, most recently tagged first as the device saw them,
   and shall say there are none rather than fail when it holds none.
+- **FR-PROFILE-007** When a member opens a profile, the system shall also
+  list the documents where the profile's member has commented, most recently
+  recorded first, leaving out documents in trash and documents the viewing
+  member may not read, and shall show when each was recorded.
+- **FR-PROFILE-008** While the device is offline, the commented list shall
+  show the documents the device holds where the profile's member has commented
+  and that the viewing member may read, leaving out documents in trash, most
+  recently recorded first as the device saw them, and shall say there are none
+  rather than fail when it holds none.
 - **FR-PROFILE-003** When a list has more entries than were loaded, the system
   shall offer a control that appends the next entries to that list.
 - **FR-PROFILE-004** When the signed-in user activates their name in the
@@ -176,6 +189,13 @@ pictures from single sign-on),
   whose summaries it holds for the signed-in member. Online the server is
   always asked; the device's store answers only when offline or when the
   server cannot be reached (DR-0061).
+- The commented list (`FR-PROFILE-007`) mirrors the tagged list using the
+  `map:commenters` register, which the device that changes a document keeps in
+  line with authors of active comments (`FR-COLLAB-090`). The server lists
+  from `document_comments` (`FR-COLLAB-089`) and filters by what the viewer
+  may read; offline, the device lists from its IndexedDB `commenters` store
+  (`FR-SYNC-046`), intersected with the viewer's cached readable document
+  summaries (DR-0100).
 
 ## Out of scope
 
@@ -204,6 +224,19 @@ pictures from single sign-on),
   only documents whose summaries the device holds and not in trash, and asks
   the server while online; verified in the running app: a member mentioned on
   a page shows the page under **Tagged in** on their profile.
+- `FR-PROFILE-007`, `FR-PROFILE-008` — `UserProfile.test.ts` lists the pages
+  where the member has commented with when, opens one, appends the next page,
+  says none have comments from them, and retries after a failure;
+  `UserProfile.browser.test.ts` verifies two-column spacing with tall activity
+  lists and the `:focus-visible` ring on profile entries;
+  `a_profile_lists_the_documents_where_a_member_commented_and_the_caller_may_read`
+  in `src/controller/tests/graphql_relations.rs` lists only readable documents
+  not in trash, newest first, a page at a time, also over GraphQL; the
+  `FR-PROFILE-008` cases of `workspaceSocket.test.ts` list offline from the
+  device's `commenters` store, only documents whose summaries the device holds
+  and not in trash, and ask the server while online; verified in the running
+  app: posting a comment shows the page under **Commented on** on the author's
+  profile, and deleting all of their comments removes it.
 - `FR-PROFILE-010`, `FR-PROFILE-011` — `users.test.ts` asserts `isOwnProfile`
   is true only when the profile's member is the signed-in user.
 - `FR-PROFILE-004` — `Sidebar.test.ts` activates the footer name and asserts

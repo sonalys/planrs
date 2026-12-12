@@ -159,6 +159,7 @@ pub(super) struct BatchRows {
     pub(super) activity: BinaryCopy,
     pub(super) relations: BinaryCopy,
     pub(super) mentions: BinaryCopy,
+    pub(super) commenters: BinaryCopy,
     /// The scheduled automations of the batch documents, as
     /// [`INSERT_BATCH_AUTOMATIONS`] reads them (`FR-AUTO-021`).
     automations: Vec<Value>,
@@ -198,6 +199,9 @@ const COPY_ACCESS_RELATIONS: &str = "COPY access_relations \
 const COPY_DOCUMENT_MENTIONS: &str = "COPY document_mentions \
      (document_id, user_id, mentioned_at) \
      FROM STDIN WITH (FORMAT binary)";
+const COPY_DOCUMENT_COMMENTS: &str = "COPY document_comments \
+     (document_id, user_id, commented_at) \
+     FROM STDIN WITH (FORMAT binary)";
 
 /// Every row of a batch with its final values, so nothing is updated after
 /// it is copied. `event_ids` are the reserved `document_updates` ids,
@@ -221,6 +225,7 @@ pub(super) fn batch_rows(
         activity: BinaryCopy::new(5),
         relations: BinaryCopy::new(5),
         mentions: BinaryCopy::new(3),
+        commenters: BinaryCopy::new(3),
         automations: Vec::new(),
         summaries: Vec::with_capacity(entries.len()),
     };
@@ -285,6 +290,15 @@ pub(super) fn batch_rows(
         // FR-COLLAB-031: whom the new document tags, as of its last write.
         for member in &plan.mentions {
             rows.mentions
+                .row()?
+                .uuid(id)?
+                .uuid(member.as_uuid())?
+                .timestamptz(updated_at)?;
+        }
+        // FR-COLLAB-089: who has an active comment on the new document, as of
+        // its last write.
+        for member in &plan.commenters {
+            rows.commenters
                 .row()?
                 .uuid(id)?
                 .uuid(member.as_uuid())?
@@ -525,6 +539,11 @@ impl DocumentBatchWriter for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(
                 "Failed to record whom the batch documents tag",
+            ))?;
+        copy_batch_rows(&mut transaction, COPY_DOCUMENT_COMMENTS, rows.commenters)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to record who commented on the batch documents",
             ))?;
         if !rows.automations.is_empty() {
             sqlx::query(INSERT_BATCH_AUTOMATIONS)

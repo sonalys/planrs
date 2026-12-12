@@ -123,6 +123,8 @@ describe('blockComments', () => {
     const firstId = await addComment(commentsSectionId, '  First note  ')
     expect(firstId).not.toBeNull()
     expect(replica.sent).toHaveLength(1)
+    // FR-COLLAB-090: `map:commenters` is reconciled in the same atomic update.
+    expect(JSON.parse(replica.document.commenters())).toEqual([ALICE])
 
     const list = blockComments(commentsSectionId)
     expect(list).toHaveLength(1)
@@ -208,11 +210,13 @@ describe('blockComments', () => {
     expect(await deleteComment(commentsSectionId, commentId)).toBe(true)
     expect(blockComments(commentsSectionId)).toEqual([])
     expect(readBlock(replica.document, commentId)).toBeNull()
+    expect(JSON.parse(replica.document.commenters())).toEqual([])
 
     // Undo restores the deleted comment with its fields intact in one atomic update.
     replica.sent.splice(0)
     await stepPageHistory('undo')
     expect(replica.sent).toHaveLength(1)
+    expect(JSON.parse(replica.document.commenters())).toEqual([ALICE])
     expect(blockComments(commentsSectionId)).toHaveLength(1)
     expect(blockComments(commentsSectionId)[0]).toMatchObject({
       id: commentId,
@@ -223,6 +227,7 @@ describe('blockComments', () => {
     // Redo removes it again.
     await stepPageHistory('redo')
     expect(blockComments(commentsSectionId)).toEqual([])
+    expect(JSON.parse(replica.document.commenters())).toEqual([])
   })
 
   // FR-COMMENT-010, FR-COMMENT-011, FR-COMMENT-012

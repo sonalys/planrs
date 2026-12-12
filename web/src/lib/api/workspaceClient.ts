@@ -13,6 +13,7 @@ import type {
   HistoryEvent,
   Page,
   UserActivityEntry,
+  UserCommentEntry,
   UserMentionEntry,
 } from '@/lib/models/types'
 import {
@@ -856,6 +857,21 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.call(
       () => this.remote.userMentions(userId, before, limit),
       () => this.local.userMentions(userId, before, limit),
+    )
+  }
+
+  /**
+   * FR-PROFILE-007, FR-PROFILE-008: the server's list while online; the
+   * device's when offline or the request finds the network gone.
+   */
+  userComments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserCommentEntry>> {
+    return this.call(
+      () => this.remote.userComments(userId, before, limit),
+      () => this.local.userComments(userId, before, limit),
     )
   }
 }

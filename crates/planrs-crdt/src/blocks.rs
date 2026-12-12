@@ -39,7 +39,7 @@ pub const FIELDS_ROOT: &str = "map:fields";
 
 /// What separates a block's id from a field's name in a key of
 /// [`FIELDS_ROOT`]. A block's id never holds it.
-const FIELD_KEY_SEPARATOR: char = '|';
+pub(crate) const FIELD_KEY_SEPARATOR: char = '|';
 
 /// How many fields one block may have (FR-COLLAB-038).
 pub const MAX_BLOCK_FIELDS: usize = 1_000;
@@ -457,7 +457,7 @@ pub(crate) struct ShownBlocks {
 impl ShownBlocks {
     /// The shown blocks at the top, in display order: the page's blocks
     /// (FR-COLLAB-036).
-    fn top(&self) -> impl Iterator<Item = &(u32, Value)> {
+    pub(crate) fn top(&self) -> impl Iterator<Item = &(u32, Value)> {
         self.blocks.iter().filter(|(_, block)| {
             page_block_id(block).is_none_or(|id| !self.parents.contains_key(id))
         })
@@ -553,7 +553,7 @@ pub(crate) fn whole_block(
 
 impl CrdtDocument {
     /// Reads the `"type"` string of a stored page block record, or `""`.
-    fn stored_block_type(stored: &yrs::Out) -> &str {
+    pub(crate) fn stored_block_type(stored: &yrs::Out) -> &str {
         match stored {
             yrs::Out::Any(Any::Map(entries)) => match entries.get("type") {
                 Some(Any::String(kind)) => kind.as_ref(),

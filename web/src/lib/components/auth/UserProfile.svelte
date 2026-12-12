@@ -4,6 +4,7 @@
   import type {
     DocumentSummary,
     UserActivityEntry,
+    UserCommentEntry,
     UserMentionEntry,
   } from '@/lib/models/types'
   import type { AccountControls } from '@/lib/models/workspace/users'
@@ -23,7 +24,7 @@
     color?: string
     workspace: Pick<
       WorkspaceSocket,
-      'userActivity' | 'userDocuments' | 'userMentions'
+      'userActivity' | 'userDocuments' | 'userMentions' | 'userComments'
     >
     onOpenDocument: (id: DocumentId) => void
     /** Present only on the signed-in user's own profile. */
@@ -61,6 +62,12 @@
   let loadingMentions = $state(true)
   let loadingMoreMentions = $state(false)
   let mentionsError = $state('')
+  // FR-PROFILE-007: the documents where this member has commented.
+  let comments = $state.raw<UserCommentEntry[]>([])
+  let commentsCursor = $state<string | null>(null)
+  let loadingComments = $state(true)
+  let loadingMoreComments = $state(false)
+  let commentsError = $state('')
   let destroyed = false
 
   function errorText(error: unknown): string {
@@ -162,10 +169,30 @@
     }
   }
 
+  async function loadComments(cursor: string | null, append: boolean): Promise<void> {
+    if (append) loadingMoreComments = true
+    else loadingComments = true
+    commentsError = ''
+    try {
+      const page = await workspace.userComments(userId, cursor, 20)
+      if (destroyed) return
+      comments = append ? [...comments, ...page.items] : page.items
+      commentsCursor = page.next_cursor
+    } catch (error) {
+      if (!destroyed) commentsError = errorText(error)
+    } finally {
+      if (!destroyed) {
+        loadingComments = false
+        loadingMoreComments = false
+      }
+    }
+  }
+
   onMount(() => {
     void loadActivity(null, false)
     void loadCreated(null, false)
     void loadMentions(null, false)
+    void loadComments(null, false)
     return () => {
       destroyed = true
     }
@@ -193,8 +220,8 @@
       {/if}
       <p class="muted small">
         {account
-          ? 'Your account, your recent edits, the pages you created, and where you are tagged.'
-          : 'Recent edits, pages this member created, and where they are tagged.'}
+          ? 'Your account, your recent edits, the pages you created, where you are tagged, and where you commented.'
+          : 'Recent edits, pages this member created, where they are tagged, and where they commented.'}
       </p>
     </div>
   </header>
@@ -221,10 +248,11 @@
         <p class="muted small">Loading activity…</p>
       {:else if activityError}
         <div class="profile-error">
-          <p class="error small">{activityError}</p>
+          <p class="error small" role="alert">{activityError}</p>
           <button
             type="button"
             class="secondary small"
+            aria-label="Retry loading recent activity"
             onclick={() => void loadActivity(null, false)}
           >
             Retry
@@ -270,26 +298,28 @@
       {/if}
     </section>
 
-    <section class="profile-panel" aria-labelledby="user-created-title">
-      <header class="profile-panel-head">
-        <h2 id="user-created-title">Created</h2>
-        {#if created.length > 0}
-          <Chip size="sm" tabular>{created.length}</Chip>
-        {/if}
-      </header>
-      {#if loadingCreated}
-        <p class="muted small">Loading pages…</p>
-      {:else if createdError}
-        <div class="profile-error">
-          <p class="error small">{createdError}</p>
-          <button
-            type="button"
-            class="secondary small"
-            onclick={() => void loadCreated(null, false)}
-          >
-            Retry
-          </button>
-        </div>
+    <div class="profile-side">
+      <section class="profile-panel" aria-labelledby="user-created-title">
+        <header class="profile-panel-head">
+          <h2 id="user-created-title">Created</h2>
+          {#if created.length > 0}
+            <Chip size="sm" tabular>{created.length}</Chip>
+          {/if}
+        </header>
+        {#if loadingCreated}
+          <p class="muted small">Loading pages…</p>
+        {:else if createdError}
+          <div class="profile-error">
+            <p class="error small" role="alert">{createdError}</p>
+            <button
+              type="button"
+              class="secondary small"
+              aria-label="Retry loading created pages"
+              onclick={() => void loadCreated(null, false)}
+            >
+              Retry
+            </button>
+          </div>
       {:else if created.length === 0}
         <p class="profile-empty muted">
           {account
@@ -340,10 +370,11 @@
         <p class="muted small">Loading pages…</p>
       {:else if mentionsError}
         <div class="profile-error">
-          <p class="error small">{mentionsError}</p>
+          <p class="error small" role="alert">{mentionsError}</p>
           <button
             type="button"
             class="secondary small"
+            aria-label="Retry loading tagged pages"
             onclick={() => void loadMentions(null, false)}
           >
             Retry
@@ -390,6 +421,70 @@
         {/if}
       {/if}
     </section>
+
+    <section class="profile-panel" aria-labelledby="user-comments-title">
+      <header class="profile-panel-head">
+        <h2 id="user-comments-title">Commented on</h2>
+        {#if comments.length > 0}
+          <Chip size="sm" tabular>{comments.length}</Chip>
+        {/if}
+      </header>
+      {#if loadingComments}
+        <p class="muted small">Loading pages…</p>
+      {:else if commentsError}
+        <div class="profile-error">
+          <p class="error small" role="alert">{commentsError}</p>
+          <button
+            type="button"
+            class="secondary small"
+            aria-label="Retry loading commented pages"
+            onclick={() => void loadComments(null, false)}
+          >
+            Retry
+          </button>
+        </div>
+      {:else if comments.length === 0}
+        <p class="profile-empty muted">
+          {account
+            ? 'No pages you can read have your comments yet.'
+            : 'No pages you can read have comments by this member.'}
+        </p>
+      {:else}
+        <!-- `list-style: none` drops list semantics in Safari: role restores them. -->
+        <ul class="profile-list" role="list">
+          {#each comments as entry (entry.document.id)}
+            <li>
+              <button
+                type="button"
+                class="profile-entry"
+                onclick={() => onOpenDocument(entry.document.id)}
+              >
+                <span class="profile-entry-title">{documentTitle(entry.document)}</span>
+                <span class="profile-entry-meta">Commented</span>
+                <time
+                  class="profile-entry-time"
+                  datetime={entry.commented_at}
+                  title={absoluteTime(entry.commented_at)}
+                >
+                  {relativeTime(entry.commented_at)}
+                </time>
+              </button>
+            </li>
+          {/each}
+        </ul>
+        {#if commentsCursor}
+          <button
+            type="button"
+            class="secondary small profile-more"
+            disabled={loadingMoreComments}
+            onclick={() => void loadComments(commentsCursor, true)}
+          >
+            {loadingMoreComments ? 'Loading…' : 'Load more commented pages'}
+          </button>
+        {/if}
+      {/if}
+      </section>
+    </div>
   </div>
 </section>
 
@@ -457,13 +552,15 @@
     align-items: start;
   }
 
-  .profile-panel {
+  .profile-side {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
     min-width: 0;
   }
 
-  /* Recent activity runs down the left; the shorter lists stack on the right. */
-  .profile-panel:first-child {
-    grid-row: span 2;
+  .profile-panel {
+    min-width: 0;
   }
 
   .profile-panel-head {
@@ -508,10 +605,14 @@
     cursor: pointer;
   }
 
-  .profile-entry:hover,
+  .profile-entry:hover {
+    background: var(--hover);
+  }
+
   .profile-entry:focus-visible {
     background: var(--hover);
-    outline: none;
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   .profile-entry-title {
@@ -569,8 +670,8 @@
       gap: 24px;
     }
 
-    .profile-panel:first-child {
-      grid-row: auto;
+    .profile-side {
+      gap: 24px;
     }
   }
 </style>

@@ -209,6 +209,13 @@ export interface UserMentionEntry {
   mentioned_at: string
 }
 
+/** A document where a member has an active comment, and when it registered them (FR-PROFILE-007). */
+export interface UserCommentEntry {
+  document: DocumentSummary
+  /** When the member was first recorded as commented: the server's time, or offline when this device first saw it (FR-PROFILE-008). */
+  commented_at: string
+}
+
 export type AccessGrant = 'viewer' | 'editor' | 'owner'
 type SystemGrant = 'admin'
 

@@ -232,6 +232,7 @@ fn trace_writes_are_isolated_from_mentions_structure_and_automations() {
     {
         let _ = doc.take_automations_changed();
         let _ = doc.take_mentions_changed();
+        let _ = doc.take_commenters_changed();
         let _ = doc.take_references_changed();
     }
 
@@ -253,10 +254,12 @@ fn trace_writes_are_isolated_from_mentions_structure_and_automations() {
         "trace payloads must never leak into mentioned_members()"
     );
     assert!(!doc.reconcile_mentions());
+    assert!(!doc.reconcile_commenters());
     #[cfg(feature = "server")]
     {
         assert!(!doc.take_automations_changed());
         assert!(!doc.take_mentions_changed());
+        assert!(!doc.take_commenters_changed());
         assert!(!doc.take_references_changed());
     }
 

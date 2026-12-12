@@ -669,6 +669,21 @@ export function writePageBlocksOutcome(
     refused = error
   }
   if (updates.length > 0) {
+    // FR-COLLAB-090: keep `map:commenters` aligned atomically with block
+    // mutations (adding/deleting comments, removing a comments section, or
+    // undo/redo) so profiles reflect the change immediately without waiting
+    // for the debounce timer. Catch errors so already-recorded `updates`
+    // still flush via `sendPageUpdate` and `refreshSnapshot`.
+    if (typeof document.reconcileCommenters === 'function') {
+      try {
+        const reconciledCommenters = document.reconcileCommenters()
+        if (!addsNothing(reconciledCommenters)) {
+          updates.push(reconciledCommenters)
+        }
+      } catch (error) {
+        refused ??= error
+      }
+    }
     sendPageUpdate(
       updates.length === 1
         ? (updates[0] as Uint8Array)

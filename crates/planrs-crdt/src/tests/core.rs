@@ -644,6 +644,276 @@ fn the_register_follows_the_members_a_document_mentions() {
     assert_eq!(server.mentions(), ["bob"]);
 }
 
+// FR-COLLAB-088: a document registers the members who have commented by the
+// member's id, and the server knows when an update changed who they are.
+#[cfg(feature = "server")]
+#[test]
+fn a_document_registers_the_members_who_commented_once() {
+    let (mut left, mut right) = synced_pair(&json!([]));
+    assert!(left.commenters().is_empty());
+    left.set_commenter("ann").unwrap();
+    right.set_commenter("ann").unwrap();
+    right.set_commenter("bob").unwrap();
+    sync(&mut left, &mut right);
+    assert_eq!(left.commenters(), right.commenters());
+    assert_eq!(left.commenters(), ["ann", "bob"]);
+
+    // A member already registered writes nothing; empty ids are refused.
+    let vector = left.state_vector();
+    left.set_commenter("ann").unwrap();
+    assert_eq!(left.state_vector(), vector);
+    assert!(left.set_commenter("").is_err());
+
+    // The server is told by an update that changes who commented, and by no
+    // other: not one that registers a mention or reference.
+    let mut server = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+    right.enable_update_recording();
+    right.set_mention("ann").unwrap();
+    let mentioned = right.take_recorded_update().unwrap();
+    apply_delta(&mut server, &mentioned).unwrap();
+    assert!(!server.take_commenters_changed());
+    assert!(server.take_mentions_changed());
+    right.set_commenter("cid").unwrap();
+    assert!(right.remove_commenter("bob"));
+    assert!(!right.remove_commenter("bob"));
+    let updated = right.take_recorded_update().unwrap();
+    apply_delta(&mut server, &updated).unwrap();
+    assert!(server.take_commenters_changed());
+    assert!(!server.take_mentions_changed());
+    assert_eq!(server.commenters(), ["ann", "cid"]);
+
+    // Non-true values in `map:commenters` are ignored, `map:commenters` is
+    // never scanned by `mentioned_members()`, and a `map:commenters`-only
+    // update does not mark structure_changed in `merge_trusted_update`.
+    let (peer, _) = raw_peer(&server);
+    let before = peer.transact().state_vector();
+    peer.get_or_insert_map(COMMENTERS_ROOT)
+        .insert(&mut peer.transact_mut(), "odd", "yes");
+    let odd = peer.transact().encode_state_as_update_v1(&before);
+    apply_delta(&mut server, &odd).unwrap();
+    assert_eq!(server.commenters(), ["ann", "cid"]);
+    assert!(server.mentioned_members().is_empty());
+
+    let mut trusted = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+    let mut writer = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+    let before_writer = writer.state_vector();
+    writer.set_commenter("dan").unwrap();
+    let commenter_only = writer.encode_state_since(&before_writer);
+    assert!(
+        !trusted.merge_trusted_update(&commenter_only).unwrap(),
+        "map:commenters-only update must not report structure_changed"
+    );
+    assert!(trusted.take_commenters_changed());
+    assert_eq!(trusted.commenters(), ["ann", "cid", "dan"]);
+}
+
+// FR-COLLAB-090: `map:commenters` follows active `comment` blocks under
+// active top-level `comments` blocks (including replies and resolved
+// comments), ignores votes/reactions, malformed/empty comments, deleted
+// comments, removed `comments` blocks, and concurrently orphaned comments,
+// and writes nothing when already in line.
+#[cfg(feature = "server")]
+#[test]
+fn the_register_follows_active_comments_and_ignores_deleted_or_orphaned_ones() {
+    let mut document = CrdtDocument::new();
+    document.enable_update_recording();
+    assert!(!document.reconcile_commenters());
+
+    document
+        .set_page_blocks(&json!([
+            { "id": "cmts1", "type": "comments", "comments": { "title": "Discussion" } },
+            { "id": "cmts2", "type": "comments", "comments": { "title": "Archive" } },
+            { "id": "not-comments", "type": "text", "value": "Plain" },
+        ]))
+        .unwrap();
+    document
+        .add_blocks(&[
+            NewBlock {
+                block: json!({
+                    "id": "c1",
+                    "type": "comment",
+                    "author": "ann",
+                    "body": "<p>First comment</p>",
+                    "createdAt": "2026-12-12T08:00:00Z",
+                    "like:dave": true,
+                    "dislike:erin": true,
+                    "react:👍:frank": true,
+                }),
+                parent: Some("cmts1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "c2",
+                    "type": "comment",
+                    "author": "bob",
+                    "body": "<p>Reply to ann</p>",
+                    "createdAt": "2026-12-12T08:01:00Z",
+                    "replyTo": "c1",
+                }),
+                parent: Some("cmts1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "c3",
+                    "type": "comment",
+                    "author": "cid",
+                    "body": "<p>Resolved comment</p>",
+                    "createdAt": "2026-12-12T08:02:00Z",
+                    "resolved": true,
+                }),
+                parent: Some("cmts2".into()),
+                before: None,
+                label: None,
+            },
+            // Malformed comments: empty author, empty body, invalid timestamp,
+            // or parent that is not a `comments` block must be ignored.
+            NewBlock {
+                block: json!({
+                    "id": "bad-author",
+                    "type": "comment",
+                    "author": "   ",
+                    "body": "<p>No author</p>",
+                    "createdAt": "2026-12-12T08:03:00Z",
+                }),
+                parent: Some("cmts1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "bad-body",
+                    "type": "comment",
+                    "author": "ghost-body",
+                    "body": "   ",
+                    "createdAt": "2026-12-12T08:03:00Z",
+                }),
+                parent: Some("cmts1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "bad-time",
+                    "type": "comment",
+                    "author": "ghost-time",
+                    "body": "<p>Bad time</p>",
+                    "createdAt": "not-a-timestamp",
+                }),
+                parent: Some("cmts1".into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": "wrong-parent",
+                    "type": "comment",
+                    "author": "ghost-parent",
+                    "body": "<p>Wrong parent</p>",
+                    "createdAt": "2026-12-12T08:03:00Z",
+                }),
+                parent: Some("not-comments".into()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+
+    // Only active valid comment authors (ann, bob, cid) are detected — never
+    // voters/reactors (dave, erin, frank) or malformed/wrong-parent comments.
+    assert_eq!(
+        document.commented_members(),
+        BTreeSet::from(["ann".to_string(), "bob".to_string(), "cid".to_string()])
+    );
+    document.take_recorded_update().unwrap();
+    assert!(document.reconcile_commenters());
+    assert_eq!(document.commenters(), ["ann", "bob", "cid"]);
+
+    // Already in line: writes nothing.
+    let vector = document.state_vector();
+    assert!(!document.reconcile_commenters());
+    assert_eq!(document.state_vector(), vector);
+
+    // Server learns commenters from the synced state.
+    let mut server = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+    assert_eq!(server.commenters(), ["ann", "bob", "cid"]);
+
+    // Deleting bob's comment removes bob after reconcile.
+    document.take_recorded_update().unwrap();
+    assert_eq!(document.remove_block_trees(&["c2".into()]).unwrap(), 1);
+    let removed_c2 = document.take_recorded_update().unwrap();
+    apply_delta(&mut server, &removed_c2).unwrap();
+    assert!(!server.take_commenters_changed());
+    assert!(document.reconcile_commenters());
+    assert_eq!(document.commenters(), ["ann", "cid"]);
+    let reconciled = document.take_recorded_update().unwrap();
+    apply_delta(&mut server, &reconciled).unwrap();
+    assert!(server.take_commenters_changed());
+    assert_eq!(server.commenters(), ["ann", "cid"]);
+
+    // Concurrent deletion of parent `cmts2` while another peer posts a comment
+    // `c4` inside `cmts2` leaves `c4` orphaned; `commented_members()` ignores
+    // both `c3` and orphaned `c4`.
+    let mut peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+    peer.enable_update_recording();
+    peer.add_blocks(&[NewBlock {
+        block: json!({
+            "id": "c4",
+            "type": "comment",
+            "author": "zoe",
+            "body": "<p>Orphaned reply</p>",
+            "createdAt": "2026-12-12T08:05:00Z",
+        }),
+        parent: Some("cmts2".into()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    let orphan_delta = peer.take_recorded_update().unwrap();
+
+    assert_eq!(document.remove_block_trees(&["cmts2".into()]).unwrap(), 2);
+    document.apply_update(&orphan_delta).unwrap();
+    assert_eq!(
+        document.commented_members(),
+        BTreeSet::from(["ann".to_string()])
+    );
+    assert!(document.reconcile_commenters());
+    assert_eq!(document.commenters(), ["ann"]);
+
+    // Retyping an active `comment` block (e.g. to `text`) drops its author;
+    // retyping an active parent `comments` block drops all remaining children.
+    let mut retype_child = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+    retype_child
+        .set_block(
+            &json!({ "id": "c1", "type": "text", "value": "Plain" }),
+            None,
+        )
+        .unwrap();
+    assert!(retype_child.commented_members().is_empty());
+    assert!(retype_child.reconcile_commenters());
+    assert!(retype_child.commenters().is_empty());
+
+    let mut retype_parent = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+    retype_parent
+        .set_block(
+            &json!({ "id": "cmts1", "type": "text", "value": "No longer comments" }),
+            None,
+        )
+        .unwrap();
+    assert!(retype_parent.commented_members().is_empty());
+    assert!(retype_parent.reconcile_commenters());
+    assert!(retype_parent.commenters().is_empty());
+
+    // Removing the last comments block clears the register completely.
+    assert_eq!(document.remove_block_trees(&["cmts1".into()]).unwrap(), 5);
+    assert!(document.commented_members().is_empty());
+    assert!(document.reconcile_commenters());
+    assert!(document.commenters().is_empty());
+}
+
 // DR-0068 5d-2: the names the core reads stored rich text by are the
 // format's, spelled here as stored (the web's `storedNames.test.ts`
 // holds `storedNames.ts` to these constants), and each is one the

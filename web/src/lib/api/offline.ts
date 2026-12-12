@@ -113,4 +113,5 @@ export {
   sha256Hex,
 } from './offlineBlobCache'
 
+export { readCommentedDocuments } from './offlineCommentersStore'
 export { readTaggingDocuments } from './offlineMentionsStore'

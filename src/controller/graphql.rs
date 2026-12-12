@@ -141,6 +141,20 @@ struct GraphqlUserMentionPage {
     next_cursor: Option<String>,
 }
 
+/// A document where a member has an active comment, and when it registered
+/// them (`FR-PROFILE-007`).
+#[derive(GraphQLObject)]
+struct GraphqlUserCommentEntry {
+    document: GraphqlDocument,
+    commented_at: String,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlUserCommentPage {
+    items: Vec<GraphqlUserCommentEntry>,
+    next_cursor: Option<String>,
+}
+
 /// `firstName`, `lastName`, and `avatarUrl` come from single sign-on and are
 /// `null` for other accounts (`FR-OIDC-052`).
 #[derive(GraphQLObject)]
@@ -481,6 +495,36 @@ impl GraphqlQuery {
                 .map(|entry| GraphqlUserMentionEntry {
                     document: graphql_document(entry.document),
                     mentioned_at: entry.mentioned_at,
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    /// The documents where the member has an active comment and that the
+    /// caller may read, most recently commented first (`FR-PROFILE-007`).
+    async fn user_comments(
+        context: &GraphqlContext,
+        user_id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlUserCommentPage> {
+        let user_id = UserId::parse(&user_id).map_err(|_| graphql_message("Invalid user id"))?;
+        let page = graphql_backend(context)
+            .user_comments(UserPageQuery {
+                user_id,
+                before,
+                limit: Some(graphql_limit(limit.unwrap_or(20))),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(GraphqlUserCommentPage {
+            items: page
+                .items
+                .into_iter()
+                .map(|entry| GraphqlUserCommentEntry {
+                    document: graphql_document(entry.document),
+                    commented_at: entry.commented_at,
                 })
                 .collect(),
             next_cursor: page.next_cursor,

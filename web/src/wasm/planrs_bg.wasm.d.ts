@@ -66,6 +66,7 @@ export const wasmcrdtdocument_automations: (a: number) => [number, number, numbe
 export const wasmcrdtdocument_block: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmcrdtdocument_blocksInside: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmcrdtdocument_clearAutomationTraces: (a: number) => [number, number, number, number];
+export const wasmcrdtdocument_commenters: (a: number) => [number, number, number, number];
 export const wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
 export const wasmcrdtdocument_declarePage: (a: number, b: number, c: number) => [number, number];
 export const wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -87,6 +88,7 @@ export const wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: 
 export const wasmcrdtdocument_projectPropertiesByName: (a: number) => [number, number, number, number];
 export const wasmcrdtdocument_propertiesById: (a: number) => [number, number, number, number];
 export const wasmcrdtdocument_readsPropertiesById: (a: number) => number;
+export const wasmcrdtdocument_reconcileCommenters: (a: number) => [number, number, number, number];
 export const wasmcrdtdocument_reconcileMentions: (a: number) => [number, number, number, number];
 export const wasmcrdtdocument_recordAutomationTrace: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const wasmcrdtdocument_references: (a: number) => [number, number, number, number];
@@ -106,6 +108,7 @@ export const wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: num
 export const wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const wasmcrdtdocument_setBlocksFields: (a: number, b: number, c: number) => [number, number, number, number];
+export const wasmcrdtdocument_setCommenter: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number) => [number, number, number, number];
