@@ -354,4 +354,82 @@ describe('PageToc on the page editor', () => {
     const menuZ = Number.parseInt(getComputedStyle(menu).zIndex, 10)
     expect(tocZ).toBeLessThan(menuZ)
   })
+
+  // FR-SECTION-150: floating-pane glass themes render the desktop TOC as a card matching the sidebar.
+  it('renders the desktop TOC as a floating glass card matching the sidebar under floating-pane tokens', async () => {
+    await browserPage.viewport(1280, 800)
+    const shell = document.createElement('div')
+    shell.className = 'app-shell toc-open'
+    shell.style.setProperty('--shell-padding', '12px')
+    shell.style.setProperty('--shell-gap', '12px')
+    shell.style.setProperty('--shell-pane-radius', '20px')
+    shell.style.setProperty('--sidebar-radius', '20px')
+    shell.style.setProperty('--sidebar-border', 'rgba(255, 255, 255, 0.13)')
+    shell.style.setProperty('--sidebar-shadow', '0 14px 36px rgba(0, 0, 0, 0.42)')
+    shell.innerHTML = `
+      <aside class="sidebar"><p>Pages</p></aside>
+      <div class="main-backdrop" aria-hidden="true"></div>
+      <header class="topbar"><div class="topbar-left">Workspace</div></header>
+      <main class="main"><article class="page"><h1 id="h1">Intro</h1><h2 id="h2">Details</h2></article></main>`
+    document.body.append(shell)
+
+    const sidebar = shell.querySelector<HTMLElement>('.sidebar')
+    const main = shell.querySelector<HTMLElement>('.main')
+    const article = shell.querySelector<HTMLElement>('article.page')
+    if (!sidebar || !main || !article) throw new Error('shell elements missing')
+
+    render(
+      PageSectionsHarness,
+      {
+        sections: [headingBlock, textBlock, plainBlock],
+        newSectionAfterKey: null,
+      },
+      { baseElement: article },
+    )
+    await waitFor(() =>
+      expect(article.querySelector('[data-flow-editor] h3')).toHaveTextContent(
+        'Risks',
+      ),
+    )
+
+    const onstatechange = vi.fn()
+    const { unmount } = render(
+      PageToc,
+      {
+        pageId: '0190a000-0000-7000-8000-000000000499',
+        onopen: vi.fn(),
+        onstatechange,
+      },
+      { baseElement: main },
+    )
+
+    try {
+      await waitFor(() =>
+        expect(onstatechange).toHaveBeenCalledWith({
+          open: false,
+          available: true,
+        }),
+      )
+      await openContents()
+
+      const toc = shell.querySelector<HTMLElement>('.page-toc')
+      const panel = shell.querySelector<HTMLElement>('.page-toc-panel')
+      if (!toc || !panel) throw new Error('missing TOC card')
+
+      await waitFor(() => {
+        const sidebarRect = sidebar.getBoundingClientRect()
+        const mainRect = main.getBoundingClientRect()
+        const panelRect = panel.getBoundingClientRect()
+        expect(panelRect.top).toBeCloseTo(sidebarRect.top, 0)
+        expect(panelRect.bottom).toBeCloseTo(sidebarRect.bottom, 0)
+        expect(panelRect.right).toBeCloseTo(window.innerWidth - 12, 0)
+        expect(panelRect.left - mainRect.right).toBeCloseTo(12, 0)
+        expect(getComputedStyle(panel).borderRadius).toBe('20px')
+        expect(getComputedStyle(panel).boxShadow).not.toBe('none')
+      })
+    } finally {
+      unmount()
+      shell.remove()
+    }
+  })
 })

@@ -476,9 +476,11 @@
     viewports.set(sectionId, next)
   }
 
-  /** FR-CANVAS-066: the viewer moves the view, and stops following. */
+  /** FR-CANVAS-066, FR-CANVAS-248: the viewer moves the view, stops following, and closes floating menus. */
   function moveView(next: Viewport): void {
     following = null
+    menu = null
+    nextPanelCollapsed = true
     setViewport(next)
   }
 
@@ -844,6 +846,7 @@
       entered = next
     },
     panBy,
+    fitToContent,
     getTool: () => tool,
     setTool: (next) => {
       tool = next
@@ -1148,31 +1151,92 @@
     if (!menu) return
     const bounds = surface?.getBoundingClientRect()
     const width = bounds?.width ?? 0
-    const panelWidth = Math.min(248, Math.max(180, width - 16))
+    const height = bounds?.height ?? 0
+    const panelWidth = Math.min(248, Math.max(180, window.innerWidth - 16))
     const minTop = toolbarClearTop()
     let x = Math.max(8, Math.min(menu.x, Math.max(8, width - panelWidth - 8)))
     let y = Math.max(minTop, menu.y)
-    if (width > 0 && selectionBounds) {
-      const selLeft = selectionBounds.x * viewport.zoom + viewport.x
-      const selRight =
-        (selectionBounds.x + selectionBounds.width) * viewport.zoom + viewport.x
-      const selTop = selectionBounds.y * viewport.zoom + viewport.y
+    let yBottom: number | undefined
+    if (bounds && width > 0 && height > 0 && selectionBounds) {
       const gap = 16
+      let selLeft = selectionBounds.x * viewport.zoom + viewport.x
+      let selRight =
+        (selectionBounds.x + selectionBounds.width) * viewport.zoom + viewport.x
+      let selTop = selectionBounds.y * viewport.zoom + viewport.y
+      let selBottom =
+        (selectionBounds.y + selectionBounds.height) * viewport.zoom +
+        viewport.y
+
+      // FR-CANVAS-248: gently pan the canvas viewport if needed so both the
+      // selected object and its side-by-side properties popup are visible.
+      let panX = 0
+      const margin = 16
+      if (selLeft < margin) {
+        panX = margin - selLeft
+      } else if (selRight > width - margin) {
+        panX = width - margin - selRight
+      }
+      const nextRightScreen = bounds.left + selRight + panX
+      const nextLeftScreen = bounds.left + selLeft + panX
+      const roomRight = window.innerWidth - 8 - (nextRightScreen + gap)
+      const roomLeft = nextLeftScreen - gap - 8
+      if (roomRight < panelWidth && roomLeft < panelWidth) {
+        const neededLeftShift = panelWidth - roomRight
+        const maxSafeShift = Math.max(0, selLeft + panX - margin)
+        if (neededLeftShift <= maxSafeShift) {
+          panX -= neededLeftShift
+        } else {
+          const neededRightShift = panelWidth - roomLeft
+          const maxRightShift = Math.max(0, width - margin - (selRight + panX))
+          if (neededRightShift <= maxRightShift) {
+            panX += neededRightShift
+          }
+        }
+      }
+
+      let panY = 0
+      if (selTop < minTop) {
+        panY = minTop - selTop
+      } else if (selBottom > height - 24) {
+        panY = Math.max(minTop - selTop, height - 24 - selBottom)
+      }
+
+      if (Math.abs(panX) > 2 || Math.abs(panY) > 2) {
+        setViewport({
+          ...viewport,
+          x: Math.round(viewport.x + panX),
+          y: Math.round(viewport.y + panY),
+        })
+        selLeft = selectionBounds.x * viewport.zoom + viewport.x
+        selRight =
+          (selectionBounds.x + selectionBounds.width) * viewport.zoom +
+          viewport.x
+        selTop = selectionBounds.y * viewport.zoom + viewport.y
+        selBottom =
+          (selectionBounds.y + selectionBounds.height) * viewport.zoom +
+          viewport.y
+      }
+
       const rightX = selRight + gap
       const leftX = selLeft - gap - panelWidth
-      const fitsRight = rightX + panelWidth <= width - 8
-      const fitsLeft = leftX >= 8
+      const fitsRight =
+        bounds.left + rightX + panelWidth <= window.innerWidth - 8
+      const fitsLeft = bounds.left + leftX >= 8
       const centerOnLeft = (selLeft + selRight) / 2 < width / 2
       if (fitsRight && (centerOnLeft || !fitsLeft)) {
         x = rightX
       } else if (fitsLeft) {
         x = leftX
       } else {
-        const rightRoom = width - 8 - selRight
-        const leftRoom = selLeft - 8
-        x = rightRoom >= leftRoom ? Math.max(8, width - panelWidth - 8) : 8
+        const rightRoom = window.innerWidth - 8 - (bounds.left + selRight)
+        const leftRoom = bounds.left + selLeft - 8
+        x =
+          rightRoom >= leftRoom
+            ? Math.round(window.innerWidth - 8 - panelWidth - bounds.left)
+            : Math.round(8 - bounds.left)
       }
-      y = Math.max(minTop, Math.min(Math.max(minTop, selTop), menu.y))
+      y = Math.max(minTop, selTop)
+      yBottom = Math.max(y, selBottom)
     }
     const allText =
       selected.length > 0 && selected.every((object) => object.shape === 'text')
@@ -1182,6 +1246,7 @@
       view: 'properties',
       x: Math.round(x),
       y: Math.round(y),
+      ...(yBottom !== undefined ? { yBottom: Math.round(yBottom) } : {}),
     }
     void tick().then(() => {
       if (!destroyed && menuOpen) popoverRef?.focusPanel()
@@ -1394,6 +1459,29 @@
   function resetZoom(): void {
     entered = true
     moveView(zoomAt(viewport, gestures.viewCenter(), 1))
+  }
+
+  /** FR-CANVAS-249: frame all visible canvas objects inside the viewport (button or F). */
+  function fitToContent(): void {
+    entered = true
+    const bounds = boundsForReveal(shown)
+    if (!bounds) {
+      moveView({ x: 0, y: 0, zoom: 1 })
+      return
+    }
+    const toolbar = root?.querySelector<HTMLElement>('.canvas-toolbar')
+    const covered = toolbar ? toolbar.offsetTop + toolbar.offsetHeight : 0
+    const bottomControls = root?.querySelector<HTMLElement>(
+      '.canvas-bottom-controls',
+    )
+    const bottomClearance = bottomControls
+      ? Math.min(viewSize.height * 0.35, bottomControls.offsetHeight + 18)
+      : 0
+    const usable = {
+      width: viewSize.width,
+      height: Math.max(120, viewSize.height - bottomClearance),
+    }
+    moveView(revealViewport({ x: 0, y: 0, zoom: 1 }, bounds, usable, 32, covered))
   }
 
   async function toggleExpanded(): Promise<void> {
@@ -1760,13 +1848,39 @@
           onclick={refocus}
         />
       {/if}
-      <ZoomControl
-        class="canvas-zoom"
-        zoom={viewport.zoom}
-        onzoomstep={zoomBy}
-        onresetzoom={resetZoom}
-        onclick={refocus}
-      />
+      <div class="canvas-controls-island">
+        <ZoomControl
+          variant="inline"
+          class="canvas-zoom"
+          zoom={viewport.zoom}
+          onzoomstep={zoomBy}
+          onresetzoom={resetZoom}
+          onclick={refocus}
+        />
+        <div class="canvas-fit-reveal">
+          <div class="canvas-fit-reveal-inner">
+            <span
+              class="canvas-controls-separator"
+              aria-hidden="true"
+            ></span>
+            <button
+              type="button"
+              class="canvas-fit-btn has-key"
+              aria-label="Fit canvas to view"
+              aria-keyshortcuts="f"
+              title="Fit to view (F)"
+              onclick={(event) => {
+                fitToContent()
+                refocus(event)
+              }}
+            >
+              <Icon name="fit" size={15} />
+              <span class="canvas-fit-label">Fit</span>
+              <span class="canvas-fit-key" aria-hidden="true">F</span>
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
 
     {#if canWrite && !expanded}

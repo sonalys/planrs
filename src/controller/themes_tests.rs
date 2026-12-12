@@ -886,7 +886,36 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
         .await;
     assert_eq!(rejected_custom.status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let safe_custom = sample_manifest("1.0.0", None, true);
+    // FR-THEME-034, NFR-THEME-001: --map-* basemap and palette tokens are accepted;
+    // disallowed --map-style URLs/values return 422.
+    let mut bad_map_custom = sample_manifest("1.0.0", None, true);
+    bad_map_custom
+        .variants
+        .light
+        .as_mut()
+        .unwrap()
+        .tokens
+        .insert(
+            "--map-style".to_owned(),
+            "https://evil.test/style.json".to_owned(),
+        );
+    let rejected_map = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "custom",
+                "custom_theme": bad_map_custom,
+            })),
+        )
+        .await;
+    assert_eq!(rejected_map.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let mut safe_custom = sample_manifest("1.0.0", None, true);
+    let light_tokens = &mut safe_custom.variants.light.as_mut().unwrap().tokens;
+    light_tokens.insert("--map-style".to_owned(), "positron".to_owned());
+    light_tokens.insert("--map-bg".to_owned(), "#f3f2ed".to_owned());
+    light_tokens.insert("--map-road".to_owned(), "#78756d".to_owned());
     let saved_custom = ws
         .member(
             Method::PATCH,
@@ -902,5 +931,9 @@ async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
     assert_eq!(
         saved_custom.json()["custom_theme"]["id"],
         "planrs-test.frost"
+    );
+    assert_eq!(
+        saved_custom.json()["custom_theme"]["variants"]["light"]["tokens"]["--map-style"],
+        "positron"
     );
 }

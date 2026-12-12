@@ -159,6 +159,15 @@
     },
   ]
 
+  const MAP_STYLE_PRESETS: SelectOption[] = [
+    { value: 'auto', label: 'Auto (Default Light / Dark)' },
+    { value: 'bright', label: 'Bright (Classic light)' },
+    { value: 'positron', label: 'Positron (Minimal light)' },
+    { value: 'liberty', label: 'Liberty (Detailed light)' },
+    { value: 'dark', label: 'Dark (Neutral charcoal)' },
+    { value: 'fiord', label: 'Fiord (Nordic slate dark)' },
+  ]
+
   const draftProblems = $derived(draft ? validateThemeManifest(draft) : [])
   const draftContrast = $derived(draft ? auditThemeContrast(draft) : null)
 
@@ -237,6 +246,22 @@
     }
     if (token === '--bg') {
       tokens['--shell-bg'] = value
+    }
+    draft = next
+    dirty = true
+    saveError = ''
+    jsonDraft = JSON.stringify(next, null, 2)
+    syncPreview(next, editScheme)
+  }
+
+  function setMapStylePreset(value: string): void {
+    if (!draft) return
+    const next = cloneDraft(draft)
+    const tokens = ensureVariantTokens(next, editScheme)
+    if (value === 'auto') {
+      delete tokens['--map-style']
+    } else {
+      tokens['--map-style'] = value
     }
     draft = next
     dirty = true
@@ -661,6 +686,15 @@
                 )}
                 ariaLabel="Interface font"
                 onchange={(next) => setToken('--sans', next)}
+              />
+            </label>
+            <label class="studio-field">
+              <span class="small muted">Map basemap</span>
+              <Select
+                value={tokenValue('--map-style') || 'auto'}
+                options={MAP_STYLE_PRESETS}
+                ariaLabel="Map basemap"
+                onchange={setMapStylePreset}
               />
             </label>
           </div>

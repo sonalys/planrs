@@ -197,7 +197,6 @@
         data-touch-drag="immediate"
         data-mouse-drag-fallback
         data-checklist-handle={item.targetId}
-        title="Drag to reorder (Alt+↑/↓)"
         aria-label="Reorder checklist item"
       >
         <Icon name="grip" />

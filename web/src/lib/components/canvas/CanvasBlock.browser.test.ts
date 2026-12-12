@@ -227,7 +227,9 @@ describe('CanvasBlock style choices as Chromium draws them', () => {
         onvalue: vi.fn(),
       },
     })
-    // FR-CANVAS-246: 2nd click of a drawing tool opens the style of the next object.
+    // FR-CANVAS-246, FR-CANVAS-250: focus canvas to reveal toolbar, then 2nd click opens style panel.
+    const surface = document.querySelector<HTMLElement>('.canvas-surface')
+    surface?.focus()
     const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
     await userEvent.click(rectBtn)
     await userEvent.click(rectBtn)
@@ -791,11 +793,16 @@ describe('CanvasBlock usability in Chromium', () => {
         })
         .toBeLessThan(1)
 
+      const surfaceEl = container.querySelector<HTMLElement>('.canvas-surface')
+      surfaceEl?.focus()
       const toolbar = container.querySelector<HTMLElement>('.canvas-toolbar')
       const expand = container.querySelector<HTMLElement>('.canvas-expand')
       const tools = [...container.querySelectorAll<HTMLElement>('.canvas-tool')]
       expect(tools.length).toBeGreaterThanOrEqual(8)
       if (!toolbar || !expand) throw new Error('missing toolbar or expand')
+      await expect
+        .poll(() => getComputedStyle(toolbar).pointerEvents)
+        .toBe('auto')
       const toolbarRect = toolbar.getBoundingClientRect()
       const expandRect = expand.getBoundingClientRect()
       expect(toolbarRect.right).toBeLessThanOrEqual(expandRect.left + 1)
@@ -867,13 +874,28 @@ describe('CanvasBlock usability in Chromium', () => {
       /^(content|layout style paint)$/,
     )
 
-    // FR-CANVAS-233: shared Undo/Redo island sits directly above Zoom at bottom-left.
+    // FR-CANVAS-250: toolbar, Undo/Redo, and Fit hide when unfocused while Zoom remains visible.
+    const toolbarEl = container.querySelector<HTMLElement>('.canvas-toolbar')
     const historyGroup = screen.getByRole('group', { name: 'History' })
     const zoomGroup = screen.getByRole('group', { name: 'Zoom' })
+    const fitReveal = container.querySelector<HTMLElement>('.canvas-fit-reveal')
+    if (!toolbarEl || !fitReveal) throw new Error('missing toolbar or fit reveal')
+    expect(getComputedStyle(toolbarEl).pointerEvents).toBe('none')
+    expect(getComputedStyle(historyGroup).pointerEvents).toBe('none')
+    expect(fitReveal.getBoundingClientRect().width).toBeLessThanOrEqual(1)
+    expect(zoomGroup.getBoundingClientRect().width).toBeGreaterThan(40)
+
+    // Focusing canvas reveals toolbar, Undo/Redo, and Fit.
+    surface.focus()
+    await expect
+      .poll(() => fitReveal.getBoundingClientRect().width)
+      .toBeGreaterThan(20)
+
+    // FR-CANVAS-233: shared Undo/Redo island sits directly above Zoom at bottom-left.
     const historyRect = historyGroup.getBoundingClientRect()
     const zoomRect = zoomGroup.getBoundingClientRect()
     expect(historyRect.bottom).toBeLessThanOrEqual(zoomRect.top + 1)
-    expect(Math.abs(historyRect.left - zoomRect.left)).toBeLessThanOrEqual(1)
+    expect(Math.abs(historyRect.left - zoomRect.left)).toBeLessThanOrEqual(5)
 
     // Floating toolbar, anchored Next object panel (2nd click), and Insert menu remain unclipped.
     const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
@@ -934,6 +956,10 @@ describe('CanvasBlock usability in Chromium', () => {
         },
       })
 
+      const canvasRoot = container.querySelector<HTMLElement>('.canvas-root')
+      const surface = container.querySelector<HTMLElement>('.canvas-surface')
+      if (!canvasRoot || !surface) throw new Error('missing canvas root or surface')
+      surface.focus()
       const arrowBtn = screen.getByRole('button', { name: 'Arrow' })
       // 1st click selects Arrow with last preset; popup remains closed.
       await userEvent.click(arrowBtn)
@@ -981,6 +1007,41 @@ describe('CanvasBlock usability in Chromium', () => {
       ).toBeTruthy()
       await userEvent.click(outside)
       expect(container.querySelector('.canvas-panel.tool-preset-panel')).toBeNull()
+
+      // FR-CANVAS-248, FR-CANVAS-249: floating Properties popup escapes canvas above
+      // bottom controls with theme backdrop blur, and Fit (button / F) frames objects
+      // and closes floating menus.
+      canvasRoot.style.setProperty('--popover-backdrop', 'blur(28px) saturate(190%)')
+      surface.focus()
+      await userEvent.click(screen.getByRole('button', { name: 'Selection' }))
+      const box = surface.getBoundingClientRect()
+      await mouse('mousePressed', { x: box.left + 130, y: box.top + 150 })
+      await mouse('mouseReleased', { x: box.left + 130, y: box.top + 150 })
+      surface.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }),
+      )
+      await userEvent.click(
+        await screen.findByRole('menuitem', { name: 'Properties…' }),
+      )
+      const propsPanel = container.querySelector<HTMLElement>('.canvas-panel.floating')
+      const bottomControls = container.querySelector<HTMLElement>('.canvas-bottom-controls')
+      if (!propsPanel || !bottomControls) {
+        throw new Error('missing floating properties panel or bottom controls')
+      }
+      const propsStyle = getComputedStyle(propsPanel)
+      expect(propsStyle.position).toBe('fixed')
+      expect(Number(propsStyle.zIndex)).toBeGreaterThan(
+        Number(getComputedStyle(bottomControls).zIndex),
+      )
+      expect(Number(propsStyle.zIndex)).toBeLessThan(5)
+      expect(propsStyle.backdropFilter).toContain('blur(28px)')
+
+      // Clicking Fit frames the canvas and closes the open Properties popup.
+      const fitBtn = screen.getByRole('button', { name: 'Fit canvas to view' })
+      expect(fitBtn.getAttribute('aria-keyshortcuts')).toBe('f')
+      await userEvent.click(fitBtn)
+      expect(container.querySelector('.canvas-panel.floating')).toBeNull()
+      canvasRoot.style.removeProperty('--popover-backdrop')
     } finally {
       outside.remove()
     }

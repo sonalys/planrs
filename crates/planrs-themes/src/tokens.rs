@@ -13,6 +13,9 @@ const MAX_TOKEN_VALUE_BYTES: usize = 1024;
 /// Longest allowed `backdrop-filter` blur radius in CSS pixels.
 const MAX_BLUR_PX: f64 = 48.0;
 
+/// Allowlisted built-in `OpenFreeMap` vector styles (`FR-THEME-034`, `NFR-THEME-001`).
+pub const ALLOWED_MAP_STYLES: &[&str] = &["bright", "liberty", "positron", "dark", "fiord"];
+
 /// Value grammar enforced for each allowlisted CSS custom property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -23,6 +26,7 @@ pub enum TokenKind {
     Backdrop,
     FontStack,
     DataUriImage,
+    MapStyle,
 }
 
 /// One allowlisted CSS custom property in `planrs:theme@1`.
@@ -166,6 +170,14 @@ pub const ALLOWED_TOKENS: &[TokenSpec] = &[
     spec("--canvas-chip", TokenKind::Color, true),
     spec("--canvas-grid-line", TokenKind::Color, true),
     spec("--canvas-island-shadow", TokenKind::Shadow, true),
+    // Optional interactive map basemap & vector palette overrides (FR-THEME-034)
+    spec("--map-style", TokenKind::MapStyle, true),
+    spec("--map-bg", TokenKind::Color, true),
+    spec("--map-water", TokenKind::Color, true),
+    spec("--map-park", TokenKind::Color, true),
+    spec("--map-building", TokenKind::Color, true),
+    spec("--map-road", TokenKind::Color, true),
+    spec("--map-label", TokenKind::Color, true),
     // Optional automation flow chrome overrides
     spec("--flow-canvas-bg", TokenKind::Paint, false),
     spec("--flow-grid-dot", TokenKind::Color, false),
@@ -229,6 +241,16 @@ pub fn validate_token_value(name: &str, raw_value: &str) -> Result<(), String> {
                 Ok(())
             } else {
                 validate_wallpaper_data_uri(value)
+            }
+        }
+        TokenKind::MapStyle => {
+            if ALLOWED_MAP_STYLES.contains(&value) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "`{name}` must be one of: {}.",
+                    ALLOWED_MAP_STYLES.join(", ")
+                ))
             }
         }
     }
@@ -385,6 +407,7 @@ fn validate_kind_inner(value: &str, kind: TokenKind, depth: usize) -> Result<(),
         TokenKind::Backdrop => validate_backdrop(value),
         TokenKind::FontStack => validate_font_stack_inner(value, depth),
         TokenKind::DataUriImage => Err("data-URI images cannot use `var()` fallbacks.".to_owned()),
+        TokenKind::MapStyle => Err("map styles cannot use `var()` fallbacks.".to_owned()),
     }
 }
 

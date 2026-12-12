@@ -2,6 +2,10 @@ import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
 import { mapObjectId, type SectionId } from '@/lib/models/ids'
+import {
+  clearThemePreview,
+  setThemePreview,
+} from '@/lib/app/core/theme.svelte'
 import type { MapLinkObject, MapObject, MapPinObject } from '@/lib/models/map/map'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
@@ -32,6 +36,8 @@ interface MockBrowserMap {
   unproject: ReturnType<typeof vi.fn>
   getCenter: ReturnType<typeof vi.fn>
   getZoom: ReturnType<typeof vi.fn>
+  setStyle: ReturnType<typeof vi.fn>
+  setPaintProperty: ReturnType<typeof vi.fn>
   __emit: (event: string, payload?: unknown) => void
 }
 
@@ -101,7 +107,23 @@ vi.mock('maplibre-gl', () => {
     })
     setStyle = vi.fn(() => this)
     setProjection = vi.fn(() => this)
-    getStyle = vi.fn(() => ({ layers: [] }))
+    getStyle = vi.fn(() => ({
+      layers: [
+        {
+          id: 'background',
+          type: 'background',
+          paint: { 'background-color': '#eee' },
+        },
+        {
+          id: 'water',
+          type: 'fill',
+          'source-layer': 'water',
+          paint: { 'fill-color': '#aad' },
+        },
+      ],
+    }))
+    getPaintProperty = vi.fn(() => undefined)
+    setPaintProperty = vi.fn()
     setLayoutProperty = vi.fn()
     panBy = vi.fn(() => this)
     resize = vi.fn(() => this)
@@ -546,10 +568,192 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       await userEvent.click(resetZoomBtn)
       expect(resetZoomBtn.textContent?.trim()).toBe('100%')
 
-      // Fit all pins button triggers fitBounds again.
+      // Fit all pins button sits right of ZoomControl with matching height and the shared fit icon (FR-MAP-017).
+      const zoomControl = must(
+        container.querySelector<HTMLElement>('.map-card-zoom'),
+        'zoom control',
+      )
+      const zoomRect = zoomControl.getBoundingClientRect()
+      const fitRect = fitBtn.getBoundingClientRect()
+      expect(fitRect.left).toBeGreaterThanOrEqual(zoomRect.right)
+      expect(
+        Math.abs(
+          (fitRect.top + fitRect.bottom) / 2 -
+            (zoomRect.top + zoomRect.bottom) / 2,
+        ),
+      ).toBeLessThanOrEqual(1)
+      expect(fitBtn.querySelector('svg path')?.getAttribute('d')).toBe(
+        'M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10',
+      )
+      expect(fitBtn.querySelector('.map-recenter-key')?.textContent).toBe('F')
+      expect(fitBtn.getAttribute('aria-keyshortcuts')).toBe('f')
+
+      // Fit all pins button triggers fitBounds again and enters the map card.
       mapInstance.fitBounds.mockClear()
       await userEvent.click(fitBtn)
       expect(mapInstance.fitBounds).toHaveBeenCalled()
+
+      // Pressing F while entered also fits all pins (FR-MAP-017).
+      mapInstance.fitBounds.mockClear()
+      await userEvent.keyboard('f')
+      expect(mapInstance.fitBounds).toHaveBeenCalled()
+
+      // Unified SVG teardrop pin carries continuous --page border and teardrop selection ring (FR-MAP-028).
+      const pinShape = must(
+        container.querySelector<SVGSVGElement>('.map-pin-shape'),
+        'unified teardrop pin svg',
+      )
+      expect(pinShape.querySelector('.map-pin-border')).not.toBeNull()
+      expect(pinShape.querySelector('.map-pin-selection-ring')).not.toBeNull()
+      expect(pinShape.querySelector('.map-pin-fill')).not.toBeNull()
+
+      // Entered focus ring and viewport follow themed --radius-lg concentrically across all four corners (FR-MAP-018).
+      card.style.setProperty('--radius-lg', '18px')
+      expect(getComputedStyle(viewport).borderRadius).toBe('17px')
+      expect(getComputedStyle(card, '::after').borderRadius).toBe('17px')
+      card.style.removeProperty('--radius-lg')
+
+      // Reactive basemap theme switching via --map-style token (FR-MAP-012, FR-MAP-040).
+      mapInstance.setStyle.mockClear()
+      card.style.setProperty('--map-style', 'liberty')
+      await waitFor(() => {
+        expect(mapInstance.setStyle).toHaveBeenCalledWith(
+          'https://tiles.openfreemap.org/styles/liberty',
+        )
+      })
+      card.style.removeProperty('--map-style')
+      await waitFor(() => {
+        expect(mapInstance.setStyle).toHaveBeenCalledWith(
+          'https://tiles.openfreemap.org/styles/positron',
+        )
+      })
+
+      // Live adoptedStyleSheets theme & option palette updates react without remounting (FR-MAP-040).
+      mapInstance.setPaintProperty.mockClear()
+      setThemePreview(
+        {
+          schema: 'planrs:theme@1',
+          id: 'test.live-map-palette',
+          name: 'Live Map Palette',
+          version: '1.0.0',
+          schemes: 'both',
+          variants: {
+            light: {
+              tokens: {
+                '--map-style': 'positron',
+                '--map-bg': '#edf3fc',
+                '--map-water': '#94d5f4',
+              },
+            },
+            dark: {
+              tokens: {
+                '--map-style': 'dark',
+                '--map-bg': '#101726',
+                '--map-water': '#15325e',
+              },
+            },
+          },
+          options: [
+            {
+              key: 'palette',
+              label: 'Palette',
+              kind: 'choice',
+              default: 'aurora',
+              choices: [
+                { value: 'aurora', label: 'Aurora' },
+                {
+                  value: 'sunset',
+                  label: 'Sunset',
+                  light_tokens: { '--map-bg': '#fbf2ee', '--map-water': '#dfc3e3' },
+                },
+              ],
+            },
+          ],
+        },
+        { palette: 'aurora' },
+      )
+      await waitFor(() => {
+        expect(mapInstance.setPaintProperty).toHaveBeenCalledWith(
+          'background',
+          'background-color',
+          '#edf3fc',
+        )
+        expect(mapInstance.setPaintProperty).toHaveBeenCalledWith(
+          'water',
+          'fill-color',
+          '#94d5f4',
+        )
+      })
+
+      mapInstance.setPaintProperty.mockClear()
+      setThemePreview(
+        {
+          schema: 'planrs:theme@1',
+          id: 'test.live-map-palette',
+          name: 'Live Map Palette',
+          version: '1.0.0',
+          schemes: 'both',
+          variants: {
+            light: {
+              tokens: {
+                '--map-style': 'positron',
+                '--map-bg': '#edf3fc',
+                '--map-water': '#94d5f4',
+              },
+            },
+          },
+          options: [
+            {
+              key: 'palette',
+              label: 'Palette',
+              kind: 'choice',
+              default: 'aurora',
+              choices: [
+                { value: 'aurora', label: 'Aurora' },
+                {
+                  value: 'sunset',
+                  label: 'Sunset',
+                  light_tokens: { '--map-bg': '#fbf2ee', '--map-water': '#dfc3e3' },
+                },
+              ],
+            },
+          ],
+        },
+        { palette: 'sunset' },
+      )
+      await waitFor(() => {
+        expect(mapInstance.setPaintProperty).toHaveBeenCalledWith(
+          'background',
+          'background-color',
+          '#fbf2ee',
+        )
+        expect(mapInstance.setPaintProperty).toHaveBeenCalledWith(
+          'water',
+          'fill-color',
+          '#dfc3e3',
+        )
+      })
+      clearThemePreview()
+
+      // Forced Colors Mode pairs .map-pin-glyph with .map-pin-shape (FR-MAP-028).
+      if (/Chrome|Chromium/i.test(navigator.userAgent)) {
+        const session = cdp() as unknown as {
+          send: (method: string, params: object) => Promise<unknown>
+        }
+        try {
+          await session.send('Emulation.setEmulatedMedia', {
+            features: [{ name: 'forced-colors', value: 'active' }],
+          })
+          const pinGlyph = card.querySelector<HTMLElement>('.map-pin-glyph')
+          expect(pinGlyph).not.toBeNull()
+          expect(getComputedStyle(pinShape).forcedColorAdjust).toBe('none')
+          expect(getComputedStyle(pinGlyph!).forcedColorAdjust).toBe('none')
+        } finally {
+          await session.send('Emulation.setEmulatedMedia', {
+            features: [{ name: 'forced-colors', value: 'none' }],
+          })
+        }
+      }
 
       // Expand fills the entire Chromium viewport and calls map.resize().
       mapInstance.resize.mockClear()
@@ -687,6 +891,40 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         },
       })
       await waitFor(() => expect(mockMaps).toHaveLength(1))
+      const mapCard = must(
+        container.querySelector<HTMLElement>('.map-card'),
+        'map card',
+      )
+      const mapSurface = must(
+        container.querySelector<HTMLElement>('.map-surface'),
+        'map surface',
+      )
+      const toolbar = must(
+        container.querySelector<HTMLElement>('.map-toolbar'),
+        'map toolbar',
+      )
+      const fitReveal = must(
+        container.querySelector<HTMLElement>('.map-fit-reveal'),
+        'map fit reveal',
+      )
+      const zoomIsland = must(
+        container.querySelector<HTMLElement>('.map-card-zoom'),
+        'map zoom control',
+      )
+
+      // FR-MAP-039: toolbar and Fit stay hidden until focus while Zoom remains visible.
+      expect(getComputedStyle(toolbar).opacity).toBe('0')
+      expect(getComputedStyle(toolbar).pointerEvents).toBe('none')
+      expect(getComputedStyle(fitReveal).opacity).toBe('0')
+      expect(fitReveal.getBoundingClientRect().width).toBeLessThanOrEqual(1)
+      expect(zoomIsland.getBoundingClientRect().width).toBeGreaterThan(40)
+
+      // Focusing the map reveals toolbar and Fit.
+      mapSurface.focus()
+      await waitFor(() => {
+        expect(getComputedStyle(toolbar).pointerEvents).toBe('auto')
+        expect(fitReveal.getBoundingClientRect().width).toBeGreaterThan(20)
+      })
 
       const pinBtn = must(
         container.querySelector<HTMLButtonElement>('[data-map-tool="pin"]'),
@@ -750,7 +988,10 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
       await userEvent.click(outside)
       expect(container.querySelector('.map-panel.tool-preset-panel')).toBeNull()
 
-      // Open pin inspector and confirm outside click dismisses it too.
+      // FR-MAP-038: open anchored pin inspector, verify fixed z-index > entered focus border,
+      // frosted glass backdrop-filter, and dismissal when user moves the viewport.
+      mapCard.style.setProperty('--popover-backdrop', 'blur(28px) saturate(190%)')
+      mapSurface.focus()
       const selectBtn = must(
         container.querySelector<HTMLButtonElement>('[data-map-tool="select"]'),
         'select tool button',
@@ -763,9 +1004,29 @@ describe('MapBlock browser behavior (FR-MAP-017–FR-MAP-032)', () => {
         'amsterdam pin marker',
       )
       await userEvent.click(pinMarker)
-      expect(container.querySelector('.map-panel')).not.toBeNull()
+      const selectionPanel = must(
+        container.querySelector<HTMLElement>('.map-panel.selection-panel'),
+        'pin selection inspector panel',
+      )
+      const selStyle = getComputedStyle(selectionPanel)
+      const focusAfterZ = Number(getComputedStyle(mapCard, '::after').zIndex)
+      expect(selStyle.position).toBe('fixed')
+      expect(Number(selStyle.zIndex)).toBeGreaterThan(focusAfterZ)
+      expect(Number(selStyle.zIndex)).toBeLessThan(5)
+      expect(selStyle.backdropFilter).toContain('blur(28px)')
+
+      // Manual viewport drag closes the open pin inspector (FR-MAP-038).
+      mockMaps[0]?.__emit('dragstart')
+      await waitFor(() => {
+        expect(container.querySelector('.map-panel.selection-panel')).toBeNull()
+      })
+
+      // Reopen and verify outside click also dismisses it.
+      await userEvent.click(pinMarker)
+      expect(container.querySelector('.map-panel.selection-panel')).not.toBeNull()
       await userEvent.click(outside)
-      expect(container.querySelector('.map-panel')).toBeNull()
+      expect(container.querySelector('.map-panel.selection-panel')).toBeNull()
+      mapCard.style.removeProperty('--popover-backdrop')
     } finally {
       outside.remove()
       markerStyle.remove()

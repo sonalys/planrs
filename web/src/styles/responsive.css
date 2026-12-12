@@ -17,7 +17,8 @@
 
   .app-shell > .main-backdrop,
   .app-shell > .topbar,
-  .app-shell > .main {
+  .app-shell > .main,
+  .app-shell > .main-scrollbar-proxy {
     grid-column: 1;
   }
 
@@ -89,6 +90,12 @@
   .app-shell.sidebar-open .main,
   .main:has(.page-toc.open) {
     overflow: hidden;
+  }
+
+  .app-shell.sidebar-open > .main-scrollbar-proxy,
+  .app-shell:has(.page-toc.open) > .main-scrollbar-proxy {
+    visibility: hidden;
+    pointer-events: none;
   }
 
   /* Keep the scrollbar's room while a drawer holds the page, so the page
@@ -196,5 +203,13 @@
     width: max(100%, 44px);
     height: max(100%, 44px);
     transform: translate(-50%, -50%);
+  }
+}
+
+/* FR-NAV-020: compact touch viewports keep the OS native touch scroll
+   indicator on .main rather than overlaying a desktop proxy strip. */
+@media (max-width: 860px) and (pointer: coarse) {
+  .app-shell > .main-scrollbar-proxy {
+    display: none;
   }
 }

@@ -645,6 +645,8 @@ page history step (`FR-TABLE-105`).
   zero row documents (sharing link-preview thumbnail blobs referenced by URL
   cells on page duplication, `FR-PROP-071`), so editing the copy leaves the
   original unchanged.
+- **FR-TABLE-110** The table row reorder drag handle shall expose its accessible
+  name via `aria-label` without a browser-native `title` hover tooltip.
 
 ## Out of scope
 
@@ -1080,4 +1082,7 @@ page history step (`FR-TABLE-105`).
   - `FR-TABLE-107`: `ignores foreign child blocks without deleting them and tolerates malformed column/row fields` (plus `blockFields.test.ts`);
   - `FR-TABLE-109`: `copies and pastes a whole table as independent plain blocks with remapped IDs and zero row documents` (plus `pageClipboard.test.ts`, `deepClone.test.ts`, `PageSections.paste.browser.test.ts`, `PageSections.structure.browser.test.ts`);
   - `NFR-RELIABILITY-042`: `reads and edits a 100x10 mixed-type table with proportional single-cell updates and atomic column cleanup`;
+  - `FR-TABLE-110`: `PageTableRowActions.svelte` keeps the row drag handle's
+    `aria-label` without a native `title` attribute (verified in
+    `PageTableRowActions.test.ts`).
   - JS↔WASM CRDT parity in `blocksInside.test.ts` and `pageBlocks.test.ts`, plus Chromium browser verification in `TableBlock.browser.test.ts`, `TableColumnEditorPanel.browser.test.ts`, `ViewTableCell.browser.test.ts`, and `focusNavigation.browser.test.ts`.

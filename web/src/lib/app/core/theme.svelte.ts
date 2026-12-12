@@ -137,6 +137,12 @@ function applyThemeColorMeta(color: string | null): void {
 
 let adoptedSheet: CSSStyleSheet | null = null
 
+function notifyThemeChanged(): void {
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('planrs:theme-change'))
+  }
+}
+
 function applyThemeStylesheet(css: string): void {
   if (typeof document === 'undefined') return
   document.getElementById(BOOT_STYLE_ID)?.remove()
@@ -160,6 +166,7 @@ function applyThemeStylesheet(css: string): void {
         document.adoptedStyleSheets = current.filter((s) => s !== adoptedSheet)
       }
       document.getElementById(RUNTIME_STYLE_ID)?.remove()
+      notifyThemeChanged()
       return
     } catch {
       // Fall back to <style> element if adoptedStyleSheets is restricted.
@@ -169,6 +176,7 @@ function applyThemeStylesheet(css: string): void {
   let style = document.getElementById(RUNTIME_STYLE_ID) as HTMLStyleElement | null
   if (!css) {
     style?.remove()
+    notifyThemeChanged()
     return
   }
   if (!style) {
@@ -178,6 +186,7 @@ function applyThemeStylesheet(css: string): void {
     document.head.append(style)
   }
   style.textContent = css
+  notifyThemeChanged()
 }
 
 function stripWallpaperFromManifest(manifest: ThemeManifest): ThemeManifest {

@@ -35,7 +35,6 @@
     data-touch-drag={tableCellsState.tableCellEdit === null ? 'immediate' : undefined}
     data-mouse-drag-fallback
     data-table-row-drag={row.id}
-    title={`Reorder row ${label} (Alt+↑/↓)`}
     aria-label={`Reorder row ${label}`}
     onkeydown={(event) =>
       handleTableRowReorderKeydown(event, context.row.original.id, sectionId)}

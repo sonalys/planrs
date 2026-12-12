@@ -41,6 +41,11 @@
     roundCoordinate,
     wrapLng,
   } from '@/lib/models/map/map'
+  import {
+    applyMapThemeToStyle,
+    type OriginalLayerPaints,
+    readMapThemeFromElement,
+  } from '@/lib/models/map/mapTheme'
   import MapLinkLayer, { type ScreenPoint } from './MapLinkLayer.svelte'
   import MapPropertyPopover, {
     type MapContextMenuState,
@@ -134,8 +139,6 @@
 
   type MapLibreNamespace = typeof import('maplibre-gl')
 
-  const LIGHT_STYLE_URL = 'https://tiles.openfreemap.org/styles/bright'
-  const DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord'
   const SVG_NS = 'http://www.w3.org/2000/svg'
   const WHEEL_LINE_HEIGHT_PX = 32
   const WHEEL_PAGE_HEIGHT_PX = 400
@@ -239,6 +242,9 @@
   }
 
   const uid = $props.id()
+  const pinAnchorName = $derived(
+    `--map-pin-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+  )
   const isOnline = $derived(Boolean(networkOnline))
   const isWritable = $derived(Boolean(canWrite))
 
@@ -291,6 +297,7 @@
   let mapReady = $state(false)
   let webglUnavailable = $state(false)
   let darkTheme = $state(isDarkThemeActive())
+  let themeVersion = $state(0)
   let liveZoom = $state(DEFAULT_MAP_ZOOM)
   let pinPoints = $state<Map<MapObjectId, ScreenPoint>>(new Map())
 
@@ -307,6 +314,8 @@
   let mapInstance: MapLibreMap | null = null
   let mapLibreModuleRef: MapLibreNamespace | null = null
   let appliedStyleUrl: string | null = null
+  let appliedPaletteKey: string | null = null
+  const originalLayerPaints: OriginalLayerPaints = new Map()
   let animatingExpand = false
   let destroyed = false
   let pendingStepZoom: number | null = null
@@ -447,8 +456,18 @@
     })
   }
 
+  // FR-MAP-038: close floating menus, inspectors, and popovers when the user
+  // manually pans, zooms, or refits the map viewport.
+  function closeFloatingMenus(): void {
+    contextMenu = null
+    propertiesOpen = false
+    unplacedMenuOpen = false
+    nextPanelCollapsed = true
+  }
+
   function stepMapZoom(direction: 1 | -1): void {
     entered = true
+    closeFloatingMenus()
     const instance = mapInstance
     if (!instance) return
     userControlledViewport = true
@@ -486,6 +505,7 @@
 
   function resetMapZoom(): void {
     entered = true
+    closeFloatingMenus()
     const instance = mapInstance
     if (!instance) return
     userControlledViewport = true
@@ -521,13 +541,18 @@
     keepFocusInsideCard()
   }
 
-  function handleFitClick(event: MouseEvent): void {
-    event.preventDefault()
-    event.stopPropagation()
+  function fitAllPins(): void {
     entered = true
+    closeFloatingMenus()
     collapseAttributionOnInteraction?.()
     userControlledViewport = false
     fitToChildren(true)
+  }
+
+  function handleFitClick(event: MouseEvent): void {
+    event.preventDefault()
+    event.stopPropagation()
+    fitAllPins()
     keepFocusInsideCard()
   }
 
@@ -635,6 +660,7 @@
     }
 
     event.preventDefault()
+    closeFloatingMenus()
     userControlledViewport = true
     pendingStepZoom = null
     collapseAttributionOnInteraction?.()
@@ -762,6 +788,60 @@
     announce('Click another pin to create a link.')
   }
 
+  // FR-MAP-038: gently pan the map viewport when opening a pin's anchored
+  // inspector if the pin is obscured by map chrome or lacks room beside it in
+  // the viewport for both the pin and inspector to sit cleanly side-by-side.
+  function panPinIntoInspectorView(pin: MapPinObject): void {
+    const instance = mapInstance
+    const card = cardEl
+    if (
+      !instance ||
+      !card ||
+      !pin.coordinates ||
+      typeof instance.project !== 'function' ||
+      typeof instance.panBy !== 'function'
+    ) {
+      return
+    }
+    const cardRect = card.getBoundingClientRect()
+    if (cardRect.width <= 0 || cardRect.height <= 0) return
+    const pt = instance.project([pin.coordinates.lng, pin.coordinates.lat])
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return
+
+    const panelNeed = 260 + 28
+    const topSafe = isWritable ? 76 : 44
+    const bottomSafe = 68
+    const minPinX = 44
+    const maxPinX = Math.max(minPinX, cardRect.width - 44)
+    const minPinY = Math.min(topSafe, cardRect.height / 2)
+    const maxPinY = Math.max(minPinY, cardRect.height - bottomSafe)
+
+    let targetX = Math.max(minPinX, Math.min(maxPinX, pt.x))
+    const pinScreenX = cardRect.left + targetX
+    const rightRoom = window.innerWidth - 8 - pinScreenX
+    const leftRoom = pinScreenX - 8
+    if (rightRoom < panelNeed && leftRoom < panelNeed) {
+      const preferRightX = window.innerWidth - 8 - panelNeed - cardRect.left
+      if (preferRightX >= minPinX && preferRightX <= maxPinX) {
+        targetX = preferRightX
+      } else {
+        const preferLeftX = 8 + panelNeed - cardRect.left
+        if (preferLeftX >= minPinX && preferLeftX <= maxPinX) {
+          targetX = preferLeftX
+        }
+      }
+    }
+
+    const targetY = Math.max(minPinY, Math.min(maxPinY, pt.y))
+    // panBy([dx, dy]) moves the camera center by (dx, dy), shifting points by (-dx, -dy).
+    const dx = Math.round(pt.x - targetX)
+    const dy = Math.round(pt.y - targetY)
+    if (Math.abs(dx) <= 4 && Math.abs(dy) <= 4) return
+    instance.panBy([dx, dy], {
+      duration: prefersReducedMotion() ? 0 : 220,
+    })
+  }
+
   function handlePinClick(pin: MapPinObject, additive: boolean): void {
     if (recentlyDraggedPinId === pin.id) return
     entered = true
@@ -811,6 +891,7 @@
     }
     selectedIds = [pin.id]
     propertiesOpen = true
+    panPinIntoInspectorView(pin)
   }
 
   function handleSelectLink(id: MapObjectId, additive: boolean): void {
@@ -1116,6 +1197,7 @@
             : event.key === 'ArrowDown'
               ? step
               : 0
+        closeFloatingMenus()
         userControlledViewport = true
         instance.panBy([dx, dy], {
           duration: prefersReducedMotion() ? 0 : 120,
@@ -1130,6 +1212,12 @@
       event.stopPropagation()
       selectedIds = objects.map((object) => object.id)
       propertiesOpen = selectedIds.length > 0
+      return
+    }
+    if (!mod && !event.altKey && event.key.toLowerCase() === 'f') {
+      event.preventDefault()
+      event.stopPropagation()
+      fitAllPins()
       return
     }
     if (!isWritable) return
@@ -1452,28 +1540,41 @@
   // FR-MAP-012: watch explicit <meta name="color-scheme"> and OS dark mode.
   $effect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return
-    const syncTheme = (): void => {
+    const card = cardEl
+    darkTheme = isDarkThemeActive()
+    const handleThemeChange = (): void => {
       darkTheme = isDarkThemeActive()
+      themeVersion += 1
     }
-    syncTheme()
     const media =
       typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-color-scheme: dark)')
         : null
-    media?.addEventListener?.('change', syncTheme)
-    const observer =
+    media?.addEventListener?.('change', handleThemeChange)
+    window.addEventListener('planrs:theme-change', handleThemeChange)
+    const headObserver =
       typeof MutationObserver !== 'undefined' && document.head
-        ? new MutationObserver(syncTheme)
+        ? new MutationObserver(handleThemeChange)
         : null
-    observer?.observe(document.head, {
+    headObserver?.observe(document.head, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ['content', 'name'],
     })
+    let cardObserver: MutationObserver | null = null
+    if (card && typeof MutationObserver !== 'undefined') {
+      cardObserver = new MutationObserver(handleThemeChange)
+      cardObserver.observe(card, {
+        attributes: true,
+        attributeFilter: ['style', 'class'],
+      })
+    }
     return () => {
-      media?.removeEventListener?.('change', syncTheme)
-      observer?.disconnect()
+      media?.removeEventListener?.('change', handleThemeChange)
+      window.removeEventListener('planrs:theme-change', handleThemeChange)
+      headObserver?.disconnect()
+      cardObserver?.disconnect()
     }
   })
 
@@ -1694,9 +1795,10 @@
             : initialFit.center
         const initialZoom =
           initialFit.kind === 'bounds' ? DEFAULT_MAP_ZOOM : initialFit.zoom
-        const initialStyle = untrack(() =>
-          darkTheme ? DARK_STYLE_URL : LIGHT_STYLE_URL,
+        const initialTheme = untrack(() =>
+          readMapThemeFromElement(cardEl, darkTheme),
         )
+        const initialStyle = initialTheme.styleUrl
 
         let instance: MapLibreMap
         try {
@@ -1718,15 +1820,24 @@
 
           instance.touchZoomRotate?.disableRotation?.()
 
-          const enforceFlat2D = (): void => {
+          const applyStyleDefaults = (): void => {
+            originalLayerPaints.clear()
+            appliedPaletteKey = null
             instance.setProjection?.({ type: 'mercator' })
             for (const layer of instance.getStyle?.()?.layers ?? []) {
               if (layer.type === 'fill-extrusion') {
                 instance.setLayoutProperty?.(layer.id, 'visibility', 'none')
               }
             }
+            const currentTheme = readMapThemeFromElement(cardEl, darkTheme)
+            applyMapThemeToStyle(
+              instance,
+              currentTheme.palette,
+              originalLayerPaints,
+            )
+            appliedPaletteKey = JSON.stringify(currentTheme.palette)
           }
-          instance.on('style.load', enforceFlat2D)
+          instance.on('style.load', applyStyleDefaults)
 
           instance.addControl(
             new maplibregl.AttributionControl({ compact: true }),
@@ -1745,9 +1856,19 @@
 
         instance.on('dragstart', () => {
           if (!syncingCamera) userControlledViewport = true
-          contextMenu = null
-          unplacedMenuOpen = false
-          nextPanelCollapsed = true
+          closeFloatingMenus()
+        })
+
+        instance.on('zoomstart', (event) => {
+          if (
+            event &&
+            typeof event === 'object' &&
+            'originalEvent' in event &&
+            event.originalEvent
+          ) {
+            userControlledViewport = true
+            closeFloatingMenus()
+          }
         })
 
         instance.on('click', (event: MapMouseEvent) => {
@@ -1838,6 +1959,8 @@
       cancelled = true
       mapReady = false
       appliedStyleUrl = null
+      appliedPaletteKey = null
+      originalLayerPaints.clear()
       pendingStepZoom = null
       cleanupAttribution?.()
       cleanupAttribution = null
@@ -1872,13 +1995,23 @@
     return () => observer.disconnect()
   })
 
-  // Switch OpenFreeMap light/dark vector style reactively.
+  // Switch OpenFreeMap basemap style and semantic layer palette reactively
+  // when color scheme or active theme tokens change (FR-MAP-012, FR-MAP-040).
   $effect(() => {
+    void themeVersion
     if (!mapReady || !mapInstance) return
-    const nextStyle = darkTheme ? DARK_STYLE_URL : LIGHT_STYLE_URL
-    if (nextStyle === appliedStyleUrl) return
-    appliedStyleUrl = nextStyle
-    mapInstance.setStyle(nextStyle)
+    const nextTheme = readMapThemeFromElement(cardEl, darkTheme)
+    if (nextTheme.styleUrl !== appliedStyleUrl) {
+      originalLayerPaints.clear()
+      appliedStyleUrl = nextTheme.styleUrl
+      appliedPaletteKey = null
+      mapInstance.setStyle(nextTheme.styleUrl)
+      return
+    }
+    const nextPaletteKey = JSON.stringify(nextTheme.palette)
+    if (nextPaletteKey === appliedPaletteKey) return
+    applyMapThemeToStyle(mapInstance, nextTheme.palette, originalLayerPaints)
+    appliedPaletteKey = nextPaletteKey
   })
 
   // Re-fit viewport automatically when children change while the user has not
@@ -1901,6 +2034,7 @@
     el: HTMLButtonElement,
     pin: MapPinObject,
     isSelected: boolean,
+    isSingleSelected: boolean,
     isLinkSource: boolean,
     isDraggable: boolean,
   ): void {
@@ -1914,6 +2048,11 @@
     el.dataset.mapPinId = pin.id
     el.dataset.mapColor = pin.color
     el.style.setProperty('--map-pin-bg', mapColorCss(pin.color))
+    if (isSingleSelected) {
+      el.style.setProperty('anchor-name', pinAnchorName)
+    } else {
+      el.style.removeProperty('anchor-name')
+    }
     el.setAttribute(
       'aria-label',
       pin.name
@@ -1926,6 +2065,28 @@
     el.setAttribute('title', pin.name || 'Map pin')
 
     el.replaceChildren()
+
+    const body = document.createElement('span')
+    body.className = 'map-pin-body'
+
+    const pinSvg = document.createElementNS(SVG_NS, 'svg')
+    pinSvg.setAttribute('class', 'map-pin-shape')
+    pinSvg.setAttribute('viewBox', '0 0 38 47')
+    pinSvg.setAttribute('width', '38')
+    pinSvg.setAttribute('height', '47')
+    pinSvg.setAttribute('aria-hidden', 'true')
+    const pinPath = 'M19 42 L7.89 27.52 A14 14 0 1 1 30.11 27.52 Z'
+    for (const cls of [
+      'map-pin-selection-ring',
+      'map-pin-border',
+      'map-pin-fill',
+    ]) {
+      const path = document.createElementNS(SVG_NS, 'path')
+      path.setAttribute('class', cls)
+      path.setAttribute('d', pinPath)
+      pinSvg.append(path)
+    }
+    body.append(pinSvg)
 
     const head = document.createElement('span')
     head.className = 'map-pin-head'
@@ -1948,11 +2109,8 @@
       head.append(linkDot)
     }
 
-    const tail = document.createElement('span')
-    tail.className = 'map-pin-tail'
-    tail.setAttribute('aria-hidden', 'true')
-
-    el.append(head, tail)
+    body.append(head)
+    el.append(body)
 
     if (pin.name) {
       const label = document.createElement('span')
@@ -1983,6 +2141,7 @@
 
     for (const pin of resolvedPins) {
       const isSelected = selectedSet.has(pin.id)
+      const isSingleSelected = isSelected && selectedIds.length === 1
       const isLinkSource = activeLinkStart === pin.id
       const isDraggable =
         writable &&
@@ -1994,6 +2153,7 @@
         pin.color,
         Object.keys(pin.links).sort().join(','),
         isSelected ? '1' : '0',
+        isSingleSelected ? '1' : '0',
         isLinkSource ? '1' : '0',
         isDraggable ? '1' : '0',
       ].join('|')
@@ -2003,7 +2163,14 @@
         const el = document.createElement('button')
         el.type = 'button'
         el.tabIndex = -1
-        renderPinMarkerDom(el, pin, isSelected, isLinkSource, isDraggable)
+        renderPinMarkerDom(
+          el,
+          pin,
+          isSelected,
+          isSingleSelected,
+          isLinkSource,
+          isDraggable,
+        )
 
         const pinId = pin.id
         el.addEventListener('click', (event) => {
@@ -2106,6 +2273,7 @@
             record.el,
             pin,
             isSelected,
+            isSingleSelected,
             isLinkSource,
             isDraggable,
           )
@@ -2307,27 +2475,41 @@
               onclick={handleZoomControlClick}
             />
           {/if}
-          <button
-            type="button"
-            class="map-card-recenter-btn"
-            aria-label="Fit all pins"
-            title="Fit all pins"
-            onclick={handleFitClick}
-          >
-            <Icon name="locate" size={15} />
-          </button>
-          <ZoomControl
-            class="map-card-zoom"
-            zoom={zoomScale}
-            {canZoomOut}
-            {canZoomIn}
-            zoomOutTitle="Zoom out"
-            resetTitle="Reset zoom (100%)"
-            zoomInTitle="Zoom in"
-            onzoomstep={stepMapZoom}
-            onresetzoom={resetMapZoom}
-            onclick={handleZoomControlClick}
-          />
+          <div class="map-card-controls-island">
+            <ZoomControl
+              variant="inline"
+              class="map-card-zoom"
+              zoom={zoomScale}
+              {canZoomOut}
+              {canZoomIn}
+              zoomOutTitle="Zoom out"
+              resetTitle="Reset zoom (100%)"
+              zoomInTitle="Zoom in"
+              onzoomstep={stepMapZoom}
+              onresetzoom={resetMapZoom}
+              onclick={handleZoomControlClick}
+            />
+            <div class="map-fit-reveal">
+              <div class="map-fit-reveal-inner">
+                <span
+                  class="map-controls-separator"
+                  aria-hidden="true"
+                ></span>
+                <button
+                  type="button"
+                  class="map-card-recenter-btn has-key"
+                  aria-label="Fit all pins"
+                  aria-keyshortcuts="f"
+                  title="Fit all pins (F)"
+                  onclick={handleFitClick}
+                >
+                  <Icon name="fit" size={15} />
+                  <span class="map-recenter-label">Fit</span>
+                  <span class="map-recenter-key" aria-hidden="true">F</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     {:else}
@@ -2564,12 +2746,19 @@
       contextMenu={canRenderInteractiveMap ? contextMenu : null}
       {propertiesOpen}
       nextPanelCollapsed={canRenderInteractiveMap ? nextPanelCollapsed : true}
+      pinAnchorActive={canRenderInteractiveMap &&
+        selectedIds.length === 1 &&
+        resolvedPins.some((pin) => pin.id === selectedIds[0])}
+      pinPointsVersion={pinPoints}
       style={activeStyle}
       {linkLabel}
       getCard={() => cardEl}
       onCloseContextMenu={closeContextMenu}
       onOpenProperties={() => {
         propertiesOpen = true
+        if (selectedObjects.length === 1 && selectedObjects[0]?.kind === 'pin') {
+          panPinIntoInspectorView(selectedObjects[0])
+        }
         void tick().then(() => popoverRef?.focusPanel())
       }}
       onCloseProperties={() => {

@@ -300,6 +300,9 @@ remain references.
   read-only checklists or checklist views (`FR-CHECK-046`) unchanged, and
   shall record each committed indent change as one undoable step of the page's
   history (`FR-CHECK-069`).
+- **FR-CHECK-104** The checklist row reorder drag handle shall expose its
+  accessible name via `aria-label` without a browser-native `title` hover
+  tooltip.
 - **FR-CHECK-020** A checklist view shall render the mirrored entries (the
   entries of the list document the viewed checklist names, or the entry
   blocks inside the viewed checklist block, read from its page as
@@ -1178,3 +1181,6 @@ A checklist stored in a list document before is reset, not converted
   `Alt+ArrowLeft` indent/outdent in a real browser while keeping focus and
   suppressing default navigation; verified in the running app with page undo
   and redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
+- `FR-CHECK-104` — `ChecklistBlock.test.ts` verifies that the checklist row
+  reorder drag handle keeps its `aria-label` and renders without a `title`
+  attribute.

@@ -97,7 +97,9 @@
     padding: 3px;
     border: 1px solid var(--canvas-line, var(--border-strong));
     border-radius: var(--radius-lg, 8px);
-    background: var(--canvas-island, var(--page));
+    background: var(--canvas-island, var(--popover-bg, var(--page)));
+    backdrop-filter: var(--popover-backdrop, none);
+    -webkit-backdrop-filter: var(--popover-backdrop, none);
     box-shadow: var(--canvas-island-shadow, var(--shadow));
   }
 
@@ -146,6 +148,18 @@
     .zoom-control-btn:hover:not(:disabled) {
       background: var(--canvas-island-hover, var(--hover));
       color: var(--canvas-ink, var(--text));
+    }
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .zoom-control-btn {
+      min-inline-size: 36px;
+      min-block-size: 36px;
+      block-size: 36px;
+    }
+
+    .zoom-control-value {
+      min-inline-size: 46px;
     }
   }
 

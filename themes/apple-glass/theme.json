@@ -109,6 +109,13 @@
         "--canvas-chip": "rgba(0, 100, 214, 0.12)",
         "--canvas-grid-line": "rgba(20, 32, 54, 0.07)",
         "--canvas-island-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 8px 24px rgba(15, 23, 42, 0.1)",
+        "--map-style": "positron",
+        "--map-bg": "#edf3fc",
+        "--map-water": "#b0d2fb",
+        "--map-park": "#c7ebd8",
+        "--map-building": "#b8cae6",
+        "--map-road": "#7f97be",
+        "--map-label": "#162032",
         "--flow-canvas-bg": "#f3f7fd",
         "--flow-grid-dot": "rgba(20, 32, 54, 0.14)",
         "--flow-card-bg": "rgba(255, 255, 255, 0.82)"
@@ -211,6 +218,13 @@
         "--canvas-chip": "rgba(82, 165, 255, 0.2)",
         "--canvas-grid-line": "rgba(255, 255, 255, 0.07)",
         "--canvas-island-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 12px 32px rgba(0, 0, 0, 0.45)",
+        "--map-style": "fiord",
+        "--map-bg": "#101726",
+        "--map-water": "#15325e",
+        "--map-park": "#143030",
+        "--map-building": "#2b3d5e",
+        "--map-road": "#536d9e",
+        "--map-label": "#e4eeff",
         "--flow-canvas-bg": "#0e1422",
         "--flow-grid-dot": "rgba(255, 255, 255, 0.14)",
         "--flow-card-bg": "rgba(24, 30, 46, 0.8)"
@@ -235,10 +249,24 @@
           "label": "Silver Mist",
           "swatch": "#cbd5e1",
           "light_tokens": {
-            "--shell-bg": "radial-gradient(ellipse 80% 70% at 20% 15%, rgba(203, 213, 225, 0.72), transparent 60%), radial-gradient(ellipse 70% 65% at 85% 80%, rgba(226, 232, 240, 0.7), transparent 58%), linear-gradient(155deg, #e7ecf2 0%, #f1f5f9 55%, #e2e8f0 100%)"
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 20% 15%, rgba(203, 213, 225, 0.72), transparent 60%), radial-gradient(ellipse 70% 65% at 85% 80%, rgba(226, 232, 240, 0.7), transparent 58%), linear-gradient(155deg, #e7ecf2 0%, #f1f5f9 55%, #e2e8f0 100%)",
+            "--map-style": "positron",
+            "--map-bg": "#f0f3f7",
+            "--map-water": "#c2d2e4",
+            "--map-park": "#d2e3db",
+            "--map-building": "#bfc9d9",
+            "--map-road": "#8694aa",
+            "--map-label": "#17202e"
           },
           "dark_tokens": {
-            "--shell-bg": "radial-gradient(ellipse 80% 70% at 20% 15%, rgba(100, 116, 139, 0.26), transparent 60%), radial-gradient(ellipse 70% 65% at 85% 80%, rgba(71, 85, 105, 0.24), transparent 58%), linear-gradient(155deg, #0c1017 0%, #121721 55%, #0b0f17 100%)"
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 20% 15%, rgba(100, 116, 139, 0.26), transparent 60%), radial-gradient(ellipse 70% 65% at 85% 80%, rgba(71, 85, 105, 0.24), transparent 58%), linear-gradient(155deg, #0c1017 0%, #121721 55%, #0b0f17 100%)",
+            "--map-style": "dark",
+            "--map-bg": "#121720",
+            "--map-water": "#1b2c42",
+            "--map-park": "#182e2a",
+            "--map-building": "#2d384b",
+            "--map-road": "#56657e",
+            "--map-label": "#e4ebf4"
           }
         },
         {
@@ -246,10 +274,24 @@
           "label": "Pacific Ocean",
           "swatch": "#38bdf8",
           "light_tokens": {
-            "--shell-bg": "radial-gradient(ellipse 80% 70% at 15% 15%, rgba(125, 211, 252, 0.75), transparent 58%), radial-gradient(ellipse 75% 65% at 85% 75%, rgba(110, 231, 183, 0.56), transparent 60%), linear-gradient(155deg, #dff3fc 0%, #e7f6f9 55%, #dff0f8 100%)"
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 15% 15%, rgba(125, 211, 252, 0.75), transparent 58%), radial-gradient(ellipse 75% 65% at 85% 75%, rgba(110, 231, 183, 0.56), transparent 60%), linear-gradient(155deg, #dff3fc 0%, #e7f6f9 55%, #dff0f8 100%)",
+            "--map-style": "positron",
+            "--map-bg": "#eaf6fb",
+            "--map-water": "#94d5f4",
+            "--map-park": "#bce9de",
+            "--map-building": "#aed4e8",
+            "--map-road": "#6f9fb8",
+            "--map-label": "#0f2433"
           },
           "dark_tokens": {
-            "--shell-bg": "radial-gradient(ellipse 80% 70% at 15% 15%, rgba(14, 116, 144, 0.42), transparent 58%), radial-gradient(ellipse 75% 65% at 85% 75%, rgba(15, 118, 110, 0.34), transparent 60%), linear-gradient(155deg, #06131c 0%, #091b26 55%, #07141e 100%)"
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 15% 15%, rgba(14, 116, 144, 0.42), transparent 58%), radial-gradient(ellipse 75% 65% at 85% 75%, rgba(15, 118, 110, 0.34), transparent 60%), linear-gradient(155deg, #06131c 0%, #091b26 55%, #07141e 100%)",
+            "--map-style": "fiord",
+            "--map-bg": "#0b1824",
+            "--map-water": "#0e375c",
+            "--map-park": "#0e3336",
+            "--map-building": "#1f3b54",
+            "--map-road": "#3b6d91",
+            "--map-label": "#dff4ff"
           }
         },
         {
@@ -257,10 +299,24 @@
           "label": "Warm Sunset",
           "swatch": "#fda4af",
           "light_tokens": {
-            "--shell-bg": "radial-gradient(ellipse 80% 70% at 14% 14%, rgba(253, 186, 116, 0.62), transparent 58%), radial-gradient(ellipse 75% 65% at 86% 24%, rgba(249, 168, 212, 0.62), transparent 58%), radial-gradient(ellipse 70% 65% at 55% 88%, rgba(196, 181, 253, 0.52), transparent 60%), linear-gradient(155deg, #fdf0e8 0%, #faf0f7 52%, #f3effb 100%)"
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 14% 14%, rgba(253, 186, 116, 0.62), transparent 58%), radial-gradient(ellipse 75% 65% at 86% 24%, rgba(249, 168, 212, 0.62), transparent 58%), radial-gradient(ellipse 70% 65% at 55% 88%, rgba(196, 181, 253, 0.52), transparent 60%), linear-gradient(155deg, #fdf0e8 0%, #faf0f7 52%, #f3effb 100%)",
+            "--map-style": "positron",
+            "--map-bg": "#fbf2ee",
+            "--map-water": "#dfc3e3",
+            "--map-park": "#dce4c7",
+            "--map-building": "#dec1b8",
+            "--map-road": "#b28b9c",
+            "--map-label": "#2c1725"
           },
           "dark_tokens": {
-            "--shell-bg": "radial-gradient(ellipse 80% 70% at 14% 14%, rgba(194, 65, 12, 0.32), transparent 58%), radial-gradient(ellipse 75% 65% at 86% 24%, rgba(157, 23, 77, 0.32), transparent 58%), radial-gradient(ellipse 70% 65% at 55% 88%, rgba(91, 33, 182, 0.28), transparent 60%), linear-gradient(155deg, #160c14 0%, #170e1c 52%, #110c19 100%)"
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 14% 14%, rgba(194, 65, 12, 0.32), transparent 58%), radial-gradient(ellipse 75% 65% at 86% 24%, rgba(157, 23, 77, 0.32), transparent 58%), radial-gradient(ellipse 70% 65% at 55% 88%, rgba(91, 33, 182, 0.28), transparent 60%), linear-gradient(155deg, #160c14 0%, #170e1c 52%, #110c19 100%)",
+            "--map-style": "dark",
+            "--map-bg": "#19111c",
+            "--map-water": "#311e45",
+            "--map-park": "#292d27",
+            "--map-building": "#3a2942",
+            "--map-road": "#6c4f7a",
+            "--map-label": "#f7e6f2"
           }
         },
         {
@@ -268,10 +324,24 @@
           "label": "Graphite",
           "swatch": "#475569",
           "light_tokens": {
-            "--shell-bg": "linear-gradient(160deg, #dde3ec 0%, #e7ecf3 52%, #d8dfe9 100%)"
+            "--shell-bg": "linear-gradient(160deg, #dde3ec 0%, #e7ecf3 52%, #d8dfe9 100%)",
+            "--map-style": "positron",
+            "--map-bg": "#e6ebf2",
+            "--map-water": "#b3c4dc",
+            "--map-park": "#c5d7ce",
+            "--map-building": "#b2bece",
+            "--map-road": "#7a879c",
+            "--map-label": "#141b26"
           },
           "dark_tokens": {
-            "--shell-bg": "linear-gradient(160deg, #0b0d12 0%, #11151d 52%, #0a0c11 100%)"
+            "--shell-bg": "linear-gradient(160deg, #0b0d12 0%, #11151d 52%, #0a0c11 100%)",
+            "--map-style": "dark",
+            "--map-bg": "#101319",
+            "--map-water": "#1b2536",
+            "--map-park": "#192a24",
+            "--map-building": "#2b3342",
+            "--map-road": "#525e73",
+            "--map-label": "#e4eaf2"
           }
         }
       ]

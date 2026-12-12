@@ -56,6 +56,7 @@ export interface CanvasKeyboardContext {
   getEntered: () => boolean
   setEntered: (next: boolean) => void
   panBy: (dx: number, dy: number) => void
+  fitToContent: () => void
   getTool: () => Tool
   setTool: (next: Tool) => void
   getShapeTool: () => boolean
@@ -486,6 +487,12 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       return
     }
     const key = event.key.toLowerCase()
+    if (key === 'f') {
+      // FR-CANVAS-249: frame all visible canvas objects inside the viewport.
+      ctx.fitToContent()
+      handled()
+      return
+    }
     if (ctx.hasArrowBend() && canWrite) {
       // FR-CANVAS-228: pressing 1/2/3 while the arrow bend chooser is open
       // selects Straight / Curved / Elbow and closes the chooser.

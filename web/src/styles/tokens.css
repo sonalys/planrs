@@ -395,3 +395,19 @@
 @position-try --preset-top-end {
   position-area: block-start span-inline-start;
 }
+
+@position-try --pin-inline-end {
+  position-area: inline-end span-block-end;
+}
+
+@position-try --pin-inline-start {
+  position-area: inline-start span-block-end;
+}
+
+@position-try --pin-inline-end-up {
+  position-area: inline-end span-block-start;
+}
+
+@position-try --pin-inline-start-up {
+  position-area: inline-start span-block-start;
+}

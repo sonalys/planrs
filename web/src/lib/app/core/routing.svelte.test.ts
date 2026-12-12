@@ -20,6 +20,7 @@ import {
   syncTabTitle,
 } from './routing.svelte'
 import { sessionState } from './session.svelte'
+import { navigateBreadcrumb } from '@/lib/app/workspace/sidebarSelection.svelte'
 import { trashState } from '@/lib/app/workspace/trash.svelte'
 import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
 import { leavePublicMode } from '@/lib/app/workspace/workspaceLoad'
@@ -550,6 +551,49 @@ describe('flat page routes, /b/ block segments, and folder resolution (FR-NAV-01
 
       await openDocumentReference(PRIVATE_PAGE, null, 'status')
       expect(openPageProperties).toHaveBeenCalledOnce()
+    } finally {
+      dispose()
+    }
+  })
+
+  // FR-NAV-021, FR-NAV-004
+  it('renders a Profile root breadcrumb consistent with Settings while keeping the member label in the tab title', () => {
+    const dispose = registerCoreLifecycle({
+      getUserDirectory: () => [
+        {
+          id: AUTHOR_ID,
+          username: 'admin',
+          first_name: 'Alice',
+          last_name: 'Admin',
+        },
+      ],
+    })
+    try {
+      authState.session = {
+        user_id: AUTHOR_ID,
+        username: 'admin',
+        groups: ['admin'],
+      }
+      routingState.profileUserId = AUTHOR_ID
+      expect(
+        routingState.breadcrumbItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+          icon: item.icon,
+        })),
+      ).toEqual([
+        { id: 'profile', label: 'Profile', icon: '👤' },
+        { id: `profile:${AUTHOR_ID}`, label: 'Alice Admin', icon: undefined },
+      ])
+      syncTabTitle()
+      expect(document.title).toBe('Alice Admin · planrs')
+
+      // Activating the Profile root crumb while viewing another member navigates
+      // back to the signed-in member's own profile (FR-NAV-021).
+      const OTHER_USER_ID = userId('0190a000-0000-7000-8000-00000000a099')
+      routingState.profileUserId = OTHER_USER_ID
+      navigateBreadcrumb({ id: 'profile' })
+      expect(routingState.profileUserId).toBe(AUTHOR_ID)
     } finally {
       dispose()
     }

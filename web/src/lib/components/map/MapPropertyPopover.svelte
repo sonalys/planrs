@@ -51,6 +51,11 @@
     contextMenu: MapContextMenuState | null
     propertiesOpen: boolean
     nextPanelCollapsed: boolean
+    pinAnchorActive?: boolean
+    pinPointsVersion?: ReadonlyMap<
+      MapObjectId,
+      { readonly x: number; readonly y: number }
+    > | null
     style: MapStyle
     linkLabel: (link: MapPropertyLink) => string
     getCard: () => HTMLElement | null
@@ -86,6 +91,8 @@
     contextMenu,
     propertiesOpen,
     nextPanelCollapsed,
+    pinAnchorActive = false,
+    pinPointsVersion = null,
     style,
     linkLabel,
     getCard,
@@ -110,6 +117,10 @@
   const toolAnchorName = $derived(
     `--map-tool-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}-${tool}`,
   )
+  const pinAnchorName = $derived(
+    `--map-pin-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+  )
+  const useCssPinAnchor = $derived(ANCHOR_POS && pinAnchorActive)
   const nameInputId = $derived(`${uid}-name`)
   const locationInputId = $derived(`${uid}-location`)
   const locationErrorId = $derived(`${uid}-location-error`)
@@ -173,6 +184,11 @@
   let fallbackLeft = $state<number | null>(null)
   let fallbackTop = $state<number | null>(null)
   let fallbackVisible = $state(true)
+  let selectionLeft = $state<number | null>(null)
+  let selectionTop = $state<number | null>(null)
+  let selectionVisible = $state(true)
+  let pinPreferredSide = $state<'start' | 'end'>('end')
+  let pinPreferredBlock = $state<'start' | 'end'>('end')
 
   export function isEmojiPickerOpen(): boolean {
     return emojiAnchor !== null
@@ -256,11 +272,13 @@
       )
       if (!anchor) return
       const rect = anchor.getBoundingClientRect()
+      const hasLayout = rect.width > 0 || rect.height > 0
       const anchorInView =
-        rect.bottom > 0 &&
-        rect.top < window.innerHeight &&
-        rect.right > 0 &&
-        rect.left < window.innerWidth
+        !hasLayout ||
+        (rect.bottom > 0 &&
+          rect.top < window.innerHeight &&
+          rect.right > 0 &&
+          rect.left < window.innerWidth)
       fallbackVisible = anchorInView
       if (!anchorInView) return
       const width = node.offsetWidth || 260
@@ -291,6 +309,160 @@
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
+  })
+
+  // FR-MAP-038: choose the smartest initial quadrant for the anchored pin
+  // inspector (prefer left when the pin is on the right half or near the right
+  // edge; prefer growing upward when near the bottom) and track JS fallback
+  // coordinates when CSS Anchor Positioning is unavailable or selection is not
+  // a single resolved pin.
+  function placeSelectionPanel(): void {
+    const node = panelEl
+    if (!showSelectionPanel || !node) return
+    const card = getCard()
+    if (!card) return
+    const pinId = singlePin?.id ?? null
+    const width = node.offsetWidth || 260
+    const height = node.offsetHeight || 280
+    const pinEl =
+      pinAnchorActive && pinId
+        ? card.querySelector<HTMLElement>(`[data-map-pin-id="${pinId}"]`)
+        : null
+    if (pinEl) {
+      const rect = pinEl.getBoundingClientRect()
+      const cardRect = card.getBoundingClientRect()
+      const rightRoom = window.innerWidth - 8 - (rect.right + 10)
+      const leftRoom = rect.left - 10 - 8
+      const pinCenterX = (rect.left + rect.right) / 2
+      const cardCenterX = (cardRect.left + cardRect.right) / 2
+      const preferLeft =
+        (rightRoom < width && leftRoom >= rightRoom) ||
+        (pinCenterX > cardCenterX && leftRoom >= width)
+      const bottomRoom = window.innerHeight - 8 - rect.top
+      const topRoom = rect.bottom - 52
+      const preferUp = bottomRoom < height && topRoom > bottomRoom
+
+      pinPreferredSide = preferLeft ? 'start' : 'end'
+      pinPreferredBlock = preferUp ? 'start' : 'end'
+
+      if (useCssPinAnchor) {
+        selectionLeft = null
+        selectionTop = null
+        selectionVisible = true
+        return
+      }
+
+      const hasLayout = rect.width > 0 || rect.height > 0
+      const inView =
+        !hasLayout ||
+        (rect.bottom > Math.max(0, cardRect.top) &&
+          rect.top < Math.min(window.innerHeight, cardRect.bottom) &&
+          rect.right > Math.max(0, cardRect.left) &&
+          rect.left < Math.min(window.innerWidth, cardRect.right))
+      selectionVisible = inView
+      if (!inView) return
+      const rightCandidate = rect.right + 10
+      const leftCandidate = rect.left - 10 - width
+      let left: number
+      if (preferLeft && leftCandidate >= 8) {
+        left = leftCandidate
+      } else if (!preferLeft && rightCandidate + width <= window.innerWidth - 8) {
+        left = rightCandidate
+      } else if (rightCandidate + width <= window.innerWidth - 8) {
+        left = rightCandidate
+      } else if (leftCandidate >= 8) {
+        left = leftCandidate
+      } else {
+        left = Math.max(
+          8,
+          Math.min(
+            pinCenterX - width / 2,
+            window.innerWidth - width - 8,
+          ),
+        )
+      }
+      const rawTop = preferUp ? rect.bottom - height : rect.top
+      const top = Math.max(
+        52,
+        Math.min(rawTop, window.innerHeight - height - 8),
+      )
+      selectionLeft = Math.round(left)
+      selectionTop = Math.round(top)
+      return
+    }
+    if (useCssPinAnchor) {
+      selectionLeft = null
+      selectionTop = null
+      selectionVisible = true
+      return
+    }
+    const cardRect = card.getBoundingClientRect()
+    const inView =
+      cardRect.bottom > 44 &&
+      cardRect.top < window.innerHeight &&
+      cardRect.right > 0 &&
+      cardRect.left < window.innerWidth
+    selectionVisible = inView
+    if (!inView) return
+    const left = Math.max(
+      8,
+      Math.min(cardRect.left + 10, window.innerWidth - width - 8),
+    )
+    const top = Math.max(
+      52,
+      Math.min(cardRect.top + 56, window.innerHeight - height - 8),
+    )
+    selectionLeft = Math.round(left)
+    selectionTop = Math.round(top)
+  }
+
+  let lastPlacedPinPoint: { x: number; y: number } | null = null
+
+  $effect(() => {
+    void singlePin?.id
+    void pinAnchorActive
+    void useCssPinAnchor
+    if (!showSelectionPanel || !panelEl) {
+      selectionLeft = null
+      selectionTop = null
+      selectionVisible = true
+      lastPlacedPinPoint = null
+      return
+    }
+    const node = panelEl
+    placeSelectionPanel()
+    const observer =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(placeSelectionPanel)
+        : null
+    observer?.observe(node)
+    window.addEventListener('resize', placeSelectionPanel)
+    window.addEventListener('scroll', placeSelectionPanel, true)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', placeSelectionPanel)
+      window.removeEventListener('scroll', placeSelectionPanel, true)
+    }
+  })
+
+  // Track projected pin movement for the JS fallback without churning
+  // observers/listeners or forcing layout on every MapLibre render frame.
+  $effect(() => {
+    const pinId = singlePin?.id ?? null
+    const pt = pinId ? (pinPointsVersion?.get(pinId) ?? null) : null
+    if (!showSelectionPanel || !panelEl || useCssPinAnchor || !pt) {
+      lastPlacedPinPoint = null
+      return
+    }
+    if (
+      lastPlacedPinPoint &&
+      Math.abs(pt.x - lastPlacedPinPoint.x) <= 0.5 &&
+      Math.abs(pt.y - lastPlacedPinPoint.y) <= 0.5
+    ) {
+      return
+    }
+    lastPlacedPinPoint = { x: pt.x, y: pt.y }
+    placeSelectionPanel()
   })
 
   // Clamp context menu dynamically against its offset parent (including short 160px maps).
@@ -904,7 +1076,20 @@
 {:else if showSelectionPanel}
   <div
     bind:this={panelEl}
-    class="canvas-panel map-panel"
+    class="canvas-panel map-panel selection-panel"
+    class:anchored-pin={useCssPinAnchor}
+    data-pin-side={useCssPinAnchor ? pinPreferredSide : undefined}
+    data-pin-block={useCssPinAnchor ? pinPreferredBlock : undefined}
+    style:position-anchor={useCssPinAnchor ? pinAnchorName : undefined}
+    style:left={!useCssPinAnchor && selectionLeft !== null
+      ? `${selectionLeft}px`
+      : undefined}
+    style:top={!useCssPinAnchor && selectionTop !== null
+      ? `${selectionTop}px`
+      : undefined}
+    style:visibility={!useCssPinAnchor && !selectionVisible
+      ? 'hidden'
+      : undefined}
     role="group"
     tabindex="-1"
     aria-label={singlePin

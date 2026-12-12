@@ -20,7 +20,10 @@
 
 .page-shell {
   width: 100%;
-  min-height: calc(100vh - 44px);
+  min-height: calc(
+    100vh - 44px - 2 * var(--shell-padding) - 2 * min(1px, var(--shell-padding)) -
+      var(--topbar-margin)
+  );
   padding-right: 0;
   transition: padding-right 160ms ease;
 }

@@ -216,22 +216,6 @@ export const miscIcons = {
       { type: 'circle', cx: 8, cy: 6.5, r: 1.5 },
     ],
   },
-  locate: {
-    viewBox: '0 0 16 16',
-    width: 16,
-    height: 16,
-    strokeWidth: 1.5,
-    strokeLinecap: 'round',
-    strokeLinejoin: 'round',
-    shapes: [
-      { type: 'circle', cx: 8, cy: 8, r: 4.5 },
-      { type: 'circle', cx: 8, cy: 8, r: 1.25, fill: 'currentColor', stroke: 'none' },
-      { type: 'path', d: 'M8 1.5v2' },
-      { type: 'path', d: 'M8 12.5v2' },
-      { type: 'path', d: 'M1.5 8h2' },
-      { type: 'path', d: 'M12.5 8h2' },
-    ],
-  },
   'map-marker': {
     viewBox: '0 0 28 36',
     width: 28,

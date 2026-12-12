@@ -358,17 +358,17 @@ describe('PageToc', () => {
     })
   })
 
-  it('shows the page name and closes when clicking outside on mobile', async () => {
+  // FR-SECTION-157
+  it('shows Contents as the panel heading and closes when clicking outside on mobile', async () => {
     mockViewport(true)
     buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000306',
-      pageName: 'Feature tour',
       onopen: vi.fn(),
     })
 
     await openWithShortcut()
-    expect(await screen.findByText('Feature tour')).toBeInTheDocument()
+    expect(await screen.findByText('Contents')).toBeInTheDocument()
 
     await userEvent.click(document.body)
 
@@ -384,7 +384,6 @@ describe('PageToc', () => {
     buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000307',
-      pageName: 'Feature tour',
       onopen: vi.fn(),
     })
 
@@ -400,7 +399,6 @@ describe('PageToc', () => {
     const toggle = mountTopbarToggle()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000308',
-      pageName: 'Feature tour',
       onopen: vi.fn(),
     })
 
@@ -581,7 +579,6 @@ describe('PageToc', () => {
     buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000309',
-      pageName: 'Feature tour',
       onopen: vi.fn(),
     })
 
@@ -602,7 +599,6 @@ describe('PageToc', () => {
     const toggle = mountTopbarToggle()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000320',
-      pageName: 'Feature tour',
       onopen: vi.fn(),
     })
 
@@ -672,7 +668,6 @@ describe('PageToc', () => {
     const onstatechange = vi.fn()
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000310',
-      pageName: 'Feature tour',
       onopen: vi.fn(),
       onstatechange,
     })
@@ -697,7 +692,6 @@ describe('PageToc', () => {
     buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000311',
-      pageName: 'Feature tour',
       onopen: vi.fn(),
     })
 

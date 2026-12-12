@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use planrs_themes::tokens::validate_color;
+use planrs_themes::tokens::{find_token_spec, validate_color};
 use planrs_themes::version::SemVer;
 use planrs_themes::{
     ChangeSeverity, ContrastLevel, IndexTheme, IndexVersion, THEME_SCHEMA, ThemeIndex,
@@ -422,4 +422,116 @@ fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
         assert_eq!(ver.size, artifact_bytes.len() as u64);
         verify_artifact(&artifact_bytes, &ver.signature, &theme.public_key).unwrap();
     }
+
+    // FR-THEME-034: Apple Glass provides all 7 basemap tokens for Light, Dark, and all wallpapers.
+    let all_map_tokens = [
+        "--map-style",
+        "--map-bg",
+        "--map-water",
+        "--map-park",
+        "--map-building",
+        "--map-road",
+        "--map-label",
+    ];
+    let light_tokens = &manifest.variants.light.as_ref().unwrap().tokens;
+    let dark_tokens = &manifest.variants.dark.as_ref().unwrap().tokens;
+    assert_eq!(
+        light_tokens.get("--map-style").map(String::as_str),
+        Some("positron")
+    );
+    assert_eq!(
+        dark_tokens.get("--map-style").map(String::as_str),
+        Some("fiord")
+    );
+    for token in all_map_tokens {
+        assert!(
+            light_tokens.contains_key(token),
+            "Apple Glass light missing {token}"
+        );
+        assert!(
+            dark_tokens.contains_key(token),
+            "Apple Glass dark missing {token}"
+        );
+    }
+    let wallpaper_opt = manifest
+        .options
+        .iter()
+        .find(|opt| opt.key == "wallpaper")
+        .expect("Apple Glass wallpaper option");
+    for choice_val in ["mist", "ocean", "sunset", "graphite"] {
+        let choice = wallpaper_opt
+            .choices
+            .iter()
+            .find(|c| c.value == choice_val)
+            .unwrap_or_else(|| panic!("missing wallpaper choice {choice_val}"));
+        for token in all_map_tokens {
+            assert!(
+                choice.light_tokens.contains_key(token),
+                "Apple Glass wallpaper {choice_val} light missing {token}"
+            );
+            assert!(
+                choice.dark_tokens.contains_key(token),
+                "Apple Glass wallpaper {choice_val} dark missing {token}"
+            );
+        }
+    }
+}
+
+// FR-THEME-034, NFR-THEME-001
+#[test]
+fn validates_allowlisted_map_basemap_and_palette_tokens() {
+    for token in [
+        "--map-style",
+        "--map-bg",
+        "--map-water",
+        "--map-park",
+        "--map-building",
+        "--map-road",
+        "--map-label",
+    ] {
+        let spec = find_token_spec(token).unwrap_or_else(|| panic!("missing spec for {token}"));
+        assert!(spec.canvas_scope, "{token} must be canvas_scope");
+    }
+
+    for style in ["bright", "liberty", "positron", "dark", "fiord"] {
+        assert!(
+            validate_token_value("--map-style", style).is_ok(),
+            "expected {style} to be valid"
+        );
+    }
+    for bad_style in [
+        "https://evil.example/style.json",
+        "streets",
+        "var(--bg)",
+        "DARK",
+        "positron; body{}",
+        "positron\n",
+    ] {
+        assert!(
+            validate_token_value("--map-style", bad_style).is_err(),
+            "expected {bad_style:?} to be rejected"
+        );
+    }
+    assert!(validate_token_value("--bg", "var(--map-style)").is_err());
+    assert!(validate_token_value("--map-bg", "#edf3fc").is_ok());
+    assert!(validate_token_value("--map-water", "rgba(184, 215, 251, 0.9)").is_ok());
+    assert!(validate_token_value("--map-road", "url(https://evil.example/x)").is_err());
+
+    let (_sk, pk) = generate_keypair();
+    let mut bad_opt_manifest = sample_manifest(&pk);
+    bad_opt_manifest.options.push(ThemeOption {
+        key: "bad_map_color".to_owned(),
+        label: "Bad map color".to_owned(),
+        help: String::new(),
+        kind: ThemeOptionKind::Color,
+        default: json!("#123456"),
+        choices: vec![],
+        target_tokens: vec!["--map-style".to_owned()],
+        true_tokens: BTreeMap::new(),
+        false_tokens: BTreeMap::new(),
+    });
+    assert!(
+        !validate_manifest(&bad_opt_manifest, false).is_empty(),
+        "color option targeting --map-style must be rejected"
+    );
 }
