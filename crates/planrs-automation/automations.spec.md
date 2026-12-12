@@ -2497,7 +2497,7 @@ by their installation's immutable UUID (`DR-0095`).
   automation's last run errored, and the last-run status in the automation editor
   header (while continuing to show server schedule next-run times and
   authorization errors when present).
-- **FR-AUTO-289** (DR-0096; extended by `FR-AUTO-296`) Each recorded execution trace shall capture its
+- **FR-AUTO-289** (DR-0096; extended by `FR-AUTO-296`, `FR-AUTO-298`, `FR-AUTO-299`) Each recorded execution trace shall capture its
   origin (client or server), trigger kind, overall outcome (ran, skipped, or
   failed), start timestamp, total duration, error message when failed, and an
   ordered timeline of every executed block (triggers, reference reads, conditions, logic gates,
@@ -2509,7 +2509,7 @@ by their installation's immutable UUID (`DR-0095`).
   without exposing internal bindings or metadata in the user-visible Rhai
   listing (`FR-AUTO-008`) and while continuing to trace stored automations that
   predate visual block metadata.
-- **FR-AUTO-290** (DR-0096) When a member selects a recorded execution from an
+- **FR-AUTO-290** (DR-0096; extended by `FR-AUTO-299`) When a member selects a recorded execution from an
   automation's trace ledger in the visual flow editor, the system shall
   highlight the visited blocks and taken paths on the canvas (distinguishing
   succeeded and failed paths and showing per-block status and duration), dim
@@ -2606,6 +2606,26 @@ by their installation's immutable UUID (`DR-0095`).
   both undo and redo stacks are empty (`!canUndo && !canRedo`) and shall appear
   stacked directly above the zoom controls whenever at least one undo or redo
   step is available.
+- **FR-AUTO-298** *(extends `FR-AUTO-289`)* When an automation records a
+  non-empty execution trace (on the server or on a member's device, whether it
+  succeeded, skipped, or failed), the system shall attribute all step
+  evaluation, binding, write-validation, and document-write time monotonically
+  to the executed steps (recording an explicit write-commit step only when
+  multiple write steps or a trailing non-write step precede a non-zero
+  document-write commit) without unattributed mid-run bookkeeping gaps or
+  trailing post-final-step voids, so the first step begins at offset zero and
+  the latest step completion reaches the trace's total duration.
+- **FR-AUTO-299** *(extends `FR-AUTO-289`, `FR-AUTO-290`)* When a recorded
+  execution trace is active and a member opens a `Map List` or `Filter List`
+  inner flow canvas (including nested list sub-canvases), the system shall
+  display per-block execution timing badges, visited/errored/skipped visual
+  signaling, taken-path wire highlighting, and bidirectional timeline-to-canvas
+  step selection and I/O inspection for the inner anchors (`Each item`,
+  pass-through inputs, `Mapped item`, `Keep or Discard`) and inner blocks
+  (aggregating at most one trace step per executed inner block per invocation
+  within the parent step's span while honoring `NFR-AUTO-003` budgets and
+  falling back cleanly to parent-derived visited/errored highlighting for
+  historical traces recorded without inner steps).
 
 ## Non-functional requirements
 
@@ -2701,6 +2721,19 @@ by their installation's immutable UUID (`DR-0095`).
   chip, trace-mode suppression of editor inspector and block delete tray,
   timer icon on succeeded trace duration badges, and timed `read` trace steps
   coloring read reference blocks green).
+
+- `FR-AUTO-298`–`FR-AUTO-299` — `crates/planrs-automation/src/tests/traces.rs`,
+  `crates/planrs-crdt/src/tests/traces.rs`,
+  `web/src/lib/models/automations/flowTraceOverlay.test.ts`,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts`,
+  `web/src/lib/components/app/automations/flow/FlowTracePanel.test.ts`, and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+  plus a live running-app browser check inspecting both the root waterfall
+  timeline and an expanded `Map List` inner flow canvas (monotonic zero-void
+  step attribution without mid-run `Let` gaps or trailing write voids, verified
+  aggregated per-block inner `Map List` / `Filter List` timing and error
+  attribution, short-circuiting inner gates, nested list scopes, historical
+  trace overlay fallback, and WASM parity).
 
 - `FR-AUTO-130`–`FR-AUTO-138`, `FR-AUTO-275`–`FR-AUTO-283` (DR-0073, DR-0093, DR-0095) — the plugin tests of
   `crates/planrs-automation` (`src/lib.rs`, `src/dsl/check.rs`,

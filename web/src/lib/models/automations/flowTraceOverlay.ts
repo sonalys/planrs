@@ -20,7 +20,10 @@ import {
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
+  findLoopEndNode,
+  findLoopStartNode,
   isControlFlowEdge,
+  isLoopContainerNode,
   type NodePort,
   type SlotValue,
   valueSourceDisplayLabel,
@@ -65,10 +68,39 @@ function emptyOverlay(): FlowTraceOverlay {
   }
 }
 
+interface MultiBoolSummary {
+  results: boolean[]
+  true_count: number
+  false_count: number
+}
+
+function multiBoolOutput(output: unknown): MultiBoolSummary | null {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) return null
+  const rec = output as Record<string, unknown>
+  if (
+    typeof rec.true_count !== 'number' ||
+    typeof rec.false_count !== 'number' ||
+    !Array.isArray(rec.results)
+  ) {
+    return null
+  }
+  return {
+    results: rec.results.filter((v): v is boolean => typeof v === 'boolean'),
+    true_count: rec.true_count,
+    false_count: rec.false_count,
+  }
+}
+
 function stepOutputTruthy(step: TraceStep): boolean | null {
   if (step.branch === 'then' || step.branch === 'true') return true
   if (step.branch === 'else' || step.branch === 'false') return false
   if (typeof step.output === 'boolean') return step.output
+  const multi = multiBoolOutput(step.output)
+  if (multi) {
+    if (multi.true_count > 0 && multi.false_count === 0) return true
+    if (multi.false_count > 0 && multi.true_count === 0) return false
+    return null
+  }
   if (
     step.output &&
     typeof step.output === 'object' &&
@@ -81,6 +113,30 @@ function stepOutputTruthy(step: TraceStep): boolean | null {
   return null
 }
 
+function stepBoolPortValue(
+  step: TraceStep | undefined,
+  negated: boolean,
+): { hasValue: boolean; value?: unknown } {
+  if (!step) return { hasValue: false }
+  const multi = multiBoolOutput(step.output)
+  if (multi) {
+    if (!negated) return { hasValue: true, value: multi }
+    return {
+      hasValue: true,
+      value: {
+        results: multi.results.map((v) => !v),
+        true_count: multi.false_count,
+        false_count: multi.true_count,
+      },
+    }
+  }
+  const truth = stepOutputTruthy(step)
+  if (truth !== null) {
+    return { hasValue: true, value: negated ? !truth : truth }
+  }
+  return { hasValue: false }
+}
+
 function conditionPolarities(steps: readonly TraceStep[] | undefined): {
   positive: boolean
   negative: boolean
@@ -90,6 +146,12 @@ function conditionPolarities(steps: readonly TraceStep[] | undefined): {
   if (!steps) return { positive, negative }
   for (const step of steps) {
     if (step.status === 'error') continue
+    const multi = multiBoolOutput(step.output)
+    if (multi) {
+      if (multi.true_count > 0) positive = true
+      if (multi.false_count > 0) negative = true
+      continue
+    }
     const truth = stepOutputTruthy(step)
     if (truth === true) positive = true
     else if (truth === false) negative = true
@@ -178,13 +240,24 @@ export function buildFlowTraceOverlay(
     }
   }
 
-  // Index control-flow adjacency once for deterministic traversal.
+  // Index control-flow adjacency once for deterministic traversal (including
+  // `Filter List` `keep`/`discard` predicate wires into `loop_end`, `FR-AUTO-299`).
+  const isOverlayBoolEdge = (edge: FlowEdge): boolean => {
+    if (isControlFlowEdge(graph, edge)) return true
+    if (edge.kind !== 'bool') return false
+    const toNode = graph.nodes[edge.toNodeId]
+    return (
+      toNode?.kind === 'loop_end' &&
+      (edge.toPortId === 'keep' || edge.toPortId === 'discard')
+    )
+  }
+
   const ctrlOut = new Map<string, FlowEdge[]>()
   const ctrlIn = new Map<string, FlowEdge[]>()
   const hasNonElseOut = new Set<string>()
 
   for (const edge of graph.edges) {
-    if (!isControlFlowEdge(graph, edge)) continue
+    if (!isOverlayBoolEdge(edge)) continue
     const outList = ctrlOut.get(edge.fromNodeId)
     if (outList) outList.push(edge)
     else ctrlOut.set(edge.fromNodeId, [edge])
@@ -246,7 +319,6 @@ export function buildFlowTraceOverlay(
     for (const node of Object.values(graph.nodes)) {
       if (
         node.kind !== 'logic_gate' ||
-        node.parentLoopId ||
         executedNodeIds.has(node.id) ||
         bridgedGateIds.has(node.id)
       ) {
@@ -302,12 +374,13 @@ export function buildFlowTraceOverlay(
 
   // Pass 2: Highlight taken control-flow edges between visited nodes.
   for (const edge of graph.edges) {
-    if (!isControlFlowEdge(graph, edge)) continue
+    if (!isOverlayBoolEdge(edge)) continue
     if (!visitedNodeIds.has(edge.fromNodeId)) continue
     if (!visitedNodeIds.has(edge.toNodeId)) continue
     const toNode = graph.nodes[edge.toNodeId]
     const targetIsExecutedGate = Boolean(
-      toNode?.kind === 'logic_gate' && executedNodeIds.has(toNode.id),
+      (toNode?.kind === 'logic_gate' || toNode?.kind === 'loop_end') &&
+        executedNodeIds.has(toNode.id),
     )
     if (isSourcePortActive(edge, targetIsExecutedGate)) {
       markControlEdge(edge)
@@ -378,6 +451,121 @@ export function buildFlowTraceOverlay(
         visitedEdgeIds.add(edge.id)
       }
     }
+  }
+
+  // Pass 4 (FR-AUTO-299): Graceful fallback for historical traces recorded
+  // before per-block inner loop tracing existed. When a `map_list` /
+  // `filter_list` container executed but has zero recorded inner steps,
+  // propagate visited/errored highlighting along reachable inner blocks and
+  // wires without inventing synthetic per-block durations.
+  const propagateHistoricalLoopScope = (
+    containerId: string,
+    containerStatus: TraceStepStatus,
+    containerOutput: unknown,
+    seenLoops: Set<string>,
+  ): void => {
+    if (seenLoops.has(containerId)) return
+    seenLoops.add(containerId)
+    const directChildren = Object.values(graph.nodes).filter(
+      (n) => n.parentLoopId === containerId,
+    )
+    if (directChildren.length === 0) return
+    const hasRecordedChild = directChildren.some(
+      (child) =>
+        stepsByNodeId.has(child.id) ||
+        executedNodeIds.has(child.id) ||
+        skippedNodeIds.has(child.id),
+    )
+    if (hasRecordedChild) return
+
+    const startNode = findLoopStartNode(graph, containerId)
+    const endNode = findLoopEndNode(graph, containerId)
+    const containerNode = graph.nodes[containerId]
+    const listEdge = graph.edges.find(
+      (e) =>
+        e.kind === 'data' && e.toNodeId === containerId && e.toPortId === 'list',
+    )
+    const inputListOut = listEdge
+      ? stepsByNodeId.get(listEdge.fromNodeId)?.at(-1)?.output
+      : undefined
+    // For `map_list`, an empty output proves 0 items ran; for `filter_list`,
+    // an empty output can mean every item was filtered out, so only mark
+    // inner anchors skipped when the feeding list input itself is `[]`.
+    const knownEmptyInput =
+      containerNode?.kind === 'map_list'
+        ? Array.isArray(containerOutput) && containerOutput.length === 0
+        : Array.isArray(inputListOut) && inputListOut.length === 0
+    if (containerStatus === 'ok' && knownEmptyInput) {
+      if (startNode) {
+        skippedNodeIds.add(startNode.id)
+        statusByNodeId.set(startNode.id, 'skipped')
+      }
+      if (endNode) {
+        skippedNodeIds.add(endNode.id)
+        statusByNodeId.set(endNode.id, 'skipped')
+      }
+      return
+    }
+
+    const reachableIds = new Set<string>()
+    const bfs: string[] = []
+    if (endNode) {
+      reachableIds.add(endNode.id)
+      bfs.push(endNode.id)
+    } else if (startNode) {
+      reachableIds.add(startNode.id)
+      bfs.push(startNode.id)
+    }
+    while (bfs.length > 0) {
+      const curId = bfs.shift()
+      if (curId === undefined) break
+      for (const edge of graph.edges) {
+        if (edge.toNodeId !== curId) continue
+        const src = graph.nodes[edge.fromNodeId]
+        if (!src || src.parentLoopId !== containerId) continue
+        visitedEdgeIds.add(edge.id)
+        if (containerStatus === 'error') {
+          erroredEdgeIds.add(edge.id)
+        }
+        if (!reachableIds.has(src.id)) {
+          reachableIds.add(src.id)
+          bfs.push(src.id)
+        }
+      }
+    }
+    for (const rid of reachableIds) {
+      visitedNodeIds.add(rid)
+      if (containerStatus === 'error') {
+        erroredNodeIds.add(rid)
+        statusByNodeId.set(rid, 'error')
+      } else {
+        statusByNodeId.set(rid, 'ok')
+      }
+      const childNode = graph.nodes[rid]
+      if (isLoopContainerNode(childNode)) {
+        propagateHistoricalLoopScope(
+          childNode.id,
+          containerStatus,
+          undefined,
+          seenLoops,
+        )
+      }
+    }
+  }
+
+  const historicalSeen = new Set<string>()
+  for (const node of Object.values(graph.nodes)) {
+    if (!isLoopContainerNode(node)) continue
+    if (!executedNodeIds.has(node.id)) continue
+    const cStatus = statusByNodeId.get(node.id)
+    if (!cStatus) continue
+    const lastStep = stepsByNodeId.get(node.id)?.at(-1)
+    propagateHistoricalLoopScope(
+      node.id,
+      cStatus,
+      lastStep?.output,
+      historicalSeen,
+    )
   }
 
   return overlay
@@ -575,6 +763,28 @@ export function resolveTraceStepGates(
     return best
   }
 
+  const readStructuredField = (
+    record: Record<string, unknown>,
+    portId: string,
+  ): { hasValue: boolean; value?: unknown } => {
+    if (portId.startsWith('col_out:')) {
+      const raw = portId.slice('col_out:'.length)
+      const colKey = `v_col_${raw.replaceAll('-', '_')}`
+      if (Object.hasOwn(record, colKey)) {
+        return { hasValue: true, value: record[colKey] }
+      }
+      if (Object.hasOwn(record, raw)) {
+        return { hasValue: true, value: record[raw] }
+      }
+      return { hasValue: false }
+    }
+    const key = portId.slice('field_out:'.length)
+    if (Object.hasOwn(record, key)) {
+      return { hasValue: true, value: record[key] }
+    }
+    return { hasValue: false }
+  }
+
   const resolvePortOutput = (
     fromNode: FlowNode,
     fromPortId: string,
@@ -587,11 +797,24 @@ export function resolveTraceStepGates(
 
     const srcStep = latestStepFor(fromNode.id, upToIndex)
 
-    if (fromPortId.startsWith('field_out:')) {
-      const field = fromPortId.slice('field_out:'.length)
-      if (isPlainRecord(srcStep?.output) && Object.hasOwn(srcStep.output, field)) {
-        return { hasValue: true, value: srcStep.output[field] }
+    if (fromPortId.startsWith('field_out:') || fromPortId.startsWith('col_out:')) {
+      if (isPlainRecord(srcStep?.output)) {
+        const found = readStructuredField(srcStep.output, fromPortId)
+        if (found.hasValue) return found
       }
+      if (fromNode.kind === 'loop_start' && Array.isArray(srcStep?.output)) {
+        return {
+          hasValue: true,
+          value: srcStep.output.map((item) => {
+            if (!isPlainRecord(item)) return null
+            const found = readStructuredField(item, fromPortId)
+            return found.hasValue ? found.value : null
+          }),
+        }
+      }
+      const field = fromPortId.startsWith('field_out:')
+        ? fromPortId.slice('field_out:'.length)
+        : fromPortId.slice('col_out:'.length)
       if (
         fromNode.kind === 'transform' &&
         fromNode.config.kind === 'object_transform' &&
@@ -640,15 +863,17 @@ export function resolveTraceStepGates(
     }
 
     if (fromNode.kind === 'condition' && (fromPortId === 'out' || fromPortId === 'else')) {
-      const truth = srcStep ? stepOutputTruthy(srcStep) : null
-      if (truth !== null) {
-        return { hasValue: true, value: fromPortId === 'else' ? !truth : truth }
-      }
+      const resolvedBool = stepBoolPortValue(srcStep, fromPortId === 'else')
+      if (resolvedBool.hasValue) return resolvedBool
     }
 
     if (fromNode.kind === 'logic_gate' && fromPortId === 'out') {
-      const truth = srcStep ? stepOutputTruthy(srcStep) : null
-      if (truth !== null) return { hasValue: true, value: truth }
+      const resolvedBool = stepBoolPortValue(srcStep, false)
+      if (resolvedBool.hasValue) return resolvedBool
+    }
+
+    if (fromNode.kind === 'loop_start' && fromPortId === 'always') {
+      return { hasValue: Boolean(srcStep), value: srcStep ? srcStep.status !== 'skipped' : undefined }
     }
 
     if (fromNode.kind === 'trigger' && fromPortId === 'out') {
@@ -822,21 +1047,21 @@ export function resolveTraceStepGates(
     )
     if (port.kind === 'bool') {
       if (node.kind === 'condition') {
-        const truth = stepOutputTruthy(step)
         outputs.push(
-          makeGate(port, connected, {
-            hasValue: truth !== null,
-            value: truth !== null ? (port.id === 'else' ? !truth : truth) : undefined,
-          }),
+          makeGate(port, connected, stepBoolPortValue(step, port.id === 'else')),
         )
         continue
       }
       if (node.kind === 'logic_gate') {
-        const truth = stepOutputTruthy(step)
+        outputs.push(makeGate(port, connected, stepBoolPortValue(step, false)))
+        continue
+      }
+      if (node.kind === 'loop_start' && port.id === 'always') {
+        if (!connected) continue
         outputs.push(
           makeGate(port, connected, {
-            hasValue: truth !== null,
-            value: truth ?? undefined,
+            hasValue: true,
+            value: step.status !== 'skipped',
           }),
         )
         continue
@@ -867,16 +1092,44 @@ export function resolveTraceStepGates(
 
     // Data output port.
     let resolved: { hasValue: boolean; value?: unknown } = { hasValue: false }
-    if (port.id.startsWith('field_out:')) {
-      const field = port.id.slice('field_out:'.length)
-      if (isPlainRecord(step.output) && Object.hasOwn(step.output, field)) {
-        resolved = { hasValue: true, value: step.output[field] }
+    if (port.id.startsWith('field_out:') || port.id.startsWith('col_out:')) {
+      if (isPlainRecord(step.output)) {
+        resolved = readStructuredField(step.output, port.id)
+      } else if (node.kind === 'loop_start' && Array.isArray(step.output)) {
+        resolved = {
+          hasValue: true,
+          value: step.output.map((item) => {
+            if (!isPlainRecord(item)) return null
+            const found = readStructuredField(item, port.id)
+            return found.hasValue ? found.value : null
+          }),
+        }
       }
     } else if (step.output !== undefined) {
       resolved = { hasValue: true, value: step.output }
     }
     if (!connected && !resolved.hasValue) continue
     outputs.push(makeGate(port, connected, resolved))
+  }
+
+  // `loop_end` (`Mapped item` / `Keep or Discard`) carries the loop's output
+  // list even though the canvas card has only input gates (`FR-AUTO-299`).
+  if (
+    node.kind === 'loop_end' &&
+    outputs.length === 0 &&
+    step.output !== undefined
+  ) {
+    const parentLoop = node.parentLoopId
+      ? graph.nodes[node.parentLoopId]
+      : undefined
+    outputs.push({
+      portId: 'result',
+      label: parentLoop?.kind === 'filter_list' ? 'Kept items' : 'Mapped items',
+      kind: 'data',
+      connected: true,
+      hasValue: true,
+      value: step.output,
+    })
   }
 
   // Trigger change steps carry new value(s) in `step.output` even when no data output port exists.

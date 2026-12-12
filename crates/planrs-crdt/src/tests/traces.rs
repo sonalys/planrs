@@ -519,3 +519,420 @@ fn record_automation_trace_rejects_invalid_ids_and_clamps_oversized_run_id() {
         "rebuilding from backup state must not leave traces_changed dirty"
     );
 }
+
+// FR-AUTO-298: CRDT write commit duration is absorbed into a single terminal write
+// step (zero trailing void), emitted as an explicit `Apply writes` step when
+// multiple writes occur, and omitted when no writes are produced.
+#[cfg(feature = "server")]
+#[test]
+fn crdt_write_commit_timing_leaves_zero_trailing_void() {
+    let mut single_doc = CrdtDocument::new();
+    single_doc
+        .set_property("X", &json!({ "type": "integer", "value": 10 }))
+        .unwrap();
+    single_doc
+        .set_property("Y", &json!({ "type": "integer", "value": 0 }))
+        .unwrap();
+    single_doc
+        .set_automation(
+            "single_set",
+            &json!({
+                "name": "Single Set",
+                "context": {
+                    "x": { "kind": "property", "name": "X", "type": "integer" },
+                    "y": { "kind": "property", "name": "Y", "type": "integer" }
+                },
+                "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                "then": [{ "kind": "set", "handle": "y", "value": "x + 5" }]
+            }),
+        )
+        .unwrap();
+    let run = single_doc
+        .run_scheduled_automation("single_set", NOW, &PluginAnswers::new())
+        .unwrap();
+    assert!(matches!(run.result, AutomationResult::Ran { .. }));
+    let trace = &single_doc.automation_trace_summary("single_set").traces[0];
+    assert_eq!(
+        trace.steps.len(),
+        2,
+        "Trigger + single Set step: {:?}",
+        trace.steps
+    );
+    assert_eq!(trace.steps[0].started_offset_us, 0);
+    let last = trace.steps.last().unwrap();
+    assert_eq!(last.kind, TraceStepKind::Set);
+    assert_eq!(
+        last.started_offset_us + last.duration_us,
+        trace.duration_us,
+        "single terminal Set must absorb CRDT write commit with zero trailing void"
+    );
+
+    // Multi-write automation: CRDT commit is attributed to an explicit `Apply writes`
+    // step whenever write_us > 0 (and always reaches trace.duration_us).
+    let mut multi_doc = CrdtDocument::new();
+    multi_doc
+        .set_property("X", &json!({ "type": "integer", "value": 10 }))
+        .unwrap();
+    multi_doc
+        .set_property("A", &json!({ "type": "integer", "value": 0 }))
+        .unwrap();
+    multi_doc
+        .set_property("B", &json!({ "type": "integer", "value": 0 }))
+        .unwrap();
+    multi_doc
+        .set_automation(
+            "multi_set",
+            &json!({
+                "name": "Multi Set",
+                "context": {
+                    "x": { "kind": "property", "name": "X", "type": "integer" },
+                    "a": { "kind": "property", "name": "A", "type": "integer" },
+                    "b": { "kind": "property", "name": "B", "type": "integer" }
+                },
+                "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                "then": [
+                    { "kind": "set", "handle": "a", "value": "x + 1" },
+                    { "kind": "set", "handle": "b", "value": "x + 2" }
+                ]
+            }),
+        )
+        .unwrap();
+    let multi_run = multi_doc
+        .run_scheduled_automation("multi_set", NOW, &PluginAnswers::new())
+        .unwrap();
+    assert!(matches!(multi_run.result, AutomationResult::Ran { .. }));
+    let multi_trace = &multi_doc.automation_trace_summary("multi_set").traces[0];
+    let multi_last = multi_trace.steps.last().unwrap();
+    assert_eq!(
+        multi_last.started_offset_us + multi_last.duration_us,
+        multi_trace.duration_us,
+        "multi-write trace must reach trace.duration_us with zero trailing void"
+    );
+    if multi_trace.steps.len() > 3 {
+        assert_eq!(multi_last.kind, TraceStepKind::Write);
+        assert_eq!(multi_last.label, "Apply writes");
+        assert_eq!(multi_last.status, TraceStepStatus::Ok);
+    }
+
+    // Skipped automation produces no writes and zero trailing void.
+    let mut skip_doc = CrdtDocument::new();
+    skip_doc
+        .set_property("X", &json!({ "type": "integer", "value": 1 }))
+        .unwrap();
+    skip_doc
+        .set_property("Y", &json!({ "type": "integer", "value": 0 }))
+        .unwrap();
+    skip_doc
+        .set_automation(
+            "skip_auto",
+            &json!({
+                "name": "Skip",
+                "context": {
+                    "x": { "kind": "property", "name": "X", "type": "integer" },
+                    "y": { "kind": "property", "name": "Y", "type": "integer" }
+                },
+                "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                "if": ["x > 100"],
+                "then": [{ "kind": "set", "handle": "y", "value": "x" }]
+            }),
+        )
+        .unwrap();
+    let skip_run = skip_doc
+        .run_scheduled_automation("skip_auto", NOW, &PluginAnswers::new())
+        .unwrap();
+    assert!(matches!(skip_run.result, AutomationResult::Skipped { .. }));
+    let skip_trace = &skip_doc.automation_trace_summary("skip_auto").traces[0];
+    let skip_last = skip_trace.steps.last().unwrap();
+    assert_eq!(
+        skip_last.started_offset_us + skip_last.duration_us,
+        skip_trace.duration_us,
+        "skipped trace must reach trace.duration_us with zero trailing void"
+    );
+}
+
+// FR-AUTO-298: Deterministic injected-clock tests (`run_automations_for_with_clock`,
+// exercising both native and non-`server` WASM builds) proving:
+//  (a) single terminal write absorbs `write_us > 0`,
+//  (b) enclosing `Invoke` container extends to `total_us`,
+//  (c) multi-write unconditionally emits `Apply writes` reaching `total_us`,
+//  (d) `MAX_TRACE_STEPS = 128` cap sets `truncated = true`, and
+//  (e) CRDT write failure emits an `Error` `Apply writes` step reaching `total_us`.
+#[test]
+fn crdt_write_timing_with_injected_clock_covers_absorption_invoke_multi_cap_and_error() {
+    use std::cell::Cell;
+
+    const PAGE: &str = "0190a000-0000-7000-8000-00000000d0c2";
+    let ticks = Cell::new(0_u64);
+    let clock = || {
+        let now = ticks.get();
+        ticks.set(now + 17);
+        now
+    };
+
+    // (a) Single terminal write absorbs `write_us > 0` with zero trailing void.
+    let mut single = CrdtDocument::new();
+    single
+        .set_property("X", &json!({ "type": "integer", "value": 1 }))
+        .unwrap();
+    single
+        .set_property("Y", &json!({ "type": "integer", "value": 0 }))
+        .unwrap();
+    single
+        .set_automation(
+            "a_single",
+            &json!({
+                "name": "Single",
+                "context": {
+                    "x": { "kind": "property", "name": "X", "type": "integer" },
+                    "y": { "kind": "property", "name": "Y", "type": "integer" }
+                },
+                "when": [{ "kind": "changed", "handle": "x" }],
+                "then": [{ "kind": "set", "handle": "y", "value": "x + 10" }]
+            }),
+        )
+        .unwrap();
+    let _ = single.take_local_changes();
+    single
+        .set_property("X", &json!({ "type": "integer", "value": 2 }))
+        .unwrap();
+    let mut changes = single.take_local_changes();
+    let runs = single.run_automations_for_with_clock(&mut changes, NOW, Some(&clock));
+    assert_eq!(runs.len(), 1);
+    assert!(matches!(runs[0].result, AutomationResult::Ran { .. }));
+    let single_trace = &single.automation_trace_summary("a_single").traces[0];
+    assert_eq!(single_trace.steps.len(), 2);
+    assert_eq!(single_trace.steps[0].started_offset_us, 0);
+    let single_last = single_trace.steps.last().unwrap();
+    assert_eq!(single_last.kind, TraceStepKind::Set);
+    assert_eq!(
+        single_last.started_offset_us + single_last.duration_us,
+        single_trace.duration_us
+    );
+    assert!(
+        single_last.duration_us >= 34,
+        "single terminal Set must absorb non-zero write_us: {single_last:?}"
+    );
+
+    // (b) Enclosing `Invoke` container extends alongside absorbed terminal `Set`.
+    let mut inv_doc = CrdtDocument::new();
+    inv_doc.set_page_id(PAGE);
+    inv_doc.declare_page(PAGE).unwrap();
+    inv_doc.enable_update_recording();
+    let x_id = inv_doc
+        .create_property(PAGE, "X", &json!({ "type": "integer", "value": 1 }), NOW)
+        .unwrap();
+    let y_id = inv_doc
+        .create_property(PAGE, "Y", &json!({ "type": "integer", "value": 0 }), NOW)
+        .unwrap();
+    let prop_xml = |id: &str| format!(r#"<value doc="{PAGE}" property="{id}"/>"#);
+    let code_xml = |s: &str| format!(r#"<expression v="1">{s}</expression>"#);
+    inv_doc
+        .set_automation(
+            "a_invoke",
+            &json!({
+                "name": "Invoke write",
+                "functions": [{
+                    "name": "helper",
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": y_id } },
+                        "value": code_xml(&format!("{} + 5", prop_xml(&x_id))),
+                        "trace": { "node_id": "n_set", "label": "Set Y" }
+                    }]
+                }],
+                "rules": [{
+                    "on": code_xml(&format!("{}.changed", prop_xml(&x_id))),
+                    "then": [{
+                        "kind": "invoke",
+                        "function": "helper",
+                        "trace": { "node_id": "n_inv", "label": "Run helper" }
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+    let _ = inv_doc.take_local_changes();
+    inv_doc
+        .set_property_value(&x_id, &json!({ "type": "integer", "value": 3 }))
+        .unwrap();
+    let mut inv_changes = inv_doc.take_local_changes();
+    let inv_runs = inv_doc.run_automations_for_with_clock(&mut inv_changes, NOW, Some(&clock));
+    assert_eq!(inv_runs.len(), 1);
+    assert!(matches!(inv_runs[0].result, AutomationResult::Rules { .. }));
+    let inv_trace = &inv_doc.automation_trace_summary("a_invoke").traces[0];
+    let inv_step = inv_trace
+        .steps
+        .iter()
+        .find(|s| s.kind == TraceStepKind::Invoke)
+        .expect("Invoke container step");
+    let set_step = inv_trace
+        .steps
+        .iter()
+        .find(|s| s.kind == TraceStepKind::Set)
+        .expect("terminal Set step");
+    assert_eq!(
+        set_step.started_offset_us + set_step.duration_us,
+        inv_trace.duration_us,
+        "terminal Set inside Invoke must absorb write_us to trace.duration_us"
+    );
+    assert_eq!(
+        inv_step.started_offset_us + inv_step.duration_us,
+        inv_trace.duration_us,
+        "enclosing Invoke container must extend to match absorbed terminal Set"
+    );
+
+    // (c) Multi-write unconditionally emits an `Apply writes` step when `write_us > 0`.
+    let mut multi = CrdtDocument::new();
+    multi
+        .set_property("X", &json!({ "type": "integer", "value": 1 }))
+        .unwrap();
+    multi
+        .set_property("A", &json!({ "type": "integer", "value": 0 }))
+        .unwrap();
+    multi
+        .set_property("B", &json!({ "type": "integer", "value": 0 }))
+        .unwrap();
+    multi
+        .set_automation(
+            "a_multi",
+            &json!({
+                "name": "Multi",
+                "context": {
+                    "x": { "kind": "property", "name": "X", "type": "integer" },
+                    "a": { "kind": "property", "name": "A", "type": "integer" },
+                    "b": { "kind": "property", "name": "B", "type": "integer" }
+                },
+                "when": [{ "kind": "changed", "handle": "x" }],
+                "then": [
+                    { "kind": "set", "handle": "a", "value": "x + 1" },
+                    { "kind": "set", "handle": "b", "value": "x + 2" }
+                ]
+            }),
+        )
+        .unwrap();
+    let _ = multi.take_local_changes();
+    multi
+        .set_property("X", &json!({ "type": "integer", "value": 5 }))
+        .unwrap();
+    let mut multi_changes = multi.take_local_changes();
+    let multi_runs = multi.run_automations_for_with_clock(&mut multi_changes, NOW, Some(&clock));
+    assert_eq!(multi_runs.len(), 1);
+    let multi_trace = &multi.automation_trace_summary("a_multi").traces[0];
+    let multi_last = multi_trace.steps.last().unwrap();
+    assert_eq!(multi_last.kind, TraceStepKind::Write);
+    assert_eq!(multi_last.label, "Apply writes");
+    assert_eq!(multi_last.status, TraceStepStatus::Ok);
+    assert!(multi_last.duration_us > 0);
+    assert_eq!(
+        multi_last.started_offset_us + multi_last.duration_us,
+        multi_trace.duration_us
+    );
+
+    // (d) MAX_TRACE_STEPS (128) cap sets `truncated = true` when `Apply writes` would overflow.
+    let mut cap_doc = CrdtDocument::new();
+    cap_doc.set_page_id(PAGE);
+    cap_doc.declare_page(PAGE).unwrap();
+    cap_doc.enable_update_recording();
+    let cx = cap_doc
+        .create_property(PAGE, "X", &json!({ "type": "integer", "value": 1 }), NOW)
+        .unwrap();
+    let ca = cap_doc
+        .create_property(PAGE, "A", &json!({ "type": "integer", "value": 0 }), NOW)
+        .unwrap();
+    let cb = cap_doc
+        .create_property(PAGE, "B", &json!({ "type": "integer", "value": 0 }), NOW)
+        .unwrap();
+    let mut cap_then: Vec<Value> = Vec::with_capacity(planrs_automation::MAX_TRACE_STEPS);
+    for idx in 1..=(planrs_automation::MAX_TRACE_STEPS - 3) {
+        cap_then.push(json!({
+            "kind": "let",
+            "as": format!("_p{idx}"),
+            "value": code_xml(&format!("{idx}")),
+            "trace": { "node_id": format!("p_{idx}"), "kind": "transform" }
+        }));
+    }
+    cap_then.push(json!({
+        "kind": "set",
+        "target": { "value": { "doc": PAGE, "property": ca } },
+        "value": code_xml(&format!("{} + 1", prop_xml(&cx))),
+        "trace": { "node_id": "set_a" }
+    }));
+    cap_then.push(json!({
+        "kind": "set",
+        "target": { "value": { "doc": PAGE, "property": cb } },
+        "value": code_xml(&format!("{} + 2", prop_xml(&cx))),
+        "trace": { "node_id": "set_b" }
+    }));
+    cap_doc
+        .set_automation(
+            "a_cap",
+            &json!({
+                "name": "Cap 128",
+                "rules": [{
+                    "on": code_xml(&format!("{}.changed", prop_xml(&cx))),
+                    "then": cap_then
+                }]
+            }),
+        )
+        .unwrap();
+    let _ = cap_doc.take_local_changes();
+    cap_doc
+        .set_property_value(&cx, &json!({ "type": "integer", "value": 9 }))
+        .unwrap();
+    let mut cap_changes = cap_doc.take_local_changes();
+    let cap_runs = cap_doc.run_automations_for_with_clock(&mut cap_changes, NOW, Some(&clock));
+    assert_eq!(cap_runs.len(), 1);
+    let cap_trace = &cap_doc.automation_trace_summary("a_cap").traces[0];
+    assert_eq!(cap_trace.steps.len(), planrs_automation::MAX_TRACE_STEPS);
+    assert!(
+        cap_trace.truncated,
+        "overflowing Apply writes at MAX_TRACE_STEPS must set truncated = true"
+    );
+
+    // (e) `push_apply_writes_error` records failed `Apply writes` step reaching `duration_us`.
+    let mut err_doc = checklist_device(
+        &[entry("e1", "Old", false)],
+        &[(
+            "a_err",
+            json!({
+                "name": "Fail write",
+                "context": {
+                    "task": {
+                        "kind": "object",
+                        "fields": {
+                            "label": { "name": "label", "block": "e1", "type": "string" },
+                            "checked": { "name": "checked", "block": "e1", "type": "boolean" }
+                        },
+                        "source": { "kind": "entry", "label": "Task" }
+                    }
+                },
+                "when": [{ "kind": "changed", "handle": "task.checked" }],
+                "then": [{ "kind": "set", "handle": "task.label", "value": "\"New\"" }]
+            }),
+        )],
+    );
+    let _ = err_doc.take_local_changes();
+    err_doc
+        .set_block_fields("e1", &json!({ "checked": true }))
+        .unwrap();
+    let mut err_changes = err_doc.take_local_changes();
+    PANIC_WHILE_WRITING_LABEL.with(|flag| flag.set(true));
+    let err_runs = err_doc.run_automations_for_with_clock(&mut err_changes, NOW, Some(&clock));
+    PANIC_WHILE_WRITING_LABEL.with(|flag| flag.set(false));
+    assert_eq!(err_runs.len(), 1);
+    assert!(matches!(
+        err_runs[0].result,
+        AutomationResult::Failed { .. }
+    ));
+    let err_trace = &err_doc.automation_trace_summary("a_err").traces[0];
+    assert_eq!(err_trace.status, TraceStatus::Failed);
+    let err_last = err_trace.steps.last().unwrap();
+    assert_eq!(err_last.kind, TraceStepKind::Write);
+    assert_eq!(err_last.label, "Apply writes");
+    assert_eq!(err_last.status, TraceStepStatus::Error);
+    assert!(err_last.error.is_some());
+    assert_eq!(
+        err_last.started_offset_us + err_last.duration_us,
+        err_trace.duration_us
+    );
+}

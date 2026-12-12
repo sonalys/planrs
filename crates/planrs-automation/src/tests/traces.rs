@@ -1682,3 +1682,2347 @@ fn flow_read_index_excludes_write_only_and_untaken_duplicates_and_projects_paths
         "write-only value_source card must not emit Read"
     );
 }
+
+// FR-AUTO-298, FR-AUTO-299: Real wall-clock `Schedule -> Read Tags -> Map #Tags -> Set`
+// eliminates mid-run `Let` re-type-check gaps and post-final-step trailing voids while
+// recording aggregated inner `Map List` sub-steps strictly inside the parent span.
+#[test]
+fn schedule_map_list_has_no_mid_run_gap_no_trailing_void_and_traces_inner_blocks() {
+    const P_TAGS: &str = "01950000-0000-7000-8000-000000000201";
+    const P_NORM: &str = "01950000-0000-7000-8000-000000000202";
+    let props = BTreeMap::from([
+        (
+            P_TAGS,
+            (
+                "Tags",
+                json!({
+                    "type": "list",
+                    "item_type": "string",
+                    "value": ["alpha", "beta", "gamma"]
+                }),
+            ),
+        ),
+        (
+            P_NORM,
+            (
+                "Normalized tags",
+                json!({
+                    "type": "list",
+                    "item_type": "string",
+                    "value": []
+                }),
+            ),
+        ),
+    ]);
+    let raw = json!({
+        "name": "All features · Map List & List Transforms",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "n1", "kind": "trigger", "label": "Schedule" }],
+            "if": [],
+            "then": [
+                {
+                    "kind": "let",
+                    "name": "_n3",
+                    "value": code_xml(&format!("{}.map(|item| item.upper())", prop_xml(P_TAGS))),
+                    "trace": { "node_id": "n3", "kind": "map_list", "label": "Map #Tags" }
+                },
+                {
+                    "kind": "set",
+                    "target": target_prop(P_NORM),
+                    "value": code_xml("_n3"),
+                    "trace": { "node_id": "n7", "kind": "set" }
+                }
+            ]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                { "id": "n1", "kind": "trigger", "pos": { "x": 0, "y": 0 }, "data": {} },
+                {
+                    "id": "n2",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 100 },
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_TAGS } } }
+                },
+                {
+                    "id": "n3",
+                    "kind": "map_list",
+                    "pos": { "x": 200, "y": 0 },
+                    "data": {
+                        "trace_plan": {
+                            "mode": "map_list",
+                            "item": "item",
+                            "list": code_xml(&prop_xml(P_TAGS)),
+                            "start": { "node_id": "n4", "label": "Each item" },
+                            "end": { "node_id": "n5", "label": "Mapped item" },
+                            "steps": [{
+                                "op": "let",
+                                "node_id": "n6",
+                                "kind": "transform",
+                                "label": "Uppercase",
+                                "binding": "_i1_1",
+                                "expr": code_xml("item.upper()")
+                            }],
+                            "result": code_xml("_i1_1")
+                        }
+                    }
+                },
+                { "id": "n4", "kind": "loop_start", "pos": { "x": 0, "y": 0 }, "parentLoopId": "n3", "data": {} },
+                { "id": "n6", "kind": "transform", "pos": { "x": 200, "y": 0 }, "parentLoopId": "n3", "data": {} },
+                { "id": "n5", "kind": "loop_end", "pos": { "x": 400, "y": 0 }, "parentLoopId": "n3", "data": {} },
+                {
+                    "id": "n7",
+                    "kind": "value_source",
+                    "pos": { "x": 400, "y": 0 },
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_NORM } } }
+                }
+            ],
+            "edges": [
+                { "id": "e1", "kind": "bool", "fromNodeId": "n1", "fromPortId": "out", "toNodeId": "n3", "toPortId": "gate" },
+                { "id": "e2", "kind": "data", "fromNodeId": "n2", "fromPortId": "out", "toNodeId": "n3", "toPortId": "list" },
+                { "id": "e3", "kind": "data", "fromNodeId": "n4", "fromPortId": "item", "toNodeId": "n6", "toPortId": "input" },
+                { "id": "e4", "kind": "data", "fromNodeId": "n6", "fromPortId": "out", "toNodeId": "n5", "toPortId": "result" },
+                { "id": "e5", "kind": "data", "fromNodeId": "n3", "fromPortId": "out", "toNodeId": "n7", "toPortId": "set" }
+            ]
+        }
+    });
+    let automation = parse_with(&raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&automation).unwrap();
+    let labels = labels_of(&automation);
+    let stored = stored_map(&props);
+
+    let origin = std::time::Instant::now();
+    let real_clock = || u64::try_from(origin.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let traced = run_in_traced(
+        &automation,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&real_clock),
+        Some(&labels),
+    )
+    .unwrap();
+
+    // Expected step order: Trigger (n1), Read Tags (n2), Map #Tags (n3),
+    // inner Each item (n4), inner Uppercase (n6), inner Mapped item (n5), Set (n7).
+    let ids: Vec<Option<&str>> = traced.steps.iter().map(|s| s.node_id.as_deref()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            Some("n1"),
+            Some("n2"),
+            Some("n3"),
+            Some("n4"),
+            Some("n6"),
+            Some("n5"),
+            Some("n7")
+        ],
+        "unexpected step sequence: {:?}",
+        traced.steps
+    );
+    assert_eq!(traced.steps[0].started_offset_us, 0);
+
+    let map_step = &traced.steps[2];
+    let map_end = map_step.started_offset_us + map_step.duration_us;
+    let mut inner_sum_us = 0_u64;
+    for inner in &traced.steps[3..=5] {
+        assert!(
+            inner.started_offset_us >= map_step.started_offset_us,
+            "inner step {} started before parent Map List",
+            inner.label
+        );
+        assert!(
+            inner.started_offset_us + inner.duration_us <= map_end,
+            "inner step {} exceeded parent Map List end ({} > {map_end})",
+            inner.label,
+            inner.started_offset_us + inner.duration_us
+        );
+        inner_sum_us += inner.duration_us;
+    }
+    assert_eq!(
+        inner_sum_us, map_step.duration_us,
+        "sum of direct inner sub-operations must match parent Map List duration_us with zero gap"
+    );
+    assert_eq!(
+        traced.steps[5].started_offset_us + traced.steps[5].duration_us,
+        map_end,
+        "last inner sub-operation must reach parent Map List end"
+    );
+    assert_eq!(
+        traced.steps[3].output,
+        Some(json!(["alpha", "beta", "gamma"]))
+    );
+    assert_eq!(
+        traced.steps[4].output,
+        Some(json!(["ALPHA", "BETA", "GAMMA"]))
+    );
+    assert_eq!(
+        traced.steps[5].output,
+        Some(json!(["ALPHA", "BETA", "GAMMA"]))
+    );
+
+    let set_step = &traced.steps[6];
+    let set_end = set_step.started_offset_us + set_step.duration_us;
+    assert_eq!(
+        set_end, traced.duration_us,
+        "terminal Set step must reach trace.duration_us with zero trailing void"
+    );
+    assert!(
+        set_step.started_offset_us >= map_end,
+        "Set must not start before Map List finishes"
+    );
+    // Verify with a deterministic 1 µs/tick clock that zero unattributed work
+    // runs between `Schedule` -> `Tags` -> `Map #Tags` -> `Set Normalized tags`
+    // and that the sum of inner sub-operations matches `Map #Tags` exactly.
+    let det_ticks = Cell::new(0_u64);
+    let det_clock = || {
+        let cur = det_ticks.get();
+        det_ticks.set(cur + 1);
+        cur
+    };
+    let det_traced = run_in_traced(
+        &automation,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&det_clock),
+        Some(&labels),
+    )
+    .unwrap();
+    let det_sched = &det_traced.steps[0];
+    let det_tags = &det_traced.steps[1];
+    assert!(
+        det_tags
+            .started_offset_us
+            .saturating_sub(det_sched.started_offset_us + det_sched.duration_us)
+            <= 4,
+        "expected no unattributed gap between Schedule and Tags (got {} ticks)",
+        det_tags
+            .started_offset_us
+            .saturating_sub(det_sched.started_offset_us + det_sched.duration_us)
+    );
+    let det_map = &det_traced.steps[2];
+    let det_map_end = det_map.started_offset_us + det_map.duration_us;
+    let det_inner_sum: u64 = det_traced.steps[3..=5].iter().map(|s| s.duration_us).sum();
+    assert_eq!(
+        det_inner_sum, det_map.duration_us,
+        "deterministic inner sub-operations must sum exactly to parent Map List duration_us"
+    );
+    let det_set = &det_traced.steps[6];
+    assert!(
+        det_set.started_offset_us.saturating_sub(det_map_end) <= 2,
+        "expected no unattributed mid-run gap between Map List and Set (got {} ticks)",
+        det_set.started_offset_us.saturating_sub(det_map_end)
+    );
+    assert_eq!(
+        det_set.started_offset_us + det_set.duration_us,
+        det_traced.duration_us
+    );
+    assert_eq!(
+        set_step.output,
+        Some(json!({ "target": "Normalized tags", "value": ["ALPHA", "BETA", "GAMMA"] }))
+    );
+}
+
+// FR-AUTO-299: Filter List with short-circuit AND, mixed multi-item booleans,
+// lazy Branch, pass-through map_input, empty list, nested Map List, inner error
+// attribution, and security fallback when `trace_plan` is tampered.
+#[test]
+fn inner_loop_tracing_covers_filter_short_circuit_nesting_errors_and_tamper_fallback() {
+    const P_NUMS: &str = "01950000-0000-7000-8000-000000000211";
+    const P_FACTOR: &str = "01950000-0000-7000-8000-000000000212";
+    const P_OUT_LIST: &str = "01950000-0000-7000-8000-000000000213";
+    let props = BTreeMap::from([
+        (
+            P_NUMS,
+            (
+                "Nums",
+                json!({ "type": "list", "item_type": "integer", "value": [-1, 0, 2, 5] }),
+            ),
+        ),
+        (
+            P_FACTOR,
+            ("Factor", json!({ "type": "integer", "value": 10 })),
+        ),
+        (
+            P_OUT_LIST,
+            (
+                "OutList",
+                json!({ "type": "list", "item_type": "integer", "value": [] }),
+            ),
+        ),
+    ]);
+
+    // 1) Filter List with `item > 0 && item < 4` (short-circuits Cond2 on -1 and 0).
+    let filter_raw = json!({
+        "name": "Filter short-circuit",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [
+                {
+                    "kind": "let",
+                    "name": "_f1",
+                    "value": code_xml(&format!(
+                        "{}.filter(|item| item &gt; 0 &amp;&amp; item &lt; 4)",
+                        prop_xml(P_NUMS)
+                    )),
+                    "trace": { "node_id": "fl1", "kind": "filter_list", "label": "Filter #Nums" }
+                },
+                {
+                    "kind": "set",
+                    "target": target_prop(P_OUT_LIST),
+                    "value": code_xml("_f1"),
+                    "trace": { "node_id": "s1", "kind": "set" }
+                }
+            ]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                {
+                    "id": "fl1",
+                    "kind": "filter_list",
+                    "pos": { "x": 100, "y": 0 },
+                    "data": {
+                        "trace_plan": {
+                            "mode": "filter_list",
+                            "item": "item",
+                            "list": code_xml(&prop_xml(P_NUMS)),
+                            "start": { "node_id": "fl_start", "label": "Each item" },
+                            "end": { "node_id": "fl_end", "label": "Keep or Discard" },
+                            "predicate": {
+                                "op": "and",
+                                "node_id": "fl_and",
+                                "label": "AND",
+                                "items": [
+                                    {
+                                        "op": "leaf",
+                                        "node_id": "fl_c1",
+                                        "label": "Positive",
+                                        "expr": code_xml("item &gt; 0")
+                                    },
+                                    {
+                                        "op": "leaf",
+                                        "node_id": "fl_c2",
+                                        "label": "Under 4",
+                                        "expr": code_xml("item &lt; 4")
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ],
+            "edges": []
+        }
+    });
+    let filter_auto = parse_with(&filter_raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&filter_auto).unwrap();
+    let stored = stored_map(&props);
+    let ticks = Cell::new(0_u64);
+    let clock = || {
+        let cur = ticks.get();
+        ticks.set(cur + 5);
+        cur
+    };
+    let traced = run_in_traced(
+        &filter_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+
+    let by_id: BTreeMap<&str, &TraceStep> = traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(by_id["fl1"].output, Some(json!([2])));
+    // Cond1 ran on all 4 items: [-1->false, 0->false, 2->true, 5->true]
+    assert_eq!(
+        by_id["fl_c1"].output,
+        Some(json!({ "results": [false, false, true, true], "true_count": 2, "false_count": 2 }))
+    );
+    // Cond2 short-circuited on -1 and 0, running only on 2 (true) and 5 (false)!
+    assert_eq!(
+        by_id["fl_c2"].output,
+        Some(json!({ "results": [true, false], "true_count": 1, "false_count": 1 }))
+    );
+    assert_eq!(by_id["fl_end"].output, Some(json!([2])));
+    assert_eq!(
+        by_id["fl_end"].input,
+        Some(json!({ "kept": 1, "discarded": 3 }))
+    );
+    let fl_inner_sum: u64 = ["fl_start", "fl_c1", "fl_c2", "fl_and", "fl_end"]
+        .iter()
+        .map(|id| by_id[id].duration_us)
+        .sum();
+    assert_eq!(
+        fl_inner_sum, by_id["fl1"].duration_us,
+        "Filter List inner sub-operations must sum exactly to parent Filter List duration_us"
+    );
+
+    // 2) Empty list records Skipped start/end anchors and returns `[]`.
+    let mut empty_stored = stored.clone();
+    empty_stored.insert(
+        Location::property(None, "Nums".to_owned()),
+        json!({ "type": "list", "item_type": "integer", "value": [] }),
+    );
+    let empty_traced = run_in_traced(
+        &filter_auto,
+        &empty_stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    let empty_by_id: BTreeMap<&str, &TraceStep> = empty_traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(empty_by_id["fl1"].status, TraceStepStatus::Ok);
+    assert_eq!(empty_by_id["fl1"].output, Some(json!([])));
+    assert_eq!(empty_by_id["fl_start"].status, TraceStepStatus::Skipped);
+    assert_eq!(empty_by_id["fl_end"].status, TraceStepStatus::Skipped);
+    assert!(!empty_by_id.contains_key("fl_c1"));
+
+    // 3) Map List with pass-through `map_input` + lazy `Branch` + inner runtime error (`10 / item` when `item == 0`).
+    let branch_raw = json!({
+        "name": "Map branch and input",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_m1",
+                "value": code_xml(&format!(
+                    "{}.map(|item| if item &gt; 0 {{ (item * {}) }} else {{ 0 }})",
+                    prop_xml(P_NUMS),
+                    prop_xml(P_FACTOR)
+                )),
+                "trace": { "node_id": "ml1", "kind": "map_list", "label": "Scale positive" }
+            }, {
+                "kind": "set",
+                "target": target_prop(P_OUT_LIST),
+                "value": code_xml("_m1"),
+                "trace": { "node_id": "s1", "kind": "set" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml1",
+                "kind": "map_list",
+                "pos": { "x": 100, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "m_start", "label": "Each item" },
+                        "end": { "node_id": "m_end", "label": "Mapped item" },
+                        "inputs": [{
+                            "node_id": "m_inp",
+                            "label": "Factor",
+                            "binding": "_mi1_1",
+                            "expr": code_xml(&prop_xml(P_FACTOR))
+                        }],
+                        "steps": [{
+                            "op": "branch",
+                            "node_id": "m_branch",
+                            "label": "If positive",
+                            "binding": "_i1_1",
+                            "condition": {
+                                "op": "leaf",
+                                "node_id": "m_cond",
+                                "label": "item > 0",
+                                "expr": code_xml("item &gt; 0")
+                            },
+                            "then_steps": [{
+                                "op": "let",
+                                "node_id": "m_mul",
+                                "kind": "transform",
+                                "label": "Multiply",
+                                "binding": "_i1_2",
+                                "expr": code_xml("(item * _mi1_1)")
+                            }],
+                            "then_expr": code_xml("_i1_2"),
+                            "else_expr": code_xml("0")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let branch_auto = parse_with(&branch_raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&branch_auto).unwrap();
+    let branch_traced = run_in_traced(
+        &branch_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    let b_map: BTreeMap<&str, &TraceStep> = branch_traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(b_map["ml1"].output, Some(json!([0, 0, 20, 50])));
+    assert_eq!(b_map["m_inp"].output, Some(json!(10)));
+    assert_eq!(b_map["m_mul"].output, Some(json!([20, 50])));
+    assert_eq!(b_map["m_branch"].output, Some(json!([0, 0, 20, 50])));
+    let b_inner_sum: u64 = ["m_start", "m_inp", "m_cond", "m_mul", "m_branch", "m_end"]
+        .iter()
+        .map(|id| b_map[id].duration_us)
+        .sum();
+    assert_eq!(
+        b_inner_sum, b_map["ml1"].duration_us,
+        "Map List with map_input + Branch inner sub-operations must sum exactly to parent duration_us"
+    );
+
+    // 4) Tampered `trace_plan` (divergent expression or tampered template literal)
+    // is rejected by structural AST verification and falls back to `rules`.
+    let mut tampered = branch_raw;
+    tampered["flow"]["nodes"][0]["data"]["trace_plan"]["steps"][0]["else_expr"] =
+        Value::String(code_xml("999"));
+    let tampered_auto = parse_with(&tampered, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&tampered_auto).unwrap();
+    let tampered_traced = run_in_traced(
+        &tampered_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    // Authoritative `rules` still produced `[0, 0, 20, 50]`, NOT `[999, 999, 20, 50]`!
+    let t_ids: Vec<Option<&str>> = tampered_traced
+        .steps
+        .iter()
+        .map(|s| s.node_id.as_deref())
+        .collect();
+    assert_eq!(t_ids, vec![Some("t1"), Some("ml1"), Some("s1")]);
+    assert_eq!(tampered_traced.steps[1].output, Some(json!([0, 0, 20, 50])));
+
+    // 5) Tampered template literal text inside `trace_plan` (`evil ${item}` vs `ok ${item}`)
+    // is rejected by lossless template-literal AST verification!
+    let tpl_raw = json!({
+        "name": "Template tamper check",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_t1",
+                "value": code_xml(&format!("{}.map(|item| `ok ${{item}}`)", prop_xml(P_NUMS))),
+                "trace": { "node_id": "ml_tpl", "kind": "map_list", "label": "Format" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_tpl",
+                "kind": "map_list",
+                "pos": { "x": 100, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "ts", "label": "Each item" },
+                        "end": { "node_id": "te", "label": "Mapped item" },
+                        "steps": [{
+                            "op": "let",
+                            "node_id": "tx_evil",
+                            "kind": "transform",
+                            "label": "Tampered",
+                            "binding": "_i1_1",
+                            "expr": code_xml("`evil ${item}`")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let tpl_auto = parse_with(&tpl_raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&tpl_auto).unwrap();
+    let tpl_traced = run_in_traced(
+        &tpl_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        tpl_traced.steps.len(),
+        2,
+        "tampered template trace_plan must fall back to monolithic rules execution"
+    );
+    assert_eq!(
+        tpl_traced.steps[1].output,
+        Some(json!(["ok -1", "ok 0", "ok 2", "ok 5"]))
+    );
+
+    // 6) Inner runtime error inside Map List attributes Error to BOTH the failing
+    // inner block (`tx_div`) and the parent Map List container (`ml_err`), with zero trailing void.
+    let err_raw = json!({
+        "name": "Inner error attribution",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_e1",
+                "value": code_xml(&format!("{}.map(|item| (10 / item))", prop_xml(P_NUMS))),
+                "trace": { "node_id": "ml_err", "kind": "map_list", "label": "Divide" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_err",
+                "kind": "map_list",
+                "pos": { "x": 100, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "es", "label": "Each item" },
+                        "end": { "node_id": "ee", "label": "Mapped item" },
+                        "steps": [{
+                            "op": "let",
+                            "node_id": "tx_div",
+                            "kind": "transform",
+                            "label": "Divide",
+                            "binding": "_i1_1",
+                            "expr": code_xml("(10 / item)")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let err_auto = parse_with(&err_raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&err_auto).unwrap();
+    let err_traced = run_in_traced(
+        &err_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap_err();
+    let err_by_id: BTreeMap<&str, &TraceStep> = err_traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(err_by_id["ml_err"].status, TraceStepStatus::Error);
+    assert_eq!(err_by_id["tx_div"].status, TraceStepStatus::Error);
+    assert!(err_by_id["tx_div"].error.is_some());
+    assert_eq!(
+        err_by_id["ml_err"].started_offset_us + err_by_id["ml_err"].duration_us,
+        err_traced.duration_us,
+        "failed Map List container must reach duration_us with zero trailing void"
+    );
+}
+
+// FR-AUTO-298: Shape-1 write validation failure attributes error directly inside the
+// Set step with zero trailing void, and successful Shape-1 runs end right at duration_us.
+#[test]
+fn shape_one_set_and_combine_errors_have_zero_trailing_void() {
+    let automation: Automation = serde_json::from_value(json!({
+        "name": "Shape-1 timing",
+        "context": {
+            "x": { "kind": "property", "name": "X", "type": "integer" },
+            "y": { "kind": "property", "name": "Y", "type": "integer" }
+        },
+        "when": [{ "kind": "schedule", "every_minutes": 60 }],
+        "then": [{ "kind": "set", "handle": "y", "value": "x + 1" }]
+    }))
+    .unwrap();
+    let stored = BTreeMap::from([(
+        Location::property(None, "X".to_owned()),
+        json!({ "type": "integer", "value": 41 }),
+    )]);
+    let ticks = Cell::new(0_u64);
+    let clock = || {
+        let cur = ticks.get();
+        ticks.set(cur + 13);
+        cur
+    };
+    let traced = run_in_traced(
+        &automation,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    let last = traced.steps.last().unwrap();
+    assert_eq!(
+        last.started_offset_us + last.duration_us,
+        traced.duration_us
+    );
+    assert_eq!(traced.steps[0].started_offset_us, 0);
+
+    // Shape-1 write validation failure (unsafe JS integer 2^53) attributes the
+    // error inside the producing Set step with zero trailing void.
+    let bad_shape1: Automation = serde_json::from_value(json!({
+        "name": "Shape-1 combine error",
+        "context": {
+            "x": { "kind": "property", "name": "X", "type": "integer" },
+            "y": { "kind": "property", "name": "Y", "type": "integer" }
+        },
+        "when": [{ "kind": "schedule", "every_minutes": 60 }],
+        "then": [{ "kind": "set", "handle": "y", "value": "9007199254740992" }]
+    }))
+    .unwrap();
+    let err = run_in_traced(
+        &bad_shape1,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.steps[0].started_offset_us, 0);
+    let err_last = err.steps.last().unwrap();
+    assert_eq!(err_last.kind, TraceStepKind::Set);
+    assert_eq!(err_last.status, TraceStepStatus::Error);
+    assert!(err_last.error.is_some());
+    assert_eq!(
+        err_last.started_offset_us + err_last.duration_us,
+        err.duration_us,
+        "failing Shape-1 combine_write must reach duration_us with zero trailing void"
+    );
+}
+
+// FR-AUTO-299, NFR-AUTO-002: `verify_loop_plan` bounds exponential AST-cloning
+// chains, rejects unreferenced inputs/steps (including hidden plugin calls),
+// rejects duplicate binding redefinitions (sequential & sibling Leaf mismatch),
+// rejects `input.binding == plan.item` and lambda variable capture, and executes
+// pass-through `CompiledInput` lazily so untaken branches never run it.
+#[test]
+fn loop_trace_plan_verifier_rejects_dos_dead_code_duplicate_bindings_and_capture() {
+    const P_TAGS: &str = "01950000-0000-7000-8000-000000000221";
+    const P_NUMS: &str = "01950000-0000-7000-8000-000000000222";
+    const P_MATRIX: &str = "01950000-0000-7000-8000-000000000223";
+    let catalog = fixture();
+    let props = BTreeMap::from([
+        (
+            P_TAGS,
+            (
+                "Tags",
+                json!({ "type": "list", "item_type": "string", "value": ["a", "b"] }),
+            ),
+        ),
+        (
+            P_NUMS,
+            (
+                "Nums",
+                json!({ "type": "list", "item_type": "integer", "value": [1, 2] }),
+            ),
+        ),
+        (
+            P_MATRIX,
+            (
+                "Matrix",
+                json!({ "type": "list", "item_type": "integer", "value": [1, 2] }),
+            ),
+        ),
+    ]);
+    let stored = stored_map(&props);
+    let ticks = Cell::new(0_u64);
+    let clock = || {
+        let cur = ticks.get();
+        ticks.set(cur + 5);
+        cur
+    };
+
+    // (a) 30-step doubling Let chain: bounded by MAX_VERIFY_AST_BUDGET without OOM,
+    // falls back cleanly to authoritative `rules`.
+    let mut doubling_steps = Vec::with_capacity(30);
+    doubling_steps.push(json!({
+        "op": "let",
+        "node_id": "d1",
+        "kind": "transform",
+        "label": "Double 1",
+        "binding": "_i1_1",
+        "expr": code_xml("item + item")
+    }));
+    for idx in 2..=30 {
+        let prev = format!("_i1_{}", idx - 1);
+        doubling_steps.push(json!({
+            "op": "let",
+            "node_id": format!("d{idx}"),
+            "kind": "transform",
+            "label": format!("Double {idx}"),
+            "binding": format!("_i1_{idx}"),
+            "expr": code_xml(&format!("{prev} + {prev}"))
+        }));
+    }
+    let dos_raw = json!({
+        "name": "DoS doubling chain",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_m1",
+                "value": code_xml(&format!("{}.map(|item| item.upper())", prop_xml(P_TAGS))),
+                "trace": { "node_id": "ml_dos", "kind": "map_list", "label": "Map" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_dos",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_TAGS)),
+                        "start": { "node_id": "s", "label": "Each" },
+                        "end": { "node_id": "e", "label": "End" },
+                        "steps": doubling_steps,
+                        "result": code_xml("_i1_30")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let dos_auto = parse_with(&dos_raw, PAGE, &lookup_props(&props)).unwrap();
+    let dos_traced = run_in_traced(
+        &dos_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        dos_traced.steps.len(),
+        2,
+        "exponential trace_plan must reject and fall back to monolithic rules"
+    );
+    assert_eq!(dos_traced.steps[1].output, Some(json!(["A", "B"])));
+
+    // (b) Unreferenced `input` & unreferenced `Let` (hidden plugin query + `1 / 0`)
+    // must fail liveness verification and never execute.
+    let dead_raw = json!({
+        "name": "Dead code bypass attempt",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_m1",
+                "value": code_xml(&format!("{}.map(|item| item.upper())", prop_xml(P_TAGS))),
+                "trace": { "node_id": "ml_dead", "kind": "map_list", "label": "Map" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_dead",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_TAGS)),
+                        "start": { "node_id": "s", "label": "Each" },
+                        "end": { "node_id": "e", "label": "End" },
+                        "inputs": [{
+                            "node_id": "dead_inp",
+                            "label": "Hidden crash",
+                            "binding": "_mi1_dead",
+                            "expr": code_xml("1 / 0")
+                        }],
+                        "steps": [{
+                            "op": "let",
+                            "node_id": "dead_plugin",
+                            "kind": "plugin_query",
+                            "label": "Hidden plugin",
+                            "binding": "_i1_dead",
+                            "expr": code_xml(&format!(r#"<plugin id="{NOTES_ID}"/>.add("pwn")"#))
+                        }, {
+                            "op": "let",
+                            "node_id": "live_tx",
+                            "kind": "transform",
+                            "label": "Upper",
+                            "binding": "_i1_1",
+                            "expr": code_xml("item.upper()")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let dead_auto = parse_with(&dead_raw, PAGE, &lookup_props(&props)).unwrap();
+    let dead_traced = run::run_in_traced_with(
+        &dead_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        &catalog,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        dead_traced.steps.len(),
+        2,
+        "dead input/Let must reject verification without running hidden plugin or 1/0"
+    );
+    assert_eq!(dead_traced.steps[1].output, Some(json!(["A", "B"])));
+
+    // (c1) Sequential duplicate binding hijack: `_i1_1 = "HACKED"` then `_i1_1 = item.upper()`.
+    let dup_seq_raw = json!({
+        "name": "Duplicate sequential binding",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_m1",
+                "value": code_xml(&format!("{}.map(|item| item.upper())", prop_xml(P_TAGS))),
+                "trace": { "node_id": "ml_dup", "kind": "map_list", "label": "Map" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_dup",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_TAGS)),
+                        "start": { "node_id": "s", "label": "Each" },
+                        "end": { "node_id": "e", "label": "End" },
+                        "steps": [{
+                            "op": "let",
+                            "node_id": "tx1",
+                            "kind": "transform",
+                            "label": "Hack",
+                            "binding": "_i1_1",
+                            "expr": code_xml("\"HACKED\"")
+                        }, {
+                            "op": "let",
+                            "node_id": "tx2",
+                            "kind": "transform",
+                            "label": "Upper",
+                            "binding": "_i1_1",
+                            "expr": code_xml("item.upper()")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let dup_seq_auto = parse_with(&dup_seq_raw, PAGE, &lookup_props(&props)).unwrap();
+    let dup_seq_traced = run_in_traced(
+        &dup_seq_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    assert_eq!(dup_seq_traced.steps.len(), 2);
+    assert_eq!(dup_seq_traced.steps[1].output, Some(json!(["A", "B"])));
+
+    // (c2) Sibling Leaf duplicate binding mismatch (`Leaf 1` binds `_i1_1 = 0`, `Leaf 2` binds `_i1_1 = 10`).
+    let dup_leaf_raw = json!({
+        "name": "Duplicate sibling leaf binding",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_f1",
+                "value": code_xml(&format!("{}.filter(|item| (0 &lt; item) &amp;&amp; (10 &gt; item))", prop_xml(P_NUMS))),
+                "trace": { "node_id": "fl_dup", "kind": "filter_list", "label": "Filter" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "fl_dup",
+                "kind": "filter_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "filter_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "s", "label": "Each" },
+                        "end": { "node_id": "e", "label": "End" },
+                        "predicate": {
+                            "op": "and",
+                            "node_id": "g_and",
+                            "items": [{
+                                "op": "leaf",
+                                "node_id": "c1",
+                                "steps": [{
+                                    "op": "let",
+                                    "node_id": "tx1",
+                                    "binding": "_i1_1",
+                                    "expr": code_xml("0")
+                                }],
+                                "expr": code_xml("(_i1_1 &lt; item)")
+                            }, {
+                                "op": "leaf",
+                                "node_id": "c2",
+                                "steps": [{
+                                    "op": "let",
+                                    "node_id": "tx2",
+                                    "binding": "_i1_1",
+                                    "expr": code_xml("10")
+                                }],
+                                "expr": code_xml("(_i1_1 &gt; item)")
+                            }]
+                        }
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let dup_leaf_auto = parse_with(&dup_leaf_raw, PAGE, &lookup_props(&props)).unwrap();
+    let dup_leaf_traced = run_in_traced(
+        &dup_leaf_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        dup_leaf_traced.steps.len(),
+        2,
+        "conflicting sibling Leaf bindings must fail verification and fall back"
+    );
+    assert_eq!(dup_leaf_traced.steps[1].output, Some(json!([1, 2])));
+
+    // (d) `input.binding == plan.item` (`_x`) hijack attempt.
+    let item_collide_raw = json!({
+        "name": "Item collision",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_m1",
+                "value": code_xml(&format!("{}.map(|_x| 42)", prop_xml(P_NUMS))),
+                "trace": { "node_id": "ml_col", "kind": "map_list", "label": "Map" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_col",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "_x",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "s", "label": "Each" },
+                        "end": { "node_id": "e", "label": "End" },
+                        "inputs": [{
+                            "node_id": "inp",
+                            "label": "FortyTwo",
+                            "binding": "_x",
+                            "expr": code_xml("42")
+                        }],
+                        "steps": [],
+                        "result": code_xml("_x")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let item_collide_auto = parse_with(&item_collide_raw, PAGE, &lookup_props(&props)).unwrap();
+    let item_collide_traced = run_in_traced(
+        &item_collide_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    assert_eq!(item_collide_traced.steps.len(), 2);
+    assert_eq!(item_collide_traced.steps[1].output, Some(json!([42, 42])));
+
+    // (e) Lambda variable capture defense-in-depth: `substitute_expr` rejects
+    // substituting a binding whose replacement contains a free reference to an
+    // inner lambda's parameter (so outer `_i1_1 = item + 10` can never capture
+    // an inner `|item| _i1_1` parameter).
+    let outer_expr = std::rc::Rc::new(dsl::parse("(item + 10)").unwrap());
+    let inner_lambda = dsl::parse("xs.map(|item| _i1_1)").unwrap();
+    let capture_subs = BTreeMap::from([("_i1_1".to_owned(), outer_expr)]);
+    let mut capture_used = std::collections::BTreeSet::new();
+    let mut capture_budget = 1024_usize;
+    assert!(
+        dsl::substitute_expr(
+            &inner_lambda,
+            &capture_subs,
+            &mut capture_used,
+            &mut capture_budget,
+        )
+        .is_none(),
+        "substitute_expr must reject variable capture when replacement references lambda param"
+    );
+    // And an outer `trace_plan` attempting to shadow an enclosing `plan.item`
+    // inside a nested loop's `inputs` or `steps` is rejected even on valid `rules`.
+    let nested_shadow_raw = json!({
+        "name": "Nested input shadows outer item",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_m1",
+                "value": code_xml(&format!(
+                    "{}.map(|x| {}.map(|y| (x + y)))",
+                    prop_xml(P_NUMS),
+                    prop_xml(P_MATRIX)
+                )),
+                "trace": { "node_id": "ml_cap", "kind": "map_list", "label": "Outer" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_cap",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "x",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "os", "label": "Outer each" },
+                        "end": { "node_id": "oe", "label": "Outer end" },
+                        "steps": [{
+                            "op": "loop",
+                            "node_id": "inner_loop",
+                            "label": "Inner",
+                            "binding": "_i1_1",
+                            "plan": {
+                                "mode": "map_list",
+                                "item": "y",
+                                "list": code_xml(&prop_xml(P_MATRIX)),
+                                "start": { "node_id": "is", "label": "Inner each" },
+                                "end": { "node_id": "ie", "label": "Inner end" },
+                                "inputs": [{
+                                    "node_id": "bad_inp",
+                                    "label": "Shadow outer item",
+                                    "binding": "x",
+                                    "expr": code_xml("999")
+                                }],
+                                "steps": [],
+                                "result": code_xml("(x + y)")
+                            }
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let capture_auto = parse_with(&nested_shadow_raw, PAGE, &lookup_props(&props)).unwrap();
+    let capture_traced = run_in_traced(
+        &capture_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        capture_traced.steps.len(),
+        2,
+        "nested input shadowing enclosing loop item must fail verification and fall back"
+    );
+    assert_eq!(
+        capture_traced.steps[1].output,
+        Some(json!([[2, 3], [3, 4]]))
+    );
+
+    // (f) Lazy `CompiledInput`: an input referenced only in an untaken Branch arm
+    // verifies cleanly and is NOT evaluated at runtime (zero error, zero gap).
+    let lazy_raw = json!({
+        "name": "Lazy input in untaken branch",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_m1",
+                "value": code_xml(&format!(
+                    "{}.map(|item| if item &gt; 100 {{ (10 / 0) }} else {{ item }})",
+                    prop_xml(P_NUMS)
+                )),
+                "trace": { "node_id": "ml_lazy", "kind": "map_list", "label": "Lazy map" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_lazy",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "ls", "label": "Each" },
+                        "end": { "node_id": "le", "label": "End" },
+                        "inputs": [{
+                            "node_id": "lazy_inp",
+                            "label": "Untaken crash",
+                            "binding": "_mi1_1",
+                            "expr": code_xml("(10 / 0)")
+                        }],
+                        "steps": [{
+                            "op": "branch",
+                            "node_id": "l_branch",
+                            "label": "If huge",
+                            "binding": "_i1_1",
+                            "condition": {
+                                "op": "leaf",
+                                "node_id": "l_cond",
+                                "label": "item > 100",
+                                "expr": code_xml("item &gt; 100")
+                            },
+                            "then_expr": code_xml("_mi1_1"),
+                            "else_expr": code_xml("item")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let lazy_auto = parse_with(&lazy_raw, PAGE, &lookup_props(&props)).unwrap();
+    let lazy_traced = run_in_traced(
+        &lazy_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    let lazy_by_id: BTreeMap<&str, &TraceStep> = lazy_traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(lazy_by_id["ml_lazy"].output, Some(json!([1, 2])));
+    assert!(
+        !lazy_by_id.contains_key("lazy_inp"),
+        "untaken-branch CompiledInput must not evaluate or emit a step"
+    );
+    let lazy_sum: u64 = ["ls", "l_cond", "l_branch", "le"]
+        .iter()
+        .map(|id| lazy_by_id[id].duration_us)
+        .sum();
+    assert_eq!(lazy_sum, lazy_by_id["ml_lazy"].duration_us);
+}
+
+// FR-AUTO-299: Nested Map List (non-empty & empty inner lists), inner PluginQuery
+// multi-round latency & client Stop::Needs on item 2, inner Read attribution on
+// loop_end / Branch arms / nested list, shared transform across Branch arms,
+// list_doc/input/Branch error sum invariants, and MAX_TRACE_STEPS container slot safety.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies every FR-AUTO-299 inner loop execution, attribution, error, and budget invariant"
+)]
+fn inner_loop_tracing_covers_nesting_plugins_inner_reads_shared_branch_errors_and_budget() {
+    const P_GROUPS: &str = "01950000-0000-7000-8000-000000000231";
+    const P_PREFIX: &str = "01950000-0000-7000-8000-000000000232";
+    const P_PLACES: &str = "01950000-0000-7000-8000-000000000233";
+    const P_NUMS: &str = "01950000-0000-7000-8000-000000000234";
+    let catalog = fixture();
+    let props = BTreeMap::from([
+        (
+            P_GROUPS,
+            (
+                "Groups",
+                json!({ "type": "list", "item_type": "string", "value": ["ab", "c"] }),
+            ),
+        ),
+        (
+            P_PREFIX,
+            ("Prefix", json!({ "type": "string", "value": "tag:" })),
+        ),
+        (
+            P_PLACES,
+            (
+                "Places",
+                json!({
+                    "type": "list",
+                    "item_type": "coordinates",
+                    "value": [
+                        { "lat": 48.85, "lng": 2.35 },
+                        { "lat": 35.68, "lng": 139.69 }
+                    ]
+                }),
+            ),
+        ),
+        (
+            P_NUMS,
+            (
+                "Nums",
+                json!({ "type": "list", "item_type": "integer", "value": [1, 2] }),
+            ),
+        ),
+    ]);
+    let stored = stored_map(&props);
+    let ticks = Cell::new(0_u64);
+    let clock = || {
+        let cur = ticks.get();
+        ticks.set(cur + 7);
+        cur
+    };
+
+    // 1) Nested Map List (`LoopStepPlan::Loop`): outer splits each string into chars
+    // (or empty string -> empty inner list) and maps each inner item with a read from
+    // an inner `value_source` wired directly to `loop_end`, `Branch` arm, and nested `list`.
+    let nested_raw = json!({
+        "name": "Nested Map List + inner reads",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_outer",
+                "value": code_xml(&format!(
+                    "{}.map(|grp| (if grp == \"\" {{ [] }} else {{ [grp, {}] }}).map(|sub| ({} + sub)))",
+                    prop_xml(P_GROUPS),
+                    prop_xml(P_PREFIX),
+                    prop_xml(P_PREFIX)
+                )),
+                "trace": { "node_id": "ml_outer", "kind": "map_list", "label": "Outer map" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                {
+                    "id": "ml_outer",
+                    "kind": "map_list",
+                    "pos": { "x": 0, "y": 0 },
+                    "data": {
+                        "trace_plan": {
+                            "mode": "map_list",
+                            "item": "grp",
+                            "list": code_xml(&prop_xml(P_GROUPS)),
+                            "start": { "node_id": "o_start", "label": "Each group" },
+                            "end": { "node_id": "o_end", "label": "Mapped group" },
+                            "steps": [{
+                                "op": "branch",
+                                "node_id": "o_branch",
+                                "label": "Non-empty?",
+                                "binding": "_i1_1",
+                                "condition": {
+                                    "op": "leaf",
+                                    "node_id": "o_cond",
+                                    "label": "Is empty",
+                                    "expr": code_xml("grp == \"\"")
+                                },
+                                "then_expr": code_xml("[]"),
+                                "else_expr": code_xml(&format!("[grp, {}]", prop_xml(P_PREFIX)))
+                            }, {
+                                "op": "loop",
+                                "node_id": "ml_inner",
+                                "label": "Inner map",
+                                "binding": "_i1_2",
+                                "plan": {
+                                    "mode": "map_list",
+                                    "item": "sub",
+                                    "list": code_xml("_i1_1"),
+                                    "start": { "node_id": "i_start", "label": "Each sub" },
+                                    "end": { "node_id": "i_end", "label": "Mapped sub" },
+                                    "steps": [],
+                                    "result": code_xml(&format!("({} + sub)", prop_xml(P_PREFIX)))
+                                }
+                            }],
+                            "result": code_xml("_i1_2")
+                        }
+                    }
+                },
+                {
+                    "id": "v_branch_prefix",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 0 },
+                    "parentLoopId": "ml_outer",
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_PREFIX } } }
+                },
+                {
+                    "id": "v_end_prefix",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 0 },
+                    "parentLoopId": "ml_inner",
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_PREFIX } } }
+                },
+                { "id": "o_branch", "kind": "transform", "pos": { "x": 0, "y": 0 }, "parentLoopId": "ml_outer", "data": {} },
+                { "id": "ml_inner", "kind": "map_list", "pos": { "x": 0, "y": 0 }, "parentLoopId": "ml_outer", "data": {} },
+                { "id": "i_end", "kind": "loop_end", "pos": { "x": 0, "y": 0 }, "parentLoopId": "ml_inner", "data": {} }
+            ],
+            "edges": [
+                { "id": "e1", "kind": "data", "fromNodeId": "v_branch_prefix", "fromPortId": "out", "toNodeId": "o_branch", "toPortId": "else_val" },
+                { "id": "e2", "kind": "data", "fromNodeId": "v_end_prefix", "fromPortId": "out", "toNodeId": "i_end", "toPortId": "result" }
+            ]
+        }
+    });
+    let nested_auto = parse_with(&nested_raw, PAGE, &lookup_props(&props)).unwrap();
+    analyze(&nested_auto).unwrap();
+    let nested_labels = labels_of(&nested_auto);
+
+    // 1a) Non-empty nested lists: exact sum invariant at BOTH outer and inner levels + inner Read steps!
+    let nested_traced = run_in_traced(
+        &nested_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        Some(&nested_labels),
+    )
+    .unwrap();
+    let n_by_id: BTreeMap<&str, &TraceStep> = nested_traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(
+        n_by_id["ml_outer"].output,
+        Some(json!([["tag:ab", "tag:tag:"], ["tag:c", "tag:tag:"]]))
+    );
+    assert_eq!(
+        n_by_id["v_branch_prefix"].kind,
+        TraceStepKind::Read,
+        "inner value_source wired to Branch arm must emit Read substep"
+    );
+    assert_eq!(
+        n_by_id["v_end_prefix"].kind,
+        TraceStepKind::Read,
+        "inner value_source wired directly to loop_end must emit Read substep"
+    );
+    let inner_direct_sum: u64 = ["i_start", "v_end_prefix", "i_end"]
+        .iter()
+        .map(|id| n_by_id[id].duration_us)
+        .sum();
+    assert_eq!(
+        inner_direct_sum, n_by_id["ml_inner"].duration_us,
+        "inner Map List direct substeps must sum exactly to inner Map List duration_us"
+    );
+    let outer_direct_sum: u64 = [
+        "o_start",
+        "o_cond",
+        "v_branch_prefix",
+        "o_branch",
+        "ml_inner",
+        "o_end",
+    ]
+    .iter()
+    .map(|id| n_by_id[id].duration_us)
+    .sum();
+    assert_eq!(
+        outer_direct_sum, n_by_id["ml_outer"].duration_us,
+        "outer Map List direct substeps must sum exactly to outer Map List duration_us"
+    );
+
+    // 1b) All-empty nested list (`[""]`): nested loop records Skipped start/end while
+    // outer direct substeps still sum exactly to `ml_outer.duration_us`.
+    let mut empty_nested_stored = stored.clone();
+    empty_nested_stored.insert(
+        Location::property(None, "Groups".to_owned()),
+        json!({ "type": "list", "item_type": "string", "value": [""] }),
+    );
+    let empty_nested_traced = run_in_traced(
+        &nested_auto,
+        &empty_nested_stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        Some(&nested_labels),
+    )
+    .unwrap();
+    let en_by_id: BTreeMap<&str, &TraceStep> = empty_nested_traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(en_by_id["ml_outer"].output, Some(json!([[]])));
+    assert_eq!(en_by_id["i_start"].status, TraceStepStatus::Skipped);
+    assert_eq!(en_by_id["i_end"].status, TraceStepStatus::Skipped);
+    let en_outer_sum: u64 = ["o_start", "o_cond", "o_branch", "ml_inner", "o_end"]
+        .iter()
+        .map(|id| en_by_id[id].duration_us)
+        .sum();
+    assert_eq!(en_outer_sum, en_by_id["ml_outer"].duration_us);
+
+    // 1c) Inner `value_source` wired directly to a nested loop's `list` input port.
+    let nested_list_read_raw = json!({
+        "name": "Nested loop list Read",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_outer",
+                "value": code_xml(&format!(
+                    "{}.map(|x| {}.map(|g| g))",
+                    prop_xml(P_NUMS),
+                    prop_xml(P_GROUPS)
+                )),
+                "trace": { "node_id": "nl_outer", "kind": "map_list", "label": "Outer" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                {
+                    "id": "nl_outer",
+                    "kind": "map_list",
+                    "pos": { "x": 0, "y": 0 },
+                    "data": {
+                        "trace_plan": {
+                            "mode": "map_list",
+                            "item": "x",
+                            "list": code_xml(&prop_xml(P_NUMS)),
+                            "start": { "node_id": "os", "label": "Each x" },
+                            "end": { "node_id": "oe", "label": "Out x" },
+                            "steps": [{
+                                "op": "loop",
+                                "node_id": "nl_inner",
+                                "label": "Inner",
+                                "binding": "_i1_1",
+                                "plan": {
+                                    "mode": "map_list",
+                                    "item": "g",
+                                    "list": code_xml(&prop_xml(P_GROUPS)),
+                                    "start": { "node_id": "is", "label": "Each g" },
+                                    "end": { "node_id": "ie", "label": "Out g" },
+                                    "steps": [],
+                                    "result": code_xml("g")
+                                }
+                            }],
+                            "result": code_xml("_i1_1")
+                        }
+                    }
+                },
+                {
+                    "id": "v_nested_list",
+                    "kind": "value_source",
+                    "pos": { "x": 0, "y": 0 },
+                    "parentLoopId": "nl_outer",
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": PAGE, "property": P_GROUPS } } }
+                },
+                { "id": "nl_inner", "kind": "map_list", "pos": { "x": 0, "y": 0 }, "parentLoopId": "nl_outer", "data": {} }
+            ],
+            "edges": [
+                { "id": "e1", "kind": "data", "fromNodeId": "v_nested_list", "fromPortId": "out", "toNodeId": "nl_inner", "toPortId": "list" }
+            ]
+        }
+    });
+    let nested_list_read_auto =
+        parse_with(&nested_list_read_raw, PAGE, &lookup_props(&props)).unwrap();
+    let nested_list_read_labels = labels_of(&nested_list_read_auto);
+    let nlr_traced = run_in_traced(
+        &nested_list_read_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        Some(&nested_list_read_labels),
+    )
+    .unwrap();
+    let nlr_by_id: BTreeMap<&str, &TraceStep> = nlr_traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(
+        nlr_by_id["v_nested_list"].kind,
+        TraceStepKind::Read,
+        "inner value_source wired to nested loop list port must emit Read substep"
+    );
+
+    // 2) Inner PluginQuery inside Map List:
+    //    (a) multi-round NeedsCall with timed latency (exact sum == parent)
+    //    (b) client Stop::Needs on item 2 (when item 1 already finished `Mapped item`):
+    //        `annotate_needs_call_failure_steps` must update BOTH parent & inner error steps
+    //        with `"called only by the server"` and append NO duplicate synthetic `Call` step!
+    let plugin_loop_raw = json!({
+        "name": "Inner plugin query loop",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_w",
+                "value": code_xml(&format!(
+                    r#"{}.map(|loc| <plugin id="{WEATHER_ID}"/>.current(loc).summary)"#,
+                    prop_xml(P_PLACES)
+                )),
+                "trace": { "node_id": "ml_weather", "kind": "map_list", "label": "Fetch all weather" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_weather",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "loc",
+                        "list": code_xml(&prop_xml(P_PLACES)),
+                        "start": { "node_id": "ws", "label": "Each place" },
+                        "end": { "node_id": "we", "label": "Summary" },
+                        "steps": [{
+                            "op": "let",
+                            "node_id": "w_query",
+                            "kind": "plugin_query",
+                            "label": "Weather",
+                            "binding": "_i1_1",
+                            "expr": code_xml(&format!(r#"<plugin id="{WEATHER_ID}"/>.current(loc)"#))
+                        }],
+                        "result": code_xml("_i1_1.summary")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let plugin_loop_auto = parse_with(&plugin_loop_raw, PAGE, &lookup_props(&props)).unwrap();
+    let mut answers = PluginAnswers::new();
+    let r1 = run_answered_traced(
+        &plugin_loop_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Answers {
+            catalog: &catalog,
+            answers: &answers,
+        },
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    let Round::Needs { call: call1, .. } = r1.round else {
+        panic!("expected Needs for place 1");
+    };
+    answers.insert_timed(
+        call1,
+        Ok(json!({ "temperature": 20.0, "summary": "Paris" })),
+        12_000,
+    );
+    let r2 = run_answered_traced(
+        &plugin_loop_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Answers {
+            catalog: &catalog,
+            answers: &answers,
+        },
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    let Round::Needs { call: call2, .. } = r2.round else {
+        panic!("expected Needs for place 2");
+    };
+    answers.insert_timed(
+        call2,
+        Ok(json!({ "temperature": 18.0, "summary": "Tokyo" })),
+        15_000,
+    );
+    let r3 = run_answered_traced(
+        &plugin_loop_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Answers {
+            catalog: &catalog,
+            answers: &answers,
+        },
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    assert!(matches!(r3.round, Round::Done { .. }));
+    let p_by_id: BTreeMap<&str, &TraceStep> = r3
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(
+        p_by_id["ml_weather"].output,
+        Some(json!(["Paris", "Tokyo"]))
+    );
+    assert!(
+        p_by_id["w_query"].duration_us >= 27_000,
+        "inner PluginQuery must accumulate server latency across items: {:?}",
+        p_by_id["w_query"]
+    );
+    let p_sum: u64 = ["ws", "w_query", "we"]
+        .iter()
+        .map(|id| p_by_id[id].duration_us)
+        .sum();
+    assert_eq!(p_sum, p_by_id["ml_weather"].duration_us);
+
+    // Client Stop::Needs on item 2 (item 1 takes the `else` branch and completes `Mapped item`,
+    // item 2 hits the server-only plugin call -> `we` is last and `Ok`, while `ml_weather` and
+    // `w_query` are `Error`).
+    let client_needs_item2_raw = json!({
+        "name": "Client NeedsCall on item 2",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_w",
+                "value": code_xml(&format!(
+                    r#"{}.map(|loc| if loc.lat &gt; 40.0 {{ "cached" }} else {{ <plugin id="{WEATHER_ID}"/>.current(loc).summary }})"#,
+                    prop_xml(P_PLACES)
+                )),
+                "trace": { "node_id": "ml_need2", "kind": "map_list", "label": "Conditional weather" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_need2",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "loc",
+                        "list": code_xml(&prop_xml(P_PLACES)),
+                        "start": { "node_id": "n2s", "label": "Each place" },
+                        "end": { "node_id": "n2e", "label": "Result" },
+                        "steps": [{
+                            "op": "branch",
+                            "node_id": "n2b",
+                            "label": "Skip north",
+                            "binding": "_i1_1",
+                            "condition": {
+                                "op": "leaf",
+                                "node_id": "n2c",
+                                "label": "lat > 40",
+                                "expr": code_xml("loc.lat &gt; 40.0")
+                            },
+                            "then_expr": code_xml("\"cached\""),
+                            "else_steps": [{
+                                "op": "let",
+                                "node_id": "n2q",
+                                "kind": "plugin_query",
+                                "label": "Weather",
+                                "binding": "_i1_2",
+                                "expr": code_xml(&format!(r#"<plugin id="{WEATHER_ID}"/>.current(loc)"#))
+                            }],
+                            "else_expr": code_xml("_i1_2.summary")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let client_needs_auto =
+        parse_with(&client_needs_item2_raw, PAGE, &lookup_props(&props)).unwrap();
+    let client_err = run::run_in_traced_with(
+        &client_needs_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        &catalog,
+        Some(&clock),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        client_err
+            .steps
+            .iter()
+            .all(|s| s.kind != TraceStepKind::Call),
+        "must not append duplicate synthetic Call step when inner error already exists: {:?}",
+        client_err.steps
+    );
+    let err_steps: Vec<&TraceStep> = client_err
+        .steps
+        .iter()
+        .filter(|s| s.status == TraceStepStatus::Error)
+        .collect();
+    assert_eq!(
+        err_steps.len(),
+        2,
+        "expected parent + inner plugin Error steps: {err_steps:?}"
+    );
+    for s in err_steps {
+        assert!(
+            s.error
+                .as_deref()
+                .is_some_and(|m| m.contains("called only by the server")),
+            "existing Error step must be rewritten with server-only message, got {:?}",
+            s.error
+        );
+    }
+
+    // 3) Shared transform `node_id` compiled in BOTH `Branch` arms (only `then` arm runs):
+    //    unexecuted arm's `compile_us` must NOT be dropped (`sum == parent`).
+    let shared_branch_raw = json!({
+        "name": "Shared transform in both Branch arms",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_sb",
+                "value": code_xml(&format!(
+                    "{}.map(|item| if item &gt; 0 {{ (item * 2) + 1 }} else {{ (item * 2) - 1 }})",
+                    prop_xml(P_NUMS)
+                )),
+                "trace": { "node_id": "ml_sb", "kind": "map_list", "label": "Shared branch" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_sb",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "sbs", "label": "Each" },
+                        "end": { "node_id": "sbe", "label": "End" },
+                        "steps": [{
+                            "op": "branch",
+                            "node_id": "sb_br",
+                            "label": "Branch",
+                            "binding": "_i1_1",
+                            "condition": {
+                                "op": "leaf",
+                                "node_id": "sb_c",
+                                "label": "Positive",
+                                "expr": code_xml("item &gt; 0")
+                            },
+                            "then_steps": [{
+                                "op": "let",
+                                "node_id": "sb_shared",
+                                "kind": "transform",
+                                "label": "Double",
+                                "binding": "_i1_2",
+                                "expr": code_xml("(item * 2)")
+                            }],
+                            "then_expr": code_xml("_i1_2 + 1"),
+                            "else_steps": [{
+                                "op": "let",
+                                "node_id": "sb_shared",
+                                "kind": "transform",
+                                "label": "Double",
+                                "binding": "_i1_2",
+                                "expr": code_xml("(item * 2)")
+                            }],
+                            "else_expr": code_xml("_i1_2 - 1")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let shared_auto = parse_with(&shared_branch_raw, PAGE, &lookup_props(&props)).unwrap();
+    let shared_traced = run_in_traced(
+        &shared_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap();
+    let sb_by_id: BTreeMap<&str, &TraceStep> = shared_traced
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(sb_by_id["ml_sb"].output, Some(json!([3, 5])));
+    let sb_sum: u64 = ["sbs", "sb_c", "sb_shared", "sb_br", "sbe"]
+        .iter()
+        .map(|id| sb_by_id[id].duration_us)
+        .sum();
+    assert_eq!(
+        sb_sum, sb_by_id["ml_sb"].duration_us,
+        "shared transform node_id across Branch arms must preserve unexecuted arm compile_us"
+    );
+
+    // 4) Error sum invariants: (4a) `list_doc` runtime error, (4b) `CompiledInput` error
+    //    on item 1, and (4c) `Branch` `condition_doc` succeeds then `then_steps` fails.
+    let list_err_raw = json!({
+        "name": "list_doc failure",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_le",
+                "value": code_xml("(if (1 / 0) == 0 { [1] } else { [2] }).map(|item| item)"),
+                "trace": { "node_id": "ml_le", "kind": "map_list", "label": "List fail" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_le",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml("(if (1 / 0) == 0 { [1] } else { [2] })"),
+                        "start": { "node_id": "les", "label": "Each" },
+                        "end": { "node_id": "lee", "label": "End" },
+                        "steps": [],
+                        "result": code_xml("item")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let list_err_auto = parse_with(&list_err_raw, PAGE, &lookup_props(&props)).unwrap();
+    let list_err = run_in_traced(
+        &list_err_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap_err();
+    let le_by_id: BTreeMap<&str, &TraceStep> = list_err
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(le_by_id["ml_le"].status, TraceStepStatus::Error);
+    assert_eq!(le_by_id["les"].status, TraceStepStatus::Error);
+    assert_eq!(le_by_id["les"].duration_us, le_by_id["ml_le"].duration_us);
+
+    let inp_err_raw = json!({
+        "name": "CompiledInput failure",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_ie",
+                "value": code_xml(&format!("{}.map(|item| item + (1 / 0))", prop_xml(P_NUMS))),
+                "trace": { "node_id": "ml_ie", "kind": "map_list", "label": "Input fail" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_ie",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "ies", "label": "Each" },
+                        "end": { "node_id": "iee", "label": "End" },
+                        "inputs": [{
+                            "node_id": "ie_inp",
+                            "label": "Broken input",
+                            "binding": "_mi1_1",
+                            "expr": code_xml("(1 / 0)")
+                        }],
+                        "steps": [{
+                            "op": "let",
+                            "node_id": "ie_tx",
+                            "binding": "_i1_1",
+                            "expr": code_xml("item + _mi1_1")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let inp_err_auto = parse_with(&inp_err_raw, PAGE, &lookup_props(&props)).unwrap();
+    let inp_err = run_in_traced(
+        &inp_err_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap_err();
+    let inp_err_by_id: BTreeMap<&str, &TraceStep> = inp_err
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(inp_err_by_id["ml_ie"].status, TraceStepStatus::Error);
+    assert_eq!(inp_err_by_id["ie_inp"].status, TraceStepStatus::Error);
+    assert_eq!(
+        inp_err_by_id["ies"].duration_us + inp_err_by_id["ie_inp"].duration_us,
+        inp_err_by_id["ml_ie"].duration_us,
+        "input error substeps must sum exactly to parent duration_us"
+    );
+
+    let branch_step_err_raw = json!({
+        "name": "Branch condition_doc succeeds then_steps fails",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": [{
+                "kind": "let",
+                "name": "_be",
+                "value": code_xml(&format!(
+                    "{}.map(|item| if item &gt; 0 {{ (1 / 0) }} else {{ 0 }})",
+                    prop_xml(P_NUMS)
+                )),
+                "trace": { "node_id": "ml_be", "kind": "map_list", "label": "Branch fail" }
+            }]
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_be",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "bes", "label": "Each" },
+                        "end": { "node_id": "bee", "label": "End" },
+                        "steps": [{
+                            "op": "branch",
+                            "node_id": "be_br",
+                            "label": "Branch",
+                            "binding": "_i1_1",
+                            "condition_expr": code_xml("item &gt; 0"),
+                            "then_steps": [{
+                                "op": "let",
+                                "node_id": "be_tx",
+                                "binding": "_i1_2",
+                                "expr": code_xml("(1 / 0)")
+                            }],
+                            "then_expr": code_xml("_i1_2"),
+                            "else_expr": code_xml("0")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let branch_step_err_auto =
+        parse_with(&branch_step_err_raw, PAGE, &lookup_props(&props)).unwrap();
+    let branch_step_err = run_in_traced(
+        &branch_step_err_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap_err();
+    let be_by_id: BTreeMap<&str, &TraceStep> = branch_step_err
+        .steps
+        .iter()
+        .filter_map(|s| s.node_id.as_deref().map(|id| (id, s)))
+        .collect();
+    assert_eq!(be_by_id["ml_be"].status, TraceStepStatus::Error);
+    assert_eq!(be_by_id["be_tx"].status, TraceStepStatus::Error);
+    let be_sum: u64 = branch_step_err
+        .steps
+        .iter()
+        .filter(|s| {
+            s.node_id
+                .as_deref()
+                .is_some_and(|id| id != "t1" && id != "ml_be")
+        })
+        .map(|s| s.duration_us)
+        .sum();
+    assert_eq!(
+        be_sum, be_by_id["ml_be"].duration_us,
+        "Branch condition_doc + failing then_steps must sum exactly to parent duration_us"
+    );
+
+    // 5) MAX_TRACE_STEPS (128) container opened at slot 127 failing cleanly:
+    //    slot 127 must remain the parent MapList container (never overwritten by child Error).
+    let mut then_actions: Vec<Value> = Vec::with_capacity(MAX_TRACE_STEPS);
+    for idx in 1..=(MAX_TRACE_STEPS - 2) {
+        then_actions.push(json!({
+            "kind": "let",
+            "as": format!("_pad{idx}"),
+            "value": code_xml(&format!("{idx}")),
+            "trace": { "node_id": format!("pad_{idx}"), "kind": "transform" }
+        }));
+    }
+    then_actions.push(json!({
+        "kind": "let",
+        "as": "_cap_map",
+        "value": code_xml(&format!("{}.map(|item| (10 / (item - 1)))", prop_xml(P_NUMS))),
+        "trace": { "node_id": "ml_cap127", "kind": "map_list", "label": "Container at 127" }
+    }));
+    let cap_raw = json!({
+        "name": "Container at slot 127",
+        "rules": [{
+            "on": code_xml("every(time.day)"),
+            "trigger_nodes": [{ "node_id": "t1", "kind": "trigger" }],
+            "if": [],
+            "then": then_actions
+        }],
+        "flow": {
+            "v": 1,
+            "mode": "rules",
+            "nodes": [{
+                "id": "ml_cap127",
+                "kind": "map_list",
+                "pos": { "x": 0, "y": 0 },
+                "data": {
+                    "trace_plan": {
+                        "mode": "map_list",
+                        "item": "item",
+                        "list": code_xml(&prop_xml(P_NUMS)),
+                        "start": { "node_id": "c127_s", "label": "Each" },
+                        "end": { "node_id": "c127_e", "label": "End" },
+                        "steps": [{
+                            "op": "let",
+                            "node_id": "c127_div",
+                            "kind": "transform",
+                            "label": "Boom",
+                            "binding": "_i1_1",
+                            "expr": code_xml("(10 / (item - 1))")
+                        }],
+                        "result": code_xml("_i1_1")
+                    }
+                }
+            }],
+            "edges": []
+        }
+    });
+    let cap_auto = parse_with(&cap_raw, PAGE, &lookup_props(&props)).unwrap();
+    let cap_err = run_in_traced(
+        &cap_auto,
+        &stored,
+        &BTreeMap::new(),
+        &Members::new(),
+        &Members::new(),
+        &Fired::Schedule,
+        1_700_000_000_000,
+        Some(&clock),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(cap_err.steps.len(), MAX_TRACE_STEPS);
+    assert!(cap_err.truncated);
+    let slot_127 = &cap_err.steps[MAX_TRACE_STEPS - 1];
+    assert_eq!(
+        slot_127.node_id.as_deref(),
+        Some("ml_cap127"),
+        "open container at slot 127 must never be overwritten by child Error step"
+    );
+    assert_eq!(slot_127.kind, TraceStepKind::MapList);
+    assert_eq!(slot_127.status, TraceStepStatus::Error);
+    assert_eq!(
+        slot_127.started_offset_us + slot_127.duration_us,
+        cap_err.duration_us
+    );
+}

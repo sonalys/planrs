@@ -26,6 +26,8 @@ import {
   buildFlowTraceOverlay,
   connectPorts,
   createEmptyFlowGraph,
+  findLoopEndNode,
+  findLoopStartNode,
   type FlowGraph,
   resolveTraceStepGates,
   spawnConstantForPort,
@@ -1293,5 +1295,631 @@ describe('buildFlowTraceOverlay (FR-AUTO-288, FR-AUTO-290)', () => {
       ['Then', true],
       ['Object', { score: 135 }],
     ])
+  })
+
+  // FR-AUTO-298, FR-AUTO-299
+  it('traces Map List and Filter List inner blocks live in WASM with zero trailing void and projects inner overlays & historical fallbacks', () => {
+    const doc = new WasmCrdtDocument()
+    declarePage(doc, DOC)
+    writePageProperty(doc, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: ['alpha', 'beta'],
+    })
+    writePageProperty(doc, DOC, 'Normalized', {
+      type: 'list',
+      item_type: 'string',
+      value: [],
+    })
+    const propIds = propertiesById(doc)
+    const tagsId = must(propIds.find((p) => p.name === 'Tags')?.id)
+    const normId = must(propIds.find((p) => p.name === 'Normalized')?.id)
+
+    const listValues: ExpressionValues = {
+      variables: [
+        {
+          key: `prop:${tagsId}`,
+          label: 'Tags',
+          description: 'list of text',
+          path: ['Properties'],
+          name: 'Tags',
+          handle: {
+            kind: 'property',
+            name: 'Tags',
+            type: 'list',
+            item_type: 'string',
+            source: { kind: 'property', label: 'Tags' },
+          },
+        },
+        {
+          key: `prop:${normId}`,
+          label: 'Normalized',
+          description: 'list of text',
+          path: ['Properties'],
+          name: 'Normalized',
+          handle: {
+            kind: 'property',
+            name: 'Normalized',
+            type: 'list',
+            item_type: 'string',
+            source: { kind: 'property', label: 'Normalized' },
+          },
+        },
+      ],
+      values: [
+        {
+          node: 'value',
+          key: `prop:${tagsId}`,
+          name: 'Tags',
+          path: ['Properties'],
+          type: 'list',
+          attrs: { doc: DOC, property: tagsId },
+        },
+        {
+          node: 'value',
+          key: `prop:${normId}`,
+          name: 'Normalized',
+          path: ['Properties'],
+          type: 'list',
+          attrs: { doc: DOC, property: normId },
+        },
+      ],
+      columns: [],
+    }
+
+    let g = createEmptyFlowGraph('map-wasm-trace', 'rules')
+    g.name = 'Uppercase Tags'
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: tagsId },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      listValues,
+    )
+    const vTags = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: tagsId } },
+        values: listValues,
+      }),
+    )
+    const mapStep = must(
+      addNode(vTags.graph, 'map_list', { afterNodeId: 'n1', values: listValues }),
+    )
+    g = connectPorts(
+      mapStep.graph,
+      vTags.nodeId,
+      'out',
+      mapStep.nodeId,
+      'list',
+      listValues,
+    )
+    const startNode = must(findLoopStartNode(g, mapStep.nodeId))
+    const endNode = must(findLoopEndNode(g, mapStep.nodeId))
+    const upperStep = must(
+      addNode(g, 'string_op', {
+        parentLoopId: mapStep.nodeId,
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
+        values: listValues,
+      }),
+    )
+    g = connectPorts(
+      upperStep.graph,
+      startNode.id,
+      'item',
+      upperStep.nodeId,
+      'input',
+      listValues,
+    )
+    g = connectPorts(g, upperStep.nodeId, 'out', endNode.id, 'result', listValues)
+    const vNorm = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: normId } },
+        values: listValues,
+      }),
+    )
+    g = connectPorts(
+      vNorm.graph,
+      mapStep.nodeId,
+      'out',
+      vNorm.nodeId,
+      'set',
+      listValues,
+    )
+
+    const draft = compileFlowToRules(g, listValues)
+    const stored = automationFromRulesDraft(draft)
+    doc.setAutomation('map_auto', JSON.stringify(stored))
+    doc.takeAutomationRuns()
+
+    // Trigger live client WASM execution by mutating Tags.
+    writePageProperty(doc, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: ['hello', 'world'],
+    })
+
+    const summary = must(readAutomationTraces(doc).map_auto)
+    expect(summary.traces).toHaveLength(1)
+    const trace = summary.traces[0]
+    expect(trace.status).toBe('ran')
+    expect(trace.steps[0].started_offset_us).toBe(0)
+    const lastStep = must(trace.steps.at(-1))
+    expect(lastStep.started_offset_us + lastStep.duration_us).toBe(trace.duration_us)
+
+    // Verify inner Map List steps were recorded inside the parent span.
+    const stepByNode = new Map(
+      trace.steps
+        .filter((s): s is typeof s & { node_id: string } => Boolean(s.node_id))
+        .map((s) => [s.node_id, s]),
+    )
+    expect(stepByNode.has(mapStep.nodeId)).toBe(true)
+    expect(stepByNode.has(startNode.id)).toBe(true)
+    expect(stepByNode.has(upperStep.nodeId)).toBe(true)
+    expect(stepByNode.has(endNode.id)).toBe(true)
+    expect(stepByNode.get(upperStep.nodeId)?.output).toEqual(['HELLO', 'WORLD'])
+
+    const overlay = buildFlowTraceOverlay(g, trace)
+    expect(overlay.visitedNodeIds.has(startNode.id)).toBe(true)
+    expect(overlay.visitedNodeIds.has(upperStep.nodeId)).toBe(true)
+    expect(overlay.visitedNodeIds.has(endNode.id)).toBe(true)
+    expect(overlay.statusByNodeId.get(upperStep.nodeId)).toBe('ok')
+    expect(overlay.durationByNodeId.has(upperStep.nodeId)).toBe(true)
+    expect(
+      overlay.visitedEdgeIds.has(edgeBetween(g, startNode.id, upperStep.nodeId)),
+    ).toBe(true)
+    expect(
+      overlay.visitedEdgeIds.has(edgeBetween(g, upperStep.nodeId, endNode.id)),
+    ).toBe(true)
+
+    // `resolveTraceStepGates` resolves `loop_end` mapped output gate cleanly.
+    const endGates = resolveTraceStepGates(
+      must(stepByNode.get(endNode.id)),
+      trace,
+      g,
+      listValues,
+      null,
+    )
+    expect(endGates.outputs.map((o) => [o.label, o.value])).toEqual([
+      ['Mapped items', ['HELLO', 'WORLD']],
+    ])
+
+    // Historical fallback: pre-fix trace with only the container step highlights
+    // reachable inner blocks & edges without inventing synthetic inner durations.
+    const historicalTrace = makeTrace({
+      duration_us: 90,
+      steps: [
+        {
+          index: 0,
+          node_id: 'n1',
+          kind: 'trigger',
+          label: 'When Tags changes',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 5,
+        },
+        {
+          index: 1,
+          node_id: mapStep.nodeId,
+          kind: 'map_list',
+          label: 'Map #Tags',
+          status: 'ok',
+          started_offset_us: 5,
+          duration_us: 85,
+          output: ['HELLO', 'WORLD'],
+        },
+      ],
+    })
+    const histOverlay = buildFlowTraceOverlay(g, historicalTrace)
+    expect(histOverlay.visitedNodeIds.has(startNode.id)).toBe(true)
+    expect(histOverlay.visitedNodeIds.has(upperStep.nodeId)).toBe(true)
+    expect(histOverlay.visitedNodeIds.has(endNode.id)).toBe(true)
+    expect(histOverlay.durationByNodeId.has(upperStep.nodeId)).toBe(false)
+    expect(
+      histOverlay.visitedEdgeIds.has(
+        edgeBetween(g, startNode.id, upperStep.nodeId),
+      ),
+    ).toBe(true)
+
+    // Historical empty-list fallback marks anchors skipped and keeps inner transforms dimmed.
+    const emptyHistTrace = makeTrace({
+      duration_us: 20,
+      steps: [
+        {
+          index: 0,
+          node_id: mapStep.nodeId,
+          kind: 'map_list',
+          label: 'Map #Tags',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 20,
+          output: [],
+        },
+      ],
+    })
+    const emptyHistOverlay = buildFlowTraceOverlay(g, emptyHistTrace)
+    expect(emptyHistOverlay.skippedNodeIds.has(startNode.id)).toBe(true)
+    expect(emptyHistOverlay.skippedNodeIds.has(endNode.id)).toBe(true)
+    expect(emptyHistOverlay.visitedNodeIds.has(upperStep.nodeId)).toBe(false)
+
+    // Filter List live WASM test: short-circuit condition + Keep or Discard overlay.
+    let fg = createEmptyFlowGraph('filter-wasm-trace', 'rules')
+    fg.name = 'Filter Tags'
+    fg = updateNode(
+      fg,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: tagsId },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      listValues,
+    )
+    const fTags = must(
+      addNode(fg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: tagsId } },
+        values: listValues,
+      }),
+    )
+    const filterStep = must(
+      addNode(fTags.graph, 'filter_list', { afterNodeId: 'n1', values: listValues }),
+    )
+    fg = connectPorts(
+      filterStep.graph,
+      fTags.nodeId,
+      'out',
+      filterStep.nodeId,
+      'list',
+      listValues,
+    )
+    const fStart = must(findLoopStartNode(fg, filterStep.nodeId))
+    const fEnd = must(findLoopEndNode(fg, filterStep.nodeId))
+    const fCond = must(
+      addNode(fg, 'condition', {
+        parentLoopId: filterStep.nodeId,
+        row: {
+          kind: 'compare',
+          id: 'fc-0',
+          left: { kind: 'empty' },
+          operator: 'starts_with',
+          right: { kind: 'literal', valueType: 'string', value: 'w' },
+        },
+        values: listValues,
+      }),
+    )
+    fg = connectPorts(fCond.graph, fStart.id, 'item', fCond.nodeId, 'left', listValues)
+    fg = connectPorts(fg, fCond.nodeId, 'out', fEnd.id, 'keep', listValues)
+    const fNorm = must(
+      addNode(fg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: normId } },
+        values: listValues,
+      }),
+    )
+    fg = connectPorts(
+      fNorm.graph,
+      filterStep.nodeId,
+      'out',
+      fNorm.nodeId,
+      'set',
+      listValues,
+    )
+    const filterDraft = compileFlowToRules(fg, listValues)
+    doc.setAutomation(
+      'filter_auto',
+      JSON.stringify(automationFromRulesDraft(filterDraft)),
+    )
+    doc.takeAutomationRuns()
+
+    writePageProperty(doc, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: ['alpha', 'world', 'warm'],
+    })
+    const fSummary = must(readAutomationTraces(doc).filter_auto)
+    const fTrace = fSummary.traces[0]
+    expect(fTrace.status).toBe('ran')
+    const fLast = must(fTrace.steps.at(-1))
+    expect(fLast.started_offset_us + fLast.duration_us).toBe(fTrace.duration_us)
+    const fOverlay = buildFlowTraceOverlay(fg, fTrace)
+    expect(fOverlay.visitedNodeIds.has(fStart.id)).toBe(true)
+    expect(fOverlay.visitedNodeIds.has(fCond.nodeId)).toBe(true)
+    expect(fOverlay.visitedNodeIds.has(fEnd.id)).toBe(true)
+    expect(
+      fOverlay.visitedEdgeIds.has(edgeBetween(fg, fCond.nodeId, fEnd.id, 'out')),
+    ).toBe(true)
+    expect(fOverlay.stepsByNodeId.get(fCond.nodeId)?.[0]?.output).toEqual({
+      results: [false, true, true],
+      true_count: 2,
+      false_count: 1,
+    })
+    expect(fOverlay.stepsByNodeId.get(fEnd.id)?.[0]?.output).toEqual([
+      'world',
+      'warm',
+    ])
+
+    // FR-AUTO-299: Pass 4 historical fallback distinguishes a `filter_list` that
+    // filtered a non-empty list down to `[]` (visited inner path, no fake durations)
+    // from one whose feeding list input itself was `[]` (skipped anchors).
+    const historicalFilterNonEmpty: AutomationTrace = {
+      ...fTrace,
+      run_id: 'hist-filter-nonempty',
+      steps: fTrace.steps
+        .filter((s) => s.node_id !== fStart.id && s.node_id !== fCond.nodeId && s.node_id !== fEnd.id)
+        .map((s) => (s.node_id === filterStep.nodeId ? { ...s, output: [] } : s)),
+    }
+    const histFilterNonEmptyOv = buildFlowTraceOverlay(fg, historicalFilterNonEmpty)
+    expect(histFilterNonEmptyOv.visitedNodeIds.has(fStart.id)).toBe(true)
+    expect(histFilterNonEmptyOv.visitedNodeIds.has(fCond.nodeId)).toBe(true)
+    expect(histFilterNonEmptyOv.visitedNodeIds.has(fEnd.id)).toBe(true)
+    expect(histFilterNonEmptyOv.skippedNodeIds.has(fStart.id)).toBe(false)
+    expect(histFilterNonEmptyOv.durationByNodeId.has(fCond.nodeId)).toBe(false)
+
+    const historicalFilterEmptyInput: AutomationTrace = {
+      ...historicalFilterNonEmpty,
+      run_id: 'hist-filter-empty-in',
+      steps: historicalFilterNonEmpty.steps.map((s) =>
+        s.node_id === fTags.nodeId ? { ...s, output: [] } : s,
+      ),
+    }
+    const histFilterEmptyOv = buildFlowTraceOverlay(fg, historicalFilterEmptyInput)
+    expect(histFilterEmptyOv.skippedNodeIds.has(fStart.id)).toBe(true)
+    expect(histFilterEmptyOv.skippedNodeIds.has(fEnd.id)).toBe(true)
+    expect(histFilterEmptyOv.visitedNodeIds.has(fCond.nodeId)).toBe(false)
+
+    // FR-AUTO-299: `resolveTraceStepGates` resolves `v_col_<underscored_uuid>`
+    // keys on table rows for `col_out:<uuid>` ports on both `loop_start` (array
+    // projection) and `map_input` (single-row projection).
+    const COL_TITLE = '01950000-0000-7000-8000-00000000c001'
+    const COL_SCORE = '01950000-0000-7000-8000-00000000c002'
+    const TABLE_ID = '01950000-0000-7000-8000-00000000b001'
+    const tableValues: ExpressionValues = {
+      variables: [
+        {
+          key: 'v_tbl',
+          label: 'Items',
+          description: 'Items',
+          path: ['Blocks'],
+          name: 'Items',
+          handle: {
+            kind: 'list',
+            block: TABLE_ID,
+            fields: {
+              [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: {
+                name: 'Title',
+                type: 'string',
+              },
+              [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: {
+                name: 'Score',
+                type: 'integer',
+              },
+            },
+          },
+        },
+        {
+          key: 'v_row',
+          label: 'Selected row',
+          description: 'Selected row',
+          path: ['Blocks'],
+          name: 'Selected row',
+          handle: {
+            kind: 'object',
+            fields: {
+              [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: {
+                name: 'Title',
+                block: TABLE_ID,
+                type: 'string',
+              },
+              [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: {
+                name: 'Score',
+                block: TABLE_ID,
+                type: 'integer',
+              },
+            },
+          },
+        },
+      ],
+      values: [
+        {
+          node: 'value',
+          name: 'Items',
+          path: ['Blocks', 'Items'],
+          type: 'table',
+          key: 'v_tbl',
+          attrs: { doc: DOC, block: TABLE_ID },
+        },
+      ],
+      columns: [
+        {
+          node: 'column',
+          table: TABLE_ID,
+          name: 'Title',
+          path: ['Blocks', 'Items', 'Title'],
+          type: 'string',
+          attrs: { id: COL_TITLE },
+        },
+        {
+          node: 'column',
+          table: TABLE_ID,
+          name: 'Score',
+          path: ['Blocks', 'Items', 'Score'],
+          type: 'integer',
+          attrs: { id: COL_SCORE },
+        },
+      ],
+    }
+    const colGraph: FlowGraph = {
+      ...createEmptyFlowGraph('col-gate-test', 'rules'),
+      nodes: {
+        vt1: {
+          id: 'vt1',
+          category: 'value_source',
+          kind: 'value_source',
+          pos: { x: -260, y: 0 },
+          ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_ID } },
+        },
+        m1: {
+          id: 'm1',
+          category: 'transform',
+          kind: 'map_list',
+          pos: { x: 0, y: 0 },
+          list: { kind: 'empty' },
+          itemName: 'item',
+          bodyNodeIds: ['tx1'],
+          passInputs: [{ id: 'p1', key: 'Row' }],
+        },
+        ls1: {
+          id: 'ls1',
+          category: 'trigger',
+          kind: 'loop_start',
+          parentLoopId: 'm1',
+          pos: { x: 0, y: 0 },
+        },
+        mi1: {
+          id: 'mi1',
+          category: 'value_source',
+          kind: 'map_input',
+          parentLoopId: 'm1',
+          pos: { x: 0, y: 120 },
+          inputId: 'p1',
+        },
+        tx1: {
+          id: 'tx1',
+          category: 'transform',
+          kind: 'transform',
+          parentLoopId: 'm1',
+          pos: { x: 260, y: 0 },
+          config: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+        },
+      },
+      edges: [
+        {
+          id: 'e_tbl_list',
+          kind: 'data',
+          fromNodeId: 'vt1',
+          fromPortId: 'out',
+          toNodeId: 'm1',
+          toPortId: 'list',
+        },
+        {
+          id: 'e_col_ls',
+          kind: 'data',
+          fromNodeId: 'ls1',
+          fromPortId: `col_out:${COL_TITLE}`,
+          toNodeId: 'tx1',
+          toPortId: 'input',
+        },
+      ],
+    }
+    const colTrace: AutomationTrace = {
+      v: 1,
+      run_id: 'col-trace',
+      automation_id: 'auto-col',
+      started_at: 1_700_000_000_000,
+      origin: 'server',
+      trigger_kind: 'schedule',
+      status: 'ran',
+      duration_us: 30,
+      steps: [
+        {
+          index: 0,
+          node_id: 'ls1',
+          kind: 'read',
+          label: 'Each item',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 10,
+          output: [
+            { [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Alpha', [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 1 },
+            { [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Beta', [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 2 },
+          ],
+        },
+        {
+          index: 1,
+          node_id: 'mi1',
+          kind: 'read',
+          label: 'Row',
+          status: 'ok',
+          started_offset_us: 10,
+          duration_us: 5,
+          output: { [`v_col_${COL_TITLE.replaceAll('-', '_')}`]: 'Header', [`v_col_${COL_SCORE.replaceAll('-', '_')}`]: 99 },
+        },
+        {
+          index: 2,
+          node_id: 'tx1',
+          kind: 'transform',
+          label: 'Uppercase',
+          status: 'ok',
+          started_offset_us: 15,
+          duration_us: 15,
+          output: ['ALPHA', 'BETA'],
+        },
+      ],
+    }
+    const lsGates = resolveTraceStepGates(
+      colTrace.steps[0],
+      colTrace,
+      colGraph,
+      tableValues,
+    )
+    const lsTitleGate = lsGates.outputs.find((g) => g.portId === `col_out:${COL_TITLE}`)
+    expect(lsTitleGate?.hasValue).toBe(true)
+    expect(lsTitleGate?.value).toEqual(['Alpha', 'Beta'])
+
+    const txGates = resolveTraceStepGates(
+      colTrace.steps[2],
+      colTrace,
+      colGraph,
+      tableValues,
+    )
+    const txInputGate = txGates.inputs.find((g) => g.portId === 'input')
+    expect(txInputGate?.hasValue).toBe(true)
+    expect(txInputGate?.value).toEqual(['Alpha', 'Beta'])
+
+    // Single-row record on a `value_source` / `map_input` with a `col_out:<uuid>` port
+    const singleRowTxGates = resolveTraceStepGates(
+      colTrace.steps[2],
+      colTrace,
+      {
+        ...colGraph,
+        edges: [
+          colGraph.edges[0],
+          {
+            id: 'e_col_mi',
+            kind: 'data',
+            fromNodeId: 'mi1',
+            fromPortId: `col_out:${COL_TITLE}`,
+            toNodeId: 'tx1',
+            toPortId: 'input',
+          },
+        ],
+      },
+      tableValues,
+    )
+    expect(singleRowTxGates.inputs[0]?.hasValue).toBe(true)
+    expect(singleRowTxGates.inputs[0]?.value).toBe('Header')
+
+    doc.free()
   })
 })

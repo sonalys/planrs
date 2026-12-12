@@ -220,6 +220,10 @@ pub use complete::{complete, complete_with};
 pub use functions::register;
 pub(crate) use functions::truthy;
 pub use parser::filtered_list;
+pub(crate) use parser::{
+    Expr, Kind, expr_has_free_var, expr_structurally_equal, parse, substitute_expr, synthetic_expr,
+    synthetic_ident,
+};
 pub use scan::{Address, At, Found, What, column_chip, plugin_chip, scan, value_chip};
 pub(crate) use times::{from_plugin, to_plugin};
 pub use times::{from_script, time_package, time_value, to_script};

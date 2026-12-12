@@ -544,7 +544,7 @@ fn check_trigger_arg_expr(expr: &Expr, page: &str) -> Result<(), Refusal> {
             Ok(())
         }
         Kind::Field { receiver, .. } => check_trigger_arg_expr(receiver, page),
-        Kind::Call { args, .. } | Kind::List(args) | Kind::Template(args) => {
+        Kind::Call { args, .. } | Kind::List(args) | Kind::Template { items: args, .. } => {
             for arg in args {
                 check_trigger_arg_expr(arg, page)?;
             }

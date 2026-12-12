@@ -11,7 +11,7 @@ use super::super::scope::Rule;
 use super::super::tokens::{Chars, is_name_char};
 use super::checker::Checker;
 use super::{Plugins, diagnostic};
-use crate::dsl::{Diagnostic, Env, Severity};
+use crate::dsl::{Diagnostic, Env, Severity, Type};
 use crate::engine;
 use crate::plugins::PluginCatalog;
 
@@ -41,6 +41,8 @@ pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Stri
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rewrite {
     pub(crate) text: String,
+    /// Expression type inferred by the checker during rewriting (`FR-AUTO-298`).
+    pub(crate) ty: Type,
     /// Each piece of `text`, in order: where it starts and ends in `text`,
     /// where it starts in the written expression, and whether it is copied
     /// from there (rather than inserted), all in characters.
@@ -112,12 +114,13 @@ pub(crate) fn rewrite_in(
     item: Option<&str>,
 ) -> Rewrite {
     let length = expression.chars().count();
-    let unchanged = || Rewrite {
+    let unchanged = |ty: Type| Rewrite {
         text: expression.to_owned(),
+        ty,
         pieces: vec![(0, length, 0, true)],
     };
     let Some(tree) = parse(expression) else {
-        return unchanged();
+        return unchanged(Type::Any);
     };
     let plugins = Plugins {
         catalog,
@@ -128,7 +131,7 @@ pub(crate) fn rewrite_in(
     if let (Some(rule), Some(item)) = (rule, item) {
         checker.items.insert(item.to_owned(), rule.item.clone());
     }
-    let _ = checker.expr(&tree);
+    let ty = checker.expr(&tree).ty;
     let mut zeros = checker.zeros;
     zeros.sort_by_key(|zero| std::cmp::Reverse(zero.at));
     zeros.dedup_by_key(|zero| zero.at);
@@ -265,7 +268,7 @@ pub(crate) fn rewrite_in(
         edits.push((to, (0, seq), ")".to_owned(), to));
     }
     if edits.is_empty() {
-        return unchanged();
+        return unchanged(ty);
     }
     edits.sort_by_key(|(from, order, ..)| (*from, *order));
     let mut text = String::new();
@@ -302,7 +305,7 @@ pub(crate) fn rewrite_in(
         .iter()
         .collect();
     piece(&mut text, &rest, written, true);
-    Rewrite { text, pieces }
+    Rewrite { text, ty, pieces }
 }
 
 /// Rhai's refusal as an error at the position it names (`line L, position

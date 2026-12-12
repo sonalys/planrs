@@ -26,6 +26,7 @@ import {
   effectiveTransformSource,
   type FilterListNode,
   findLoopEndNode,
+  findLoopStartNode,
   type FlowGraph,
   type FlowNode,
   incomingBoolEdges,
@@ -35,6 +36,7 @@ import {
   loopContainerItemName,
   mapListDefaultLabel,
   type MapListNode,
+  MAX_FLOW_NESTING_DEPTH,
   referenceWriteActionKind,
   resolveSlotValueType,
   type SlotValue,
@@ -547,6 +549,93 @@ export function compileTriggersToHeaderWithMeta(
 // ValueRef, Transform, Condition, Logic Gate, Template, and SlotValue compilation
 // ---------------------------------------------------------------------------
 
+/**
+ * Compact per-block trace descriptor attached to persisted `map_list` and
+ * `filter_list` `flow.nodes[*].data.trace_plan` entries (`FR-AUTO-299`).
+ *
+ * Rust structurally verifies the reconstructed AST against `rules` before
+ * running it (`DR-0077`) and falls back transparently if absent or mismatched.
+ */
+interface LoopAnchorPlan {
+  node_id: string
+  label?: string
+}
+
+interface LoopInputPlan {
+  node_id: string
+  label?: string
+  binding: string
+  expr: string
+}
+
+type LoopConditionPlan =
+  | {
+      op: 'leaf'
+      node_id: string
+      label?: string
+      expr: string
+      negated?: boolean
+      steps?: LoopStepPlan[]
+    }
+  | {
+      op: 'and' | 'or'
+      node_id: string
+      label?: string
+      items: LoopConditionPlan[]
+      negated?: boolean
+    }
+  | {
+      op: 'not'
+      node_id: string
+      label?: string
+      item: LoopConditionPlan
+      double_negated?: boolean
+      negated?: boolean
+    }
+
+type LoopStepPlan =
+  | {
+      op: 'let'
+      node_id: string
+      kind?: string
+      label?: string
+      binding: string
+      expr: string
+    }
+  | {
+      op: 'branch'
+      node_id: string
+      label?: string
+      binding: string
+      condition?: LoopConditionPlan
+      condition_expr?: string
+      then_steps?: LoopStepPlan[]
+      then_expr: string
+      else_steps?: LoopStepPlan[]
+      else_expr: string
+    }
+  | {
+      op: 'loop'
+      node_id: string
+      label?: string
+      binding: string
+      plan: LoopTracePlan
+    }
+
+export interface LoopTracePlan {
+  mode: 'map_list' | 'filter_list'
+  item: string
+  list: string
+  start: LoopAnchorPlan
+  end: LoopAnchorPlan
+  inputs?: LoopInputPlan[]
+  steps?: LoopStepPlan[]
+  result?: string
+  predicate?: LoopConditionPlan
+  negate?: boolean
+  always?: boolean
+}
+
 export interface CompileCtx {
   graph: FlowGraph
   visited: Set<string>
@@ -560,8 +649,12 @@ export interface CompileCtx {
   parentCtxByMapId?: ReadonlyMap<string, CompileCtx>
   /** All lambda parameter names already bound in enclosing scopes to guarantee collision-free nesting (`FR-AUTO-261`). */
   usedLambdaNames?: ReadonlySet<string>
-  /** Maps root-canvas causal operation node IDs already bound via `RuleAction::Let` in the current lexical scope to their `_nX` identifier (`DR-0096`, `FR-AUTO-289`). */
+  /** Maps causal operation node IDs already bound via `Let` in the current lexical scope to their `_nX` / `_i*` identifier (`DR-0096`, `FR-AUTO-289`, `FR-AUTO-299`). */
   boundNodeIds?: ReadonlyMap<string, string>
+  /** Maps `${mapNodeId}:${inputId}` pass-through keys bound inside a `LoopTracePlan` to their `_mi*` identifier (`FR-AUTO-299`). */
+  boundMapInputKeys?: ReadonlyMap<string, string>
+  /** Collector populated during `compileFlowWithMap` with per-loop `LoopTracePlan`s (`FR-AUTO-299`). */
+  loopTracePlans?: Map<string, LoopTracePlan>
   values?: ExpressionValues
   catalog?: PluginCatalog | null
 }
@@ -655,6 +748,14 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       })
     }
     case 'map_input': {
+      const boundKey = `${ref.mapNodeId}:${ref.inputId}`
+      const boundInput = ctx.boundMapInputKeys?.get(boundKey)
+      if (boundInput) {
+        const base = escapeXmlText(boundInput)
+        if (!ref.column && !ref.field) return base
+        if (ref.column) return `${base}.${columnTag(ref.column)}`
+        return `${base}.${escapeXmlText(ref.field ?? '')}`
+      }
       const passVisitKey = `pass:${ref.mapNodeId}:${ref.inputId}`
       if (ctx.visited.has(passVisitKey)) return ''
       const passSlot = effectivePortSlot(
@@ -1485,9 +1586,813 @@ export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
 }
 
 /**
+ * Builds a structured {@link LoopTracePlan} for a `MapListNode` or
+ * `FilterListNode` using the exact `CompileCtx` that compiled its rule
+ * expression (`FR-AUTO-299`). Returns `null` if the loop is incomplete or
+ * exceeds nesting limits.
+ */
+function buildLoopTracePlan(
+  loopNode: MapListNode | FilterListNode,
+  ctx: CompileCtx,
+  depth = 1,
+): LoopTracePlan | null {
+  if (depth > MAX_FLOW_NESTING_DEPTH) return null
+  const graph = ctx.graph
+  const startNode = findLoopStartNode(graph, loopNode.id)
+  const endNode = findLoopEndNode(graph, loopNode.id)
+  if (!startNode || !endNode) return null
+
+  const listSlot = effectivePortSlot(graph, loopNode.id, 'list', loopNode.list)
+  if (listSlot.kind === 'empty') return null
+  const listInner = compileSlotInner(listSlot, ctx)
+  if (!listInner) return null
+  const listXml = wrapCodeXml(listInner)
+
+  const rawItem = pickUniqueLambdaName(
+    loopContainerItemName(loopNode),
+    ctx.usedLambdaNames,
+  )
+
+  const startLabel = truncateUtf8(
+    startNode.label?.trim() || 'Each item',
+    MAX_TRACE_LABEL_BYTES,
+  )
+  const endLabel = truncateUtf8(
+    endNode.label?.trim() ||
+      (loopNode.kind === 'filter_list' ? 'Keep or Discard' : 'Mapped item'),
+    MAX_TRACE_LABEL_BYTES,
+  )
+
+  if (loopNode.kind === 'filter_list') {
+    const keepEdge = graph.edges.find(
+      (e) =>
+        e.kind === 'bool' && e.toNodeId === endNode.id && e.toPortId === 'keep',
+    )
+    const discardEdge = graph.edges.find(
+      (e) =>
+        e.kind === 'bool' &&
+        e.toNodeId === endNode.id &&
+        e.toPortId === 'discard',
+    )
+    if ((keepEdge && discardEdge) || (!keepEdge && !discardEdge)) return null
+    const predEdge = keepEdge ?? discardEdge
+    if (!predEdge) return null
+    const fromNode = graph.nodes[predEdge.fromNodeId]
+    if (fromNode?.kind === 'loop_start' && predEdge.fromPortId === 'always') {
+      return {
+        mode: 'filter_list',
+        item: rawItem,
+        list: listXml,
+        start: { node_id: startNode.id, label: startLabel },
+        end: { node_id: endNode.id, label: endLabel },
+        always: !discardEdge,
+      }
+    }
+  }
+
+  const nextMapNames = new Map(ctx.mapItemNameById)
+  nextMapNames.set(loopNode.id, rawItem)
+  const nextParentCtxs = new Map(ctx.parentCtxByMapId)
+  nextParentCtxs.set(loopNode.id, ctx)
+  const nextUsedNames = new Set(ctx.usedLambdaNames)
+  nextUsedNames.add(rawItem)
+
+  const baseBodyCtx: CompileCtx = {
+    ...ctx,
+    lambdaItem: rawItem,
+    lambdaLoopId: loopNode.id,
+    mapItemNameById: nextMapNames,
+    parentCtxByMapId: nextParentCtxs,
+    usedLambdaNames: nextUsedNames,
+    loopTracePlans: undefined,
+  }
+
+  // Pass-through `map_input` nodes belonging to this loop.
+  const mapInputByInputId = new Map<
+    string,
+    Extract<FlowNode, { kind: 'map_input' }>
+  >()
+  for (const candidate of Object.values(graph.nodes)) {
+    if (
+      candidate.kind === 'map_input' &&
+      candidate.parentLoopId === loopNode.id
+    ) {
+      mapInputByInputId.set(candidate.inputId, candidate)
+    }
+  }
+
+  const passInputPlans: LoopInputPlan[] = []
+  const boundMapInputKeys = new Map(ctx.boundMapInputKeys)
+  let nextInputNum = 1
+  const ensurePassInput = (inputId: string): boolean => {
+    const key = `${loopNode.id}:${inputId}`
+    if (boundMapInputKeys.has(key)) return true
+    const inputNode = mapInputByInputId.get(inputId)
+    if (!inputNode) return true
+    const passSlot = effectivePortSlot(
+      graph,
+      loopNode.id,
+      `pass:${inputId}`,
+      { kind: 'empty' },
+    )
+    if (passSlot.kind === 'empty') return false
+    const passInner = compileSlotInner(passSlot, ctx)
+    if (!passInner) return false
+    const binding = `_mi${depth}_${nextInputNum++}`
+    const passMeta = loopNode.passInputs?.find((p) => p.id === inputId)
+    const label = truncateUtf8(
+      inputNode.label?.trim() || passMeta?.key?.trim() || 'Input',
+      MAX_TRACE_LABEL_BYTES,
+    )
+    boundMapInputKeys.set(key, binding)
+    passInputPlans.push({
+      node_id: inputNode.id,
+      label,
+      binding,
+      expr: wrapCodeXml(passInner),
+    })
+    return true
+  }
+
+  // Stable binding names for inner causal nodes in this loop.
+  const bindingByNodeId = new Map<string, string>()
+  let nextStepNum = 1
+  const bindingForNode = (nodeId: string): string => {
+    const existing = bindingByNodeId.get(nodeId)
+    if (existing) return existing
+    const created = `_i${depth}_${nextStepNum++}`
+    bindingByNodeId.set(nodeId, created)
+    return created
+  }
+
+  const collectRefDeps = (
+    ref: ValueRef,
+    outNodes: string[],
+    outInputs: string[],
+    seen: Set<string>,
+  ): void => {
+    if (ref.kind === 'map_input') {
+      if (ref.mapNodeId === loopNode.id && !outInputs.includes(ref.inputId)) {
+        outInputs.push(ref.inputId)
+      }
+      return
+    }
+    if (ref.kind !== 'transform_output') return
+    const tx = graph.nodes[ref.nodeId]
+    if (!tx || tx.parentLoopId !== loopNode.id) return
+    const isExtractOverride = Boolean(
+      (ref.column || ref.field) &&
+        tx.kind === 'transform' &&
+        tx.config.kind === 'object_transform' &&
+        tx.config.mode === 'extract',
+    )
+    if (isExtractOverride && tx.kind === 'transform') {
+      if (seen.has(`extract:${tx.id}`)) return
+      seen.add(`extract:${tx.id}`)
+      collectSlotDeps(
+        effectiveObjectSourceSlot(graph, tx),
+        outNodes,
+        outInputs,
+        seen,
+      )
+      return
+    }
+    if (!outNodes.includes(tx.id)) {
+      outNodes.push(tx.id)
+    }
+  }
+
+  const collectCondGroupDeps = (
+    group: ConditionGroup,
+    outNodes: string[],
+    outInputs: string[],
+    seen: Set<string>,
+  ): void => {
+    for (const row of group.rows) {
+      if (row.kind !== 'compare') continue
+      collectSlotDeps(row.left, outNodes, outInputs, seen)
+      if (row.right) collectSlotDeps(row.right, outNodes, outInputs, seen)
+      if (row.itemPredicate) {
+        collectCondGroupDeps(row.itemPredicate, outNodes, outInputs, seen)
+      }
+    }
+  }
+
+  const collectSlotDeps = (
+    slot: SlotValue | undefined,
+    outNodes: string[],
+    outInputs: string[],
+    seen: Set<string>,
+  ): void => {
+    if (!slot) return
+    switch (slot.kind) {
+      case 'ref':
+        collectRefDeps(slot.ref, outNodes, outInputs, seen)
+        break
+      case 'template':
+        for (const seg of slot.segments) {
+          if (seg.kind === 'ref') {
+            collectRefDeps(seg.ref, outNodes, outInputs, seen)
+          } else if (seg.kind === 'input') {
+            collectSlotDeps(
+              slot.resolvedInputs?.[seg.inputId],
+              outNodes,
+              outInputs,
+              seen,
+            )
+          }
+        }
+        break
+      case 'record':
+        for (const v of Object.values(slot.fields)) {
+          collectSlotDeps(v, outNodes, outInputs, seen)
+        }
+        break
+      case 'conditional':
+        collectCondGroupDeps(slot.condition, outNodes, outInputs, seen)
+        collectSlotDeps(slot.whenTrue, outNodes, outInputs, seen)
+        collectSlotDeps(slot.whenFalse, outNodes, outInputs, seen)
+        break
+      default:
+        break
+    }
+  }
+
+  const collectNodeDataDeps = (
+    node: FlowNode,
+    outNodes: string[],
+    outInputs: string[],
+    seen: Set<string>,
+    excludePorts?: ReadonlySet<string>,
+  ): void => {
+    if (seen.has(`node:${node.id}`)) return
+    seen.add(`node:${node.id}`)
+    for (const edge of graph.edges) {
+      if (edge.kind !== 'data' || edge.toNodeId !== node.id) continue
+      if (excludePorts?.has(edge.toPortId)) continue
+      const wiredSlot = edgeSourceSlot(graph, edge)
+      if (wiredSlot) {
+        collectSlotDeps(wiredSlot, outNodes, outInputs, seen)
+      }
+      const src = graph.nodes[edge.fromNodeId]
+      if (
+        src?.kind === 'value_source' &&
+        src.parentLoopId === loopNode.id &&
+        src.value?.kind === 'record'
+      ) {
+        collectNodeDataDeps(src, outNodes, outInputs, seen)
+      }
+    }
+    if (node.kind === 'transform') {
+      const cfg = node.config
+      if (cfg.kind === 'filter_rows') {
+        const srcRef = effectiveTransformSource(graph, node)
+        if (srcRef) collectRefDeps(srcRef, outNodes, outInputs, seen)
+        collectCondGroupDeps(cfg.predicate, outNodes, outInputs, seen)
+      } else if (cfg.kind === 'column_aggregate' || cfg.kind === 'list_item') {
+        const srcRef = effectiveTransformSource(graph, node)
+        if (srcRef) collectRefDeps(srcRef, outNodes, outInputs, seen)
+        if (cfg.kind === 'list_item') {
+          collectSlotDeps(
+            effectivePortSlot(graph, node.id, 'index', cfg.index),
+            outNodes,
+            outInputs,
+            seen,
+          )
+        }
+      } else if (cfg.kind === 'object_transform') {
+        collectSlotDeps(
+          effectiveObjectSourceSlot(graph, node),
+          outNodes,
+          outInputs,
+          seen,
+        )
+        for (const row of cfg.fields) {
+          collectSlotDeps(row.value, outNodes, outInputs, seen)
+        }
+      } else if (cfg.kind === 'math') {
+        collectSlotDeps(
+          effectivePortSlot(graph, node.id, 'left', cfg.left),
+          outNodes,
+          outInputs,
+          seen,
+        )
+        collectSlotDeps(
+          effectivePortSlot(graph, node.id, 'right', cfg.right),
+          outNodes,
+          outInputs,
+          seen,
+        )
+        collectSlotDeps(
+          effectivePortSlot(graph, node.id, 'min', cfg.min),
+          outNodes,
+          outInputs,
+          seen,
+        )
+        collectSlotDeps(
+          effectivePortSlot(graph, node.id, 'max', cfg.max),
+          outNodes,
+          outInputs,
+          seen,
+        )
+      } else if (cfg.kind === 'date_calc') {
+        collectSlotDeps(
+          effectivePortSlot(graph, node.id, 'base', cfg.base),
+          outNodes,
+          outInputs,
+          seen,
+        )
+        collectSlotDeps(
+          effectivePortSlot(graph, node.id, 'amount', cfg.amount),
+          outNodes,
+          outInputs,
+          seen,
+        )
+      } else if (cfg.kind === 'string_op') {
+        collectSlotDeps(
+          effectivePortSlot(graph, node.id, 'input', cfg.input),
+          outNodes,
+          outInputs,
+          seen,
+        )
+      } else if (cfg.kind === 'plugin_query') {
+        for (let i = 0; i < cfg.args.length; i += 1) {
+          collectSlotDeps(
+            effectivePortSlot(graph, node.id, `arg:${i}`, cfg.args[i]),
+            outNodes,
+            outInputs,
+            seen,
+          )
+        }
+      } else if (cfg.kind === 'conditional' && cfg.condition) {
+        collectCondGroupDeps(cfg.condition, outNodes, outInputs, seen)
+      }
+    } else if (node.kind === 'condition' && node.row.kind === 'compare') {
+      collectSlotDeps(
+        effectivePortSlot(graph, node.id, 'left', node.row.left),
+        outNodes,
+        outInputs,
+        seen,
+      )
+      collectSlotDeps(
+        effectivePortSlot(graph, node.id, 'right', node.row.right),
+        outNodes,
+        outInputs,
+        seen,
+      )
+      if (node.row.itemPredicate) {
+        collectCondGroupDeps(node.row.itemPredicate, outNodes, outInputs, seen)
+      }
+    } else if (node.kind === 'map_list' || node.kind === 'filter_list') {
+      collectSlotDeps(
+        effectivePortSlot(graph, node.id, 'list', node.list),
+        outNodes,
+        outInputs,
+        seen,
+      )
+    }
+  }
+
+  let aborted = false
+
+  const emitInnerDeps = (
+    depNodeIds: readonly string[],
+    depInputIds: readonly string[],
+    stepsOut: LoopStepPlan[],
+    boundNodes: Map<string, string>,
+    activeStack: Set<string>,
+  ): boolean => {
+    for (const inputId of depInputIds) {
+      if (!ensurePassInput(inputId)) {
+        aborted = true
+        return false
+      }
+    }
+    for (const depId of depNodeIds) {
+      if (!emitInnerNode(depId, stepsOut, boundNodes, activeStack)) {
+        return false
+      }
+    }
+    return true
+  }
+
+  const buildConditionPlan = (
+    nodeId: string,
+    negated: boolean,
+    boundNodes: ReadonlyMap<string, string>,
+    visitedCond: Set<string>,
+    activeStack: Set<string>,
+  ): LoopConditionPlan | null => {
+    if (visitedCond.has(nodeId)) return null
+    const node = graph.nodes[nodeId]
+    if (!node || node.parentLoopId !== loopNode.id) return null
+
+    if (node.kind === 'condition') {
+      const leafBound = new Map(boundNodes)
+      const leafSteps: LoopStepPlan[] = []
+      const depNodes: string[] = []
+      const depInputs: string[] = []
+      collectNodeDataDeps(node, depNodes, depInputs, new Set())
+      if (!emitInnerDeps(depNodes, depInputs, leafSteps, leafBound, activeStack)) {
+        return null
+      }
+      const leafCtx: CompileCtx = {
+        ...baseBodyCtx,
+        visited: new Set(baseBodyCtx.visited),
+        boundNodeIds: leafBound,
+        boundMapInputKeys,
+      }
+      const exprInner = compileConditionRowInner(node.row, leafCtx, node.id)
+      if (!exprInner) return null
+      const customLabel = node.label?.trim()
+      const label = customLabel
+        ? truncateUtf8(customLabel, MAX_TRACE_LABEL_BYTES)
+        : undefined
+      return {
+        op: 'leaf',
+        node_id: node.id,
+        ...(label ? { label } : {}),
+        expr: wrapCodeXml(exprInner),
+        ...(negated ? { negated: true } : {}),
+        ...(leafSteps.length > 0 ? { steps: leafSteps } : {}),
+      }
+    }
+
+    if (node.kind === 'logic_gate') {
+      const nextVisited = new Set(visitedCond)
+      nextVisited.add(nodeId)
+      const inputs = logicGateInputEntries(graph, node.id)
+      if (node.op === 'not') {
+        const child = inputs[0]
+        if (!child) return null
+        const inner = buildConditionPlan(
+          child.nodeId,
+          false,
+          boundNodes,
+          nextVisited,
+          activeStack,
+        )
+        if (!inner) return null
+        return {
+          op: 'not',
+          node_id: node.id,
+          label: 'NOT',
+          item: inner,
+          ...(child.negated ? { double_negated: true } : {}),
+          ...(negated ? { negated: true } : {}),
+        }
+      }
+      const items: LoopConditionPlan[] = []
+      for (const child of inputs) {
+        const built = buildConditionPlan(
+          child.nodeId,
+          child.negated,
+          boundNodes,
+          nextVisited,
+          activeStack,
+        )
+        if (built) items.push(built)
+      }
+      if (items.length === 0) return null
+      return {
+        op: node.op,
+        node_id: node.id,
+        label: node.op.toUpperCase(),
+        items,
+        ...(negated ? { negated: true } : {}),
+      }
+    }
+    return null
+  }
+
+  const emitInnerNode = (
+    nodeId: string,
+    stepsOut: LoopStepPlan[],
+    boundNodes: Map<string, string>,
+    activeStack: Set<string>,
+  ): boolean => {
+    if (aborted) return false
+    if (boundNodes.has(nodeId)) return true
+    if (activeStack.has(nodeId)) {
+      aborted = true
+      return false
+    }
+    const node = graph.nodes[nodeId]
+    if (!node || node.parentLoopId !== loopNode.id) return true
+
+    activeStack.add(nodeId)
+    try {
+      if (node.kind === 'map_list' || node.kind === 'filter_list') {
+        const depNodes: string[] = []
+        const depInputs: string[] = []
+        collectNodeDataDeps(node, depNodes, depInputs, new Set())
+        if (
+          !emitInnerDeps(depNodes, depInputs, stepsOut, boundNodes, activeStack)
+        ) {
+          return false
+        }
+        const nestedCtx: CompileCtx = {
+          ...baseBodyCtx,
+          visited: new Set([...baseBodyCtx.visited, node.id]),
+          boundNodeIds: boundNodes,
+          boundMapInputKeys,
+        }
+        const nestedPlan = buildLoopTracePlan(node, nestedCtx, depth + 1)
+        if (!nestedPlan) {
+          aborted = true
+          return false
+        }
+        const binding = bindingForNode(node.id)
+        const label = truncateUtf8(
+          node.label?.trim() || mapListDefaultLabel(node, ctx.values, graph),
+          MAX_TRACE_LABEL_BYTES,
+        )
+        stepsOut.push({
+          op: 'loop',
+          node_id: node.id,
+          label,
+          binding,
+          plan: nestedPlan,
+        })
+        boundNodes.set(node.id, binding)
+        return true
+      }
+
+      if (node.kind !== 'transform') return true
+
+      if (node.config.kind === 'conditional') {
+        const whenEdge = incomingBoolEdges(graph, node.id).find(
+          (e) => e.toPortId === 'when',
+        )
+        let conditionPlan: LoopConditionPlan | undefined
+        let conditionExprXml: string | undefined
+        if (whenEdge) {
+          const built = buildConditionPlan(
+            whenEdge.fromNodeId,
+            whenEdge.fromPortId === 'else',
+            boundNodes,
+            new Set(),
+            activeStack,
+          )
+          if (!built) {
+            aborted = true
+            return false
+          }
+          conditionPlan = built
+        } else if (
+          node.config.condition &&
+          node.config.condition.rows.length > 0
+        ) {
+          const depNodes: string[] = []
+          const depInputs: string[] = []
+          collectCondGroupDeps(
+            node.config.condition,
+            depNodes,
+            depInputs,
+            new Set(),
+          )
+          if (
+            !emitInnerDeps(
+              depNodes,
+              depInputs,
+              stepsOut,
+              boundNodes,
+              activeStack,
+            )
+          ) {
+            return false
+          }
+          const condCtx: CompileCtx = {
+            ...baseBodyCtx,
+            visited: new Set(baseBodyCtx.visited),
+            boundNodeIds: boundNodes,
+            boundMapInputKeys,
+          }
+          const condInner = compileConditionGroupStrict(
+            node.config.condition,
+            condCtx,
+          )
+          if (!condInner) {
+            aborted = true
+            return false
+          }
+          conditionExprXml = wrapCodeXml(condInner)
+        } else {
+          aborted = true
+          return false
+        }
+
+        const thenSlot = effectivePortSlot(
+          graph,
+          node.id,
+          'then',
+          node.config.whenTrue,
+        )
+        const thenBound = new Map(boundNodes)
+        const thenSteps: LoopStepPlan[] = []
+        const thenDepNodes: string[] = []
+        const thenDepInputs: string[] = []
+        collectSlotDeps(thenSlot, thenDepNodes, thenDepInputs, new Set())
+        if (
+          !emitInnerDeps(
+            thenDepNodes,
+            thenDepInputs,
+            thenSteps,
+            thenBound,
+            activeStack,
+          )
+        ) {
+          return false
+        }
+        const thenInner = compileSlotInner(thenSlot, {
+          ...baseBodyCtx,
+          visited: new Set(baseBodyCtx.visited),
+          boundNodeIds: thenBound,
+          boundMapInputKeys,
+        })
+        if (!thenInner) {
+          aborted = true
+          return false
+        }
+
+        const elseSlot = effectivePortSlot(
+          graph,
+          node.id,
+          'else',
+          node.config.whenFalse,
+        )
+        const elseBound = new Map(boundNodes)
+        const elseSteps: LoopStepPlan[] = []
+        const elseDepNodes: string[] = []
+        const elseDepInputs: string[] = []
+        collectSlotDeps(elseSlot, elseDepNodes, elseDepInputs, new Set())
+        if (
+          !emitInnerDeps(
+            elseDepNodes,
+            elseDepInputs,
+            elseSteps,
+            elseBound,
+            activeStack,
+          )
+        ) {
+          return false
+        }
+        const elseInner = compileSlotInner(elseSlot, {
+          ...baseBodyCtx,
+          visited: new Set(baseBodyCtx.visited),
+          boundNodeIds: elseBound,
+          boundMapInputKeys,
+        })
+        if (!elseInner) {
+          aborted = true
+          return false
+        }
+
+        const binding = bindingForNode(node.id)
+        const label = truncateUtf8(
+          node.label?.trim() ||
+            transformDefaultLabel(node, ctx.values, graph, new Set(), ctx.catalog),
+          MAX_TRACE_LABEL_BYTES,
+        )
+        stepsOut.push({
+          op: 'branch',
+          node_id: node.id,
+          label,
+          binding,
+          ...(conditionPlan ? { condition: conditionPlan } : {}),
+          ...(conditionExprXml ? { condition_expr: conditionExprXml } : {}),
+          ...(thenSteps.length > 0 ? { then_steps: thenSteps } : {}),
+          then_expr: wrapCodeXml(thenInner),
+          ...(elseSteps.length > 0 ? { else_steps: elseSteps } : {}),
+          else_expr: wrapCodeXml(elseInner),
+        })
+        boundNodes.set(node.id, binding)
+        return true
+      }
+
+      const depNodes: string[] = []
+      const depInputs: string[] = []
+      collectNodeDataDeps(node, depNodes, depInputs, new Set())
+      if (
+        !emitInnerDeps(depNodes, depInputs, stepsOut, boundNodes, activeStack)
+      ) {
+        return false
+      }
+      const stepCtx: CompileCtx = {
+        ...baseBodyCtx,
+        visited: new Set([...baseBodyCtx.visited, node.id]),
+        boundNodeIds: boundNodes,
+        boundMapInputKeys,
+      }
+      const exprInner = compileTransformNodeInner(node, stepCtx)
+      if (!exprInner) {
+        aborted = true
+        return false
+      }
+      const binding = bindingForNode(node.id)
+      const label = truncateUtf8(
+        node.label?.trim() ||
+          transformDefaultLabel(node, ctx.values, graph, new Set(), ctx.catalog),
+        MAX_TRACE_LABEL_BYTES,
+      )
+      stepsOut.push({
+        op: 'let',
+        node_id: node.id,
+        kind:
+          node.config.kind === 'plugin_query' ? 'plugin_query' : 'transform',
+        label,
+        binding,
+        expr: wrapCodeXml(exprInner),
+      })
+      boundNodes.set(node.id, binding)
+      return true
+    } finally {
+      activeStack.delete(nodeId)
+    }
+  }
+
+  const innerBound = new Map(ctx.boundNodeIds)
+  const steps: LoopStepPlan[] = []
+  const activeStack = new Set<string>()
+
+  if (loopNode.kind === 'map_list') {
+    const resultSlot = effectivePortSlot(
+      graph,
+      endNode.id,
+      'result',
+      endNode.result,
+    )
+    if (resultSlot.kind === 'empty') return null
+    const depNodes: string[] = []
+    const depInputs: string[] = []
+    collectSlotDeps(resultSlot, depNodes, depInputs, new Set())
+    if (!emitInnerDeps(depNodes, depInputs, steps, innerBound, activeStack)) {
+      return null
+    }
+    const resultInner = compileSlotInner(resultSlot, {
+      ...baseBodyCtx,
+      visited: new Set(baseBodyCtx.visited),
+      boundNodeIds: innerBound,
+      boundMapInputKeys,
+    })
+    if (!resultInner) return null
+    return {
+      mode: 'map_list',
+      item: rawItem,
+      list: listXml,
+      start: { node_id: startNode.id, label: startLabel },
+      end: { node_id: endNode.id, label: endLabel },
+      ...(passInputPlans.length > 0 ? { inputs: passInputPlans } : {}),
+      ...(steps.length > 0 ? { steps } : {}),
+      result: wrapCodeXml(resultInner),
+    }
+  }
+
+  // `filter_list`: compile structured predicate tree with lazy per-leaf deps.
+  const keepEdge = graph.edges.find(
+    (e) =>
+      e.kind === 'bool' && e.toNodeId === endNode.id && e.toPortId === 'keep',
+  )
+  const discardEdge = graph.edges.find(
+    (e) =>
+      e.kind === 'bool' &&
+      e.toNodeId === endNode.id &&
+      e.toPortId === 'discard',
+  )
+  if ((keepEdge && discardEdge) || (!keepEdge && !discardEdge)) return null
+  const predEdge = keepEdge ?? discardEdge
+  if (!predEdge) return null
+  const isDiscard = Boolean(discardEdge)
+  const fromNode = graph.nodes[predEdge.fromNodeId]
+  const fromNegated =
+    fromNode?.kind === 'condition' && predEdge.fromPortId === 'else'
+
+  const predicate = buildConditionPlan(
+    predEdge.fromNodeId,
+    fromNegated,
+    innerBound,
+    new Set(),
+    activeStack,
+  )
+  if (!predicate || aborted) return null
+
+  return {
+    mode: 'filter_list',
+    item: rawItem,
+    list: listXml,
+    start: { node_id: startNode.id, label: startLabel },
+    end: { node_id: endNode.id, label: endLabel },
+    ...(passInputPlans.length > 0 ? { inputs: passInputPlans } : {}),
+    ...(steps.length > 0 ? { steps } : {}),
+    predicate,
+    ...(isDiscard ? { negate: true } : {}),
+  }
+}
+
+/**
  * Compiles a root-canvas causal operation node (`transform`, `map_list`,
  * `filter_list`) into a standalone `<expression v="1">` XML string suitable
- * for a `RuleAction::Let` binding (`DR-0096`, `FR-AUTO-289`).
+ * for a `RuleAction::Let` binding (`DR-0096`, `FR-AUTO-289`, `FR-AUTO-299`).
  */
 export function compileCausalNodeToXml(
   node: FlowNode,
@@ -1497,10 +2402,20 @@ export function compileCausalNodeToXml(
   nextVisited.add(node.id)
   const innerCtx: CompileCtx = { ...ctx, visited: nextVisited }
   if (node.kind === 'map_list') {
-    return wrapCodeXml(compileMapListNodeInner(node, innerCtx))
+    const xml = wrapCodeXml(compileMapListNodeInner(node, innerCtx))
+    if (xml && ctx.loopTracePlans) {
+      const plan = buildLoopTracePlan(node, innerCtx)
+      if (plan) ctx.loopTracePlans.set(node.id, plan)
+    }
+    return xml
   }
   if (node.kind === 'filter_list') {
-    return wrapCodeXml(compileFilterListNodeInner(node, innerCtx))
+    const xml = wrapCodeXml(compileFilterListNodeInner(node, innerCtx))
+    if (xml && ctx.loopTracePlans) {
+      const plan = buildLoopTracePlan(node, innerCtx)
+      if (plan) ctx.loopTracePlans.set(node.id, plan)
+    }
+    return xml
   }
   if (node.kind === 'transform') {
     return wrapCodeXml(compileTransformNodeInner(node, innerCtx))

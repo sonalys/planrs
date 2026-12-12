@@ -552,16 +552,6 @@ pub struct TracedFailure {
     pub truncated: bool,
 }
 
-/// One write a run asks for: where, whether it adds to a list, the value,
-/// and the trace step index that produced it (if recorded).
-pub(crate) struct Planned {
-    pub(crate) part: Part,
-    pub(crate) target: PlannedTarget,
-    pub(crate) append: bool,
-    pub(crate) value: Value,
-    pub(crate) step_index: Option<usize>,
-}
-
 /// Why an automation could not run. Nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Failure {
@@ -742,17 +732,19 @@ pub(crate) fn run_in_traced_with(
                 call.name()
             );
             let mut steps = traced.steps;
+            let mut truncated = traced.truncated;
             crate::trace::annotate_needs_call_failure_steps(
                 &mut steps,
                 &call.name(),
                 &message,
                 traced.duration_us,
+                &mut truncated,
             );
             Err(TracedFailure {
                 failure: Failure::one(part, message),
                 steps,
                 duration_us: traced.duration_us,
-                truncated: traced.truncated,
+                truncated,
             })
         }
     }
@@ -943,12 +935,13 @@ fn run_traced_inner(
                 "{}: a plugin is called only by the server, on a schedule or plugin trigger",
                 call.name()
             );
-            let (mut steps, duration_us, truncated) = collector.into_parts();
+            let (mut steps, duration_us, mut truncated) = collector.into_parts();
             crate::trace::annotate_needs_call_failure_steps(
                 &mut steps,
                 &call.name(),
                 &message,
                 duration_us,
+                &mut truncated,
             );
             Err(TracedFailure {
                 failure: Failure::one(ran.err().as_ref().map_or(Part::Definition, part), message),
@@ -958,7 +951,7 @@ fn run_traced_inner(
             })
         }
         (Some(Stop::Failed(why)), ran) => {
-            if !collector.last_step_errored() {
+            if !collector.has_error_step() {
                 let err_start = collector.begin_step();
                 collector.finish_step(
                     err_start,
@@ -996,7 +989,7 @@ fn run_traced_inner(
             })
         }
         (None, Err(failure)) => {
-            if !collector.last_step_errored() {
+            if !collector.has_error_step() {
                 let msg = failure
                     .problems
                     .first()
@@ -1111,9 +1104,13 @@ fn run_checked(
     };
     let mut bindings = Bindings::values(handles, now, &fired.script_value(), (old, old_type))
         .map_err(|error| Failure::one(Part::Definition, error))?;
+    // What runs is what the checker typed: a typed `sum` is given the zero
+    // of its type (FR-AUTO-102).
+    // A plugin call runs as the call the run answers (DR-0073).
+    let mut env = automation.env();
     // Warm the thread-local Rhai engine and re-anchor trace start right before
     // execution so setup/cold-start time does not distort `steps[0]` or the
-    // first expression step (`FR-AUTO-289`, `FR-AUTO-296`).
+    // first expression step (`FR-AUTO-289`, `FR-AUTO-296`, `FR-AUTO-298`).
     engine::warm_engine();
     collector.reset_start();
     // Record trigger step for legacy shape-1 execution (`DR-0096`).
@@ -1140,10 +1137,6 @@ fn run_checked(
             extra_plugin_us: 0,
         },
     );
-    // What runs is what the checker typed: a typed `sum` is given the zero
-    // of its type (FR-AUTO-102).
-    // A plugin call runs as the call the run answers (DR-0073).
-    let mut env = automation.env();
     // A run's error names its place in the expression as written (DR-0071
     // decision 11), not in what runs.
     let compile = |bindings: &Bindings, env: &crate::dsl::Env, part: Part, expression: &str| {
@@ -1260,8 +1253,10 @@ fn run_checked(
 
     // Every write the actions ask for, in order, each value read from what
     // was stored when the run started; a For each asks for its writes item
-    // by item (DR-0065).
-    let mut planned: Vec<Planned> = Vec::new();
+    // by item (DR-0065). Each write is validated and merged inside its action
+    // step so no unattributed work runs after the final step (`FR-AUTO-298`).
+    let mut combined = Combined::default();
+    let mut touched = BTreeSet::new();
     for (index, action) in automation.then.iter().enumerate() {
         let part = Part::Action(index);
         match action {
@@ -1347,7 +1342,32 @@ fn run_checked(
                     );
                     return Err(Failure::one(part, "names no value"));
                 };
-                let step_index = collector.finish_step(
+                if let Err(msg) = combine_write(
+                    automation,
+                    stored,
+                    PlannedTarget::Slot(slot),
+                    append,
+                    value.clone(),
+                    &mut combined,
+                    &mut touched,
+                ) {
+                    collector.finish_step(
+                        start,
+                        StepRecord {
+                            node_id: None,
+                            kind,
+                            label,
+                            status: TraceStepStatus::Error,
+                            branch: None,
+                            input: None,
+                            output: Some(value),
+                            error: Some(msg.clone()),
+                            extra_plugin_us: plugin_us,
+                        },
+                    );
+                    return Err(Failure::one(part, msg));
+                }
+                collector.finish_step(
                     start,
                     StepRecord {
                         node_id: None,
@@ -1356,18 +1376,11 @@ fn run_checked(
                         status: TraceStepStatus::Ok,
                         branch: None,
                         input: None,
-                        output: Some(json!({ "target": handle, "value": &value })),
+                        output: Some(json!({ "target": handle, "value": value })),
                         error: None,
                         extra_plugin_us: plugin_us,
                     },
                 );
-                planned.push(Planned {
-                    part,
-                    target: PlannedTarget::Slot(slot),
-                    append,
-                    value,
-                    step_index,
-                });
             }
             Action::ForEach { list, item, then } => {
                 let start = collector.begin_step();
@@ -1478,7 +1491,6 @@ fn run_checked(
                 let mut matched_count: usize = 0;
                 let mut write_count: usize = 0;
                 let mut loop_plugin_us: u64 = 0;
-                let planned_start = planned.len();
                 for (number, member) in list_members.iter().enumerate() {
                     let at = |error: String| fail(format!("item {}: {error}", number + 1));
                     let entry = object(member, &read_member);
@@ -1592,17 +1604,35 @@ fn run_checked(
                             );
                             return Err(failure);
                         };
-                        write_count += 1;
-                        planned.push(Planned {
-                            part,
-                            target: PlannedTarget::Slot(slot),
-                            append: matches!(inner, Action::Append { .. }),
+                        if let Err(msg) = combine_write(
+                            automation,
+                            stored,
+                            PlannedTarget::Slot(slot),
+                            matches!(inner, Action::Append { .. }),
                             value,
-                            step_index: None,
-                        });
+                            &mut combined,
+                            &mut touched,
+                        ) {
+                            collector.finish_step(
+                                start,
+                                StepRecord {
+                                    node_id: None,
+                                    kind: TraceStepKind::ForEach,
+                                    label,
+                                    status: TraceStepStatus::Error,
+                                    branch: None,
+                                    input: Some(json!({ "list": root, "item_count": item_count })),
+                                    output: None,
+                                    error: Some(msg.clone()),
+                                    extra_plugin_us: loop_plugin_us,
+                                },
+                            );
+                            return Err(Failure::one(part, msg));
+                        }
+                        write_count += 1;
                     }
                 }
-                let step_index = collector.finish_step(
+                collector.finish_step(
                     start,
                     StepRecord {
                         node_id: None,
@@ -1619,9 +1649,6 @@ fn run_checked(
                         extra_plugin_us: loop_plugin_us,
                     },
                 );
-                for entry in &mut planned[planned_start..] {
-                    entry.step_index = step_index;
-                }
             }
             // FR-AUTO-132 (DR-0073): the command is made once its turn
             // comes; the actions after it read its answer by its name.
@@ -1691,6 +1718,10 @@ fn run_checked(
                             .first()
                             .and_then(|c| c.output.clone())
                             .unwrap_or_else(|| dynamic_preview(&answer));
+                        if let Some(name) = name {
+                            bindings.bind(name, answer);
+                            env.insert(name.clone(), compiled.rewrite.ty);
+                        }
                         collector.finish_step(
                             start,
                             StepRecord {
@@ -1705,19 +1736,12 @@ fn run_checked(
                                 extra_plugin_us: plugin_us,
                             },
                         );
-                        if let Some(name) = name {
-                            let ty = crate::dsl::typed_with(value, &env, catalog);
-                            bindings.bind(name, answer);
-                            env.insert(name.clone(), ty);
-                        }
                     }
                 }
             }
         }
     }
 
-    let mut combined = Combined::default();
-    combine(automation, stored, planned, &mut combined, Some(collector))?;
     Ok(Outcome::Ran {
         writes: combined.writes(None, None),
     })
@@ -1790,6 +1814,11 @@ pub(crate) struct Combined {
 }
 
 impl Combined {
+    /// Current count of appended checklist/table replacement writes.
+    pub(crate) const fn appended_entry_count(&self) -> usize {
+        self.appended_entries.len()
+    }
+
     /// The writes to make, of the values in `only` and appended checklist
     /// entries in `entries` when given.
     pub(crate) fn writes(
@@ -1821,226 +1850,165 @@ impl Combined {
     }
 }
 
-/// Makes `planned` on what `combined` and `stored` hold: the writes build
-/// on each other, so the second append to a list adds to what the first
-/// left. Gives the values written, whole, and the index range of checklist
-/// entries appended by this batch.
+/// Validates and merges one planned write into `combined` on top of `stored`:
+/// writes build on each other, so a second append adds to what the first left
+/// (`DR-0065`, `FR-AUTO-238`, `FR-AUTO-298`).
 #[expect(
     clippy::too_many_lines,
     reason = "validates and merges every PlannedTarget variant"
 )]
-pub(crate) fn combine(
+pub(crate) fn combine_write(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
-    planned: Vec<Planned>,
+    target: PlannedTarget,
+    append: bool,
+    value: Value,
     combined: &mut Combined,
-    mut collector: Option<&mut TraceCollector<'_>>,
-) -> Result<(BTreeSet<Location>, std::ops::Range<usize>), Failure> {
-    let mut touched = BTreeSet::new();
-    let entry_start = combined.appended_entries.len();
-    for Planned {
-        part,
-        target,
-        append,
-        value,
-        step_index,
-    } in planned
-    {
-        let mut record_err = |msg: &str| {
-            if let Some(collector) = collector.as_deref_mut() {
-                if let Some(idx) = step_index {
-                    collector.mark_step_error(idx, msg);
-                } else {
-                    let start = collector.begin_step();
-                    collector.finish_step(
-                        start,
-                        StepRecord {
-                            node_id: None,
-                            kind: TraceStepKind::Write,
-                            label: "Write".to_owned(),
-                            status: TraceStepStatus::Error,
-                            branch: None,
-                            input: None,
-                            output: None,
-                            error: Some(msg.to_owned()),
-                            extra_plugin_us: 0,
-                        },
-                    );
-                }
+    touched: &mut BTreeSet<Location>,
+) -> Result<(), String> {
+    let slot = match target {
+        PlannedTarget::ChecklistEntry { block, location } => {
+            if combined.appended_entries.len() >= MAX_MEMBERS {
+                return Err(format!(
+                    "'{}' cannot add more than {MAX_MEMBERS} entries in one run",
+                    automation.location_label(&location)
+                ));
             }
-        };
-        let slot = match target {
-            PlannedTarget::ChecklistEntry { block, location } => {
-                if combined.appended_entries.len() >= MAX_MEMBERS {
-                    let msg = format!(
-                        "'{}' cannot add more than {MAX_MEMBERS} entries in one run",
+            let entry = validate_checklist_entry(value)
+                .map_err(|error| format!("'{}' {error}", automation.location_label(&location)))?;
+            combined.appended_entries.push(Write {
+                document: None,
+                block: Some(block),
+                property: String::new(),
+                value: Some(entry),
+                append_entry: true,
+                replace_checklist: false,
+                replace_table: false,
+            });
+            return Ok(());
+        }
+        PlannedTarget::ChecklistReplace { block, location } => {
+            let raw_items = match value {
+                Value::Array(items) => items,
+                Value::Null => Vec::new(),
+                _ => {
+                    return Err(format!(
+                        "'{}' needs a list of checklist entries ({{ label, checked }})",
                         automation.location_label(&location)
-                    );
-                    record_err(&msg);
-                    return Err(Failure::one(part, msg));
+                    ));
                 }
-                let entry = match validate_checklist_entry(value) {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        let msg = format!("'{}' {error}", automation.location_label(&location));
-                        record_err(&msg);
-                        return Err(Failure::one(part, msg));
-                    }
-                };
-                combined.appended_entries.push(Write {
-                    document: None,
-                    block: Some(block),
-                    property: String::new(),
-                    value: Some(entry),
-                    append_entry: true,
-                    replace_checklist: false,
-                    replace_table: false,
-                });
-                continue;
+            };
+            if raw_items.len() > MAX_MEMBERS {
+                return Err(format!(
+                    "'{}' cannot hold more than {MAX_MEMBERS} entries",
+                    automation.location_label(&location)
+                ));
             }
-            PlannedTarget::ChecklistReplace { block, location } => {
-                let raw_items = match value {
-                    Value::Array(items) => items,
-                    Value::Null => Vec::new(),
-                    _ => {
-                        let msg = format!(
-                            "'{}' needs a list of checklist entries ({{ label, checked }})",
-                            automation.location_label(&location)
-                        );
-                        record_err(&msg);
-                        return Err(Failure::one(part, msg));
-                    }
-                };
-                if raw_items.len() > MAX_MEMBERS {
-                    let msg = format!(
-                        "'{}' cannot hold more than {MAX_MEMBERS} entries",
+            let mut entries = Vec::with_capacity(raw_items.len());
+            for item in raw_items {
+                let entry = validate_checklist_entry(item).map_err(|error| {
+                    format!("'{}' {error}", automation.location_label(&location))
+                })?;
+                entries.push(entry);
+            }
+            combined.appended_entries.push(Write {
+                document: None,
+                block: Some(block),
+                property: String::new(),
+                value: Some(Value::Array(entries)),
+                append_entry: false,
+                replace_checklist: true,
+                replace_table: false,
+            });
+            return Ok(());
+        }
+        PlannedTarget::TableReplace {
+            block,
+            location,
+            fields,
+        } => {
+            let raw_items = match value {
+                Value::Array(items) => items,
+                Value::Null => Vec::new(),
+                _ => {
+                    return Err(format!(
+                        "'{}' needs a list of table rows",
                         automation.location_label(&location)
-                    );
-                    record_err(&msg);
-                    return Err(Failure::one(part, msg));
+                    ));
                 }
-                let mut entries = Vec::with_capacity(raw_items.len());
-                for item in raw_items {
-                    match validate_checklist_entry(item) {
-                        Ok(entry) => entries.push(entry),
-                        Err(error) => {
-                            let msg = format!("'{}' {error}", automation.location_label(&location));
-                            record_err(&msg);
-                            return Err(Failure::one(part, msg));
-                        }
-                    }
-                }
-                combined.appended_entries.push(Write {
-                    document: None,
-                    block: Some(block),
-                    property: String::new(),
-                    value: Some(Value::Array(entries)),
-                    append_entry: false,
-                    replace_checklist: true,
-                    replace_table: false,
-                });
-                continue;
+            };
+            if raw_items.len() > MAX_MEMBERS {
+                return Err(format!(
+                    "'{}' cannot hold more than {MAX_MEMBERS} rows",
+                    automation.location_label(&location)
+                ));
             }
-            PlannedTarget::TableReplace {
-                block,
-                location,
-                fields,
-            } => {
-                let raw_items = match value {
-                    Value::Array(items) => items,
-                    Value::Null => Vec::new(),
-                    _ => {
-                        let msg = format!(
-                            "'{}' needs a list of table rows",
-                            automation.location_label(&location)
-                        );
-                        record_err(&msg);
-                        return Err(Failure::one(part, msg));
-                    }
-                };
-                if raw_items.len() > MAX_MEMBERS {
-                    let msg = format!(
-                        "'{}' cannot hold more than {MAX_MEMBERS} rows",
-                        automation.location_label(&location)
-                    );
-                    record_err(&msg);
-                    return Err(Failure::one(part, msg));
-                }
-                let mut rows = Vec::with_capacity(raw_items.len());
-                for item in raw_items {
-                    match validate_table_row(item, &fields) {
-                        Ok(row) => rows.push(row),
-                        Err(error) => {
-                            let msg = format!("'{}' {error}", automation.location_label(&location));
-                            record_err(&msg);
-                            return Err(Failure::one(part, msg));
-                        }
-                    }
-                }
-                combined.appended_entries.push(Write {
-                    document: None,
-                    block: Some(block),
-                    property: String::new(),
-                    value: Some(Value::Array(rows)),
-                    append_entry: false,
-                    replace_checklist: false,
-                    replace_table: true,
-                });
-                continue;
+            let mut rows = Vec::with_capacity(raw_items.len());
+            for item in raw_items {
+                let row = validate_table_row(item, &fields).map_err(|error| {
+                    format!("'{}' {error}", automation.location_label(&location))
+                })?;
+                rows.push(row);
             }
-            PlannedTarget::Slot(slot) => slot,
-        };
-        // The property is written whole: a value inside it is replaced
-        // there, the dictionaries on the way kept (DR-0065).
-        let location = slot.location();
-        let whole = location.whole();
-        let current = combined
-            .working
-            .get(&whole)
-            .cloned()
-            .unwrap_or_else(|| stored.get(&whole).cloned());
-        let at = values::value_at(current.as_ref(), &location.path);
-        let property = location
-            .path
-            .is_empty()
-            .then_some(location.property.as_str());
-        let next = if slot.is_entry_field() {
-            // A checklist entry's bare field keeps its kind: it is set, never
-            // removed or added to (DR-0066).
-            if append {
-                Err("is a field of a block: it is set, not added to".to_owned())
-            } else {
-                values::field_value(slot.value_type, current.as_ref(), value).map(Some)
-            }
-        } else if slot.is_typed_cell() && location.path.is_empty() {
-            // A table row's cell field stores a typed property object, may be
-            // cleared by `()`, and may be appended to when list-typed
-            // (DR-0060 stage 3, FR-AUTO-224). Nested writes into a `dict` cell
-            // (`!location.path.is_empty()`) fall through to `appended_value` /
-            // `stored_value` and update the dict via `with_value_at`.
-            if append {
-                values::cell_appended_value(slot.value_type, slot.item_type, at, value).map(Some)
-            } else {
-                values::cell_value(slot.value_type, slot.item_type, at, value)
-            }
-        } else if append {
-            values::appended_value(at, value).map(Some)
+            combined.appended_entries.push(Write {
+                document: None,
+                block: Some(block),
+                property: String::new(),
+                value: Some(Value::Array(rows)),
+                append_entry: false,
+                replace_checklist: false,
+                replace_table: true,
+            });
+            return Ok(());
+        }
+        PlannedTarget::Slot(slot) => slot,
+    };
+    // The property is written whole: a value inside it is replaced
+    // there, the dictionaries on the way kept (DR-0065).
+    let location = slot.location();
+    let whole = location.whole();
+    let current = combined
+        .working
+        .get(&whole)
+        .cloned()
+        .unwrap_or_else(|| stored.get(&whole).cloned());
+    let at = values::value_at(current.as_ref(), &location.path);
+    let property = location
+        .path
+        .is_empty()
+        .then_some(location.property.as_str());
+    let next = if slot.is_entry_field() {
+        // A checklist entry's bare field keeps its kind: it is set, never
+        // removed or added to (DR-0066).
+        if append {
+            Err("is a field of a block: it is set, not added to".to_owned())
         } else {
-            values::stored_value(property, at, value)
+            values::field_value(slot.value_type, current.as_ref(), value).map(Some)
         }
-        .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
-        .map_err(|error| {
-            let msg = format!("'{}' {error}", automation.location_label(&location));
-            record_err(&msg);
-            Failure::one(part, msg)
-        })?;
-        if combined.ordered.insert(whole.clone()) {
-            combined.order.push(whole.clone());
+    } else if slot.is_typed_cell() && location.path.is_empty() {
+        // A table row's cell field stores a typed property object, may be
+        // cleared by `()`, and may be appended to when list-typed
+        // (DR-0060 stage 3, FR-AUTO-224). Nested writes into a `dict` cell
+        // (`!location.path.is_empty()`) fall through to `appended_value` /
+        // `stored_value` and update the dict via `with_value_at`.
+        if append {
+            values::cell_appended_value(slot.value_type, slot.item_type, at, value).map(Some)
+        } else {
+            values::cell_value(slot.value_type, slot.item_type, at, value)
         }
-        touched.insert(whole.clone());
-        combined.working.insert(whole, next);
+    } else if append {
+        values::appended_value(at, value).map(Some)
+    } else {
+        values::stored_value(property, at, value)
     }
-    Ok((touched, entry_start..combined.appended_entries.len()))
+    .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
+    .map_err(|error| format!("'{}' {error}", automation.location_label(&location)))?;
+    if combined.ordered.insert(whole.clone()) {
+        combined.order.push(whole.clone());
+    }
+    touched.insert(whole.clone());
+    combined.working.insert(whole, next);
+    Ok(())
 }
 
 /// Refuses members that are not the lists' (DR-0065): a list the context

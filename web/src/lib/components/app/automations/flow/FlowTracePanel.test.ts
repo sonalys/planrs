@@ -8,6 +8,8 @@ import {
   addNode,
   connectPorts,
   createEmptyFlowGraph,
+  findLoopEndNode,
+  findLoopStartNode,
   type FlowTraceOverlay,
 } from '@/lib/models/automations/flowGraph'
 import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
@@ -428,5 +430,117 @@ describe('FlowTracePanel', () => {
     expect(gateNames).toEqual(['When', 'Left', 'Then', 'Result'])
     expect(detailPane.textContent).not.toContain('"Multiply"')
     expect(detailPane).toHaveTextContent('135')
+  })
+
+  // FR-AUTO-299
+  it('indents nested Map List inner sub-steps with branch cues and selects them cleanly', async () => {
+    const values: ExpressionValues = { variables: [], values: [], columns: [] }
+    let g = createEmptyFlowGraph('nested-steps', 'rules')
+    const mapStep = addNode(g, 'map_list', { afterNodeId: 'n1', values })
+    if (!mapStep) throw new Error('expected map_list')
+    g = mapStep.graph
+    const startNode = findLoopStartNode(g, mapStep.nodeId)
+    const endNode = findLoopEndNode(g, mapStep.nodeId)
+    if (!startNode || !endNode) throw new Error('expected loop anchors')
+    const upper = addNode(g, 'string_op', {
+      parentLoopId: mapStep.nodeId,
+      transformConfig: { kind: 'string_op', op: 'upper', input: { kind: 'empty' } },
+      values,
+    })
+    if (!upper) throw new Error('expected upper')
+    g = upper.graph
+
+    const trace: AutomationTrace = {
+      v: 1,
+      run_id: 'run-nested',
+      automation_id: 'auto-1',
+      origin: 'server',
+      trigger_kind: 'schedule',
+      status: 'ran',
+      started_at: 1_765_382_400_000,
+      duration_us: 100,
+      steps: [
+        {
+          index: 0,
+          node_id: 'n1',
+          kind: 'trigger',
+          label: 'Schedule',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 2,
+        },
+        {
+          index: 1,
+          node_id: mapStep.nodeId,
+          kind: 'map_list',
+          label: 'Map #Tags',
+          status: 'ok',
+          started_offset_us: 2,
+          duration_us: 98,
+          output: ['A', 'B'],
+        },
+        {
+          index: 2,
+          node_id: startNode.id,
+          kind: 'read',
+          label: 'Each item',
+          status: 'ok',
+          started_offset_us: 2,
+          duration_us: 4,
+          output: ['a', 'b'],
+        },
+        {
+          index: 3,
+          node_id: upper.nodeId,
+          kind: 'transform',
+          label: 'Uppercase',
+          status: 'ok',
+          started_offset_us: 6,
+          duration_us: 80,
+          output: ['A', 'B'],
+        },
+        {
+          index: 4,
+          node_id: endNode.id,
+          kind: 'transform',
+          label: 'Mapped item',
+          status: 'ok',
+          started_offset_us: 86,
+          duration_us: 14,
+          output: ['A', 'B'],
+        },
+      ],
+    }
+
+    const onselectstep = vi.fn()
+    render(FlowTracePanel, {
+      id: 'runs-nested',
+      traces: [trace],
+      selectedRunId: trace.run_id,
+      selectedStepIndex: 1,
+      overlay: emptyOverlay(),
+      graphNodeIds: new Set(Object.keys(g.nodes)),
+      graph: g,
+      values,
+      now: 1_765_382_520_000,
+      onselectrun: vi.fn(),
+      onselectstep,
+    })
+
+    const rows = within(
+      screen.getByRole('listbox', { name: 'Execution steps' }),
+    ).getAllByRole('option')
+    expect(rows[0].getAttribute('data-step-depth')).toBe('0')
+    expect(rows[1].getAttribute('data-step-depth')).toBe('0')
+    expect(rows[2].getAttribute('data-step-depth')).toBe('1')
+    expect(rows[3].getAttribute('data-step-depth')).toBe('1')
+    expect(rows[3]).toHaveClass('is-nested')
+    expect(rows[3].querySelector('.trace-step-branch-cue')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    )
+
+    await fireEvent.click(rows[3])
+    expect(onselectstep).toHaveBeenCalledWith(trace.steps[3])
   })
 })

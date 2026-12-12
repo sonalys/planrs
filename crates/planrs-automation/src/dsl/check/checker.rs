@@ -408,7 +408,7 @@ impl<'a> Checker<'a> {
                 return Typed::plain(Type::Any);
             }
             Kind::Name(name) => return self.name(name),
-            Kind::Template(items) => {
+            Kind::Template { items, .. } => {
                 for item in items {
                     self.interpolation(item);
                 }
@@ -1374,7 +1374,7 @@ fn reads(expr: &Expr, list: &str) -> Option<(usize, usize)> {
         | Kind::Str(_)
         | Kind::Bool(_)
         | Kind::Unit => None,
-        Kind::List(items) | Kind::Call { args: items, .. } | Kind::Template(items) => {
+        Kind::List(items) | Kind::Call { args: items, .. } | Kind::Template { items, .. } => {
             items.iter().find_map(|item| reads(item, list))
         }
         Kind::Map(entries) => entries.iter().find_map(|(_, value)| reads(value, list)),

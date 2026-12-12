@@ -22,9 +22,13 @@
     AwarenessFlowSelection,
     AwarenessFlowView,
   } from '@/lib/collab/awareness'
+  import Chip from '@/lib/components/common/Chip.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import type { DslType } from '@/lib/models/automations/automations'
+  import {
+    type DslType,
+    formatTraceDuration,
+  } from '@/lib/models/automations/automations'
   import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import {
     type AddableNodeKind,
@@ -319,6 +323,17 @@
     return activeMapNode.kind === 'filter_list'
       ? `Filters ${flowTypeLabel({ type: 'list', item: inItem })}`
       : `Maps ${flowTypeLabel({ type: 'list', item: inItem })} to ${flowTypeLabel(outList)}`
+  })
+
+  const activeScopeTrace = $derived.by(() => {
+    if (!inMapScope || !activeScopeId || !traceOverlay) return null
+    const status = traceOverlay.statusByNodeId.get(activeScopeId) ?? null
+    const durationUs = traceOverlay.durationByNodeId.get(activeScopeId) ?? null
+    const visited = traceOverlay.visitedNodeIds.has(activeScopeId)
+    return {
+      status: status ?? (visited ? 'ok' : 'unvisited'),
+      durationUs,
+    } as const
   })
 
   let spaceHeld = $state(false)
@@ -1718,6 +1733,57 @@
         <span class="flow-map-scope-type" title={activeScopeTypeTitle ?? undefined}>
           {activeScopeTypePill}
         </span>
+      {/if}
+
+      {#if activeScopeTrace}
+        {@const scopeTraceTone =
+          activeScopeTrace.status === 'error'
+            ? 'bad'
+            : activeScopeTrace.status === 'ok'
+              ? 'good'
+              : 'neutral'}
+        {@const scopeTraceIcon =
+          activeScopeTrace.status === 'error'
+            ? 'alert-circle'
+            : activeScopeTrace.status === 'ok'
+              ? 'timer'
+              : 'clock'}
+        {@const scopeTraceTitle =
+          activeScopeTrace.status === 'skipped'
+            ? 'Skipped — 0 items ran'
+            : activeScopeTrace.status === 'unvisited'
+              ? 'Not run in this trace'
+              : activeScopeTrace.status === 'error'
+                ? activeScopeTrace.durationUs !== null
+                  ? `Failed in ${formatTraceDuration(activeScopeTrace.durationUs)}`
+                  : 'Failed'
+                : activeScopeTrace.durationUs !== null
+                  ? `Ran in ${formatTraceDuration(activeScopeTrace.durationUs)}`
+                  : 'Ran'}
+        <Chip
+          tone={scopeTraceTone}
+          size="sm"
+          icon={scopeTraceIcon}
+          tabular
+          title={scopeTraceTitle}
+          class="flow-map-scope-trace"
+        >
+          {#if activeScopeTrace.status === 'skipped'}
+            Skipped
+          {:else if activeScopeTrace.status === 'unvisited'}
+            Not run
+          {:else if activeScopeTrace.status === 'error'}
+            {activeScopeTrace.durationUs !== null
+              ? `Failed · ${formatTraceDuration(activeScopeTrace.durationUs)}`
+              : 'Failed'}
+          {:else if activeScopeTrace.durationUs !== null}
+            <span class="visually-hidden">{'Ran · '}</span>{formatTraceDuration(
+              activeScopeTrace.durationUs,
+            )}
+          {:else}
+            Ran
+          {/if}
+        </Chip>
       {/if}
 
       <button

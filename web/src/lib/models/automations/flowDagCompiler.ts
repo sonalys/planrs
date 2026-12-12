@@ -54,10 +54,13 @@ import {
   compileSlotToXml,
   compileTriggersToHeaderWithMeta,
   escapeXmlText,
+  type LoopTracePlan,
   pluginTag,
   traceMetaForNode,
   wrapCodeXml,
 } from './flowCompileCodec'
+
+const MAX_FLOW_JSON_BYTES = 256 * 1024
 
 function isEmptyCondition(cond: ConditionExpr): boolean {
   return typeof cond === 'string' && cond === ''
@@ -2031,7 +2034,14 @@ export function compileFlowWithMap(
   let functions: RuleFunctionDraft[] = []
   let ruleNodeMap: CompiledRuleNodeMap[] = []
   let functionNodeMap: Record<string, CompiledFunctionNodeMap> = {}
-  const ctx: CompileCtx = { graph, visited: new Set(), values, catalog }
+  const loopTracePlans = new Map<string, LoopTracePlan>()
+  const ctx: CompileCtx = {
+    graph,
+    visited: new Set(),
+    values,
+    catalog,
+    loopTracePlans,
+  }
 
   if (graph.mode === 'formula') {
     const formulaNodes = Object.values(graph.nodes)
@@ -2169,6 +2179,27 @@ export function compileFlowWithMap(
   }
 
   const flow = serializeFlowGraph(graph)
+  if (flow && loopTracePlans.size > 0) {
+    const attachedIds: string[] = []
+    for (const storedNode of flow.nodes) {
+      const plan = loopTracePlans.get(storedNode.id)
+      if (plan) {
+        storedNode.data = { ...storedNode.data, trace_plan: plan }
+        attachedIds.push(storedNode.id)
+      }
+    }
+    if (
+      attachedIds.length > 0 &&
+      new TextEncoder().encode(JSON.stringify(flow)).length > MAX_FLOW_JSON_BYTES
+    ) {
+      for (const storedNode of flow.nodes) {
+        if ('trace_plan' in storedNode.data) {
+          const { trace_plan: _, ...rest } = storedNode.data
+          storedNode.data = rest
+        }
+      }
+    }
+  }
   const concurrency = normalizeConcurrencyPolicy(graph.concurrency)
   return {
     draft: {
