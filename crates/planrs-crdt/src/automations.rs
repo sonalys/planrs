@@ -1778,55 +1778,52 @@ impl CrdtDocument {
                     outcome: planrs_automation::Outcome::Ran { writes },
                     made,
                 } => {
-                    let write_start = clock.map(|f| f());
-                    match self.write_automation_properties(&writes, now) {
+                    let (write_result, write_us) = if writes.is_empty() {
+                        (Ok(Vec::new()), 0)
+                    } else {
+                        let write_start = clock.map(|f| f());
+                        let res = self.write_automation_properties(&writes, now);
+                        let elapsed = write_start
+                            .zip(clock)
+                            .map_or(0, |(t0, f)| f().saturating_sub(t0));
+                        (res, elapsed)
+                    };
+                    match write_result {
                         Ok(written) => {
-                            let write_us = write_start
-                                .zip(clock)
-                                .map_or(0, |(t0, f)| f().saturating_sub(t0));
-                            persist_trace(
-                                self,
-                                TraceStatus::Ran,
-                                traced_round.duration_us.saturating_add(write_us),
-                                None,
-                                traced_round.truncated,
-                                traced_round.steps,
+                            let changed: Vec<String> = written
+                                .into_iter()
+                                .filter_map(|index| writes.get(index))
+                                .map(|write| written_label(automation, &inputs.members, write))
+                                .collect();
+                            let mut steps = traced_round.steps;
+                            let mut truncated = traced_round.truncated;
+                            let total_us = attribute_crdt_write_timing(
+                                &mut steps,
+                                traced_round.duration_us,
+                                write_us,
+                                &mut truncated,
+                                &changed,
                             );
-                            AutomationResult::Ran {
-                                changed: written
-                                    .into_iter()
-                                    .filter_map(|index| writes.get(index))
-                                    .map(|write| written_label(automation, &inputs.members, write))
-                                    .collect(),
-                                made,
-                            }
+                            persist_trace(self, TraceStatus::Ran, total_us, None, truncated, steps);
+                            AutomationResult::Ran { changed, made }
                         }
                         Err(error) => {
                             let msg = error.to_string();
-                            let write_us = write_start
-                                .zip(clock)
-                                .map_or(0, |(t0, f)| f().saturating_sub(t0));
                             let mut steps = traced_round.steps;
-                            let idx = u32::try_from(steps.len()).unwrap_or(u32::MAX);
-                            steps.push(TraceStep {
-                                index: idx,
-                                node_id: None,
-                                kind: TraceStepKind::Write,
-                                label: "Apply writes".to_owned(),
-                                status: TraceStepStatus::Error,
-                                branch: None,
-                                started_offset_us: traced_round.duration_us,
-                                duration_us: write_us,
-                                input: None,
-                                output: None,
-                                error: Some(msg.clone()),
-                            });
+                            let mut truncated = traced_round.truncated;
+                            let total_us = push_apply_writes_error(
+                                &mut steps,
+                                traced_round.duration_us,
+                                write_us,
+                                &mut truncated,
+                                &msg,
+                            );
                             persist_trace(
                                 self,
                                 TraceStatus::Failed,
-                                traced_round.duration_us.saturating_add(write_us),
+                                total_us,
                                 Some(msg.clone()),
-                                traced_round.truncated,
+                                truncated,
                                 steps,
                             );
                             failed(msg)
@@ -1846,61 +1843,61 @@ impl CrdtDocument {
                     let trace_status = status_for_outcome(outcome);
                     let rules = rules.clone();
                     let writes = writes.clone();
-                    let write_start = clock.map(|f| f());
-                    match self.write_automation_properties(&writes, now) {
+                    let (write_result, write_us) = if writes.is_empty() {
+                        (Ok(Vec::new()), 0)
+                    } else {
+                        let write_start = clock.map(|f| f());
+                        let res = self.write_automation_properties(&writes, now);
+                        let elapsed = write_start
+                            .zip(clock)
+                            .map_or(0, |(t0, f)| f().saturating_sub(t0));
+                        (res, elapsed)
+                    };
+                    match write_result {
                         Ok(written) => {
-                            let write_us = write_start
-                                .zip(clock)
-                                .map_or(0, |(t0, f)| f().saturating_sub(t0));
-                            persist_trace(
-                                self,
-                                trace_status,
-                                traced_round.duration_us.saturating_add(write_us),
-                                None,
-                                traced_round.truncated,
-                                traced_round.steps,
+                            let changed: Vec<String> = written
+                                .into_iter()
+                                .filter_map(|index| writes.get(index))
+                                .map(|write| {
+                                    planrs_automation::dsl::document::labelled(
+                                        &written_label(automation, &inputs.members, write),
+                                        &labels,
+                                    )
+                                })
+                                .collect();
+                            let mut steps = traced_round.steps;
+                            let mut truncated = traced_round.truncated;
+                            let total_us = attribute_crdt_write_timing(
+                                &mut steps,
+                                traced_round.duration_us,
+                                write_us,
+                                &mut truncated,
+                                &changed,
                             );
+                            persist_trace(self, trace_status, total_us, None, truncated, steps);
                             AutomationResult::Rules {
                                 rules,
-                                changed: written
-                                    .into_iter()
-                                    .filter_map(|index| writes.get(index))
-                                    .map(|write| {
-                                        planrs_automation::dsl::document::labelled(
-                                            &written_label(automation, &inputs.members, write),
-                                            &labels,
-                                        )
-                                    })
-                                    .collect(),
+                                changed,
                                 made,
                             }
                         }
                         Err(error) => {
                             let msg = error.to_string();
-                            let write_us = write_start
-                                .zip(clock)
-                                .map_or(0, |(t0, f)| f().saturating_sub(t0));
                             let mut steps = traced_round.steps;
-                            let idx = u32::try_from(steps.len()).unwrap_or(u32::MAX);
-                            steps.push(TraceStep {
-                                index: idx,
-                                node_id: None,
-                                kind: TraceStepKind::Write,
-                                label: "Apply writes".to_owned(),
-                                status: TraceStepStatus::Error,
-                                branch: None,
-                                started_offset_us: traced_round.duration_us,
-                                duration_us: write_us,
-                                input: None,
-                                output: None,
-                                error: Some(msg.clone()),
-                            });
+                            let mut truncated = traced_round.truncated;
+                            let total_us = push_apply_writes_error(
+                                &mut steps,
+                                traced_round.duration_us,
+                                write_us,
+                                &mut truncated,
+                                &msg,
+                            );
                             persist_trace(
                                 self,
                                 TraceStatus::Failed,
-                                traced_round.duration_us.saturating_add(write_us),
+                                total_us,
                                 Some(msg.clone()),
-                                traced_round.truncated,
+                                truncated,
                                 steps,
                             );
                             failed(msg)
@@ -2629,4 +2626,147 @@ impl CrdtDocument {
         };
         Ok(shown == text)
     }
+}
+
+/// Attributes CRDT property-write commit duration (`write_us`) onto the trace's
+/// timeline so no unattributed trailing void appears after the last step
+/// (`FR-AUTO-298`).
+///
+/// When the run has a single successful write step (`Set`, `Append`, `ForEach`,
+/// or `Write`) that is already the terminal step at `base_duration_us`, the
+/// commit time extends that write step (and any enclosing `Invoke` container
+/// step ending at `base_duration_us`). Otherwise an explicit `"Apply writes"`
+/// step is appended within [`planrs_automation::MAX_TRACE_STEPS`].
+fn attribute_crdt_write_timing(
+    steps: &mut Vec<planrs_automation::TraceStep>,
+    base_duration_us: u64,
+    write_us: u64,
+    truncated: &mut bool,
+    changed: &[String],
+) -> u64 {
+    use planrs_automation::{
+        MAX_JS_SAFE_UINT, MAX_TRACE_ARRAY_ITEMS, MAX_TRACE_STEPS, TraceStep, TraceStepKind,
+        TraceStepStatus,
+    };
+
+    if write_us == 0 {
+        return base_duration_us;
+    }
+    let total_us = base_duration_us
+        .saturating_add(write_us)
+        .min(MAX_JS_SAFE_UINT);
+    let is_write_kind = |kind: TraceStepKind| {
+        matches!(
+            kind,
+            TraceStepKind::Set
+                | TraceStepKind::Append
+                | TraceStepKind::ForEach
+                | TraceStepKind::Write
+        )
+    };
+    let write_count = steps.iter().filter(|s| is_write_kind(s.kind)).count();
+    let can_absorb = write_count == 1
+        && steps.last().is_some_and(|last| {
+            is_write_kind(last.kind)
+                && last.status == TraceStepStatus::Ok
+                && last.started_offset_us.saturating_add(last.duration_us) == base_duration_us
+        });
+    if can_absorb {
+        let last_start = if let Some(last) = steps.last_mut() {
+            let start = last.started_offset_us;
+            last.duration_us = total_us.saturating_sub(start);
+            Some(start)
+        } else {
+            None
+        };
+        if let Some(last_start) = last_start {
+            for step in steps.iter_mut() {
+                if step.kind == TraceStepKind::Invoke
+                    && step.started_offset_us <= last_start
+                    && step.started_offset_us.saturating_add(step.duration_us) == base_duration_us
+                {
+                    step.duration_us = total_us.saturating_sub(step.started_offset_us);
+                }
+            }
+        }
+        return total_us;
+    }
+    if steps.len() < MAX_TRACE_STEPS {
+        let idx = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+        let output = (!changed.is_empty()).then(|| {
+            Value::Array(
+                changed
+                    .iter()
+                    .take(MAX_TRACE_ARRAY_ITEMS)
+                    .cloned()
+                    .map(Value::String)
+                    .collect(),
+            )
+        });
+        let started_offset_us = base_duration_us.min(MAX_JS_SAFE_UINT);
+        steps.push(TraceStep {
+            index: idx,
+            node_id: None,
+            kind: TraceStepKind::Write,
+            label: "Apply writes".to_owned(),
+            status: TraceStepStatus::Ok,
+            branch: None,
+            started_offset_us,
+            duration_us: total_us.saturating_sub(started_offset_us),
+            input: None,
+            output,
+            error: None,
+        });
+    } else {
+        *truncated = true;
+    }
+    total_us
+}
+
+/// Records a failed CRDT write-commit step while respecting
+/// [`planrs_automation::MAX_TRACE_STEPS`] (`FR-AUTO-298`).
+fn push_apply_writes_error(
+    steps: &mut Vec<planrs_automation::TraceStep>,
+    base_duration_us: u64,
+    write_us: u64,
+    truncated: &mut bool,
+    msg: &str,
+) -> u64 {
+    use planrs_automation::{
+        MAX_JS_SAFE_UINT, MAX_TRACE_ERROR_BYTES, MAX_TRACE_STEPS, TraceStep, TraceStepKind,
+        TraceStepStatus, truncate_utf8,
+    };
+
+    let total_us = base_duration_us
+        .saturating_add(write_us)
+        .min(MAX_JS_SAFE_UINT);
+    let (bounded_error, err_trunc) = truncate_utf8(msg, MAX_TRACE_ERROR_BYTES);
+    *truncated |= err_trunc;
+    let started_offset_us = base_duration_us.min(MAX_JS_SAFE_UINT);
+    let step = TraceStep {
+        index: u32::try_from(steps.len()).unwrap_or(u32::MAX),
+        node_id: None,
+        kind: TraceStepKind::Write,
+        label: "Apply writes".to_owned(),
+        status: TraceStepStatus::Error,
+        branch: None,
+        started_offset_us,
+        duration_us: total_us.saturating_sub(started_offset_us),
+        input: None,
+        output: None,
+        error: Some(bounded_error),
+    };
+    if steps.len() < MAX_TRACE_STEPS {
+        steps.push(step);
+    } else {
+        *truncated = true;
+        let last_idx = steps.len().saturating_sub(1);
+        if let Some(slot) = steps.get_mut(last_idx) {
+            *slot = TraceStep {
+                index: u32::try_from(last_idx).unwrap_or(u32::MAX),
+                ..step
+            };
+        }
+    }
+    total_us
 }

@@ -90,9 +90,10 @@
     formatTraceDuration,
     safeIsoTimestamp,
   } from '@/lib/models/automations/automations'
-  import type {
-    FlowGraph,
-    FlowTraceOverlay,
+  import {
+    type FlowGraph,
+    type FlowTraceOverlay,
+    mapAncestorIds,
   } from '@/lib/models/automations/flowGraph'
   import FlowIcon from './FlowIcon.svelte'
   import FlowTraceStepDetail from './FlowTraceStepDetail.svelte'
@@ -253,6 +254,13 @@
     return origin === 'server'
       ? 'Completed in under 1 µs'
       : 'Completed within one browser timer tick (browsers coarsen performance.now() to 0.1–1 ms for security)'
+  }
+
+  function stepNestingDepth(step: TraceStep): number {
+    if (!graph || !step.node_id || !Object.hasOwn(graph.nodes, step.node_id)) {
+      return 0
+    }
+    return Math.min(6, mapAncestorIds(graph, step.node_id).length)
   }
 
   function barGeometry(step: TraceStep): { leftPct: number; widthPct: number } {
@@ -487,6 +495,7 @@
                   {@const geom = barGeometry(step)}
                   {@const tag = stepBranchTag(step)}
                   {@const iconName = flowStepIcon(step.kind)}
+                  {@const depth = stepNestingDepth(step)}
                   <button
                     type="button"
                     role="option"
@@ -494,15 +503,21 @@
                     class:selected={isSelected}
                     class:is-error={step.status === 'error'}
                     class:is-skipped={step.status === 'skipped'}
+                    class:is-nested={depth > 0}
                     data-step-index={step.index}
                     data-step-kind={step.kind}
+                    data-step-depth={depth}
                     data-step-node-id={step.node_id ?? undefined}
+                    style:--step-depth={depth}
                     aria-selected={isSelected ? 'true' : 'false'}
                     tabindex={isSelected || (selectedStepIndex === null && idx === 0) ? 0 : -1}
                     onclick={() => onselectstep(step)}
                     onkeydown={(event) => handleStepListKeyDown(event, idx)}
                   >
                     <span class="trace-step-info">
+                      {#if depth > 0}
+                        <span class="trace-step-branch-cue" aria-hidden="true"></span>
+                      {/if}
                       <span class="trace-step-icon" data-step-kind={step.kind}>
                         <FlowIcon name={iconName} size={12} />
                       </span>

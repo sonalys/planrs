@@ -511,10 +511,13 @@ pub(crate) struct StepRecord {
 pub(crate) struct TraceCollector<'a> {
     clock: Option<&'a dyn Fn() -> u64>,
     run_start_us: u64,
+    overhead_us: u64,
     pending_anchor: bool,
+    overhead_started_raw_us: Option<u64>,
     added_plugin_us: u64,
     labels: BTreeMap<String, String>,
     steps: Vec<TraceStep>,
+    open_containers: Vec<usize>,
     recorded_reads: BTreeSet<String>,
     truncated: bool,
 }
@@ -528,10 +531,13 @@ impl<'a> TraceCollector<'a> {
         Self {
             clock,
             run_start_us,
+            overhead_us: 0,
             pending_anchor: true,
+            overhead_started_raw_us: None,
             added_plugin_us: 0,
             labels,
             steps: Vec::new(),
+            open_containers: Vec::new(),
             recorded_reads: BTreeSet::new(),
             truncated: false,
         }
@@ -558,14 +564,41 @@ impl<'a> TraceCollector<'a> {
     /// leading void before `steps[0]` in the Gantt waterfall (`FR-AUTO-289`).
     pub(crate) fn reset_start(&mut self) {
         self.run_start_us = self.clock.map_or(0, |f| f());
+        self.overhead_us = 0;
+        self.overhead_started_raw_us = None;
         self.pending_anchor = self.steps.is_empty() && self.added_plugin_us == 0;
+    }
+
+    fn elapsed_cpu_us_at(&self, raw_us: u64) -> u64 {
+        raw_us
+            .saturating_sub(self.run_start_us)
+            .saturating_sub(self.overhead_us)
+            .min(MAX_JS_SAFE_UINT)
+    }
+
+    /// Runs pure trace-collection bookkeeping (such as value preview formatting
+    /// or flow-read graph lookup) without counting its wall time as an
+    /// unattributed gap between execution steps (`FR-AUTO-298`).
+    pub(crate) fn exclude_overhead<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        if self.clock.is_none() || self.pending_anchor || self.overhead_started_raw_us.is_some() {
+            return f(self);
+        }
+        let t0 = self.raw_clock_us();
+        self.overhead_started_raw_us = Some(t0);
+        let out = f(self);
+        let t1 = self.raw_clock_us();
+        self.overhead_started_raw_us = None;
+        self.overhead_us = self.overhead_us.saturating_add(t1.saturating_sub(t0));
+        out
     }
 
     /// Elapsed monotonic CPU microseconds since run start.
     pub(crate) fn elapsed_cpu_us(&self) -> u64 {
-        self.clock
-            .map_or(0, |f| f().saturating_sub(self.run_start_us))
-            .min(MAX_JS_SAFE_UINT)
+        let Some(clock) = self.clock else {
+            return 0;
+        };
+        let raw = self.overhead_started_raw_us.unwrap_or_else(clock);
+        self.elapsed_cpu_us_at(raw)
     }
 
     /// Current monotonic Gantt offset in microseconds (CPU + cached plugin latency).
@@ -608,6 +641,7 @@ impl<'a> TraceCollector<'a> {
     pub(crate) fn begin_step(&mut self) -> StepStart {
         let cpu_us = if self.pending_anchor {
             self.run_start_us = self.clock.map_or(0, |f| f());
+            self.overhead_us = 0;
             self.pending_anchor = false;
             0
         } else {
@@ -621,14 +655,12 @@ impl<'a> TraceCollector<'a> {
         }
     }
 
-    /// Records a completed step and returns its index in `self.steps` if kept.
-    pub(crate) fn finish_step(&mut self, start: StepStart, record: StepRecord) -> Option<usize> {
-        let cpu_dur = self.elapsed_cpu_us().saturating_sub(start.cpu_us);
-        let duration_us = cpu_dur
-            .saturating_add(record.extra_plugin_us)
-            .min(MAX_JS_SAFE_UINT);
-        self.add_plugin_latency(record.extra_plugin_us);
-
+    fn push_bounded_step(
+        &mut self,
+        started_offset_us: u64,
+        duration_us: u64,
+        record: StepRecord,
+    ) -> Option<usize> {
         let (label, label_trunc) = truncate_utf8(&record.label, MAX_TRACE_LABEL_BYTES);
         self.truncated |= label_trunc;
         let node_id = record.node_id.and_then(|id| {
@@ -660,8 +692,8 @@ impl<'a> TraceCollector<'a> {
             label,
             status: record.status,
             branch: record.branch,
-            started_offset_us: start.started_offset_us.min(MAX_JS_SAFE_UINT),
-            duration_us,
+            started_offset_us: started_offset_us.min(MAX_JS_SAFE_UINT),
+            duration_us: duration_us.min(MAX_JS_SAFE_UINT),
             input,
             output,
             error,
@@ -675,7 +707,9 @@ impl<'a> TraceCollector<'a> {
             self.truncated = true;
             if step.status == TraceStepStatus::Error {
                 let last_idx = self.steps.len().saturating_sub(1);
-                if let Some(slot) = self.steps.get_mut(last_idx) {
+                if !self.open_containers.contains(&last_idx)
+                    && let Some(slot) = self.steps.get_mut(last_idx)
+                {
                     *slot = TraceStep {
                         index: u32::try_from(last_idx).unwrap_or(u32::MAX),
                         ..step
@@ -687,13 +721,87 @@ impl<'a> TraceCollector<'a> {
         }
     }
 
+    /// Records a completed step and returns its index in `self.steps` if kept.
+    pub(crate) fn finish_step(&mut self, start: StepStart, record: StepRecord) -> Option<usize> {
+        let raw_end = self.clock.map(|f| f());
+        let cpu_dur = raw_end
+            .map_or(0, |t| self.elapsed_cpu_us_at(t))
+            .saturating_sub(start.cpu_us);
+        let duration_us = cpu_dur
+            .saturating_add(record.extra_plugin_us)
+            .min(MAX_JS_SAFE_UINT);
+        self.add_plugin_latency(record.extra_plugin_us);
+
+        let idx = self.push_bounded_step(start.started_offset_us, duration_us, record);
+        if let Some(t0) = raw_end {
+            let t1 = self.raw_clock_us();
+            self.overhead_us = self.overhead_us.saturating_add(t1.saturating_sub(t0));
+        }
+        idx
+    }
+
+    /// Records an aggregated inner sub-step (such as a `Map List` or
+    /// `Filter List` child block) at an explicit monotonic offset inside its
+    /// parent container step's span without charging extra wall time
+    /// (`FR-AUTO-299`).
+    pub(crate) fn record_substep(
+        &mut self,
+        started_offset_us: u64,
+        duration_us: u64,
+        record: StepRecord,
+    ) -> Option<usize> {
+        self.exclude_overhead(|this| this.push_bounded_step(started_offset_us, duration_us, record))
+    }
+
+    /// Records an opening container step (`Invoke`, `MapList`, `FilterList`)
+    /// and protects its slot from being overwritten while open (`NFR-AUTO-003`).
+    pub(crate) fn open_container_step(
+        &mut self,
+        started_offset_us: u64,
+        record: StepRecord,
+    ) -> Option<usize> {
+        let idx = self.record_substep(started_offset_us, 0, record);
+        if let Some(i) = idx {
+            self.open_containers.push(i);
+        }
+        idx
+    }
+
+    fn close_open_container(&mut self, index: usize) {
+        if let Some(pos) = self.open_containers.iter().rposition(|&i| i == index) {
+            self.open_containers.remove(pos);
+        }
+    }
+
     /// Updates a previously recorded container step (such as `Invoke`) with its
     /// final elapsed duration and status once its child steps complete.
     pub(crate) fn update_span(&mut self, index: usize, started_offset_us: u64, errored: bool) {
-        let elapsed = self
-            .now_offset_us()
-            .saturating_sub(started_offset_us)
-            .min(MAX_JS_SAFE_UINT);
+        self.close_open_container(index);
+        let end = self.now_offset_us().max(started_offset_us);
+        let elapsed = end.saturating_sub(started_offset_us).min(MAX_JS_SAFE_UINT);
+        let is_matching_container = self.steps.get(index).is_some_and(|step| {
+            step.started_offset_us == started_offset_us
+                && matches!(
+                    step.kind,
+                    TraceStepKind::Invoke | TraceStepKind::MapList | TraceStepKind::FilterList
+                )
+        });
+        if !is_matching_container {
+            return;
+        }
+        // Attribute scope-teardown time after the final child step cleanly so
+        // the last child reaches the enclosing container's end with zero gap
+        // (and allows terminal write absorption in `attribute_crdt_write_timing`).
+        if self.steps.len() > index + 1
+            && let Some(last_child) = self.steps.last_mut()
+            && last_child.status != TraceStepStatus::Skipped
+            && last_child.started_offset_us <= end
+        {
+            let child_dur = end
+                .saturating_sub(last_child.started_offset_us)
+                .min(MAX_JS_SAFE_UINT);
+            last_child.duration_us = last_child.duration_us.max(child_dur);
+        }
         if let Some(step) = self.steps.get_mut(index) {
             step.duration_us = step.duration_us.max(elapsed);
             if errored {
@@ -702,28 +810,79 @@ impl<'a> TraceCollector<'a> {
         }
     }
 
-    /// Marks an already-recorded step (e.g. a `Set`/`Append` whose value failed
-    /// validation in `combine`) as failed with `message`.
-    pub(crate) fn mark_step_error(&mut self, index: usize, message: &str) {
-        let labelled = self.label_text(message);
-        let (bounded, trunc) = truncate_utf8(&labelled, MAX_TRACE_ERROR_BYTES);
-        self.truncated |= trunc;
-        if let Some(step) = self.steps.get_mut(index) {
-            step.status = TraceStepStatus::Error;
-            step.error = Some(bounded);
-        }
+    /// Updates a previously recorded container step (such as `MapList` or
+    /// `FilterList`) with its final span, status, output preview, and optional
+    /// error once all inner sub-steps complete (`FR-AUTO-299`).
+    pub(crate) fn finish_container_step(
+        &mut self,
+        index: usize,
+        started_offset_us: u64,
+        min_duration_us: u64,
+        status: TraceStepStatus,
+        output: Option<Value>,
+        error: Option<String>,
+    ) {
+        self.close_open_container(index);
+        let elapsed = self
+            .now_offset_us()
+            .saturating_sub(started_offset_us)
+            .max(min_duration_us)
+            .min(MAX_JS_SAFE_UINT);
+        self.exclude_overhead(|this| {
+            let bounded_output = output.map(|val| {
+                let (bounded, trunc) = truncate_trace_value(&val);
+                this.truncated |= trunc;
+                bounded
+            });
+            let bounded_error = error.map(|msg| {
+                let labelled = this.label_text(&msg);
+                let (bounded, trunc) = truncate_utf8(&labelled, MAX_TRACE_ERROR_BYTES);
+                this.truncated |= trunc;
+                bounded
+            });
+            if let Some(step) = this.steps.get_mut(index)
+                && step.started_offset_us == started_offset_us
+                && matches!(
+                    step.kind,
+                    TraceStepKind::Invoke | TraceStepKind::MapList | TraceStepKind::FilterList
+                )
+            {
+                step.duration_us = step.duration_us.max(elapsed);
+                step.status = status;
+                if bounded_output.is_some() {
+                    step.output = bounded_output;
+                }
+                if bounded_error.is_some() {
+                    step.error = bounded_error;
+                }
+            }
+        });
     }
 
     /// Returns whether the most recently recorded step already holds an error.
-    pub(crate) fn last_step_errored(&self) -> bool {
+    /// Whether any recorded trace step ended in `Error`.
+    pub(crate) fn has_error_step(&self) -> bool {
         self.steps
-            .last()
-            .is_some_and(|step| step.status == TraceStepStatus::Error)
+            .iter()
+            .any(|step| step.status == TraceStepStatus::Error)
     }
 
     /// Consumes the collector and yields `(steps, total_duration_us, truncated)`.
+    ///
+    /// For non-empty traces, total duration is the exact completion offset of
+    /// the latest step so post-execution return-value assembly or mock-clock
+    /// ticks never create a trailing void (`FR-AUTO-298`).
     pub(crate) fn into_parts(self) -> (Vec<TraceStep>, u64, bool) {
-        let duration_us = self.now_offset_us();
+        let duration_us = if self.steps.is_empty() {
+            self.now_offset_us()
+        } else {
+            self.steps
+                .iter()
+                .map(|step| step.started_offset_us.saturating_add(step.duration_us))
+                .max()
+                .unwrap_or(0)
+                .min(MAX_JS_SAFE_UINT)
+        };
         (self.steps, duration_us, self.truncated)
     }
 }
@@ -737,28 +896,45 @@ pub(crate) fn annotate_needs_call_failure_steps(
     call_name: &str,
     message: &str,
     duration_us: u64,
+    truncated: &mut bool,
 ) {
-    let (bounded_msg, _) = truncate_utf8(message, MAX_TRACE_ERROR_BYTES);
-    if let Some(last) = steps.last_mut()
-        && last.status == TraceStepStatus::Error
-    {
-        last.error = Some(bounded_msg);
+    let (bounded_msg, msg_trunc) = truncate_utf8(message, MAX_TRACE_ERROR_BYTES);
+    *truncated |= msg_trunc;
+    let mut updated_any = false;
+    for step in steps.iter_mut() {
+        if step.status == TraceStepStatus::Error {
+            step.error = Some(bounded_msg.clone());
+            updated_any = true;
+        }
+    }
+    if updated_any {
         return;
     }
-    let idx = u32::try_from(steps.len()).unwrap_or(u32::MAX);
-    steps.push(TraceStep {
-        index: idx,
+    let synthetic = TraceStep {
+        index: u32::try_from(steps.len()).unwrap_or(u32::MAX),
         node_id: None,
         kind: TraceStepKind::Call,
         label: call_name.to_owned(),
         status: TraceStepStatus::Error,
         branch: None,
-        started_offset_us: duration_us,
+        started_offset_us: duration_us.min(MAX_JS_SAFE_UINT),
         duration_us: 0,
         input: None,
         output: None,
         error: Some(bounded_msg),
-    });
+    };
+    if steps.len() < MAX_TRACE_STEPS {
+        steps.push(synthetic);
+    } else {
+        *truncated = true;
+        let last_idx = steps.len().saturating_sub(1);
+        if let Some(slot) = steps.get_mut(last_idx) {
+            *slot = TraceStep {
+                index: u32::try_from(last_idx).unwrap_or(u32::MAX),
+                ..synthetic
+            };
+        }
+    }
 }
 
 /// Derives [`TraceTriggerKind`] from `automation` and `fired` (`DR-0096`).

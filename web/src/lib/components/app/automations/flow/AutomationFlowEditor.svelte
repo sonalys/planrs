@@ -479,6 +479,7 @@
   }
 
   function clearSelectedTrace(): void {
+    selectedNodeId = null
     selectedRunId = null
     selectedStepIndex = null
     dockOpen = false
@@ -615,7 +616,21 @@
                 null)
         const apply = () => {
           activeMapStack = targetStack
-          if (direction === 'open' && nextScopeId) {
+          if (traceOverlay) {
+            selectedNodeId = null
+            if (nextScopeId) {
+              const curNodeId = selectedStep?.node_id
+              const curInScope =
+                curNodeId != null &&
+                mapAncestorIds(graph, curNodeId).includes(nextScopeId)
+              if (!curInScope) {
+                const stepIdx = traceOverlay.stepsByNodeId
+                  .get(nextScopeId)
+                  ?.at(-1)?.index
+                if (stepIdx !== undefined) selectedStepIndex = stepIdx
+              }
+            }
+          } else if (direction === 'open' && nextScopeId) {
             selectedNodeId = findLoopStartNode(graph, nextScopeId)?.id ?? null
           } else if (heroNodeId && graph.nodes[heroNodeId]) {
             selectedNodeId = heroNodeId
@@ -684,8 +699,25 @@
     const nextStack = [...mapAncestorIds(graph, mapNodeId), mapNodeId]
     const apply = () => {
       activeMapStack = nextStack
-      const startNode = findLoopStartNode(graph, mapNodeId)
-      selectedNodeId = startNode?.id ?? null
+      if (traceOverlay) {
+        selectedNodeId = null
+        const currentStepNodeId =
+          selectedTrace?.steps.find((s) => s.index === selectedStepIndex)
+            ?.node_id ?? null
+        const insideOpened =
+          currentStepNodeId !== null &&
+          (currentStepNodeId === mapNodeId ||
+            mapAncestorIds(graph, currentStepNodeId).includes(mapNodeId))
+        if (!insideOpened) {
+          const mapSteps = traceOverlay.stepsByNodeId.get(mapNodeId)
+          if (mapSteps && mapSteps.length > 0) {
+            selectedStepIndex = mapSteps[0].index
+          }
+        }
+      } else {
+        const startNode = findLoopStartNode(graph, mapNodeId)
+        selectedNodeId = startNode?.id ?? null
+      }
       syncRouteMapStack(nextStack, true)
     }
     if (canvasRef) {
@@ -708,7 +740,9 @@
       nextStack.length > 0 ? (nextStack[nextStack.length - 1] ?? null) : null
     const apply = () => {
       activeMapStack = nextStack
-      if (closingId && graph.nodes[closingId]) {
+      if (traceOverlay) {
+        selectedNodeId = null
+      } else if (closingId && graph.nodes[closingId]) {
         selectedNodeId = closingId
       }
       syncRouteMapStack(nextStack, true)
@@ -733,7 +767,9 @@
       nextStack.length > 0 ? (nextStack[nextStack.length - 1] ?? null) : null
     const apply = () => {
       activeMapStack = nextStack
-      if (closingId && graph.nodes[closingId]) {
+      if (traceOverlay) {
+        selectedNodeId = null
+      } else if (closingId && graph.nodes[closingId]) {
         selectedNodeId = closingId
       }
       syncRouteMapStack(nextStack, true)

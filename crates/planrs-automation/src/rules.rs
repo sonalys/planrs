@@ -6,6 +6,7 @@
 
 mod check;
 mod exec;
+mod loop_trace;
 mod rewrite;
 
 pub use check::MAX_RULES;

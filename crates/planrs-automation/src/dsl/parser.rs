@@ -103,29 +103,33 @@ const KEYWORDS: &[&str] = &[
 
 /// A name and where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Ident {
-    pub(super) text: String,
+pub(crate) struct Ident {
+    pub(crate) text: String,
     pub(super) from: usize,
     pub(super) to: usize,
 }
 
 /// An expression and where it is, in UTF-16 code units.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Expr {
-    pub(super) kind: Kind,
+pub(crate) struct Expr {
+    pub(crate) kind: Kind,
     pub(super) from: usize,
     pub(super) to: usize,
     depth: usize,
+    pub(crate) nodes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Int(i64),
     Float(f64),
     Str(String),
     /// A template with `${…}` in it (DR-0070): the expression of each
-    /// `${…}`, in order; its text is text.
-    Template(Vec<Expr>),
+    /// `${…}` and the surrounding literal text segments, in order.
+    Template {
+        items: Vec<Expr>,
+        literals: Vec<String>,
+    },
     Bool(bool),
     /// `()`.
     Unit,
@@ -171,37 +175,60 @@ pub(super) enum Kind {
 impl Expr {
     /// `None` when the expression nests too deeply.
     fn new(kind: Kind, from: usize, to: usize) -> Option<Self> {
-        let children = match &kind {
-            Kind::Field { receiver, .. } => receiver.depth,
-            Kind::Call { args: items, .. } | Kind::List(items) | Kind::Template(items) => items
-                .iter()
-                .map(|item| item.depth)
-                .max()
-                .unwrap_or_default(),
-            Kind::Map(entries) => entries
-                .iter()
-                .map(|(_, value)| value.depth)
-                .max()
-                .unwrap_or_default(),
-            Kind::Binary { left, right, .. } => left.depth.max(right.depth),
-            Kind::Unary { operand, .. } => operand.depth,
-            Kind::Lambda { body, .. } => body.depth,
+        let (children_depth, children_nodes) = match &kind {
+            Kind::Field { receiver, .. } => (receiver.depth, receiver.nodes),
+            Kind::Call { args: items, .. } | Kind::List(items) | Kind::Template { items, .. } => (
+                items
+                    .iter()
+                    .map(|item| item.depth)
+                    .max()
+                    .unwrap_or_default(),
+                items
+                    .iter()
+                    .map(|item| item.nodes)
+                    .fold(0_usize, usize::saturating_add),
+            ),
+            Kind::Map(entries) => (
+                entries
+                    .iter()
+                    .map(|(_, value)| value.depth)
+                    .max()
+                    .unwrap_or_default(),
+                entries
+                    .iter()
+                    .map(|(_, value)| value.nodes)
+                    .fold(0_usize, usize::saturating_add),
+            ),
+            Kind::Binary { left, right, .. } => (
+                left.depth.max(right.depth),
+                left.nodes.saturating_add(right.nodes),
+            ),
+            Kind::Unary { operand, .. } => (operand.depth, operand.nodes),
+            Kind::Lambda { body, .. } => (body.depth, body.nodes),
             Kind::If {
                 condition,
                 then,
                 otherwise,
-            } => condition
-                .depth
-                .max(then.depth)
-                .max(otherwise.as_ref().map_or(0, |otherwise| otherwise.depth)),
-            _ => 0,
+            } => (
+                condition
+                    .depth
+                    .max(then.depth)
+                    .max(otherwise.as_ref().map_or(0, |otherwise| otherwise.depth)),
+                condition
+                    .nodes
+                    .saturating_add(then.nodes)
+                    .saturating_add(otherwise.as_ref().map_or(0, |otherwise| otherwise.nodes)),
+            ),
+            _ => (0, 0),
         };
-        let depth = children + 1;
+        let depth = children_depth + 1;
+        let nodes = children_nodes.saturating_add(1);
         (depth <= MAX_DEPTH).then_some(Self {
             kind,
             from,
             to,
             depth,
+            nodes,
         })
     }
 }
@@ -233,7 +260,7 @@ pub fn filtered_list(expression: &str) -> Option<String> {
     }
 }
 
-pub(super) fn parse(text: &str) -> Option<Expr> {
+pub(crate) fn parse(text: &str) -> Option<Expr> {
     let mut parser = Parser {
         tokens: tokenize(text)?,
         at: 0,
@@ -384,7 +411,7 @@ impl Parser {
             Tok::Int(value) => Expr::new(Kind::Int(value), from, to),
             Tok::Float(value) => Expr::new(Kind::Float(value), from, to),
             Tok::Str(value) => Expr::new(Kind::Str(value), from, to),
-            Tok::Template(parts) => {
+            Tok::Template { parts, literals } => {
                 let mut items = Vec::with_capacity(parts.len());
                 for part in parts {
                     let mut inner = Self {
@@ -397,7 +424,7 @@ impl Parser {
                     }
                     items.push(item);
                 }
-                Expr::new(Kind::Template(items), from, to)
+                Expr::new(Kind::Template { items, literals }, from, to)
             }
             Tok::Name(name) if name == "true" || name == "false" => {
                 Expr::new(Kind::Bool(name == "true"), from, to)
@@ -581,6 +608,346 @@ impl Parser {
     }
 }
 
+/// Builds a spanless identifier for synthetic AST comparison (`FR-AUTO-299`).
+pub(crate) fn synthetic_ident(text: impl Into<String>) -> Ident {
+    Ident {
+        text: text.into(),
+        from: 0,
+        to: 0,
+    }
+}
+
+/// Builds a spanless [`Expr`] bounded by `MAX_DEPTH` (`FR-AUTO-299`).
+pub(crate) fn synthetic_expr(kind: Kind) -> Option<Expr> {
+    Expr::new(kind, 0, 0)
+}
+
+/// Compares two parsed expressions for exact semantic AST equality, ignoring
+/// source byte/UTF-16 offsets and redundant grouping parentheses (`FR-AUTO-299`).
+pub(crate) fn expr_structurally_equal(left: &Expr, right: &Expr) -> bool {
+    match (&left.kind, &right.kind) {
+        (Kind::Int(a), Kind::Int(b)) => a == b,
+        (Kind::Float(a), Kind::Float(b)) => a.to_bits() == b.to_bits(),
+        (Kind::Str(a), Kind::Str(b)) => a == b,
+        (
+            Kind::Template {
+                items: a_items,
+                literals: a_lits,
+            },
+            Kind::Template {
+                items: b_items,
+                literals: b_lits,
+            },
+        ) => {
+            a_lits == b_lits
+                && a_items.len() == b_items.len()
+                && a_items
+                    .iter()
+                    .zip(b_items.iter())
+                    .all(|(a, b)| expr_structurally_equal(a, b))
+        }
+        (Kind::Bool(a), Kind::Bool(b)) => a == b,
+        (Kind::Unit, Kind::Unit) => true,
+        (Kind::Name(a), Kind::Name(b)) => a.text == b.text,
+        (Kind::List(a), Kind::List(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|(x, y)| expr_structurally_equal(x, y))
+        }
+        (Kind::Map(a), Kind::Map(b)) => {
+            a.len() == b.len()
+                && a.iter().zip(b.iter()).all(|((ak, av), (bk, bv))| {
+                    ak.text == bk.text && expr_structurally_equal(av, bv)
+                })
+        }
+        (
+            Kind::Field {
+                receiver: ar,
+                field: af,
+            },
+            Kind::Field {
+                receiver: br,
+                field: bf,
+            },
+        ) => af.text == bf.text && expr_structurally_equal(ar, br),
+        (
+            Kind::Call {
+                function: af,
+                args: aa,
+                method: am,
+            },
+            Kind::Call {
+                function: bf,
+                args: ba,
+                method: bm,
+            },
+        ) => {
+            am == bm
+                && af.text == bf.text
+                && aa.len() == ba.len()
+                && aa
+                    .iter()
+                    .zip(ba.iter())
+                    .all(|(x, y)| expr_structurally_equal(x, y))
+        }
+        (
+            Kind::Binary {
+                op: aop,
+                left: al,
+                right: ar,
+            },
+            Kind::Binary {
+                op: bop,
+                left: bl,
+                right: br,
+            },
+        ) => aop == bop && expr_structurally_equal(al, bl) && expr_structurally_equal(ar, br),
+        (
+            Kind::Unary {
+                op: aop,
+                operand: ax,
+            },
+            Kind::Unary {
+                op: bop,
+                operand: bx,
+            },
+        ) => aop == bop && expr_structurally_equal(ax, bx),
+        (
+            Kind::Lambda {
+                params: ap,
+                body: ab,
+            },
+            Kind::Lambda {
+                params: bp,
+                body: bb,
+            },
+        ) => {
+            ap.len() == bp.len()
+                && ap.iter().zip(bp.iter()).all(|(x, y)| x.text == y.text)
+                && expr_structurally_equal(ab, bb)
+        }
+        (
+            Kind::If {
+                condition: ac,
+                then: at,
+                otherwise: ao,
+            },
+            Kind::If {
+                condition: bc,
+                then: bt,
+                otherwise: bo,
+            },
+        ) => {
+            expr_structurally_equal(ac, bc)
+                && expr_structurally_equal(at, bt)
+                && match (ao, bo) {
+                    (Some(a), Some(b)) => expr_structurally_equal(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `expr` contains a free (unshadowed by inner lambdas)
+/// identifier reference to `name`.
+pub(crate) fn expr_has_free_var(expr: &Expr, name: &str) -> bool {
+    match &expr.kind {
+        Kind::Name(ident) => ident.text == name,
+        Kind::Int(_) | Kind::Float(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Unit => false,
+        Kind::Template { items, .. } | Kind::List(items) | Kind::Call { args: items, .. } => {
+            items.iter().any(|item| expr_has_free_var(item, name))
+        }
+        Kind::Map(entries) => entries.iter().any(|(_, v)| expr_has_free_var(v, name)),
+        Kind::Field { receiver, .. } => expr_has_free_var(receiver, name),
+        Kind::Binary { left, right, .. } => {
+            expr_has_free_var(left, name) || expr_has_free_var(right, name)
+        }
+        Kind::Unary { operand, .. } => expr_has_free_var(operand, name),
+        Kind::Lambda { params, body } => {
+            if params.iter().any(|p| p.text == name) {
+                false
+            } else {
+                expr_has_free_var(body, name)
+            }
+        }
+        Kind::If {
+            condition,
+            then,
+            otherwise,
+        } => {
+            expr_has_free_var(condition, name)
+                || expr_has_free_var(then, name)
+                || otherwise
+                    .as_ref()
+                    .is_some_and(|other| expr_has_free_var(other, name))
+        }
+    }
+}
+
+/// Substitutes identifier references listed in `subs` inside `expr`, respecting
+/// lambda parameter shadowing, rejecting variable capture, recording every
+/// substituted key in `used`, and enforcing a strict total AST-node budget
+/// (`FR-AUTO-299`, `NFR-AUTO-002`).
+pub(crate) fn substitute_expr(
+    expr: &Expr,
+    subs: &std::collections::BTreeMap<String, std::rc::Rc<Expr>>,
+    used: &mut std::collections::BTreeSet<String>,
+    budget: &mut usize,
+) -> Option<Expr> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    match &expr.kind {
+        Kind::Int(_) | Kind::Float(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Unit => {
+            Some(expr.clone())
+        }
+        Kind::Name(ident) => {
+            if let Some(replacement) = subs.get(&ident.text) {
+                let extra = replacement.nodes.saturating_sub(1);
+                if *budget < extra {
+                    return None;
+                }
+                *budget -= extra;
+                used.insert(ident.text.clone());
+                Some((**replacement).clone())
+            } else {
+                Some(expr.clone())
+            }
+        }
+        Kind::Template { items, literals } => {
+            let mut next = Vec::with_capacity(items.len());
+            for item in items {
+                next.push(substitute_expr(item, subs, used, budget)?);
+            }
+            Expr::new(
+                Kind::Template {
+                    items: next,
+                    literals: literals.clone(),
+                },
+                0,
+                0,
+            )
+        }
+        Kind::List(items) => {
+            let mut next = Vec::with_capacity(items.len());
+            for item in items {
+                next.push(substitute_expr(item, subs, used, budget)?);
+            }
+            Expr::new(Kind::List(next), 0, 0)
+        }
+        Kind::Map(entries) => {
+            let mut next = Vec::with_capacity(entries.len());
+            for (k, v) in entries {
+                next.push((k.clone(), substitute_expr(v, subs, used, budget)?));
+            }
+            Expr::new(Kind::Map(next), 0, 0)
+        }
+        Kind::Field { receiver, field } => Expr::new(
+            Kind::Field {
+                receiver: Box::new(substitute_expr(receiver, subs, used, budget)?),
+                field: field.clone(),
+            },
+            0,
+            0,
+        ),
+        Kind::Call {
+            function,
+            args,
+            method,
+        } => {
+            let mut next = Vec::with_capacity(args.len());
+            for arg in args {
+                next.push(substitute_expr(arg, subs, used, budget)?);
+            }
+            Expr::new(
+                Kind::Call {
+                    function: function.clone(),
+                    args: next,
+                    method: *method,
+                },
+                0,
+                0,
+            )
+        }
+        Kind::Binary { op, left, right } => Expr::new(
+            Kind::Binary {
+                op,
+                left: Box::new(substitute_expr(left, subs, used, budget)?),
+                right: Box::new(substitute_expr(right, subs, used, budget)?),
+            },
+            0,
+            0,
+        ),
+        Kind::Unary { op, operand } => Expr::new(
+            Kind::Unary {
+                op,
+                operand: Box::new(substitute_expr(operand, subs, used, budget)?),
+            },
+            0,
+            0,
+        ),
+        Kind::Lambda { params, body } => {
+            let needs_filter = params.iter().any(|p| subs.contains_key(&p.text));
+            let next_body = if needs_filter {
+                let mut filtered = subs.clone();
+                for p in params {
+                    filtered.remove(&p.text);
+                }
+                for (k, rep) in &filtered {
+                    if params.iter().any(|p| expr_has_free_var(rep, &p.text))
+                        && expr_has_free_var(body, k)
+                    {
+                        return None;
+                    }
+                }
+                substitute_expr(body, &filtered, used, budget)?
+            } else {
+                for (k, rep) in subs {
+                    if params.iter().any(|p| expr_has_free_var(rep, &p.text))
+                        && expr_has_free_var(body, k)
+                    {
+                        return None;
+                    }
+                }
+                substitute_expr(body, subs, used, budget)?
+            };
+            Expr::new(
+                Kind::Lambda {
+                    params: params.clone(),
+                    body: Box::new(next_body),
+                },
+                0,
+                0,
+            )
+        }
+        Kind::If {
+            condition,
+            then,
+            otherwise,
+        } => {
+            let next_cond = Box::new(substitute_expr(condition, subs, used, budget)?);
+            let next_then = Box::new(substitute_expr(then, subs, used, budget)?);
+            let next_else = match otherwise {
+                Some(other) => Some(Box::new(substitute_expr(other, subs, used, budget)?)),
+                None => None,
+            };
+            Expr::new(
+                Kind::If {
+                    condition: next_cond,
+                    then: next_then,
+                    otherwise: next_else,
+                },
+                0,
+                0,
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,7 +958,7 @@ mod tests {
             Kind::Int(value) => value.to_string(),
             Kind::Float(value) => format!("{value:?}"),
             Kind::Str(value) => format!("{value:?}"),
-            Kind::Template(items) => format!(
+            Kind::Template { items, .. } => format!(
                 "(` {})",
                 items.iter().map(shape).collect::<Vec<_>>().join(" ")
             ),
@@ -739,7 +1106,7 @@ mod tests {
         );
         assert_eq!(read("`${a}`.len()"), "(len (` a))");
         let expr = parse("`é ${ab} ${ c }`").unwrap();
-        let Kind::Template(items) = &expr.kind else {
+        let Kind::Template { items, .. } = &expr.kind else {
             panic!("no template");
         };
         assert_eq!((expr.from, expr.to), (0, 16));

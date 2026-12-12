@@ -7521,4 +7521,180 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     expect(skippedTrace.steps[1]?.kind).toBe('read')
     expect(skippedTrace.steps.map((s) => s.node_id)).not.toContain(c2.nodeId)
   })
+
+  // FR-AUTO-299: `compileFlowWithMap` attaches `data.trace_plan` onto
+  // `map_list` / `filter_list` flow nodes, lossless `hydrateFlowGraph`
+  // round-trip stays semantically identical, and oversized graphs strip
+  // `trace_plan` first to preserve `MAX_FLOW_JSON_BYTES` (`256 KiB`).
+  it('attaches verified data.trace_plan on Map/Filter List nodes, round-trips losslessly, and strips trace_plan if flow exceeds 256 KiB', () => {
+    const DOC = '0190a000-0000-7000-8000-00000000f299'
+    const P_TAGS = '0190a000-0000-7000-8000-00000000p291'
+    const P_OUT = '0190a000-0000-7000-8000-00000000p292'
+    const values: ExpressionValues = {
+      variables: [
+        {
+          key: 'v_tags',
+          label: 'Tags',
+          description: 'Tags',
+          path: ['Properties'],
+          name: 'Tags',
+          handle: {
+            kind: 'property',
+            name: 'Tags',
+            type: 'list',
+            item_type: 'string',
+          },
+        },
+        {
+          key: 'v_out',
+          label: 'Out',
+          description: 'Out',
+          path: ['Properties'],
+          name: 'Out',
+          handle: {
+            kind: 'property',
+            name: 'Out',
+            type: 'list',
+            item_type: 'string',
+          },
+        },
+      ],
+      values: [
+        {
+          node: 'value',
+          name: 'Tags',
+          path: ['Properties', 'Tags'],
+          type: 'list',
+          key: 'v_tags',
+          attrs: { doc: DOC, property: P_TAGS },
+        },
+        {
+          node: 'value',
+          name: 'Out',
+          path: ['Properties', 'Out'],
+          type: 'list',
+          key: 'v_out',
+          attrs: { doc: DOC, property: P_OUT },
+        },
+      ],
+      columns: [],
+    }
+
+    let g = createEmptyFlowGraph('trace-plan-roundtrip', 'rules')
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: {
+                  kind: 'schedule',
+                  mode: 'daily',
+                  time: '09:00',
+                  time_zone: 'UTC',
+                },
+              },
+            ],
+          }
+        : n,
+    )
+    const vTags = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: P_TAGS } },
+        values,
+      }),
+    )
+    const mapStep = must(
+      addNode(vTags.graph, 'map_list', { afterNodeId: 'n1', values }),
+    )
+    g = connectPorts(
+      mapStep.graph,
+      vTags.nodeId,
+      'out',
+      mapStep.nodeId,
+      'list',
+      values,
+    )
+    const mapStart = must(findLoopStartNode(g, mapStep.nodeId))
+    const mapEnd = must(findLoopEndNode(g, mapStep.nodeId))
+    const upper = must(
+      addNode(g, 'string_op', {
+        parentLoopId: mapStep.nodeId,
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    g = connectPorts(upper.graph, mapStart.id, 'item', upper.nodeId, 'input', values)
+    g = connectPorts(g, upper.nodeId, 'out', mapEnd.id, 'result', values)
+    const vOut = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: P_OUT } },
+        values,
+      }),
+    )
+    g = connectPorts(vOut.graph, mapStep.nodeId, 'out', vOut.nodeId, 'set', values)
+
+    const compiled = compileFlowToRules(g, values)
+    const storedMapNode = compiled.flow?.nodes.find(
+      (n) => n.id === mapStep.nodeId,
+    )
+    expect(storedMapNode?.data?.trace_plan).toBeDefined()
+    expect(
+      (storedMapNode?.data?.trace_plan as Record<string, unknown>)?.mode,
+    ).toBe('map_list')
+
+    // Lossless hydration preserves graph structure and recompiles identically.
+    const hydrated = hydrateFlowGraph(compiled, values)
+    const recompiled = compileFlowToRules(hydrated, values)
+    expect(normalizeRulesSemantics(recompiled.rules)).toEqual(
+      normalizeRulesSemantics(compiled.rules),
+    )
+
+    // Oversized flow (> 256 KiB when `trace_plan` is included, <= 256 KiB
+    // without it) strips `trace_plan` cleanly rather than dropping `draft.flow`.
+    // Measure exact overhead per constant pad node so raw flow lands right
+    // below 256 KiB while raw + `trace_plan` exceeds 256 KiB.
+    const padCount = 16
+    const buildPadded = (charsPerNode: number): FlowGraph => {
+      const label = 'x'.repeat(charsPerNode)
+      const nodes = { ...g.nodes }
+      for (let i = 0; i < padCount; i += 1) {
+        nodes[`pad_${i}`] = {
+          id: `pad_${i}`,
+          category: 'transform',
+          kind: 'transform',
+          pos: { x: 0, y: i * 10 },
+          config: {
+            kind: 'string_op',
+            op: 'upper',
+            input: { kind: 'literal', valueType: 'string', value: label },
+          },
+        }
+      }
+      return { ...g, nodes }
+    }
+    const probeCompiled = compileFlowToRules(buildPadded(10), values)
+    const probeSize = JSON.stringify(probeCompiled.flow).length
+    const planSize = JSON.stringify(storedMapNode?.data?.trace_plan ?? {}).length
+    const targetRawBytes = 256 * 1024 - Math.floor(planSize / 2)
+    const perNodeChars =
+      10 + Math.ceil((targetRawBytes - (probeSize - planSize)) / padCount)
+    const bloatedCompiled = compileFlowToRules(
+      buildPadded(perNodeChars),
+      values,
+    )
+    expect(bloatedCompiled.flow).toBeDefined()
+    expect(JSON.stringify(bloatedCompiled.flow).length).toBeLessThanOrEqual(
+      256 * 1024,
+    )
+    const strippedMap = bloatedCompiled.flow?.nodes.find(
+      (n) => n.id === mapStep.nodeId,
+    )
+    expect(strippedMap?.data?.trace_plan).toBeUndefined()
+  })
 })

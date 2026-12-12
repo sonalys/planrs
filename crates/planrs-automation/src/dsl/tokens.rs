@@ -17,8 +17,12 @@ pub(super) enum Tok {
     /// which Rhai reads as one.
     Str(String),
     /// A template with `${…}` in it (`` `done at ${progress}%` ``,
-    /// DR-0070): the code of each `${…}`, in order. Its text is text.
-    Template(Vec<Interpolation>),
+    /// DR-0070): the code of each `${…}` and the surrounding literal segments
+    /// (`literals.len() == parts.len() + 1`), in order.
+    Template {
+        parts: Vec<Interpolation>,
+        literals: Vec<String>,
+    },
     /// An operator or a bracket.
     Sym(&'static str),
 }
@@ -171,6 +175,7 @@ fn template(chars: &Chars, start: usize, depth: usize) -> Option<(Tok, usize)> {
         _ => {}
     }
     let mut text = String::new();
+    let mut literals = Vec::new();
     let mut parts = Vec::new();
     loop {
         let c = chars.get(index)?;
@@ -189,6 +194,7 @@ fn template(chars: &Chars, start: usize, depth: usize) -> Option<(Tok, usize)> {
                 index += 3;
             }
             ('$', Some('{')) => {
+                literals.push(std::mem::take(&mut text));
                 let from = chars.offset(index);
                 index += 2;
                 let tokens = code(chars, &mut index, true, depth + 1)?;
@@ -209,7 +215,8 @@ fn template(chars: &Chars, start: usize, depth: usize) -> Option<(Tok, usize)> {
     let tok = if parts.is_empty() {
         Tok::Str(text)
     } else {
-        Tok::Template(parts)
+        literals.push(text);
+        Tok::Template { parts, literals }
     };
     Some((tok, index))
 }
@@ -415,7 +422,7 @@ mod tests {
 
     /// The tokens of each `${…}` of a template, without their positions.
     fn parts(tok: &Tok) -> Vec<Vec<Tok>> {
-        let Tok::Template(parts) = tok else {
+        let Tok::Template { parts, .. } = tok else {
             panic!("{tok:?} is no template");
         };
         parts
@@ -495,7 +502,7 @@ mod tests {
     #[test]
     fn template_positions_are_utf16() {
         let tokens = tokenize("`😀 ${a} é😀 ${ bb }` == c").unwrap();
-        let Tok::Template(parts) = &tokens[0].tok else {
+        let Tok::Template { parts, .. } = &tokens[0].tok else {
             panic!("no template");
         };
         // `😀` is two units: the first `${` is at 4.

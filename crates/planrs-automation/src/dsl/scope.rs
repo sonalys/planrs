@@ -449,7 +449,7 @@ fn warning(from: usize, to: usize, message: &str) -> Diagnostic {
 /// The expressions directly inside `expr`.
 pub(super) fn children(expr: &Expr) -> Vec<&Expr> {
     match &expr.kind {
-        Kind::Template(items) | Kind::List(items) => items.iter().collect(),
+        Kind::Template { items, .. } | Kind::List(items) => items.iter().collect(),
         Kind::Map(entries) => entries.iter().map(|(_, value)| value).collect(),
         Kind::Field { receiver, .. } => vec![receiver],
         Kind::Call { args, .. } => args.iter().collect(),

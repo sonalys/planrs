@@ -4553,4 +4553,402 @@ describe('AutomationFlowEditor', () => {
       pluginCatalogState.catalog = prevCatalog
     }
   })
+
+  // FR-AUTO-299
+  it('displays inner Map List timing badges, visited wires, scope trace indicator, and bidirectional step selection while a trace is active', async () => {
+    const TAGS_PROP = '77777777-7777-4777-8777-777777777777'
+    const NORM_PROP = '88888888-8888-4888-8888-888888888888'
+    const baseValues = MOCK_EXPRESSION_VALUES as unknown as ReturnType<
+      typeof pageExpressionValues
+    >
+    const listValues: ReturnType<typeof pageExpressionValues> = {
+      ...baseValues,
+      variables: [
+        ...baseValues.variables,
+        {
+          key: `prop:${TAGS_PROP}`,
+          label: 'Tags',
+          description: 'list of text',
+          path: ['Properties'],
+          name: 'Tags',
+          handle: {
+            kind: 'property',
+            name: 'Tags',
+            type: 'list',
+            item_type: 'string',
+            source: { kind: 'property', label: 'Tags' },
+          },
+        },
+        {
+          key: `prop:${NORM_PROP}`,
+          label: 'Normalized tags',
+          description: 'list of text',
+          path: ['Properties'],
+          name: 'Normalized tags',
+          handle: {
+            kind: 'property',
+            name: 'Normalized tags',
+            type: 'list',
+            item_type: 'string',
+            source: { kind: 'property', label: 'Normalized tags' },
+          },
+        },
+      ],
+      values: [
+        ...baseValues.values,
+        {
+          node: 'value',
+          key: `prop:${TAGS_PROP}`,
+          name: 'Tags',
+          path: ['Properties'],
+          type: 'list',
+          attrs: { doc: DOC, property: TAGS_PROP },
+        },
+        {
+          node: 'value',
+          key: `prop:${NORM_PROP}`,
+          name: 'Normalized tags',
+          path: ['Properties'],
+          type: 'list',
+          attrs: { doc: DOC, property: NORM_PROP },
+        },
+      ],
+    }
+    vi.mocked(pageExpressionValues).mockReturnValue(listValues)
+
+    try {
+
+    let g = createEmptyFlowGraph('inner-map-trace', 'rules')
+    g.name = 'Normalize tags'
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: TAGS_PROP },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      listValues,
+    )
+    const vTags = addNode(g, 'value_source', {
+      ref: { kind: 'page_value', attrs: { doc: DOC, property: TAGS_PROP } },
+      values: listValues,
+    })
+    if (!vTags) throw new Error('expected vTags')
+    const mapStep = addNode(vTags.graph, 'map_list', {
+      afterNodeId: 'n1',
+      values: listValues,
+    })
+    if (!mapStep) throw new Error('expected mapStep')
+    g = connectPorts(
+      mapStep.graph,
+      vTags.nodeId,
+      'out',
+      mapStep.nodeId,
+      'list',
+      listValues,
+    )
+    const startNode = findLoopStartNode(g, mapStep.nodeId)
+    const endNode = findLoopEndNode(g, mapStep.nodeId)
+    if (!startNode || !endNode) throw new Error('expected loop anchors')
+    const upper = addNode(g, 'string_op', {
+      parentLoopId: mapStep.nodeId,
+      transformConfig: {
+        kind: 'string_op',
+        op: 'upper',
+        input: { kind: 'empty' },
+      },
+      values: listValues,
+    })
+    if (!upper) throw new Error('expected upper')
+    g = connectPorts(
+      upper.graph,
+      startNode.id,
+      'item',
+      upper.nodeId,
+      'input',
+      listValues,
+    )
+    g = connectPorts(g, upper.nodeId, 'out', endNode.id, 'result', listValues)
+
+    const draft = compileFlowToRules(g, listValues)
+    const trace: AutomationTrace = {
+      v: 1,
+      run_id: 'run-inner-map-1',
+      automation_id: draft.id,
+      origin: 'server',
+      trigger_kind: 'schedule',
+      status: 'ran',
+      started_at: 1_765_382_400_000,
+      duration_us: 140,
+      steps: [
+        {
+          index: 0,
+          node_id: 'n1',
+          kind: 'trigger',
+          label: 'Schedule',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 2,
+        },
+        {
+          index: 1,
+          node_id: vTags.nodeId,
+          kind: 'read',
+          label: 'Tags',
+          status: 'ok',
+          started_offset_us: 2,
+          duration_us: 6,
+          output: ['alpha', 'beta'],
+        },
+        {
+          index: 2,
+          node_id: mapStep.nodeId,
+          kind: 'map_list',
+          label: 'Map #Tags',
+          status: 'ok',
+          started_offset_us: 8,
+          duration_us: 132,
+          output: ['ALPHA', 'BETA'],
+        },
+        {
+          index: 3,
+          node_id: startNode.id,
+          kind: 'read',
+          label: 'Each item',
+          status: 'ok',
+          started_offset_us: 8,
+          duration_us: 5,
+          output: ['alpha', 'beta'],
+        },
+        {
+          index: 4,
+          node_id: upper.nodeId,
+          kind: 'transform',
+          label: 'Uppercase',
+          status: 'ok',
+          started_offset_us: 13,
+          duration_us: 112,
+          output: ['ALPHA', 'BETA'],
+        },
+        {
+          index: 5,
+          node_id: endNode.id,
+          kind: 'transform',
+          label: 'Mapped item',
+          status: 'ok',
+          started_offset_us: 125,
+          duration_us: 15,
+          output: ['ALPHA', 'BETA'],
+        },
+      ],
+    }
+
+    const traceSummary: AutomationTraceSummary = {
+      automation_id: draft.id,
+      last_run_at: trace.started_at,
+      last_run_errored: false,
+      last_status: 'ran',
+      last_error: null,
+      traces: [trace],
+    }
+
+    const { container, rerender } = render(AutomationFlowEditor, {
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'Tags Page',
+        canEdit: true,
+        traceSummary,
+        analyze: () => ({ analysis: null, problems: [], listing: '' }),
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Expand Runs & Timeline dock and select the recorded run.
+    const runsToggle = screen.getByRole('button', { name: /Runs & Timeline/i })
+    await fireEvent.click(runsToggle)
+    const runOption = within(
+      screen.getByRole('listbox', { name: 'Recent runs' }),
+    ).getByRole('option')
+    await fireEvent.click(runOption)
+
+    // Open the Map #Tags inner flow canvas while trace is active.
+    const openMapBtn = container.querySelector<HTMLButtonElement>(
+      `[data-node-id="${mapStep.nodeId}"] .flow-map-open-btn`,
+    )
+    if (!openMapBtn) throw new Error('expected Open map button')
+    await fireEvent.click(openMapBtn)
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('.flow-map-scope-bar'),
+      ).toBeInTheDocument()
+    })
+
+    // Opening inner scope while tracing must NOT open the node editor inspector.
+    expect(container.querySelector('.flow-inspector')).toBeNull()
+
+    // Scope bar shows the parent Map List's trace timing pill via shared Chip
+    // with accessible "Ran · " status prefix.
+    const scopeTracePill = container.querySelector('.flow-map-scope-trace')
+    expect(scopeTracePill).not.toBeNull()
+    expect(scopeTracePill).toHaveAttribute('data-tone', 'good')
+    expect(scopeTracePill).toHaveTextContent('Ran · 132 µs')
+
+    // Inner blocks render green visited styling and their per-block duration badges.
+    const upperCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${upper.nodeId}"]`,
+    )
+    if (!upperCard) throw new Error('expected inner Uppercase card')
+    expect(upperCard).toHaveClass('trace-visited')
+    expect(upperCard).toHaveClass('trace-ok')
+    expect(upperCard.querySelector('.flow-trace-badge')).toHaveTextContent(
+      '112 µs',
+    )
+
+    // Clicking the inner Uppercase card synchronizes the timeline & Step Detail inspector.
+    await fireEvent.click(upperCard)
+    await waitFor(() => {
+      const upperRow = container.querySelector<HTMLElement>(
+        `[data-step-node-id="${upper.nodeId}"]`,
+      )
+      expect(upperRow).toHaveAttribute('aria-selected', 'true')
+    })
+    expect(
+      screen.getByRole('region', { name: 'Step details' }),
+    ).toHaveTextContent('ALPHA')
+
+    // External `mapPath` route-sync (browser Back/Forward or global topbar
+    // breadcrumb) during an active trace must NOT set `selectedNodeId` or pop
+    // open FlowInspector when exiting trace.
+    await rerender({
+      mapPath: [],
+    })
+    await waitFor(() => {
+      expect(container.querySelector('.flow-map-scope-bar')).toBeNull()
+    })
+    expect(container.querySelector('.flow-inspector')).toBeNull()
+
+    await rerender({
+      mapPath: [mapStep.nodeId],
+    })
+    await waitFor(() => {
+      expect(
+        container.querySelector('.flow-map-scope-bar'),
+      ).toBeInTheDocument()
+    })
+    expect(container.querySelector('.flow-inspector')).toBeNull()
+
+    await fireEvent.click(screen.getByRole('button', { name: /Exit trace/i }))
+    await waitFor(() => {
+      expect(container.querySelector('.flow-map-scope-trace')).toBeNull()
+    })
+    expect(container.querySelector('.flow-inspector')).toBeNull()
+
+    // Verify `.flow-map-scope-trace` displays explicit non-color status text
+    // for `error` (with duration) and `skipped` (even with `duration_us: 0`).
+    const errorAndSkippedTraces: AutomationTrace[] = [
+      {
+        v: 1,
+        run_id: 'run-map-err',
+        automation_id: 'auto-1',
+        started_at: 1_797_063_065_000,
+        origin: 'server',
+        trigger_kind: 'schedule',
+        status: 'failed',
+        duration_us: 50,
+        error: 'Division by zero',
+        steps: [
+          {
+            index: 0,
+            node_id: 'n1',
+            kind: 'trigger',
+            label: 'Schedule',
+            status: 'ok',
+            started_offset_us: 0,
+            duration_us: 5,
+          },
+          {
+            index: 1,
+            node_id: mapStep.nodeId,
+            kind: 'map_list',
+            label: 'Map #Tags',
+            status: 'error',
+            started_offset_us: 5,
+            duration_us: 45,
+            error: 'Division by zero',
+          },
+        ],
+      },
+      {
+        v: 1,
+        run_id: 'run-map-skip',
+        automation_id: 'auto-1',
+        started_at: 1_797_063_064_000,
+        origin: 'server',
+        trigger_kind: 'schedule',
+        status: 'ran',
+        duration_us: 5,
+        steps: [
+          {
+            index: 0,
+            node_id: 'n1',
+            kind: 'trigger',
+            label: 'Schedule',
+            status: 'ok',
+            started_offset_us: 0,
+            duration_us: 5,
+          },
+          {
+            index: 1,
+            node_id: mapStep.nodeId,
+            kind: 'map_list',
+            label: 'Map #Tags',
+            status: 'skipped',
+            started_offset_us: 5,
+            duration_us: 0,
+          },
+        ],
+      },
+    ]
+    await rerender({
+      traceSummary: {
+        ...traceSummary,
+        traces: errorAndSkippedTraces,
+      },
+      mapPath: [mapStep.nodeId],
+    })
+    await fireEvent.click(screen.getByRole('button', { name: /Runs & Timeline/i }))
+    const options = within(
+      screen.getByRole('listbox', { name: 'Recent runs' }),
+    ).getAllByRole('option')
+    await fireEvent.click(options[0])
+    await waitFor(() => {
+      const errPill = container.querySelector('.flow-map-scope-trace')
+      expect(errPill).toHaveAttribute('data-tone', 'bad')
+      expect(errPill).toHaveTextContent('Failed · 45 µs')
+    })
+
+    await fireEvent.click(options[1])
+    await waitFor(() => {
+      const skipPill = container.querySelector('.flow-map-scope-trace')
+      expect(skipPill).toHaveAttribute('data-tone', 'neutral')
+      expect(skipPill).toHaveTextContent('Skipped')
+      expect(skipPill?.textContent).not.toContain('0 µs')
+    })
+    } finally {
+      vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
+    }
+  })
 })

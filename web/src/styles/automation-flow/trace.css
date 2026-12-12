@@ -710,6 +710,26 @@
   min-inline-size: 0;
 }
 
+/* FR-AUTO-299: Nested inner Map/Filter List sub-step indentation (`css-layout` logical properties) */
+.trace-step-row.is-nested .trace-step-info {
+  padding-inline-start: min(calc(var(--step-depth, 1) * 14px), 48px);
+}
+
+.trace-step-branch-cue {
+  flex: none;
+  inline-size: 8px;
+  block-size: 10px;
+  margin-block-start: -4px;
+  border-inline-start: 1.5px solid var(--border-strong);
+  border-block-end: 1.5px solid var(--border-strong);
+  border-end-start-radius: 3px;
+}
+
+/* FR-AUTO-299: Compact trace status + duration indicator inside Hero-expanded Map/Filter scope bar (reuses Chip.svelte) */
+.flow-map-scope-trace {
+  font-family: var(--mono);
+}
+
 .trace-step-icon {
   --step-accent: var(--flow-cat-transform);
   --step-accent-bg: var(--flow-cat-transform-bg);
@@ -1474,6 +1494,10 @@
     background: Canvas;
     color: CanvasText;
     box-shadow: none;
+  }
+
+  .trace-step-branch-cue {
+    border-color: CanvasText;
   }
 
   .flow-edge-path.trace-taken,
