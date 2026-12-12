@@ -850,7 +850,6 @@
 
 .canvas-toolbar,
 .canvas-panel,
-.canvas-panel-reopen,
 .canvas-expand {
   position: absolute;
   border: 1px solid var(--canvas-line);
@@ -910,8 +909,7 @@
 
 .canvas-toolbar button,
 .canvas-panel button:not(.canvas-swatch),
-.canvas-root .canvas-expand,
-.canvas-root .canvas-panel-reopen {
+.canvas-root .canvas-expand {
   min-width: 0;
   min-height: 0;
   margin: 0;
@@ -942,32 +940,6 @@
   right: 10px;
   border: 1px solid var(--canvas-line);
   background: var(--canvas-island);
-}
-
-/* FR-CANVAS-208: compact toggle to reopen the hidden Next object style panel. */
-.canvas-root .canvas-panel-reopen {
-  position: absolute;
-  top: 56px;
-  left: 10px;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-inline-size: 32px;
-  min-block-size: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--canvas-line);
-  background: var(--canvas-island);
-  font-size: var(--text-sm);
-}
-
-.canvas-root .canvas-panel-reopen:hover {
-  background: var(--canvas-island-hover);
-}
-
-.canvas-root .canvas-panel-reopen:focus-visible {
-  outline: 2px solid var(--canvas-accent);
-  outline-offset: 1px;
 }
 
 .canvas-tool:hover,
@@ -1113,75 +1085,6 @@
   background: var(--canvas-line);
 }
 
-/* FR-CANVAS-228: arrow bend style chooser popover below the Arrow toolbar button. */
-.canvas-arrow-bend-menu {
-  position: fixed;
-  inset: auto;
-  display: flex;
-  flex-direction: column;
-  width: 156px;
-  margin: 0;
-  padding: 4px;
-  overflow: visible;
-  border: 1px solid var(--canvas-line);
-  border-radius: 8px;
-  background: var(--canvas-island);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
-  color: var(--canvas-ink);
-  font: var(--text-md) / 1.3 var(--sans);
-  z-index: 4;
-}
-
-@supports (position-area: block-end) {
-  .canvas-arrow-bend-menu {
-    position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-    margin-block: 6px;
-  }
-}
-
-.canvas-arrow-bend-menu button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 28px;
-  margin: 0;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--canvas-ink);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.canvas-arrow-bend-menu button:hover {
-  background: var(--canvas-island-hover);
-}
-
-.canvas-arrow-bend-menu button:focus-visible {
-  background: var(--canvas-island-hover);
-  outline: 2px solid var(--canvas-accent);
-  outline-offset: -2px;
-}
-
-.canvas-arrow-bend-menu button.active {
-  background: var(--canvas-accent-soft);
-  color: var(--canvas-accent-ink);
-}
-
-.canvas-arrow-bend-menu button span {
-  flex: 1;
-}
-
-.canvas-arrow-bend-menu kbd {
-  border: 0;
-  background: none;
-  color: var(--canvas-muted);
-  font: var(--text-xs) var(--sans);
-}
-
 /* FR-CANVAS-173: the Insert menu, below its button and flipped where it
    would not fit. It is a popover, so it is in the top layer. */
 .canvas-insert-menu {
@@ -1245,8 +1148,7 @@
 }
 
 @media (pointer: coarse) {
-  .canvas-toolbar .canvas-insert-items button,
-  .canvas-arrow-bend-menu button {
+  .canvas-toolbar .canvas-insert-items button {
     min-height: 44px;
   }
 }
@@ -1710,6 +1612,37 @@
       )
       bottom / 100% 10px no-repeat scroll,
     var(--canvas-island);
+}
+
+/* FR-CANVAS-246: Next-object preset popup anchored directly below the active
+   toolbar button (viewport-aware CSS Anchor Positioning with JS rect fallback). */
+.canvas-panel.tool-preset-panel {
+  position: fixed;
+  inset: auto;
+  z-index: var(--z-sticky);
+  margin: 0;
+  max-height: min(440px, calc(100vh - 96px));
+  max-width: calc(100vw - 16px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+}
+
+.canvas-root.expanded .canvas-panel.tool-preset-panel {
+  z-index: var(--z-toolbar);
+}
+
+@supports (position-area: block-end) {
+  .canvas-panel.tool-preset-panel {
+    position-area: block-end;
+    position-try-fallbacks:
+      --preset-bottom-start,
+      --preset-bottom-end,
+      flip-block,
+      --preset-top-start,
+      --preset-top-end;
+    position-visibility: anchors-visible;
+    margin-block: 10px;
+    margin-inline: 0;
+  }
 }
 
 .canvas-panel fieldset {

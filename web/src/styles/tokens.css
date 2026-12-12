@@ -194,3 +194,22 @@
     --skeleton-shine: rgba(255, 255, 255, 0.7);
   }
 }
+
+/* Shared viewport-aware @position-try fallbacks for anchored tool preset popups
+   (FR-CANVAS-246, FR-MAP-036). Defined in tokens.css so both map-block.css and
+   canvas.css resolve them regardless of import order. */
+@position-try --preset-bottom-start {
+  position-area: block-end span-inline-end;
+}
+
+@position-try --preset-bottom-end {
+  position-area: block-end span-inline-start;
+}
+
+@position-try --preset-top-start {
+  position-area: block-start span-inline-end;
+}
+
+@position-try --preset-top-end {
+  position-area: block-start span-inline-start;
+}

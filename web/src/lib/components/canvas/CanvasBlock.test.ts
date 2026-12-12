@@ -704,6 +704,11 @@ describe('CanvasBlock', () => {
     // The next object's border is now None; a new arrow still gets a line.
     await pointer('pointerdown', 20, 400)
     await pointer('pointerup', 20, 400)
+    // FR-CANVAS-246: 1st press activates Arrow with last preset; 2nd press opens preset popup.
+    await fireEvent.keyDown(surface, { key: 'a' })
+    expect(
+      screen.queryByRole('group', { name: 'Style of the next object' }),
+    ).toBeNull()
     await fireEvent.keyDown(surface, { key: 'a' })
     expect(screen.queryByRole('button', { name: 'No border' })).toBeNull()
     expect(
@@ -756,7 +761,13 @@ describe('CanvasBlock', () => {
     }
     const onstyle = vi.fn()
     const { drag, oncreate, properties } = setup({ nextStyle, onstyle })
-    await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
+    // FR-CANVAS-246: 1st click selects Rectangle with remembered preset; 2nd click opens style popup.
+    await fireEvent.click(rectBtn)
+    expect(
+      screen.queryByRole('group', { name: 'Style of the next object' }),
+    ).toBeNull()
+    await fireEvent.click(rectBtn)
     for (const name of [
       'Stroke red',
       'Background yellow',
@@ -820,6 +831,8 @@ describe('CanvasBlock', () => {
         text_valign: 'middle',
       }),
     )
+    // FR-CANVAS-246: 1st press activates Text; 2nd press opens Text preset popup.
+    await fireEvent.keyDown(surface, { key: 't' })
     await fireEvent.keyDown(surface, { key: 't' })
     // Text tool shows Text controls directly without a Card tab (FR-CANVAS-230).
     await fireEvent.click(screen.getByRole('button', { name: 'Align text left' }))
@@ -935,7 +948,13 @@ describe('CanvasBlock', () => {
   // FR-CANVAS-035, FR-CANVAS-145, FR-CANVAS-146
   it('offers the style of the next object while a drawing tool is chosen', async () => {
     const { drag, oncreate, onchange } = setup()
-    await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
+    // FR-CANVAS-246: 1st click uses last preset; 2nd click opens style popup.
+    await fireEvent.click(rectBtn)
+    expect(
+      screen.queryByRole('group', { name: 'Style of the next object' }),
+    ).toBeNull()
+    await fireEvent.click(rectBtn)
     // A new object starts with the Ink stroke and no background.
     expect(
       screen.getByRole('button', { name: 'Stroke ink', pressed: true }),
@@ -3584,14 +3603,48 @@ describe('block objects', () => {
 })
 
 describe('canvas usability regressions', () => {
-  // FR-CANVAS-208
-  it('collapses and reopens the Next object style panel without leaving the active tool', async () => {
-    const { container } = setup()
-    await fireEvent.click(
-      within(container).getByRole('button', { name: 'Rectangle' }),
-    )
+  // FR-CANVAS-208, FR-CANVAS-246
+  it('opens the Next object style panel on second press and toggles/closes without leaving the active tool', async () => {
+    const { container, drag, oncreate } = setup()
+    const rectBtn = within(container).getByRole('button', { name: 'Rectangle' })
+
+    // 1st click activates Rectangle using last preset with popup closed.
+    await fireEvent.click(rectBtn)
+    expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(rectBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
+
+    // 2nd click opens the anchored preset popup.
+    await fireEvent.click(rectBtn)
+    expect(rectBtn.getAttribute('aria-expanded')).toBe('true')
     expect(
       within(container).getByRole('group', { name: 'Style of the next object' }),
+    ).toBeTruthy()
+
+    // Changing a preset and clicking Rectangle a 3rd time closes popup keeping settings.
+    await fireEvent.click(
+      within(container).getByRole('button', { name: 'Background yellow' }),
+    )
+    await fireEvent.click(rectBtn)
+    expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(rectBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
+
+    // Reopen via active button, close via close button, reopen again and close via Escape.
+    await fireEvent.click(rectBtn)
+    expect(
+      within(container).getByRole('button', {
+        name: 'Background yellow',
+        pressed: true,
+      }),
     ).toBeTruthy()
     await fireEvent.click(
       within(container).getByRole('button', { name: 'Hide style panel' }),
@@ -3601,15 +3654,9 @@ describe('canvas usability regressions', () => {
         name: 'Style of the next object',
       }),
     ).toBeNull()
-    expect(
-      within(container)
-        .getByRole('button', { name: 'Rectangle' })
-        .getAttribute('aria-pressed'),
-    ).toBe('true')
+    expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
 
-    await fireEvent.click(
-      within(container).getByRole('button', { name: 'Show style panel' }),
-    )
+    await fireEvent.click(rectBtn)
     const panel = within(container).getByRole('group', {
       name: 'Style of the next object',
     })
@@ -3620,11 +3667,195 @@ describe('canvas usability regressions', () => {
         name: 'Style of the next object',
       }),
     ).toBeNull()
+    expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+
+    // Drawing still uses the remembered preset after closing the popup.
+    await drag([400, 200], [500, 280])
+    expect(oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ shape: 'rectangle', fill: 'yellow' }),
+    )
+
+    // Keyboard-only toolbar activation keeps focus on the toolbar button across
+    // 1st -> 2nd -> 3rd presses and inside the popup on swatch clicks (no focus stealing).
+    rectBtn.focus()
+    await fireEvent.click(rectBtn)
+    expect(document.activeElement).toBe(rectBtn)
+    await fireEvent.click(rectBtn)
+    expect(document.activeElement).toBe(rectBtn)
+    const blueBg = within(container).getByRole('button', {
+      name: 'Background blue',
+    })
+    blueBg.focus()
+    await fireEvent.click(blueBg)
+    expect(document.activeElement).toBe(blueBg)
+    // Starting a drawing gesture while the preset popup is open closes it and draws with blue.
+    await drag([400, 200], [500, 280])
     expect(
-      within(container)
-        .getByRole('button', { name: 'Rectangle' })
-        .getAttribute('aria-pressed'),
-    ).toBe('true')
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
+    expect(oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ shape: 'rectangle', fill: 'blue' }),
+    )
+  })
+
+  // FR-CANVAS-246, FR-CANVAS-247
+  it('supports 3rd-press keyboard shortcut toggle, expanded-mode Escape unwind, input-safe Arrow bend keys, and outside-click/unmount focus handling', async () => {
+    const outside = document.createElement('div')
+    outside.textContent = 'Outside page content'
+    document.body.append(outside)
+    const otherBlockPopover = document.createElement('div')
+    otherBlockPopover.className = 'table-cell-setup floating'
+    document.body.append(otherBlockPopover)
+
+    try {
+      const { container, surface, properties } = setup({
+        objects: [shape(first, { x: 100, y: 100, width: 100, height: 60 })],
+      })
+      const rectBtn = within(container).getByRole('button', {
+        name: 'Rectangle',
+      })
+      const arrowBtn = within(container).getByRole('button', { name: 'Arrow' })
+
+      // Shortcut 1st -> 2nd -> 3rd press toggles Rectangle preset popup cleanly.
+      await fireEvent.keyDown(surface, { key: 'r' })
+      expect(
+        within(container).queryByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeNull()
+      await fireEvent.keyDown(surface, { key: 'r' })
+      expect(
+        within(container).getByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeTruthy()
+      await fireEvent.keyDown(surface, { key: 'r' })
+      expect(
+        within(container).queryByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeNull()
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+
+      // Expanded mode: window Escape (focus on document.body) closes non-Arrow preset popup first.
+      await fireEvent.click(
+        within(container).getByRole('button', {
+          name: 'Expand canvas to full screen',
+        }),
+      )
+      // Rectangle is already active after `r -> r -> r`, so one click opens its preset popup.
+      await fireEvent.click(rectBtn)
+      expect(
+        within(container).getByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeTruthy()
+      await fireEvent.keyDown(window, { key: 'Escape' })
+      expect(
+        within(container).queryByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeNull()
+      expect(rectBtn.getAttribute('aria-pressed')).toBe('true')
+      await fireEvent.click(
+        within(container).getByRole('button', { name: 'Exit full screen' }),
+      )
+
+      // Typing 1/2/3 inside an editable input inside canvas-root is NOT swallowed by Arrow bend shortcut.
+      await fireEvent.click(arrowBtn)
+      await fireEvent.click(arrowBtn)
+      const rootEl = container.querySelector('.canvas-root') as HTMLElement
+      const inputInside = document.createElement('input')
+      rootEl.append(inputInside)
+      inputInside.focus()
+      const keyEv = new KeyboardEvent('keydown', {
+        key: '1',
+        bubbles: true,
+        cancelable: true,
+      })
+      inputInside.dispatchEvent(keyEv)
+      expect(keyEv.defaultPrevented).toBe(false)
+      expect(
+        within(container).getByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeTruthy()
+      inputInside.remove()
+
+      // Clicking another block's unrelated floating overlay outside .canvas-root DOES dismiss popup.
+      await fireEvent.pointerDown(otherBlockPopover)
+      expect(
+        within(container).queryByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeNull()
+
+      // Open preset popup, change preset, dismiss via outside click, reopen and verify preset kept.
+      await fireEvent.click(rectBtn)
+      await fireEvent.click(rectBtn)
+      await fireEvent.click(
+        within(container).getByRole('button', { name: 'Background green' }),
+      )
+      await fireEvent.pointerDown(outside)
+      expect(
+        within(container).queryByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeNull()
+      await fireEvent.click(rectBtn)
+      const panel = within(container).getByRole('group', {
+        name: 'Style of the next object',
+      })
+      expect(
+        within(panel).getByRole('button', {
+          name: 'Background green',
+          pressed: true,
+        }),
+      ).toBeTruthy()
+
+      // Focusout to an outside node dismisses popup immediately.
+      await fireEvent.focusOut(panel, { relatedTarget: outside })
+      expect(
+        within(container).queryByRole('group', {
+          name: 'Style of the next object',
+        }),
+      ).toBeNull()
+
+      // Context menu (.canvas-menu) and Object properties editor dismiss on outside click.
+      await fireEvent.contextMenu(surface, { clientX: 150, clientY: 130 })
+      expect(
+        within(container).getByRole('menu', { name: 'Object actions' }),
+      ).toBeTruthy()
+      await fireEvent.pointerDown(outside)
+      expect(
+        within(container).queryByRole('menu', { name: 'Object actions' }),
+      ).toBeNull()
+
+      await properties(150, 130)
+      const propsPanel = within(container).getByRole('group', {
+        name: 'Object properties',
+      })
+      // Unmounting a focused descendant inside the properties panel must NOT dismiss it.
+      const tempBtn = document.createElement('button')
+      propsPanel.append(tempBtn)
+      tempBtn.focus()
+      tempBtn.remove()
+      await fireEvent.focusOut(tempBtn, { relatedTarget: null })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(
+        within(container).getByRole('group', { name: 'Object properties' }),
+      ).toBeTruthy()
+
+      await fireEvent.pointerDown(outside)
+      expect(
+        within(container).queryByRole('group', { name: 'Object properties' }),
+      ).toBeNull()
+    } finally {
+      outside.remove()
+      otherBlockPopover.remove()
+    }
   })
 
   // FR-CANVAS-209
@@ -3636,8 +3867,10 @@ describe('canvas usability regressions', () => {
         shape(made, { shape: 'diamond', x: 500, y: 100, text: 'Review?' }),
       ],
     })
-    // Text tool shows Text controls (Color, Size) and hides Background, Width, Border, and Corners (FR-CANVAS-229, FR-CANVAS-230).
-    await fireEvent.click(within(container).getByRole('button', { name: 'Text' }))
+    // Text tool shows Text controls (Color, Size) and hides Background, Width, Border, and Corners (FR-CANVAS-229, FR-CANVAS-230, FR-CANVAS-246).
+    const textBtn = within(container).getByRole('button', { name: 'Text' })
+    await fireEvent.click(textBtn)
+    await fireEvent.click(textBtn)
     const textPanel = within(container).getByRole('group', {
       name: 'Style of the next object',
     })
@@ -3649,9 +3882,9 @@ describe('canvas usability regressions', () => {
     expect(within(textPanel).queryByText('Corners')).toBeNull()
 
     // Ellipse tool hides Corners but keeps Background, Width, and Border.
-    await fireEvent.click(
-      within(container).getByRole('button', { name: 'Ellipse' }),
-    )
+    const ellipseBtn = within(container).getByRole('button', { name: 'Ellipse' })
+    await fireEvent.click(ellipseBtn)
+    await fireEvent.click(ellipseBtn)
     const ellipsePanel = within(container).getByRole('group', {
       name: 'Style of the next object',
     })
@@ -4202,8 +4435,8 @@ describe('CanvasBlock pointermove and route performance', () => {
     }
   })
 
-  // FR-CANVAS-228
-  it('opens the arrow bend chooser on second toolbar click or A/5 shortcut and creates curved or straight arrows', async () => {
+  // FR-CANVAS-228, FR-CANVAS-246
+  it('opens the next-arrow preset popup on second toolbar click or second A/5 press, closes on third press keeping settings, and creates curved or straight arrows', async () => {
     const onstyle = vi.fn()
     const { container, surface, drag, oncreate } = setup({
       onstyle,
@@ -4213,30 +4446,56 @@ describe('CanvasBlock pointermove and route performance', () => {
       ],
     })
     const arrowBtn = within(container).getByRole('button', { name: 'Arrow' })
-    // First click activates the Arrow tool; popover stays closed.
+    // First click activates the Arrow tool using the last preset; popup stays closed.
     await fireEvent.click(arrowBtn)
-    expect(within(container).queryByRole('menu', { name: 'Arrow bend' })).toBeNull()
-    // Second click opens the bend chooser.
+    expect(
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
+    // Second click opens the anchored next-arrow preset popup with Bend controls.
     await fireEvent.click(arrowBtn)
-    expect(within(container).getByRole('menu', { name: 'Arrow bend' })).toBeTruthy()
-    // Selecting Curved closes the chooser and remembers arrow_style: 'curved'.
+    const panel = within(container).getByRole('group', {
+      name: 'Style of the next object',
+    })
+    expect(panel).toBeTruthy()
+    // Selecting Curved remembers arrow_style: 'curved'; third click closes popup keeping settings.
     await fireEvent.click(
-      container.querySelector('[data-canvas-arrow-style="curved"]') as Element,
+      within(panel).getByRole('button', { name: 'Curved arrow' }),
     )
     expect(onstyle).toHaveBeenLastCalledWith(
       expect.objectContaining({ arrow_style: 'curved' }),
     )
-    expect(within(container).queryByRole('menu', { name: 'Arrow bend' })).toBeNull()
+    await fireEvent.click(arrowBtn)
+    expect(
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
 
-    // Pressing `a` (or `5`) activates Arrow and opens the bend chooser so `1` picks Straight.
+    // Pressing `a` once activates Arrow without popup; second `a` opens preset popup so `1` picks Straight.
     await fireEvent.keyDown(surface, { key: 'v' })
     await fireEvent.keyDown(surface, { key: 'a' })
-    expect(within(container).getByRole('menu', { name: 'Arrow bend' })).toBeTruthy()
+    expect(
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
+    await fireEvent.keyDown(surface, { key: 'a' })
+    expect(
+      within(container).getByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeTruthy()
     await fireEvent.keyDown(surface, { key: '1' })
     expect(onstyle).toHaveBeenLastCalledWith(
       expect.objectContaining({ arrow_style: 'straight' }),
     )
-    expect(within(container).queryByRole('menu', { name: 'Arrow bend' })).toBeNull()
+    expect(
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
 
     await drag([150, 130], [370, 190])
     expect(oncreate).toHaveBeenLastCalledWith(

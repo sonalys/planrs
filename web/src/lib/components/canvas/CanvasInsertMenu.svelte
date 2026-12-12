@@ -37,9 +37,10 @@
     uid: string
     onChoose: (kind: CanvasBlockKind) => void
     onFocusSurface: () => void
+    onOpen?: () => void
   }
 
-  let { uid, onChoose, onFocusSurface }: Props = $props()
+  let { uid, onChoose, onFocusSurface, onOpen }: Props = $props()
 
   const insertTriggerId = $derived(`${uid}-insert`)
   const insertMenuId = $derived(`${uid}-insert-menu`)
@@ -70,6 +71,7 @@
       const open = (event as Event & { newState?: string }).newState === 'open'
       insertOpen = open
       if (!open) return
+      onOpen?.()
       placeInsertMenu()
       if (insertEnter) insertItems()[0]?.focus({ preventScroll: true })
       insertEnter = false
@@ -123,6 +125,7 @@
   function setInsertOpen(open: boolean): void {
     if (!POPOVER) {
       insertOpen = open
+      if (open) onOpen?.()
       if (open && insertEnter) {
         insertEnter = false
         // Shown first, so its first item can take the focus.

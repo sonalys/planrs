@@ -89,7 +89,7 @@ export interface CanvasKeyboardContext {
   commitDrafts: () => void
   isRecentMiddleClick: () => boolean
   openMenu: (screen: Point) => void
-  chooseTool: (tool: Tool, opts?: { fromKey?: boolean }) => void
+  chooseTool: (tool: Tool) => void
   groupSelected: () => void
   ungroupSelected: () => void
   duplicateSelected: () => Promise<void>
@@ -188,6 +188,14 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     ctx.getSurface()?.focus({ preventScroll: true })
   }
 
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false
+    return (
+      target.closest('input, textarea, select, [contenteditable="true"]') !==
+      null
+    )
+  }
+
   /**
    * FR-CANVAS-070, FR-CANVAS-208, FR-CANVAS-210: Escape from inside a panel,
    * menu, or toolbar/expand button inside the canvas root closes overlays or
@@ -197,9 +205,13 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     if (ctx.isDestroyed() || event.defaultPrevented) return
     const surface = ctx.getSurface()
     // FR-CANVAS-228: while the arrow bend chooser is open, numeric keys pick
-    // Straight (1), Curved (2), or Elbow (3) even when focus is on the toolbar.
+    // Straight (1), Curved (2), or Elbow (3) even when focus is on the toolbar,
+    // without interfering with editable inputs or IME composition.
     if (
       ctx.hasArrowBend() &&
+      !event.isComposing &&
+      event.keyCode !== 229 &&
+      !isEditableTarget(event.target) &&
       !event.ctrlKey &&
       !event.metaKey &&
       !event.altKey
@@ -236,9 +248,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       surface?.focus({ preventScroll: true })
       return
     }
-    const target = event.target instanceof Element ? event.target : null
     if (
-      target?.closest('.canvas-panel') &&
       ctx.getCanWrite() &&
       (ctx.getShapeTool() || ctx.getTool() === 'arrow') &&
       !ctx.getNextPanelCollapsed()
@@ -293,14 +303,22 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     ) {
       return
     }
-    if (ctx.getRoot()?.contains(event.target as Node | null)) return
+    if (event.target instanceof Node && ctx.getRoot()?.contains(event.target)) {
+      return
+    }
     if (document.querySelector('dialog:modal, [popover]:popover-open')) return
     event.preventDefault()
     event.stopPropagation()
     flushNudge()
     if (ctx.hasArrowBend()) ctx.closeArrowBend()
     else if (ctx.hasMenu()) ctx.closeMenu()
-    else if (ctx.hasGesture()) ctx.cancelActiveGesture()
+    else if (
+      ctx.getCanWrite() &&
+      (ctx.getShapeTool() || ctx.getTool() === 'arrow') &&
+      !ctx.getNextPanelCollapsed()
+    ) {
+      ctx.setNextPanelCollapsed(true)
+    } else if (ctx.hasGesture()) ctx.cancelActiveGesture()
     else if (ctx.getTool() !== 'select') ctx.setTool('select')
     else if (ctx.getSelection().length > 0) ctx.setSelection([])
     else void ctx.toggleExpanded()
@@ -351,7 +369,13 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
       flushNudge()
       if (ctx.hasArrowBend()) ctx.closeArrowBend()
       else if (ctx.hasMenu()) ctx.closeMenu()
-      else if (ctx.hasGesture()) ctx.cancelActiveGesture()
+      else if (
+        ctx.getCanWrite() &&
+        (ctx.getShapeTool() || ctx.getTool() === 'arrow') &&
+        !ctx.getNextPanelCollapsed()
+      ) {
+        ctx.setNextPanelCollapsed(true)
+      } else if (ctx.hasGesture()) ctx.cancelActiveGesture()
       else if (ctx.getTool() !== 'select') ctx.setTool('select')
       else if (ctx.getSelection().length > 0) ctx.setSelection([])
       else if (ctx.getExpanded()) void ctx.toggleExpanded()
@@ -488,7 +512,7 @@ export function createCanvasKeyboardController(ctx: CanvasKeyboardContext) {
     }
     const match = TOOLS.find((entry) => entry.key === key || entry.digit === key)
     if (match) {
-      ctx.chooseTool(match.tool, { fromKey: true })
+      ctx.chooseTool(match.tool)
       handled()
     }
   }

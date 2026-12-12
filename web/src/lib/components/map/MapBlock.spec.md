@@ -293,7 +293,7 @@ dynamically instead of persisting a single camera position.
 
 ### Multi-pin authoring, styling, and inspection (DR-0104)
 
-- **FR-MAP-027** When writable (`canWrite` is true), the map shall display a
+- **FR-MAP-027** *(amended by `FR-MAP-036`)* When writable (`canWrite` is true), the map shall display a
   floating top-center `role="toolbar"` (`focusgroup="toolbar wrap"` with a
   roving-tabindex fallback) offering **Select** (`V` / `1`), **Pin** (`P` /
   `2`), **Link** (`L` / `3`), and **Add pin from page** (`4`); clicking the
@@ -379,6 +379,21 @@ dynamically instead of persisting a single camera position.
   non-blocking unplaced-pins indicator allowing the viewer to inspect, unlink,
   or remove those pins without plotting them at misleading fallback
   coordinates.
+- **FR-MAP-036** *(amends `FR-MAP-027`)* Selecting an inactive creation tool in
+  the map toolbar (Pin or Link — by pointer or shortcut) shall activate that
+  tool using the last remembered preset without opening the next-object style
+  popup; pressing the already-active creation tool button (or its shortcut) a
+  second time while the style popup is closed shall open the style popup
+  anchored directly below that active toolbar button (`position-area: block-end`
+  with viewport-aware fallbacks and a bounding-rect fallback); pressing the
+  active toolbar button again (or clicking the close control, pressing `Escape`,
+  or placing/linking on the map) shall close the style popup while preserving
+  the active tool and current preset settings.
+- **FR-MAP-037** When focus leaves the map card or the user clicks outside the
+  map card (excluding portaled overlays owned by the map such as `EmojiPicker`
+  or `MapLinkPanel`), the map shall dismiss any open tool preset popup, pin/link
+  inspector panel, context menu, or unplaced-pins popover without discarding
+  saved preset settings.
 
 ## Out of scope
 
@@ -413,7 +428,8 @@ dynamically instead of persisting a single camera position.
   cross-page property resolution and bidirectional write-through, unlinking,
   and deleted-target auto-unbinding (`unbindDeletedMapLinks`).
 - `FR-MAP-001`, `FR-MAP-005`, `FR-MAP-008`–`FR-MAP-012`, `FR-MAP-017`–`FR-MAP-023`,
-  `FR-MAP-025`–`FR-MAP-035` — `web/src/lib/components/map/MapBlock.test.ts` and
+  `FR-MAP-025`–`FR-MAP-037` — `web/src/lib/components/map/MapBlock.test.ts` and
+  `web/src/lib/components/map/MapBlock.browser.test.ts` and
   `web/src/lib/components/common/ZoomControl.test.ts` verify absence of any
   card top bar, lazy online MapLibre GL mount with strict 2D Mercator and
   `bright`/`fiord` light/dark switching, automatic `fitBounds` viewport framing

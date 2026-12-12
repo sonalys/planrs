@@ -13,13 +13,32 @@
    */
 
   interface Props {
+    uid: string
     canWrite: boolean
     tool: MapTool
+    nextPanelOpen: boolean
     onChooseTool: (tool: MapTool) => void
     onAddFromPage: () => void
   }
 
-  let { canWrite, tool, onChooseTool, onAddFromPage }: Props = $props()
+  let {
+    uid,
+    canWrite,
+    tool,
+    nextPanelOpen,
+    onChooseTool,
+    onAddFromPage,
+  }: Props = $props()
+
+  const anchorPrefix = $derived(
+    `--map-tool-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+  )
+
+  function toolTitle(entry: (typeof TOOLS)[number]): string {
+    const base = `${entry.label} — ${entry.key} or ${entry.digit}`
+    if (entry.tool === 'select' || tool !== entry.tool) return base
+    return `${base} · Click again ${nextPanelOpen ? 'to close style' : 'for style'}`
+  }
 
   const TOOLS: ReadonlyArray<{
     tool: MapTool
@@ -120,13 +139,19 @@
   >
     <div class="map-toolbar-group" role="group" aria-label="Drawing tools">
       {#each TOOLS as entry (entry.tool)}
+        {@const supportsPreset = entry.tool !== 'select'}
+        {@const isActive = tool === entry.tool}
         <button
           type="button"
           class="map-tool"
-          aria-pressed={tool === entry.tool}
+          aria-pressed={isActive}
+          aria-expanded={supportsPreset && isActive ? nextPanelOpen : undefined}
           aria-label={entry.label}
-          title={`${entry.label} — ${entry.key} or ${entry.digit}`}
+          title={toolTitle(entry)}
           data-map-tool={entry.tool}
+          style:anchor-name={supportsPreset
+            ? `${anchorPrefix}-${entry.tool}`
+            : undefined}
           onclick={() => onChooseTool(entry.tool)}
         >
           <Icon name={entry.icon} size={17} />

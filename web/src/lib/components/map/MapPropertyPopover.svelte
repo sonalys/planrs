@@ -43,6 +43,7 @@
    */
 
   interface Props {
+    uid: string
     canWrite: boolean
     tool: MapTool
     selected: readonly MapObject[]
@@ -52,10 +53,10 @@
     nextPanelCollapsed: boolean
     style: MapStyle
     linkLabel: (link: MapPropertyLink) => string
+    getCard: () => HTMLElement | null
     onCloseContextMenu: (restoreFocus?: boolean) => void
     onOpenProperties: () => void
     onCloseProperties: () => void
-    onReopenNextPanel: () => void
     onCollapseNextPanel: () => void
     onApplyStyle: (patch: Partial<MapStyle>) => void
     onChange: (changes: MapChange[], options?: { fit?: boolean }) => void
@@ -77,6 +78,7 @@
   }
 
   let {
+    uid,
     canWrite,
     tool,
     selected,
@@ -86,10 +88,10 @@
     nextPanelCollapsed,
     style,
     linkLabel,
+    getCard,
     onCloseContextMenu,
     onOpenProperties,
     onCloseProperties,
-    onReopenNextPanel,
     onCollapseNextPanel,
     onApplyStyle,
     onChange,
@@ -103,10 +105,14 @@
     linkAnchor,
   }: Props = $props()
 
-  const uid = $props.id()
-  const nameInputId = `${uid}-name`
-  const locationInputId = `${uid}-location`
-  const locationErrorId = `${uid}-location-error`
+  const ANCHOR_POS =
+    typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-end')
+  const toolAnchorName = $derived(
+    `--map-tool-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}-${tool}`,
+  )
+  const nameInputId = $derived(`${uid}-name`)
+  const locationInputId = $derived(`${uid}-location`)
+  const locationErrorId = $derived(`${uid}-location-error`)
 
   const single = $derived(selected.length === 1 ? (selected[0] ?? null) : null)
   const singlePin = $derived(single?.kind === 'pin' ? single : null)
@@ -132,12 +138,6 @@
       !showSelectionPanel &&
       (tool === 'pin' || tool === 'link') &&
       !nextPanelCollapsed,
-  )
-  const showNextStyleReopen = $derived(
-    canWrite &&
-      !showSelectionPanel &&
-      (tool === 'pin' || tool === 'link') &&
-      nextPanelCollapsed,
   )
 
   let nameDraft = $state('')
@@ -170,6 +170,13 @@
   let panelEl = $state<HTMLDivElement | null>(null)
   let menuLeft = $state<number | null>(null)
   let menuTop = $state<number | null>(null)
+  let fallbackLeft = $state<number | null>(null)
+  let fallbackTop = $state<number | null>(null)
+  let fallbackVisible = $state(true)
+
+  export function isEmojiPickerOpen(): boolean {
+    return emojiAnchor !== null
+  }
 
   const supportsNativeFocusgroup =
     typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype
@@ -231,6 +238,60 @@
     event.stopPropagation()
     items[nextIndex]?.focus({ preventScroll: true })
   }
+
+  // FR-MAP-036: anchor the Next-pin / Next-link preset popup below its active
+  // toolbar button when CSS Anchor Positioning (`position-area: block-end`) is absent.
+  $effect(() => {
+    if (!showNextStylePanel || !panelEl || ANCHOR_POS) {
+      fallbackLeft = null
+      fallbackTop = null
+      fallbackVisible = true
+      return
+    }
+    const node = panelEl
+    const activeTool = tool
+    const place = () => {
+      const anchor = getCard()?.querySelector<HTMLElement>(
+        `[data-map-tool="${activeTool}"]`,
+      )
+      if (!anchor) return
+      const rect = anchor.getBoundingClientRect()
+      const anchorInView =
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight &&
+        rect.right > 0 &&
+        rect.left < window.innerWidth
+      fallbackVisible = anchorInView
+      if (!anchorInView) return
+      const width = node.offsetWidth || 260
+      const height = node.offsetHeight || 280
+      const left = Math.max(
+        8,
+        Math.min(
+          rect.left + rect.width / 2 - width / 2,
+          window.innerWidth - width - 8,
+        ),
+      )
+      const below = rect.bottom + 10
+      const top =
+        below + height > window.innerHeight - 8
+          ? Math.max(8, rect.top - 10 - height)
+          : below
+      fallbackLeft = Math.round(left)
+      fallbackTop = Math.round(top)
+    }
+    place()
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
+    observer?.observe(node)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  })
 
   // Clamp context menu dynamically against its offset parent (including short 160px maps).
   $effect(() => {
@@ -761,26 +822,19 @@
   </div>
 {/if}
 
-{#if showNextStyleReopen}
-  <button
-    type="button"
-    class="canvas-panel-reopen map-panel-reopen"
-    aria-label="Show style panel"
-    title="Show style panel"
-    onclick={onReopenNextPanel}
-  >
-    <Icon name="palette" size={14} />
-    <span>Style</span>
-  </button>
-{/if}
-
 {#if showNextStylePanel}
   <div
     bind:this={panelEl}
-    class="canvas-panel map-panel"
+    class="canvas-panel map-panel tool-preset-panel"
     role="group"
     tabindex="-1"
     aria-label={tool === 'pin' ? 'Style of the next pin' : 'Style of the next link'}
+    style:position-anchor={toolAnchorName}
+    style:left={fallbackLeft !== null ? `${fallbackLeft}px` : undefined}
+    style:top={fallbackTop !== null ? `${fallbackTop}px` : undefined}
+    style:visibility={!ANCHOR_POS && (fallbackLeft === null || !fallbackVisible)
+      ? 'hidden'
+      : undefined}
   >
     <div class="canvas-panel-head">
       <strong>{tool === 'pin' ? 'Next pin' : 'Next link'}</strong>
@@ -788,6 +842,7 @@
         type="button"
         class="canvas-panel-close"
         aria-label="Hide style panel"
+        title="Hide style panel"
         onclick={onCollapseNextPanel}
       >
         <Icon name="close" size={12} />

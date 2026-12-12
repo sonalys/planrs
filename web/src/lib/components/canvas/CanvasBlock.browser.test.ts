@@ -227,8 +227,10 @@ describe('CanvasBlock style choices as Chromium draws them', () => {
         onvalue: vi.fn(),
       },
     })
-    // A drawing tool shows the style of the next object.
-    await userEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    // FR-CANVAS-246: 2nd click of a drawing tool opens the style of the next object.
+    const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
+    await userEvent.click(rectBtn)
+    await userEvent.click(rectBtn)
     const icon = async (name: string) => {
       const button = screen.getByRole('button', { name })
       button.scrollIntoView({ block: 'center' })
@@ -808,8 +810,10 @@ describe('CanvasBlock usability in Chromium', () => {
         ).toBeGreaterThanOrEqual(36)
       }
 
-      // Open and collapse Next object panel and unmount cleanly without derived_inert.
-      await userEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+      // FR-CANVAS-246: 2nd click opens anchored Next object panel; close and unmount cleanly without derived_inert.
+      const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
+      await userEvent.click(rectBtn)
+      await userEvent.click(rectBtn)
       await userEvent.click(
         screen.getByRole('button', { name: 'Hide style panel' }),
       )
@@ -871,8 +875,11 @@ describe('CanvasBlock usability in Chromium', () => {
     expect(historyRect.bottom).toBeLessThanOrEqual(zoomRect.top + 1)
     expect(Math.abs(historyRect.left - zoomRect.left)).toBeLessThanOrEqual(1)
 
-    // Floating toolbar, Next object panel, and Insert menu remain unclipped.
-    await userEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    // Floating toolbar, anchored Next object panel (2nd click), and Insert menu remain unclipped.
+    const rectBtn = screen.getByRole('button', { name: 'Rectangle' })
+    await userEvent.click(rectBtn)
+    expect(container.querySelector('.canvas-panel')).toBeNull()
+    await userEvent.click(rectBtn)
     const panel = container.querySelector<HTMLElement>('.canvas-panel')
     const toolbar = container.querySelector<HTMLElement>('.canvas-toolbar')
     expect(panel?.getBoundingClientRect().height).toBeGreaterThan(0)
@@ -893,5 +900,89 @@ describe('CanvasBlock usability in Chromium', () => {
     expect(onchange).toHaveBeenCalledWith([
       { id: first, values: { x: 115, y: 155 } },
     ])
+  })
+
+  // FR-CANVAS-246, FR-CANVAS-247
+  it('anchors the tool preset popup below the active toolbar button, closes on 3rd press keeping settings, and dismisses on outside click', async () => {
+    const outside = document.createElement('p')
+    outside.textContent = 'Outside canvas paragraph'
+    outside.style.margin = '16px'
+    document.body.prepend(outside)
+
+    try {
+      block += 1
+      const { container } = render(CanvasBlock, {
+        props: {
+          sectionId: `canvas-browser-${block}`,
+          objects: [shape(first, { x: 80, y: 120, width: 100, height: 60 })],
+          height: 360,
+          canWrite: true,
+          oncreate: vi.fn(async () => null),
+          onchange: vi.fn(),
+          onremove: vi.fn(),
+          onduplicate: vi.fn(async () => []),
+          onlayer: vi.fn(),
+          onheight: vi.fn(),
+          onlink: vi.fn(),
+          onunlink: vi.fn(),
+          onpointer: vi.fn(),
+          onselection: vi.fn(),
+          onview: vi.fn(),
+          onexit: vi.fn(),
+          onvalue: vi.fn(),
+          oninsert: vi.fn(),
+        },
+      })
+
+      const arrowBtn = screen.getByRole('button', { name: 'Arrow' })
+      // 1st click selects Arrow with last preset; popup remains closed.
+      await userEvent.click(arrowBtn)
+      expect(arrowBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(arrowBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(container.querySelector('.canvas-panel.tool-preset-panel')).toBeNull()
+
+      // 2nd click opens the anchored preset popup directly below the Arrow toolbar button.
+      await userEvent.click(arrowBtn)
+      const panel = container.querySelector<HTMLElement>(
+        '.canvas-panel.tool-preset-panel',
+      )
+      if (!panel) throw new Error('expected anchored canvas preset panel')
+      const panelStyle = getComputedStyle(panel)
+      expect(panelStyle.position).toBe('fixed')
+      // Inline preset popup stays below the sticky topbar (--z-topbar: 5).
+      expect(Number(panelStyle.zIndex)).toBeLessThan(5)
+
+      const btnRect = arrowBtn.getBoundingClientRect()
+      const panelRect = panel.getBoundingClientRect()
+      expect(panelRect.top).toBeGreaterThanOrEqual(btnRect.bottom - 1)
+      expect(panelRect.top - btnRect.bottom).toBeLessThanOrEqual(24)
+      expect(panelRect.left).toBeGreaterThanOrEqual(0)
+      expect(panelRect.right).toBeLessThanOrEqual(window.innerWidth + 1)
+      // Horizontally anchored near the Arrow button center (not stuck at left: 10px).
+      const btnCenter = btnRect.left + btnRect.width / 2
+      const panelCenter = panelRect.left + panelRect.width / 2
+      expect(Math.abs(panelCenter - btnCenter)).toBeLessThanOrEqual(
+        panelRect.width / 2 + 12,
+      )
+
+      // Pick Curved arrow and click Arrow a 3rd time to close keeping settings.
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Curved arrow' }),
+      )
+      await userEvent.click(arrowBtn)
+      expect(arrowBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(arrowBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(container.querySelector('.canvas-panel.tool-preset-panel')).toBeNull()
+
+      // Reopen popup to confirm Curved stayed selected, then click outside card to dismiss.
+      await userEvent.click(arrowBtn)
+      expect(
+        screen.getByRole('button', { name: 'Curved arrow', pressed: true }),
+      ).toBeTruthy()
+      await userEvent.click(outside)
+      expect(container.querySelector('.canvas-panel.tool-preset-panel')).toBeNull()
+    } finally {
+      outside.remove()
+    }
   })
 })

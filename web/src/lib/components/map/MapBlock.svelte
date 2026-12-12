@@ -283,7 +283,7 @@
   let selectedIds = $state<MapObjectId[]>([])
   let propertiesOpen = $state(false)
   let contextMenu = $state<MapContextMenuState | null>(null)
-  let nextPanelCollapsed = $state(false)
+  let nextPanelCollapsed = $state(true)
   let linkStartPinId = $state<MapObjectId | null>(null)
   let pointerScreenPos = $state<ScreenPoint | null>(null)
   let unplacedMenuOpen = $state(false)
@@ -556,6 +556,7 @@
     const timing = { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
 
     contextMenu = null
+    nextPanelCollapsed = true
     if (!expanded) {
       slotMinHeight = rect && rect.height > 0 ? Math.round(rect.height) : null
       entered = true
@@ -729,16 +730,22 @@
 
   function chooseTool(next: MapTool): void {
     if (!isWritable) return
+    const wasSame = tool === next
     entered = true
     tool = next
     recentlyDraggedPinId = null
     linkStartPinId = null
     pointerScreenPos = null
     contextMenu = null
+    unplacedMenuOpen = false
     if (next === 'pin' || next === 'link') {
       selectedIds = []
       propertiesOpen = false
-      nextPanelCollapsed = false
+      // FR-MAP-036: 1st press activates tool with last preset (popup closed);
+      // 2nd press opens anchored preset popup; 3rd press closes it keeping settings.
+      nextPanelCollapsed = wasSame ? !nextPanelCollapsed : true
+    } else {
+      nextPanelCollapsed = true
     }
   }
 
@@ -749,7 +756,9 @@
     linkStartPinId = pinId
     selectedIds = [pinId]
     propertiesOpen = false
+    nextPanelCollapsed = true
     contextMenu = null
+    unplacedMenuOpen = false
     announce('Click another pin to create a link.')
   }
 
@@ -758,6 +767,7 @@
     entered = true
     contextMenu = null
     unplacedMenuOpen = false
+    nextPanelCollapsed = true
     collapseAttributionOnInteraction?.()
 
     if (isWritable && tool === 'link') {
@@ -807,6 +817,7 @@
     entered = true
     contextMenu = null
     unplacedMenuOpen = false
+    nextPanelCollapsed = true
     linkStartPinId = null
     if (additive) {
       selectedIds = selectedIds.includes(id)
@@ -835,6 +846,8 @@
       selectedIds = [id]
     }
     propertiesOpen = false
+    nextPanelCollapsed = true
+    unplacedMenuOpen = false
     const rect = viewportEl.getBoundingClientRect()
     const x = Math.max(8, Math.min(event.clientX - rect.left, Math.max(8, rect.width - 208)))
     const y = Math.max(8, Math.min(event.clientY - rect.top, Math.max(8, rect.height - 40)))
@@ -850,6 +863,8 @@
     if (!isWritable || !onlink) return
     entered = true
     contextMenu = null
+    nextPanelCollapsed = true
+    unplacedMenuOpen = false
     const anchor = `[data-map="${CSS.escape(sectionId)}"] [data-map-add-page]`
     onlink(null, 'coordinates', anchor)
   }
@@ -1049,6 +1064,11 @@
         surfaceEl?.focus({ preventScroll: true })
         return
       }
+      if ((tool === 'pin' || tool === 'link') && !nextPanelCollapsed) {
+        nextPanelCollapsed = true
+        surfaceEl?.focus({ preventScroll: true })
+        return
+      }
       if (tool !== 'select') {
         tool = 'select'
         surfaceEl?.focus({ preventScroll: true })
@@ -1181,7 +1201,74 @@
     handleSurfaceKeydown(event)
   }
 
+  let pointerInsideCard = false
+  let pointerInsideTimer: ReturnType<typeof setTimeout> | null = null
+  let focusOutTimer: ReturnType<typeof setTimeout> | null = null
+  let lastFocusedInside: HTMLElement | null = null
+
+  function clearPointerInsideCard(): void {
+    pointerInsideCard = false
+    if (pointerInsideTimer !== null) {
+      clearTimeout(pointerInsideTimer)
+      pointerInsideTimer = null
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(
+        'pointerup',
+        scheduleClearPointerInsideCard,
+        true,
+      )
+      window.removeEventListener(
+        'pointercancel',
+        scheduleClearPointerInsideCard,
+        true,
+      )
+    }
+  }
+
+  function scheduleClearPointerInsideCard(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(
+        'pointerup',
+        scheduleClearPointerInsideCard,
+        true,
+      )
+      window.removeEventListener(
+        'pointercancel',
+        scheduleClearPointerInsideCard,
+        true,
+      )
+    }
+    if (pointerInsideTimer !== null) clearTimeout(pointerInsideTimer)
+    pointerInsideTimer = setTimeout(clearPointerInsideCard, 0)
+  }
+
+  function markPointerInsideCard(): void {
+    pointerInsideCard = true
+    if (pointerInsideTimer !== null) clearTimeout(pointerInsideTimer)
+    if (typeof window !== 'undefined') {
+      window.addEventListener(
+        'pointerup',
+        scheduleClearPointerInsideCard,
+        true,
+      )
+      window.addEventListener(
+        'pointercancel',
+        scheduleClearPointerInsideCard,
+        true,
+      )
+    }
+    pointerInsideTimer = setTimeout(clearPointerInsideCard, 1500)
+  }
+
+  function handleCardFocusIn(event: FocusEvent): void {
+    if (event.target instanceof HTMLElement) {
+      lastFocusedInside = event.target
+    }
+  }
+
   function handleCardPointerDownCapture(event: PointerEvent): void {
+    markPointerInsideCard()
     if (event.pointerType !== 'touch') {
       entered = true
     }
@@ -1193,31 +1280,84 @@
     }
   }
 
+  function isOwnedPortaledOverlay(target: EventTarget | null): boolean {
+    if (!popoverRef?.isEmojiPickerOpen()) return false
+    if (!(target instanceof Element)) return false
+    return (
+      target.closest('.emoji-picker-portal, .emoji-picker-popover') !== null
+    )
+  }
+
+  function dismissCardPopups(): void {
+    if (focusOutTimer !== null) {
+      clearTimeout(focusOutTimer)
+      focusOutTimer = null
+    }
+    nextPanelCollapsed = true
+    propertiesOpen = false
+    contextMenu = null
+    unplacedMenuOpen = false
+    if (!expanded) entered = false
+  }
+
+  // FR-MAP-037: leaving the map card dismisses open popups and clears entered state.
   function handleCardFocusOut(event: FocusEvent): void {
-    if (expanded) return
     const next = event.relatedTarget
-    if (next instanceof Node && cardEl?.contains(next)) return
-    if (
-      next instanceof Element &&
-      next.closest('.emoji-picker-popover, .map-link-form')
-    ) {
+    if (next instanceof Node) {
+      if (cardEl?.contains(next)) return
+      if (isOwnedPortaledOverlay(next)) return
+      dismissCardPopups()
       return
     }
-    queueMicrotask(() => {
-      if (!cardEl || expanded) return
+    if (pointerInsideCard) return
+    const leftTarget = event.target instanceof Node ? event.target : null
+    if (focusOutTimer !== null) clearTimeout(focusOutTimer)
+    focusOutTimer = setTimeout(() => {
+      focusOutTimer = null
+      if (destroyed || !cardEl || pointerInsideCard) return
       const active = document.activeElement
       if (active instanceof Node && cardEl.contains(active)) return
+      if (isOwnedPortaledOverlay(active)) return
       if (
-        active instanceof Element &&
-        active.closest('.emoji-picker-popover, .map-link-form')
+        (leftTarget && !leftTarget.isConnected) ||
+        (lastFocusedInside && !lastFocusedInside.isConnected)
       ) {
+        // A focused descendant was replaced or unmounted inside the card (e.g.
+        // SearchPicker input swap or Unlink button removal); forget it so a
+        // subsequent outside click/blur still dismisses popups cleanly.
+        lastFocusedInside = null
         return
       }
-      entered = false
-      contextMenu = null
-      unplacedMenuOpen = false
-    })
+      dismissCardPopups()
+    }, 0)
   }
+
+  // FR-MAP-037: clicking anywhere outside the map card (including non-focusable
+  // page background) dismisses open popups and clears inline entered state.
+  $effect(() => {
+    const hasOpenPopup =
+      (isWritable &&
+        (tool === 'pin' || tool === 'link') &&
+        !nextPanelCollapsed) ||
+      propertiesOpen ||
+      contextMenu !== null ||
+      unplacedMenuOpen
+    if (!hasOpenPopup && (!entered || expanded)) return
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (target instanceof Node && cardEl?.contains(target)) return
+      if (isOwnedPortaledOverlay(target)) {
+        markPointerInsideCard()
+        return
+      }
+      clearPointerInsideCard()
+      dismissCardPopups()
+    }
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true)
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown, true)
+    }
+  })
 
   // Prune selection when objects are removed remotely or by undo.
   $effect(() => {
@@ -1246,6 +1386,7 @@
       takenSelectKey = request.key
       selectedIds = [...request.ids]
       tool = 'select'
+      nextPanelCollapsed = true
       contextMenu = null
       if (request.openProperties ?? request.ids.length === 1) {
         propertiesOpen = true
@@ -1255,32 +1396,6 @@
         if (mapReady) fitToChildren(true)
       }
     })
-  })
-
-  // Clear entered state when clicking outside the map card.
-  $effect(() => {
-    if (!entered || expanded || typeof document === 'undefined') return
-    const handleOutsidePointerDown = (event: PointerEvent): void => {
-      const target = event.target
-      if (target instanceof Node && cardEl?.contains(target)) return
-      if (
-        target instanceof Element &&
-        target.closest('.emoji-picker-popover, .map-link-form')
-      ) {
-        return
-      }
-      entered = false
-      contextMenu = null
-      unplacedMenuOpen = false
-    }
-    document.addEventListener('pointerdown', handleOutsidePointerDown, true)
-    return () => {
-      document.removeEventListener(
-        'pointerdown',
-        handleOutsidePointerDown,
-        true,
-      )
-    }
   })
 
   // Global Escape handler while expanded so Escape unwinds from anywhere inside
@@ -1322,6 +1437,11 @@
     destroyed = false
     return () => {
       destroyed = true
+      clearPointerInsideCard()
+      if (focusOutTimer !== null) {
+        clearTimeout(focusOutTimer)
+        focusOutTimer = null
+      }
       if (statusTimer) {
         clearTimeout(statusTimer)
         statusTimer = null
@@ -1625,12 +1745,16 @@
 
         instance.on('dragstart', () => {
           if (!syncingCamera) userControlledViewport = true
+          contextMenu = null
+          unplacedMenuOpen = false
+          nextPanelCollapsed = true
         })
 
         instance.on('click', (event: MapMouseEvent) => {
           entered = true
           contextMenu = null
           unplacedMenuOpen = false
+          nextPanelCollapsed = true
           if (isWritable && tool === 'pin' && oncreatepin) {
             const lat = roundCoordinate(clampLat(event.lngLat.lat))
             const lng = roundCoordinate(wrapLng(event.lngLat.lng))
@@ -2051,6 +2175,7 @@
     onkeydown={handleCardKeydown}
     onpointerdowncapture={handleCardPointerDownCapture}
     onpointerup={handleCardPointerUp}
+    onfocusin={handleCardFocusIn}
     onfocusout={handleCardFocusOut}
   >
     {#if canRenderInteractiveMap}
@@ -2094,8 +2219,13 @@
         {/if}
 
         <MapToolbar
+          {uid}
           canWrite={isWritable}
           {tool}
+          nextPanelOpen={isWritable &&
+            !propertiesOpen &&
+            (tool === 'pin' || tool === 'link') &&
+            !nextPanelCollapsed}
           onChooseTool={chooseTool}
           onAddFromPage={addFromPage}
         />
@@ -2117,51 +2247,6 @@
         >
           <Icon name={expanded ? 'collapse' : 'expand'} />
         </button>
-
-        <MapPropertyPopover
-          bind:this={popoverRef}
-          canWrite={isWritable}
-          {tool}
-          selected={selectedObjects}
-          allPins={pins}
-          {contextMenu}
-          {propertiesOpen}
-          {nextPanelCollapsed}
-          style={activeStyle}
-          {linkLabel}
-          onCloseContextMenu={closeContextMenu}
-          onOpenProperties={() => {
-            propertiesOpen = true
-            void tick().then(() => popoverRef?.focusPanel())
-          }}
-          onCloseProperties={() => {
-            propertiesOpen = false
-            surfaceEl?.focus({ preventScroll: true })
-          }}
-          onReopenNextPanel={() => {
-            nextPanelCollapsed = false
-          }}
-          onCollapseNextPanel={() => {
-            nextPanelCollapsed = true
-          }}
-          onApplyStyle={applyStylePatch}
-          onChange={handleMapChange}
-          onStartLinkFromPin={(pinId) => {
-            startLinkFromPin(pinId)
-            surfaceEl?.focus({ preventScroll: true })
-          }}
-          onDuplicateSelected={handleDuplicateSelected}
-          onRemoveSelected={handleRemoveSelected}
-          onCopyCoordinates={(pin) => void copyPinCoordinates(pin)}
-          onOpenLinkedSource={openDocumentReference
-            ? handleLinkedSourceOpen
-            : undefined}
-          onLinkProperty={onlink
-            ? (objectId, property, anchor) => onlink(objectId, property, anchor)
-            : undefined}
-          onUnlinkProperty={onunlink}
-          {linkAnchor}
-        />
 
         {#if unplacedPins.length > 0}
           <div class="map-unplaced-wrap">
@@ -2466,48 +2551,53 @@
             </ul>
           {/if}
         {/if}
-
-        <MapPropertyPopover
-          bind:this={popoverRef}
-          canWrite={isWritable}
-          {tool}
-          selected={selectedObjects}
-          allPins={pins}
-          contextMenu={null}
-          {propertiesOpen}
-          nextPanelCollapsed={true}
-          style={activeStyle}
-          {linkLabel}
-          onCloseContextMenu={closeContextMenu}
-          onOpenProperties={() => {
-            propertiesOpen = true
-          }}
-          onCloseProperties={() => {
-            propertiesOpen = false
-            surfaceEl?.focus({ preventScroll: true })
-          }}
-          onReopenNextPanel={() => {}}
-          onCollapseNextPanel={() => {}}
-          onApplyStyle={applyStylePatch}
-          onChange={handleMapChange}
-          onStartLinkFromPin={(pinId) => {
-            startLinkFromPin(pinId)
-            surfaceEl?.focus({ preventScroll: true })
-          }}
-          onDuplicateSelected={handleDuplicateSelected}
-          onRemoveSelected={handleRemoveSelected}
-          onCopyCoordinates={(pin) => void copyPinCoordinates(pin)}
-          onOpenLinkedSource={openDocumentReference
-            ? handleLinkedSourceOpen
-            : undefined}
-          onLinkProperty={onlink
-            ? (objectId, property, anchor) => onlink(objectId, property, anchor)
-            : undefined}
-          onUnlinkProperty={onunlink}
-          {linkAnchor}
-        />
       </div>
     {/if}
+
+    <MapPropertyPopover
+      bind:this={popoverRef}
+      {uid}
+      canWrite={isWritable}
+      {tool}
+      selected={selectedObjects}
+      allPins={pins}
+      contextMenu={canRenderInteractiveMap ? contextMenu : null}
+      {propertiesOpen}
+      nextPanelCollapsed={canRenderInteractiveMap ? nextPanelCollapsed : true}
+      style={activeStyle}
+      {linkLabel}
+      getCard={() => cardEl}
+      onCloseContextMenu={closeContextMenu}
+      onOpenProperties={() => {
+        propertiesOpen = true
+        void tick().then(() => popoverRef?.focusPanel())
+      }}
+      onCloseProperties={() => {
+        propertiesOpen = false
+        surfaceEl?.focus({ preventScroll: true })
+      }}
+      onCollapseNextPanel={() => {
+        nextPanelCollapsed = true
+        surfaceEl?.focus({ preventScroll: true })
+      }}
+      onApplyStyle={applyStylePatch}
+      onChange={handleMapChange}
+      onStartLinkFromPin={(pinId) => {
+        startLinkFromPin(pinId)
+        surfaceEl?.focus({ preventScroll: true })
+      }}
+      onDuplicateSelected={handleDuplicateSelected}
+      onRemoveSelected={handleRemoveSelected}
+      onCopyCoordinates={(pin) => void copyPinCoordinates(pin)}
+      onOpenLinkedSource={openDocumentReference
+        ? handleLinkedSourceOpen
+        : undefined}
+      onLinkProperty={onlink
+        ? (objectId, property, anchor) => onlink(objectId, property, anchor)
+        : undefined}
+      onUnlinkProperty={onunlink}
+      {linkAnchor}
+    />
 
     {#if isWritable && !expanded}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
