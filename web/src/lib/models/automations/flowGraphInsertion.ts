@@ -14,6 +14,7 @@ import {
   createEmptyConditionGroup,
   dateOpsForType,
   edgeSourceValueRef,
+  exprValueDisplayName,
   fieldTypeOnListOrRecord,
   type FlowGraph,
   type FlowNode,
@@ -24,8 +25,10 @@ import {
   type InsertableStep,
   isConditionBearingBoolNode,
   isControlFlowEdge,
+  isDeviceSideTriggerEvent,
   isLoopContainerNode,
   isReferenceWriteGate,
+  isServerSideTriggerEvent,
   isTypeCompatible,
   listBlockFromRef,
   type LogicGateOp,
@@ -530,7 +533,7 @@ export function insertableStepsBetween(
     const fromCarriesFlow =
       fromNode.kind === 'trigger' ||
       fromNode.kind === 'formula_source' ||
-      hasThenPort(fromNode) ||
+      hasThenPort(fromNode, values, graph.mode) ||
       nodeHasUpstreamFlowRoot(graph, fromNode.id)
 
     const steps: InsertableStep[] = []
@@ -716,30 +719,38 @@ export function insertableStepsBetween(
             ev.attrs.document ||
             ev.attrs.row ||
             ev.attrs.column ||
-            ev.attrs.field
+            (ev.attrs.field && ev.attrs.field !== 'closed')
           ) {
             continue
           }
           const ref = { kind: 'page_value' as const, attrs: { ...ev.attrs } }
-          if (!valueRefToRuleTarget(ref, 'set', values)) continue
+          const canSet = valueRefToRuleTarget(ref, 'set', values) !== null
+          const canAppend =
+            graph.mode === 'rules' &&
+            valueRefToRuleTarget(ref, 'append', values) !== null
+          if (!canSet && !canAppend) continue
           const key = Object.entries(ev.attrs)
             .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
             .map(([k, v]) => `${k}=${v}`)
             .join('&')
           if (!key || seenRef.has(key)) continue
           seenRef.add(key)
-          const label = ev.name.startsWith('#') ? ev.name : `#${ev.name}`
-          const canAppend =
-            graph.mode === 'rules' &&
-            valueRefToRuleTarget(ref, 'append', values) !== null
+          const rawName = exprValueDisplayName(ev)
+          const label = rawName.startsWith('#') ? rawName : `#${rawName}`
           refSteps.push({
             id: `bool:ref:${key}`,
             category: 'action',
             kind: 'value_source',
-            label: canAppend ? `Set / Add to ${label}` : `Set ${label}`,
-            detail: canAppend
-              ? `Splice ${label} write or append gate on this branch`
-              : `Splice ${label} write gate on this branch`,
+            label: !canSet
+              ? `Add to ${label}`
+              : canAppend
+                ? `Set / Add to ${label}`
+                : `Set ${label}`,
+            detail: !canSet
+              ? `Splice ${label} append gate on this branch`
+              : canAppend
+                ? `Splice ${label} write or append gate on this branch`
+                : `Splice ${label} write gate on this branch`,
             inputType: null,
             outputType: null,
             preset: { ref },
@@ -857,11 +868,9 @@ export function insertableStepsBetween(
   const isScheduled =
     toTriggers.length > 0 &&
     toTriggers.some((t) =>
-      t.events.some(
-        (e) => e.kind === 'schedule' || e.kind === 'plugin_trigger',
-      ),
+      t.events.some((e) => isServerSideTriggerEvent(e)),
     ) &&
-    !toTriggers.some((t) => t.events.some((e) => e.kind === 'value_change'))
+    !toTriggers.some((t) => t.events.some((e) => isDeviceSideTriggerEvent(e)))
   const parentContainer = toNode.parentLoopId
     ? graph.nodes[toNode.parentLoopId]
     : undefined
@@ -1423,7 +1432,10 @@ export function insertStepOnEdge(
   ): FlowGraph => {
     if (spliceParentLoopId) return targetGraph
     const newNode = targetGraph.nodes[newNodeId]
-    if (!hasWhenGatePort(newNode, targetGraph.mode) || !hasThenPort(newNode)) {
+    if (
+      !hasWhenGatePort(newNode, targetGraph.mode, values) ||
+      !hasThenPort(newNode, values, targetGraph.mode)
+    ) {
       return targetGraph
     }
     const directBool = targetGraph.edges.find(

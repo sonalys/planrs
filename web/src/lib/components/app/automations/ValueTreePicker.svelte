@@ -120,8 +120,11 @@
   const drawn = $derived(drawnId && blockOf ? blockOf(drawnId) : null)
   const mark = $derived.by((): PreviewMark | undefined => {
     if (!place) return undefined
-    const { block: _, ...where } = place
-    return where
+    const { block: _, field, ...rest } = place
+    return {
+      ...rest,
+      ...(field === 'checked' || field === 'label' ? { field } : {}),
+    }
   })
   /** FR-AUTO-099: the value in focus as stored, or the dictionary holding it. */
   const drawnValue = $derived(previewNode.variable?.drawn ?? null)

@@ -13,6 +13,7 @@ mod engine;
 mod listing;
 mod model;
 pub mod plugins;
+pub mod poll_deadline;
 mod rules;
 mod run;
 pub mod schedule;
@@ -26,19 +27,28 @@ pub use analysis::{
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::{listing, listing_with};
 pub use model::{
-    Action, Automation, BLOCK_KEYS, ConcurrencyPolicy, ConditionExpr, ENTRY_FIELDS, FLOW_FIELD,
-    FLOW_SCHEMA_VERSION, FUNCTIONS_FIELD, FlowNodeData, FlowUi, Handle, Location, MAX_ACTION_DEPTH,
-    MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_EXPANDED_ACTIONS, MAX_FLOW_EDGES,
-    MAX_FLOW_JSON_BYTES, MAX_FLOW_NESTING_DEPTH, MAX_FLOW_NODES, MAX_FUNCTIONS, MAX_MEMBERS,
-    MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part,
-    RULES_FIELD, Rule, RuleAction, RuleFunction, Slot, StoredFlowEdge, StoredFlowGraph,
-    StoredFlowNode, Target, TraceMeta, Trigger, UI_FIELD, Unread, ValueType, has_rules,
-    read_concurrency, split_path,
+    Action, Automation, BLOCK_KEYS, BlockEventKind, COMMENT_SLOT_FIELDS, COMMENT_WRITABLE_FIELDS,
+    ConcurrencyPolicy, ConditionExpr, ENTRY_FIELDS, FLOW_FIELD, FLOW_SCHEMA_VERSION,
+    FUNCTIONS_FIELD, FlowNodeData, FlowUi, Handle, Location, MAX_ACTION_DEPTH,
+    MAX_COMMENT_BODY_CHARS, MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_EXPANDED_ACTIONS,
+    MAX_FLOW_EDGES, MAX_FLOW_JSON_BYTES, MAX_FLOW_NESTING_DEPTH, MAX_FLOW_NODES, MAX_FUNCTIONS,
+    MAX_MEMBERS, MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members,
+    NodePosition, POLL_SLOT_FIELDS, POLL_WRITABLE_FIELDS, Part, RULES_FIELD, Rule, RuleAction,
+    RuleFunction, Slot, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, Target, TraceMeta,
+    Trigger, UI_FIELD, Unread, ValueType, has_rules, poll_deadline_payload_type, read_concurrency,
+    split_path,
+};
+pub use poll_deadline::{
+    MAX_POLL_DEADLINE_PROPERTY_LEN, PollDeadlineSource, comment_body_plain_text,
+    format_poll_deadline_utc, normalize_uuid, parse_poll_deadline_ms, parse_poll_deadline_source,
+    property_value_at_path, resolve_poll_deadline_from_properties,
+    resolve_poll_deadline_from_value,
 };
 pub use rules::{
-    Lookup, MAX_RULES, TableColumn, checklist_handle, entry_field_handle, entry_handle, labels_of,
-    parse_with, plugin_trigger_subscriptions, property_handle, resolve, rewrite_ids, rule_values,
-    table_cell_handle, table_handle, table_row_handle,
+    Lookup, MAX_RULES, TableColumn, checklist_handle, comments_handle, entry_field_handle,
+    entry_handle, labels_of, parse_with, plugin_trigger_subscriptions, poll_field_handle,
+    poll_handle, property_handle, resolve, rewrite_ids, rule_values, table_cell_handle,
+    table_handle, table_row_handle,
 };
 pub use run::{
     Answers, Failure, Fired, Outcome, Round, RuleRun, TraceClock, TracedFailure, TracedOutcome,

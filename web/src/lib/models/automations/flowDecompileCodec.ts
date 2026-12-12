@@ -4,7 +4,12 @@
  */
 
 import { scheduleFromTrigger } from './automations'
-import type { SlotValue, TriggerEvent } from './flowCatalog'
+import {
+  type BlockTriggerEventName,
+  isBlockTriggerEvent,
+  type SlotValue,
+  type TriggerEvent,
+} from './flowCatalog'
 
 // ---------------------------------------------------------------------------
 // Linear XML parser for `<expression v="1">` documents
@@ -474,6 +479,22 @@ function decompileSingleEvent(
       }
     }
     return { kind: 'expr', xml: rawXml }
+  }
+
+  const blockEvMatch =
+    /^([\s\S]+)\.(comment_added|reply_added|reaction_added|reaction_removed|like_added|like_removed|dislike_added|dislike_removed|vote_added|vote_removed|closed|deadline)$/.exec(
+      s,
+    )
+  if (blockEvMatch && isBlockTriggerEvent(blockEvMatch[2])) {
+    const event: BlockTriggerEventName = blockEvMatch[2]
+    const segments = splitTopLevel(blockEvMatch[1], '.')
+    if (segments.length === 1) {
+      const head = singleNode(segments[0], nodes)
+      if (head?.kind === 'value') {
+        const { of: _, ...cleanAttrs } = head.attrs
+        return { kind: 'value_change', attrs: cleanAttrs, event }
+      }
+    }
   }
 
   const evMatch = /^([\s\S]+)\.(changed|added|removed)$/.exec(s)

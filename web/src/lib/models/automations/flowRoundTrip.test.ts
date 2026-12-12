@@ -50,15 +50,20 @@ import {
   compileSlotToXml,
 } from './flowCompile'
 import { decompileHeader, hydrateFlowGraph } from './flowDecompile'
+import { computeNodePorts } from './flowLayout'
 import {
   type AggregateOp,
   addNode,
   availableDataPills,
+  blockEventPayloadSchema,
   CHECKLIST_ENTRY_TYPE,
+  COMMENT_APPEND_RECORD_TYPE,
   canConnectPorts,
+  compactTypeLabel,
   connectPorts,
   createEmptyFlowGraph,
   deserializeFlowGraph,
+  droppableStepsForPort,
   type FlowGraph,
   findLoopEndNode,
   findLoopStartNode,
@@ -7696,5 +7701,534 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       (n) => n.id === mapStep.nodeId,
     )
     expect(strippedMap?.data?.trace_plan).toBeUndefined()
+  })
+
+  // FR-AUTO-300, FR-AUTO-301, FR-AUTO-302, FR-AUTO-304, FR-AUTO-305, FR-AUTO-306, FR-AUTO-308:
+  // Comments and Poll triggers, typed trigger payloads, append-only comments write gate,
+  // writable `Poll › Closed` gate, server-side `#Poll.deadline`, and shared payload branches.
+  it('compiles, analyzes through WASM, and round-trips comments and poll automations', () => {
+    const page = new WasmCrdtDocument()
+    const DOC = '30000000-0000-4000-8000-000000000001'
+    const COMMENTS_ID = '30000000-0000-4000-8000-000000000002'
+    const POLL_ID = '30000000-0000-4000-8000-000000000003'
+    const ACTOR_ID = '30000000-0000-4000-8000-000000000009'
+    declarePage(page, DOC)
+    page.setPageId(DOC)
+    page.setActorId(ACTOR_ID)
+
+    writePageProperty(page, DOC, 'Summary', { type: 'string', value: '' })
+    const summaryPropId = must(
+      propertiesById(page).find((entry) => entry.name === 'Summary')?.id,
+    )
+
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: COMMENTS_ID,
+            type: 'comments',
+            comments: { title: 'Feedback' },
+          },
+        },
+        {
+          block: {
+            id: POLL_ID,
+            type: 'poll',
+            poll: {
+              question: 'Ship today?',
+              multiple: false,
+              closed: false,
+              deadline: '2026-12-20',
+            },
+          },
+        },
+      ]),
+    )
+
+    const commentsHandle: AutomationHandle = {
+      kind: 'list',
+      block: COMMENTS_ID,
+      in_page: true,
+      fields: {
+        id: { name: '_comment_id', type: 'string' },
+        author: { name: 'author', type: 'user' },
+        body: { name: 'body', type: 'string' },
+        created_at: { name: 'created_at', type: 'string' },
+        edited_at: { name: 'edited_at', type: 'string' },
+        resolved: { name: 'resolved', type: 'boolean' },
+        reply_to: { name: 'reply_to', type: 'string' },
+        likes: { name: 'likes', type: 'list', item_type: 'user' },
+        dislikes: { name: 'dislikes', type: 'list', item_type: 'user' },
+        like_count: { name: 'like_count', type: 'integer' },
+        dislike_count: { name: 'dislike_count', type: 'integer' },
+        reactions: { name: 'reactions', type: 'dict' },
+        reaction_count: { name: 'reaction_count', type: 'integer' },
+      },
+      source: { kind: 'comments', label: 'Feedback', block: COMMENTS_ID },
+    }
+    const pollHandle: AutomationHandle = {
+      kind: 'object',
+      fields: {
+        question: { name: 'question', block: POLL_ID, type: 'string' },
+        multiple: { name: 'multiple', block: POLL_ID, type: 'boolean' },
+        deadline: { name: 'deadline', block: POLL_ID, type: 'string' },
+        closed: { name: 'closed', block: POLL_ID, type: 'boolean' },
+        total_votes: { name: 'total_votes', block: POLL_ID, type: 'integer' },
+        voter_count: { name: 'voter_count', block: POLL_ID, type: 'integer' },
+        voters: {
+          name: 'voters',
+          block: POLL_ID,
+          type: 'list',
+          item_type: 'user',
+        },
+        options: {
+          name: 'options',
+          block: POLL_ID,
+          type: 'list',
+          item_type: 'dict',
+        },
+      },
+      source: { kind: 'poll', label: 'Ship today?', block: POLL_ID },
+    }
+    const pollClosedHandle: AutomationHandle = {
+      kind: 'property',
+      name: 'closed',
+      block: POLL_ID,
+      type: 'boolean',
+      source: { kind: 'poll_field', label: 'Ship today? › Closed', block: POLL_ID },
+    }
+    const pollQuestionHandle: AutomationHandle = {
+      kind: 'property',
+      name: 'question',
+      block: POLL_ID,
+      type: 'string',
+      source: {
+        kind: 'poll_field',
+        label: 'Ship today? › Question',
+        block: POLL_ID,
+      },
+    }
+    const summaryHandle: AutomationHandle = {
+      kind: 'property',
+      name: 'Summary',
+      type: 'string',
+      source: { kind: 'property', label: 'Summary' },
+    }
+
+    const vars: PageVariable[] = [
+      {
+        key: variableKey(commentsHandle),
+        label: 'Feedback',
+        description: 'Comments',
+        path: [],
+        name: 'Comments: Feedback',
+        place: { block: COMMENTS_ID },
+        handle: commentsHandle,
+      },
+      {
+        key: variableKey(pollHandle),
+        label: 'Ship today?',
+        description: 'Poll',
+        path: [],
+        name: 'Poll: Ship today?',
+        place: { block: POLL_ID },
+        handle: pollHandle,
+      },
+      {
+        key: variableKey(pollClosedHandle),
+        label: 'Ship today? › Closed',
+        description: 'Poll field · boolean',
+        path: ['Poll: Ship today?'],
+        name: 'Closed',
+        place: { block: POLL_ID, field: 'closed' },
+        handle: pollClosedHandle,
+      },
+      {
+        key: variableKey(pollQuestionHandle),
+        label: 'Ship today? › Question',
+        description: 'Poll field · text',
+        path: ['Poll: Ship today?'],
+        name: 'Question',
+        place: { block: POLL_ID, field: 'question' },
+        handle: pollQuestionHandle,
+      },
+      {
+        key: variableKey(summaryHandle),
+        label: 'Summary',
+        description: 'Page property · text',
+        path: ['Properties'],
+        name: 'Summary',
+        handle: summaryHandle,
+      },
+    ]
+    const values: ExpressionValues = {
+      variables: vars,
+      columns: [],
+      values: [
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: COMMENTS_ID },
+          name: 'Comments: Feedback',
+          path: [],
+          type: 'comments',
+          key: vars[0].key,
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: POLL_ID },
+          name: 'Poll: Ship today?',
+          path: [],
+          type: 'poll',
+          key: vars[1].key,
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: POLL_ID, field: 'closed' },
+          name: 'Closed',
+          path: ['Poll: Ship today?'],
+          type: 'boolean',
+          key: vars[2].key,
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, block: POLL_ID, field: 'question' },
+          name: 'Question',
+          path: ['Poll: Ship today?'],
+          type: 'string',
+          key: vars[3].key,
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: summaryPropId },
+          name: 'Summary',
+          path: ['Properties'],
+          type: 'string',
+          key: vars[4].key,
+        },
+      ],
+    }
+
+    const analyzeOnPage = (draft: ReturnType<typeof compileFlowToRules>) => {
+      const auto = automationFromRulesDraft(draft)
+      const handles = JSON.parse(
+        page.automationHandles(JSON.stringify(auto), DOC, DOC),
+      ) as Record<string, AutomationHandle>
+      return JSON.parse(
+        analyzeAutomation(
+          JSON.stringify(auto),
+          DOC,
+          JSON.stringify(handles),
+          JSON.stringify(automationLabels(handles)),
+        ),
+      ) as AutomationReport
+    }
+
+    // 1. `#Comments.comment_added` -> Unpack `trigger.body` -> Set `#Summary` AND append reply to `#Comments`
+    let cg = createEmptyFlowGraph('comments-flow', 'rules')
+    cg.name = 'Auto Reply'
+    cg = updateNode(cg, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: COMMENTS_ID },
+                event: 'comment_added',
+              },
+            ],
+          }
+        : n,
+    )
+    // Trigger exposes typed `payload` output port.
+    expect(
+      computeNodePorts(cg.nodes.n1, cg, values).some(
+        (p) => p.side === 'out' && p.id === 'payload',
+      ),
+    ).toBe(true)
+
+    const commentsRef = must(
+      addNode(cg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: COMMENTS_ID } },
+        values,
+      }),
+    )
+    // Comments ref card is append-only: has `Add item` (`append`) port and NO `Set` (`set`) port!
+    const commentsPorts = computeNodePorts(
+      commentsRef.graph.nodes[commentsRef.nodeId],
+      commentsRef.graph,
+      values,
+    )
+    expect(commentsPorts.some((p) => p.side === 'in' && p.id === 'append')).toBe(
+      true,
+    )
+    expect(commentsPorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(
+      false,
+    )
+
+    const msgLit = must(
+      addNode(commentsRef.graph, 'value_source', {
+        value: { kind: 'literal', valueType: 'string', value: 'Thanks!' },
+        values,
+      }),
+    )
+    cg = connectPorts(msgLit.graph, 'n1', 'out', commentsRef.nodeId, 'gate', values)
+    cg = connectPorts(cg, msgLit.nodeId, 'out', commentsRef.nodeId, 'append', values)
+
+    // Regression (`FR-AUTO-307`, `FR-AUTO-308`): client diagnostics accept append-only `#Comments`
+    // reference write gates (must validate with `writeKind: 'append'`, never `'set'`), and bool
+    // splice menus expose BOTH append-only `#Comments` and settable `Poll › Closed` while hiding
+    // read-only `Poll › Question`.
+    expect(graphProblems(cg, values)).toEqual([])
+    const gateEdge = must(
+      cg.edges.find(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === 'n1' &&
+          e.toNodeId === commentsRef.nodeId,
+      ),
+    )
+    const spliceLabels = insertableStepsBetween(cg, gateEdge.id, values).map(
+      (s) => s.label,
+    )
+    expect(spliceLabels).toContain('Add to #Comments: Feedback')
+    expect(spliceLabels).toContain('Set #Poll: Ship today? › Closed')
+    expect(spliceLabels.some((l) => l.includes('Question'))).toBe(false)
+
+    const compiledComments = compileFlowToRules(cg, values)
+    assertAllDraftXmlCanonical(compiledComments)
+    const commentsReport = analyzeOnPage(compiledComments)
+    expect(commentsReport.problems).toEqual([])
+    expect(decompileHeader(compiledComments.rules[0].on)).toEqual([
+      {
+        kind: 'value_change',
+        attrs: { doc: DOC, block: COMMENTS_ID },
+        event: 'comment_added',
+      },
+    ])
+
+    // 2. `#Poll.deadline` OR `#Poll.closed` shared branch preserves `trigger` payload & closes poll (`Poll › Closed`)
+    let pg = createEmptyFlowGraph('poll-deadline-flow', 'rules')
+    pg.name = 'Poll Deadline Close'
+    pg = updateNode(pg, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: POLL_ID },
+                event: 'deadline',
+              },
+            ],
+          }
+        : n,
+    )
+    const closedRef = must(
+      addNode(pg, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: POLL_ID, field: 'closed' },
+        },
+        values,
+      }),
+    )
+    // `Poll › Closed` is settable (`Set` port, no `Add item` port).
+    const closedPorts = computeNodePorts(
+      closedRef.graph.nodes[closedRef.nodeId],
+      closedRef.graph,
+      values,
+    )
+    expect(closedPorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(true)
+    expect(closedPorts.some((p) => p.side === 'in' && p.id === 'append')).toBe(
+      false,
+    )
+    // Read-only `Poll › Question` has NO `Set` or `Add item` ports.
+    const questionRef = must(
+      addNode(closedRef.graph, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: POLL_ID, field: 'question' },
+        },
+        values,
+      }),
+    )
+    const questionPorts = computeNodePorts(
+      questionRef.graph.nodes[questionRef.nodeId],
+      questionRef.graph,
+      values,
+    )
+    expect(questionPorts.some((p) => p.side === 'in' && p.id === 'set')).toBe(
+      false,
+    )
+
+    const trueLit = must(
+      addNode(closedRef.graph, 'value_source', {
+        value: { kind: 'literal', valueType: 'boolean', value: true },
+        values,
+      }),
+    )
+    pg = connectPorts(trueLit.graph, 'n1', 'out', closedRef.nodeId, 'gate', values)
+    pg = connectPorts(pg, trueLit.nodeId, 'out', closedRef.nodeId, 'set', values)
+    expect(graphProblems(pg, values)).toEqual([])
+
+    const compiledPoll = compileFlowToRules(pg, values)
+    assertAllDraftXmlCanonical(compiledPoll)
+    const pollReport = analyzeOnPage(compiledPoll)
+    expect(pollReport.problems).toEqual([])
+    expect(pollReport.analysis?.needs_server).toBe(true)
+    expect(pollReport.analysis?.poll_deadlines).toEqual([POLL_ID])
+    expect(decompileHeader(compiledPoll.rules[0].on)).toEqual([
+      {
+        kind: 'value_change',
+        attrs: { doc: DOC, block: POLL_ID },
+        event: 'deadline',
+      },
+    ])
+
+    // Shared branch merging `#Poll.deadline` OR `#Poll.closed` preserves `trigger` payload pill,
+    // allows wiring `n1:payload` downstream via `canConnectPorts` + `connectPorts`, passes client
+    // `graphProblems` with 0 errors, and analyzes cleanly through real WASM (`FR-AUTO-308`).
+    const t2 = must(addNode(pg, 'trigger', { values }))
+    let merged = updateNode(t2.graph, t2.nodeId, (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: POLL_ID },
+                event: 'closed',
+              },
+            ],
+          }
+        : n,
+    )
+    const orGate = must(addNode(merged, 'logic_gate', { gateOp: 'or', values }))
+    merged = connectPorts(orGate.graph, 'n1', 'out', orGate.nodeId, 'in:0', values)
+    merged = connectPorts(merged, t2.nodeId, 'out', orGate.nodeId, 'in:1', values)
+    const unpack = must(
+      addNode(merged, 'object_transform', {
+        values,
+      }),
+    )
+    merged = updateNode(unpack.graph, unpack.nodeId, (n) =>
+      n.kind === 'transform' && n.config.kind === 'object_transform'
+        ? {
+            ...n,
+            config: {
+              ...n.config,
+              mode: 'extract',
+              extractField: 'question',
+            },
+          }
+        : n,
+    )
+    merged = connectPorts(merged, orGate.nodeId, 'out', unpack.nodeId, 'gate', values)
+    expect(
+      canConnectPorts(merged, 'n1', 'payload', unpack.nodeId, 'source', values).ok,
+    ).toBe(true)
+    merged = connectPorts(merged, 'n1', 'payload', unpack.nodeId, 'source', values)
+    const summaryRef = must(
+      addNode(merged, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: summaryPropId } },
+        values,
+      }),
+    )
+    merged = connectPorts(summaryRef.graph, unpack.nodeId, 'then', summaryRef.nodeId, 'gate', values)
+    merged = connectPorts(merged, unpack.nodeId, 'field_out:question', summaryRef.nodeId, 'set', values)
+    expect(graphProblems(merged, values)).toEqual([])
+    const mergedCompiled = compileFlowToRules(merged, values)
+    assertAllDraftXmlCanonical(mergedCompiled)
+    expect(analyzeOnPage(mergedCompiled).problems).toEqual([])
+    const sharedPills = availableDataPills(merged, orGate.nodeId, values)
+    expect(sharedPills.some((p) => p.ref.kind === 'trigger_payload')).toBe(true)
+
+    // Wire-drop menu exposes BOTH `Add to #Comments: Feedback` and `Set #Poll: Ship today? › Closed`
+    // while excluding read-only `Poll › Question` (`FR-AUTO-308`).
+    const boolDropTitles = droppableStepsForPort(
+      cg,
+      'n1',
+      'out',
+      'out',
+      values,
+    ).map((s) => s.title)
+    expect(boolDropTitles).toContain('Add to #Comments: Feedback')
+    expect(boolDropTitles).toContain('Set #Poll: Ship today? › Closed')
+    expect(boolDropTitles.some((t) => t.includes('Question'))).toBe(false)
+
+    // In `formula` mode, append-only `#Comments` has only its single read `out` port and is NOT a write gate.
+    const fg = createEmptyFlowGraph('formula-comments', 'formula')
+    const fComments = must(
+      addNode(fg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: COMMENTS_ID } },
+        values,
+      }),
+    )
+    expect(
+      computeNodePorts(
+        fComments.graph.nodes[fComments.nodeId],
+        fComments.graph,
+        values,
+      ).map((p) => p.id),
+    ).toEqual(['out'])
+    expect(
+      isReferenceWriteGate(
+        fComments.graph,
+        fComments.graph.nodes[fComments.nodeId],
+        values,
+      ),
+    ).toBe(false)
+
+    // Strict `#Comments` append type compatibility matches Rust `rules/check.rs` (`FR-AUTO-300`):
+    // accepts `string`, `dict`, and `{ body, reply_to? }`, rejects `user`, `url`, and body-less `{ reply_to }`.
+    expect(isTypeCompatible({ type: 'string' }, COMMENT_APPEND_RECORD_TYPE)).toBe(true)
+    expect(isTypeCompatible({ type: 'dict' }, COMMENT_APPEND_RECORD_TYPE)).toBe(true)
+    expect(
+      isTypeCompatible(
+        { type: 'record', fields: { body: { type: 'string' } } },
+        COMMENT_APPEND_RECORD_TYPE,
+      ),
+    ).toBe(true)
+    expect(isTypeCompatible({ type: 'user' }, COMMENT_APPEND_RECORD_TYPE)).toBe(false)
+    expect(isTypeCompatible({ type: 'url' }, COMMENT_APPEND_RECORD_TYPE)).toBe(false)
+    expect(
+      isTypeCompatible(
+        { type: 'record', fields: { reply_to: { type: 'string' } } },
+        COMMENT_APPEND_RECORD_TYPE,
+      ),
+    ).toBe(false)
+
+    // Poll status event payload shows `object` (distinct from live `#Poll` block record `poll`).
+    expect(compactTypeLabel(blockEventPayloadSchema('deadline').payload)).toBe('object')
+    expect(compactTypeLabel(blockEventPayloadSchema('closed').payload)).toBe('object')
+    expect(compactTypeLabel(pollHandle.fields ? { type: 'record', fields: { question: { type: 'string' }, closed: { type: 'boolean' }, multiple: { type: 'boolean' }, total_votes: { type: 'integer' }, options: { type: 'list', item: { type: 'any' } } } } : { type: 'any' })).toBe('poll')
+
+    // All 12 block event suffixes decompile losslessly.
+    for (const suffix of [
+      'comment_added',
+      'reply_added',
+      'reaction_added',
+      'reaction_removed',
+      'like_added',
+      'like_removed',
+      'dislike_added',
+      'dislike_removed',
+      'vote_added',
+      'vote_removed',
+      'closed',
+      'deadline',
+    ] as const) {
+      const block =
+        suffix.startsWith('vote') || suffix === 'closed' || suffix === 'deadline'
+          ? POLL_ID
+          : COMMENTS_ID
+      const xml = compileHeaderToXml([
+        { kind: 'value_change', attrs: { doc: DOC, block }, event: suffix },
+      ])
+      expect(decompileHeader(xml)).toEqual([
+        { kind: 'value_change', attrs: { doc: DOC, block }, event: suffix },
+      ])
+    }
   })
 })

@@ -214,7 +214,25 @@ pub fn run_automation(
                     }
                 }
             }
-            _ => {}
+            planrs_automation::Handle::List { .. } if handle.is_comments_in_page() => {
+                for list in [members.get(handle_name), before.get(handle_name)]
+                    .into_iter()
+                    .flatten()
+                {
+                    for comment in list {
+                        for slot in comment.values() {
+                            if let Some(id) = &slot.block {
+                                block_types.insert(id.clone(), "comment".to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(poll_id) = handle.poll_block() {
+                    block_types.insert(poll_id.to_owned(), "poll".to_owned());
+                }
+            }
         }
     }
     let stored: Vec<Stored> = serde_json::from_str(stored_json).map_err(js_error)?;

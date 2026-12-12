@@ -17,6 +17,7 @@
     canAddNodeKind,
     compactTypeLabel,
     type DroppableStep,
+    exprValueDisplayName,
     type FlowGraph,
     type FlowPaletteGroup,
     flowTypeLabel,
@@ -416,31 +417,37 @@
       })
       const writableRefs = (opts.values?.values ?? [])
         .filter((v) => v.node === 'value')
-        .filter(
-          (v) =>
-            valueRefToRuleTarget(
-              { kind: 'page_value', attrs: { ...v.attrs } },
-              'set',
-              opts.values,
-            ) !== null,
+        .filter((v) => {
+          const ref: ValueRef = { kind: 'page_value', attrs: { ...v.attrs } }
+          return (
+            valueRefToRuleTarget(ref, 'set', opts.values) !== null ||
+            (graph.mode === 'rules' &&
+              valueRefToRuleTarget(ref, 'append', opts.values) !== null)
+          )
+        })
+        .sort((a, b) =>
+          exprValueDisplayName(a).localeCompare(exprValueDisplayName(b)),
         )
-        .sort((a, b) => a.name.localeCompare(b.name))
       if (writableRefs.length > 0) {
         for (const v of writableRefs) {
           const ref: ValueRef = { kind: 'page_value', attrs: { ...v.attrs } }
+          const canSet = valueRefToRuleTarget(ref, 'set', opts.values) !== null
           const canAppend =
             graph.mode === 'rules' &&
             valueRefToRuleTarget(ref, 'append', opts.values) !== null
+          const name = exprValueDisplayName(v)
           out.push({
             id: `write-ref:${v.key}`,
             kind: 'value_source',
             group: 'Write Page Value',
             category: 'action',
-            icon: 'set',
-            title: `Write #${v.name}`,
-            description: canAppend
-              ? `Writable reference gate for #${v.name} (When, Set, Add item, Then).`
-              : `Writable reference gate for #${v.name} (When, Set, Then).`,
+            icon: canSet ? 'set' : 'append',
+            title: canSet ? `Write #${name}` : `Add to #${name}`,
+            description: !canSet
+              ? `Append reference gate for #${name} (When, Add item, Then).`
+              : canAppend
+                ? `Writable reference gate for #${name} (When, Set, Add item, Then).`
+                : `Writable reference gate for #${name} (When, Set, Then).`,
             disabledReason: valCheck.allowed ? null : valCheck.reason,
             preset: { ref, connectGate: true },
           })

@@ -22,13 +22,19 @@ import {
 } from './flowOperators'
 import {
   type AppendNode,
+  type BlockEventPayloadSchema,
+  blockEventPayloadSchema,
+  type BlockTriggerEventName,
   type CallNode,
   CHECKLIST_ENTRY_TYPE,
   type ChangeOf,
+  COMMENT_APPEND_RECORD_TYPE,
+  COMMENT_ENTRY_TYPE,
   compareNodeIds,
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
+  isBlockTriggerEvent,
   isCausalOperationNode,
   isLoopContainerNode,
   isPageReferenceValueNode,
@@ -38,6 +44,7 @@ import {
   loopContainerItemName,
   type MapInputNode,
   pluginDisplayName,
+  POLL_RECORD_TYPE,
   recordShapeOf,
   type SetNode,
   type SlotValue,
@@ -48,6 +55,7 @@ import {
   type ValueParts,
   type ValueRef,
   type ValueSourceNode,
+  type ValueTriggerEventName,
 } from './flowTypes'
 import type { RuleTarget } from './rulesDraft'
 
@@ -92,12 +100,41 @@ export function isTriggerSpecificRef(ref: ValueRef): boolean {
   return false
 }
 
+function isCommentAppendRecordType(t: DslType | null | undefined): boolean {
+  if (t?.type !== 'record') return false
+  const keys = Object.keys(t.fields)
+  return (
+    keys.length === 2 &&
+    t.fields.body?.type === 'string' &&
+    t.fields.reply_to?.type === 'string'
+  )
+}
+
 /** Checks whether a source `DslType` can plug into a slot expecting `expected` (`null` = any). */
 export function isTypeCompatible(
   source: DslType,
   expected: DslType | null,
 ): boolean {
   if (!expected || expected.type === 'any' || source.type === 'any') return true
+  // Appending to a comments block accepts a plain string body OR `{ body, reply_to? }` (`FR-AUTO-300`),
+  // matching Rust `rules/check.rs` strictly (`Type::User`/`Url`/`Color`/`Reference` are distinct from `string`,
+  // and record writes require a `body` field).
+  if (expected.type === 'record' && isCommentAppendRecordType(expected)) {
+    if (source.type === 'string' || source.type === 'dict') {
+      return true
+    }
+    if (source.type === 'record') {
+      const srcKeys = Object.keys(source.fields)
+      if (srcKeys.length === 0) return true
+      if (!('body' in source.fields)) return false
+      return srcKeys.every(
+        (k) =>
+          k in expected.fields &&
+          isTypeCompatible(source.fields[k], expected.fields[k]),
+      )
+    }
+    return false
+  }
   if (source.type === expected.type) {
     if (source.type === 'list' && expected.type === 'list') {
       return (
@@ -207,6 +244,10 @@ export function dslTypeOfExpressionValue(
       return { type: 'list', item: { type: 'record', fields: {} } }
     case 'checklist':
       return { type: 'list', item: CHECKLIST_ENTRY_TYPE }
+    case 'comments':
+      return { type: 'list', item: COMMENT_ENTRY_TYPE }
+    case 'poll':
+      return POLL_RECORD_TYPE
     case 'row':
       return { type: 'record', fields: {} }
     case 'entry':
@@ -237,8 +278,12 @@ export function fieldTypeOnListOrRecord(
     const col = values.columns.find((c) => c.attrs.id === column)
     if (col) return dslTypeOfExpressionValue(col, values)
   }
-  if (field === 'checked') return { type: 'boolean' }
-  if (field === 'label') return { type: 'string' }
+  if (field === 'checked' || field === 'resolved' || field === 'closed' || field === 'multiple') {
+    return { type: 'boolean' }
+  }
+  if (field === 'label' || field === 'body' || field === 'question' || field === 'deadline') {
+    return { type: 'string' }
+  }
   return { type: 'any' }
 }
 
@@ -250,11 +295,75 @@ export function isItemTarget(
   )
 }
 
+/** True when `handle` is an own-page comments block (`DR-0102`, `FR-AUTO-300`). */
+export function isCommentsHandle(handle: AutomationHandle | undefined): boolean {
+  return (
+    handle?.kind === 'list' &&
+    Boolean(handle.in_page) &&
+    handle.source?.kind === 'comments'
+  )
+}
+
+/** True when `handle` is an own-page poll block (`DR-0102`, `FR-AUTO-303`). */
+export function isPollHandle(handle: AutomationHandle | undefined): boolean {
+  return handle?.kind === 'object' && handle.source?.kind === 'poll'
+}
+
+/** True when `handle` is a field of an own-page poll block (`DR-0102`, `FR-AUTO-303`). */
+function isPollFieldHandle(handle: AutomationHandle | undefined): boolean {
+  return handle?.kind === 'property' && handle.source?.kind === 'poll_field'
+}
+
+/** True when `handle` is a poll's writable `closed` field (`FR-AUTO-303`, `FR-AUTO-305`). */
+function isPollClosedFieldHandle(
+  handle: AutomationHandle | undefined,
+): boolean {
+  return (
+    handle?.kind === 'property' &&
+    handle.source?.kind === 'poll_field' &&
+    handle.name === 'closed'
+  )
+}
+
+const READ_ONLY_COMMENT_ITEM_FIELDS = new Set([
+  'id',
+  '_comment_id',
+  'author',
+  'body',
+  'created_at',
+  'edited_at',
+  'reply_to',
+  'likes',
+  'dislikes',
+  'like_count',
+  'dislike_count',
+  'reactions',
+  'reaction_count',
+])
+
+/** Default trigger event suffix when selecting or converting a page value (`DR-0102`). */
+export function defaultTriggerEventForAttrs(
+  attrs: Readonly<Record<string, string>>,
+  values?: ExpressionValues,
+): ValueTriggerEventName {
+  const hit = values ? findVariableByAttrs(attrs, values) : null
+  const handle = hit?.variable?.handle
+  if (isCommentsHandle(handle) || hit?.exprValue.type === 'comments') {
+    return 'comment_added'
+  }
+  if (isPollHandle(handle) || hit?.exprValue.type === 'poll') {
+    return 'vote_added'
+  }
+  return 'changed'
+}
+
 /** True when `handle` is an own-page checklist (`FR-AUTO-238`). */
 function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
   if (handle?.kind !== 'list' || !handle.in_page) return false
   if (handle.source?.kind === 'checklist') return true
-  if (handle.source?.kind === 'table') return false
+  if (handle.source?.kind === 'table' || handle.source?.kind === 'comments') {
+    return false
+  }
   const keys = Object.keys(handle.fields)
   return keys.includes('label') && keys.includes('checked')
 }
@@ -262,7 +371,7 @@ function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
 /** True when `handle` is an own-page table (`FR-AUTO-264`, DR-0087). */
 function isTableHandle(handle: AutomationHandle | undefined): boolean {
   if (handle?.kind !== 'list' || !handle.in_page) return false
-  if (isChecklistHandle(handle)) return false
+  if (isChecklistHandle(handle) || isCommentsHandle(handle)) return false
   return (
     handle.source?.kind === 'table' ||
     Object.values(handle.fields).some((slot) => slot.typed)
@@ -272,7 +381,7 @@ function isTableHandle(handle: AutomationHandle | undefined): boolean {
 /**
  * Converts a `ValueRef` into a writable `RuleTarget` for `Set Value` or
  * `Add to List`, returning `null` if the reference is read-only or not a valid
- * target for `kind` (`FR-AUTO-238`).
+ * target for `kind` (`FR-AUTO-238`, `DR-0102`).
  */
 export function valueRefToRuleTarget(
   ref: ValueRef,
@@ -292,8 +401,9 @@ export function valueRefToRuleTarget(
       return { item: { column: ref.column } }
     }
     if (ref.field) {
-      // Checklist entry fields (`checked`, `label`) are scalar, never appendable lists.
+      // Checklist entry fields (`checked`, `label`) and comment `resolved` are scalar, never appendable lists.
       if (kind === 'append') return null
+      if (READ_ONLY_COMMENT_ITEM_FIELDS.has(ref.field)) return null
       return { item: { field: ref.field } }
     }
     return null
@@ -321,6 +431,12 @@ export function valueRefToRuleTarget(
     const handle = hit.variable?.handle
     if (kind === 'set') {
       if (handle) {
+        if (isPollFieldHandle(handle)) {
+          return isPollClosedFieldHandle(handle) ? { ...ref.attrs } : null
+        }
+        if (isPollHandle(handle) || isCommentsHandle(handle)) {
+          return null
+        }
         if (
           handle.kind === 'property' ||
           isChecklistHandle(handle) ||
@@ -330,22 +446,32 @@ export function valueRefToRuleTarget(
         }
         return null
       }
-      if (hit.exprValue.type === 'row' || hit.exprValue.type === 'entry') {
+      if (
+        hit.exprValue.type === 'row' ||
+        hit.exprValue.type === 'entry' ||
+        hit.exprValue.type === 'comments' ||
+        hit.exprValue.type === 'poll'
+      ) {
         return null
       }
       return { ...ref.attrs }
     }
-    // kind === 'append': list properties, list table cells, and own-page checklists (`FR-AUTO-238`).
+    // kind === 'append': list properties, list table cells, own-page checklists (`FR-AUTO-238`),
+    // and own-page comments blocks (`FR-AUTO-304`).
     if (handle) {
       if (handle.kind === 'property' && handle.type === 'list') {
         return { ...ref.attrs }
       }
-      if (isChecklistHandle(handle)) {
+      if (isChecklistHandle(handle) || isCommentsHandle(handle)) {
         return { ...ref.attrs }
       }
       return null
     }
-    if (hit.exprValue.type === 'list' || hit.exprValue.type === 'checklist') {
+    if (
+      hit.exprValue.type === 'list' ||
+      hit.exprValue.type === 'checklist' ||
+      hit.exprValue.type === 'comments'
+    ) {
       return { ...ref.attrs }
     }
     return null
@@ -354,11 +480,11 @@ export function valueRefToRuleTarget(
 }
 
 /**
- * True when `node` is a writable root-canvas page reference block that exposes
- * `When` (`gate`), `Set` (`set`), and `Then` (`then`) write-gate ports
- * alongside its `Value` (`out`) output (`FR-AUTO-268`, DR-0090).
+ * True when `node` is a root-canvas page reference block that accepts `Set`
+ * (`set`) writes (`FR-AUTO-268`, `DR-0102`). Excludes append-only targets such
+ * as own-page `comments` blocks.
  */
-export function isWritableReferenceNode(
+export function isSettableReferenceNode(
   node: FlowNode | undefined,
   values?: ExpressionValues,
 ): node is ValueSourceNode {
@@ -372,9 +498,9 @@ export function isWritableReferenceNode(
 }
 
 /**
- * True when `node` is an appendable root-canvas list/checklist reference block
- * in rules mode that also exposes an `Add item` (`append`) input port
- * (`FR-AUTO-268`, DR-0090).
+ * True when `node` is an appendable root-canvas list/checklist/comments
+ * reference block in rules mode that exposes an `Add item` (`append`) input
+ * port (`FR-AUTO-268`, `FR-AUTO-304`, DR-0090, DR-0102).
  */
 export function isAppendableReferenceNode(
   node: FlowNode | undefined,
@@ -382,13 +508,29 @@ export function isAppendableReferenceNode(
   values?: ExpressionValues,
   graph?: FlowGraph,
 ): node is ValueSourceNode {
-  if (mode !== 'rules' || !isWritableReferenceNode(node, values)) return false
+  if (mode !== 'rules' || !isPageReferenceValueNode(node)) return false
   if (values) {
     return valueRefToRuleTarget(node.ref, 'append', values) !== null
   }
   return (
     node.writeOp === 'append' ||
     Boolean(graph && incomingDataEdge(graph, node.id, 'append'))
+  )
+}
+
+/**
+ * True when `node` is a root-canvas page reference block that exposes
+ * write-gate ports (`When` / `Then` plus `Set` and/or `Add item`) alongside
+ * its `Value` (`out`) output (`FR-AUTO-268`, DR-0090, DR-0102).
+ */
+export function isWritableReferenceNode(
+  node: FlowNode | undefined,
+  values?: ExpressionValues,
+  mode: FlowGraph['mode'] = 'rules',
+): node is ValueSourceNode {
+  return (
+    isSettableReferenceNode(node, values) ||
+    isAppendableReferenceNode(node, mode, values)
   )
 }
 
@@ -473,7 +615,7 @@ export function isReferenceWriteGate(
   node: FlowNode | undefined,
   values?: ExpressionValues,
 ): boolean {
-  if (!isWritableReferenceNode(node, values)) return false
+  if (!isWritableReferenceNode(node, values, graph.mode)) return false
   if (referenceWriteActionKind(graph, node) !== null) return true
   return graph.edges.some(
     (e) =>
@@ -499,7 +641,7 @@ export function hasWhenGatePort(
   }
   if (node.kind === 'condition') return mode !== 'formula'
   if (isCausalOperationNode(node)) return true
-  return isWritableReferenceNode(node, values)
+  return isWritableReferenceNode(node, values, mode)
 }
 
 /**
@@ -510,6 +652,7 @@ export function hasWhenGatePort(
 export function hasThenPort(
   node: FlowNode | undefined,
   values?: ExpressionValues,
+  mode: FlowGraph['mode'] = 'rules',
 ): boolean {
   if (!node || node.parentLoopId) return false
   if (
@@ -520,7 +663,7 @@ export function hasThenPort(
   ) {
     return true
   }
-  return isWritableReferenceNode(node, values)
+  return isWritableReferenceNode(node, values, mode)
 }
 
 /**
@@ -578,13 +721,20 @@ export function targetExpectedType(
     if ('column' in itemTarget) {
       const col = values.columns.find((c) => c.attrs.id === itemTarget.column)
       base = col ? dslTypeOfExpressionValue(col, values) : { type: 'any' }
-    } else if (itemTarget.field === 'checked') {
+    } else if (itemTarget.field === 'checked' || itemTarget.field === 'resolved') {
       base = { type: 'boolean' }
     } else if (itemTarget.field === 'label') {
       base = { type: 'string' }
     }
   } else {
     const hit = findVariableByAttrs(target, values)
+    if (
+      kind === 'append' &&
+      (isCommentsHandle(hit?.variable?.handle) ||
+        hit?.exprValue.type === 'comments')
+    ) {
+      return COMMENT_APPEND_RECORD_TYPE
+    }
     if (hit?.variable) base = handleType(hit.variable.handle)
     else if (hit) base = dslTypeOfExpressionValue(hit.exprValue, values)
   }
@@ -1580,20 +1730,15 @@ export function resolveValueRefType(
     }
     case 'trigger_payload': {
       const trigNode = ref.nodeId ? graph.nodes[ref.nodeId] : undefined
-      const info =
+      const payload =
         trigNode?.kind === 'trigger'
-          ? resolvePluginTriggerPayload(trigNode, catalog)
+          ? resolveTriggerPayload(trigNode, catalog)?.payload
           : null
-      if (!info) return { type: 'any' }
+      if (!payload) return { type: 'any' }
       if (ref.field) {
-        return fieldTypeOnListOrRecord(
-          info.trigger.payload,
-          values,
-          undefined,
-          ref.field,
-        )
+        return fieldTypeOnListOrRecord(payload, values, undefined, ref.field)
       }
-      return info.trigger.payload
+      return payload
     }
     case 'transform_output': {
       if (visited.has(ref.nodeId)) return { type: 'any' }
@@ -2079,14 +2224,14 @@ export function resolvePortOutputType(
     if (portId === 'out') return { type: 'boolean' }
     if (portId === 'payload') {
       return (
-        resolvePluginTriggerPayload(node, catalog)?.trigger.payload ?? {
+        resolveTriggerPayload(node, catalog)?.payload ?? {
           type: 'any',
         }
       )
     }
     if (portId.startsWith('field_out:')) {
       const field = portId.slice('field_out:'.length)
-      const payload = resolvePluginTriggerPayload(node, catalog)?.trigger.payload
+      const payload = resolveTriggerPayload(node, catalog)?.payload
       if (!payload) return { type: 'any' }
       return fieldTypeOnListOrRecord(
         payload,
@@ -2097,7 +2242,7 @@ export function resolvePortOutputType(
     }
     return null
   }
-  if (portId === 'then' && hasThenPort(node)) {
+  if (portId === 'then' && hasThenPort(node, values, graph.mode)) {
     return { type: 'boolean' }
   }
   if (node.kind === 'condition') {
@@ -2565,6 +2710,118 @@ export function resolvePluginTriggerPayload(
     : null
 }
 
+/** Resolves the typed `trigger` payload for a Comments or Poll block-event `TriggerNode` (`DR-0102`, `FR-AUTO-308`). */
+export function resolveBlockTriggerPayload(
+  node: TriggerNode,
+): { event: BlockTriggerEventName; schema: BlockEventPayloadSchema } | null {
+  if (node.events.length === 0) return null
+  let shared: BlockEventPayloadSchema | null = null
+  let firstEvent: BlockTriggerEventName | null = null
+  for (const ev of node.events) {
+    if (ev.kind !== 'value_change' || !isBlockTriggerEvent(ev.event)) {
+      return null
+    }
+    const schema = blockEventPayloadSchema(ev.event)
+    if (shared === null) {
+      shared = schema
+      firstEvent = ev.event
+    } else if (shared !== schema) {
+      return null
+    }
+  }
+  return shared && firstEvent ? { event: firstEvent, schema: shared } : null
+}
+
+/** Unified typed `trigger` payload descriptor for plugin triggers AND comments/poll triggers (`FR-AUTO-278`, `FR-AUTO-308`). */
+interface ResolvedTriggerPayload {
+  kind: 'plugin' | 'block_event'
+  label: string
+  payload: DslType
+  fields: Readonly<Record<string, string>>
+  about?: string
+}
+
+/** Resolves the typed `trigger` payload of any `TriggerNode` (plugin trigger or comments/poll block event). */
+function resolveTriggerPayload(
+  node: TriggerNode,
+  catalog?: PluginCatalog | null,
+): ResolvedTriggerPayload | null {
+  const pluginInfo = resolvePluginTriggerPayload(node, catalog)
+  if (pluginInfo) {
+    return {
+      kind: 'plugin',
+      label: `${pluginInfo.pluginName}.${pluginInfo.trigger.name}`,
+      payload: pluginInfo.trigger.payload,
+      fields: pluginInfo.trigger.fields ?? {},
+      about: pluginInfo.trigger.about,
+    }
+  }
+  const blockInfo = resolveBlockTriggerPayload(node)
+  if (blockInfo) {
+    return {
+      kind: 'block_event',
+      label: blockInfo.event,
+      payload: blockInfo.schema.payload,
+      fields: blockInfo.schema.fields,
+      about: blockInfo.schema.about,
+    }
+  }
+  return null
+}
+
+/**
+ * Resolves the shared `trigger` payload available at `nodeId` (`FR-AUTO-279`, `FR-AUTO-308`):
+ * available when 1+ reaching triggers all emit the same payload schema (e.g.
+ * `#Poll.closed` + `#Poll.deadline`, or `#Comments.comment_added` + `#Comments.reply_added`),
+ * or on an unconnected draft node when the entire canvas has strictly 1 payload-emitting Trigger.
+ */
+export function resolveBranchTriggerPayload(
+  graph: FlowGraph,
+  nodeId: string,
+  catalog?: PluginCatalog | null,
+): (ResolvedTriggerPayload & { nodeId: string }) | null {
+  if (graph.mode !== 'rules') return null
+  const reached = upstreamTriggerIds(graph, nodeId)
+  const candidates: TriggerNode[] = []
+  if (reached.length > 0) {
+    for (const tid of reached) {
+      const tn = graph.nodes[tid]
+      if (tn?.kind === 'trigger') candidates.push(tn)
+    }
+  } else {
+    const allTriggers = Object.values(graph.nodes).filter(
+      (n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId,
+    )
+    if (allTriggers.length === 1) candidates.push(allTriggers[0])
+  }
+  if (candidates.length === 0) return null
+  const firstNode = candidates[0]
+  const firstResolved = resolveTriggerPayload(firstNode, catalog)
+  if (!firstResolved) {
+    // Preserve missing-plugin fallback when strictly 1 plugin_trigger node reaches this node.
+    if (
+      candidates.length === 1 &&
+      firstNode.events.length === 1 &&
+      firstNode.events[0].kind === 'plugin_trigger'
+    ) {
+      return {
+        nodeId: firstNode.id,
+        kind: 'plugin',
+        label: `Missing plugin.${firstNode.events[0].triggerName}`,
+        payload: { type: 'any' },
+        fields: {},
+      }
+    }
+    return null
+  }
+  const firstSig = JSON.stringify(firstResolved.payload)
+  for (let i = 1; i < candidates.length; i += 1) {
+    const other = resolveTriggerPayload(candidates[i], catalog)
+    if (!other || JSON.stringify(other.payload) !== firstSig) return null
+  }
+  return { nodeId: firstNode.id, ...firstResolved }
+}
+
 /** Returns all `TriggerNode` blocks reaching `nodeId`. */
 export function reachingTriggers(
   graph: FlowGraph,
@@ -2612,7 +2869,13 @@ export function singleTriggerScope(
 ): TriggerScope | null {
   if (node?.kind !== 'trigger') return null
   if (node.events.length === 0) return null
-  if (node.events.some((e) => e.kind !== 'value_change')) return null
+  if (
+    node.events.some(
+      (e) => e.kind !== 'value_change' || e.event === 'deadline',
+    )
+  ) {
+    return null
+  }
   const first = node.events[0]
   if (first.kind !== 'value_change') return null
   const allSame = node.events.every(
@@ -2935,6 +3198,22 @@ export function canReadOldLoopItem(
 // Formatting & label helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Human-readable display name for an `ExpressionValue` that disambiguates
+ * sub-fields (e.g. `Poll: Ship release Friday? › Closed`, `Poll: Ship release Friday? › Deadline`)
+ * from bare property names (`FR-AUTO-308`).
+ */
+export function exprValueDisplayName(ev: {
+  name: string
+  path: readonly string[]
+  attrs: Readonly<Record<string, string>>
+}): string {
+  if (ev.attrs.field && ev.path.length > 0) {
+    return `${ev.path[ev.path.length - 1]} › ${ev.name}`
+  }
+  return ev.name
+}
+
 export function valueRefLabel(
   ref: ValueRef | null | undefined,
   values?: ExpressionValues,
@@ -2947,9 +3226,11 @@ export function valueRefLabel(
       return ref.which
     case 'page_value': {
       if (Object.keys(ref.attrs).length === 0) return 'Page value'
+      const hit = values ? findVariableByAttrs(ref.attrs, values) : undefined
       const base = values
-        ? (findVariableByAttrs(ref.attrs, values)?.exprValue.name ??
-          'Missing value')
+        ? hit
+          ? exprValueDisplayName(hit.exprValue)
+          : 'Missing value'
         : 'Value'
       const wrapped = ref.of ? `${ref.of}(#${base})` : `#${base}`
       if (ref.column) {
@@ -3045,7 +3326,8 @@ export function targetDisplayName(
     return `${item}.${itemTarget.field}`
   }
   if (!values) return 'Value'
-  return `#${findVariableByAttrs(target, values)?.exprValue.name ?? 'Missing value'}`
+  const hit = findVariableByAttrs(target, values)
+  return `#${hit ? exprValueDisplayName(hit.exprValue) : 'Missing value'}`
 }
 
 /** Concise display label for any `ValueSourceNode` (page ref, constant, template, record, clear, or expression). */

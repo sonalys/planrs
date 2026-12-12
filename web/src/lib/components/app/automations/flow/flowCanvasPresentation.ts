@@ -104,11 +104,12 @@ export function cardCategory(
 export function cardVariant(
   node: FlowNode,
   values?: ExpressionValues,
+  mode: FlowGraph['mode'] = 'rules',
 ): 'standard' | 'value' | 'gate' {
   if (node.kind === 'value_source') {
     return node.value?.kind === 'record' ||
       node.value?.kind === 'template' ||
-      isWritableReferenceNode(node, values)
+      isWritableReferenceNode(node, values, mode)
       ? 'standard'
       : 'value'
   }
@@ -123,7 +124,11 @@ export function cardIcon(
 ): FlowIconName {
   switch (node.kind) {
     case 'trigger':
-      return node.events.some((e) => e.kind === 'schedule')
+      return node.events.some(
+        (e) =>
+          e.kind === 'schedule' ||
+          (e.kind === 'value_change' && e.event === 'deadline'),
+      )
         ? 'schedule'
         : node.events.some((e) => e.kind === 'plugin_trigger')
           ? 'plugin'
@@ -245,7 +250,7 @@ export function mapScopeBreadcrumbLabel(
   graph: FlowGraph,
 ): string {
   return mapListDefaultLabel(node, values, graph)
-    .replace(/#(?:Checklist|Table):\s*/gi, '')
+    .replace(/#(?:Checklist|Table|Comments|Poll):\s*/gi, '')
     .replace(/#(?=[A-Za-z_0-9])/g, '')
 }
 
@@ -421,7 +426,7 @@ export function cardOutputTypeLabel(
   // compact single-row Value cards.
   if (
     node.kind === 'value_source' &&
-    cardVariant(node, values) === 'value'
+    cardVariant(node, values, graph.mode) === 'value'
   ) {
     return compactTypeLabel(
       resolveValueSourceType(node, graph, values, catalog),
@@ -440,7 +445,7 @@ export function cardOutputTypeTitle(
     return cardOutputTypeLabel(graph, values, catalog, node)
   if (
     node.kind === 'value_source' &&
-    cardVariant(node, values) === 'value'
+    cardVariant(node, values, graph.mode) === 'value'
   ) {
     return flowTypeLabel(resolveValueSourceType(node, graph, values, catalog))
   }

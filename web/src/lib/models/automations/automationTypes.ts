@@ -100,10 +100,19 @@ export interface Slot {
  * editor alone: nothing that checks or runs an automation reads it.
  */
 interface ValueSource {
-  kind: 'property' | 'cell' | 'row' | 'entry' | 'checklist' | 'table'
+  kind:
+    | 'property'
+    | 'cell'
+    | 'row'
+    | 'entry'
+    | 'checklist'
+    | 'table'
+    | 'comments'
+    | 'poll'
+    | 'poll_field'
   /** How people read it: `Status`, `Tasks › Write spec`. */
   label: string
-  /** The block it is of: a table, a checklist. */
+  /** The block it is of: a table, a checklist, comments, a poll. */
   block?: string
   /** A field's label, by the field's name: a column's name. */
   fields?: Record<string, string>
@@ -299,6 +308,8 @@ interface AutomationAnalysis {
   documents: string[]
   /** The blocks whose lists it uses (DR-0065). */
   lists?: string[]
+  /** The own-page poll block IDs with a `#Poll.deadline` trigger (`DR-0102`, `FR-AUTO-306`). */
+  poll_deadlines?: string[]
 }
 
 type AutomationPart =
@@ -567,14 +578,24 @@ export interface PageVariable {
   handle: AutomationHandle
 }
 
-/** Where a value lies in a checklist or a table of the page (FR-AUTO-098). */
+/** Where a value lies in a checklist, table, comments, or poll block of the page (FR-AUTO-098, DR-0102). */
 export interface ValuePlace {
-  /** The checklist or table: a block of the page. */
+  /** The block of the page. */
   block: string
   /** An entry, as its checklist's preview names it: its block, or its document. */
   entry?: string
-  /** One of the entry's fields. */
-  field?: 'checked' | 'label'
+  /** One of the entry's or poll's fields (`checked`, `label`, `closed`, `question`, …). */
+  field?:
+    | 'checked'
+    | 'label'
+    | 'question'
+    | 'multiple'
+    | 'deadline'
+    | 'closed'
+    | 'total_votes'
+    | 'voter_count'
+    | 'voters'
+    | 'options'
   /** A row, by its block id. */
   row?: string
   /** One of the row's cells, by its column. */
@@ -588,6 +609,9 @@ const SOURCE_KIND_LABELS: Record<ValueSource['kind'], string> = {
   entry: 'Checklist entry',
   checklist: 'Checklist',
   table: 'Table',
+  comments: 'Comments',
+  poll: 'Poll',
+  poll_field: 'Poll field',
 }
 
 /** The line a picker shows under a variable's label. */

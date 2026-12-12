@@ -2626,6 +2626,98 @@ by their installation's immutable UUID (`DR-0095`).
   within the parent step's span while honoring `NFR-AUTO-003` budgets and
   falling back cleanly to parent-derived visited/errored highlighting for
   historical traces recorded without inner steps).
+- **FR-AUTO-300** (DR-0102) When a page contains a `comments` block,
+  automations on that page shall resolve the block as an own-page list of its
+  active comments (each carrying `id`, `author`, plain-text `body`,
+  `created_at`, `edited_at`, `resolved`, `reply_to`, `likes`, `dislikes`,
+  `like_count`, `dislike_count`, `reactions`, and `reaction_count`), expose it
+  in the value picker and expressions, accept `Append` writes of a non-empty
+  plain-text body or `{ body, reply_to? }` object (posting a top-level comment
+  or 1-level reply attributed to the acting member on device runs or the
+  automation's author on server runs and updating `map:commenters`), and accept
+  `For each` `Set` writes to `resolved`, while refusing wholesale `Set`
+  replacement of the comments list and writes to read-only comment fields.
+- **FR-AUTO-301** (DR-0102) When a member adds a top-level comment to a watched
+  `comments` block on their device, automations listening for
+  `#Comments.comment_added` shall run once on that device with a typed `trigger`
+  payload `{ kind, block_id, comment_id, thread_id, reply_to, author, body,
+  created_at, resolved }`; when a member adds a reply comment with a parent
+  reference, automations listening for `#Comments.reply_added` shall run once on
+  that device with the same typed payload schema (`kind = "reply_added"`,
+  `reply_to` set to the parent thread ID) without firing `comment_added`.
+- **FR-AUTO-302** (DR-0102) When a member adds or removes a like, dislike, or
+  emoji reaction on an existing comment in a watched `comments` block on their
+  device, automations listening for `reaction_added`/`reaction_removed` (any
+  like, dislike, or emoji reaction), `like_added`/`like_removed`, or
+  `dislike_added`/`dislike_removed` shall run once per matching rule on that
+  device with a typed `trigger` payload `{ kind, action, emoji, user, block_id,
+  comment_id, thread_id, reply_to, comment_author, comment_body, like_count,
+  dislike_count, reaction_count }`; switching between like and dislike in one
+  action shall fire both the removal and addition triggers for their respective
+  rules, and deleting a comment shall not fire reaction, like, or dislike
+  removal triggers.
+- **FR-AUTO-303** (DR-0102) When a page contains a `poll` block, automations on
+  that page shall resolve the block as an own-page object carrying `{ question,
+  multiple, deadline, closed, total_votes, voter_count, voters, options }` and
+  expose both the poll block and its individual fields in the value picker and
+  expressions; when a poll uses `deadlineRef`, edits to the referenced property
+  (same-page in the core/WASM and cross-page on readable documents in the client
+  runner) shall propagate to `#Poll › Deadline` values and change triggers;
+  `Set` writes to `Poll › Closed` shall close (`true`) or reopen (`false`) the
+  poll atomically without re-triggering automations (`FR-AUTO-013`), while
+  writes to read-only poll fields and `Append` writes to poll fields shall be
+  refused.
+- **FR-AUTO-304** (DR-0102) When a member casts or withdraws a vote on a poll
+  option of a watched `poll` block on their device, automations listening for
+  `#Poll.vote_added` or `#Poll.vote_removed` shall run once per matching rule on
+  that device with a typed `trigger` payload `{ kind, action, block_id,
+  question, option_id, option_label, voter, option_votes, total_votes,
+  voter_count }`; changing a vote in a single-choice poll shall fire both the
+  removal trigger for the previous option and the addition trigger for the newly
+  chosen option, and deleting a poll option shall not fire `vote_removed`.
+- **FR-AUTO-305** (DR-0102) When a member manually closes a watched `poll`
+  block (`closed` transitioning from false or absent to true) on their device,
+  automations listening for `#Poll.closed` shall run once on that device with a
+  typed `trigger` payload `{ kind = "closed", block_id, question, closed,
+  deadline, total_votes, voter_count, voters, options }`; reopening a closed
+  poll shall not fire `#Poll.closed`.
+- **FR-AUTO-306** (DR-0102) When an enabled automation listens for
+  `#Poll.deadline` on a `poll` block of its page, the server shall project the
+  poll's effective UTC expiry instant from `deadlineRef` (same-page or
+  cross-page, taking strict precedence over static `deadline`, interpreting
+  date-only `YYYY-MM-DD` as `(date + 1 day)T00:00:00.000Z` and timezone-naive
+  datetimes as UTC) or static `deadline`, re-projecting immediately whenever the
+  poll block, automation, or referenced source document changes (via CRDT
+  updates, property renames/deletions, REST/GraphQL property updates, batch or
+  document creation, or trash/restore), and shall execute the automation once on
+  the server when the deadline arrives (`deadline_ms <= now`) with the same
+  typed `trigger` payload schema as `#Poll.closed` (`kind = "deadline"`).
+  Shortening an already-armed unfired deadline (static or referenced) to a time
+  at or before `now` shall fire once on the next scheduler tick, whereas
+  deadlines already past when first learnt, when a manually closed poll is
+  reopened, when a trashed source is restored, or when an already-fired deadline
+  is edited to another past time shall not fire retroactively; extending a
+  deadline to a future time shall arm or re-arm it; clearing, renaming away, or
+  trashing the referenced source shall disarm it; manually closing a poll before
+  its deadline shall suppress the deadline run unless reopened before a future
+  deadline; and `#Poll.deadline` rules may invoke server plugins (`FR-AUTO-133`)
+  when no device-only trigger shares the automation.
+- **FR-AUTO-307** (DR-0102) For a `#Poll.deadline` trigger whose poll uses a
+  cross-page `deadlineRef`, the server shall verify before executing that the
+  automation's author retains both write access to the automation's document and
+  read access to the referenced deadline document (recording a failure without
+  exposing the referenced value if either is revoked), and
+  `GET /api/documents/{id}/automations` shall withhold any deadline-derived
+  `next_run_at` when the requester cannot read the referenced document.
+- **FR-AUTO-308** (DR-0102) In the visual flow editor, selecting a `comments` or
+  `poll` block on a `When` trigger block shall present its domain-specific
+  trigger events, expose the typed `payload` output port and schema preview for
+  `Unpack Fields` wiring, preserve shared typed payloads when combining
+  compatible block triggers (`#Poll.closed` + `#Poll.deadline`,
+  `#Comments.comment_added` + `#Comments.reply_added`, or reaction/like/dislike
+  triggers), expose the `Add item` write gate on `comments` reference cards and
+  the `Set` write gate on `Poll › Closed` reference cards, and display server
+  poll-deadline executions clearly in the execution trace timeline.
 
 ## Non-functional requirements
 
@@ -2734,6 +2826,29 @@ by their installation's immutable UUID (`DR-0095`).
   aggregated per-block inner `Map List` / `Filter List` timing and error
   attribution, short-circuiting inner gates, nested list scopes, historical
   trace overlay fallback, and WASM parity).
+- `FR-AUTO-300`–`FR-AUTO-308` (DR-0102) —
+  `crates/planrs-automation/src/tests/blocks.rs` (comments/poll handles,
+  header parsing, typed `trigger` payloads, static read-only/append validation,
+  poll-deadline parser matching `DR-0099` UTC expiry rules, conflict analysis,
+  and pure execution/tracing);
+  `crates/planrs-crdt/src/tests/automations.rs` (`LocalChanges::blocks`,
+  comments/reply/reaction/like/dislike/vote/closed device triggers, posting
+  comments and flattened replies with `map:commenters` sync, resolving comments,
+  closing/reopening polls without re-triggering, and server poll-deadline runs);
+  `src/controller/automations_tests.rs` and
+  `tests/postgres_repository/automations_mentions.rs` (static, same-page, and
+  cross-page `deadlineRef` server projection, fire-once claiming, past-deadline
+  suppression, manual-closure suppression and reopen re-arming, cross-document
+  property refresh, author `can_read` revocation failure, status endpoint
+  redaction, and server plugin call execution on `#Poll.deadline`);
+  `web/src/lib/app/automations/automationValues.svelte.test.ts`,
+  `web/src/lib/app/automations/automationHandles.svelte.test.ts`,
+  `web/src/lib/app/automations/automationRunner.test.ts`,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts`,
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`,
+  and `web/src/lib/components/app/automations/flow/FlowTracePanel.test.ts`,
+  plus a live running-app browser verification of authoring and running
+  Comments and Poll automations with zero console errors or Svelte warnings.
 
 - `FR-AUTO-130`–`FR-AUTO-138`, `FR-AUTO-275`–`FR-AUTO-283` (DR-0073, DR-0093, DR-0095) — the plugin tests of
   `crates/planrs-automation` (`src/lib.rs`, `src/dsl/check.rs`,

@@ -163,6 +163,13 @@ pub(super) struct BatchRows {
     /// The scheduled automations of the batch documents, as
     /// [`INSERT_BATCH_AUTOMATIONS`] reads them (`FR-AUTO-021`).
     automations: Vec<Value>,
+    /// Per-document projected automations carrying `#Poll.deadline` triggers
+    /// (`DR-0102`, `FR-AUTO-306`).
+    poll_deadline_docs: Vec<(
+        DocumentId,
+        Vec<crate::ports::repository::ScheduledAutomation>,
+        DateTime<Utc>,
+    )>,
     pub(super) summaries: Vec<DocumentSummary>,
 }
 
@@ -227,6 +234,7 @@ pub(super) fn batch_rows(
         mentions: BinaryCopy::new(3),
         commenters: BinaryCopy::new(3),
         automations: Vec::new(),
+        poll_deadline_docs: Vec::new(),
         summaries: Vec::with_capacity(entries.len()),
     };
     let mut event_ids = event_ids.iter().copied();
@@ -306,6 +314,10 @@ pub(super) fn batch_rows(
         }
         // FR-AUTO-021: what the new document schedules, each running when
         // its schedule says, counted from its last write (DR-0064).
+        let has_poll_deadlines = plan
+            .automations
+            .iter()
+            .any(|automation| !automation.poll_deadlines.is_empty());
         for automation in &plan.automations {
             let next = learnt_schedule(&automation.definition, updated_at);
             rows.automations.push(serde_json::json!({
@@ -319,6 +331,10 @@ pub(super) fn batch_rows(
                 "plugin_triggers": automation.plugin_triggers,
                 "plugin_trigger_subscriptions": automation.plugin_trigger_subscriptions,
             }));
+        }
+        if has_poll_deadlines {
+            rows.poll_deadline_docs
+                .push((entry.id, plan.automations, updated_at));
         }
 
         let object_id = entry.id.to_string();
@@ -555,6 +571,17 @@ impl DocumentBatchWriter for PostgresRepository {
                     "Failed to record what the batch documents schedule",
                 ))?;
         }
+        for (doc_id, doc_automations, doc_updated_at) in &rows.poll_deadline_docs {
+            super::documents::sync_poll_deadlines(
+                &mut transaction,
+                *doc_id,
+                doc_automations,
+                *doc_updated_at,
+            )
+            .await?;
+        }
+        super::documents::refresh_poll_deadlines_for_sources(&mut transaction, &rows.summaries)
+            .await?;
 
         transaction
             .commit()

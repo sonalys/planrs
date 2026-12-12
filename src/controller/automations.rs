@@ -204,10 +204,15 @@ enum AuthorAccess {
     DocumentGone,
 }
 
-/// The author's access to the document, decided as for any write of theirs:
-/// a live account, with their groups, and a grant to write the document
-/// (`FR-AUTO-020`, `FR-AUTO-022`).
-async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResult<AuthorAccess> {
+/// The author's access to the document (and, for cross-page `#Poll.deadline`,
+/// read access to the referenced deadline document), decided as for any write
+/// of theirs: a live account, with their groups, and grants (`FR-AUTO-020`,
+/// `FR-AUTO-022`, `FR-AUTO-307`).
+async fn author_access(
+    state: &AppState,
+    due: &DueAutomation,
+    deadline_source: Option<DocumentId>,
+) -> RepositoryResult<AuthorAccess> {
     let Some(author) = state
         .dependencies
         .user_repository
@@ -219,15 +224,29 @@ async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResul
         ));
     };
     let principal = AccessPrincipal::authenticated(SubjectId::user(author.id), author.groups);
-    Ok(
-        match document_access_by_id(state, &principal, due.document_id).await? {
-            None => AuthorAccess::DocumentGone,
-            Some(access) if access.can_write() => AuthorAccess::Writes,
-            Some(_) => AuthorAccess::Refused(
+    match document_access_by_id(state, &principal, due.document_id).await? {
+        None => return Ok(AuthorAccess::DocumentGone),
+        Some(access) if access.can_write() => {}
+        Some(_) => {
+            return Ok(AuthorAccess::Refused(
                 "The member who saved this automation can no longer edit the document",
-            ),
-        },
-    )
+            ));
+        }
+    }
+    if let Some(src_doc_id) = deadline_source
+        && src_doc_id != due.document_id
+    {
+        match document_access_by_id(state, &principal, src_doc_id).await? {
+            None => return Ok(AuthorAccess::DocumentGone),
+            Some(access) if access.can_read() => {}
+            Some(_) => {
+                return Ok(AuthorAccess::Refused(
+                    "The member who saved this automation can no longer read the document referenced by the poll deadline",
+                ));
+            }
+        }
+    }
+    Ok(AuthorAccess::Writes)
 }
 
 /// Which server-side trigger initiated an automation execution.
@@ -240,6 +259,12 @@ enum RunTrigger<'a> {
         inputs_json: &'a str,
         payload: &'a Value,
     },
+    PollDeadline {
+        block_id: &'a str,
+        deadline_at: DateTime<Utc>,
+        source_document_id: Option<DocumentId>,
+        source_property: Option<&'a str>,
+    },
 }
 
 impl RunTrigger<'_> {
@@ -247,6 +272,16 @@ impl RunTrigger<'_> {
         match self {
             Self::Schedule => TraceTriggerKind::Schedule,
             Self::Plugin { .. } => TraceTriggerKind::Plugin,
+            Self::PollDeadline { .. } => TraceTriggerKind::PollDeadline,
+        }
+    }
+
+    const fn deadline_source(self) -> Option<DocumentId> {
+        match self {
+            Self::PollDeadline {
+                source_document_id, ..
+            } => source_document_id,
+            Self::Schedule | Self::Plugin { .. } => None,
         }
     }
 }
@@ -382,14 +417,14 @@ async fn run_one_cancellable(
         () = wait_cancelled(&mut cancel) => {
             return Some((failed(ABORTED_BY_NEWER_RUN.to_owned()), false));
         }
-        res = author_access(state, due) => res,
+        res = author_access(state, due, trigger.deadline_source()) => res,
     };
     match access {
         Ok(AuthorAccess::Writes) => {
             authorized.store(true, Ordering::Relaxed);
         }
         Ok(AuthorAccess::DocumentGone) => return None,
-        // FR-AUTO-022, FR-AUTO-287: nothing is written; the next due time tries again.
+        // FR-AUTO-022, FR-AUTO-287, FR-AUTO-307: nothing is written; the next due time tries again.
         Ok(AuthorAccess::Refused(reason)) => return Some((failed(reason.to_string()), false)),
         Err(error) => {
             tracing::error!(
@@ -401,6 +436,53 @@ async fn run_one_cancellable(
             return Some((failed(INTERNAL_ERROR_MESSAGE.to_string()), false));
         }
     }
+    // FR-AUTO-306, FR-AUTO-307: for linked poll deadlines, re-read the live
+    // source document property right before execution so concurrent edits or
+    // trashes cannot fire a stale deadline.
+    let resolved_deadline_iso = match trigger {
+        RunTrigger::PollDeadline {
+            deadline_at,
+            source_document_id: Some(src_id),
+            source_property: Some(prop),
+            ..
+        } => {
+            let summary = match state
+                .dependencies
+                .document_repository
+                .get_document_summary(src_id)
+                .await
+            {
+                Ok(Some(summary)) if summary.deleted_at.is_none() => summary,
+                Ok(_) => return None,
+                Err(error) => {
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        document_id = %due.document_id,
+                        source_document_id = %src_id,
+                        automation = %due.automation_id,
+                        "Failed to verify live poll deadline source property"
+                    );
+                    return Some((failed(INTERNAL_ERROR_MESSAGE.to_string()), false));
+                }
+            };
+            let live_ms = summary.properties.as_object().and_then(|props| {
+                planrs_automation::resolve_poll_deadline_from_properties(props, prop)
+            })?;
+            if live_ms > now.timestamp_millis() {
+                return None;
+            }
+            planrs_automation::format_poll_deadline_utc(live_ms)
+                .or_else(|| {
+                    planrs_automation::format_poll_deadline_utc(deadline_at.timestamp_millis())
+                })
+                .unwrap_or_default()
+        }
+        RunTrigger::PollDeadline { deadline_at, .. } => {
+            planrs_automation::format_poll_deadline_utc(deadline_at.timestamp_millis())
+                .unwrap_or_default()
+        }
+        RunTrigger::Schedule | RunTrigger::Plugin { .. } => String::new(),
+    };
     let mut answers = PluginAnswers::new();
     // The command each Call action made, so none is made twice
     // (FR-AUTO-136).
@@ -454,6 +536,28 @@ async fn run_one_cancellable(
                                     inputs_json,
                                     payload,
                                 },
+                                due.author_id,
+                                now,
+                                plugin_answers,
+                            )
+                            .await
+                    }
+                    RunTrigger::PollDeadline {
+                        block_id,
+                        source_document_id,
+                        source_property,
+                        ..
+                    } => {
+                        let expected_source = source_document_id.zip(source_property);
+                        state
+                            .dependencies
+                            .document_repository
+                            .run_poll_deadline_automation_with(
+                                due.document_id,
+                                &due.automation_id,
+                                block_id,
+                                &resolved_deadline_iso,
+                                expected_source,
                                 due.author_id,
                                 now,
                                 plugin_answers,
@@ -715,11 +819,24 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
                 error = &error as &dyn std::error::Error,
                 "Failed to claim due automations"
             );
-            return Ticked::default();
+            Vec::new()
+        }
+    };
+    let due_deadlines = match repository
+        .claim_due_poll_deadlines(now, MAX_RUNS_PER_TICK)
+        .await
+    {
+        Ok(due) => due,
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to claim due poll deadlines"
+            );
+            Vec::new()
         }
     };
     let mut ticked = Ticked {
-        claimed: due.len(),
+        claimed: due.len() + due_deadlines.len(),
         ..Ticked::default()
     };
     let catalog = catalog.as_ref();
@@ -727,6 +844,33 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
         .map(|due| run_and_record(state, due, RunTrigger::Schedule, now, catalog))
         .buffer_unordered(CONCURRENT_RUNS);
     while let Some(ran) = runs.next().await {
+        if let Some((stored, failed)) = ran {
+            ticked.stored += usize::from(stored);
+            ticked.failed += usize::from(failed);
+        }
+    }
+    let mut dl_runs = stream::iter(due_deadlines)
+        .map(|item| async move {
+            let block_id = item.block_id;
+            let deadline_at = item.deadline_at;
+            let source_document_id = item.source_document_id;
+            let source_property = item.source_property;
+            run_and_record(
+                state,
+                item.due,
+                RunTrigger::PollDeadline {
+                    block_id: &block_id,
+                    deadline_at,
+                    source_document_id,
+                    source_property: source_property.as_deref(),
+                },
+                now,
+                catalog,
+            )
+            .await
+        })
+        .buffer_unordered(CONCURRENT_RUNS);
+    while let Some(ran) = dl_runs.next().await {
         if let Some((stored, failed)) = ran {
             ticked.stored += usize::from(stored);
             ticked.failed += usize::from(failed);
@@ -1009,7 +1153,7 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                                 error = &error as &dyn std::error::Error,
                                 "Failed to claim due automations"
                             );
-                            continue;
+                            Vec::new()
                         }
                     };
                     for item in due {
@@ -1036,6 +1180,60 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> Automatio
                                 .await
                                 {
                                     tracing::warn!("A scheduled automation run failed");
+                                }
+                            }
+                            .instrument(span),
+                        );
+                    }
+                    let due_deadlines = match state
+                        .dependencies
+                        .document_repository
+                        .claim_due_poll_deadlines(now, MAX_RUNS_PER_TICK)
+                        .await
+                    {
+                        Ok(due) => due,
+                        Err(error) => {
+                            tracing::error!(
+                                error = &error as &dyn std::error::Error,
+                                "Failed to claim due poll deadlines"
+                            );
+                            Vec::new()
+                        }
+                    };
+                    for item in due_deadlines {
+                        let state = Arc::clone(&state);
+                        let catalog = Arc::clone(&catalog);
+                        let semaphore = Arc::clone(&semaphore);
+                        let span = tracing::debug_span!(
+                            "automations.poll_deadline_run",
+                            document_id = %item.due.document_id,
+                            automation = %item.due.automation_id,
+                            block_id = %item.block_id,
+                        );
+                        active_runs.spawn(
+                            async move {
+                                let Ok(_permit) = semaphore.acquire_owned().await else {
+                                    return;
+                                };
+                                let block_id = item.block_id;
+                                let deadline_at = item.deadline_at;
+                                let source_document_id = item.source_document_id;
+                                let source_property = item.source_property;
+                                if let Some((_, true)) = run_and_record(
+                                    &state,
+                                    item.due,
+                                    RunTrigger::PollDeadline {
+                                        block_id: &block_id,
+                                        deadline_at,
+                                        source_document_id,
+                                        source_property: source_property.as_deref(),
+                                    },
+                                    now,
+                                    catalog.as_ref(),
+                                )
+                                .await
+                                {
+                                    tracing::warn!("A poll-deadline automation run failed");
                                 }
                             }
                             .instrument(span),
@@ -1103,13 +1301,43 @@ pub(super) async fn list_automations(
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
         Err(error) => return service_error(service_backend(error)),
     }
-    match state
+    let mut automations = match state
         .dependencies
         .document_repository
         .list_document_automations(id)
         .await
     {
-        Ok(automations) => Json(automations).into_response(),
-        Err(error) => service_error(service_backend(error)),
+        Ok(automations) => automations,
+        Err(error) => return service_error(service_backend(error)),
+    };
+    // FR-AUTO-307: fold unfired poll deadlines into `next_run_at` only when
+    // the requester can read the referenced deadline source document.
+    let mut readable_sources: HashMap<DocumentId, bool> = HashMap::from([(id, true)]);
+    for schedule in &mut automations {
+        for candidate in &schedule.poll_deadlines {
+            let allowed = match candidate.source_document_id {
+                None => true,
+                Some(src_id) => {
+                    if let Some(&cached) = readable_sources.get(&src_id) {
+                        cached
+                    } else {
+                        let ok = matches!(
+                            document_access_by_id(&state, &principal, src_id).await,
+                            Ok(Some(access)) if access.can_read()
+                        );
+                        readable_sources.insert(src_id, ok);
+                        ok
+                    }
+                }
+            };
+            if allowed {
+                schedule.next_run_at = Some(
+                    schedule
+                        .next_run_at
+                        .map_or(candidate.deadline_at, |cur| cur.min(candidate.deadline_at)),
+                );
+            }
+        }
     }
+    Json(automations).into_response()
 }

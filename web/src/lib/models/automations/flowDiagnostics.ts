@@ -34,6 +34,7 @@ import {
   incomingDataEdge,
   isCausalOperationNode,
   isControlFlowEdge,
+  isDeviceSideTriggerEvent,
   isItemTarget,
   isLoopContainerNode,
   isLoopReadOnly,
@@ -51,6 +52,7 @@ import {
   operatorSpec,
   pluginDisplayName,
   referenceWriteActionKind,
+  resolveBranchTriggerPayload,
   resolvePluginTriggerPayload,
   resolvePortExpectedType,
   resolvePortOutputType,
@@ -532,7 +534,7 @@ export function graphProblems(
       const tn = graph.nodes[tid]
       if (tn?.kind !== 'trigger') continue
       totalEvents += tn.events.length
-      if (tn.events.some((e) => e.kind === 'value_change')) {
+      if (tn.events.some((e) => isDeviceSideTriggerEvent(e))) {
         hasValueTrigger = true
       }
       if (totalEvents > MAX_EVENTS) {
@@ -887,7 +889,7 @@ export function graphProblems(
     if (node.kind === 'value_source' && !node.value) {
       if (isReferenceWriteGate(graph, node, values)) {
         const writeKind = referenceWriteActionKind(graph, node)
-        if (valueRefToRuleTarget(node.ref, 'set', values) === null) {
+        if (valueRefToRuleTarget(node.ref, writeKind ?? 'set', values) === null) {
           problems.push({
             part: 'action',
             index: 0,
@@ -1459,7 +1461,7 @@ export function graphProblems(
               const tn = graph.nodes[tid]
               return (
                 tn?.kind === 'trigger' &&
-                tn.events.some((e) => e.kind === 'value_change')
+                tn.events.some((e) => isDeviceSideTriggerEvent(e))
               )
             },
           )
@@ -1709,18 +1711,24 @@ export function graphProblems(
         }
       }
 
-      // FR-AUTO-279: Plugin trigger payload refs can only be consumed downstream of that trigger.
+      // FR-AUTO-279, FR-AUTO-308: Trigger payload refs can be consumed downstream of their trigger
+      // or downstream of merged compatible triggers sharing the same payload schema.
       const payloadRefs = collectDirectConsumedRefs(graph, node).filter(
         (ref): ref is Extract<ValueRef, { kind: 'trigger_payload' }> =>
           ref.kind === 'trigger_payload',
       )
       if (payloadRefs.length > 0) {
         const triggers = upstreamTriggerIds(graph, node.id)
+        const sharedPayload =
+          triggers.length > 1
+            ? resolveBranchTriggerPayload(graph, node.id, catalog)
+            : null
         const invalidPayload = payloadRefs.some(
           (ref) =>
             !ref.nodeId ||
             triggers.length === 0 ||
-            triggers.some((tid) => tid !== ref.nodeId),
+            !triggers.includes(ref.nodeId) ||
+            (triggers.some((tid) => tid !== ref.nodeId) && !sharedPayload),
         )
         if (invalidPayload) {
           problems.push({
@@ -1735,7 +1743,7 @@ export function graphProblems(
             live: true,
             incomplete: false,
             message:
-              'Trigger payload can only be read downstream of its plugin trigger',
+              'Trigger payload can only be read downstream of its trigger (or compatible triggers)',
           })
         }
       }
@@ -1756,7 +1764,7 @@ export function graphProblems(
       const tn = graph.nodes[tid]
       return (
         tn?.kind === 'trigger' &&
-        tn.events.some((e) => e.kind === 'value_change')
+        tn.events.some((e) => isDeviceSideTriggerEvent(e))
       )
     })
     if (hasValueTrigger) {
@@ -2399,7 +2407,7 @@ export function errorScopeForProblem(
           const t = graph.nodes[tid]
           return (
             t?.kind === 'trigger' &&
-            t.events.some((ev) => ev.kind === 'value_change')
+            t.events.some((ev) => isDeviceSideTriggerEvent(ev))
           )
         }),
       )

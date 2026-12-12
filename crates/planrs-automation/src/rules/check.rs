@@ -18,9 +18,9 @@ use crate::dsl::scope::{Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
 use crate::engine;
 use crate::model::{
-    Automation, ConditionExpr, ENTRY_FIELDS, Handle, Location, MAX_ACTION_DEPTH,
-    MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, Part, Rule, RuleAction, RuleFunction, Slot, Target,
-    Trigger,
+    Automation, COMMENT_WRITABLE_FIELDS, ConditionExpr, ENTRY_FIELDS, Handle, Location,
+    MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS, MAX_FUNCTIONS, Part, Rule, RuleAction, RuleFunction,
+    Slot, Target, Trigger,
 };
 
 use super::{action_documents, documents, env_of, targets, trigger};
@@ -462,6 +462,121 @@ impl Checking<'_> {
                                 let mut locs = list.list_locations(None).unwrap_or_default();
                                 locs.push(members_loc);
                                 (target_name, locs, list.ty(), false, true)
+                            } else if let Some(list) = self.automation.context.get(&target_name)
+                                && list.is_comments_in_page()
+                                && let Some(members_loc) = list.members_location()
+                            {
+                                // FR-AUTO-300 (DR-0102): Comments blocks support Append
+                                // (string body or `{ body, reply_to? }`) and refuse whole Set.
+                                if !append {
+                                    self.problems.push(owner.problem(
+                                        part,
+                                        format!(
+                                            "cannot replace {target_name} wholesale: use Add item (append) to post a comment or reply"
+                                        ),
+                                    ));
+                                    self.document(
+                                        (owner, part),
+                                        value,
+                                        (scope, item, &env),
+                                        None,
+                                        false,
+                                    );
+                                    continue;
+                                }
+                                let value_ty = self.document(
+                                    (owner, part),
+                                    value,
+                                    (scope, item, &env),
+                                    None,
+                                    false,
+                                );
+                                match &value_ty {
+                                    Type::String | Type::Any | Type::Dict => {}
+                                    Type::Record { fields } => {
+                                        if let Some(body_ty) = fields.get("body") {
+                                            if !matches!(body_ty, Type::String | Type::Any) {
+                                                self.problems.push(owner.problem(
+                                                    part,
+                                                    format!(
+                                                        "comment 'body' must be text, not {}",
+                                                        body_ty.name()
+                                                    ),
+                                                ));
+                                            }
+                                        } else {
+                                            self.problems.push(owner.problem(
+                                                part,
+                                                "a comment object needs a 'body' text field",
+                                            ));
+                                        }
+                                        if let Some(reply_ty) = fields.get("reply_to")
+                                            && !matches!(
+                                                reply_ty,
+                                                Type::String | Type::Nothing | Type::Any
+                                            )
+                                        {
+                                            self.problems.push(owner.problem(
+                                                part,
+                                                format!(
+                                                    "comment 'reply_to' must be text, not {}",
+                                                    reply_ty.name()
+                                                ),
+                                            ));
+                                        }
+                                        for key in fields.keys() {
+                                            if !matches!(key.as_str(), "body" | "reply_to") {
+                                                self.problems.push(owner.problem(
+                                                    part,
+                                                    format!(
+                                                        "a comment write has no field '{key}' (expected 'body' and optional 'reply_to')"
+                                                    ),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    other => {
+                                        self.problems.push(owner.problem(
+                                            part,
+                                            format!(
+                                                "posting to {target_name} needs text or {{ body, reply_to? }}, not {}",
+                                                other.name()
+                                            ),
+                                        ));
+                                    }
+                                }
+                                written.push(Written {
+                                    action: at,
+                                    location: members_loc,
+                                    sets: false,
+                                    resolved: true,
+                                    name: target_name,
+                                    origin_fn: owner.origin_fn(),
+                                });
+                                continue;
+                            } else if let Some(handle) = self.automation.context.get(&target_name)
+                                && handle.is_poll_field_in_page()
+                            {
+                                // FR-AUTO-303 (DR-0102): only `Poll › Closed` is writable
+                                // via `Set` (never `Append`); all other poll fields are read-only.
+                                if !handle.is_writable_poll_closed() {
+                                    self.problems.push(owner.problem(
+                                        part,
+                                        format!("{target_name} is read-only and cannot be written"),
+                                    ));
+                                    self.document(
+                                        (owner, part),
+                                        value,
+                                        (scope, item, &env),
+                                        None,
+                                        false,
+                                    );
+                                    continue;
+                                }
+                                let Some(slot) = self.automation.slot_at(&target_name) else {
+                                    continue;
+                                };
+                                (target_name, vec![slot.location()], slot.ty(), true, true)
                             } else {
                                 match self.target(target) {
                                     Ok((name, slot, resolved)) => {
@@ -515,6 +630,26 @@ impl Checking<'_> {
                                 ));
                                 continue;
                             }
+                            // FR-AUTO-300 (DR-0102): on a `comments` list, only `resolved`
+                            // is writable via `Set`; all other comment fields are read-only.
+                            if list.is_comments_in_page()
+                                && !COMMENT_WRITABLE_FIELDS.contains(&key.as_str())
+                            {
+                                self.problems.push(owner.problem(
+                                    part,
+                                    format!(
+                                        "{item_name}.{key} is read-only (only 'resolved' can be set on comments)"
+                                    ),
+                                ));
+                                self.document(
+                                    (owner, part),
+                                    value,
+                                    (scope, item, &env),
+                                    None,
+                                    false,
+                                );
+                                continue;
+                            }
                             let ty = match list.ty() {
                                 Type::List { item: Some(record) } => match *record {
                                     Type::Record { fields } => {
@@ -533,7 +668,10 @@ impl Checking<'_> {
                                 } if fields
                                     .get(&key)
                                     .is_some_and(|slot| {
-                                        !slot.typed && ENTRY_FIELDS.contains(&slot.name.trim())
+                                        !slot.typed
+                                            && (ENTRY_FIELDS.contains(&slot.name.trim())
+                                                || COMMENT_WRITABLE_FIELDS
+                                                    .contains(&slot.name.trim()))
                                     })
                             );
                             (format!("{item_name}.{key}"), locations, ty, is_entry, true)
@@ -1208,8 +1346,10 @@ pub(crate) fn check_rules(
         {
             let subject = if scope.schedule {
                 "a schedule"
-            } else {
+            } else if !scope.plugin_triggers.is_empty() {
                 "a plugin trigger"
+            } else {
+                "a poll deadline"
             };
             checking.problems.push(Problem::in_rule(
                 index,

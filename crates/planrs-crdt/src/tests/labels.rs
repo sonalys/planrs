@@ -242,6 +242,8 @@ fn an_automation_writes_plain_text_over_a_rich_label() {
         append_entry: false,
         replace_checklist: false,
         replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
     };
     assert_eq!(
         device
@@ -335,6 +337,8 @@ fn a_label_write_that_fails_part_way_is_discarded() {
             append_entry: false,
             replace_checklist: false,
             replace_table: false,
+            append_comment: false,
+            set_poll_closed: false,
         },
         planrs_automation::Write {
             document: None,
@@ -344,6 +348,8 @@ fn a_label_write_that_fails_part_way_is_discarded() {
             append_entry: false,
             replace_checklist: false,
             replace_table: false,
+            append_comment: false,
+            set_poll_closed: false,
         },
     ];
     PANIC_WHILE_WRITING_LABEL.with(|panic| panic.set(true));
@@ -500,6 +506,8 @@ fn a_label_without_an_id_or_a_doc() {
         append_entry: false,
         replace_checklist: false,
         replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
     };
     assert_eq!(
         device.write_automation_properties(&[write], 0).unwrap(),

@@ -144,6 +144,7 @@ impl CrdtDocument {
         self.mentions_changed.store(false, Ordering::Relaxed);
         self.commenters_changed.store(false, Ordering::Relaxed);
         self.automations_changed.store(false, Ordering::Relaxed);
+        self.page_blocks_changed.store(false, Ordering::Relaxed);
         self.traces_changed.store(false, Ordering::Relaxed);
         let recorder = UpdateRecorder::default();
         recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
@@ -271,6 +272,13 @@ impl CrdtDocument {
         self.automations_changed.swap(false, Ordering::Relaxed)
     }
 
+    /// Whether `map:blocks` changed since this was last asked (`DR-0102`,
+    /// `FR-AUTO-306`).
+    #[cfg(feature = "server")]
+    pub fn take_page_blocks_changed(&self) -> bool {
+        self.page_blocks_changed.swap(false, Ordering::Relaxed)
+    }
+
     /// Whether anything below the `properties` root changed since this was
     /// last asked, a value nested in a property included, or the names
     /// root (DR-0068 (l)).
@@ -379,6 +387,7 @@ impl CrdtDocument {
         self.mentions_changed.store(false, Ordering::Relaxed);
         self.commenters_changed.store(false, Ordering::Relaxed);
         self.automations_changed.store(false, Ordering::Relaxed);
+        self.page_blocks_changed.store(false, Ordering::Relaxed);
         self.traces_changed.store(false, Ordering::Relaxed);
         self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
@@ -536,6 +545,7 @@ impl CrdtDocument {
         let entries_view = self.entries_view.take();
         let page = self.page.take();
         let automation_page = self.automation_page.take();
+        let automation_actor = self.automation_actor.take();
         let automation_labels = std::mem::take(&mut self.automation_labels);
         let property_view = self.property_view.take();
         let label_view = self.label_view.take();
@@ -549,6 +559,7 @@ impl CrdtDocument {
         self.entries_view = entries_view;
         self.page = page;
         self.automation_page = automation_page;
+        self.automation_actor = automation_actor;
         self.automation_labels = automation_labels;
         self.property_view = property_view;
         self.label_view = label_view;

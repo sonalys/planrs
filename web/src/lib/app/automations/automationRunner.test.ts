@@ -7,8 +7,10 @@ import {
   parseSnapshot,
   propertiesById,
   readAutomationTraces,
+  readBlocksInside,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
+import { authState } from '@/lib/app/core/auth.svelte'
 import type { Automation, AutomationHandle } from '@/lib/models/automations/automations'
 import {
   type DocumentId,
@@ -1616,5 +1618,283 @@ describe('table block automations in-write and on the device (FR-AUTO-223–227)
     expect(elsewhere.sent.filter((id) => id === pageId)).toHaveLength(0)
     expect(readAutomationTraces(page).a_nav.traces).toHaveLength(2)
     expect(readAutomationTraces(page).a_nav.last_status).toBe('skipped')
+  })
+
+  // FR-AUTO-300, FR-AUTO-304, FR-AUTO-305: device runner handles cross-page
+  // poll-closure automations, synthesizes poll snapshots from `LocalChanges.blocks`,
+  // and posts comments via `append_comment` attributed to the signed-in actor.
+  it('runs a cross-page poll-closure automation on the device and posts a comment', async () => {
+    const pageId = newDocumentId()
+    const remoteId = newDocumentId()
+    const commentsId = newSectionId()
+    const pollId = newSectionId()
+    const actorId = '99999999-9999-4999-8999-999999999999'
+
+    const remote = new WasmCrdtDocument()
+    declarePage(remote, remoteId)
+    writePageProperty(remote, remoteId, 'Tag', { type: 'string', value: 'Q4' })
+    remote.takeLocalChanges()
+    elsewhere.documents.set(remoteId, remote)
+    const remoteTagId = propertyId(remote, 'Tag')
+
+    const page = new WasmCrdtDocument()
+    declarePage(page, pageId)
+    page.setPageId(pageId)
+    page.setActorId(actorId)
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: commentsId, type: 'comments', comments: { title: 'Summary' } },
+        {
+          id: pollId,
+          type: 'poll',
+          poll: { question: 'Go live?', multiple: false, closed: false },
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    const prevSession = authState.session
+    authState.session = {
+      user_id: actorId as import('@/lib/models/ids').UserId,
+      username: 'alice',
+      groups: [],
+    }
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    pageDocumentState.socket = { sendUpdate: vi.fn() } as unknown as DocumentSocket
+    refreshSnapshot()
+    pageSectionsState.pageSections = [
+      { id: commentsId, type: 'comments', comments: { title: 'Summary' } },
+      {
+        id: pollId,
+        type: 'poll',
+        poll: { question: 'Go live?', multiple: false, closed: false },
+      },
+    ] as PageSectionEntry[]
+
+    try {
+      const rule = {
+        name: 'Post poll closed comment',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${pageId}" block="${pollId}"/>.closed</expression>`,
+            if: [],
+            // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+            then: [
+              {
+                kind: 'append',
+                target: { value: { doc: pageId, block: commentsId } },
+                value: `<expression v="1"><template>Closed for <value doc="${remoteId}" property="${remoteTagId}"/></template></expression>`,
+              },
+            ],
+          },
+        ],
+      }
+      page.setAutomation('a_poll_comment', JSON.stringify(rule))
+      page.takeAutomationRuns()
+      page.takeLocalChanges()
+
+      page.setPageBlocks(
+        JSON.stringify([
+          { id: commentsId, type: 'comments', comments: { title: 'Summary' } },
+          {
+            id: pollId,
+            type: 'poll',
+            poll: { question: 'Go live?', multiple: false, closed: true },
+          },
+        ]),
+      )
+      await reportPage(page)
+
+      const posted = readBlocksInside(page, commentsId).filter(
+        (b) => b.type === 'comment',
+      )
+      expect(posted).toHaveLength(1)
+      expect(posted[0]?.author).toBe(actorId)
+      expect(String(posted[0]?.body ?? '')).toContain('Closed for Q4')
+      expect(told.errors).toEqual([])
+    } finally {
+      authState.session = prevSession
+    }
+  })
+
+  // FR-AUTO-303, FR-AUTO-306: editing a referenced cross-page deadline
+  // property propagates old and new UTC deadlines to open-page `#Poll ›
+  // Deadline` watchers on the device runner.
+  it('propagates cross-page referenced deadline changes to #Poll › Deadline watchers', async () => {
+    const pageId = newDocumentId()
+    const sourceId = newDocumentId()
+    const pollId = newSectionId()
+
+    const source = new WasmCrdtDocument()
+    declarePage(source, sourceId)
+    writePageProperty(source, sourceId, 'Launch', {
+      type: 'date',
+      value: '2030-07-10',
+    })
+    source.takeLocalChanges()
+    elsewhere.documents.set(sourceId, source)
+
+    const page = new WasmCrdtDocument()
+    declarePage(page, pageId)
+    page.setPageId(pageId)
+    writePageProperty(page, pageId, 'Audit', { type: 'string', value: '' })
+    const auditId = propertyId(page, 'Audit')
+    page.setPageBlocks(
+      JSON.stringify([
+        {
+          id: pollId,
+          type: 'poll',
+          poll: {
+            question: 'Ship date?',
+            multiple: false,
+            closed: false,
+            deadlineRef: { $ref: sourceId, property: 'Launch' },
+          },
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    pageDocumentState.socket = { sendUpdate: vi.fn() } as unknown as DocumentSocket
+    refreshSnapshot()
+    pageSectionsState.pageSections = [
+      {
+        id: pollId,
+        type: 'poll',
+        poll: {
+          question: 'Ship date?',
+          multiple: false,
+          closed: false,
+          deadlineRef: { $ref: sourceId, property: 'Launch' },
+        },
+      },
+    ] as unknown as PageSectionEntry[]
+
+    const dlChip = `<value doc="${pageId}" block="${pollId}" field="deadline"/>`
+    const dlOldChip = `<value doc="${pageId}" block="${pollId}" field="deadline" of="old"/>`
+    const rule = {
+      name: 'Track Linked Poll Deadline',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1">${dlChip}.changed</expression>`,
+          if: [],
+          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+          then: [
+            {
+              kind: 'set',
+              target: { value: { doc: pageId, property: auditId } },
+              value: `<expression v="1">${dlOldChip} + "-&gt;" + ${dlChip}</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+    page.setAutomation('a_track_ref_dl', JSON.stringify(rule))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    // Edit the referenced property on `sourceId` and report its local changes.
+    writePageProperty(source, sourceId, 'Launch', {
+      type: 'date',
+      value: '2030-07-15',
+    })
+    reportLocalChanges(sourceId, source.takeLocalChanges())
+    await automationRunsSettled()
+
+    expect(told.errors).toEqual([])
+    expect(property(page, 'Audit')).toEqual({
+      type: 'string',
+      value: '2030-07-11T00:00:00.000Z->2030-07-16T00:00:00.000Z',
+    })
+
+    // Space-separated offset datetime (`2030-08-01 12:00+02:00` -> `10:00Z`) resolves cleanly
+    // while invalid calendar dates (`2026-02-30T10:00:00Z`) and non-ISO strings (`March 1, 2026`)
+    // resolve to null (`capture-location-agnostic-data`, `FR-AUTO-306`).
+    writePageProperty(source, sourceId, 'Launch', {
+      type: 'string',
+      value: '2030-08-01 12:00+02:00',
+    })
+    reportLocalChanges(sourceId, source.takeLocalChanges())
+    await automationRunsSettled()
+    expect(property(page, 'Audit')).toEqual({
+      type: 'string',
+      value: '2030-07-16T00:00:00.000Z->2030-08-01T10:00:00.000Z',
+    })
+
+    writePageProperty(source, sourceId, 'Launch', {
+      type: 'string',
+      value: '2026-02-30T10:00:00Z',
+    })
+    reportLocalChanges(sourceId, source.takeLocalChanges())
+    await automationRunsSettled()
+    // Invalid calendar date must clear deadline to empty/null, never roll over to March 2!
+    expect(JSON.stringify(property(page, 'Audit'))).not.toContain('2026-03-02')
+
+    // Invalid `deadlineRef` (`$ref: "not-a-uuid"`) falls back to static `deadline` matching Rust.
+    const fallbackPollId = newSectionId()
+    page.setPageBlocks(
+      JSON.stringify([
+        {
+          id: fallbackPollId,
+          type: 'poll',
+          poll: {
+            question: 'Fallback?',
+            multiple: false,
+            closed: false,
+            deadline: '2030-09-01',
+            deadlineRef: { $ref: 'not-a-uuid', property: 'Launch' },
+          },
+        },
+      ]),
+    )
+    page.takeLocalChanges()
+    const fbChip = `<value doc="${pageId}" block="${fallbackPollId}" field="deadline"/>`
+    const fbRule = {
+      name: 'Fallback Deadline Read',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${pageId}" block="${fallbackPollId}"/>.closed</expression>`,
+          if: [],
+          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+          then: [
+            {
+              kind: 'set',
+              target: { value: { doc: pageId, property: auditId } },
+              value: `<expression v="1">${fbChip}</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+    page.setAutomation('a_fb_dl', JSON.stringify(fbRule))
+    page.takeLocalChanges()
+    page.setPageBlocks(
+      JSON.stringify([
+        {
+          id: fallbackPollId,
+          type: 'poll',
+          poll: {
+            question: 'Fallback?',
+            multiple: false,
+            closed: true,
+            deadline: '2030-09-01',
+            deadlineRef: { $ref: 'not-a-uuid', property: 'Launch' },
+          },
+        },
+      ]),
+    )
+    await reportPage(page)
+    expect(property(page, 'Audit')).toEqual({
+      type: 'string',
+      value: '2030-09-02T00:00:00.000Z',
+    })
   })
 })

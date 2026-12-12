@@ -543,4 +543,47 @@ describe('FlowTracePanel', () => {
     await fireEvent.click(rows[3])
     expect(onselectstep).toHaveBeenCalledWith(trace.steps[3])
   })
+
+  // FR-AUTO-306: server-executed poll deadline runs display `Poll deadline` in the trace list and summary.
+  it('labels poll_deadline runs as Poll deadline in recent runs and header summary', () => {
+    const trace: AutomationTrace = {
+      v: 1,
+      run_id: 'run-poll-deadline',
+      automation_id: 'auto-poll',
+      origin: 'server',
+      trigger_kind: 'poll_deadline',
+      status: 'ran',
+      started_at: 1_765_382_400_000,
+      duration_us: 42,
+      steps: [
+        {
+          index: 0,
+          node_id: 'n1',
+          kind: 'trigger',
+          label: 'Poll deadline',
+          status: 'ok',
+          started_offset_us: 0,
+          duration_us: 10,
+        },
+      ],
+    }
+
+    render(FlowTracePanel, {
+      id: 'runs-poll-deadline',
+      traces: [trace],
+      selectedRunId: trace.run_id,
+      selectedStepIndex: 0,
+      overlay: emptyOverlay(),
+      graphNodeIds: new Set(['n1']),
+      now: 1_765_382_520_000,
+      onselectrun: vi.fn(),
+      onselectstep: vi.fn(),
+    })
+
+    const runRow = within(
+      screen.getByRole('listbox', { name: 'Recent runs' }),
+    ).getByRole('option')
+    expect(runRow).toHaveTextContent('Poll deadline')
+    expect(runRow).toHaveTextContent('Server')
+  })
 })

@@ -26,6 +26,7 @@ import {
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
+  isBlockTriggerEvent,
   isItemTarget,
   isLoopContainerNode,
   loopContainerItemName,
@@ -1192,10 +1193,11 @@ export function hydrateFlowGraph(
 
     const pluginTriggerNodeId = triggerIds.find((tid) => {
       const tn = nodes[tid]
-      return (
-        tn?.kind === 'trigger' &&
-        tn.events.length === 1 &&
-        tn.events[0].kind === 'plugin_trigger'
+      if (tn?.kind !== 'trigger' || tn.events.length === 0) return false
+      return tn.events.some(
+        (ev) =>
+          ev.kind === 'plugin_trigger' ||
+          (ev.kind === 'value_change' && isBlockTriggerEvent(ev.event)),
       )
     })
 

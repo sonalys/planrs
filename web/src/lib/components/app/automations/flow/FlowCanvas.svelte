@@ -1903,7 +1903,7 @@
           <FlowNodeCard
             id={node.id}
             category={cardCategory(graph, node, values)}
-            variant={cardVariant(node, values)}
+            variant={cardVariant(node, values, graph.mode)}
             anchor={nodeAnchor}
             isMapList={isMapNode}
             mapSummary={cardMapSummary(graph, values, node)}

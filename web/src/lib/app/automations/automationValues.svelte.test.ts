@@ -430,4 +430,135 @@ describe('the page values an automation may use', () => {
       'Checklist: Checklist 1',
     ])
   })
+
+  // FR-AUTO-300, FR-AUTO-303: comments and poll blocks on the page are offered
+  // with their exact handles, field sub-variables, and `<value>` attributes.
+  it('offers comments blocks and poll blocks with field sub-variables', () => {
+    const commentsId = newSectionId()
+    const commentId = newSectionId()
+    const deletedCommentId = newSectionId()
+    const pollId = newSectionId()
+    const optA = newSectionId()
+    const optB = newSectionId()
+    const voterA = '11111111-1111-4111-8111-111111111111'
+    openPage(
+      [
+        {
+          id: commentsId,
+          type: 'comments',
+          comments: { title: 'Design Discussion' },
+        },
+        {
+          id: pollId,
+          type: 'poll',
+          poll: {
+            question: 'Lunch spot?',
+            multiple: false,
+            closed: false,
+            deadline: '2026-12-20',
+          },
+        },
+      ],
+      {
+        [commentsId]: [
+          { id: commentId, type: 'comment', parent: commentsId, body: 'Looks good' },
+          {
+            id: deletedCommentId,
+            type: 'comment',
+            parent: commentsId,
+            body: 'Removed',
+            deleted: true,
+          },
+        ],
+        [pollId]: [
+          {
+            id: optA,
+            type: 'poll_option',
+            parent: pollId,
+            label: 'Ramen',
+            [`vote:${voterA}`]: true,
+          },
+          { id: optB, type: 'poll_option', parent: pollId, label: 'Tacos' },
+        ],
+      },
+    )
+
+    const variables = pageVariables()
+    const commentsNode = nodesAt(variables, []).find(
+      (node) => node.label === 'Comments: Design Discussion',
+    )
+    expect(commentsNode?.variable?.handle).toMatchObject({
+      kind: 'list',
+      block: commentsId,
+      in_page: true,
+      source: { kind: 'comments', label: 'Design Discussion', block: commentsId },
+    })
+    expect(commentsNode?.variable?.place).toEqual({ block: commentsId })
+    if (commentsNode?.variable?.handle.kind !== 'list') {
+      throw new Error('expected comments list handle')
+    }
+    expect(Object.keys(commentsNode.variable.handle.fields)).toEqual(
+      expect.arrayContaining([
+        'id',
+        'author',
+        'body',
+        'resolved',
+        'reply_to',
+        'likes',
+        'dislikes',
+        'like_count',
+        'dislike_count',
+        'reactions',
+        'reaction_count',
+      ]),
+    )
+    // Soft-deleted comments are excluded from listMembers.
+    expect(listMembers(commentsNode.variable.handle)).toHaveLength(1)
+
+    const pollNode = nodesAt(variables, []).find(
+      (node) => node.label === 'Poll: Lunch spot?',
+    )
+    expect(pollNode?.variable?.handle).toMatchObject({
+      kind: 'object',
+      source: { kind: 'poll', label: 'Lunch spot?', block: pollId },
+    })
+    expect(pollNode?.variable?.place).toEqual({ block: pollId })
+
+    const pollChildren = nodesAt(variables, ['Poll: Lunch spot?'])
+    expect(pollChildren.map((node) => node.label)).toEqual([
+      'Closed',
+      'Question',
+      'Deadline',
+      'Total votes',
+      'Voter count',
+      'Voters',
+      'Options',
+      'Multiple choice',
+    ])
+    const closedChild = pollChildren[0]?.variable
+    expect(closedChild?.place).toEqual({ block: pollId, field: 'closed' })
+    expect(closedChild?.handle).toMatchObject({
+      kind: 'property',
+      name: 'closed',
+      block: pollId,
+      type: 'boolean',
+      source: { kind: 'poll_field', label: 'Lunch spot? › Closed', block: pollId },
+    })
+
+    const expr = pageExpressionValues()
+    expect(
+      expr.values.find((v) => v.attrs.block === commentsId && !v.attrs.field),
+    ).toMatchObject({
+      node: 'value',
+      type: 'comments',
+      attrs: { block: commentsId },
+    })
+    expect(
+      expr.values.find((v) => v.attrs.block === pollId && v.attrs.field === 'closed'),
+    ).toMatchObject({
+      node: 'value',
+      type: 'boolean',
+      attrs: { block: pollId, field: 'closed' },
+    })
+  })
 })

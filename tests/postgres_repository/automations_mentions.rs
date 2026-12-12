@@ -1084,3 +1084,450 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
     })
     .await;
 }
+
+// FR-AUTO-306: PostgreSQL projection of `#Poll.deadline` into
+// `document_automation_poll_deadlines`, atomic single-claim via
+// `claim_due_poll_deadlines`, cross-page `deadlineRef` refresh on property
+// update / trash / restore, and clone/batch persistence.
+#[tokio::test]
+async fn postgres_poll_deadline_projection_claim_and_cross_page_refresh() {
+    const POLL: &str = "22222222-2222-4222-8222-222222222299";
+    with_database(|database| async move {
+        let ann = UserId::new();
+        let source_id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let source_page = source_id.to_string();
+        let mut src_doc = CrdtDocument::restore(&database.state(source_id).await, &[]).unwrap();
+        src_doc.declare_page(&source_page).unwrap();
+        let src_before = src_doc.state_vector();
+        let cutoff_prop_id = src_doc
+            .create_property(
+                &source_page,
+                "cutoff",
+                &json!({ "type": "date", "value": "2030-07-10" }),
+                1,
+            )
+            .unwrap();
+        database
+            .repository
+            .append_update(source_id, ann, &src_doc.encode_state_since(&src_before))
+            .await
+            .unwrap()
+            .unwrap();
+        let poll_doc_id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let page = poll_doc_id.to_string();
+
+        let mut doc = CrdtDocument::restore(&database.state(poll_doc_id).await, &[]).unwrap();
+        doc.declare_page(&page).unwrap();
+        doc.set_page_id(&page);
+        let before = doc.state_vector();
+        let prop_id = doc
+            .create_property(&page, "Log", &json!({ "type": "string", "value": "" }), 1)
+            .unwrap();
+        doc.add_block(
+            &json!({
+                "id": POLL,
+                "type": "poll",
+                "poll": {
+                    "question": "Release?",
+                    "deadlineRef": { "$ref": source_id.to_string(), "property": "cutoff" }
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let poll_chip = format!(r#"<value block="{POLL}" doc="{page}"/>"#);
+        doc.set_automation(
+            "dl_pg",
+            &json!({
+                "name": "PG Deadline",
+                "enabled": true,
+                "rules": [{
+                    "on": format!(r#"<expression v="1">{poll_chip}.deadline</expression>"#),
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": page, "property": prop_id } },
+                        "value": r#"<expression v="1">trigger.deadline</expression>"#
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+        let update = doc.encode_state_since(&before);
+        database
+            .repository
+            .append_update(poll_doc_id, ann, &update)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Projected into `document_automation_poll_deadlines` with 2030-07-11T00:00:00Z.
+        let list = database
+            .repository
+            .list_document_automations(poll_doc_id)
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].poll_deadlines.len(), 1);
+        assert_eq!(
+            list[0].poll_deadlines[0].deadline_at.to_rfc3339(),
+            "2030-07-11T00:00:00+00:00"
+        );
+        assert_eq!(
+            list[0].poll_deadlines[0].source_document_id,
+            Some(source_id)
+        );
+
+        // Updating source property updates projected deadline.
+        database
+            .repository
+            .update_document_properties(
+                source_id,
+                &json!({ "cutoff": { "type": "date", "value": "2030-07-15" } }),
+            )
+            .await
+            .unwrap();
+        let list2 = database
+            .repository
+            .list_document_automations(poll_doc_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            list2[0].poll_deadlines[0].deadline_at.to_rfc3339(),
+            "2030-07-16T00:00:00+00:00"
+        );
+
+        // Trashing source clears projection; restoring re-arms it.
+        database
+            .repository
+            .delete_document_returning_ids(source_id, ann)
+            .await
+            .unwrap();
+        assert!(
+            database
+                .repository
+                .list_document_automations(poll_doc_id)
+                .await
+                .unwrap()[0]
+                .poll_deadlines
+                .is_empty()
+        );
+        database
+            .repository
+            .restore_document_returning_ids(source_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            database
+                .repository
+                .list_document_automations(poll_doc_id)
+                .await
+                .unwrap()[0]
+                .poll_deadlines
+                .len(),
+            1
+        );
+
+        // Clone preserves poll deadline projection.
+        let clone_id = DocumentId::new();
+        database
+            .repository
+            .clone_document_with_id(poll_doc_id, clone_id, &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            database
+                .repository
+                .list_document_automations(clone_id)
+                .await
+                .unwrap()[0]
+                .poll_deadlines
+                .len(),
+            1
+        );
+
+        // Claiming at due time returns each once and marks `fired_deadline_at`.
+        let due_at = chrono::DateTime::parse_from_rfc3339("2030-07-16T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let claimed = database
+            .repository
+            .claim_due_poll_deadlines(due_at, 10)
+            .await
+            .unwrap();
+        assert_eq!(claimed.len(), 2);
+        let second = database
+            .repository
+            .claim_due_poll_deadlines(due_at, 10)
+            .await
+            .unwrap();
+        assert!(
+            second.is_empty(),
+            "claimed poll deadlines must not double-fire"
+        );
+
+        // Moving an already-fired deadline to another past date must NOT re-claim.
+        database
+            .repository
+            .update_document_properties(
+                source_id,
+                &json!({ "cutoff": { "type": "date", "value": "2020-01-01" } }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            database
+                .repository
+                .claim_due_poll_deadlines(Utc::now(), 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "moving an already-fired deadline to another past date must not re-fire"
+        );
+
+        // Extending to a future date re-arms; shortening an armed unfired deadline to <= now fires once.
+        database
+            .repository
+            .update_document_properties(
+                source_id,
+                &json!({ "cutoff": { "type": "date", "value": "2031-05-01" } }),
+            )
+            .await
+            .unwrap();
+        database
+            .repository
+            .update_document_properties(
+                source_id,
+                &json!({ "cutoff": { "type": "date", "value": "2020-02-01" } }),
+            )
+            .await
+            .unwrap();
+        let shortened = database
+            .repository
+            .claim_due_poll_deadlines(Utc::now(), 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            shortened.len(),
+            2,
+            "shortening an armed unfired cross-page deadline to <= now must claim both poll docs"
+        );
+
+        // Batch creation of a pre-referenced source document propagates to existing poll deadlines.
+        let batch_poll = "22222222-2222-4222-8222-222222222299";
+        let batch_src_id = DocumentId::new();
+        let poll_doc_2 = database.seed(ann, json!({ "content_type": "page" })).await;
+        let page2 = poll_doc_2.to_string();
+        let state2 = database.state(poll_doc_2).await;
+        let mut doc2 = CrdtDocument::restore(&state2, &[]).unwrap();
+        doc2.declare_page(&page2).unwrap();
+        let before2 = doc2.state_vector();
+        let prop2 = doc2
+            .create_property(&page2, "Out", &json!({ "type": "string", "value": "" }), 1)
+            .unwrap();
+        doc2.add_block(
+            &json!({
+                "id": batch_poll,
+                "type": "poll",
+                "poll": {
+                    "question": "Batch source?",
+                    "deadlineRef": { "$ref": batch_src_id.to_string(), "property": "launch" }
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let chip2 = format!(r#"<value block="{batch_poll}" doc="{page2}"/>"#);
+        doc2.set_automation(
+            "dl_batch",
+            &json!({
+                "name": "Batch Source Deadline",
+                "enabled": true,
+                "rules": [{
+                    "on": format!(r#"<expression v="1">{chip2}.deadline</expression>"#),
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": page2, "property": prop2 } },
+                        "value": r#"<expression v="1">trigger.deadline</expression>"#
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+        database
+            .repository
+            .append_update(poll_doc_2, ann, &doc2.encode_state_since(&before2))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            database
+                .repository
+                .list_document_automations(poll_doc_2)
+                .await
+                .unwrap()[0]
+                .poll_deadlines
+                .is_empty()
+        );
+        database
+            .repository
+            .apply_document_batch(
+                ann,
+                &[DocumentBatchEntry {
+                    id: batch_src_id,
+                    source: None,
+                    properties: json!({
+                        "content_type": "page",
+                        "launch": { "type": "date", "value": "2033-04-10" }
+                    }),
+                    update: None,
+                    relations: Vec::new(),
+                }],
+            )
+            .await
+            .unwrap();
+        let after_batch = database
+            .repository
+            .list_document_automations(poll_doc_2)
+            .await
+            .unwrap();
+        assert_eq!(after_batch[0].poll_deadlines.len(), 1);
+        assert_eq!(
+            after_batch[0].poll_deadlines[0].deadline_at.to_rfc3339(),
+            "2033-04-11T00:00:00+00:00"
+        );
+
+        // CRDT `append_update` property rename/removal on referenced source document
+        // propagates immediately into `document_automation_poll_deadlines` (`FR-AUTO-306`).
+        let mut src_doc_2 = CrdtDocument::restore(&database.state(source_id).await, &[]).unwrap();
+        let src_sv_2 = src_doc_2.state_vector();
+        src_doc_2
+            .set_property_value(
+                &cutoff_prop_id,
+                &json!({ "type": "date", "value": "2034-01-10" }),
+            )
+            .unwrap();
+        database
+            .repository
+            .append_update(source_id, ann, &src_doc_2.encode_state_since(&src_sv_2))
+            .await
+            .unwrap()
+            .unwrap();
+        let after_crdt_edit = database
+            .repository
+            .list_document_automations(poll_doc_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            after_crdt_edit[0].poll_deadlines[0]
+                .deadline_at
+                .to_rfc3339(),
+            "2034-01-11T00:00:00+00:00"
+        );
+        let src_sv_3 = src_doc_2.state_vector();
+        src_doc_2.remove_property_by_id(&cutoff_prop_id).unwrap();
+        database
+            .repository
+            .append_update(source_id, ann, &src_doc_2.encode_state_since(&src_sv_3))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            database
+                .repository
+                .list_document_automations(poll_doc_id)
+                .await
+                .unwrap()[0]
+                .poll_deadlines
+                .is_empty()
+        );
+
+        // Trashing and restoring a poll's own document suppresses retroactive firing of
+        // past unfired static deadlines (`FR-AUTO-066`, `FR-AUTO-306`).
+        let static_doc_id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let static_page = static_doc_id.to_string();
+        let static_poll = "22222222-2222-4222-8222-222222222297";
+        let mut sdoc = CrdtDocument::restore(&database.state(static_doc_id).await, &[]).unwrap();
+        sdoc.declare_page(&static_page).unwrap();
+        sdoc.set_page_id(&static_page);
+        let s_sv1 = sdoc.state_vector();
+        let s_prop = sdoc
+            .create_property(
+                &static_page,
+                "Out",
+                &json!({ "type": "string", "value": "" }),
+                1,
+            )
+            .unwrap();
+        sdoc.add_block(
+            &json!({
+                "id": static_poll,
+                "type": "poll",
+                "poll": { "question": "Own trash?", "deadline": "2034-05-01T00:00:00Z" }
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let schip = format!(r#"<value block="{static_poll}" doc="{static_page}"/>"#);
+        sdoc.set_automation(
+            "dl_static_restore",
+            &json!({
+                "name": "Static Restore",
+                "enabled": true,
+                "rules": [{
+                    "on": format!(r#"<expression v="1">{schip}.deadline</expression>"#),
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": static_page, "property": s_prop } },
+                        "value": r#"<expression v="1">trigger.deadline</expression>"#
+                    }]
+                }]
+            }),
+        )
+        .unwrap();
+        database
+            .repository
+            .append_update(static_doc_id, ann, &sdoc.encode_state_since(&s_sv1))
+            .await
+            .unwrap()
+            .unwrap();
+        // Shorten armed deadline to past without ticking, then trash + restore the poll's own document:
+        let s_sv2 = sdoc.state_vector();
+        sdoc.patch_block(
+            static_poll,
+            &json!({ "poll": { "deadline": "2020-03-01T00:00:00Z" } }),
+        )
+        .unwrap();
+        database
+            .repository
+            .append_update(static_doc_id, ann, &sdoc.encode_state_since(&s_sv2))
+            .await
+            .unwrap()
+            .unwrap();
+        database
+            .repository
+            .delete_document_returning_ids(static_doc_id, ann)
+            .await
+            .unwrap();
+        database
+            .repository
+            .restore_document_returning_ids(static_doc_id)
+            .await
+            .unwrap();
+        let claimed_after_restore = database
+            .repository
+            .claim_due_poll_deadlines(Utc::now(), 10)
+            .await
+            .unwrap();
+        assert!(
+            claimed_after_restore
+                .iter()
+                .all(|c| c.due.document_id != static_doc_id),
+            "restored document's past deadline must not fire retroactively"
+        );
+    })
+    .await;
+}

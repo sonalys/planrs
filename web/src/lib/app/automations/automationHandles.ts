@@ -14,6 +14,7 @@ import {
 } from '@/lib/models/automations/automations'
 import type { DocumentId } from '@/lib/models/ids'
 import { canReadReference } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
 import { pageExpressionValues } from './automationValues'
 import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
 
@@ -63,6 +64,27 @@ function named(
         }
         continue
       }
+      const isComments =
+        handle.source?.kind === 'comments' ||
+        found?.type === 'comments' ||
+        (handle.source?.kind !== 'checklist' &&
+          found?.type !== 'checklist' &&
+          crdt !== null &&
+          readBlock(crdt, block)?.type === 'comments')
+      if (isComments) {
+        const label =
+          found?.name ?? (handle.source?.label?.trim() || 'Comments')
+        result[name] = {
+          ...handle,
+          source: {
+            kind: 'comments',
+            label,
+            block,
+            ...(handle.source?.fields ? { fields: handle.source.fields } : {}),
+          },
+        }
+        continue
+      }
       const label = found?.name ?? handle.source?.label
       result[name] = label
         ? {
@@ -75,6 +97,50 @@ function named(
             },
           }
         : handle
+      continue
+    }
+    if (handle.kind === 'object' && handle.source?.kind === 'poll') {
+      const pollBlock =
+        handle.source.block ?? Object.values(handle.fields)[0]?.block
+      const pollVar = pollBlock
+        ? variables.find(
+            (entry) =>
+              entry.place?.block === pollBlock &&
+              !entry.place?.field &&
+              !entry.place?.row &&
+              !entry.place?.entry,
+          )
+        : undefined
+      result[name] = {
+        ...handle,
+        source: {
+          ...handle.source,
+          label: pollVar?.label || handle.source.label || 'Poll',
+        },
+      }
+      continue
+    }
+    if (
+      handle.kind === 'property' &&
+      handle.block &&
+      handle.source?.kind === 'poll_field'
+    ) {
+      const pollFieldVar = variables.find(
+        (entry) =>
+          entry.place?.block === handle.block &&
+          entry.place?.field === handle.name,
+      )
+      result[name] = {
+        ...handle,
+        source: {
+          kind: 'poll_field',
+          label:
+            pollFieldVar?.label ||
+            handle.source.label?.trim() ||
+            handle.name,
+          block: handle.block,
+        },
+      }
       continue
     }
     if (handle.kind === 'object' && handle.source?.kind === 'row') {
@@ -527,5 +593,8 @@ export function tellAutomationValues(
     Object.assign(labels, automationValuesFor(automation, page).labels)
   }
   crdt.setPageId(page)
+  crdt.setActorId?.(
+    authState.session?.user_id ?? authState.currentUserSummary?.id ?? null,
+  )
   crdt.setAutomationLabels(JSON.stringify(labels))
 }

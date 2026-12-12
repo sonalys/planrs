@@ -171,6 +171,223 @@ impl ValueType {
 /// cleared by `()`, and may be appended to when list-typed (`FR-AUTO-224`).
 pub const ENTRY_FIELDS: [&str; 3] = ["checked", "label", "indent"];
 
+/// Maximum plain-text character length of a comment body (`FR-COMMENT-008`, `FR-AUTO-300`).
+pub const MAX_COMMENT_BODY_CHARS: usize = 4_000;
+
+/// Synthesized and stored bare fields of a `comment` block inside a `comments`
+/// block (`DR-0102`, `FR-AUTO-300`). `_comment_id` backs the DSL `id` field so
+/// `BLOCK_KEYS` stays reserved for real CRDT fields.
+pub const COMMENT_SLOT_FIELDS: [&str; 13] = [
+    "_comment_id",
+    "author",
+    "body",
+    "created_at",
+    "edited_at",
+    "resolved",
+    "reply_to",
+    "likes",
+    "dislikes",
+    "like_count",
+    "dislike_count",
+    "reactions",
+    "reaction_count",
+];
+
+/// Comment fields writable by automations (`For each` `Set`, `FR-AUTO-300`).
+pub const COMMENT_WRITABLE_FIELDS: [&str; 1] = ["resolved"];
+
+/// Bare fields exposed on a `poll` block (`DR-0102`, `FR-AUTO-303`).
+pub const POLL_SLOT_FIELDS: [&str; 8] = [
+    "question",
+    "multiple",
+    "deadline",
+    "closed",
+    "total_votes",
+    "voter_count",
+    "voters",
+    "options",
+];
+
+/// Poll fields writable by automations (`Set`, `FR-AUTO-303`).
+pub const POLL_WRITABLE_FIELDS: [&str; 1] = ["closed"];
+
+/// Domain event kinds on own-page `comments` and `poll` blocks (`DR-0102`,
+/// `FR-AUTO-301`, `FR-AUTO-302`, `FR-AUTO-304`, `FR-AUTO-305`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockEventKind {
+    CommentAdded,
+    ReplyAdded,
+    ReactionAdded,
+    ReactionRemoved,
+    LikeAdded,
+    LikeRemoved,
+    DislikeAdded,
+    DislikeRemoved,
+    VoteAdded,
+    VoteRemoved,
+    Closed,
+}
+
+impl BlockEventKind {
+    /// Canonical event suffix used in rule headers (`#Comments.comment_added`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CommentAdded => "comment_added",
+            Self::ReplyAdded => "reply_added",
+            Self::ReactionAdded => "reaction_added",
+            Self::ReactionRemoved => "reaction_removed",
+            Self::LikeAdded => "like_added",
+            Self::LikeRemoved => "like_removed",
+            Self::DislikeAdded => "dislike_added",
+            Self::DislikeRemoved => "dislike_removed",
+            Self::VoteAdded => "vote_added",
+            Self::VoteRemoved => "vote_removed",
+            Self::Closed => "closed",
+        }
+    }
+
+    /// Parses a header event suffix into a [`Self`].
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "comment_added" => Some(Self::CommentAdded),
+            "reply_added" => Some(Self::ReplyAdded),
+            "reaction_added" => Some(Self::ReactionAdded),
+            "reaction_removed" => Some(Self::ReactionRemoved),
+            "like_added" => Some(Self::LikeAdded),
+            "like_removed" => Some(Self::LikeRemoved),
+            "dislike_added" => Some(Self::DislikeAdded),
+            "dislike_removed" => Some(Self::DislikeRemoved),
+            "vote_added" => Some(Self::VoteAdded),
+            "vote_removed" => Some(Self::VoteRemoved),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    /// Whether this event applies to a `comments` block.
+    #[must_use]
+    pub const fn is_comments_event(self) -> bool {
+        matches!(
+            self,
+            Self::CommentAdded
+                | Self::ReplyAdded
+                | Self::ReactionAdded
+                | Self::ReactionRemoved
+                | Self::LikeAdded
+                | Self::LikeRemoved
+                | Self::DislikeAdded
+                | Self::DislikeRemoved
+        )
+    }
+
+    /// Whether this event applies to a `poll` block.
+    #[must_use]
+    pub const fn is_poll_event(self) -> bool {
+        matches!(self, Self::VoteAdded | Self::VoteRemoved | Self::Closed)
+    }
+
+    /// Human-readable description for listings and trace labels.
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::CommentAdded => "comment added",
+            Self::ReplyAdded => "reply added",
+            Self::ReactionAdded => "reaction, like, or dislike added",
+            Self::ReactionRemoved => "reaction, like, or dislike removed",
+            Self::LikeAdded => "like added",
+            Self::LikeRemoved => "like removed",
+            Self::DislikeAdded => "dislike added",
+            Self::DislikeRemoved => "dislike removed",
+            Self::VoteAdded => "vote added",
+            Self::VoteRemoved => "vote removed",
+            Self::Closed => "closed",
+        }
+    }
+
+    /// Typed `trigger` payload schema emitted by this event (`DR-0102`).
+    #[must_use]
+    pub fn payload_type(self) -> Type {
+        let mut fields = BTreeMap::new();
+        match self {
+            Self::CommentAdded | Self::ReplyAdded => {
+                fields.insert("kind".to_owned(), Type::String);
+                fields.insert("block_id".to_owned(), Type::String);
+                fields.insert("comment_id".to_owned(), Type::String);
+                fields.insert("thread_id".to_owned(), Type::String);
+                fields.insert("reply_to".to_owned(), Type::String);
+                fields.insert("author".to_owned(), Type::User);
+                fields.insert("body".to_owned(), Type::String);
+                fields.insert("created_at".to_owned(), Type::String);
+                fields.insert("resolved".to_owned(), Type::Boolean);
+            }
+            Self::ReactionAdded
+            | Self::ReactionRemoved
+            | Self::LikeAdded
+            | Self::LikeRemoved
+            | Self::DislikeAdded
+            | Self::DislikeRemoved => {
+                fields.insert("kind".to_owned(), Type::String);
+                fields.insert("action".to_owned(), Type::String);
+                fields.insert("emoji".to_owned(), Type::String);
+                fields.insert("user".to_owned(), Type::User);
+                fields.insert("block_id".to_owned(), Type::String);
+                fields.insert("comment_id".to_owned(), Type::String);
+                fields.insert("thread_id".to_owned(), Type::String);
+                fields.insert("reply_to".to_owned(), Type::String);
+                fields.insert("comment_author".to_owned(), Type::User);
+                fields.insert("comment_body".to_owned(), Type::String);
+                fields.insert("like_count".to_owned(), Type::Integer);
+                fields.insert("dislike_count".to_owned(), Type::Integer);
+                fields.insert("reaction_count".to_owned(), Type::Integer);
+            }
+            Self::VoteAdded | Self::VoteRemoved => {
+                fields.insert("kind".to_owned(), Type::String);
+                fields.insert("action".to_owned(), Type::String);
+                fields.insert("block_id".to_owned(), Type::String);
+                fields.insert("question".to_owned(), Type::String);
+                fields.insert("option_id".to_owned(), Type::String);
+                fields.insert("option_label".to_owned(), Type::String);
+                fields.insert("voter".to_owned(), Type::User);
+                fields.insert("option_votes".to_owned(), Type::Integer);
+                fields.insert("total_votes".to_owned(), Type::Integer);
+                fields.insert("voter_count".to_owned(), Type::Integer);
+            }
+            Self::Closed => return poll_deadline_payload_type(),
+        }
+        Type::Record { fields }
+    }
+}
+
+/// Typed `trigger` payload schema shared by `#Poll.closed` and
+/// `#Poll.deadline` (`FR-AUTO-305`, `FR-AUTO-306`, `FR-AUTO-308`).
+#[must_use]
+pub fn poll_deadline_payload_type() -> Type {
+    let mut fields = BTreeMap::new();
+    fields.insert("kind".to_owned(), Type::String);
+    fields.insert("block_id".to_owned(), Type::String);
+    fields.insert("question".to_owned(), Type::String);
+    fields.insert("closed".to_owned(), Type::Boolean);
+    fields.insert("deadline".to_owned(), Type::String);
+    fields.insert("total_votes".to_owned(), Type::Integer);
+    fields.insert("voter_count".to_owned(), Type::Integer);
+    fields.insert(
+        "voters".to_owned(),
+        Type::List {
+            item: Some(Box::new(Type::User)),
+        },
+    );
+    fields.insert(
+        "options".to_owned(),
+        Type::List {
+            item: Some(Box::new(Type::Dict)),
+        },
+    );
+    Type::Record { fields }
+}
+
 /// One stored value: a property of a document, or a field of a block of
 /// the automation's own document, and its type when the editor knew it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -242,11 +459,23 @@ impl Slot {
         self.is_block_field() && !self.typed && ENTRY_FIELDS.contains(&self.name.trim())
     }
 
+    /// Whether it is a bare (non-property-wrapped) block field: checklist
+    /// entry, comment, or poll field (`DR-0066`, `DR-0102`).
+    #[must_use]
+    pub fn is_bare_block_field(&self) -> bool {
+        let name = self.name.trim();
+        self.is_block_field()
+            && !self.typed
+            && (ENTRY_FIELDS.contains(&name)
+                || COMMENT_SLOT_FIELDS.contains(&name)
+                || POLL_SLOT_FIELDS.contains(&name))
+    }
+
     /// Whether it is a typed cell field of a table row block (DR-0060 stage 3,
     /// `FR-AUTO-224`).
     #[must_use]
     pub fn is_typed_cell(&self) -> bool {
-        self.is_block_field() && (self.typed || !ENTRY_FIELDS.contains(&self.name.trim()))
+        self.is_block_field() && (self.typed || !self.is_bare_block_field())
     }
 
     /// The type an expression reads it as.
@@ -474,6 +703,8 @@ impl Automation {
                         }
                         return with_path(if handle.is_checklist_in_page() {
                             "Checklist"
+                        } else if handle.is_comments_in_page() {
+                            "Comments"
                         } else if handle.is_table_in_page() {
                             "Table"
                         } else {
@@ -703,6 +934,83 @@ impl Handle {
         let id = block.trim();
         (!id.is_empty()).then_some(id)
     }
+
+    /// Whether it is a `comments` block of the automation's own document
+    /// (`FR-AUTO-300`, DR-0102).
+    #[must_use]
+    pub fn is_comments_in_page(&self) -> bool {
+        matches!(self, Self::List { in_page: true, .. }) && self.source_kind() == Some("comments")
+    }
+
+    /// The block id of an own-page `comments` handle, or none otherwise
+    /// (`FR-AUTO-300`, DR-0102).
+    #[must_use]
+    pub fn comments_block(&self) -> Option<&str> {
+        if !self.is_comments_in_page() {
+            return None;
+        }
+        let Self::List { block, .. } = self else {
+            return None;
+        };
+        let id = block.trim();
+        (!id.is_empty()).then_some(id)
+    }
+
+    /// Whether it is a `poll` block object of the automation's own document
+    /// (`FR-AUTO-303`, DR-0102).
+    #[must_use]
+    pub fn is_poll_in_page(&self) -> bool {
+        matches!(self, Self::Object { .. }) && self.source_kind() == Some("poll")
+    }
+
+    /// Whether it is an individual field handle of an own-page `poll` block
+    /// (`FR-AUTO-303`, DR-0102).
+    #[must_use]
+    pub fn is_poll_field_in_page(&self) -> bool {
+        matches!(self, Self::Property { block: Some(_), .. })
+            && self.source_kind() == Some("poll_field")
+    }
+
+    /// The block id of an own-page `poll` or `poll_field` handle (`DR-0102`).
+    #[must_use]
+    pub fn poll_block(&self) -> Option<&str> {
+        match self {
+            Self::Object { fields, source } if self.source_kind() == Some("poll") => source
+                .as_ref()
+                .and_then(|s| s.get("block"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .or_else(|| {
+                    fields
+                        .values()
+                        .find_map(|slot| slot.block.as_deref().map(str::trim))
+                        .filter(|id| !id.is_empty())
+                }),
+            Self::Property {
+                block: Some(block), ..
+            } if self.source_kind() == Some("poll_field") => {
+                let id = block.trim();
+                (!id.is_empty()).then_some(id)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this handle targets the writable `Poll › Closed` field
+    /// (`FR-AUTO-303`, DR-0102).
+    #[must_use]
+    pub fn is_writable_poll_closed(&self) -> bool {
+        matches!(
+            self,
+            Self::Property {
+                name,
+                block: Some(_),
+                ..
+            } if self.source_kind() == Some("poll_field")
+                && POLL_WRITABLE_FIELDS.contains(&name.trim())
+        )
+    }
 }
 
 /// Splits a path (`status`, `task.checked`) into the variable's name and
@@ -819,6 +1127,16 @@ pub enum Trigger {
         /// parameter, in parameter order (`FR-AUTO-280`).
         args: Vec<String>,
     },
+    /// A domain event on an own-page `comments` or `poll` block (`DR-0102`,
+    /// `FR-AUTO-301`, `FR-AUTO-302`, `FR-AUTO-304`, `FR-AUTO-305`). Runs on
+    /// the device that made the change, offline too.
+    BlockEvent {
+        handle: String,
+        event: BlockEventKind,
+    },
+    /// A poll block's deadline expiring (`#Poll.deadline`, `DR-0102`,
+    /// `FR-AUTO-306`). Only the server runs it, firing once when due.
+    PollDeadline { handle: String, block: String },
 }
 
 impl Trigger {
@@ -826,7 +1144,10 @@ impl Trigger {
     /// server.
     #[must_use]
     pub const fn runs_on_device(&self) -> bool {
-        !matches!(self, Self::Schedule(_) | Self::Plugin { .. })
+        !matches!(
+            self,
+            Self::Schedule(_) | Self::Plugin { .. } | Self::PollDeadline { .. }
+        )
     }
 }
 

@@ -23,8 +23,9 @@ pub use self::batch::{
 pub use self::documents::{
     AutomationSchedule, ClientOwners, DocumentActivity, DocumentCommand, DocumentComment,
     DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary, DocumentUpdate,
-    DueAutomation, LoadedDocument, MAX_DOCUMENT_STATE_BYTES, NextRun, PluginTriggerInvocation,
-    ScheduledAutomation, ScheduledRun, UpdateOutcome, UserDocumentActivity,
+    DueAutomation, DuePollDeadline, LoadedDocument, MAX_DOCUMENT_STATE_BYTES, NextRun,
+    PluginTriggerInvocation, PollDeadlineCandidate, ProjectedPollDeadline, ScheduledAutomation,
+    ScheduledRun, UpdateOutcome, UserDocumentActivity,
 };
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;

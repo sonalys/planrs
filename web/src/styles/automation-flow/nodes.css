@@ -427,7 +427,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-inline-size: 0;
   max-inline-size: 72%;
   padding: 0 5px;

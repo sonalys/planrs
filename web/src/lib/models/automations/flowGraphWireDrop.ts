@@ -8,6 +8,7 @@ import type { PluginCatalog } from './automations'
 import {
   type AddableNodeKind,
   compactTypeLabel,
+  exprValueDisplayName,
   type FlowGraph,
   hasActiveCausalityOut,
   hasWhenGatePort,
@@ -100,6 +101,7 @@ interface WritablePageRefEntry {
   key: string
   label: string
   ref: ValueRef
+  canSet: boolean
   canAppend: boolean
 }
 
@@ -112,21 +114,31 @@ function writablePageRefEntries(
   const entries: WritablePageRefEntry[] = []
   for (const ev of values.values) {
     if (ev.attrs.document) continue
-    if (ev.attrs.row || ev.attrs.column || ev.attrs.field) continue
+    if (
+      ev.attrs.row ||
+      ev.attrs.column ||
+      (ev.attrs.field && ev.attrs.field !== 'closed')
+    ) {
+      continue
+    }
     const ref: ValueRef = { kind: 'page_value', attrs: { ...ev.attrs } }
-    if (!valueRefToRuleTarget(ref, 'set', values)) continue
+    const canSet = valueRefToRuleTarget(ref, 'set', values) !== null
+    const canAppend =
+      mode === 'rules' && valueRefToRuleTarget(ref, 'append', values) !== null
+    if (!canSet && !canAppend) continue
     const key = Object.entries(ev.attrs)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([k, v]) => `${k}=${v}`)
       .join('&')
     if (!key || seen.has(key)) continue
     seen.add(key)
+    const rawName = exprValueDisplayName(ev)
     entries.push({
       key,
-      label: ev.name.startsWith('#') ? ev.name : `#${ev.name}`,
+      label: rawName.startsWith('#') ? rawName : `#${rawName}`,
       ref,
-      canAppend:
-        mode === 'rules' && valueRefToRuleTarget(ref, 'append', values) !== null,
+      canSet,
+      canAppend,
     })
   }
   entries.sort((a, b) => a.label.localeCompare(b.label))
@@ -395,12 +407,16 @@ export function droppableStepsForPort(
                 connectPortId: 'gate',
                 group: 'Write Page Value',
                 category: 'action',
-                title: entry.canAppend
-                  ? `Set / Add to ${entry.label}`
-                  : `Set ${entry.label}`,
-                description: entry.canAppend
-                  ? `Place ${entry.label} as a causal Set or Add item gate.`
-                  : `Place ${entry.label} as a causal Set gate.`,
+                title: !entry.canSet
+                  ? `Add to ${entry.label}`
+                  : entry.canAppend
+                    ? `Set / Add to ${entry.label}`
+                    : `Set ${entry.label}`,
+                description: !entry.canSet
+                  ? `Place ${entry.label} as a causal Add item gate.`
+                  : entry.canAppend
+                    ? `Place ${entry.label} as a causal Set or Add item gate.`
+                    : `Place ${entry.label} as a causal Set gate.`,
               },
               { afterNodeId: anchorNodeId },
             )
@@ -701,24 +717,26 @@ export function droppableStepsForPort(
       const writableRefs = writablePageRefEntries(values, graph.mode)
       for (const entry of writableRefs) {
         if (values) {
-          const setTarget = valueRefToRuleTarget(entry.ref, 'set', values)
-          const setExpected = targetExpectedType(setTarget, 'set', values)
-          const setOk =
-            isAny ||
-            outType.type === 'nothing' ||
-            !setExpected ||
-            isTypeCompatible(outType, setExpected)
-          if (setOk) {
-            addKindOption({
-              id: `drop:ref:set:${entry.key}`,
-              kind: 'value_source',
-              ref: entry.ref,
-              connectPortId: 'set',
-              group: 'Write Page Value',
-              category: 'action',
-              title: `Set ${entry.label}`,
-              description: `Write this value into ${entry.label}.`,
-            })
+          if (entry.canSet) {
+            const setTarget = valueRefToRuleTarget(entry.ref, 'set', values)
+            const setExpected = targetExpectedType(setTarget, 'set', values)
+            const setOk =
+              isAny ||
+              outType.type === 'nothing' ||
+              !setExpected ||
+              isTypeCompatible(outType, setExpected)
+            if (setOk) {
+              addKindOption({
+                id: `drop:ref:set:${entry.key}`,
+                kind: 'value_source',
+                ref: entry.ref,
+                connectPortId: 'set',
+                group: 'Write Page Value',
+                category: 'action',
+                title: `Set ${entry.label}`,
+                description: `Write this value into ${entry.label}.`,
+              })
+            }
           }
           if (entry.canAppend) {
             const appendTarget = valueRefToRuleTarget(

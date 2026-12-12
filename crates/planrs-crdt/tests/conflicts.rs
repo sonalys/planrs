@@ -1269,6 +1269,8 @@ fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write 
         append_entry: false,
         replace_checklist: false,
         replace_table: false,
+        append_comment: false,
+        set_poll_closed: false,
     }
 }
 

@@ -77,7 +77,10 @@ function valueAttrs(
       if (!UUID.test(row) || (column && !UUID.test(column))) return null
       return { attrs: { doc, block, row, ...(column ? { column } : {}) }, name }
     }
-    return { attrs: { doc, block }, name }
+    return {
+      attrs: { doc, block, ...(field && FIELD.test(field) ? { field } : {}) },
+      name,
+    }
   }
   if (handle.kind !== 'property' || handle.document || handle.block) return null
   const named = property(handle.name)

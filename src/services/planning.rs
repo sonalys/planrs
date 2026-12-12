@@ -13,8 +13,9 @@ use serde_json::Value;
 use crate::{
     crdt::{CrdtDocument, MAX_AUTOMATIONS},
     ports::repository::{
-        ClientOwners, DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, NextRun,
-        PlannedDocument, RepositoryError, RepositoryResult, ScheduledAutomation, UserId,
+        ClientOwners, DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentId,
+        NextRun, PlannedDocument, ProjectedPollDeadline, RepositoryError, RepositoryResult,
+        ScheduledAutomation, UserId,
     },
 };
 
@@ -103,12 +104,79 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
                 .into_iter()
                 .map(|sub| sub.encode())
                 .collect();
+            let poll_deadlines = if analysis.poll_deadlines.is_empty() {
+                Vec::new()
+            } else {
+                let props = document.get_properties().ok();
+                let this_page = document.declared_page().map(str::to_owned);
+                analysis
+                    .poll_deadlines
+                    .into_iter()
+                    .map(|block_id| {
+                        let (source, closed) = document.poll_deadline_info(&block_id);
+                        if closed {
+                            return ProjectedPollDeadline {
+                                block_id,
+                                deadline_at: None,
+                                source_document_id: None,
+                                source_property: None,
+                                closed: true,
+                            };
+                        }
+                        match source {
+                            planrs_automation::PollDeadlineSource::Static(ms) => {
+                                ProjectedPollDeadline {
+                                    block_id,
+                                    deadline_at: DateTime::from_timestamp_millis(ms),
+                                    source_document_id: None,
+                                    source_property: None,
+                                    closed: false,
+                                }
+                            }
+                            planrs_automation::PollDeadlineSource::Ref {
+                                document_id,
+                                property,
+                            } => {
+                                let source_doc = DocumentId::parse(&document_id).ok();
+                                let same_page = this_page
+                                    .as_deref()
+                                    .is_some_and(|p| p.eq_ignore_ascii_case(&document_id));
+                                let deadline_at = if same_page {
+                                    props.as_ref().and_then(|map| {
+                                        planrs_automation::resolve_poll_deadline_from_properties(
+                                            map, &property,
+                                        )
+                                        .and_then(DateTime::from_timestamp_millis)
+                                    })
+                                } else {
+                                    None
+                                };
+                                ProjectedPollDeadline {
+                                    block_id,
+                                    deadline_at,
+                                    source_document_id: source_doc,
+                                    source_property: Some(property),
+                                    closed: false,
+                                }
+                            }
+                            planrs_automation::PollDeadlineSource::None => ProjectedPollDeadline {
+                                block_id,
+                                deadline_at: None,
+                                source_document_id: None,
+                                source_property: None,
+                                closed: false,
+                            },
+                        }
+                    })
+                    .collect()
+            };
             Some(ScheduledAutomation {
                 id,
                 definition,
                 every_minutes,
                 plugin_triggers,
                 plugin_trigger_subscriptions,
+                poll_deadlines,
             })
         })
         .collect()

@@ -20,6 +20,7 @@ import {
   type ConditionRow,
   createEmptyConditionGroup,
   createEmptyConditionRow,
+  defaultTriggerEventForAttrs,
   edgeSourceValueRef,
   effectiveObjectSourceSlot,
   findLoopEndNode,
@@ -37,13 +38,14 @@ import {
   isCausalOperationNode,
   isConditionBearingBoolNode,
   isControlFlowEdge,
+  isDeviceSideTriggerEvent,
   isLoopContainerNode,
   isLoopReadOnly,
   isReferenceWriteGate,
+  isSettableReferenceNode,
   isTriggerSpecificRef,
   isTypeCompatible,
   isUnwiredReadValueTriggerSource,
-  isWritableReferenceNode,
   type LogicGateOp,
   loopContainerItemName,
   MAX_EVENTS,
@@ -61,6 +63,7 @@ import {
   operatorsForType,
   type PortConnectionCheck,
   precedingCallNodes,
+  resolveBranchTriggerPayload,
   resolveMapListOutputType,
   resolvePortExpectedType,
   resolvePortOutputType,
@@ -214,7 +217,7 @@ export function canAddNodeKind(
         const tn = graph.nodes[tid]
         return (
           tn?.kind === 'trigger' &&
-          tn.events.some((e) => e.kind === 'value_change')
+          tn.events.some((e) => isDeviceSideTriggerEvent(e))
         )
       })
       if (hasValueTrigger) {
@@ -226,7 +229,7 @@ export function canAddNodeKind(
       )
       if (
         triggers.length > 0 &&
-        triggers.every((t) => t.events.some((e) => e.kind === 'value_change'))
+        triggers.every((t) => t.events.some((e) => isDeviceSideTriggerEvent(e)))
       ) {
         return { allowed: false, reason: scheduleReason }
       }
@@ -1268,7 +1271,9 @@ export function addNode(
         afterNode.kind === 'logic_gate' ||
         hasActiveCausalityOut(graph, afterNode, opts?.values))
     ) {
-      const fromPortId = hasThenPort(afterNode, opts?.values) ? 'then' : 'out'
+      const fromPortId = hasThenPort(afterNode, opts?.values, graph.mode)
+        ? 'then'
+        : 'out'
       nextEdges.push({
         id: makeEdgeId(
           'bool',
@@ -1826,11 +1831,11 @@ export function canConnectPorts(
         fromNode.kind === 'formula_source' ||
         fromNode.kind === 'set' ||
         isCausalOperationNode(fromNode) ||
-        isWritableReferenceNode(fromNode, values)
+        isSettableReferenceNode(fromNode, values)
       const validFormulaTo =
         (toNode.kind === 'set' ||
           isCausalOperationNode(toNode) ||
-          isWritableReferenceNode(toNode, values)) &&
+          isSettableReferenceNode(toNode, values)) &&
         toPortId === 'gate'
       if (!validFormulaFrom || !validFormulaTo) {
         return {
@@ -1848,7 +1853,7 @@ export function canConnectPorts(
     }
     const fromCarriesFlow =
       fromNode.kind === 'trigger' ||
-      hasThenPort(fromNode, values) ||
+      hasThenPort(fromNode, values, graph.mode) ||
       nodeHasUpstreamTrigger(graph, fromNodeId)
     if (toNode.kind === 'logic_gate' && toNode.op === 'not') {
       if (toPortId !== 'in:0') {
@@ -1872,7 +1877,7 @@ export function canConnectPorts(
         if (!other) continue
         const otherCarriesFlow =
           other.kind === 'trigger' ||
-          hasThenPort(other, values) ||
+          hasThenPort(other, values, graph.mode) ||
           nodeHasUpstreamTrigger(graph, other.id)
         if (otherCarriesFlow !== fromCarriesFlow) {
           return {
@@ -1904,7 +1909,7 @@ export function canConnectPorts(
                 ...(fromNode.ref.column ? { column: fromNode.ref.column } : {}),
                 ...(fromNode.ref.field ? { field: fromNode.ref.field } : {}),
                 ...(fromNode.ref.path?.length ? { keys: [...fromNode.ref.path] } : {}),
-                event: 'changed' as const,
+                event: defaultTriggerEventForAttrs(fromNode.ref.attrs, values),
               },
             ],
           },
@@ -1953,7 +1958,7 @@ export function canConnectPorts(
         const tn = simulated.nodes[tid]
         if (tn?.kind !== 'trigger') continue
         totalEvents += tn.events.length
-        if (tn.events.some((e) => e.kind === 'value_change')) {
+        if (tn.events.some((e) => isDeviceSideTriggerEvent(e))) {
           hasValueTrigger = true
         }
       }
@@ -2163,17 +2168,20 @@ export function canConnectPorts(
     }
   }
 
-  // FR-AUTO-279: Plugin trigger payload outputs can only wire to nodes downstream of that trigger.
+  // FR-AUTO-279, FR-AUTO-308: Trigger payload outputs can wire to nodes downstream of that trigger,
+  // including shared branches merging multiple compatible triggers (e.g. `#Poll.closed` OR `#Poll.deadline`).
   if (fromNode.kind === 'trigger' && fromPortId !== 'out') {
     const targetTriggers = upstreamTriggerIds(graph, toNodeId)
     if (
       targetTriggers.length > 0 &&
-      targetTriggers.some((tid) => tid !== fromNodeId)
+      (!targetTriggers.includes(fromNodeId) ||
+        (targetTriggers.some((tid) => tid !== fromNodeId) &&
+          !resolveBranchTriggerPayload(graph, toNodeId, catalog)))
     ) {
       return {
         ok: false,
         reason:
-          'Trigger payload outputs can only connect to steps downstream of this plugin trigger',
+          'Trigger payload outputs can only connect to steps downstream of this trigger (or compatible triggers)',
       }
     }
   }
@@ -2334,7 +2342,7 @@ export function connectPorts(
           ...(ref.column ? { column: ref.column } : {}),
           ...(ref.field ? { field: ref.field } : {}),
           ...(ref.path?.length ? { keys: [...ref.path] } : {}),
-          event: 'changed',
+          event: defaultTriggerEventForAttrs(ref.attrs, values),
         },
       ],
     }

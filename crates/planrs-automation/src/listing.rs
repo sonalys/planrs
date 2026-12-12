@@ -714,6 +714,14 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
                     )
                 }
             }
+            Trigger::BlockEvent { handle, event } => writeln!(
+                out,
+                "// WHEN {handle} {} (on the device that changes it, offline too)",
+                event.display_label()
+            ),
+            Trigger::PollDeadline { handle, .. } => {
+                writeln!(out, "// WHEN {handle} deadline is reached (on the server)")
+            }
         };
     }
     for (name, handle) in &automation.context {

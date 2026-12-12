@@ -164,6 +164,10 @@ pub struct CrdtDocument {
     /// the scheduled ones (DR-0062).
     #[cfg(feature = "server")]
     automations_changed: Arc<AtomicBool>,
+    /// Set whenever `map:blocks` changes: the server re-projects poll-deadline
+    /// automations when the document holds any (`DR-0102`, `FR-AUTO-306`).
+    #[cfg(feature = "server")]
+    page_blocks_changed: Arc<AtomicBool>,
     /// Dedicated CRDT root holding per-run automation execution traces
     /// (`DR-0096`, `FR-AUTO-284`). Isolated from `structure_changed`,
     /// `properties_changed`, `automations_changed`, `tracked`, and mentions.
@@ -186,6 +190,10 @@ pub struct CrdtDocument {
     /// whoever loads it ([`Self::set_page_id`]); none, and such an
     /// automation's values of the page are missing.
     automation_page: Option<String>,
+    /// The member UUID attributed as `author` when an automation posts a
+    /// comment (`DR-0102`, `FR-AUTO-300`): the acting user on device runs or
+    /// the automation's author on server runs.
+    automation_actor: Option<String>,
     /// The names the app knows its values by, each generated name to its
     /// current name (DR-0074 decision 9, decision 7 of its delivery
     /// plan), which runs' messages give ([`Self::set_automation_labels`]);
@@ -308,6 +316,19 @@ impl CrdtDocument {
                 observed_automations.store(true, Ordering::Relaxed);
             });
         }
+        #[cfg(feature = "server")]
+        let page_blocks_changed = Arc::new(AtomicBool::new(false));
+        #[cfg(feature = "server")]
+        {
+            let observed_page_blocks = page_blocks_changed.clone();
+            page_blocks.observe_deep("page_blocks_changed", move |_txn, _events| {
+                observed_page_blocks.store(true, Ordering::Relaxed);
+            });
+            let observed_block_order = page_blocks_changed.clone();
+            page_block_order.observe_deep("page_block_order_changed", move |_txn, _events| {
+                observed_block_order.store(true, Ordering::Relaxed);
+            });
+        }
         let automation_traces = doc.get_or_insert_map(AUTOMATION_TRACES_ROOT);
         let traces_changed = Arc::new(AtomicBool::new(false));
         {
@@ -392,15 +413,39 @@ impl CrdtDocument {
                 }
             }
         });
-        for (root, key) in [
-            (&page_blocks, "tracked_blocks"),
-            (&block_parents, "tracked_parents"),
-        ] {
-            let observed = tracked.clone();
-            root.observe_deep(key, move |_txn, _events| {
-                lock(&observed).moved = true;
-            });
-        }
+        let observed = tracked.clone();
+        page_blocks.observe_deep("tracked_blocks", move |txn, events| {
+            let mut tracked = lock(&observed);
+            tracked.moved = true;
+            for event in events.iter() {
+                let Event::Map(event) = event else {
+                    continue;
+                };
+                if !event.path().is_empty() {
+                    continue;
+                }
+                for (block_id, change) in event.keys(txn) {
+                    let before = value_before(change);
+                    let after = match change {
+                        yrs::types::EntryChange::Inserted(yrs::Out::Any(value))
+                        | yrs::types::EntryChange::Updated(_, yrs::Out::Any(value)) => {
+                            any_to_json(value.clone()).ok()
+                        }
+                        _ => None,
+                    };
+                    let is_poll = |v: Option<&Value>| {
+                        v.and_then(|val| val.get("type")).and_then(Value::as_str) == Some("poll")
+                    };
+                    if is_poll(before.as_ref()) || is_poll(after.as_ref()) {
+                        tracked.blocks.entry(block_id.to_string()).or_insert(before);
+                    }
+                }
+            }
+        });
+        let observed = tracked.clone();
+        block_parents.observe_deep("tracked_parents", move |_txn, _events| {
+            lock(&observed).moved = true;
+        });
         let observed = tracked.clone();
         page_block_order.observe_deep("tracked_order", move |_txn, _events| {
             lock(&observed).moved = true;
@@ -459,6 +504,7 @@ impl CrdtDocument {
         }
         Self {
             automation_page: None,
+            automation_actor: None,
             automation_labels: BTreeMap::new(),
             doc,
             shape,
@@ -481,6 +527,8 @@ impl CrdtDocument {
             automations,
             #[cfg(feature = "server")]
             automations_changed,
+            #[cfg(feature = "server")]
+            page_blocks_changed,
             automation_traces,
             traces_changed,
             tracked,
@@ -526,6 +574,8 @@ impl CrdtDocument {
         let _ = applied;
         document.structure_changed.store(false, Ordering::Relaxed);
         document.traces_changed.store(false, Ordering::Relaxed);
+        #[cfg(feature = "server")]
+        document.page_blocks_changed.store(false, Ordering::Relaxed);
         #[cfg(feature = "server")]
         document.take_section_changes();
         // Its state is no write of this copy's.

@@ -261,6 +261,12 @@ export class WasmCrdtDocument {
      */
     rewriteAutomationIds(ids_json: string): Uint8Array;
     /**
+     * Tells the document which signed-in user is running local automations,
+     * so comment actions attribute posted comments to that user (`DR-0102`,
+     * `FR-AUTO-300`). Pass `undefined` or an empty string to clear.
+     */
+    setActorId(actor_id?: string | null): void;
+    /**
      * The names the app knows the values of its automations by, as
      * JSON `{ <generated name>: <current name> }`: every message of a
      * run names values so (DR-0074 decision 9).
@@ -724,6 +730,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_removePropertyById: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_renameProperty: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_rewriteAutomationIds: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_setActorId: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setAutomationLabels: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];

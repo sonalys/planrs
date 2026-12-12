@@ -5,7 +5,12 @@
 
 type TraceOrigin = 'client' | 'server'
 
-export type TraceTriggerKind = 'change' | 'schedule' | 'plugin' | 'formula'
+export type TraceTriggerKind =
+  | 'change'
+  | 'schedule'
+  | 'plugin'
+  | 'formula'
+  | 'poll_deadline'
 
 export type TraceStatus = 'ran' | 'skipped' | 'failed'
 
@@ -119,6 +124,7 @@ const VALID_TRIGGER_KINDS = new Set<TraceTriggerKind>([
   'schedule',
   'plugin',
   'formula',
+  'poll_deadline',
 ])
 const VALID_STATUSES = new Set<TraceStatus>(['ran', 'skipped', 'failed'])
 const VALID_STEP_KINDS = new Set<TraceStepKind>([

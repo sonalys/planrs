@@ -27,15 +27,23 @@ import type {
   RuleRun,
 } from '@/lib/models/automations/automations'
 
-/** One property, field, or checklist-entry write returned by `runAutomation(...)`. */
+/** One property, field, checklist, comment, or poll write returned by `runAutomation(...)`. */
 export interface AutomationWrite {
   document?: string
-  /** A block of the page whose field `property` is (DR-0066), or checklist when `append_entry` is true. */
+  /** A block of the page whose field `property` is (DR-0066), or target block for append/poll writes. */
   block?: string
   property: string
   value: unknown
   /** When true, appends a new entry object (`{ label, checked }`) to the checklist `block` (`FR-AUTO-238`). */
   append_entry?: boolean
+  /** When true, replaces every entry in the checklist `block` (`FR-AUTO-264`). */
+  replace_checklist?: boolean
+  /** When true, replaces every row in the table `block` (`FR-AUTO-265`). */
+  replace_table?: boolean
+  /** When true, appends a new comment (`string` or `{ body, reply_to? }`) to the comments `block` (`FR-AUTO-300`). */
+  append_comment?: boolean
+  /** When true, sets `poll.closed` on the poll `block` (`FR-AUTO-303`). */
+  set_poll_closed?: boolean
 }
 
 /**

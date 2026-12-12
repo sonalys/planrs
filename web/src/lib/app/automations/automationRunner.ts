@@ -27,8 +27,10 @@ import {
   usesOtherDocuments,
 } from '@/lib/models/automations/automations'
 import { isEntryBlock } from '@/lib/models/page/blockFields'
+import { commentBodyPlainText } from '@/lib/models/page/comments'
 import type { DocumentId } from '@/lib/models/ids'
 import { accessState, canReadReference, canWriteLocally } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
 import {
   automationValuesFor,
   otherPagesOf,
@@ -82,20 +84,156 @@ function shownType(id: string): string | undefined {
 /** Bare fields of a checklist entry block (DR-0066, FR-AUTO-084). */
 const ENTRY_FIELD_NAMES = new Set(['checked', 'label', 'indent'])
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))?$/
+
+/**
+ * Parse a poll deadline string into UTC epoch milliseconds matching Rust
+ * `parse_poll_deadline_ms` strictly (`capture-location-agnostic-data`: never
+ * constructs `Date` from hand-built ISO strings or raw `Date.parse`).
+ */
+function parsePollDeadlineUtcMs(raw: string): number | null {
+  const s = raw.trim()
+  if (!s) return null
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  if (dateOnly) {
+    const year = Number.parseInt(dateOnly[1], 10)
+    const month = Number.parseInt(dateOnly[2], 10)
+    const day = Number.parseInt(dateOnly[3], 10)
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null
+    const check = new Date(Date.UTC(year, month - 1, day))
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return null
+    }
+    return Date.UTC(year, month - 1, day + 1, 0, 0, 0, 0)
+  }
+  const dt = ISO_DATETIME_RE.exec(s)
+  if (!dt) return null
+  const year = Number.parseInt(dt[1], 10)
+  const month = Number.parseInt(dt[2], 10)
+  const day = Number.parseInt(dt[3], 10)
+  const hour = Number.parseInt(dt[4], 10)
+  const minute = Number.parseInt(dt[5], 10)
+  const second = dt[6] ? Number.parseInt(dt[6], 10) : 0
+  const msPart = dt[7] ? Number.parseInt(dt[7].padEnd(3, '0').slice(0, 3), 10) : 0
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null
+  }
+  const check = new Date(Date.UTC(year, month - 1, day))
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null
+  }
+  let offsetMs = 0
+  if (dt[9]) {
+    const offH = Number.parseInt(dt[10], 10)
+    const offM = Number.parseInt(dt[11], 10)
+    if (offH > 23 || offM > 59) return null
+    const totalOffsetMs = (offH * 60 + offM) * 60_000
+    offsetMs = dt[9] === '+' ? -totalOffsetMs : totalOffsetMs
+  }
+  return Date.UTC(year, month - 1, day, hour, minute, second, msPart) + offsetMs
+}
+
+function propertyValueAtPath(
+  props: Record<string, unknown>,
+  path: string,
+): unknown {
+  const segments = path.split('.').map((s) => s.trim())
+  if (segments.length === 0 || segments.some((s) => s === '')) return undefined
+  let current: unknown = props
+  for (const segment of segments) {
+    if (!isRecord(current)) return undefined
+    const container =
+      current.type === 'dict' && isRecord(current.value)
+        ? current.value
+        : current
+    if (!Object.hasOwn(container, segment)) return undefined
+    current = container[segment]
+  }
+  return current
+}
+
+const POLL_DEADLINE_PROP_TYPES = new Set([
+  'date',
+  'datetime',
+  'datetime_tz',
+  'string',
+])
+
+function resolvePollDeadlineUtc(
+  pollCfg: Record<string, unknown> | null,
+  readPropsFor: (docId: string) => Record<string, unknown> | undefined,
+): string | null {
+  if (!pollCfg) return null
+  const deadlineRef = isRecord(pollCfg.deadlineRef) ? pollCfg.deadlineRef : null
+  if (
+    deadlineRef &&
+    typeof deadlineRef.$ref === 'string' &&
+    typeof deadlineRef.property === 'string'
+  ) {
+    const refDoc = deadlineRef.$ref.trim()
+    const propPath = deadlineRef.property.trim()
+    if (UUID_RE.test(refDoc) && propPath) {
+      const targetProps = readPropsFor(refDoc)
+      if (!targetProps) return null
+      const raw = propertyValueAtPath(targetProps, propPath)
+      const text =
+        typeof raw === 'string'
+          ? raw
+          : isRecord(raw) &&
+              typeof raw.type === 'string' &&
+              POLL_DEADLINE_PROP_TYPES.has(raw.type) &&
+              typeof raw.value === 'string'
+            ? raw.value
+            : ''
+      const ms = parsePollDeadlineUtcMs(text)
+      return ms !== null ? new Date(ms).toISOString() : null
+    }
+  }
+  if (typeof pollCfg.deadline === 'string') {
+    const ms = parsePollDeadlineUtcMs(pollCfg.deadline)
+    return ms !== null ? new Date(ms).toISOString() : null
+  }
+  return null
+}
+
 /**
  * Why a run cannot read a block of the page it names, as the core says it
- * (FR-AUTO-081, FR-AUTO-090, FR-AUTO-223, FR-AUTO-224): a list of the page
- * whose block the page no longer shows or is neither the checklist nor table
- * expected, or an entry/row whose block is gone or lies inside no checklist
- * or table of the page. A view only points at a block of another page:
- * nothing reads or writes through it.
+ * (FR-AUTO-081, FR-AUTO-090, FR-AUTO-223, FR-AUTO-224, DR-0102): a list of the
+ * page whose block the page no longer shows or is not the checklist, table, or
+ * comments block expected, a poll whose block is gone, or an entry/row whose
+ * block is gone or lies inside no checklist or table of the page.
  */
 function misnamedBlock(automation: Automation): string | undefined {
   const context = Object.entries(automation.context ?? {})
   for (const [name, handle] of context) {
     if (handle.kind !== 'list' || !handle.in_page) continue
     const list = handle.source?.label ?? name
-    const expected = handle.source?.kind === 'table' ? 'table' : 'checklist'
+    const expected =
+      handle.source?.kind === 'table'
+        ? 'table'
+        : handle.source?.kind === 'comments'
+          ? 'comments'
+          : 'checklist'
     const type = shownType(handle.block.trim())
     if (type === undefined)
       return `its list ‘${list}’ is no longer on this page`
@@ -104,17 +242,25 @@ function misnamedBlock(automation: Automation): string | undefined {
   }
   const crdt = pageDocumentState.crdt
   for (const [name, handle] of context) {
+    const pollHandle =
+      handle.source?.kind === 'poll' || handle.source?.kind === 'poll_field'
     const rowHandle =
       handle.source?.kind === 'row' || handle.source?.kind === 'cell'
     for (const { slot } of handleSlots(handle)) {
       const id = slot.block?.trim()
       if (!id) continue
+      const label = handle.source?.label ?? name
+      const block = crdt ? readBlock(crdt, id) : null
+      if (pollHandle) {
+        if (!block) return `its poll ‘${label}’ is no longer on this page`
+        if (block.type !== 'poll')
+          return `its poll ‘${label}’ names no poll of this page`
+        continue
+      }
       const isRow =
         rowHandle ||
         slot.typed === true ||
         !ENTRY_FIELD_NAMES.has(slot.name.trim())
-      const label = handle.source?.label ?? name
-      const block = crdt ? readBlock(crdt, id) : null
       if (!block) {
         return isRow
           ? `its row ‘${label}’ is no longer on this page`
@@ -160,20 +306,32 @@ function membersOf(
     if (handle.in_page) {
       const block = handle.block.trim()
       const expectedParent =
-        handle.source?.kind === 'table' ? 'table' : 'checklist'
-      const expectedMember = expectedParent === 'table' ? 'row' : 'entry'
+        handle.source?.kind === 'table'
+          ? 'table'
+          : handle.source?.kind === 'comments'
+            ? 'comments'
+            : 'checklist'
+      const expectedMember =
+        expectedParent === 'table'
+          ? 'row'
+          : expectedParent === 'comments'
+            ? 'comment'
+            : 'entry'
       // A view, or a block of another type, holds none (FR-AUTO-090); a block
-      // inside that is not an entry/row (including table column blocks) is no
-      // member (FR-AUTO-091, FR-CHECK-074, FR-AUTO-223).
+      // inside that is not an entry/row/comment is no member.
       const lying =
         crdt && shownType(block) === expectedParent
           ? readBlocksInside(crdt, block)
           : []
       const held = lying.filter((child) =>
-        expectedMember === 'entry' ? isEntryBlock(child) : child.type === 'row',
+        expectedMember === 'entry'
+          ? isEntryBlock(child)
+          : expectedMember === 'comment'
+            ? child.type === 'comment' && child.deleted !== true
+            : child.type === 'row',
       )
       // The core names each block a block held before with its type then,
-      // and, as the core does, only matching entries/rows were members.
+      // and, as the core does, only matching entries/rows/comments were members.
       const was = inside[block]?.filter(
         (entry) => (entry as { type?: unknown }).type === expectedMember,
       )
@@ -232,13 +390,62 @@ interface Fired {
 function watching(document: string, properties: readonly string[]): Fired[] {
   const crdt = pageDocumentState.crdt
   if (!crdt) return []
+  const docLower = document.trim().toLowerCase()
+  const readableRef = canReadReference(document as DocumentId)
   const fired: Fired[] = []
   for (const [id, stored] of parseAutomations(crdt.automations())) {
     if (stored.enabled === false) continue
     // DR-0074 package E4a: one stored with rules is watched by the values
     // and WHEN derived from its rules.
     const automation = resolvedOrNone(stored)
-    if (!automation || !usesOtherDocuments(automation)) continue
+    if (!automation) continue
+    // DR-0102 (`FR-AUTO-303`, `FR-AUTO-306`): a poll on the open page whose
+    // `deadlineRef` points to `document` propagates referenced property edits
+    // to `#Poll › Deadline` (or `#Poll`) change triggers when readable.
+    const watchesLinkedPollDeadline =
+      readableRef &&
+      (automation.when ?? []).some((trigger) => {
+        if (trigger.kind !== 'changed') return false
+        const [handleName, fieldName] = trigger.handle
+          .split('.', 2)
+          .map((part) => part.trim())
+        const handle = automation.context?.[handleName]
+        if (!handle) return false
+        const isPollDeadlineWatch =
+          (handle.source?.kind === 'poll' &&
+            (fieldName === undefined || fieldName === 'deadline')) ||
+          (handle.source?.kind === 'poll_field' &&
+            handle.kind === 'property' &&
+            handle.name === 'deadline')
+        if (!isPollDeadlineWatch) return false
+        const pollBlockId =
+          handle.source?.block ??
+          (handle.kind === 'property' ? handle.block : undefined)
+        if (!pollBlockId) return false
+        const rawPoll = readBlock(crdt, pollBlockId)?.poll
+        const deadlineRef =
+          isRecord(rawPoll) && isRecord(rawPoll.deadlineRef)
+            ? rawPoll.deadlineRef
+            : null
+        if (
+          !deadlineRef ||
+          typeof deadlineRef.$ref !== 'string' ||
+          typeof deadlineRef.property !== 'string'
+        ) {
+          return false
+        }
+        const rootProp = deadlineRef.property.trim().split('.')[0]?.trim() ?? ''
+        return (
+          deadlineRef.$ref.trim().toLowerCase() === docLower &&
+          rootProp !== '' &&
+          properties.includes(rootProp)
+        )
+      })
+    if (watchesLinkedPollDeadline) {
+      fired.push({ id, automation: stored })
+      continue
+    }
+    if (!usesOtherDocuments(automation)) continue
     // A list that is gone watches nothing; one with too many items fires,
     // and its run says why.
     const { members } = membersOf(automation)
@@ -291,12 +498,32 @@ async function readProperties(
 function storedAt(copy: WasmCrdtDocument, writes: readonly Write[]): string[] {
   const properties = parseSnapshot(copy).properties
   const blocks = new Map<string, Record<string, unknown> | null>()
-  return writes.map(({ block, property, append_entry }) => {
-    if (!block) return JSON.stringify(properties[property] ?? null)
-    if (append_entry) return String(readBlocksInside(copy, block).length)
-    if (!blocks.has(block)) blocks.set(block, readBlock(copy, block))
-    return JSON.stringify(blocks.get(block)?.[property] ?? null)
-  })
+  return writes.map(
+    ({
+      block,
+      property,
+      append_entry,
+      append_comment,
+      replace_checklist,
+      replace_table,
+      set_poll_closed,
+    }) => {
+      if (!block) return JSON.stringify(properties[property] ?? null)
+      if (append_entry || append_comment) {
+        return String(readBlocksInside(copy, block).length)
+      }
+      if (replace_checklist || replace_table) {
+        return JSON.stringify(readBlocksInside(copy, block))
+      }
+      if (!blocks.has(block)) blocks.set(block, readBlock(copy, block))
+      const rec = blocks.get(block)
+      if (set_poll_closed) {
+        const poll = isRecord(rec?.poll) ? rec.poll : null
+        return JSON.stringify(Boolean(poll?.closed))
+      }
+      return JSON.stringify(rec?.[property] ?? null)
+    },
+  )
 }
 
 function triggerKindFor(definition: Automation): TraceTriggerKind {
@@ -409,17 +636,35 @@ async function writeDocument(
   atomicTrace?: { automationId: string; trace: AutomationTrace },
 ): Promise<{ changed: Write[]; recordedTrace: boolean; skipped?: boolean }> {
   if (isAborted()) return { changed: [], recordedTrace: false, skipped: true }
-  const payload = writes.map(({ block, property, value, append_entry }) => ({
-    ...(block ? { block } : {}),
-    property,
-    value,
-    ...(append_entry ? { append_entry } : {}),
-  }))
+  const payload = writes.map(
+    ({
+      block,
+      property,
+      value,
+      append_entry,
+      replace_checklist,
+      replace_table,
+      append_comment,
+      set_poll_closed,
+    }) => ({
+      ...(block ? { block } : {}),
+      property,
+      value,
+      ...(append_entry ? { append_entry } : {}),
+      ...(replace_checklist ? { replace_checklist } : {}),
+      ...(replace_table ? { replace_table } : {}),
+      ...(append_comment ? { append_comment } : {}),
+      ...(set_poll_closed ? { set_poll_closed } : {}),
+    }),
+  )
   const json = JSON.stringify(payload)
+  const actorId =
+    authState.session?.user_id ?? authState.currentUserSummary?.id ?? null
   const apply = (
     copy: WasmCrdtDocument,
     withTrace?: { automationId: string; trace: AutomationTrace },
   ): { update: Uint8Array; changed: Write[]; recordedTrace: boolean } => {
+    copy.setActorId?.(actorId)
     const before = storedAt(copy, writes)
     const update = withTrace
       ? applyAutomationWritesWithTrace(
@@ -653,6 +898,26 @@ function writeLabel(
   members: Members,
   write: Write,
 ): string {
+  if (write.append_comment && write.block) {
+    for (const [name, handle] of Object.entries(automation.context ?? {})) {
+      if (handle.kind === 'list' && handle.block.trim() === write.block) {
+        return handle.source?.label ?? name
+      }
+    }
+  }
+  if (write.set_poll_closed && write.block) {
+    for (const [name, handle] of Object.entries(automation.context ?? {})) {
+      if (
+        (handle.source?.kind === 'poll' ||
+          handle.source?.kind === 'poll_field') &&
+        handleSlots(handle).some(({ slot }) => slot.block === write.block)
+      ) {
+        return handle.source.kind === 'poll_field'
+          ? handle.source.label
+          : `${handle.source.label || name} › Closed`
+      }
+    }
+  }
   for (const [name, list] of Object.entries(members)) {
     const handle = automation.context?.[name]
     if (handle?.kind !== 'list') continue
@@ -664,7 +929,12 @@ function writeLabel(
           slot.name === write.property,
       )?.[0]
       if (field === undefined) continue
-      const place = handle.source?.kind === 'table' ? 'Row' : 'Entry'
+      const place =
+        handle.source?.kind === 'table'
+          ? 'Row'
+          : handle.source?.kind === 'comments'
+            ? 'Comment'
+            : 'Entry'
       const fieldLabel =
         handle.source?.fields?.[field]?.trim() ||
         (field.startsWith('v_col_') || handle.source?.kind === 'table'
@@ -802,6 +1072,56 @@ async function run(
   }
   if (!mayRun(definition, pageId, automation, members, membersBefore)) return
   try {
+    const {
+      properties: before,
+      fields: fieldsBefore,
+      labels: labelsBefore,
+      inside: insideBefore,
+      blocks: blocksBefore = {},
+    } = changed.changes
+    const crdt = pageDocumentState.crdt
+    const blocks = new Map<string, Record<string, unknown> | null>()
+    const blockOf = (block: string): Record<string, unknown> | null => {
+      if (!blocks.has(block))
+        blocks.set(block, crdt ? readBlock(crdt, block) : null)
+      return blocks.get(block) ?? null
+    }
+    const pollBlockIds = new Set<string>()
+    for (const handle of Object.values(automation.context ?? {})) {
+      if (
+        handle.source?.kind === 'poll' ||
+        handle.source?.kind === 'poll_field'
+      ) {
+        for (const { slot: s } of handleSlots(handle)) {
+          if (s.block) pollBlockIds.add(s.block)
+        }
+      }
+    }
+    const pollRefDocs: string[] = []
+    const collectPollRefDoc = (record: Record<string, unknown> | null): void => {
+      const rawPoll = isRecord(record?.poll) ? record.poll : null
+      const deadlineRef =
+        rawPoll && isRecord(rawPoll.deadlineRef) ? rawPoll.deadlineRef : null
+      const refDoc =
+        deadlineRef && typeof deadlineRef.$ref === 'string'
+          ? deadlineRef.$ref.trim()
+          : ''
+      if (
+        refDoc &&
+        refDoc.toLowerCase() !== pageId.toLowerCase() &&
+        canReadReference(refDoc as DocumentId)
+      ) {
+        pollRefDocs.push(refDoc)
+      }
+    }
+    for (const pollId of pollBlockIds) {
+      collectPollRefDoc(blockOf(pollId))
+      if (onPage && Object.hasOwn(blocksBefore, pollId)) {
+        collectPollRefDoc(
+          isRecord(blocksBefore[pollId]) ? blocksBefore[pollId] : null,
+        )
+      }
+    }
     // Each value once: a member may be in the list now and before.
     const slots = [
       ...new Map(
@@ -814,7 +1134,12 @@ async function run(
       ).values(),
     ]
     // Each document through a copy of its own, a few side by side.
-    const documents = [...new Set(slots.map((slot) => slot.document ?? pageId))]
+    const documents = [
+      ...new Set([
+        ...slots.map((slot) => slot.document ?? pageId),
+        ...pollRefDocs,
+      ]),
+    ]
     const read = new Map<string, Record<string, unknown>>()
     for (let start = 0; start < documents.length; start += READS_AT_ONCE) {
       if (isAborted()) return
@@ -827,18 +1152,346 @@ async function run(
         read.set(document, properties[index])
     }
     if (isAborted()) return
-    const {
-      properties: before,
-      fields: fieldsBefore,
-      labels: labelsBefore,
-    } = changed.changes
-    const crdt = pageDocumentState.crdt
-    const blocks = new Map<string, Record<string, unknown> | null>()
-    const blockOf = (block: string): Record<string, unknown> | null => {
-      if (!blocks.has(block))
-        blocks.set(block, crdt ? readBlock(crdt, block) : null)
-      return blocks.get(block) ?? null
+
+    // DR-0102 (`FR-AUTO-300`–`306`): synthesize normalized fields and before-change
+    // snapshots for referenced `comment` and `poll` blocks so cross-page client
+    // runs have 1:1 parity with `crates/planrs-crdt/src/automations.rs`.
+    const commentBlockIds = new Set<string>()
+    for (const [handleName, handle] of Object.entries(
+      automation.context ?? {},
+    )) {
+      if (
+        handle.kind === 'list' &&
+        handle.in_page &&
+        handle.source?.kind === 'comments'
+      ) {
+        for (const list of [members[handleName], membersBefore[handleName]]) {
+          for (const member of list ?? []) {
+            for (const s of Object.values(member)) {
+              if (s.block) commentBlockIds.add(s.block)
+            }
+          }
+        }
+      }
     }
+    const synthesized = new Map<
+      string,
+      { value: unknown; changed?: true; old?: unknown }
+    >()
+    const setSynth = (
+      blockId: string,
+      prop: string,
+      value: unknown,
+      prev?: { changed: true; old: unknown } | null,
+    ): void => {
+      synthesized.set(`${blockId}|${prop}`, {
+        value,
+        ...(prev ? { changed: true, old: prev.old } : {}),
+      })
+    }
+    for (const cid of commentBlockIds) {
+      const raw = blockOf(cid)
+      const strField = (k: string): string | null =>
+        raw && typeof raw[k] === 'string' ? raw[k] : null
+      const likes = new Set<string>()
+      const dislikes = new Set<string>()
+      const reactions = new Map<string, Set<string>>()
+      if (raw) {
+        for (const [k, v] of Object.entries(raw)) {
+          if (v !== true) continue
+          if (k.startsWith('like:') && k.length > 5) {
+            likes.add(k.slice(5))
+          } else if (k.startsWith('dislike:') && k.length > 8) {
+            dislikes.add(k.slice(8))
+          } else if (k.startsWith('react:')) {
+            const rest = k.slice(6)
+            const split = rest.lastIndexOf(':')
+            if (split > 0 && split < rest.length - 1) {
+              const emoji = rest.slice(0, split)
+              const uid = rest.slice(split + 1)
+              const set = reactions.get(emoji) ?? new Set<string>()
+              set.add(uid)
+              reactions.set(emoji, set)
+            }
+          }
+        }
+      }
+      const encodeReactions = (
+        map: Map<string, Set<string>>,
+      ): { value: Record<string, string[]>; count: number } => {
+        const out: Record<string, string[]> = {}
+        let total = 0
+        for (const emoji of [...map.keys()].sort()) {
+          const users = [...(map.get(emoji) ?? [])].sort()
+          if (users.length === 0) continue
+          out[emoji] = users
+          total += users.length
+        }
+        return { value: out, count: total }
+      }
+      const nowLikes = [...likes].sort()
+      const nowDislikes = [...dislikes].sort()
+      const nowReact = encodeReactions(reactions)
+
+      const prevByField = new Map<string, unknown>()
+      if (onPage && Object.hasOwn(fieldsBefore, cid)) {
+        const beforeLikes = new Set(likes)
+        const beforeDislikes = new Set(dislikes)
+        const beforeReactions = new Map<string, Set<string>>()
+        for (const [e, u] of reactions) beforeReactions.set(e, new Set(u))
+        for (const [k, beforeVal] of Object.entries(fieldsBefore[cid] ?? {})) {
+          const wasTrue = beforeVal === true
+          if (k.startsWith('like:') && k.length > 5) {
+            const uid = k.slice(5)
+            if (wasTrue) beforeLikes.add(uid)
+            else beforeLikes.delete(uid)
+          } else if (k.startsWith('dislike:') && k.length > 8) {
+            const uid = k.slice(8)
+            if (wasTrue) beforeDislikes.add(uid)
+            else beforeDislikes.delete(uid)
+          } else if (k.startsWith('react:')) {
+            const rest = k.slice(6)
+            const split = rest.lastIndexOf(':')
+            if (split > 0 && split < rest.length - 1) {
+              const emoji = rest.slice(0, split)
+              const uid = rest.slice(split + 1)
+              if (wasTrue) {
+                const set = beforeReactions.get(emoji) ?? new Set<string>()
+                set.add(uid)
+                beforeReactions.set(emoji, set)
+              } else {
+                const set = beforeReactions.get(emoji)
+                set?.delete(uid)
+                if (set && set.size === 0) beforeReactions.delete(emoji)
+              }
+            }
+          } else if (k === 'body') {
+            prevByField.set(
+              'body',
+              typeof beforeVal === 'string'
+                ? commentBodyPlainText(beforeVal)
+                : null,
+            )
+          } else if (k === 'resolved') {
+            prevByField.set('resolved', beforeVal === true)
+          } else if (k === 'createdAt') {
+            prevByField.set('created_at', beforeVal ?? null)
+          } else if (k === 'editedAt') {
+            prevByField.set('edited_at', beforeVal ?? null)
+          } else if (k === 'replyTo') {
+            prevByField.set('reply_to', beforeVal ?? null)
+          } else if (k === 'author') {
+            prevByField.set('author', beforeVal ?? null)
+          }
+        }
+        const prevLikes = [...beforeLikes].sort()
+        if (JSON.stringify(prevLikes) !== JSON.stringify(nowLikes)) {
+          prevByField.set('likes', prevLikes)
+          prevByField.set('like_count', prevLikes.length)
+        }
+        const prevDislikes = [...beforeDislikes].sort()
+        if (JSON.stringify(prevDislikes) !== JSON.stringify(nowDislikes)) {
+          prevByField.set('dislikes', prevDislikes)
+          prevByField.set('dislike_count', prevDislikes.length)
+        }
+        const prevReact = encodeReactions(beforeReactions)
+        if (JSON.stringify(prevReact.value) !== JSON.stringify(nowReact.value)) {
+          prevByField.set('reactions', prevReact.value)
+          prevByField.set('reaction_count', prevReact.count)
+        }
+      }
+      const prevFor = (name: string) =>
+        prevByField.has(name)
+          ? { changed: true as const, old: prevByField.get(name) ?? null }
+          : null
+
+      setSynth(cid, '_comment_id', cid)
+      setSynth(cid, 'author', strField('author'), prevFor('author'))
+      setSynth(
+        cid,
+        'body',
+        commentBodyPlainText(strField('body') ?? ''),
+        prevFor('body'),
+      )
+      setSynth(cid, 'created_at', strField('createdAt'), prevFor('created_at'))
+      setSynth(cid, 'edited_at', strField('editedAt'), prevFor('edited_at'))
+      setSynth(cid, 'resolved', raw?.resolved === true, prevFor('resolved'))
+      setSynth(cid, 'reply_to', strField('replyTo'), prevFor('reply_to'))
+      setSynth(cid, 'likes', nowLikes, prevFor('likes'))
+      setSynth(cid, 'dislikes', nowDislikes, prevFor('dislikes'))
+      setSynth(cid, 'like_count', nowLikes.length, prevFor('like_count'))
+      setSynth(
+        cid,
+        'dislike_count',
+        nowDislikes.length,
+        prevFor('dislike_count'),
+      )
+      setSynth(cid, 'reactions', nowReact.value, prevFor('reactions'))
+      setSynth(cid, 'reaction_count', nowReact.count, prevFor('reaction_count'))
+    }
+
+    const readByDocLower = new Map<string, Record<string, unknown>>()
+    for (const [docId, props] of read) {
+      readByDocLower.set(docId.trim().toLowerCase(), props)
+    }
+    const changedDocLower = changed.document.trim().toLowerCase()
+    const hasPropBefore = Object.keys(before).length > 0
+    const beforeChangedProps = hasPropBefore
+      ? (() => {
+          const base = { ...(readByDocLower.get(changedDocLower) ?? {}) }
+          for (const [k, oldVal] of Object.entries(before)) {
+            if (oldVal === null || oldVal === undefined) delete base[k]
+            else base[k] = oldVal
+          }
+          return base
+        })()
+      : undefined
+    const propsNowFor = (docId: string): Record<string, unknown> | undefined =>
+      readByDocLower.get(docId.trim().toLowerCase())
+    const propsBeforeFor = (
+      docId: string,
+    ): Record<string, unknown> | undefined => {
+      const lower = docId.trim().toLowerCase()
+      return lower === changedDocLower && beforeChangedProps
+        ? beforeChangedProps
+        : readByDocLower.get(lower)
+    }
+
+    for (const pollId of pollBlockIds) {
+      const nowRecord = blockOf(pollId)
+      const nowPoll = isRecord(nowRecord?.poll) ? nowRecord.poll : null
+      const nowQuestion =
+        typeof nowPoll?.question === 'string' ? nowPoll.question : ''
+      const nowMultiple = nowPoll?.multiple === true
+      const nowClosed = nowPoll?.closed === true
+      const nowDeadline = resolvePollDeadlineUtc(nowPoll, propsNowFor)
+      const nowChildren = crdt ? readBlocksInside(crdt, pollId) : []
+      const nowOptIds = nowChildren
+        .filter((c) => c.type === 'poll_option')
+        .map((c) => c.id)
+
+      const buildOptions = (optIds: readonly string[], reverse: boolean) => {
+        const opts: Array<{
+          id: string
+          label: string
+          votes: string[]
+          vote_count: number
+        }> = []
+        let totalVotes = 0
+        const uniqueVoters = new Set<string>()
+        for (const optId of optIds) {
+          const raw = blockOf(optId)
+          let label = raw && typeof raw.label === 'string' ? raw.label : ''
+          const votes = new Set<string>()
+          if (raw) {
+            for (const [k, v] of Object.entries(raw)) {
+              if (v === true && k.startsWith('vote:') && k.length > 5) {
+                votes.add(k.slice(5))
+              }
+            }
+          }
+          if (reverse && Object.hasOwn(fieldsBefore, optId)) {
+            for (const [k, beforeVal] of Object.entries(
+              fieldsBefore[optId] ?? {},
+            )) {
+              if (k === 'label') {
+                label = typeof beforeVal === 'string' ? beforeVal : ''
+              } else if (k.startsWith('vote:') && k.length > 5) {
+                const uid = k.slice(5)
+                if (beforeVal === true) votes.add(uid)
+                else votes.delete(uid)
+              }
+            }
+          }
+          const sortedVotes = [...votes].sort()
+          totalVotes += sortedVotes.length
+          for (const v of sortedVotes) uniqueVoters.add(v)
+          opts.push({
+            id: optId,
+            label,
+            votes: sortedVotes,
+            vote_count: sortedVotes.length,
+          })
+        }
+        return {
+          options: opts,
+          totalVotes,
+          voters: [...uniqueVoters].sort(),
+        }
+      }
+
+      const nowSnap = buildOptions(nowOptIds, false)
+      const prevPollByField = new Map<string, unknown>()
+      if (onPage && Object.hasOwn(blocksBefore, pollId)) {
+        const prevRec = isRecord(blocksBefore[pollId])
+          ? blocksBefore[pollId]
+          : null
+        const prevPoll = isRecord(prevRec?.poll) ? prevRec.poll : null
+        const prevQ =
+          typeof prevPoll?.question === 'string' ? prevPoll.question : ''
+        const prevM = prevPoll?.multiple === true
+        const prevC = prevPoll?.closed === true
+        const prevD = resolvePollDeadlineUtc(prevPoll, propsBeforeFor)
+        if (prevQ !== nowQuestion) prevPollByField.set('question', prevQ)
+        if (prevM !== nowMultiple) prevPollByField.set('multiple', prevM)
+        if (prevC !== nowClosed) prevPollByField.set('closed', prevC)
+        if (prevD !== nowDeadline) prevPollByField.set('deadline', prevD)
+      } else if (hasPropBefore) {
+        const prevD = resolvePollDeadlineUtc(nowPoll, propsBeforeFor)
+        if (prevD !== nowDeadline) prevPollByField.set('deadline', prevD)
+      }
+      const wasChildren = onPage ? insideBefore[pollId] : undefined
+      const anyOptChanged =
+        onPage &&
+        (wasChildren !== undefined ||
+          nowOptIds.some((id) => Object.hasOwn(fieldsBefore, id)))
+      if (anyOptChanged) {
+        const prevOptIds = wasChildren
+          ? wasChildren
+              .filter((c) => (c as { type?: unknown }).type === 'poll_option')
+              .map((c) => c.id)
+          : nowOptIds
+        const prevSnap = buildOptions(prevOptIds, true)
+        if (
+          JSON.stringify(prevSnap.options) !== JSON.stringify(nowSnap.options)
+        ) {
+          prevPollByField.set('options', prevSnap.options)
+        }
+        if (prevSnap.totalVotes !== nowSnap.totalVotes) {
+          prevPollByField.set('total_votes', prevSnap.totalVotes)
+        }
+        if (
+          JSON.stringify(prevSnap.voters) !== JSON.stringify(nowSnap.voters)
+        ) {
+          prevPollByField.set('voters', prevSnap.voters)
+          prevPollByField.set('voter_count', prevSnap.voters.length)
+        }
+      }
+      const prevPollFor = (name: string) =>
+        prevPollByField.has(name)
+          ? { changed: true as const, old: prevPollByField.get(name) ?? null }
+          : null
+
+      setSynth(pollId, 'question', nowQuestion, prevPollFor('question'))
+      setSynth(pollId, 'multiple', nowMultiple, prevPollFor('multiple'))
+      setSynth(pollId, 'deadline', nowDeadline, prevPollFor('deadline'))
+      setSynth(pollId, 'closed', nowClosed, prevPollFor('closed'))
+      setSynth(
+        pollId,
+        'total_votes',
+        nowSnap.totalVotes,
+        prevPollFor('total_votes'),
+      )
+      setSynth(
+        pollId,
+        'voter_count',
+        nowSnap.voters.length,
+        prevPollFor('voter_count'),
+      )
+      setSynth(pollId, 'voters', nowSnap.voters, prevPollFor('voters'))
+      setSynth(pollId, 'options', nowSnap.options, prevPollFor('options'))
+    }
+
     const field = (block: string, name: string): unknown =>
       blockOf(block)?.[name] ?? null
     // What a block's value was before the change: an entry's label is its
@@ -862,28 +1515,35 @@ async function run(
         ? { changed: true, old: fieldsBefore[block]?.[name] ?? null }
         : null
     }
-    const stored = slots.map((slot) =>
-      // DR-0066: a field of a block of the page, read from the page as
-      // stored (the core reads an entry's label as the text it shows), and
-      // as the change found it; a removed entry's from what it held.
-      slot.block
-        ? {
+    const stored = slots.map((slot) => {
+      if (slot.block) {
+        const synth = synthesized.get(`${slot.block}|${slot.name}`)
+        if (synth) {
+          return {
             block: slot.block,
             property: slot.name,
-            value: field(slot.block, slot.name),
-            ...((onPage && changedBefore(slot)) || {}),
+            value: synth.value,
+            ...(synth.changed ? { changed: true, old: synth.old } : {}),
           }
-        : {
-            ...(slot.document ? { document: slot.document } : {}),
-            property: slot.name,
-            value: read.get(slot.document ?? pageId)?.[slot.name] ?? null,
-            // FR-AUTO-053: what the change that fired it replaced.
-            ...((slot.document ?? pageId) === changed.document &&
-            Object.hasOwn(before, slot.name)
-              ? { changed: true, old: before[slot.name] ?? null }
-              : {}),
-          },
-    )
+        }
+        return {
+          block: slot.block,
+          property: slot.name,
+          value: field(slot.block, slot.name),
+          ...((onPage && changedBefore(slot)) || {}),
+        }
+      }
+      return {
+        ...(slot.document ? { document: slot.document } : {}),
+        property: slot.name,
+        value: read.get(slot.document ?? pageId)?.[slot.name] ?? null,
+        // FR-AUTO-053: what the change that fired it replaced.
+        ...((slot.document ?? pageId) === changed.document &&
+        Object.hasOwn(before, slot.name)
+          ? { changed: true, old: before[slot.name] ?? null }
+          : {}),
+      }
+    })
     if (isAborted()) return
     const report = JSON.parse(
       runAutomation(
