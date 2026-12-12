@@ -175,8 +175,8 @@ export async function addIndex(url: string): Promise<string | null> {
   }
 }
 
-/** FR-PLUGIN-005, FR-PLUGIN-106: its installations stay, and removed sources clear store state immediately. */
-export function removeIndex(index: PluginIndex): void {
+/** FR-PLUGIN-005, FR-PLUGIN-106, FR-PLUGIN-107: its installations stay, and removed sources clear store state immediately. */
+export function removeIndex(index: PluginIndex, onRemoved?: () => void): void {
   requestConfirm({
     title: 'Remove this store source?',
     message: `The store stops listing the plugins of ${index.name || index.url}. Plugins installed from it stay installed.`,
@@ -192,6 +192,7 @@ export function removeIndex(index: PluginIndex): void {
         }
         pluginsState.updates = pluginsState.updates.filter((entry) => entry.index_id !== index.id)
         pluginsState.notice = `Removed store source ${index.name || index.url}.`
+        onRemoved?.()
         void loadStore()
       } catch (error) {
         failed(error)
