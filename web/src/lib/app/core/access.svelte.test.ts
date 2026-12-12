@@ -676,4 +676,46 @@ describe('WasmAccessControl deduplication and lifecycle', () => {
       localStorage.clear()
     }
   })
+
+  // FR-ACCESS-019 (DR-0103): a live `access_changed` push triggers a tree
+  // refresh and clears denied references even when the relation list is
+  // identical (because a newly private document's id is omitted from snapshots).
+  it('refreshes the page tree on live access pushes even when relations are unchanged', () => {
+    const resolvePageTree = vi.fn(async () => {})
+    const unregister = registerCoreLifecycle({ resolvePageTree })
+    const initialRelations = [...accessState.accessRelations]
+    const prevOnline = connectionState.networkOnline
+    connectionState.networkOnline = true
+    const deniedId = newDocumentId()
+    const hydratedId = newDocumentId()
+    accessState.deniedReferenceIds = { [deniedId]: true }
+    accessState.hydratedDocuments = {
+      [hydratedId]: makeSummary(hydratedId, {
+        content_type: 'page',
+        folder: folderA,
+        title: 'Previously readable',
+      }),
+    }
+
+    try {
+      // Unchanged initial connect snapshot does not refetch the tree or drop hydrated refs.
+      applyAccessRelations(initialRelations, { livePush: false })
+      expect(resolvePageTree).not.toHaveBeenCalled()
+      expect(accessState.deniedReferenceIds).toEqual({ [deniedId]: true })
+      expect(accessState.hydratedDocuments[hydratedId]).toBeDefined()
+
+      // Subsequent live push with identical relations DOES refetch the tree
+      // and clears hydrated references so newly private targets re-validate.
+      applyAccessRelations(initialRelations, { livePush: true })
+      expect(resolvePageTree).toHaveBeenCalledWith(true)
+      expect(accessState.deniedReferenceIds).toEqual({})
+      expect(accessState.hydratedDocuments).toEqual({})
+    } finally {
+      unregister()
+      connectionState.networkOnline = prevOnline
+      accessState.deniedReferenceIds = {}
+      accessState.hydratedDocuments = {}
+      localStorage.clear()
+    }
+  })
 })

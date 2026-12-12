@@ -26,7 +26,7 @@
 # A message is its u8 tag, then its fields in order. A frame holds one or
 # more messages.
 
-version 9
+version 10
 
 # The server closes a connection that speaks another wire version with this
 # code (FR-WS-002); the browser reloads (FR-WS-003).

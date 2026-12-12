@@ -103,6 +103,17 @@ describe('editor schema fingerprint', () => {
     expect(fingerprint(9)).toBe(fingerprint(8))
   })
 
+  // FR-WS-017, DR-0103 (FR-ACCESS-017, FR-ACCESS-018): wire 10 added `none`
+  // access relations and `inherit = none` inheritance breaks in
+  // `AccessChanged` snapshots, not an editor schema change, so its entry
+  // carries the fingerprint wire 9 recorded.
+  it('records the layout bump of wire 10 with an unchanged schema', () => {
+    const fingerprint = (wire: number) =>
+      entries.find((entry) => entry.wire === wire)?.fingerprint
+    expect(fingerprint(10)).toBeDefined()
+    expect(fingerprint(10)).toBe(fingerprint(9))
+  })
+
   // FR-WS-016
   it('describes the schema without depending on extension order', () => {
     const description = JSON.parse(editorSchemaDescription())

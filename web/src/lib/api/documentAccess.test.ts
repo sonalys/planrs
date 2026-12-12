@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   type DocumentId,
   folderKey,
+  INHERIT_SUBJECT,
   newDocumentId,
   userId,
   WORKSPACE_FOLDER_KEY,
@@ -172,5 +173,70 @@ describe('documentAccess', () => {
     expect(control.hasDocument).toHaveBeenCalledWith(doc.id)
     expect(control.canReadDocumentById).toHaveBeenCalledWith(doc.id)
     expect(control.canReadDocument).not.toHaveBeenCalled()
+  })
+
+  // FR-ACCESS-017, FR-ACCESS-018: WASM AccessControl honors `inherit = none`
+  // on documents and subfolders and per-subject `none` overrides identically to
+  // the server.
+  it('enforces document/subfolder inheritance breaks and per-subject none overrides in WASM', () => {
+    const member = userId('0190a000-0000-7000-8000-00000000c011')
+    const subFolder = folderKey(
+      `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-00000000c012`,
+    )
+    const privateDoc = newDocumentId()
+    const revokedDoc = newDocumentId()
+    const folderPrivateDoc = newDocumentId()
+    const metas = [
+      documentMeta(privateDoc, {
+        content_type: 'page',
+        folder: WORKSPACE_FOLDER_KEY,
+      }),
+      documentMeta(revokedDoc, {
+        content_type: 'page',
+        folder: WORKSPACE_FOLDER_KEY,
+      }),
+      documentMeta(folderPrivateDoc, {
+        content_type: 'page',
+        folder: subFolder,
+      }),
+    ]
+    const relations: AccessRelation[] = [
+      {
+        subject_id: member,
+        object_type: 'folder',
+        object_id: WORKSPACE_FOLDER_KEY,
+        relation: 'editor',
+      },
+      {
+        subject_id: INHERIT_SUBJECT,
+        object_type: 'document',
+        object_id: privateDoc,
+        relation: 'none',
+      },
+      {
+        subject_id: member,
+        object_type: 'document',
+        object_id: revokedDoc,
+        relation: 'none',
+      },
+      {
+        subject_id: INHERIT_SUBJECT,
+        object_type: 'folder',
+        object_id: subFolder,
+        relation: 'none',
+      },
+    ]
+
+    const control = createDocumentAccessControl(['member'], relations, metas)
+    expect(control).not.toBeNull()
+    try {
+      expect(control?.canReadDocumentById(privateDoc)).toBe(false)
+      expect(control?.canReadDocumentById(revokedDoc)).toBe(false)
+      expect(control?.canReadDocumentById(folderPrivateDoc)).toBe(false)
+      expect(control?.canCreateFolder(WORKSPACE_FOLDER_KEY)).toBe(true)
+      expect(control?.canCreateFolder(subFolder)).toBe(false)
+    } finally {
+      control?.free()
+    }
   })
 })

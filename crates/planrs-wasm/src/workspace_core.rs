@@ -442,14 +442,19 @@ fn new_document(
 }
 
 /// Whether the local projection stores this relation: a `viewer`, `editor`,
-/// or `owner` grant on a document or folder (where only documents have owners
-/// and the public subject only reads), or a non-public `system` admin grant
-/// so offline relation queries preserve workspace admin status
-/// (`FR-ACCESS-016`).
+/// `owner`, or `none` relation on a document or folder (including
+/// `inherit = none`, where only documents have owners and the public subject
+/// only reads or revokes), or a non-public `system` admin grant so offline
+/// relation queries preserve workspace admin status (`FR-ACCESS-016`,
+/// `FR-ACCESS-017`, `FR-ACCESS-018`, DR-0103).
 fn projection_accepts(relation: &ApiAccessRelation) -> bool {
     let public = relation.subject_id.is_public();
+    if relation.subject_id.is_inherit() {
+        return matches!(relation.object_type.as_str(), "document" | "folder")
+            && relation.relation == "none";
+    }
     match (relation.object_type.as_str(), relation.relation.as_str()) {
-        ("document" | "folder", "viewer") => true,
+        ("document" | "folder", "viewer" | "none") => true,
         ("document" | "folder", "editor") | ("document", "owner") | ("system", "admin") => !public,
         _ => false,
     }

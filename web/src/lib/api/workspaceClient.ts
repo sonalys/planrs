@@ -183,7 +183,10 @@ export class WorkspaceClient implements WorkspaceSocket {
    * here keeps feature code on the workspace abstraction.
    */
   subscribeAccess(
-    handler: (relations: AccessRelation[]) => void,
+    handler: (
+      relations: AccessRelation[],
+      meta?: { livePush: boolean },
+    ) => void,
   ): () => void {
     return subscribeAccessTransport(handler)
   }
@@ -687,6 +690,16 @@ export class WorkspaceClient implements WorkspaceSocket {
         (current, entry) => applyRelationMutation(current, entry.mutation),
         relations,
       )
+  }
+
+  inheritedRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    return this.call(
+      () => this.remote.inheritedRelations(objectType, objectId),
+      () => this.local.inheritedRelations(objectType, objectId),
+    )
   }
 
   async setRelation(

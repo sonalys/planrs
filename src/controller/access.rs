@@ -194,8 +194,81 @@ pub(super) async fn workspace_admin_capability(
         })
 }
 
-/// Admins can manage any grant. Document owners can manage grants on their own
-/// documents; folder sharing stays admin-only.
+/// Evaluates `principal`'s access to a single `summary` by fetching only the
+/// relations attached to `summary`, its parent chain, their ancestor folders,
+/// and `system:workspace` (avoiding a full `list_subjects_relations` scan
+/// during `can_manage_relations` checks).
+async fn targeted_document_access(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    summary: &DocumentSummary,
+) -> RepositoryResult<AccessLevel> {
+    let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
+    let known = KnownDocuments::prefetch(
+        state,
+        principal,
+        std::slice::from_ref(summary),
+        std::slice::from_ref(&meta),
+    )
+    .await?;
+    let chain = known.chain(meta.clone());
+    let doc_ids: Vec<String> = chain.iter().map(|doc| doc.id.to_string()).collect();
+    let mut folder_keys = Vec::new();
+    let mut seen_folders = HashSet::new();
+    for doc in &chain {
+        if let Some(folder) = doc
+            .folder
+            .as_deref()
+            .and_then(crate::auth::valid_folder_key)
+        {
+            for segment in AccessControl::folder_chain(&folder) {
+                if seen_folders.insert(segment.clone()) {
+                    folder_keys.push(segment);
+                }
+            }
+        }
+    }
+    let (doc_relations, folder_relations, system_relations) = tokio::try_join!(
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations_for("document", &doc_ids),
+        async {
+            if folder_keys.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .dependencies
+                    .access_repository
+                    .list_object_relations_for("folder", &folder_keys)
+                    .await
+            }
+        },
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations("system", crate::auth::WORKSPACE_SYSTEM),
+    )?;
+    let subjects: HashSet<SubjectId> =
+        principal_subjects(&principal.subject_id, &principal.principal)
+            .into_iter()
+            .collect();
+    let relations: Vec<crate::auth::AccessRelation> = doc_relations
+        .into_iter()
+        .chain(folder_relations)
+        .chain(system_relations)
+        .filter(|relation| {
+            relation.subject_id.is_inherit() || subjects.contains(&relation.subject_id)
+        })
+        .collect();
+    let control = AccessControl::for_principal(principal.auth_principal(), relations, chain);
+    Ok(control.document_access(&meta))
+}
+
+/// Admins can manage any folder grant, and can manage document sharing when
+/// they own the document or hold write access to it (excluding private or
+/// read-only documents that removed admin access, `FR-GRAPHQL-002`, DR-0103).
+/// Document owners can always manage sharing on their own documents.
 pub(crate) async fn can_manage_relations(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -216,22 +289,146 @@ pub(crate) async fn can_manage_relations(
             object_id,
         ),
     )?;
-    Ok(is_admin || direct.as_deref() == Some("owner"))
+    if direct.as_deref() == Some("owner") {
+        return Ok(true);
+    }
+    if !is_admin {
+        return Ok(false);
+    }
+    let Ok(document_id) = DocumentId::parse(object_id) else {
+        // Let the caller return its `Invalid document id` validation error.
+        return Ok(true);
+    };
+    let Some(summary) = state
+        .dependencies
+        .document_repository
+        .get_document_summary(document_id)
+        .await?
+    else {
+        // Let the caller return its `Document not found` validation error.
+        return Ok(true);
+    };
+    Ok(targeted_document_access(state, principal, &summary)
+        .await?
+        .can_write())
+}
+
+/// Document ids for which `relations` holds a direct positive grant (`owner`,
+/// `viewer`, or `editor`). Only those documents' `inherit = none` policy rows
+/// may enter a principal's relation snapshot (`FR-ACCESS-019`, DR-0103).
+pub(super) fn direct_readable_document_ids(
+    relations: &[crate::auth::AccessRelation],
+) -> Vec<DocumentId> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for relation in relations {
+        if relation.object_type == crate::auth::object::DOCUMENT
+            && matches!(
+                relation.relation.as_str(),
+                crate::auth::relation::OWNER
+                    | crate::auth::relation::VIEWER
+                    | crate::auth::relation::EDITOR
+            )
+            && let Ok(id) = DocumentId::parse(relation.object_id.as_str())
+            && seen.insert(id)
+        {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Loads `inherit = none` policy rows for all documents in `metas` and their
+/// ancestor folders that are not already present in `relations`, appending
+/// them in place (`FR-ACCESS-017`, `FR-ACCESS-019`, DR-0103).
+pub(crate) async fn append_inheritance_breaks_for_metas(
+    state: &AppState,
+    metas: &[DocumentMeta],
+    relations: &mut Vec<crate::auth::AccessRelation>,
+) -> RepositoryResult<()> {
+    let mut known_docs: HashSet<DocumentId> = HashSet::new();
+    let mut known_folders: HashSet<String> = HashSet::new();
+    for relation in relations.iter() {
+        if !relation.subject_id.is_inherit() || relation.relation != crate::auth::relation::NONE {
+            continue;
+        }
+        if relation.object_type == crate::auth::object::DOCUMENT {
+            if let Ok(id) = DocumentId::parse(relation.object_id.as_str()) {
+                known_docs.insert(id);
+            }
+        } else if relation.object_type == crate::auth::object::FOLDER
+            && let Some(folder) = crate::auth::valid_folder_key(relation.object_id.as_str())
+        {
+            known_folders.insert(folder);
+        }
+    }
+    let mut doc_ids = Vec::new();
+    let mut folder_keys = Vec::new();
+    for meta in metas {
+        if known_docs.insert(meta.id) {
+            doc_ids.push(meta.id);
+        }
+        if let Some(folder) = meta
+            .folder
+            .as_deref()
+            .and_then(crate::auth::valid_folder_key)
+        {
+            for segment in AccessControl::folder_chain(&folder) {
+                if segment != crate::auth::WORKSPACE_FOLDER && known_folders.insert(segment.clone())
+                {
+                    folder_keys.push(segment);
+                }
+            }
+        }
+    }
+    if doc_ids.is_empty() && folder_keys.is_empty() {
+        return Ok(());
+    }
+    let breaks = state
+        .dependencies
+        .access_repository
+        .list_inheritance_breaks(&doc_ids, &folder_keys)
+        .await?;
+    relations.extend(breaks);
+    Ok(())
 }
 
 /// User-specific grants plus grants addressed to every workspace group the
-/// user belongs to, loaded in one batched query (`FR-MEMBER-013`).
+/// user belongs to, along with principal-relevant subfolder inheritance breaks
+/// and `inherit = none` rows for documents the principal directly holds a
+/// positive grant on (never disclosing private document ids the principal
+/// cannot read, `FR-MEMBER-013`, `FR-ACCESS-019`, DR-0103).
 pub(super) async fn effective_relations_for(
     state: &AppState,
     subject_id: &SubjectId,
     principal: &Principal,
 ) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
     let subjects = principal_subjects(subject_id, principal);
-    state
-        .dependencies
-        .access_repository
-        .list_subjects_relations(&subjects)
-        .await
+    let (mut relations, all_folder_breaks) = tokio::try_join!(
+        state
+            .dependencies
+            .access_repository
+            .list_subjects_relations(&subjects),
+        state
+            .dependencies
+            .access_repository
+            .list_folder_inheritance_breaks(),
+    )?;
+    let direct_docs = direct_readable_document_ids(&relations);
+    if !direct_docs.is_empty() {
+        let doc_breaks = state
+            .dependencies
+            .access_repository
+            .list_inheritance_breaks(&direct_docs, &[])
+            .await?;
+        relations.extend(doc_breaks);
+    }
+    relations.extend(crate::auth::principal_relevant_folder_breaks(
+        principal,
+        &relations,
+        &all_folder_breaks,
+    ));
+    Ok(relations)
 }
 
 pub(crate) async fn effective_relations(
@@ -280,13 +477,14 @@ pub(super) async fn document_access_context(
 /// documents times the grants. The engine stops after `MAX_ANCESTORS`
 /// parent hops whatever it holds, so documents of other chains change no
 /// decision.
-fn build_access_contexts(
+async fn build_access_contexts(
+    state: &AppState,
     principal: &AccessPrincipal,
     documents: &[DocumentSummary],
     metas: Vec<DocumentMeta>,
     known: &KnownDocuments,
-    relations: Vec<crate::auth::AccessRelation>,
-) -> (AccessControl, Vec<Vec<DocumentMeta>>) {
+    mut relations: Vec<crate::auth::AccessRelation>,
+) -> RepositoryResult<(AccessControl, Vec<Vec<DocumentMeta>>)> {
     let mut chains = Vec::with_capacity(metas.len());
     let mut held = HashMap::new();
     for (summary, meta) in documents.iter().zip(metas) {
@@ -304,9 +502,10 @@ fn build_access_contexts(
         };
         chains.push(chain);
     }
-    let control =
-        AccessControl::for_principal(principal.auth_principal(), relations, held.into_values());
-    (control, chains)
+    let held_metas: Vec<DocumentMeta> = held.into_values().collect();
+    append_inheritance_breaks_for_metas(state, &held_metas, &mut relations).await?;
+    let control = AccessControl::for_principal(principal.auth_principal(), relations, held_metas);
+    Ok((control, chains))
 }
 
 /// [`document_access_contexts`] using effective `relations` already loaded by
@@ -333,9 +532,7 @@ pub(super) async fn document_access_contexts_with_relations(
         .map(|document| DocumentMeta::from_properties(document.id, &document.properties))
         .collect();
     let known = KnownDocuments::prefetch(state, principal, documents, &metas).await?;
-    Ok(build_access_contexts(
-        principal, documents, metas, &known, relations,
-    ))
+    build_access_contexts(state, principal, documents, metas, &known, relations).await
 }
 
 #[tracing::instrument(
@@ -362,9 +559,7 @@ pub(super) async fn document_access_contexts(
         effective_relations(state, principal),
         KnownDocuments::prefetch(state, principal, documents, &metas),
     )?;
-    Ok(build_access_contexts(
-        principal, documents, metas, &known, relations,
-    ))
+    build_access_contexts(state, principal, documents, metas, &known, relations).await
 }
 
 /// The parent a document names, if it is a document id.
@@ -526,8 +721,9 @@ async fn blob_access_with_relations(
     state: &AppState,
     principal: &AccessPrincipal,
     blob: DocumentMeta,
-    relations: Vec<crate::auth::AccessRelation>,
+    mut relations: Vec<crate::auth::AccessRelation>,
 ) -> RepositoryResult<AccessLevel> {
+    append_inheritance_breaks_for_metas(state, std::slice::from_ref(&blob), &mut relations).await?;
     let own = AccessControl::for_principal(
         principal.auth_principal(),
         relations.clone(),
@@ -563,6 +759,7 @@ async fn blob_access_with_relations(
             &summary.properties,
         ));
     }
+    append_inheritance_breaks_for_metas(state, &documents, &mut relations).await?;
     let control = AccessControl::for_principal(principal.auth_principal(), relations, documents);
     if control.can_read_document(&blob) {
         Ok(AccessLevel::Read)
@@ -752,8 +949,9 @@ pub(crate) async fn filter_readable_documents_with_relations(
             }
         }
     }
-    let control =
-        AccessControl::for_principal(principal.auth_principal(), relations.to_vec(), metas);
+    let mut effective = relations.to_vec();
+    append_inheritance_breaks_for_metas(state, &metas, &mut effective).await?;
+    let control = AccessControl::for_principal(principal.auth_principal(), effective, metas);
     documents.retain(|document| control.can_read_document_id(document.id));
     Ok(documents)
 }

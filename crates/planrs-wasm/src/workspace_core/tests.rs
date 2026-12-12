@@ -683,3 +683,64 @@ fn offline_set_filter_follows_up_to_max_ancestors_hops() {
     }
     assert!(!kept_ids.contains(&ids[0]));
 }
+
+// FR-ACCESS-017, FR-ACCESS-018, FR-REL-043: WorkspaceCore preserves `none`
+// and `inherit = none` through import, snapshot/restore, and local GraphQL.
+#[test]
+fn workspace_core_preserves_inheritance_breaks_and_revocations() {
+    let root = "0190a000-0000-7000-8000-000000000001";
+    let private_folder = format!("{root}/0190a000-0000-7000-8000-000000000099");
+    let doc_id = DocumentId::new();
+    let mut doc = document(doc_id, "page");
+    doc.properties["folder"] = json!(private_folder);
+    let user = SubjectId::user(UserId::new());
+    let relations = vec![
+        ApiAccessRelation {
+            subject_id: SubjectId::group("admin"),
+            object_type: "system".to_string(),
+            object_id: "workspace".into(),
+            relation: "admin".to_string(),
+        },
+        ApiAccessRelation {
+            subject_id: user,
+            object_type: "folder".to_string(),
+            object_id: root.into(),
+            relation: "viewer".to_string(),
+        },
+        ApiAccessRelation {
+            subject_id: SubjectId::inherit(),
+            object_type: "folder".to_string(),
+            object_id: private_folder.as_str().into(),
+            relation: "none".to_string(),
+        },
+    ];
+
+    let mut core = WorkspaceCore::new();
+    core.import_workspace(
+        &serde_json::to_string(&[doc]).unwrap(),
+        &serde_json::to_string(&relations).unwrap(),
+        r#"["admin"]"#,
+        "[]",
+    )
+    .unwrap();
+    assert!(core.can_read_folder(root));
+    assert!(!core.can_read_folder(&private_folder));
+    assert!(!core.can_read(&doc_id.to_string()));
+
+    let snapshot = core.snapshot().unwrap();
+    let mut restored = WorkspaceCore::new();
+    assert!(restored.restore(&snapshot));
+    assert!(!restored.can_read_folder(&private_folder));
+    assert!(!restored.can_read(&doc_id.to_string()));
+
+    let inherited = restored.execute(
+        &format!(
+            "{{ inheritedRelations(objectType: \"document\", objectId: \"{doc_id}\") {{ subjectId relation }} }}"
+        ),
+        "",
+    );
+    assert!(
+        inherited.contains("\"inheritedRelations\":[]"),
+        "{inherited}"
+    );
+}

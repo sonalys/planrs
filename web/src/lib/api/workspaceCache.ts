@@ -33,7 +33,13 @@ import {
   type DocumentMutation,
 } from './offline'
 import { loadedCopy } from './pageDeclaration'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
+import {
+  initWasm,
+  parseSnapshot,
+  resolveInheritedRelations,
+  WasmCrdtDocument,
+} from './wasm'
+import { folderShareChain } from '@/lib/models/workspace/folders'
 import {
   seedWorkspaceCore,
   workspaceCoreDocument,
@@ -42,6 +48,10 @@ import {
   workspaceCoreRelations,
 } from './workspaceCore'
 import {
+  applyRelationMutation,
+  hasObjectRelationsCache,
+  readInheritedRelationsCache,
+  readMutations,
   readObjectRelationsCache,
   updateObjectRelationsCache,
   type RelationMutation,
@@ -138,6 +148,10 @@ export interface WorkspaceSocket {
     objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]>
   folderRelations(keys: FolderKey[]): Promise<AccessRelation[]>
+  inheritedRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]>
   setRelation(
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
@@ -714,40 +728,100 @@ export class LocalWorkspaceSocket implements WorkspaceSocket {
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]> {
-    const cached = readObjectRelationsCache(objectType, objectId)
+    // Keep multi-user per-object snapshots out of `WorkspaceCore`: the core's
+    // `AccessControl` treats every user UUID as the current principal.
+    if (hasObjectRelationsCache(objectType, objectId)) {
+      return readObjectRelationsCache(objectType, objectId)
+    }
     try {
-      // Seed from the full cached relation list too: an object-specific
-      // snapshot may be missing on a client that has never opened this share
-      // dialog, while the workspace cache already knows the grants.
-      await seedWorkspaceCore(cachedDocuments(), [
-        ...cachedRelations(),
-        ...cached,
-      ])
-      const relations = await workspaceCoreRelations(
-        null,
-        objectType,
-        objectId,
-      )
-      return relations.length > 0 ? relations : cached
+      await seedWorkspaceCore(cachedDocuments(), cachedRelations())
+      return await workspaceCoreRelations(null, objectType, objectId)
     } catch {
-      return cached
+      return []
     }
   }
 
   async folderRelations(keys: FolderKey[]): Promise<AccessRelation[]> {
     if (keys.length === 0) return []
-    const cached = keys.flatMap((key) =>
-      readObjectRelationsCache('folder', key),
-    )
+    const cached: AccessRelation[] = []
+    const missing: FolderKey[] = []
+    for (const key of keys) {
+      if (hasObjectRelationsCache('folder', key)) {
+        cached.push(...readObjectRelationsCache('folder', key))
+      } else {
+        missing.push(key)
+      }
+    }
+    if (missing.length === 0) return cached
     try {
-      await seedWorkspaceCore(cachedDocuments(), [
-        ...cachedRelations(),
-        ...cached,
-      ])
-      const relations = await workspaceCoreFolderRelations(keys)
-      return relations.length > 0 ? relations : cached
+      await seedWorkspaceCore(cachedDocuments(), cachedRelations())
+      const local = await workspaceCoreFolderRelations(missing)
+      return [...cached, ...local]
     } catch {
       return cached
+    }
+  }
+
+  async inheritedRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    const documents = cachedDocuments()
+    let start = ''
+    if (objectType === 'folder') {
+      const slash = objectId.lastIndexOf('/')
+      start = slash < 0 ? '' : objectId.slice(0, slash)
+      if (!start) return []
+    } else {
+      const summary = documents.find((document) => document.id === objectId)
+      const folder = summary?.properties.folder
+      start = typeof folder === 'string' ? folder : ''
+    }
+    const chain = folderShareChain(start, true)
+    const cachedInherited = readInheritedRelationsCache(objectType, objectId)
+    if (chain.length === 0) return cachedInherited
+
+    const chainSet = new Set<string>(chain)
+    const ownRelations = cachedRelations()
+    const queuedForChain = readMutations().filter(
+      (entry) =>
+        entry.mutation.object_type === 'folder' &&
+        chainSet.has(entry.mutation.object_id),
+    )
+    // Prefer authoritative per-folder snapshots where present so grants removed
+    // from a folder are never resurrected by an older `cachedInherited` entry.
+    let folderRows: AccessRelation[] = []
+    for (const key of chain) {
+      if (hasObjectRelationsCache('folder', key)) {
+        folderRows.push(...readObjectRelationsCache('folder', key))
+        continue
+      }
+      const inheritedForKey = cachedInherited.filter(
+        (relation) =>
+          relation.object_type === 'folder' && relation.object_id === key,
+      )
+      if (inheritedForKey.length > 0) {
+        folderRows.push(...inheritedForKey)
+      } else {
+        folderRows.push(
+          ...ownRelations.filter(
+            (relation) =>
+              relation.object_type === 'folder' && relation.object_id === key,
+          ),
+        )
+      }
+    }
+    folderRows = queuedForChain.reduce(
+      (current, entry) => applyRelationMutation(current, entry.mutation),
+      folderRows,
+    )
+    const systemRows = ownRelations.filter(
+      (relation) => relation.object_type === 'system',
+    )
+    try {
+      return await resolveInheritedRelations(chain, folderRows, systemRows)
+    } catch {
+      return cachedInherited
     }
   }
 

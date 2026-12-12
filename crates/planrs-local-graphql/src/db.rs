@@ -1,29 +1,24 @@
 use std::collections::BTreeMap;
 
 use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
-use planrs_api::DocumentId;
+use planrs_api::{DocumentId, ObjectId, SubjectId};
+use planrs_auth::{
+    AccessControl, AccessRelation as AuthAccessRelation, WORKSPACE_FOLDER, parent_folder_key,
+    resolve_inherited_relations, valid_folder_key,
+};
 use serde_json::{Value as JsonValue, json};
 
 use crate::{
     AccessRelation, Document, DocumentInput, DocumentPage, RelationInput, SNAPSHOT_VERSION,
 };
 
-const MAX_FOLDER_SEGMENTS: usize = 25;
-
-/// Validates and trims a UUID-path folder key (`FR-GRAPHQL-005`).
+/// Validates, trims, and canonicalizes a UUID-path folder key (`FR-GRAPHQL-005`).
 pub(crate) fn normalize_folder_key(key: &str) -> Option<String> {
-    let trimmed = key.trim_matches('/');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut segments = 0usize;
-    for segment in trimmed.split('/') {
-        segments += 1;
-        if segments > MAX_FOLDER_SEGMENTS || DocumentId::parse(segment).is_err() {
-            return None;
-        }
-    }
-    Some(trimmed.to_string())
+    valid_folder_key(key)
+}
+
+fn canonical_document_id(id: &str) -> String {
+    DocumentId::parse(id).map_or_else(|_| id.to_string(), |parsed| parsed.to_string())
 }
 
 const SCHEMA_STATEMENTS: &[&str] = &[
@@ -180,6 +175,61 @@ impl LocalDatabase {
             .collect())
     }
 
+    pub(crate) fn inherited_relations(
+        &mut self,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Vec<AccessRelation>, String> {
+        if !matches!(object_type, "document" | "folder") {
+            return Err("Invalid object type".to_string());
+        }
+        let chain = if object_type == "folder" {
+            let key =
+                normalize_folder_key(object_id).ok_or_else(|| "Invalid folder key".to_string())?;
+            parent_folder_key(&key).map_or_default(|parent| AccessControl::folder_chain(&parent))
+        } else {
+            let Some(document) = self.document(object_id)? else {
+                return Ok(Vec::new());
+            };
+            let properties: JsonValue =
+                serde_json::from_str(&document.properties).unwrap_or_else(|_| json!({}));
+            properties
+                .get("folder")
+                .and_then(JsonValue::as_str)
+                .and_then(valid_folder_key)
+                .map_or_default(|folder| AccessControl::folder_chain(&folder))
+        };
+        if chain.is_empty() {
+            return Ok(Vec::new());
+        }
+        let to_auth = |rows: Vec<AccessRelation>| -> Vec<AuthAccessRelation> {
+            rows.into_iter()
+                .filter_map(|row| {
+                    let subject_id = SubjectId::parse(&row.subject_id).ok()?;
+                    Some(AuthAccessRelation {
+                        subject_id,
+                        object_type: row.object_type,
+                        object_id: ObjectId::from(row.object_id),
+                        relation: row.relation,
+                    })
+                })
+                .collect()
+        };
+        let folder_rows = to_auth(self.relations(None, Some("folder"), None)?);
+        let system_rows = to_auth(self.relations(None, Some("system"), None)?);
+        Ok(
+            resolve_inherited_relations(&chain, &folder_rows, &system_rows)
+                .into_iter()
+                .map(|row| AccessRelation {
+                    subject_id: row.subject_id.to_string(),
+                    object_type: row.object_type,
+                    object_id: row.object_id.to_string(),
+                    relation: row.relation,
+                })
+                .collect(),
+        )
+    }
+
     pub(crate) fn upsert_document(&mut self, document: DocumentInput) -> Result<(), String> {
         self.glue
             .execute_with_params(
@@ -242,12 +292,22 @@ impl LocalDatabase {
         let object_id = if object_type == "folder" {
             normalize_folder_key(object_id).ok_or_else(|| "Invalid folder key".to_string())?
         } else {
-            object_id.to_string()
+            canonical_document_id(object_id)
         };
-        if !matches!(relation, "" | "viewer" | "editor" | "owner") {
+        if !matches!(relation, "" | "viewer" | "editor" | "owner" | "none") {
             return Err("Invalid relation".to_string());
         }
-        if subject_id == "*" && !matches!(relation, "" | "viewer") {
+        if subject_id == SubjectId::INHERIT {
+            if !matches!(relation, "" | "none") {
+                return Err("Inheritance override only accepts 'none'".to_string());
+            }
+            if object_type == "folder" && object_id == WORKSPACE_FOLDER && relation == "none" {
+                return Err(
+                    "The workspace root folder has no parent folder to inherit from".to_string(),
+                );
+            }
+        }
+        if subject_id == "*" && !matches!(relation, "" | "viewer" | "none") {
             return Err("Public link access is read-only".to_string());
         }
         if relation == "owner" && object_type != "document" {
@@ -344,14 +404,22 @@ impl LocalDatabase {
             // grant. Import it as viewer instead of failing the whole sync;
             // the access model would cap it at read anyway.
             let relation_value = if relation.subject_id == "*"
-                && !matches!(relation.relation.as_str(), "" | "viewer")
+                && !matches!(relation.relation.as_str(), "" | "viewer" | "none")
             {
                 "viewer".to_string()
             } else {
                 relation.relation
             };
-            if !matches!(relation_value.as_str(), "" | "viewer" | "editor" | "owner") {
+            if !matches!(
+                relation_value.as_str(),
+                "" | "viewer" | "editor" | "owner" | "none"
+            ) {
                 return Err("Invalid relation".to_string());
+            }
+            if relation.subject_id == SubjectId::INHERIT
+                && !matches!(relation_value.as_str(), "" | "none")
+            {
+                return Err("Inheritance override only accepts 'none'".to_string());
             }
             if relation_value == "owner" && relation.object_type != "document" {
                 return Err("Only documents have owners".to_string());
@@ -361,7 +429,7 @@ impl LocalDatabase {
             let object_id = if relation.object_type == "folder" {
                 normalize_folder_key(&relation.object_id).unwrap_or(relation.object_id)
             } else {
-                relation.object_id
+                canonical_document_id(&relation.object_id)
             };
             prepared.push((
                 relation.subject_id,

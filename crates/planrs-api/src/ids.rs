@@ -113,17 +113,25 @@ uuid_id! {
     InvitationId
 }
 
-/// Subject of an access relation: a concrete user, a workspace group, or the
-/// public wildcard used for link access.
+/// Subject of an access relation: a concrete user, a workspace group, the
+/// public wildcard used for link access, or the `inherit` policy subject used
+/// to disable parent inheritance (`DR-0103`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SubjectId(String);
 
 impl SubjectId {
     pub const PUBLIC: &'static str = "*";
+    pub const INHERIT: &'static str = "inherit";
     pub const GROUP_PREFIX: &'static str = "group:";
 
     pub fn public() -> Self {
         Self(Self::PUBLIC.to_string())
+    }
+
+    /// Policy subject storing `inherit = none` to break parent inheritance
+    /// (`FR-ACCESS-017`, DR-0103).
+    pub fn inherit() -> Self {
+        Self(Self::INHERIT.to_string())
     }
 
     pub fn user(id: UserId) -> Self {
@@ -138,6 +146,9 @@ impl SubjectId {
     pub fn parse(value: &str) -> Result<Self, String> {
         if value == Self::PUBLIC {
             return Ok(Self::public());
+        }
+        if value == Self::INHERIT {
+            return Ok(Self::inherit());
         }
         if let Some(group) = value.strip_prefix(Self::GROUP_PREFIX) {
             if !group.is_empty()
@@ -172,6 +183,10 @@ impl SubjectId {
 
     pub fn is_public(&self) -> bool {
         self.0 == Self::PUBLIC
+    }
+
+    pub fn is_inherit(&self) -> bool {
+        self.0 == Self::INHERIT
     }
 }
 
@@ -285,6 +300,16 @@ mod tests {
         assert_eq!(group.group_name(), Some("auditor"));
         assert!(group.is_group());
         assert_eq!(group.user_id(), None);
+    }
+
+    #[test]
+    fn inherit_subject_parses_and_identifies_itself() {
+        let inherit = SubjectId::parse("inherit").unwrap();
+        assert_eq!(inherit, SubjectId::inherit());
+        assert!(inherit.is_inherit());
+        assert!(!inherit.is_public());
+        assert!(!inherit.is_group());
+        assert_eq!(inherit.user_id(), None);
     }
 
     #[test]

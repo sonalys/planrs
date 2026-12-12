@@ -1,6 +1,6 @@
 //! Persistence port for authorization relation tuples (`FR-ACCESS`, DR-0003).
 
-use super::{AccessRelation, RepositoryResult, SubjectId, UserId};
+use super::{AccessRelation, DocumentId, RepositoryResult, SubjectId, UserId};
 
 /// Result of deleting a non-owner relation atomically (`FR-ACCESS-003`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,18 @@ pub trait AccessRepository: Sync + Send {
         }
         Ok(relations)
     }
+    /// Inheritance-break rows (`subject_id = 'inherit', relation = 'none'`)
+    /// targeting any of `document_ids` or `folder_keys` (`FR-ACCESS-017`,
+    /// `FR-ACCESS-019`, DR-0103).
+    async fn list_inheritance_breaks(
+        &self,
+        document_ids: &[DocumentId],
+        folder_keys: &[String],
+    ) -> RepositoryResult<Vec<AccessRelation>>;
+    /// All subfolder inheritance-break rows (`subject_id = 'inherit',
+    /// object_type = 'folder', relation = 'none'`) for filtering into
+    /// principal-relevant snapshots (`FR-ACCESS-019`, DR-0103).
+    async fn list_folder_inheritance_breaks(&self) -> RepositoryResult<Vec<AccessRelation>>;
     /// The relation a subject holds directly on one object, if any.
     async fn get_relation(
         &self,

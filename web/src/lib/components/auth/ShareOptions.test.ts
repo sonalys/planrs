@@ -279,4 +279,51 @@ describe('ShareOptions', () => {
       }),
     ).toHaveValue('viewer')
   })
+
+  // FR-SHARE-024, FR-SHARE-029, FR-SHARE-038, FR-SHARE-039
+  it('supports No access overrides, inherited public restriction, and excludes inherited/owner subjects', async () => {
+    const { onPublicChange, onUserChange } = setup({
+      ownerId: alice,
+      publicRelation: 'none',
+      inheritedPublic: {
+        subject_id: '*',
+        relation: 'viewer',
+        folder: '0190a000-0000-7000-8000-000000000001',
+        folderLabel: 'Workspace',
+      },
+      inheritedSubjects: new Set([bob, 'group:member']),
+      relations: {
+        inherit: 'none',
+        [bob]: 'none',
+        [carol]: 'none',
+        'group:member': 'none',
+      },
+    })
+
+    // Inherited public link overridden to Restricted (`none`).
+    const publicSelect = screen.getByRole('combobox', {
+      name: 'General access',
+    })
+    expect(publicSelect).toHaveValue('none')
+    expect(
+      screen.getByText('Blocked for this page (overrides Workspace)'),
+    ).toBeInTheDocument()
+    await fireEvent.change(publicSelect, { target: { value: '' } })
+    expect(onPublicChange).toHaveBeenCalledWith('')
+
+    // `inherit`, `bob` (inherited), and `group:member` (inherited) are omitted
+    // from direct lists, while direct `carol: none` stays visible and editable.
+    expect(
+      screen.queryByRole('combobox', { name: 'Access for bob' }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole('combobox', { name: 'Access for member' }),
+    ).toBeNull()
+    const carolSelect = screen.getByRole('combobox', {
+      name: 'Access for carol',
+    })
+    expect(carolSelect).toHaveValue('none')
+    await fireEvent.change(carolSelect, { target: { value: '' } })
+    expect(onUserChange).toHaveBeenCalledWith(carol, '')
+  })
 })

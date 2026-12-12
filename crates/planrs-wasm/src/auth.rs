@@ -101,6 +101,26 @@ impl WasmAccessControl {
     }
 }
 
+/// Stateless wrapper around [`planrs_auth::resolve_inherited_relations`] so
+/// offline share dialogs resolve inherited folder grants without seeding
+/// multi-user tuples into the single-principal `WorkspaceCore` access model
+/// (`FR-REL-017`, DR-0103).
+#[wasm_bindgen(js_name = resolveInheritedRelations)]
+pub fn resolve_inherited_relations_wasm(
+    chain_json: &str,
+    folder_relations_json: &str,
+    system_relations_json: &str,
+) -> Result<String, JsValue> {
+    let chain: Vec<String> = serde_json::from_str(chain_json).map_err(js_error)?;
+    let folder_relations: Vec<AccessRelation> =
+        serde_json::from_str(folder_relations_json).map_err(js_error)?;
+    let system_relations: Vec<AccessRelation> =
+        serde_json::from_str(system_relations_json).map_err(js_error)?;
+    let resolved =
+        planrs_auth::resolve_inherited_relations(&chain, &folder_relations, &system_relations);
+    serde_json::to_string(&resolved).map_err(js_error)
+}
+
 /// Device-local credential verifier for cached offline sign-in. This is
 /// not the server password hash; the API still verifies the real bcrypt
 /// hash when a session is created or refreshed.

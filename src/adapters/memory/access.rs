@@ -7,7 +7,8 @@ use std::{
 
 use super::{InMemoryUserRepository, RelationStore};
 use crate::ports::repository::{
-    AccessRelation, AccessRepository, DeleteRelationOutcome, RepositoryResult, SubjectId, UserId,
+    AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryResult,
+    SubjectId, UserId,
 };
 
 #[derive(Default)]
@@ -113,6 +114,60 @@ impl AccessRepository for InMemoryAccessRepository {
         Ok(results)
     }
 
+    async fn list_inheritance_breaks(
+        &self,
+        document_ids: &[DocumentId],
+        folder_keys: &[String],
+    ) -> RepositoryResult<Vec<AccessRelation>> {
+        if document_ids.is_empty() && folder_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let doc_set: HashSet<String> = document_ids.iter().map(ToString::to_string).collect();
+        let folder_set: HashSet<&str> = folder_keys.iter().map(String::as_str).collect();
+        let relations = self.relations.lock().await;
+        let mut results: Vec<AccessRelation> = relations
+            .iter()
+            .filter(|((subject, kind, id), relation)| {
+                subject == SubjectId::INHERIT
+                    && relation.as_str() == "none"
+                    && ((kind == "document" && doc_set.contains(id.as_str()))
+                        || (kind == "folder" && folder_set.contains(id.as_str())))
+            })
+            .map(
+                |((subject_id, object_type, object_id), relation)| AccessRelation {
+                    subject_id: subject_id.parse().expect("stored subject id is valid"),
+                    object_type: object_type.clone(),
+                    object_id: object_id.clone().into(),
+                    relation: relation.clone(),
+                },
+            )
+            .collect();
+        results.sort_by(|left, right| {
+            (&left.object_type, &left.object_id).cmp(&(&right.object_type, &right.object_id))
+        });
+        Ok(results)
+    }
+
+    async fn list_folder_inheritance_breaks(&self) -> RepositoryResult<Vec<AccessRelation>> {
+        let relations = self.relations.lock().await;
+        let mut results: Vec<AccessRelation> = relations
+            .iter()
+            .filter(|((subject, kind, _), relation)| {
+                subject == SubjectId::INHERIT && kind == "folder" && relation.as_str() == "none"
+            })
+            .map(
+                |((subject_id, object_type, object_id), relation)| AccessRelation {
+                    subject_id: subject_id.parse().expect("stored subject id is valid"),
+                    object_type: object_type.clone(),
+                    object_id: object_id.clone().into(),
+                    relation: relation.clone(),
+                },
+            )
+            .collect();
+        results.sort_by(|left, right| left.object_id.cmp(&right.object_id));
+        Ok(results)
+    }
+
     async fn get_relation(
         &self,
         subject_id: &SubjectId,
@@ -160,6 +215,7 @@ impl AccessRepository for InMemoryAccessRepository {
             .filter_map(|((subject, kind, id), relation)| {
                 if kind != "folder"
                     || subject == crate::auth::PUBLIC_SUBJECT
+                    || subject == SubjectId::INHERIT
                     || (relation != "viewer" && relation != "editor")
                 {
                     return None;

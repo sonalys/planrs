@@ -27,6 +27,7 @@ export const importExpression: (a: number, b: number, c: number, d: number, e: n
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
 export const pagesById: () => number;
 export const resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+export const resolveInheritedRelations: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const richTextConform: (a: number, b: number) => [number, number];
 export const richTextFromPmJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const richTextIsCanonicalV1: (a: number, b: number, c: number, d: number) => [number, number, number];

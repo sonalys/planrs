@@ -922,3 +922,86 @@ async fn oidc_multi_group_sync_round_trips_in_canonical_ascii_order() {
     })
     .await;
 }
+
+// FR-ACCESS-017, FR-ACCESS-018, FR-ACCESS-019
+#[tokio::test]
+async fn postgres_access_relations_support_none_and_inheritance_breaks() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        let user = account("pat", &["member"]);
+        repository.create_user(&user).await.unwrap();
+        let doc_a = planrs::ports::repository::DocumentId::new();
+        let doc_b = planrs::ports::repository::DocumentId::new();
+        let root_folder = "0190a000-0000-7000-8000-000000000001";
+        let folder_a = "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000099";
+        let folder_b = "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-00000000009a";
+
+        // `none` is accepted by the migrated CHECK constraint for users and `inherit`.
+        assert!(
+            repository
+                .set_non_owner_relation(&SubjectId::user(user.id), "folder", root_folder, "viewer")
+                .await
+                .unwrap()
+        );
+        assert!(
+            repository
+                .set_non_owner_relation(
+                    &SubjectId::user(user.id),
+                    "document",
+                    &doc_a.to_string(),
+                    "none"
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            repository
+                .set_non_owner_relation(
+                    &SubjectId::inherit(),
+                    "document",
+                    &doc_a.to_string(),
+                    "none"
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            repository
+                .set_non_owner_relation(&SubjectId::inherit(), "folder", folder_a, "none")
+                .await
+                .unwrap()
+        );
+        // `list_workspace_member_ids` must ignore the synthetic `inherit` subject.
+        let members = repository
+            .list_workspace_member_ids(root_folder)
+            .await
+            .unwrap();
+        assert!(members.contains(&user.id));
+
+        let breaks = repository
+            .list_inheritance_breaks(
+                &[doc_a, doc_b],
+                &[folder_a.to_string(), folder_b.to_string()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(breaks.len(), 2);
+        assert!(breaks.iter().any(|row| {
+            row.subject_id == SubjectId::inherit()
+                && row.object_type == "document"
+                && row.object_id.as_str() == doc_a.to_string()
+                && row.relation == "none"
+        }));
+        assert!(breaks.iter().any(|row| {
+            row.subject_id == SubjectId::inherit()
+                && row.object_type == "folder"
+                && row.object_id.as_str() == folder_a
+                && row.relation == "none"
+        }));
+
+        let folder_breaks = repository.list_folder_inheritance_breaks().await.unwrap();
+        assert_eq!(folder_breaks.len(), 1);
+        assert_eq!(folder_breaks[0].object_id.as_str(), folder_a);
+    })
+    .await;
+}

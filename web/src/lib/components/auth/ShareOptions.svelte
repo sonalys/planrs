@@ -1,9 +1,14 @@
 <script lang="ts">
   import Select from '@/lib/components/forms/Select.svelte'
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
-  import { groupSubject, isGroupSubject, tryUserId } from '@/lib/models/ids'
+  import {
+    groupSubject,
+    isGroupSubject,
+    isInheritSubject,
+    tryUserId,
+  } from '@/lib/models/ids'
   import type { UserId } from '@/lib/models/ids'
-  import type { UserSummary } from '@/lib/models/types'
+  import type { InheritedAccess, UserSummary } from '@/lib/models/types'
   import {
     hasFullName,
     memberDisplayName,
@@ -16,44 +21,52 @@
     { value: 'viewer', label: 'Anyone with link can view' },
   ]
 
-  const FOLDER_PUBLIC_OPTIONS = [
-    { value: '', label: 'Restricted' },
-    { value: 'viewer', label: 'Anyone with link can view' },
+  const INHERITED_PUBLIC_OPTIONS = [
+    { value: '', label: 'Inherited (Can view)' },
+    { value: 'none', label: 'Restricted' },
   ]
 
   const GROUP_OPTIONS = [
-    { value: '', label: 'No group access' },
+    { value: '', label: 'Remove access' },
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can edit' },
+    { value: 'none', label: 'No access' },
   ]
 
   const FOLDER_GROUP_OPTIONS = [
-    { value: '', label: 'No group access' },
+    { value: '', label: 'Remove access' },
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can create and edit' },
+    { value: 'none', label: 'No access' },
   ]
 
   const USER_OPTIONS = [
     { value: '', label: 'Remove access' },
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can edit' },
+    { value: 'none', label: 'No access' },
   ]
 
   const FOLDER_USER_OPTIONS = [
     { value: '', label: 'Remove access' },
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can create and edit' },
+    { value: 'none', label: 'No access' },
   ]
 
   const NEW_USER_OPTIONS = [
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can edit' },
+    { value: 'none', label: 'No access' },
   ]
 
   const FOLDER_NEW_USER_OPTIONS = [
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can create and edit' },
+    { value: 'none', label: 'No access' },
   ]
+
+  const EMPTY_SET: ReadonlySet<string> = new Set()
 
   interface Props {
     publicRelation: string
@@ -61,6 +74,10 @@
     relations: Record<string, string>
     targetKind?: 'document' | 'folder'
     groups?: string[]
+    ownerId?: UserId | null
+    inheritedDisabled?: boolean
+    inheritedPublic?: InheritedAccess | null
+    inheritedSubjects?: ReadonlySet<string>
     currentUserId?: UserId | null
     saving: boolean
     loading: boolean
@@ -77,6 +94,10 @@
     relations,
     targetKind = 'document',
     groups = [],
+    ownerId = null,
+    inheritedDisabled = false,
+    inheritedPublic = null,
+    inheritedSubjects = EMPTY_SET,
     currentUserId = null,
     saving,
     loading,
@@ -87,13 +108,25 @@
     onOpenUser,
   }: Props = $props()
 
-  const publicOptions = $derived(
-    targetKind === 'folder' ? FOLDER_PUBLIC_OPTIONS : PUBLIC_OPTIONS,
-  )
   // A legacy public editor grant is read-only now, so the dialog shows it as
-  // viewer instead of offering an option the server rejects.
+  // viewer instead of offering an option the server rejects. When there is no
+  // inherited public link, a redundant direct `none` displays as Restricted.
   const publicValue = $derived(
-    publicRelation === 'editor' ? 'viewer' : publicRelation,
+    publicRelation === 'editor'
+      ? 'viewer'
+      : !inheritedPublic && publicRelation === 'none'
+        ? ''
+        : publicRelation,
+  )
+  const publicOptions = $derived(
+    inheritedPublic
+      ? publicValue === 'viewer'
+        ? [
+            ...INHERITED_PUBLIC_OPTIONS,
+            { value: 'viewer', label: 'Anyone with link can view' },
+          ]
+        : INHERITED_PUBLIC_OPTIONS
+      : PUBLIC_OPTIONS,
   )
   const groupOptions = $derived(
     targetKind === 'folder' ? FOLDER_GROUP_OPTIONS : GROUP_OPTIONS,
@@ -124,9 +157,18 @@
 
   // Iterate the relations rather than the member list: a grant stays visible
   // even when the cached member list is stale or a user was renamed elsewhere.
+  // Subjects edited in place inside Inherited from folders are omitted here so
+  // rows never duplicate (`FR-SHARE-024`).
   const grants = $derived(
     Object.entries(relations)
-      .filter(([subject]) => subject !== '*' && !isGroupSubject(subject))
+      .filter(
+        ([subject]) =>
+          subject !== '*' &&
+          !isInheritSubject(subject) &&
+          !isGroupSubject(subject) &&
+          subject !== ownerId &&
+          !inheritedSubjects.has(subject),
+      )
       .flatMap(([subject, relation]): DirectGrant[] => {
         const id = tryUserId(subject)
         if (!id) return []
@@ -158,7 +200,12 @@
 
   const peopleOptions = $derived(
     users
-      .filter((user) => !grantedIds.has(user.id))
+      .filter(
+        (user) =>
+          user.id !== ownerId &&
+          !grantedIds.has(user.id) &&
+          !inheritedSubjects.has(user.id),
+      )
       .map(memberSearchOption)
       .sort((left, right) => left.title.localeCompare(right.title)),
   )
@@ -173,7 +220,10 @@
 
   const groupGrants = $derived(
     Object.entries(relations)
-      .filter(([subject]) => isGroupSubject(subject))
+      .filter(
+        ([subject]) =>
+          isGroupSubject(subject) && !inheritedSubjects.has(subject),
+      )
       .map(([subject, relation]) => ({
         subject,
         group: subject.slice('group:'.length),
@@ -186,7 +236,10 @@
 
   const availableGroupOptions = $derived(
     groupList
-      .filter((group) => !(groupSubject(group) in relations))
+      .filter((group) => {
+        const subject = groupSubject(group)
+        return !(subject in relations) && !inheritedSubjects.has(subject)
+      })
       .map((group) => ({
         id: group,
         title: groupTitle(group),
@@ -201,18 +254,32 @@
   }
 
   const publicTitle = $derived(
-    publicValue === '' ? 'Restricted' : 'Anyone with the link',
+    inheritedPublic
+      ? publicValue === 'none'
+        ? 'Restricted'
+        : 'Anyone with the link'
+      : publicValue === ''
+        ? 'Restricted'
+        : 'Anyone with the link',
   )
 
   const publicHint = $derived(
-    publicValue === ''
-      ? 'Only people with direct or folder access can open this'
-      : 'Anyone with the link can read; public links are read-only',
+    inheritedPublic
+      ? publicValue === 'none'
+        ? `Blocked for this ${targetKind === 'folder' ? 'folder' : 'page'} (overrides ${inheritedPublic.folderLabel ?? 'Unknown folder'})`
+        : publicValue === ''
+          ? `Inherited from ${inheritedPublic.folderLabel ?? 'Unknown folder'}; public links are read-only`
+          : 'Anyone with the link can read; public links are read-only'
+      : publicValue === ''
+        ? inheritedDisabled
+          ? 'Only direct access grants apply while private'
+          : 'Only people with direct or folder access can open this'
+        : 'Anyone with the link can read; public links are read-only',
   )
 </script>
 
 {#if error}
-  <p class="error small">{error}</p>
+  <p class="error small" role="alert">{error}</p>
 {/if}
 
 <section class="access-section" aria-labelledby="access-general-title">

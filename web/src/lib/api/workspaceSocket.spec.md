@@ -1,6 +1,6 @@
 # Relation Transport Specification
 
-Status: implemented (2026-12-10)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -15,7 +15,7 @@ Implemented by: `workspaceSocket.ts` (facade), `workspaceCache.ts`,
 Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
 (server contract), [ShareDialog.spec.md](../components/auth/ShareDialog.spec.md)
 (consumer), [product.spec.md](../../../../docs/specs/product.spec.md)
-(`FR-SYNC`), and DR-0005 / DR-0008.
+(`FR-SYNC`), and DR-0005 / DR-0008 / DR-0103.
 
 ## Definitions
 
@@ -46,6 +46,12 @@ Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
   before returning.
 - **FR-REL-016** The relation cache shall retain the last server snapshot so a
   later offline share dialog can display inherited access.
+- **FR-REL-017** `inheritedRelations(objectType, objectId)` shall read
+  effective inherited relations in one remote request, cache each result under
+  a per-object cache key, and fall back to the stateless WASM resolver (merging
+  authoritative per-folder caches, queued offline folder edits, and the cached
+  inherited snapshot without polluting the single-principal workspace core)
+  while offline (DR-0103).
 
 ### Writing relations
 
@@ -53,8 +59,9 @@ Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
   single-edit callers.
 - **FR-REL-030** `applyRelationChanges(changes)` shall send a set of edits as
   one remote `applyRelationChanges` mutation when online.
-- **FR-REL-031** The batched mutation payload shall omit `relation` for deletes
-  and include `viewer`/`editor` for sets.
+- **FR-REL-031** *(amended by DR-0103)* The batched mutation payload shall omit
+  `relation` for deletes and include `viewer`, `editor`, or `none` (including
+  `subject_id: "inherit"` with `relation: "none"`) for sets.
 - **FR-REL-032** When offline, `applyRelationChanges` shall enqueue every edit
   in the outbox and update each object's cached snapshot.
 - **FR-REL-033** When the remote batch fails with a network error, the
@@ -78,15 +85,19 @@ Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
 - **FR-REL-042** `graphqlShareUsers()` shall request the authenticated `users`
   directory including `groups`, without changing the existing mention directory
   query shape (DR-0094).
+- **FR-REL-043** The local GraphQL schema shall expose
+  `inheritedRelations(objectType, objectId)` with the same effective resolution
+  and response shape as the server (DR-0103).
 
 ## Acceptance criteria
 
 - `workspaceSocket.test.ts` covers remote folder-chain batching, per-folder
-  caching, offline cache fallback, batched saves, and offline queueing.
-- `src/controller/tests.rs` covers the server `folderRelations` and
-  `applyRelationChanges` GraphQL fields.
-- `crates/planrs-local-graphql/src/lib.rs` tests cover local
-  `folderRelations`.
+  caching, `inheritedRelations` remote/offline fallback, batched saves
+  (including `none` and `inherit`), and offline queueing.
+- `src/controller/tests.rs` covers the server `folderRelations`,
+  `inheritedRelations`, and `applyRelationChanges` GraphQL fields.
+- `crates/planrs-local-graphql/src/tests.rs` covers local
+  `folderRelations`, `inheritedRelations`, and `none`/`inherit` mutations.
 
 ## Out of scope
 

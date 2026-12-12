@@ -134,6 +134,7 @@ export interface PruneRelationCachesOptions {
 }
 
 const SHARE_RELATIONS_PREFIX = 'shareRelations:'
+const INHERITED_RELATIONS_PREFIX = 'inheritedRelations:'
 
 function relationIsStale(
   relation: unknown,
@@ -181,6 +182,34 @@ export function pruneRelationCaches(
     else if (kept.length !== relations.length) cacheJson(key, kept)
   }
 
+  for (const key of listJsonKeys(INHERITED_RELATIONS_PREFIX)) {
+    const rest = key.slice(INHERITED_RELATIONS_PREFIX.length)
+    const split = rest.indexOf(':')
+    const targetType = split >= 0 ? rest.slice(0, split) : ''
+    const targetId = split >= 0 ? rest.slice(split + 1) : ''
+    const targetStale =
+      (targetType === 'document' &&
+        !!options.keepDocumentIds &&
+        !options.keepDocumentIds.has(targetId)) ||
+      (targetType === 'folder' &&
+        !!options.folderKeys &&
+        !options.folderKeys.has(targetId))
+    if (targetStale || (targetType !== 'document' && targetType !== 'folder')) {
+      removeJson(key)
+      continue
+    }
+    const relations = readJson<unknown>(key, [])
+    if (!Array.isArray(relations)) {
+      removeJson(key)
+      continue
+    }
+    const kept = relations.filter(
+      (relation) => !relationIsStale(relation, options),
+    )
+    if (kept.length === 0) removeJson(key)
+    else if (kept.length !== relations.length) cacheJson(key, kept)
+  }
+
   const queue = readMutations()
   if (!Array.isArray(queue)) {
     cacheJson(QUEUE_KEY, [])
@@ -201,6 +230,13 @@ function objectRelationsKey(
   objectId: DocumentId | FolderKey,
 ): string {
   return `shareRelations:${objectType}:${objectId}`
+}
+
+export function hasObjectRelationsCache(
+  objectType: string,
+  objectId: DocumentId | FolderKey,
+): boolean {
+  return readJson<unknown>(objectRelationsKey(objectType, objectId), null) !== null
 }
 
 export function readObjectRelationsCache(
@@ -227,6 +263,39 @@ export function forgetObjectRelationsCache(
   objectId: DocumentId | FolderKey,
 ): void {
   removeJson(objectRelationsKey(objectType, objectId))
+}
+
+function inheritedRelationsKey(
+  objectType: string,
+  objectId: DocumentId | FolderKey,
+): string {
+  return `${INHERITED_RELATIONS_PREFIX}${objectType}:${objectId}`
+}
+
+export function readInheritedRelationsCache(
+  objectType: string,
+  objectId: DocumentId | FolderKey,
+): AccessRelation[] {
+  return readJsonArray<AccessRelation>(
+    inheritedRelationsKey(objectType, objectId),
+  )
+}
+
+/** Persist the server's resolved inherited relations so sharing survives offline reloads. */
+export function cacheInheritedRelations(
+  objectType: string,
+  objectId: DocumentId | FolderKey,
+  relations: AccessRelation[],
+): void {
+  cacheJson(inheritedRelationsKey(objectType, objectId), relations)
+}
+
+/** Drop the cached inherited relation list for one object, e.g. a removed folder. */
+export function forgetInheritedRelationsCache(
+  objectType: string,
+  objectId: DocumentId | FolderKey,
+): void {
+  removeJson(inheritedRelationsKey(objectType, objectId))
 }
 
 export function updateObjectRelationsCache(

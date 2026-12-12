@@ -423,6 +423,18 @@ impl GraphqlQuery {
             .map_err(graphql_error)
     }
 
+    async fn inherited_relations(
+        context: &GraphqlContext,
+        object_type: String,
+        object_id: String,
+    ) -> FieldResult<Vec<GraphqlAccessRelation>> {
+        graphql_backend(context)
+            .inherited_relations(&object_type, &object_id)
+            .await
+            .map(|relations| relations.into_iter().map(graphql_relation).collect())
+            .map_err(graphql_error)
+    }
+
     async fn user_activity(
         context: &GraphqlContext,
         user_id: String,
@@ -816,6 +828,9 @@ impl GraphqlMutation {
         let backend = graphql_backend(context);
         let mut affected_subjects = Vec::new();
         let mut seen_subjects = HashSet::new();
+        let mut inheritance_changed = false;
+        let mut affected_documents = Vec::new();
+        let mut seen_documents = HashSet::new();
         let mut outcome: FieldResult<bool> = Ok(true);
         for change in changes {
             let Ok(subject_id) = SubjectId::parse(&change.subject_id) else {
@@ -844,8 +859,16 @@ impl GraphqlMutation {
                 }
             };
             match result {
-                Ok(subjects) => {
-                    for subject in subjects {
+                Ok(effect) => {
+                    if effect.inheritance_changed {
+                        inheritance_changed = true;
+                        if let Some(doc_id) = effect.affected_document
+                            && seen_documents.insert(doc_id)
+                        {
+                            affected_documents.push(doc_id);
+                        }
+                    }
+                    for subject in effect.subjects {
                         if seen_subjects.insert(subject.clone()) {
                             affected_subjects.push(subject);
                         }
@@ -857,15 +880,29 @@ impl GraphqlMutation {
                 }
             }
         }
-        // Coalesce broadcasts to once per unique affected subject, including
-        // subjects whose edits already persisted before a later error.
-        for subject in affected_subjects {
-            if let Err(error) = super::events::publish_subject_relations(&context.state, &subject)
-                .await
-                .map_err(|error| graphql_message(error.into_client_message()))
+        // Coalesce broadcasts: when any edit toggled `inherit`, one
+        // `publish_inheritance_change` refreshes every active session and
+        // revalidates affected document subscriptions; otherwise publish once
+        // per unique affected subject.
+        if inheritance_changed {
+            if let Err(error) =
+                super::events::publish_inheritance_change(&context.state, &affected_documents)
+                    .await
+                    .map_err(|error| graphql_message(error.into_client_message()))
                 && outcome.is_ok()
             {
                 outcome = Err(error);
+            }
+        } else {
+            for subject in affected_subjects {
+                if let Err(error) =
+                    super::events::publish_subject_relations(&context.state, &subject)
+                        .await
+                        .map_err(|error| graphql_message(error.into_client_message()))
+                    && outcome.is_ok()
+                {
+                    outcome = Err(error);
+                }
             }
         }
         outcome
