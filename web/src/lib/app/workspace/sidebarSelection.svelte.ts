@@ -33,7 +33,11 @@ import {
   routingState,
   selectPage,
 } from '@/lib/app/core/routing.svelte'
-import { setPluginsRoute, setSettingsTab } from './settings.svelte'
+import {
+  setAppearanceRoute,
+  setPluginsRoute,
+  setSettingsTab,
+} from './settings.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 import { workspaceTreeState } from './workspaceTree.svelte'
 
@@ -248,6 +252,27 @@ export function openBreadcrumbPage(pageId: DocumentId): void {
 export function navigateBreadcrumb(item: { id: string }): void {
   if (item.id === 'settings') {
     setSettingsTab('user')
+    return
+  }
+  if (item.id === 'settings:appearance') {
+    setAppearanceRoute({ tab: 'themes' })
+    return
+  }
+  if (item.id === 'settings:appearance:customize') {
+    setAppearanceRoute({ tab: 'customize' })
+    return
+  }
+  if (item.id === 'settings:appearance:store') {
+    setAppearanceRoute({ tab: 'store' })
+    return
+  }
+  if (item.id === 'settings:appearance:sources') {
+    setAppearanceRoute({ tab: 'sources' })
+    return
+  }
+  if (item.id.startsWith('settings:appearance:installed:')) {
+    const id = item.id.slice('settings:appearance:installed:'.length)
+    if (id) setAppearanceRoute({ tab: 'themes', id })
     return
   }
   if (item.id === 'settings:plugins') {

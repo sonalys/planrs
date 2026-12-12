@@ -5,9 +5,15 @@
   .app-shell,
   .app-shell.toc-open {
     --toc-width: 0px;
+    --shell-padding: 0px;
+    --shell-gap: 0px;
+    --shell-pane-radius: 0px;
+    --topbar-margin: 0px;
+    --topbar-radius: 0px;
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .app-shell > .main-backdrop,
   .app-shell > .topbar,
   .app-shell > .main {
     grid-column: 1;
@@ -19,9 +25,13 @@
     z-index: var(--z-drawer);
     width: min(86vw, 340px);
     max-height: none;
+    margin: 0;
     padding: 12px 10px;
-    border-right: 1px solid var(--border);
+    border-top: 0;
+    border-left: 0;
+    border-right: 1px solid var(--sidebar-border);
     border-bottom: 0;
+    border-radius: 0;
     box-shadow: var(--shadow);
     transform: translateX(-105%);
     visibility: hidden;
@@ -69,7 +79,7 @@
     z-index: var(--z-drawer-backdrop);
     padding: 0;
     border: 0;
-    background: rgba(15, 15, 15, 0.35);
+    background: var(--scrim);
   }
 
   /* The page holds still under an open drawer: the sidebar, or the contents

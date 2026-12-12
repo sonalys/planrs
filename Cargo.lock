@@ -2893,6 +2893,7 @@ dependencies = [
  "planrs-crdt",
  "planrs-link-preview",
  "planrs-plugins",
+ "planrs-themes",
  "rand 0.10.4",
  "reqwest",
  "serde",
@@ -3031,6 +3032,20 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "planrs-themes"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]

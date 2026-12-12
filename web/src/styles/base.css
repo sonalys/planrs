@@ -61,9 +61,10 @@ body.touch-dragging * {
   z-index: var(--z-drag-preview);
   overflow: hidden;
   max-height: 60vh;
-  border-radius: 6px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border-radius: var(--radius-md);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
   opacity: 0.92;
   pointer-events: none;
 }
@@ -93,7 +94,7 @@ body {
   margin: 0;
   font: var(--text-body) / 1.5 var(--sans);
   color: var(--text);
-  background: var(--bg);
+  background: var(--shell-bg);
 }
 
 h1,
@@ -101,6 +102,7 @@ h2,
 h3 {
   margin: 0;
   color: var(--text);
+  font-family: var(--font-display);
   line-height: 1.25;
 }
 

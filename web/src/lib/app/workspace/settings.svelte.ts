@@ -1,4 +1,5 @@
 import {
+  type AppearanceRoute,
   type PluginsRoute,
   settingsRouteHash,
   type SettingsTab,
@@ -9,21 +10,50 @@ import { loadMembers, membersState } from './members.svelte'
 import { loadOfflineStorage, offlineState } from '@/lib/app/core/offline.svelte'
 import { loadPluginsPage, pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
+import {
+  clearThemePreview,
+  loadThemes,
+  themeState,
+} from '@/lib/app/core/theme.svelte'
+import {
+  loadThemesAdminPage,
+  themesAdminState,
+} from '@/lib/app/themes/themes.svelte'
 import { trashState } from './trash.svelte'
 
 class SettingsState {
   settingsOpen = $state(false)
   settingsTab = $state<SettingsTab>('user')
   pluginsRoute = $state<PluginsRoute>({ tab: 'installed' })
+  appearanceRoute = $state<AppearanceRoute>({ tab: 'themes' })
 }
 
 export const settingsState = new SettingsState()
 
+function normalizeAppearanceRoute(
+  route?: AppearanceRoute | null,
+): AppearanceRoute {
+  const next: AppearanceRoute = route ?? { tab: 'themes' }
+  if (!authState.isAdmin) {
+    if (next.tab === 'store' || next.tab === 'sources') {
+      return { tab: 'themes' }
+    }
+    if (next.tab === 'themes' && (next.id || next.update)) {
+      return { tab: 'themes' }
+    }
+  }
+  return next
+}
+
 export function setSettingsTab(
   tab: SettingsTab,
   plugins?: PluginsRoute | null,
+  appearance?: AppearanceRoute | null,
 ): void {
   const prevTab = settingsState.settingsTab
+  if (prevTab === 'appearance' && tab !== 'appearance') {
+    clearThemePreview()
+  }
   // The Members and Plugins tabs are an administrator's (FR-PLUGIN-063).
   settingsState.settingsTab =
     (tab === 'users' || tab === 'plugins') && !authState.isAdmin ? 'user' : tab
@@ -38,10 +68,24 @@ export function setSettingsTab(
     if (prevTab !== 'plugins' || !pluginsState.loaded) {
       void loadPluginsPage()
     }
+  } else if (settingsState.settingsTab === 'appearance') {
+    settingsState.appearanceRoute = normalizeAppearanceRoute(appearance)
+    if (prevTab !== 'appearance' || !themeState.loaded) {
+      void loadThemes({ signedIn: Boolean(authState.session) })
+    }
+    if (
+      authState.isAdmin &&
+      (prevTab !== 'appearance' || !themesAdminState.loaded)
+    ) {
+      void loadThemesAdminPage()
+    }
   }
   const hash = settingsRouteHash(
     settingsState.settingsTab,
     settingsState.settingsTab === 'plugins' ? settingsState.pluginsRoute : null,
+    settingsState.settingsTab === 'appearance'
+      ? settingsState.appearanceRoute
+      : null,
   )
   if (settingsState.settingsOpen && location.hash !== hash) {
     window.history.pushState(null, '', hash)
@@ -73,13 +117,81 @@ export function setPluginsRoute(
 }
 
 /**
- * Topbar breadcrumb segments below `Settings` for Plugins deep paths
- * (FR-NAV-012, FR-NAV-013, FR-NAV-004).
+ * Updates the active Appearance sub-route and syncs the browser hash (FR-NAV-019).
+ */
+export function setAppearanceRoute(
+  route: AppearanceRoute,
+  options?: { replace?: boolean },
+): void {
+  const next = normalizeAppearanceRoute(route)
+  settingsState.appearanceRoute = next
+  if (
+    !settingsState.settingsOpen ||
+    settingsState.settingsTab !== 'appearance'
+  ) {
+    return
+  }
+  const hash = settingsRouteHash('appearance', null, next)
+  if (location.hash !== hash) {
+    if (options?.replace) {
+      window.history.replaceState(null, '', hash)
+    } else {
+      window.history.pushState(null, '', hash)
+    }
+  }
+  routingState.lastAppliedHash = hash
+}
+
+/**
+ * Topbar breadcrumb segments below `Settings` for Plugins and Appearance deep
+ * paths (FR-NAV-012, FR-NAV-013, FR-NAV-019, FR-NAV-004).
  */
 export function getSettingsBreadcrumbs(): ReadonlyArray<{
   id: string
   label: string
 }> {
+  if (settingsState.settingsTab === 'appearance') {
+    const crumbs: Array<{ id: string; label: string }> = [
+      { id: 'settings:appearance', label: 'Appearance' },
+    ]
+    const route = settingsState.appearanceRoute
+    if (route.tab === 'customize') {
+      crumbs.push({ id: 'settings:appearance:customize', label: 'Customize' })
+    } else if (route.tab === 'store') {
+      crumbs.push({ id: 'settings:appearance:store', label: 'Store' })
+      if (route.install) {
+        const storeIndex = themesAdminState.store?.find(
+          (entry) => entry.id === route.install?.indexId,
+        )
+        const storeTheme = storeIndex?.themes.find(
+          (entry) => entry.id === route.install?.themeId,
+        )
+        crumbs.push({
+          id: 'settings:appearance:store:install',
+          label: `Install ${storeTheme?.name ?? route.install.themeId}`,
+        })
+      }
+    } else if (route.tab === 'sources') {
+      crumbs.push({ id: 'settings:appearance:sources', label: 'Sources' })
+    } else if (route.id) {
+      const match = themesAdminState.installations.find(
+        (entry) => entry.id === route.id,
+      )
+      const themeLabel = match?.name ?? route.id
+      crumbs.push({
+        id: `settings:appearance:installed:${route.id}`,
+        label: themeLabel,
+      })
+      if (route.update) {
+        crumbs.push({
+          id: 'settings:appearance:update',
+          label: `Update ${themeLabel}`,
+        })
+      }
+    }
+    return crumbs
+  }
+
   if (settingsState.settingsTab !== 'plugins') return []
   const crumbs: Array<{ id: string; label: string }> = [
     { id: 'settings:plugins', label: 'Plugins' },
@@ -123,15 +235,17 @@ export function getSettingsBreadcrumbs(): ReadonlyArray<{
 export function openSettings(
   tab: SettingsTab = 'user',
   plugins?: PluginsRoute | null,
+  appearance?: AppearanceRoute | null,
 ): void {
   if (!authState.session) return
   layoutState.mobileSidebarOpen = false
   trashState.trashOpen = false
   settingsState.settingsOpen = true
-  setSettingsTab(tab, plugins)
+  setSettingsTab(tab, plugins, appearance)
 }
 
 export function closeSettings(): void {
+  clearThemePreview()
   settingsState.settingsOpen = false
   membersState.editingUser = null
   membersState.usersError = ''

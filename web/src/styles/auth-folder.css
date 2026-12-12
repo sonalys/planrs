@@ -32,11 +32,11 @@
 .empty-workspace-action {
   margin-top: 6px;
   padding: 8px 16px;
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  background: var(--accent);
-  /* The page background reads on the accent in both colour schemes. */
-  color: var(--bg);
+  border: 1px solid var(--btn-primary-border);
+  border-radius: var(--radius-md);
+  background: var(--btn-primary-bg);
+  color: var(--on-accent);
+  box-shadow: var(--btn-primary-shadow);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -261,10 +261,11 @@
   width: min(420px, calc(100% - 32px));
   margin: auto;
   padding: 30px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  background: var(--page);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--radius-dialog);
+  background: var(--dialog-bg);
+  backdrop-filter: var(--dialog-backdrop);
+  box-shadow: var(--dialog-shadow);
 }
 
 .login-card .splash-mark {

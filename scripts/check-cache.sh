@@ -161,6 +161,7 @@ check_key() {
           Cargo.toml Cargo.lock .cargo clippy.toml \
           src crates tests migrations wit fixtures \
           plugins/index plugins/published plugins/fixture/dist \
+          themes \
           README.md web/src/lib/api/wire.vectors.json
         ;;
       clippy-wasm)
@@ -180,6 +181,7 @@ check_key() {
           Cargo.toml Cargo.lock .cargo scripts/cargo-test-parallel.sh \
           src crates tests migrations wit fixtures \
           plugins/index plugins/published plugins/fixture/dist \
+          themes \
           README.md web/src/lib/api/wire.vectors.json
         ;;
       install-test)
@@ -390,9 +392,10 @@ affected_checks() {
         add_checks fmt-check
         ;;
       src/* | crates/*/tests/* | \
-      crates/planrs-plugins/* | crates/planrs-link-preview/* | crates/planrs-net/* | \
+      crates/planrs-plugins/* | crates/planrs-themes/* | crates/planrs-link-preview/* | crates/planrs-net/* | \
       migrations/* | wit/* | tests/* | \
-      plugins/index/* | plugins/published/* | plugins/fixture/dist/*)
+      plugins/index/* | plugins/published/* | plugins/fixture/dist/* | \
+      themes/apple-glass/* | themes/index/* | themes/published/*)
         add_checks fmt-check clippy machete test
         ;;
       Cargo.toml)

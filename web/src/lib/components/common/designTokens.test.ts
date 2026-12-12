@@ -289,4 +289,52 @@ describe('design tokens and color contrast', () => {
       expect(rootBlock, `missing ${token} on :root`).toContain(`${token}:`)
     }
   })
+
+  // FR-THEME-002, FR-ASSISTIVE-022
+  it('declares cascade layers, decoupled surface tokens, and reduced-transparency / forced-colors safety fallbacks', () => {
+    expect(tokensCss).toContain('@layer tokens, theme;')
+    expect(tokensCss).toContain('@layer tokens {')
+    expect(tokensCss).toContain('@media (prefers-reduced-transparency: reduce)')
+    expect(tokensCss).toContain('@media (forced-colors: active)')
+    const rootBlock = tokensCss.slice(
+      tokensCss.indexOf(':root {'),
+      tokensCss.indexOf('}'),
+    )
+    for (const token of [
+      '--on-text',
+      '--scrim',
+      '--shadow-xs',
+      '--shadow-sm',
+      '--shadow-md',
+      '--shadow-lg',
+      '--shadow-island',
+      '--shell-bg',
+      '--shell-padding',
+      '--shell-gap',
+      '--shell-pane-radius',
+      '--sidebar-bg',
+      '--sidebar-bg-opaque',
+      '--sidebar-backdrop',
+      '--topbar-bg',
+      '--topbar-bg-opaque',
+      '--topbar-backdrop',
+      '--main-bg',
+      '--main-bg-opaque',
+      '--card-bg',
+      '--card-bg-opaque',
+      '--popover-bg',
+      '--popover-bg-opaque',
+      '--dialog-bg',
+      '--dialog-bg-opaque',
+      '--input-bg',
+      '--input-bg-opaque',
+      '--pill-bg',
+      '--pill-bg-opaque',
+      '--focus-ring-color',
+      '--scrollbar-thumb',
+      '--font-display',
+    ]) {
+      expect(rootBlock, `missing ${token} on :root`).toContain(`${token}:`)
+    }
+  })
 })

@@ -44,11 +44,12 @@
   padding: 9px 6px 9px 12px;
   /* Clips the content while the notice opens or closes; its shadow stays. */
   overflow: clip;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--page);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
   color: var(--text);
-  box-shadow: var(--shadow);
+  box-shadow: var(--popover-shadow);
   font-size: var(--text-md);
   line-height: 1.45;
   pointer-events: auto;

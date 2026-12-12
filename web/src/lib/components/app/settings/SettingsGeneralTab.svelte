@@ -139,14 +139,30 @@
   <div class="settings-card-head">
     <div>
       <h3>Appearance</h3>
-      <p class="muted small">Choose how planrs looks on this device.</p>
+      <p class="muted small">
+        {#if themeState.schemeLocked}
+          The active theme pins this view to {themeState.schemeLocked} mode; your
+          preference ({themeState.preference}) stays saved.
+        {:else}
+          Choose how planrs looks on this device.
+        {/if}
+      </p>
     </div>
-    <SegmentedControl
-      value={themeState.preference}
-      options={themeOptions}
-      ariaLabel="Color theme"
-      onchange={setThemePreference}
-    />
+    <div class="appearance-actions">
+      <SegmentedControl
+        value={themeState.preference}
+        options={themeOptions}
+        ariaLabel="Color theme"
+        onchange={setThemePreference}
+      />
+      <button
+        type="button"
+        class="secondary small"
+        onclick={() => onSelectTab('appearance')}
+      >
+        Themes
+      </button>
+    </div>
   </div>
 </section>
 

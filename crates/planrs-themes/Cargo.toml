@@ -1,0 +1,29 @@
+[package]
+name = "planrs-themes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Declarative themes (`planrs:theme@1`) and signed Theme Store indexes
+# (DR-0105): strict typed token/SVG validation, WCAG 2.1 contrast auditing,
+# per-developer ed25519 signing, compatibility diffing, and the `planrs-theme`
+# authoring CLI. Server-only pure library: no Wasmtime, no HTTP, no database.
+[lib]
+
+[[bin]]
+name = "planrs-theme"
+path = "src/bin/planrs-theme.rs"
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek = "3.0.0"
+rand = "0.10.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

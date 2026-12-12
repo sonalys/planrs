@@ -1,0 +1,425 @@
+//! Integration tests for `planrs-themes` (`FR-THEME-003`, `FR-THEME-004`,
+//! `FR-THEME-011`, `FR-THEME-013`, `FR-THEME-015`, `NFR-THEME-001`).
+
+use std::collections::BTreeMap;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use planrs_themes::tokens::validate_color;
+use planrs_themes::version::SemVer;
+use planrs_themes::{
+    ChangeSeverity, ContrastLevel, IndexTheme, IndexVersion, THEME_SCHEMA, ThemeIndex,
+    ThemeManifest, ThemeOption, ThemeOptionChoice, ThemeOptionKind, ThemeSchemes, ThemeVariant,
+    ThemeVariants, audit_theme_contrast, diff_theme_installation, generate_keypair,
+    key_fingerprint, parse_and_validate_theme, resolve_artifact_url, sha256_hex, sign_artifact,
+    validate_icon_data_uri, validate_manifest, validate_option_values, validate_token_value,
+    verify_artifact,
+};
+use serde_json::json;
+
+fn sample_manifest(public_key: &str) -> ThemeManifest {
+    let mut light = BTreeMap::new();
+    light.insert("--bg".to_owned(), "#eef4ff".to_owned());
+    light.insert(
+        "--shell-bg".to_owned(),
+        "radial-gradient(circle at 18% 15%, #dce9ff 0%, transparent 55%), linear-gradient(135deg, #eef4ff, #f6f0ff)"
+            .to_owned(),
+    );
+    light.insert("--page".to_owned(), "#ffffff".to_owned());
+    light.insert(
+        "--main-bg".to_owned(),
+        "rgba(255, 255, 255, 0.8)".to_owned(),
+    );
+    light.insert("--main-bg-opaque".to_owned(), "#ffffff".to_owned());
+    light.insert(
+        "--sidebar-backdrop".to_owned(),
+        "blur(24px) saturate(180%)".to_owned(),
+    );
+    light.insert(
+        "--sidebar-shadow".to_owned(),
+        "inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 12px 32px rgba(15, 23, 42, 0.1)".to_owned(),
+    );
+    light.insert("--text".to_owned(), "#1d2433".to_owned());
+    light.insert("--muted".to_owned(), "#515c70".to_owned());
+    light.insert("--accent".to_owned(), "#0066cc".to_owned());
+    light.insert("--on-accent".to_owned(), "#ffffff".to_owned());
+    light.insert("--shell-padding".to_owned(), "10px".to_owned());
+    light.insert("--shell-gap".to_owned(), "10px".to_owned());
+    light.insert("--shell-pane-radius".to_owned(), "18px".to_owned());
+
+    let mut dark = BTreeMap::new();
+    dark.insert("--bg".to_owned(), "#0d111d".to_owned());
+    dark.insert("--page".to_owned(), "#181d2b".to_owned());
+    dark.insert("--main-bg".to_owned(), "rgba(24, 29, 43, 0.78)".to_owned());
+    dark.insert("--main-bg-opaque".to_owned(), "#181d2b".to_owned());
+    dark.insert("--text".to_owned(), "#f0f4ff".to_owned());
+    dark.insert("--muted".to_owned(), "#a6b1c8".to_owned());
+    dark.insert("--accent".to_owned(), "#62a8ff".to_owned());
+    dark.insert("--on-accent".to_owned(), "#061933".to_owned());
+
+    ThemeManifest {
+        schema: THEME_SCHEMA.to_owned(),
+        id: "planrs-test.glass".to_owned(),
+        name: "Test Glass".to_owned(),
+        version: "1.0.0".to_owned(),
+        summary: "Test glassmorphic theme.".to_owned(),
+        publisher: "planrs".to_owned(),
+        homepage: "https://example.com".to_owned(),
+        license: "MIT".to_owned(),
+        public_key: public_key.to_owned(),
+        icon: Some(safe_svg_icon()),
+        tags: vec!["glass".to_owned(), "translucent".to_owned()],
+        schemes: ThemeSchemes::Both,
+        variants: ThemeVariants {
+            light: Some(ThemeVariant { tokens: light }),
+            dark: Some(ThemeVariant { tokens: dark }),
+        },
+        options: vec![
+            ThemeOption {
+                key: "layout".to_owned(),
+                label: "Shell layout".to_owned(),
+                help: "Floating or edge-to-edge panes.".to_owned(),
+                kind: ThemeOptionKind::Choice,
+                default: json!("floating"),
+                choices: vec![
+                    ThemeOptionChoice {
+                        value: "floating".to_owned(),
+                        label: "Floating".to_owned(),
+                        swatch: None,
+                        tokens: BTreeMap::from([("--shell-padding".to_owned(), "10px".to_owned())]),
+                        light_tokens: BTreeMap::new(),
+                        dark_tokens: BTreeMap::new(),
+                    },
+                    ThemeOptionChoice {
+                        value: "docked".to_owned(),
+                        label: "Edge-to-edge".to_owned(),
+                        swatch: None,
+                        tokens: BTreeMap::from([("--shell-padding".to_owned(), "0px".to_owned())]),
+                        light_tokens: BTreeMap::new(),
+                        dark_tokens: BTreeMap::new(),
+                    },
+                ],
+                target_tokens: Vec::new(),
+                true_tokens: BTreeMap::new(),
+                false_tokens: BTreeMap::new(),
+            },
+            ThemeOption {
+                key: "accent".to_owned(),
+                label: "Accent color".to_owned(),
+                help: String::new(),
+                kind: ThemeOptionKind::Color,
+                default: json!("#0066cc"),
+                choices: Vec::new(),
+                target_tokens: vec!["--accent".to_owned()],
+                true_tokens: BTreeMap::new(),
+                false_tokens: BTreeMap::new(),
+            },
+        ],
+    }
+}
+
+fn safe_svg_icon() -> String {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0066cc"/></svg>"##;
+    format!("data:image/svg+xml;base64,{}", BASE64.encode(svg))
+}
+
+// FR-THEME-003, NFR-THEME-001
+#[test]
+fn rejects_unknown_tokens_and_css_injection_vectors() {
+    assert!(validate_token_value("--unknown-prop", "#ffffff").is_err());
+    assert!(validate_token_value("--bg", "#fff; body { display: none }").is_err());
+    assert!(validate_token_value("--shell-bg", "url(https://evil.example/leak)").is_err());
+    assert!(validate_token_value("--bg", "expression(alert(1))").is_err());
+    assert!(validate_token_value("--sidebar-backdrop", "blur(120px)").is_err());
+    assert!(validate_token_value("--shell-padding", "48px").is_err());
+    assert!(validate_token_value("--sans", "Inter, @import url(x)").is_err());
+
+    let bad_svg = format!(
+        "data:image/svg+xml;base64,{}",
+        BASE64.encode("<svg><script>alert(1)</script></svg>")
+    );
+    assert!(validate_icon_data_uri(&bad_svg).is_err());
+    assert!(validate_icon_data_uri("https://evil.example/icon.png").is_err());
+
+    // Direct validate_color / swatch / option-value CSS injection vectors
+    for bad_color in [
+        "rgb(0, 0, 0); body { display: none }",
+        "rgb(0, 0, 0) foo(bar)",
+        "var(--bg, red); } body { color: blue",
+        "var(--shell-padding)",
+        "rgb(NaN, 0, 0)",
+        "hsl(infinity, 50%, 50%)",
+        "image(url(https://evil.example/x.png))",
+    ] {
+        assert!(
+            validate_color(bad_color).is_err(),
+            "expected validate_color to reject `{bad_color}`"
+        );
+    }
+
+    // --shell-bg-image data-URI validation (bare data URI, safe SVG, no whitespace/control chars)
+    let safe_wallpaper = format!(
+        "data:image/svg+xml;base64,{}",
+        BASE64.encode(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#0066cc"/></svg>"##
+        )
+    );
+    assert!(validate_token_value("--shell-bg-image", &safe_wallpaper).is_ok());
+    assert!(validate_token_value("--shell-bg-image", "none").is_ok());
+    assert!(
+        validate_token_value("--shell-bg-image", &format!("url(\"{safe_wallpaper}\")")).is_err()
+    );
+    assert!(validate_token_value("--shell-bg-image", &format!("{safe_wallpaper}\n")).is_err());
+
+    // SVG sanitizer bypasses: namespace-prefixed script, spaced event handler, entities, xml-stylesheet, external href
+    for hostile_svg in [
+        r#"<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>"#,
+        r#"<svg onload = "alert(1)"></svg>"#,
+        r#"<svg><animate onbegin="alert(1)"/></svg>"#,
+        r#"<?xml-stylesheet type="text/css" href="https://evil.example/x.css"?><svg/>"#,
+        r#"<svg><a href="&#104;ttps://evil.example">x</a></svg>"#,
+        r#"<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg/>"#,
+        r#"<svg><image href="https://evil.example/t.png"/></svg>"#,
+    ] {
+        let uri = format!("data:image/svg+xml;base64,{}", BASE64.encode(hostile_svg));
+        assert!(
+            validate_icon_data_uri(&uri).is_err(),
+            "expected icon validator to reject `{hostile_svg}`"
+        );
+        assert!(
+            validate_token_value("--shell-bg-image", &uri).is_err(),
+            "expected wallpaper validator to reject `{hostile_svg}`"
+        );
+    }
+
+    // Strict SemVer 2.0.0 parsing
+    assert!(SemVer::parse("1.0.0").is_some());
+    assert!(SemVer::parse("1.2.3-beta.1+build.4").is_some());
+    for bad_ver in ["v1.0.0", "01.0.0", "1.02.0", "1.0.0-", "1.0.0+bad$meta"] {
+        assert!(
+            SemVer::parse(bad_ver).is_none(),
+            "expected SemVer::parse to reject `{bad_ver}`"
+        );
+    }
+
+    // Unauditable explicit color token emits a contrast warning (not silent pass), and NaN fails cleanly
+    let (_sec, pubk) = generate_keypair();
+    let mut oklch_manifest = sample_manifest(&pubk);
+    oklch_manifest
+        .variants
+        .light
+        .as_mut()
+        .unwrap()
+        .tokens
+        .insert("--text".to_owned(), "oklch(30% 0.05 240)".to_owned());
+    let oklch_report = audit_theme_contrast(&oklch_manifest);
+    assert!(
+        oklch_report
+            .issues
+            .iter()
+            .any(|i| i.level == ContrastLevel::Warning && i.foreground_token == "--text"),
+        "expected Warning for unauditable oklch color, got {:?}",
+        oklch_report.issues
+    );
+
+    // Index rejects javascript: homepage, invalid id, duplicate theme ids, and duplicate versions
+    let good_theme = IndexTheme {
+        id: "planrs-test.glass".to_owned(),
+        name: "Glass".to_owned(),
+        summary: String::new(),
+        publisher: "planrs".to_owned(),
+        homepage: "javascript:alert(1)".to_owned(),
+        license: "MIT".to_owned(),
+        public_key: pubk,
+        icon: None,
+        schemes: ThemeSchemes::Both,
+        tags: Vec::new(),
+        preview: None,
+        versions: vec![IndexVersion {
+            version: "1.0.0".to_owned(),
+            url: "glass.json".to_owned(),
+            sha256: "a".repeat(64),
+            size: 10,
+            schema: THEME_SCHEMA.to_owned(),
+            signature: "sig".to_owned(),
+        }],
+    };
+    let bad_hp = ThemeIndex {
+        version: 1,
+        name: "Store".to_owned(),
+        description: String::new(),
+        themes: vec![good_theme.clone()],
+    };
+    assert!(ThemeIndex::from_json(&bad_hp.to_json()).is_err());
+
+    let mut dup_ver_theme = good_theme;
+    dup_ver_theme.homepage = "https://example.com".to_owned();
+    dup_ver_theme
+        .versions
+        .push(dup_ver_theme.versions[0].clone());
+    let dup_ver_idx = ThemeIndex {
+        version: 1,
+        name: "Store".to_owned(),
+        description: String::new(),
+        themes: vec![dup_ver_theme],
+    };
+    assert!(ThemeIndex::from_json(&dup_ver_idx.to_json()).is_err());
+}
+
+// FR-THEME-003, FR-THEME-004
+#[test]
+fn validates_glass_manifest_options_and_wcag_contrast() {
+    let (_secret, public) = generate_keypair();
+    let manifest = sample_manifest(&public);
+    assert_eq!(validate_manifest(&manifest, true), Vec::new());
+
+    let report = audit_theme_contrast(&manifest);
+    assert!(report.passed, "expected pass, got {:?}", report.issues);
+
+    let mut bad_contrast = manifest.clone();
+    bad_contrast
+        .variants
+        .light
+        .as_mut()
+        .unwrap()
+        .tokens
+        .insert("--text".to_owned(), "#dddddd".to_owned());
+    let bad_report = audit_theme_contrast(&bad_contrast);
+    assert!(!bad_report.passed);
+    assert!(
+        bad_report
+            .issues
+            .iter()
+            .any(|i| i.foreground_token == "--text" && i.background_token == "--page")
+    );
+
+    let ok_opts = BTreeMap::from([
+        ("layout".to_owned(), json!("docked")),
+        ("accent".to_owned(), json!("#3355ff")),
+    ]);
+    assert_eq!(validate_option_values(&manifest, &ok_opts), Vec::new());
+
+    let bad_opts = BTreeMap::from([("layout".to_owned(), json!("unknown"))]);
+    assert!(!validate_option_values(&manifest, &bad_opts).is_empty());
+}
+
+// FR-THEME-011, FR-THEME-013, FR-THEME-015
+#[test]
+fn signs_verifies_indexes_and_detects_breaking_upgrades() {
+    let (secret, public) = generate_keypair();
+    let manifest = sample_manifest(&public);
+    let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    assert!(parse_and_validate_theme(&bytes, true).is_ok());
+
+    let sig = sign_artifact(&bytes, &secret).unwrap();
+    assert!(verify_artifact(&bytes, &sig, &public).is_ok());
+    assert!(verify_artifact(b"tampered", &sig, &public).is_err());
+    assert_eq!(key_fingerprint(&public).unwrap().len(), 19);
+
+    let index = ThemeIndex {
+        version: 1,
+        name: "Test Store".to_owned(),
+        description: String::new(),
+        themes: vec![IndexTheme {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            summary: manifest.summary.clone(),
+            publisher: manifest.publisher.clone(),
+            homepage: manifest.homepage.clone(),
+            license: manifest.license.clone(),
+            public_key: public,
+            icon: manifest.icon.clone(),
+            schemes: manifest.schemes,
+            tags: manifest.tags.clone(),
+            preview: Some(manifest.preview()),
+            versions: vec![IndexVersion {
+                version: manifest.version.clone(),
+                url: "glass-1.0.0.json".to_owned(),
+                sha256: sha256_hex(&bytes),
+                size: bytes.len() as u64,
+                schema: manifest.schema.clone(),
+                signature: sig,
+            }],
+        }],
+    };
+    let roundtrip = ThemeIndex::from_json(&index.to_json()).unwrap();
+    assert_eq!(roundtrip, index);
+    assert!(
+        resolve_artifact_url("https://themes.example/index.json", "file:///etc/passwd").is_err()
+    );
+    assert_eq!(
+        resolve_artifact_url("file:///tmp/index.json", "glass-1.0.0.json")
+            .unwrap()
+            .scheme(),
+        "file"
+    );
+
+    // Breaking upgrade: drops dark scheme and removes `layout` option.
+    let mut candidate = manifest.clone();
+    candidate.version = "2.0.0".to_owned();
+    candidate.schemes = ThemeSchemes::Light;
+    candidate.variants.dark = None;
+    candidate.options.retain(|o| o.key != "layout");
+    let diff = diff_theme_installation(&manifest, &candidate);
+    assert!(diff.has_breaking);
+    assert!(
+        diff.changes
+            .iter()
+            .any(|c| c.severity == ChangeSeverity::Breaking && c.code == "scheme_removed")
+    );
+    assert!(
+        diff.changes
+            .iter()
+            .any(|c| c.severity == ChangeSeverity::Breaking && c.code == "option_removed")
+    );
+}
+
+// FR-THEME-003, FR-THEME-004, FR-THEME-011, FR-THEME-013, FR-THEME-033
+#[test]
+fn apple_glass_reference_theme_and_store_indexes_are_valid_and_signed() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let artifact_path = repo_root.join("themes/index/apple-glass-1.0.0.planrstheme.json");
+    let source_path = repo_root.join("themes/apple-glass/theme.json");
+    let artifact_bytes = std::fs::read(&artifact_path).unwrap();
+    let source_bytes = std::fs::read(&source_path).unwrap();
+    assert_eq!(
+        artifact_bytes, source_bytes,
+        "run `make themes` to sync themes/index with themes/apple-glass/theme.json"
+    );
+
+    let manifest = parse_and_validate_theme(&artifact_bytes, true).unwrap();
+    assert_eq!(manifest.id, "planrs-examples.apple-glass");
+    assert_eq!(manifest.schemes, ThemeSchemes::Both);
+    assert_eq!(manifest.options.len(), 4);
+
+    let contrast = audit_theme_contrast(&manifest);
+    assert!(
+        contrast.passed && contrast.issues.is_empty(),
+        "Apple Glass contrast issues: {:?}",
+        contrast.issues
+    );
+
+    let expected_sha = sha256_hex(&artifact_bytes);
+    for rel in ["themes/index/index.json", "themes/published/index.json"] {
+        let index_bytes = std::fs::read(repo_root.join(rel)).unwrap();
+        let index = ThemeIndex::from_json(&index_bytes).unwrap();
+        let theme = index
+            .themes
+            .iter()
+            .find(|t| t.id == "planrs-examples.apple-glass")
+            .unwrap_or_else(|| panic!("{rel} missing planrs-examples.apple-glass"));
+        assert_eq!(theme.public_key, manifest.public_key);
+        let ver = theme
+            .versions
+            .iter()
+            .find(|v| v.version == manifest.version)
+            .unwrap();
+        assert_eq!(ver.sha256, expected_sha);
+        assert_eq!(ver.size, artifact_bytes.len() as u64);
+        verify_artifact(&artifact_bytes, &ver.signature, &theme.public_key).unwrap();
+    }
+}

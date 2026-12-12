@@ -21,6 +21,11 @@ use super::plugins::{
 };
 use super::session::{login, logout, recover_session};
 use super::setup::{create_initial_admin, setup_status};
+use super::themes::{
+    add_theme_index, get_my_appearance, inspect_theme, inspect_theme_update, install_theme,
+    list_theme_indexes, list_themes, remove_theme, remove_theme_index, theme_catalog, theme_store,
+    update_my_appearance, update_theme, upgrade_theme,
+};
 use super::users::{create_user, delete_user, list_users, update_user};
 use super::ws_session::websocket;
 use crate::{
@@ -62,6 +67,9 @@ pub struct Dependencies {
     /// The server's WebAssembly plugins; `None` when `PLANRS_PLUGINS` is not
     /// `on` (DR-0072, `FR-PLUGIN-001`).
     pub plugins: Option<Arc<crate::services::plugins::Plugins>>,
+    /// Workspace themes, signed Theme Store, and synced user appearance
+    /// preferences (DR-0105, `FR-THEME-010`).
+    pub themes: Option<Arc<crate::services::themes::Themes>>,
     /// Signals live WebSocket demand to the database connection pool so it
     /// stays pre-warmed while sessions are open and drains to zero when idle
     /// (`NFR-RELIABILITY-043`).
@@ -191,6 +199,28 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/admin/plugins/{id}/storage", delete(clear_plugin_storage))
         .route("/admin/plugins/{id}/logs", get(plugin_logs))
         .route("/plugins/catalog", get(plugin_catalog))
+        .route("/admin/themes", get(list_themes).post(install_theme))
+        .route(
+            "/admin/themes/indexes",
+            get(list_theme_indexes).post(add_theme_index),
+        )
+        .route("/admin/themes/indexes/{id}", delete(remove_theme_index))
+        .route("/admin/themes/store", get(theme_store))
+        .route("/admin/themes/inspect", post(inspect_theme))
+        .route(
+            "/admin/themes/{id}",
+            patch(update_theme).delete(remove_theme),
+        )
+        .route(
+            "/admin/themes/{id}/inspect-update",
+            post(inspect_theme_update),
+        )
+        .route("/admin/themes/{id}/upgrade", post(upgrade_theme))
+        .route("/themes/catalog", get(theme_catalog))
+        .route(
+            "/me/appearance",
+            get(get_my_appearance).patch(update_my_appearance),
+        )
         .route("/graphql", post(execute_graphql))
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })

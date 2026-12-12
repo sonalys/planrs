@@ -8,4 +8,5 @@ pub(crate) mod password;
 pub mod planning;
 pub mod plugins;
 pub(crate) mod seed;
+pub mod themes;
 pub(crate) mod workspace;

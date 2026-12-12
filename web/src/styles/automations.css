@@ -505,7 +505,7 @@ button.automation-add:hover:not(:disabled) {
 
 .automation-code,
 .expression-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono);
 }
 
 .automation-number {
@@ -1270,7 +1270,7 @@ button.automation-add:hover:not(:disabled) {
 }
 
 .expression-suggestion-label {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono);
 }
 
 .expression-suggestion-kind {

@@ -52,6 +52,9 @@ pub enum RepositoryError {
     /// The plugin index is already added (`FR-PLUGIN-002`).
     #[error("This index is already added")]
     PluginIndexTaken,
+    /// The theme store index is already added (`FR-THEME-011`).
+    #[error("This theme store source is already added")]
+    ThemeIndexTaken,
     /// A plugin call's writes would make its installation's store larger
     /// than its limit; nothing was written (`FR-PLUGIN-056`,
     /// `FR-PLUGIN-057`).
@@ -108,6 +111,7 @@ impl RepositoryError {
                 | Self::DocumentTooLarge
                 | Self::ForeignClient
                 | Self::PluginIndexTaken
+                | Self::ThemeIndexTaken
                 | Self::PluginStorageFull
         )
     }

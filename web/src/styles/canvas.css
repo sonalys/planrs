@@ -5,6 +5,7 @@
    every background (FR-CANVAS-147, checked by `canvasInks.test.ts`). The light
    variants follow Open Color; the dark backgrounds are a 40% mix of the hue
    with the dark sheet. `CANVAS_INKS` in `canvas.ts` names the same inks. */
+@layer tokens {
 :root {
   --ink-ink-stroke: #1e1e1e;
   --ink-ink-fill: #f1f3f5;
@@ -165,6 +166,7 @@
     --ink-orange-fill: #ffd8a8;
   }
 }
+}
 
 /* Canvas block (FR-CANVAS). The sheet and the controls follow the colour
    scheme; objects are drawn in their inks (FR-CANVAS-143). */
@@ -172,6 +174,7 @@
   height: var(--canvas-height, 420px);
 }
 
+@layer tokens {
 .canvas-root {
   --canvas-paper: #ffffff;
   --canvas-ink: #1e1e1e;
@@ -184,11 +187,15 @@
   --canvas-grid-line: rgba(0, 0, 0, 0.045);
   --canvas-chip: #f1f3f5;
   --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
-  --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+  --canvas-island-shadow: var(--shadow-island);
+}
+}
+
+.canvas-root {
   position: relative;
   height: 100%;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--canvas-paper);
   color: var(--canvas-ink);
   /* Clipped, never scrolled: see .canvas-surface. */
@@ -1852,6 +1859,7 @@
   margin: 0;
 }
 
+@layer tokens {
 @media (prefers-color-scheme: dark) {
   .canvas-root {
     --canvas-paper: #121212;
@@ -1918,6 +1926,7 @@
     --canvas-grid-line: rgba(0, 0, 0, 0.045);
     --canvas-chip: #f1f3f5;
   }
+}
 }
 
 /* FR-CANVAS-216: keep toolbar buttons at full touch-friendly size on narrow

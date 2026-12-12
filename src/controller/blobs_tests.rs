@@ -122,6 +122,7 @@ impl Workspace {
             blob_store: store.clone(),
             link_previews: None,
             plugins: None,
+            themes: None,
             pool_demand: None,
         }));
         Self {

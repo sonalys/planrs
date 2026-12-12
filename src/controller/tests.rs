@@ -268,6 +268,7 @@ pub(super) fn test_state_with_plugins(
         blob_store: test_blob_store(),
         link_previews: None,
         plugins,
+        themes: None,
         pool_demand: None,
     }))
 }
@@ -317,6 +318,7 @@ impl TestServer {
             blob_store: test_blob_store(),
             link_previews: None,
             plugins: None,
+            themes: None,
             pool_demand: None,
         }));
         let app = app_with_state(state.clone());

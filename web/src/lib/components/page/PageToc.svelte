@@ -344,9 +344,10 @@
     width: var(--toc-panel-width);
     min-height: 0;
     padding: 12px 10px;
-    border-top: 1px solid var(--border);
-    border-left: 1px solid var(--border);
-    background: var(--sidebar);
+    border-top: 1px solid var(--sidebar-border);
+    border-left: 1px solid var(--sidebar-border);
+    background: var(--sidebar-bg);
+    backdrop-filter: var(--sidebar-backdrop);
   }
 
   .page-toc.overlay-scrollbar .page-toc-panel {
@@ -488,7 +489,7 @@
       z-index: 33;
       padding: 0;
       border: 0;
-      background: rgba(15, 15, 15, 0.35);
+      background: var(--scrim);
       cursor: default;
     }
   }

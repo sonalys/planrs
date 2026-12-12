@@ -429,3 +429,69 @@ describe('tab title', () => {
     expect(tabTitle('  ')).toBe('planrs')
   })
 })
+
+describe('Settings -> Appearance routes (FR-NAV-019)', () => {
+  // FR-NAV-019
+  it('round-trips appearance tabs, theme detail, update, and store install routes', () => {
+    expect(settingsRouteHash('appearance', null, { tab: 'themes' })).toBe(
+      '#/settings/appearance',
+    )
+    expect(parseRoute('#/settings/appearance')).toEqual({
+      folderKey: null,
+      pageId: null,
+      focus: null,
+      settingsTab: 'appearance',
+    })
+
+    for (const sub of ['themes', 'customize', 'store', 'sources'] as const) {
+      const hash = `#/settings/appearance/${sub}`
+      expect(parseRoute(hash)?.appearance).toEqual({ tab: sub })
+    }
+
+    const detailHash = settingsRouteHash('appearance', null, {
+      tab: 'themes',
+      id: 'theme-123',
+    })
+    expect(detailHash).toBe('#/settings/appearance/installed/theme-123')
+    expect(parseRoute(detailHash)?.appearance).toEqual({
+      tab: 'themes',
+      id: 'theme-123',
+    })
+
+    const updateHash = settingsRouteHash('appearance', null, {
+      tab: 'themes',
+      id: 'theme-123',
+      update: true,
+    })
+    expect(updateHash).toBe('#/settings/appearance/installed/theme-123/update')
+    expect(parseRoute(updateHash)?.appearance).toEqual({
+      tab: 'themes',
+      id: 'theme-123',
+      update: true,
+    })
+
+    const installHash = settingsRouteHash('appearance', null, {
+      tab: 'store',
+      install: {
+        indexId: 'idx-1',
+        themeId: 'planrs-examples.apple-glass',
+        version: '1.0.0',
+      },
+    })
+    expect(installHash).toBe(
+      '#/settings/appearance/store/install/idx-1/planrs-examples.apple-glass/1.0.0',
+    )
+    expect(parseRoute(installHash)?.appearance).toEqual({
+      tab: 'store',
+      install: {
+        indexId: 'idx-1',
+        themeId: 'planrs-examples.apple-glass',
+        version: '1.0.0',
+      },
+    })
+
+    expect(parseRoute('#/settings/appearance/unknown')).toBeNull()
+    expect(parseRoute('#/settings/appearance/installed/id/extra')).toBeNull()
+    expect(parseRoute('#/settings/appearance/themes/theme-123')).toBeNull()
+  })
+})

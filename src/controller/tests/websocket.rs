@@ -535,6 +535,7 @@ async fn two_websocket_sessions_share_inline_reference_updates() {
             blob_store: test_blob_store(),
             link_previews: None,
             plugins: None,
+            themes: None,
             pool_demand: None,
         },
         std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
@@ -1461,6 +1462,7 @@ async fn websocket_pool_demand_tracks_live_sessions_only() {
         blob_store: test_blob_store(),
         link_previews: None,
         plugins: None,
+        themes: None,
         pool_demand: Some(demand.clone()),
     }));
     let app = app_with_state(state);

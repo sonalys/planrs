@@ -119,6 +119,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
+  backdrop-filter: none;
   color: var(--text);
   outline: none;
 }
@@ -233,11 +234,11 @@
   max-width: 620px;
   margin: 0 auto 16px;
   padding: 6px 8px 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--page) 94%, transparent);
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(10px);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--radius-lg);
+  background: var(--popover-bg);
+  box-shadow: var(--popover-shadow);
+  backdrop-filter: var(--popover-backdrop);
   color: var(--text);
   font-size: var(--text-sm);
 }

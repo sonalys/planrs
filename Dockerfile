@@ -23,6 +23,7 @@ COPY crates/planrs-local-graphql/Cargo.toml ./crates/planrs-local-graphql/Cargo.
 COPY crates/planrs-net/Cargo.toml ./crates/planrs-net/Cargo.toml
 COPY crates/planrs-plugins/Cargo.toml ./crates/planrs-plugins/Cargo.toml
 COPY crates/planrs-richtext/Cargo.toml ./crates/planrs-richtext/Cargo.toml
+COPY crates/planrs-themes/Cargo.toml ./crates/planrs-themes/Cargo.toml
 COPY crates/planrs-wasm/Cargo.toml ./crates/planrs-wasm/Cargo.toml
 
 RUN mkdir -p src \
@@ -30,19 +31,21 @@ RUN mkdir -p src \
       crates/planrs-automation/src crates/planrs-crdt/src \
       crates/planrs-link-preview/src crates/planrs-local-graphql/src \
       crates/planrs-net/src crates/planrs-plugins/src/bin \
-      crates/planrs-richtext/src crates/planrs-wasm/src \
+      crates/planrs-richtext/src crates/planrs-themes/src/bin \
+      crates/planrs-wasm/src \
     && printf 'fn main() {}\n' > src/main.rs \
     && printf '' > src/lib.rs \
     && printf 'fn main() {}\n' > crates/planrs-plugins/src/bin/planrs-plugin.rs \
+    && printf 'fn main() {}\n' > crates/planrs-themes/src/bin/planrs-theme.rs \
     && for c in authz planrs-api planrs-auth planrs-automation planrs-crdt \
                 planrs-link-preview planrs-local-graphql planrs-net \
-                planrs-plugins planrs-richtext planrs-wasm; do \
+                planrs-plugins planrs-richtext planrs-themes planrs-wasm; do \
          printf '' > "crates/$c/src/lib.rs"; \
        done \
     && cargo build --release --locked --bin planrs \
     && cargo build -p planrs-wasm --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
     && for p in planrs authz planrs-api planrs-auth planrs-automation planrs-crdt \
-                planrs-link-preview planrs-net planrs-plugins planrs-richtext; do \
+                planrs-link-preview planrs-net planrs-plugins planrs-richtext planrs-themes; do \
          cargo clean --release -p "$p"; \
        done \
     && for p in authz planrs-api planrs-auth planrs-automation planrs-crdt \

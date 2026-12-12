@@ -2,14 +2,22 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  clearThemePreview,
+  loadThemes,
   type ResolvedTheme,
-  STORAGE_KEY,
+  resetThemeStateForSignOut,
+  selectTheme,
   setThemePreference,
+  setThemePreview,
+  STORAGE_KEY,
   syncThemeFromStorage,
+  THEME_BOOT_STORAGE_KEY,
   type ThemePreference,
   themeState,
   toggleThemePreference,
 } from './theme.svelte'
+import { themesApi } from '@/lib/api/themes'
+import type { ThemeManifest, UserAppearance } from '@/lib/models/theme/schema'
 
 /*
  * FR-ASSISTIVE-016: three-state theme preference persistence, FOUC-preventing
@@ -317,5 +325,123 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     expect(themeState.preference).toBe('system')
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
     expect(getColorSchemeMeta()?.content).toBe('light dark')
+  })
+
+  // FR-THEME-005, FR-THEME-022, NFR-THEME-002
+  it('pins effectiveScheme for single-scheme themes without clearing stored preference and hydrates boot cache in index.html', () => {
+    setThemePreference('light')
+    const darkOnly: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'planrs-test.midnight',
+      name: 'Midnight',
+      version: '1.0.0',
+      schemes: 'dark',
+      variants: {
+        dark: {
+          tokens: {
+            '--bg': '#0c111b',
+            '--accent': '#38bdf8',
+          },
+        },
+      },
+    }
+
+    setThemePreview(darkOnly)
+    expect(themeState.effectiveScheme).toBe('dark')
+    expect(themeState.schemeLocked).toBe('dark')
+    expect(getColorSchemeMeta()?.content).toBe('dark')
+    // User's stored preference stays light!
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('light')
+
+    clearThemePreview()
+    expect(themeState.effectiveScheme).toBe('light')
+    expect(themeState.schemeLocked).toBeNull()
+    expect(getColorSchemeMeta()?.content).toBe('light')
+
+    // Verify index.html inline boot script injects pre-paint stylesheet from planrs:theme-boot
+    const html = readFileSync(resolve('index.html'), 'utf8')
+    const match = html.match(
+      /<meta\s+name="color-scheme"\s+content="light dark"\s*\/?>\s*<script>([\s\S]*?)<\/script>/,
+    )
+    const runInline = new Function(match?.[1] ?? '')
+    localStorage.setItem(
+      THEME_BOOT_STORAGE_KEY,
+      JSON.stringify({
+        lockedScheme: 'dark',
+        dark: {
+          css: '@layer theme { :root { --accent: #38bdf8; } }',
+          themeColor: '#0c111b',
+        },
+      }),
+    )
+    document.head.innerHTML =
+      '<meta name="color-scheme" content="light dark" />'
+    runInline()
+    const bootCss = document.getElementById('planrs-theme-boot')?.textContent ?? ''
+    expect(bootCss).toContain('@layer tokens, theme;')
+    expect(bootCss).toContain('--accent: #38bdf8')
+    expect(getColorSchemeMeta()?.content).toBe('dark')
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.content,
+    ).toBe('#0c111b')
+
+    resetThemeStateForSignOut()
+    expect(localStorage.getItem(THEME_BOOT_STORAGE_KEY)).toBeNull()
+  })
+
+  // FR-THEME-021: overlapping saves ignore stale out-of-order responses
+  it('guards concurrent appearance updates against out-of-order responses', async () => {
+    vi.spyOn(themesApi, 'catalog').mockResolvedValue({
+      workspace_default_id: null,
+      themes: [],
+    })
+    vi.spyOn(themesApi, 'getMyAppearance').mockResolvedValue({
+      theme_selection: 'default',
+      theme_installation_id: null,
+      theme_options: {},
+      custom_theme: null,
+    })
+    await loadThemes({ signedIn: true })
+
+    let resolveFirst!: (val: UserAppearance) => void
+    let resolveSecond!: (val: UserAppearance) => void
+    const updateSpy = vi
+      .spyOn(themesApi, 'updateMyAppearance')
+      .mockImplementationOnce(
+        () =>
+          new Promise<UserAppearance>((res) => {
+            resolveFirst = res
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<UserAppearance>((res) => {
+            resolveSecond = res
+          }),
+      )
+
+    const p1 = selectTheme('installed', 'first-id')
+    const p2 = selectTheme('default', null)
+
+    // Second finishes first, then stale first resolves later.
+    resolveSecond({
+      theme_selection: 'default',
+      theme_installation_id: null,
+      theme_options: {},
+      custom_theme: null,
+    })
+    await p2
+    resolveFirst({
+      theme_selection: 'installed',
+      theme_installation_id: 'first-id',
+      theme_options: {},
+      custom_theme: null,
+    })
+    await p1
+
+    expect(updateSpy).toHaveBeenCalledTimes(2)
+    expect(themeState.appearance.theme_selection).toBe('default')
+    expect(themeState.appearance.theme_installation_id).toBeNull()
   })
 })

@@ -1,0 +1,455 @@
+{
+  "schema": "planrs:theme@1",
+  "id": "planrs-examples.apple-glass",
+  "name": "Apple Glass",
+  "version": "1.0.0",
+  "summary": "Translucent Liquid Glass shell with luminous floating panes, frosted surfaces, specular bevels, and customizable wallpapers and tints.",
+  "publisher": "planrs examples",
+  "homepage": "https://github.com/sonalys/planrs",
+  "license": "MIT",
+  "public_key": "otHHlJYfPnCYkrn5LRjZJmUskyRoWlqBWfhb1tO/Hvk=",
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnMSIgeDE9IjQiIHkxPSI0IiB4Mj0iNDQiIHkyPSI0NCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNhOGQ4ZmYiLz48c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iI2M5YjhmZiIvPjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzliZThkYyIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJnMiIgeDE9IjEyIiB5MT0iMTAiIHgyPSIzNiIgeTI9IjM4IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgc3RvcC1vcGFjaXR5PSIwLjg4Ii8+PHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiBzdG9wLW9wYWNpdHk9IjAuMzQiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iNDQiIGhlaWdodD0iNDQiIHJ4PSIxMyIgZmlsbD0idXJsKCNnMSkiLz48cmVjdCB4PSI5IiB5PSIxMCIgd2lkdGg9IjMwIiBoZWlnaHQ9IjI4IiByeD0iOSIgZmlsbD0idXJsKCNnMikiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLW9wYWNpdHk9IjAuODUiIHN0cm9rZS13aWR0aD0iMS41Ii8+PHJlY3QgeD0iMTMiIHk9IjE0IiB3aWR0aD0iNyIgaGVpZ2h0PSIyMCIgcng9IjMuNSIgZmlsbD0iIzAwNjRkNiIgZmlsbC1vcGFjaXR5PSIwLjIyIi8+PHJlY3QgeD0iMjMiIHk9IjE1IiB3aWR0aD0iMTIiIGhlaWdodD0iMy41IiByeD0iMS43NSIgZmlsbD0iIzE0MWIyNiIgZmlsbC1vcGFjaXR5PSIwLjU1Ii8+PHJlY3QgeD0iMjMiIHk9IjIxIiB3aWR0aD0iOSIgaGVpZ2h0PSIyLjgiIHJ4PSIxLjQiIGZpbGw9IiMxNDFiMjYiIGZpbGwtb3BhY2l0eT0iMC4yOCIvPjxyZWN0IHg9IjIzIiB5PSIyNyIgd2lkdGg9IjgiIGhlaWdodD0iNSIgcng9IjIuNSIgZmlsbD0iIzAwNjRkNiIvPjwvc3ZnPg==",
+  "tags": ["glass", "translucent", "apple", "modern"],
+  "schemes": "both",
+  "variants": {
+    "light": {
+      "tokens": {
+        "--bg": "#e8f0fa",
+        "--sidebar": "#f1f5fb",
+        "--page": "#f9fbfe",
+        "--surface": "#f4f8fd",
+        "--code": "rgba(15, 23, 42, 0.06)",
+        "--text": "#141b26",
+        "--muted": "#4b5565",
+        "--on-text": "#ffffff",
+        "--border": "rgba(20, 32, 54, 0.11)",
+        "--border-strong": "rgba(20, 32, 54, 0.2)",
+        "--accent": "#0064d6",
+        "--on-accent": "#ffffff",
+        "--accent-soft": "rgba(0, 100, 214, 0.13)",
+        "--hover": "rgba(20, 32, 54, 0.055)",
+        "--good": "#0d7047",
+        "--good-bg": "#e3f5ec",
+        "--warn": "#854d0e",
+        "--warn-bg": "#fef2d6",
+        "--bad": "#be1d2d",
+        "--on-bad": "#ffffff",
+        "--bad-bg": "#fde7ea",
+        "--scrim": "rgba(15, 23, 42, 0.28)",
+        "--skeleton": "rgba(20, 32, 54, 0.08)",
+        "--skeleton-shine": "rgba(255, 255, 255, 0.72)",
+        "--shell-bg": "radial-gradient(ellipse 80% 70% at 12% 10%, rgba(167, 212, 255, 0.72), transparent 58%), radial-gradient(ellipse 70% 65% at 88% 18%, rgba(214, 194, 255, 0.62), transparent 56%), radial-gradient(ellipse 75% 70% at 62% 90%, rgba(182, 238, 226, 0.56), transparent 60%), linear-gradient(150deg, #e7f0fb 0%, #eff2fa 50%, #e6eef7 100%)",
+        "--shell-padding": "12px",
+        "--shell-gap": "12px",
+        "--shell-pane-radius": "20px",
+        "--sidebar-bg": "rgba(255, 255, 255, 0.52)",
+        "--sidebar-bg-opaque": "#f1f5fb",
+        "--sidebar-border": "rgba(255, 255, 255, 0.76)",
+        "--sidebar-backdrop": "blur(26px) saturate(190%)",
+        "--sidebar-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 10px 30px rgba(24, 48, 84, 0.08), 0 1px 2px rgba(24, 48, 84, 0.05)",
+        "--topbar-bg": "rgba(255, 255, 255, 0.62)",
+        "--topbar-bg-opaque": "#f4f7fc",
+        "--topbar-border": "rgba(255, 255, 255, 0.8)",
+        "--topbar-backdrop": "blur(24px) saturate(190%)",
+        "--topbar-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 8px 24px rgba(24, 48, 84, 0.07)",
+        "--topbar-radius": "16px",
+        "--topbar-margin": "10px",
+        "--main-bg": "rgba(255, 255, 255, 0.76)",
+        "--main-bg-opaque": "#f9fbfe",
+        "--main-border": "rgba(255, 255, 255, 0.82)",
+        "--main-backdrop": "blur(24px) saturate(170%)",
+        "--main-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 12px 34px rgba(24, 48, 84, 0.07)",
+        "--card-bg": "rgba(255, 255, 255, 0.58)",
+        "--card-bg-opaque": "#f4f8fd",
+        "--card-border": "rgba(255, 255, 255, 0.76)",
+        "--card-backdrop": "blur(20px) saturate(180%)",
+        "--card-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 4px 16px rgba(24, 48, 84, 0.05)",
+        "--popover-bg": "rgba(255, 255, 255, 0.78)",
+        "--popover-bg-opaque": "#f7fafe",
+        "--popover-border": "rgba(255, 255, 255, 0.84)",
+        "--popover-backdrop": "blur(28px) saturate(200%)",
+        "--popover-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 18px 42px rgba(15, 23, 42, 0.14)",
+        "--dialog-bg": "rgba(255, 255, 255, 0.84)",
+        "--dialog-bg-opaque": "#f9fbfe",
+        "--dialog-border": "rgba(255, 255, 255, 0.88)",
+        "--dialog-backdrop": "blur(32px) saturate(200%)",
+        "--dialog-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 24px 60px rgba(15, 23, 42, 0.18)",
+        "--input-bg": "rgba(255, 255, 255, 0.68)",
+        "--input-bg-opaque": "#ffffff",
+        "--input-border": "rgba(15, 23, 42, 0.14)",
+        "--input-backdrop": "blur(12px)",
+        "--btn-primary-bg": "linear-gradient(180deg, #1b82ff 0%, #0064d6 100%)",
+        "--btn-primary-border": "rgba(0, 86, 190, 0.45)",
+        "--btn-primary-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 2px 8px rgba(0, 100, 214, 0.28)",
+        "--btn-secondary-bg": "rgba(255, 255, 255, 0.64)",
+        "--btn-secondary-border": "rgba(15, 23, 42, 0.12)",
+        "--btn-secondary-backdrop": "blur(12px)",
+        "--pill-bg": "rgba(255, 255, 255, 0.58)",
+        "--pill-bg-opaque": "#edf3fa",
+        "--pill-border": "rgba(255, 255, 255, 0.78)",
+        "--pill-backdrop": "blur(14px) saturate(165%)",
+        "--pill-active-bg": "rgba(255, 255, 255, 0.94)",
+        "--pill-active-shadow": "0 2px 8px rgba(15, 23, 42, 0.08)",
+        "--focus-ring-color": "#0064d6",
+        "--radius-sm": "10px",
+        "--radius-md": "14px",
+        "--radius-lg": "18px",
+        "--radius-control": "10px",
+        "--radius-card": "18px",
+        "--radius-dialog": "22px",
+        "--sans": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
+        "--font-display": "-apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
+        "--scrollbar-thumb": "rgba(20, 32, 54, 0.22)",
+        "--scrollbar-track": "transparent",
+        "--canvas-paper": "#f7faff",
+        "--canvas-ink": "#141b26",
+        "--canvas-muted": "#4b5565",
+        "--canvas-line": "rgba(20, 32, 54, 0.12)",
+        "--canvas-island": "rgba(255, 255, 255, 0.86)",
+        "--canvas-chip": "rgba(0, 100, 214, 0.12)",
+        "--canvas-grid-line": "rgba(20, 32, 54, 0.07)",
+        "--canvas-island-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 8px 24px rgba(15, 23, 42, 0.1)",
+        "--flow-canvas-bg": "#f3f7fd",
+        "--flow-grid-dot": "rgba(20, 32, 54, 0.14)",
+        "--flow-card-bg": "rgba(255, 255, 255, 0.82)"
+      }
+    },
+    "dark": {
+      "tokens": {
+        "--bg": "#0b1120",
+        "--sidebar": "#151b28",
+        "--page": "#131824",
+        "--surface": "#1b2232",
+        "--code": "rgba(255, 255, 255, 0.07)",
+        "--text": "#f1f5fb",
+        "--muted": "#9aa7bd",
+        "--on-text": "#0b1120",
+        "--border": "rgba(255, 255, 255, 0.12)",
+        "--border-strong": "rgba(255, 255, 255, 0.22)",
+        "--accent": "#52a5ff",
+        "--on-accent": "#071a33",
+        "--accent-soft": "rgba(82, 165, 255, 0.2)",
+        "--hover": "rgba(255, 255, 255, 0.08)",
+        "--good": "#6ee7b7",
+        "--good-bg": "#103329",
+        "--warn": "#fbcf70",
+        "--warn-bg": "#392a0e",
+        "--bad": "#ff9994",
+        "--on-bad": "#3a0b09",
+        "--bad-bg": "#3b1416",
+        "--scrim": "rgba(2, 6, 16, 0.56)",
+        "--skeleton": "rgba(255, 255, 255, 0.08)",
+        "--skeleton-shine": "rgba(255, 255, 255, 0.16)",
+        "--shell-bg": "radial-gradient(ellipse 80% 70% at 15% 12%, rgba(42, 118, 224, 0.34), transparent 58%), radial-gradient(ellipse 70% 65% at 86% 20%, rgba(130, 74, 214, 0.28), transparent 56%), radial-gradient(ellipse 75% 70% at 58% 92%, rgba(28, 146, 152, 0.24), transparent 60%), linear-gradient(155deg, #090e1a 0%, #0d1323 52%, #0a101d 100%)",
+        "--shell-padding": "12px",
+        "--shell-gap": "12px",
+        "--shell-pane-radius": "20px",
+        "--sidebar-bg": "rgba(22, 27, 40, 0.56)",
+        "--sidebar-bg-opaque": "#151b28",
+        "--sidebar-border": "rgba(255, 255, 255, 0.13)",
+        "--sidebar-backdrop": "blur(26px) saturate(180%)",
+        "--sidebar-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 14px 36px rgba(0, 0, 0, 0.42)",
+        "--topbar-bg": "rgba(22, 27, 40, 0.62)",
+        "--topbar-bg-opaque": "#161c2a",
+        "--topbar-border": "rgba(255, 255, 255, 0.14)",
+        "--topbar-backdrop": "blur(24px) saturate(180%)",
+        "--topbar-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 10px 28px rgba(0, 0, 0, 0.36)",
+        "--topbar-radius": "16px",
+        "--topbar-margin": "10px",
+        "--main-bg": "rgba(18, 23, 35, 0.76)",
+        "--main-bg-opaque": "#131824",
+        "--main-border": "rgba(255, 255, 255, 0.12)",
+        "--main-backdrop": "blur(24px) saturate(160%)",
+        "--main-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 16px 40px rgba(0, 0, 0, 0.4)",
+        "--card-bg": "rgba(28, 34, 50, 0.58)",
+        "--card-bg-opaque": "#1b2232",
+        "--card-border": "rgba(255, 255, 255, 0.12)",
+        "--card-backdrop": "blur(20px) saturate(170%)",
+        "--card-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 6px 20px rgba(0, 0, 0, 0.28)",
+        "--popover-bg": "rgba(24, 30, 46, 0.8)",
+        "--popover-bg-opaque": "#181f2e",
+        "--popover-border": "rgba(255, 255, 255, 0.16)",
+        "--popover-backdrop": "blur(28px) saturate(190%)",
+        "--popover-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 20px 48px rgba(0, 0, 0, 0.52)",
+        "--dialog-bg": "rgba(22, 28, 42, 0.84)",
+        "--dialog-bg-opaque": "#171d2c",
+        "--dialog-border": "rgba(255, 255, 255, 0.18)",
+        "--dialog-backdrop": "blur(32px) saturate(190%)",
+        "--dialog-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 28px 68px rgba(0, 0, 0, 0.6)",
+        "--input-bg": "rgba(18, 24, 38, 0.68)",
+        "--input-bg-opaque": "#141a28",
+        "--input-border": "rgba(255, 255, 255, 0.16)",
+        "--input-backdrop": "blur(12px)",
+        "--btn-primary-bg": "linear-gradient(180deg, #6db3ff 0%, #4496f5 100%)",
+        "--btn-primary-border": "rgba(130, 190, 255, 0.45)",
+        "--btn-primary-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 2px 10px rgba(68, 150, 245, 0.32)",
+        "--btn-secondary-bg": "rgba(255, 255, 255, 0.08)",
+        "--btn-secondary-border": "rgba(255, 255, 255, 0.14)",
+        "--btn-secondary-backdrop": "blur(12px)",
+        "--pill-bg": "rgba(255, 255, 255, 0.07)",
+        "--pill-bg-opaque": "#1d2436",
+        "--pill-border": "rgba(255, 255, 255, 0.13)",
+        "--pill-backdrop": "blur(14px) saturate(160%)",
+        "--pill-active-bg": "rgba(255, 255, 255, 0.16)",
+        "--pill-active-shadow": "0 2px 10px rgba(0, 0, 0, 0.32)",
+        "--focus-ring-color": "#52a5ff",
+        "--radius-sm": "10px",
+        "--radius-md": "14px",
+        "--radius-lg": "18px",
+        "--radius-control": "10px",
+        "--radius-card": "18px",
+        "--radius-dialog": "22px",
+        "--sans": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
+        "--font-display": "-apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
+        "--scrollbar-thumb": "rgba(255, 255, 255, 0.22)",
+        "--scrollbar-track": "transparent",
+        "--canvas-paper": "#121724",
+        "--canvas-ink": "#f1f5fb",
+        "--canvas-muted": "#9aa7bd",
+        "--canvas-line": "rgba(255, 255, 255, 0.12)",
+        "--canvas-island": "rgba(24, 30, 46, 0.84)",
+        "--canvas-chip": "rgba(82, 165, 255, 0.2)",
+        "--canvas-grid-line": "rgba(255, 255, 255, 0.07)",
+        "--canvas-island-shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 12px 32px rgba(0, 0, 0, 0.45)",
+        "--flow-canvas-bg": "#0e1422",
+        "--flow-grid-dot": "rgba(255, 255, 255, 0.14)",
+        "--flow-card-bg": "rgba(24, 30, 46, 0.8)"
+      }
+    }
+  },
+  "options": [
+    {
+      "key": "wallpaper",
+      "label": "Wallpaper backdrop",
+      "help": "Atmospheric gradient visible behind frosted glass surfaces.",
+      "kind": "choice",
+      "default": "aurora",
+      "choices": [
+        {
+          "value": "aurora",
+          "label": "Aurora",
+          "swatch": "#8cc8ff"
+        },
+        {
+          "value": "mist",
+          "label": "Silver Mist",
+          "swatch": "#cbd5e1",
+          "light_tokens": {
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 20% 15%, rgba(203, 213, 225, 0.72), transparent 60%), radial-gradient(ellipse 70% 65% at 85% 80%, rgba(226, 232, 240, 0.7), transparent 58%), linear-gradient(155deg, #e7ecf2 0%, #f1f5f9 55%, #e2e8f0 100%)"
+          },
+          "dark_tokens": {
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 20% 15%, rgba(100, 116, 139, 0.26), transparent 60%), radial-gradient(ellipse 70% 65% at 85% 80%, rgba(71, 85, 105, 0.24), transparent 58%), linear-gradient(155deg, #0c1017 0%, #121721 55%, #0b0f17 100%)"
+          }
+        },
+        {
+          "value": "ocean",
+          "label": "Pacific Ocean",
+          "swatch": "#38bdf8",
+          "light_tokens": {
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 15% 15%, rgba(125, 211, 252, 0.75), transparent 58%), radial-gradient(ellipse 75% 65% at 85% 75%, rgba(110, 231, 183, 0.56), transparent 60%), linear-gradient(155deg, #dff3fc 0%, #e7f6f9 55%, #dff0f8 100%)"
+          },
+          "dark_tokens": {
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 15% 15%, rgba(14, 116, 144, 0.42), transparent 58%), radial-gradient(ellipse 75% 65% at 85% 75%, rgba(15, 118, 110, 0.34), transparent 60%), linear-gradient(155deg, #06131c 0%, #091b26 55%, #07141e 100%)"
+          }
+        },
+        {
+          "value": "sunset",
+          "label": "Warm Sunset",
+          "swatch": "#fda4af",
+          "light_tokens": {
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 14% 14%, rgba(253, 186, 116, 0.62), transparent 58%), radial-gradient(ellipse 75% 65% at 86% 24%, rgba(249, 168, 212, 0.62), transparent 58%), radial-gradient(ellipse 70% 65% at 55% 88%, rgba(196, 181, 253, 0.52), transparent 60%), linear-gradient(155deg, #fdf0e8 0%, #faf0f7 52%, #f3effb 100%)"
+          },
+          "dark_tokens": {
+            "--shell-bg": "radial-gradient(ellipse 80% 70% at 14% 14%, rgba(194, 65, 12, 0.32), transparent 58%), radial-gradient(ellipse 75% 65% at 86% 24%, rgba(157, 23, 77, 0.32), transparent 58%), radial-gradient(ellipse 70% 65% at 55% 88%, rgba(91, 33, 182, 0.28), transparent 60%), linear-gradient(155deg, #160c14 0%, #170e1c 52%, #110c19 100%)"
+          }
+        },
+        {
+          "value": "graphite",
+          "label": "Graphite",
+          "swatch": "#475569",
+          "light_tokens": {
+            "--shell-bg": "linear-gradient(160deg, #dde3ec 0%, #e7ecf3 52%, #d8dfe9 100%)"
+          },
+          "dark_tokens": {
+            "--shell-bg": "linear-gradient(160deg, #0b0d12 0%, #11151d 52%, #0a0c11 100%)"
+          }
+        }
+      ]
+    },
+    {
+      "key": "accent",
+      "label": "Accent tint",
+      "help": "Primary interactive highlight across buttons, active items, and focus rings.",
+      "kind": "choice",
+      "default": "blue",
+      "choices": [
+        {
+          "value": "blue",
+          "label": "Blue",
+          "swatch": "#0064d6"
+        },
+        {
+          "value": "indigo",
+          "label": "Indigo",
+          "swatch": "#4f46e5",
+          "light_tokens": {
+            "--accent": "#4338ca",
+            "--on-accent": "#ffffff",
+            "--accent-soft": "rgba(67, 56, 202, 0.13)",
+            "--btn-primary-bg": "linear-gradient(180deg, #6366f1 0%, #4338ca 100%)",
+            "--btn-primary-border": "rgba(55, 48, 163, 0.45)",
+            "--focus-ring-color": "#4338ca"
+          },
+          "dark_tokens": {
+            "--accent": "#818cf8",
+            "--on-accent": "#11103a",
+            "--accent-soft": "rgba(129, 140, 248, 0.22)",
+            "--btn-primary-bg": "linear-gradient(180deg, #98a2fc 0%, #737df5 100%)",
+            "--btn-primary-border": "rgba(165, 180, 252, 0.45)",
+            "--focus-ring-color": "#818cf8"
+          }
+        },
+        {
+          "value": "rose",
+          "label": "Rose",
+          "swatch": "#e11d48",
+          "light_tokens": {
+            "--accent": "#be123c",
+            "--on-accent": "#ffffff",
+            "--accent-soft": "rgba(190, 18, 60, 0.12)",
+            "--btn-primary-bg": "linear-gradient(180deg, #e11d48 0%, #be123c 100%)",
+            "--btn-primary-border": "rgba(159, 18, 57, 0.45)",
+            "--focus-ring-color": "#be123c"
+          },
+          "dark_tokens": {
+            "--accent": "#fb7185",
+            "--on-accent": "#360711",
+            "--accent-soft": "rgba(251, 113, 133, 0.22)",
+            "--btn-primary-bg": "linear-gradient(180deg, #fda4af 0%, #fb7185 100%)",
+            "--btn-primary-border": "rgba(253, 164, 175, 0.45)",
+            "--focus-ring-color": "#fb7185"
+          }
+        },
+        {
+          "value": "emerald",
+          "label": "Emerald",
+          "swatch": "#059669",
+          "light_tokens": {
+            "--accent": "#047857",
+            "--on-accent": "#ffffff",
+            "--accent-soft": "rgba(4, 120, 87, 0.13)",
+            "--btn-primary-bg": "linear-gradient(180deg, #10b981 0%, #047857 100%)",
+            "--btn-primary-border": "rgba(6, 95, 70, 0.45)",
+            "--focus-ring-color": "#047857"
+          },
+          "dark_tokens": {
+            "--accent": "#34d399",
+            "--on-accent": "#03261b",
+            "--accent-soft": "rgba(52, 211, 153, 0.2)",
+            "--btn-primary-bg": "linear-gradient(180deg, #6ee7b7 0%, #34d399 100%)",
+            "--btn-primary-border": "rgba(110, 231, 183, 0.45)",
+            "--focus-ring-color": "#34d399"
+          }
+        },
+        {
+          "value": "amber",
+          "label": "Amber",
+          "swatch": "#d97706",
+          "light_tokens": {
+            "--accent": "#b45309",
+            "--on-accent": "#ffffff",
+            "--accent-soft": "rgba(180, 83, 9, 0.13)",
+            "--btn-primary-bg": "linear-gradient(180deg, #d97706 0%, #b45309 100%)",
+            "--btn-primary-border": "rgba(146, 64, 14, 0.45)",
+            "--focus-ring-color": "#b45309"
+          },
+          "dark_tokens": {
+            "--accent": "#fbbf24",
+            "--on-accent": "#2b1602",
+            "--accent-soft": "rgba(251, 191, 36, 0.22)",
+            "--btn-primary-bg": "linear-gradient(180deg, #fcd34d 0%, #f59e0b 100%)",
+            "--btn-primary-border": "rgba(253, 224, 71, 0.45)",
+            "--focus-ring-color": "#fbbf24"
+          }
+        }
+      ]
+    },
+    {
+      "key": "frost",
+      "label": "Glass frost",
+      "help": "Controls backdrop blur and translucency across glass panels.",
+      "kind": "choice",
+      "default": "balanced",
+      "choices": [
+        {
+          "value": "subtle",
+          "label": "Subtle",
+          "tokens": {
+            "--sidebar-backdrop": "blur(14px) saturate(150%)",
+            "--topbar-backdrop": "blur(14px) saturate(150%)",
+            "--main-backdrop": "blur(14px) saturate(140%)",
+            "--card-backdrop": "blur(12px) saturate(145%)",
+            "--popover-backdrop": "blur(18px) saturate(160%)",
+            "--dialog-backdrop": "blur(20px) saturate(160%)"
+          },
+          "light_tokens": {
+            "--sidebar-bg": "rgba(255, 255, 255, 0.72)",
+            "--main-bg": "rgba(255, 255, 255, 0.88)"
+          },
+          "dark_tokens": {
+            "--sidebar-bg": "rgba(22, 27, 40, 0.74)",
+            "--main-bg": "rgba(18, 23, 35, 0.88)"
+          }
+        },
+        {
+          "value": "balanced",
+          "label": "Balanced"
+        },
+        {
+          "value": "rich",
+          "label": "Rich",
+          "tokens": {
+            "--sidebar-backdrop": "blur(36px) saturate(210%)",
+            "--topbar-backdrop": "blur(32px) saturate(210%)",
+            "--main-backdrop": "blur(30px) saturate(190%)",
+            "--card-backdrop": "blur(26px) saturate(200%)",
+            "--popover-backdrop": "blur(36px) saturate(220%)",
+            "--dialog-backdrop": "blur(40px) saturate(220%)"
+          },
+          "light_tokens": {
+            "--sidebar-bg": "rgba(255, 255, 255, 0.42)",
+            "--main-bg": "rgba(255, 255, 255, 0.66)"
+          },
+          "dark_tokens": {
+            "--sidebar-bg": "rgba(22, 27, 40, 0.46)",
+            "--main-bg": "rgba(18, 23, 35, 0.68)"
+          }
+        }
+      ]
+    },
+    {
+      "key": "layout",
+      "label": "Window geometry",
+      "help": "Choose floating Liquid Glass panes or classic edge-to-edge docked surfaces.",
+      "kind": "choice",
+      "default": "floating",
+      "choices": [
+        {
+          "value": "floating",
+          "label": "Floating panes"
+        },
+        {
+          "value": "docked",
+          "label": "Docked",
+          "tokens": {
+            "--shell-padding": "0px",
+            "--shell-gap": "0px",
+            "--shell-pane-radius": "0px",
+            "--topbar-margin": "0px",
+            "--topbar-radius": "0px"
+          }
+        }
+      ]
+    }
+  ]
+}

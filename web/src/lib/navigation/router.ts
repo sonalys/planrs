@@ -13,7 +13,13 @@
  *   #/p/<page-id>/automations/new/map/<n1>[/…]    nested Map List in a new automation
  *   #/p/<page-id>/automations/<id>                one automation of the page
  *   #/p/<page-id>/automations/<id>/map/<n1>[/…]   nested Map List in an automation
- *   #/settings/<tab>                                              settings page (user|users|offline|plugins)
+ *   #/settings/<tab>                                              settings page (user|appearance|users|offline|plugins)
+ *   #/settings/appearance/customize                               appearance customizer & Theme Studio (FR-NAV-019)
+ *   #/settings/appearance/store                                   admin theme Store tab (FR-NAV-019)
+ *   #/settings/appearance/store/install/<index-id>/<theme-id>/<ver> theme install screen (FR-NAV-019)
+ *   #/settings/appearance/sources                                 admin theme Sources tab (FR-NAV-019)
+ *   #/settings/appearance/installed/<id>                          installed theme detail view (FR-NAV-019)
+ *   #/settings/appearance/installed/<id>/update                   installed theme update review screen (FR-NAV-019)
  *   #/settings/plugins/store                                      plugins Store tab (FR-NAV-012)
  *   #/settings/plugins/store/install/<index-id>/<plugin-id>/<ver> plugin install screen (FR-NAV-013)
  *   #/settings/plugins/sources                                    plugins Sources tab (FR-NAV-012)
@@ -29,14 +35,36 @@ import {
 } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
 
-export type SettingsTab = 'user' | 'users' | 'offline' | 'plugins'
+export type SettingsTab =
+  | 'user'
+  | 'appearance'
+  | 'users'
+  | 'offline'
+  | 'plugins'
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   'user',
+  'appearance',
   'users',
   'offline',
   'plugins',
 ]
+
+export type AppearanceSubTab = 'themes' | 'customize' | 'store' | 'sources'
+
+/** Target for the full-page theme install screen (FR-NAV-019). */
+interface ThemeInstallRoute {
+  indexId: string
+  themeId: string
+  version: string
+}
+
+/** Sub-route inside Settings -> Appearance (FR-NAV-019, DR-0105). */
+export type AppearanceRoute =
+  | { tab: 'themes'; id?: string; update?: boolean }
+  | { tab: 'customize' }
+  | { tab: 'store'; install?: ThemeInstallRoute }
+  | { tab: 'sources' }
 
 export type PluginsSubTab = 'installed' | 'store' | 'sources'
 
@@ -74,6 +102,7 @@ export interface AppRoute {
   inviteCode?: string | null
   settingsTab?: SettingsTab | null
   plugins?: PluginsRoute | null
+  appearance?: AppearanceRoute | null
   automations?: AutomationsRoute | null
 }
 
@@ -136,6 +165,68 @@ export function parseRoute(hash: string): AppRoute | null {
         focus: null,
         settingsTab: normalized,
       }
+    }
+    if (normalized === 'appearance') {
+      const sub = safeDecode(segments[1])
+      if (segments.length === 2) {
+        if (
+          sub === 'themes' ||
+          sub === 'customize' ||
+          sub === 'store' ||
+          sub === 'sources'
+        ) {
+          return {
+            folderKey: null,
+            pageId: null,
+            focus: null,
+            settingsTab: 'appearance',
+            appearance: { tab: sub },
+          }
+        }
+        return null
+      }
+      if (
+        sub === 'store' &&
+        segments.length === 6 &&
+        safeDecode(segments[2]) === 'install'
+      ) {
+        const [, , , rawIndexId, rawThemeId, rawVersion] = segments
+        if (rawIndexId === '' || rawThemeId === '' || rawVersion === '')
+          return null
+        const indexId = safeDecode(rawIndexId)
+        const themeId = safeDecode(rawThemeId)
+        const version = safeDecode(rawVersion)
+        if (!indexId || !themeId || !version) return null
+        return {
+          folderKey: null,
+          pageId: null,
+          focus: null,
+          settingsTab: 'appearance',
+          appearance: { tab: 'store', install: { indexId, themeId, version } },
+        }
+      }
+      const fourth = segments.length === 4 ? safeDecode(segments[3]) : null
+      if (
+        sub === 'installed' &&
+        (segments.length === 3 ||
+          (segments.length === 4 && fourth === 'update'))
+      ) {
+        const rawId = segments[2]
+        if (rawId === '') return null
+        const id = safeDecode(rawId)
+        if (!id) return null
+        return {
+          folderKey: null,
+          pageId: null,
+          focus: null,
+          settingsTab: 'appearance',
+          appearance:
+            fourth === 'update'
+              ? { tab: 'themes', id, update: true }
+              : { tab: 'themes', id },
+        }
+      }
+      return null
     }
     if (normalized !== 'plugins') return null
     const sub = safeDecode(segments[1])
@@ -294,7 +385,20 @@ export function profileRouteHash(userId: UserId): string {
 export function settingsRouteHash(
   tab: SettingsTab,
   plugins?: PluginsRoute | null,
+  appearance?: AppearanceRoute | null,
 ): string {
+  if (tab === 'appearance' && appearance) {
+    if (appearance.tab === 'themes') {
+      if (!appearance.id) return '#/settings/appearance'
+      const base = `#/settings/appearance/installed/${encodeURIComponent(appearance.id)}`
+      return appearance.update ? `${base}/update` : base
+    }
+    if (appearance.tab === 'store' && appearance.install) {
+      const { indexId, themeId, version } = appearance.install
+      return `#/settings/appearance/store/install/${encodeURIComponent(indexId)}/${encodeURIComponent(themeId)}/${encodeURIComponent(version)}`
+    }
+    return `#/settings/appearance/${appearance.tab}`
+  }
   if (tab === 'plugins' && plugins) {
     if (plugins.tab === 'installed') {
       if (!plugins.id) return '#/settings/plugins'

@@ -11,6 +11,7 @@ members = [
     "crates/planrs-net",
     "crates/planrs-plugins",
     "crates/planrs-richtext",
+    "crates/planrs-themes",
     "crates/planrs-wasm",
 ]
 resolver = "3"
@@ -34,6 +35,7 @@ planrs-local-graphql = { path = "crates/planrs-local-graphql" }
 planrs-net = { path = "crates/planrs-net" }
 planrs-plugins = { path = "crates/planrs-plugins" }
 planrs-richtext = { path = "crates/planrs-richtext" }
+planrs-themes = { path = "crates/planrs-themes" }
 
 async-trait = "0.1.92"
 base64 = "0.23.1"
@@ -118,6 +120,9 @@ planrs-link-preview.workspace = true
 # WebAssembly plugins (DR-0072): signed indexes, encrypted secrets, the
 # network guard, and the Wasmtime sandbox; the server only.
 planrs-plugins.workspace = true
+# Declarative themes and signed Theme Store (DR-0105): strict token and SVG
+# validation, WCAG contrast auditing, and ed25519 signing; server only.
+planrs-themes.workspace = true
 async-trait.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 base64.workspace = true

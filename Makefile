@@ -44,7 +44,7 @@ endif
 	web-browser-test web-storybook web-cache wire wire-check \
 	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify \
 	merge-land merge-status cache-prune cache-gc \
-	preview preview-down preview-session plugins plugins-publish
+	preview preview-down preview-session plugins plugins-publish themes
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -244,5 +244,16 @@ plugins-publish: ## Sign the example plugins with the maintainer's developer key
 		--url ../index/weather-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
 	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/healthcheck-0.1.0.wasm \
 		--url ../index/healthcheck-0.1.0.wasm --name "planrs examples" --description "Published example plugins for planrs."
+
+THEME_TOOL := bash scripts/cargo run -q -p planrs-themes --bin planrs-theme --
+
+themes: ## Validate, sign, and index the example themes into themes/index and themes/published
+	$(THEME_TOOL) validate themes/apple-glass/theme.json
+	cp themes/apple-glass/theme.json themes/index/apple-glass-1.0.0.planrstheme.json
+	$(THEME_TOOL) sign --theme-file themes/index/apple-glass-1.0.0.planrstheme.json --key themes/index/dev-signing-key.txt
+	$(THEME_TOOL) index-add --index themes/index/index.json --theme-file themes/index/apple-glass-1.0.0.planrstheme.json \
+		--url apple-glass-1.0.0.planrstheme.json --name "planrs examples" --description "Example themes for planrs development and testing."
+	$(THEME_TOOL) index-add --index themes/published/index.json --theme-file themes/index/apple-glass-1.0.0.planrstheme.json \
+		--url ../index/apple-glass-1.0.0.planrstheme.json --name "planrs examples" --description "Published example themes for planrs."
 
 verify: check web-build web-browser-test web-storybook ## Run CI checks, builds, and browser tests

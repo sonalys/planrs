@@ -148,6 +148,8 @@ import {
   folderDocuments,
   workspaceTreeState,
 } from '@/lib/app/workspace/workspaceTree.svelte'
+import { loadThemes, resetThemeStateForSignOut } from '@/lib/app/core/theme.svelte'
+import { resetThemesAdminState } from '@/lib/app/themes/themes.svelte'
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
 
 /**
@@ -170,15 +172,24 @@ export function registerAppLifecycle(): () => void {
     loadPublicWorkspace: () => loadPublicWorkspace(),
     finishSignIn: (user, password) => finishSignIn(user, password),
     leavePublicModeWithoutReturn: () => leavePublicModeWithoutReturn(),
-    onSessionClear: () => clearTrashState(),
+    onSessionClear: () => {
+      clearTrashState()
+      resetThemeStateForSignOut()
+      resetThemesAdminState()
+    },
     isSettingsOpen: () => settingsState.settingsOpen,
     getSettingsTab: () => settingsState.settingsTab,
     getPluginsRoute: () =>
       settingsState.settingsTab === 'plugins'
         ? settingsState.pluginsRoute
         : null,
+    getAppearanceRoute: () =>
+      settingsState.settingsTab === 'appearance'
+        ? settingsState.appearanceRoute
+        : null,
     getSettingsBreadcrumbs: () => getSettingsBreadcrumbs(),
-    openSettings: (tab, plugins) => openSettings(tab, plugins),
+    openSettings: (tab, plugins, appearance) =>
+      openSettings(tab, plugins, appearance),
     closeSettings: () => {
       settingsState.settingsOpen = false
     },
@@ -532,6 +543,7 @@ export function startApp() {
       const fresh = await graphqlMe()
       if (!fresh) {
         await Promise.all([wasmReady, methodsRequest])
+        void loadThemes({ signedIn: false })
         await continueSignedOut(false)
         return
       }

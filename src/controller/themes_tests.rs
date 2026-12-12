@@ -1,0 +1,906 @@
+//! HTTP-layer tests for workspace themes, signed Theme Store, public/member
+//! theme catalog, and per-user synced appearance preferences (`themes.spec.md`,
+//! DR-0105). Uses in-memory repositories and a deterministic fake HTTP
+//! transport; no test touches the network.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{
+        Method, Request, StatusCode,
+        header::{CONTENT_TYPE, COOKIE},
+    },
+};
+use planrs_themes::{
+    INDEX_VERSION, IndexTheme, IndexVersion, ThemeIndex, ThemeManifest, ThemeOption,
+    ThemeOptionChoice, ThemeOptionKind, ThemeSchemes, ThemeVariant, ThemeVariants,
+    generate_keypair, sha256_hex, sign_artifact,
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::router::{AppState, Dependencies, app_with_state};
+use super::session::hash_session_token;
+use crate::{
+    adapters::memory::{
+        InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
+        InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
+        InMemoryUserRepository, themes::InMemoryThemeRepository,
+    },
+    ports::repository::{SessionRepository, User, UserRepository},
+    services::{plugins::tests::FakeTransport, themes::Themes},
+};
+
+const STORE_INDEX_URL: &str = "https://themes.test/index.json";
+const THEME_V1_URL: &str = "https://themes.test/frost-1.0.0.planrstheme.json";
+const THEME_V1_1_URL: &str = "https://themes.test/frost-1.1.0.planrstheme.json";
+const THEME_V2_URL: &str = "https://themes.test/frost-2.0.0.planrstheme.json";
+
+struct Answer {
+    status: StatusCode,
+    text: String,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.text)
+            .unwrap_or_else(|_| panic!("not JSON ({}): {:?}", self.status, self.text))
+    }
+}
+
+fn sample_manifest(
+    version: &str,
+    public_key: Option<&str>,
+    include_compact_choice: bool,
+) -> ThemeManifest {
+    let mut light = BTreeMap::new();
+    light.insert("--bg".to_owned(), "#f5f7fb".to_owned());
+    light.insert("--page".to_owned(), "#ffffff".to_owned());
+    light.insert("--surface".to_owned(), "#f8fafc".to_owned());
+    light.insert("--code".to_owned(), "#eef2f8".to_owned());
+    light.insert("--text".to_owned(), "#111827".to_owned());
+    light.insert("--muted".to_owned(), "#4b5563".to_owned());
+    light.insert("--accent".to_owned(), "#0066cc".to_owned());
+    light.insert("--on-accent".to_owned(), "#ffffff".to_owned());
+    light.insert(
+        "--shell-bg".to_owned(),
+        "linear-gradient(135deg, #e0ecff, #f8fafc)".to_owned(),
+    );
+    light.insert("--radius-control".to_owned(), "10px".to_owned());
+
+    let mut dark = BTreeMap::new();
+    dark.insert("--bg".to_owned(), "#0f172a".to_owned());
+    dark.insert("--page".to_owned(), "#1e293b".to_owned());
+    dark.insert("--surface".to_owned(), "#273449".to_owned());
+    dark.insert("--code".to_owned(), "#1e293b".to_owned());
+    dark.insert("--text".to_owned(), "#f8fafc".to_owned());
+    dark.insert("--muted".to_owned(), "#94a3b8".to_owned());
+    dark.insert("--accent".to_owned(), "#38bdf8".to_owned());
+    dark.insert("--on-accent".to_owned(), "#082f49".to_owned());
+    dark.insert("--radius-control".to_owned(), "10px".to_owned());
+
+    let mut choices = vec![ThemeOptionChoice {
+        value: "balanced".to_owned(),
+        label: "Balanced".to_owned(),
+        swatch: Some("#0066cc".to_owned()),
+        tokens: BTreeMap::from([("--radius-card".to_owned(), "14px".to_owned())]),
+        light_tokens: BTreeMap::new(),
+        dark_tokens: BTreeMap::new(),
+    }];
+    if include_compact_choice {
+        choices.push(ThemeOptionChoice {
+            value: "compact".to_owned(),
+            label: "Compact".to_owned(),
+            swatch: Some("#4b5563".to_owned()),
+            tokens: BTreeMap::from([("--radius-card".to_owned(), "8px".to_owned())]),
+            light_tokens: BTreeMap::new(),
+            dark_tokens: BTreeMap::new(),
+        });
+    }
+
+    ThemeManifest {
+        schema: "planrs:theme@1".to_owned(),
+        id: "planrs-test.frost".to_owned(),
+        name: "Frost".to_owned(),
+        version: version.to_owned(),
+        summary: "A clean test theme".to_owned(),
+        publisher: "Planrs Test".to_owned(),
+        homepage: "https://themes.test/frost".to_owned(),
+        license: "MIT".to_owned(),
+        public_key: public_key.unwrap_or_default().to_owned(),
+        icon: None,
+        schemes: ThemeSchemes::Both,
+        tags: vec!["glass".to_owned()],
+        variants: ThemeVariants {
+            light: Some(ThemeVariant { tokens: light }),
+            dark: Some(ThemeVariant { tokens: dark }),
+        },
+        options: vec![ThemeOption {
+            key: "density".to_owned(),
+            label: "Density".to_owned(),
+            help: "Corner roundness preset".to_owned(),
+            kind: ThemeOptionKind::Choice,
+            default: json!("balanced"),
+            choices,
+            target_tokens: Vec::new(),
+            true_tokens: BTreeMap::new(),
+            false_tokens: BTreeMap::new(),
+        }],
+    }
+}
+
+fn signed_index_bytes(
+    signing_key: &str,
+    public_key: &str,
+    versions: Vec<(&str, &str, &[u8])>,
+) -> Vec<u8> {
+    let entries = versions
+        .into_iter()
+        .map(|(version, url, bytes)| IndexVersion {
+            version: version.to_owned(),
+            url: url.to_owned(),
+            sha256: sha256_hex(bytes),
+            size: bytes.len() as u64,
+            schema: "planrs:theme@1".to_owned(),
+            signature: sign_artifact(bytes, signing_key).unwrap(),
+        })
+        .collect();
+    let index = ThemeIndex {
+        version: INDEX_VERSION,
+        name: "Test Theme Store".to_owned(),
+        description: "Signed test themes".to_owned(),
+        themes: vec![IndexTheme {
+            id: "planrs-test.frost".to_owned(),
+            name: "Frost".to_owned(),
+            summary: "A clean test theme".to_owned(),
+            publisher: "Planrs Test".to_owned(),
+            homepage: "https://themes.test/frost".to_owned(),
+            license: "MIT".to_owned(),
+            public_key: public_key.to_owned(),
+            icon: None,
+            schemes: ThemeSchemes::Both,
+            tags: vec!["glass".to_owned()],
+            preview: None,
+            versions: entries,
+        }],
+    };
+    serde_json::to_vec(&index).unwrap()
+}
+
+struct Workspace {
+    app: Router,
+    transport: Arc<FakeTransport>,
+    admin: String,
+    member: String,
+    signing_key: String,
+    public_key: String,
+    v1_bytes: Vec<u8>,
+}
+
+impl Workspace {
+    async fn new(file_indexes: bool) -> Self {
+        let (signing_key, public_key) = generate_keypair();
+        let v1_manifest = sample_manifest("1.0.0", Some(&public_key), true);
+        let v1_bytes = serde_json::to_vec(&v1_manifest).unwrap();
+        let transport = Arc::new(FakeTransport::default());
+        transport.put(THEME_V1_URL, v1_bytes.clone());
+        transport.put(
+            STORE_INDEX_URL,
+            signed_index_bytes(
+                &signing_key,
+                &public_key,
+                vec![("1.0.0", THEME_V1_URL, &v1_bytes)],
+            ),
+        );
+
+        let themes = Arc::new(Themes::new(
+            Arc::new(InMemoryThemeRepository::new()),
+            transport.clone(),
+            file_indexes,
+        ));
+
+        let users = Arc::new(InMemoryUserRepository::new());
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+        let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+        let state = Arc::new(AppState::new(Dependencies {
+            user_repository: users.clone(),
+            document_repository: documents.clone(),
+            session_repository: sessions.clone(),
+            access_repository: access.clone(),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(
+                users.clone(),
+            )),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
+            oidc: None,
+            blob_store: super::tests::test_blob_store(),
+            link_previews: None,
+            plugins: None,
+            themes: Some(themes),
+            pool_demand: None,
+        }));
+        crate::services::seed::seed_roles(users.as_ref())
+            .await
+            .unwrap();
+        let mut tokens = Vec::new();
+        for (name, role) in [("root", "admin"), ("mia", "member")] {
+            let user = User::new(name.to_owned(), "x".to_owned()).with_role(role);
+            users.create_user(&user).await.unwrap();
+            let token = format!("{name}-{}", Uuid::now_v7());
+            sessions
+                .create_session(&hash_session_token(&token), user.id, &user.password_hash)
+                .await
+                .unwrap();
+            tokens.push(token);
+        }
+        let member = tokens.pop().unwrap();
+        let admin = tokens.pop().unwrap();
+        Self {
+            app: app_with_state(state),
+            transport,
+            admin,
+            member,
+            signing_key,
+            public_key,
+            v1_bytes,
+        }
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Answer {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            request = request.header(COOKIE, format!("session={token}"));
+        }
+        let body = match body {
+            Some(body) => {
+                request = request.header(CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = tower::ServiceExt::oneshot(self.app.clone(), request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        Answer { status, text }
+    }
+
+    async fn admin(&self, method: Method, uri: &str, body: Option<Value>) -> Answer {
+        self.send(method, uri, Some(&self.admin), body).await
+    }
+
+    async fn member(&self, method: Method, uri: &str, body: Option<Value>) -> Answer {
+        self.send(method, uri, Some(&self.member), body).await
+    }
+
+    async fn add_store_index(&self) -> String {
+        let res = self
+            .admin(
+                Method::POST,
+                "/api/admin/themes/indexes",
+                Some(json!({ "url": STORE_INDEX_URL })),
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::CREATED, "{}", res.text);
+        res.json()["id"].as_str().unwrap().to_owned()
+    }
+}
+
+// FR-THEME-010, NFR-THEME-003
+#[tokio::test]
+async fn admin_theme_routes_enforce_admin_role_and_gate_file_indexes() {
+    let ws = Workspace::new(false).await;
+    let fake_id = Uuid::now_v7();
+    for (method, uri) in [
+        (Method::GET, "/api/admin/themes".to_owned()),
+        (Method::POST, "/api/admin/themes".to_owned()),
+        (Method::GET, "/api/admin/themes/indexes".to_owned()),
+        (Method::POST, "/api/admin/themes/indexes".to_owned()),
+        (Method::GET, "/api/admin/themes/store".to_owned()),
+        (Method::POST, "/api/admin/themes/inspect".to_owned()),
+        (Method::PATCH, format!("/api/admin/themes/{fake_id}")),
+        (Method::DELETE, format!("/api/admin/themes/{fake_id}")),
+    ] {
+        let anon = ws.send(method.clone(), &uri, None, Some(json!({}))).await;
+        assert_eq!(anon.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        let member = ws
+            .send(method.clone(), &uri, Some(&ws.member), Some(json!({})))
+            .await;
+        assert_eq!(member.status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+
+    // Non-UUID {id} still returns 401/403 before 404 (never 400).
+    for (method, uri) in [
+        (Method::PATCH, "/api/admin/themes/not-a-uuid"),
+        (Method::DELETE, "/api/admin/themes/not-a-uuid"),
+        (Method::DELETE, "/api/admin/themes/indexes/not-a-uuid"),
+        (Method::POST, "/api/admin/themes/not-a-uuid/inspect-update"),
+        (Method::POST, "/api/admin/themes/not-a-uuid/upgrade"),
+    ] {
+        let anon = ws.send(method.clone(), uri, None, Some(json!({}))).await;
+        assert_eq!(anon.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        let member = ws
+            .send(method.clone(), uri, Some(&ws.member), Some(json!({})))
+            .await;
+        assert_eq!(member.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        let admin = ws
+            .send(method.clone(), uri, Some(&ws.admin), Some(json!({})))
+            .await;
+        assert_eq!(admin.status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+
+    // Plain http:// theme store URL rejected (only https:// or gated file:).
+    let plain_http = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes/indexes",
+            Some(json!({ "url": "http://themes.test/index.json" })),
+        )
+        .await;
+    assert_eq!(plain_http.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // file: index rejected when PLANRS_THEME_FILE_INDEXES=off
+    let dir = std::env::temp_dir().join(format!("planrs-theme-test-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let index_path = dir.join("index.json");
+    let theme_path = dir.join("frost.planrstheme.json");
+    std::fs::write(&theme_path, &ws.v1_bytes).unwrap();
+    let file_index = signed_index_bytes(
+        &ws.signing_key,
+        &ws.public_key,
+        vec![("1.0.0", "frost.planrstheme.json", &ws.v1_bytes)],
+    );
+    std::fs::write(&index_path, &file_index).unwrap();
+    let file_url = planrs_plugins::Url::from_file_path(&index_path)
+        .unwrap()
+        .to_string();
+
+    let rejected = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes/indexes",
+            Some(json!({ "url": file_url })),
+        )
+        .await;
+    assert_eq!(
+        rejected.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        rejected.text
+    );
+
+    // Accepted when PLANRS_THEME_FILE_INDEXES=on
+    let ws_file = Workspace::new(true).await;
+    let file_index_2 = signed_index_bytes(
+        &ws_file.signing_key,
+        &ws_file.public_key,
+        vec![("1.0.0", "frost.planrstheme.json", &ws_file.v1_bytes)],
+    );
+    std::fs::write(&theme_path, &ws_file.v1_bytes).unwrap();
+    std::fs::write(&index_path, &file_index_2).unwrap();
+    let added = ws_file
+        .admin(
+            Method::POST,
+            "/api/admin/themes/indexes",
+            Some(json!({ "url": file_url })),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.text);
+}
+
+// FR-THEME-011, FR-THEME-012, FR-THEME-013, FR-THEME-014, FR-THEME-016, NFR-THEME-003
+#[tokio::test]
+async fn store_inspect_install_signature_pin_default_and_index_removal_work_end_to_end() {
+    let ws = Workspace::new(false).await;
+    let index_id = ws.add_store_index().await;
+
+    // Duplicate index URL rejected
+    let dup = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes/indexes",
+            Some(json!({ "url": STORE_INDEX_URL })),
+        )
+        .await;
+    assert_eq!(dup.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Store listing returns signed theme metadata
+    let store = ws.admin(Method::GET, "/api/admin/themes/store", None).await;
+    assert_eq!(store.status, StatusCode::OK, "{}", store.text);
+    assert_eq!(
+        store.json()["indexes"][0]["themes"][0]["id"],
+        "planrs-test.frost"
+    );
+
+    // Inspect rejects wrong expected_public_key
+    let (_, other_pub) = generate_keypair();
+    let bad_inspect = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes/inspect",
+            Some(json!({
+                "index_id": index_id,
+                "theme_id": "planrs-test.frost",
+                "version": "1.0.0",
+                "expected_public_key": other_pub,
+            })),
+        )
+        .await;
+    assert_eq!(bad_inspect.status, StatusCode::OK, "{}", bad_inspect.text);
+    let bad_problems = bad_inspect.json()["problems"].as_array().unwrap().clone();
+    assert!(!bad_problems.is_empty());
+    assert_eq!(bad_problems[0]["field"], "expected_public_key");
+    assert!(bad_problems[0]["message"].as_str().is_some());
+
+    // Tampered artifact bytes fail SHA-256 / signature verification cleanly
+    let mut tampered_bytes = ws.v1_bytes.clone();
+    tampered_bytes[0] = b' ';
+    ws.transport.put(THEME_V1_URL, tampered_bytes);
+    let tampered_inspect = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes/inspect",
+            Some(json!({
+                "index_id": index_id,
+                "theme_id": "planrs-test.frost",
+                "version": "1.0.0",
+            })),
+        )
+        .await;
+    assert_eq!(tampered_inspect.status, StatusCode::OK);
+    assert_eq!(tampered_inspect.json()["signature_verified"], false);
+    assert!(
+        !tampered_inspect.json()["problems"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    ws.transport.put(THEME_V1_URL, ws.v1_bytes.clone());
+
+    // Inspect succeeds with matching key and includes WCAG contrast report
+    let inspect = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes/inspect",
+            Some(json!({
+                "index_id": index_id,
+                "theme_id": "planrs-test.frost",
+                "version": "1.0.0",
+                "expected_public_key": ws.public_key,
+            })),
+        )
+        .await;
+    assert_eq!(inspect.status, StatusCode::OK, "{}", inspect.text);
+    assert!(inspect.json()["problems"].as_array().unwrap().is_empty());
+    assert!(inspect.json()["contrast"]["passed"].as_bool().unwrap());
+
+    // Install from signed store as workspace default
+    let installed = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes",
+            Some(json!({
+                "index_id": index_id,
+                "theme_id": "planrs-test.frost",
+                "version": "1.0.0",
+                "name": "Frost Glass",
+                "is_workspace_default": true,
+            })),
+        )
+        .await;
+    assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
+    let inst_id = installed.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(installed.json()["is_workspace_default"], true);
+
+    // Direct JSON import installs a second theme and taking workspace default clears the first
+    let direct_manifest = sample_manifest("1.0.0", None, false);
+    let imported = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes",
+            Some(json!({
+                "manifest": direct_manifest,
+                "name": "Direct Import",
+                "is_workspace_default": true,
+            })),
+        )
+        .await;
+    assert_eq!(imported.status, StatusCode::CREATED, "{}", imported.text);
+    let import_id = imported.json()["id"].as_str().unwrap().to_owned();
+
+    let listed = ws.admin(Method::GET, "/api/admin/themes", None).await;
+    assert_eq!(listed.status, StatusCode::OK);
+    let items = listed.json()["installations"].as_array().unwrap().clone();
+    let frost = items.iter().find(|i| i["id"] == inst_id).unwrap();
+    let direct = items.iter().find(|i| i["id"] == import_id).unwrap();
+    assert_eq!(frost["is_workspace_default"], false);
+    assert_eq!(direct["is_workspace_default"], true);
+
+    // Disabling the workspace default clears is_workspace_default
+    let disabled = ws
+        .admin(
+            Method::PATCH,
+            &format!("/api/admin/themes/{import_id}"),
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+    assert_eq!(disabled.status, StatusCode::OK, "{}", disabled.text);
+    assert_eq!(disabled.json()["enabled"], false);
+    assert_eq!(disabled.json()["is_workspace_default"], false);
+
+    // Removing the index preserves installed themes (FR-THEME-011)
+    let del_index = ws
+        .admin(
+            Method::DELETE,
+            &format!("/api/admin/themes/indexes/{index_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(del_index.status, StatusCode::NO_CONTENT);
+    let listed_after = ws.admin(Method::GET, "/api/admin/themes", None).await;
+    assert_eq!(
+        listed_after.json()["installations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+// FR-THEME-015, NFR-THEME-003
+#[tokio::test]
+async fn upgrades_enforce_tofu_key_pinning_and_breaking_acknowledgement() {
+    let ws = Workspace::new(false).await;
+    let index_id = ws.add_store_index().await;
+    let installed = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes",
+            Some(json!({
+                "index_id": index_id,
+                "theme_id": "planrs-test.frost",
+                "version": "1.0.0",
+            })),
+        )
+        .await;
+    assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
+    let inst_id = installed.json()["id"].as_str().unwrap().to_owned();
+
+    // Publish additive 1.1.0 and breaking 2.0.0 (removes 'compact' choice)
+    let v1_1 = serde_json::to_vec(&sample_manifest("1.1.0", Some(&ws.public_key), true)).unwrap();
+    let v2_0 = serde_json::to_vec(&sample_manifest("2.0.0", Some(&ws.public_key), false)).unwrap();
+    ws.transport.put(THEME_V1_1_URL, v1_1.clone());
+    ws.transport.put(THEME_V2_URL, v2_0.clone());
+    ws.transport.put(
+        STORE_INDEX_URL,
+        signed_index_bytes(
+            &ws.signing_key,
+            &ws.public_key,
+            vec![
+                ("1.0.0", THEME_V1_URL, &ws.v1_bytes),
+                ("1.1.0", THEME_V1_1_URL, &v1_1),
+                ("2.0.0", THEME_V2_URL, &v2_0),
+            ],
+        ),
+    );
+
+    // Store detects update to 2.0.0
+    let store = ws.admin(Method::GET, "/api/admin/themes/store", None).await;
+    assert_eq!(store.json()["updates"][0]["latest_version"], "2.0.0");
+    assert_eq!(store.json()["updates"][0]["major_bump"], true);
+
+    // Additive 1.1.0 upgrades cleanly without acknowledge_breaking
+    let ok_1_1 = ws
+        .admin(
+            Method::POST,
+            &format!("/api/admin/themes/{inst_id}/upgrade"),
+            Some(json!({ "index_id": index_id, "version": "1.1.0" })),
+        )
+        .await;
+    assert_eq!(ok_1_1.status, StatusCode::OK, "{}", ok_1_1.text);
+    assert_eq!(ok_1_1.json()["version"], "1.1.0");
+
+    // Inspect breaking 2.0.0 shows breaking change
+    let inspect_v2 = ws
+        .admin(
+            Method::POST,
+            &format!("/api/admin/themes/{inst_id}/inspect-update"),
+            Some(json!({ "index_id": index_id, "version": "2.0.0" })),
+        )
+        .await;
+    assert_eq!(inspect_v2.status, StatusCode::OK, "{}", inspect_v2.text);
+    assert_eq!(inspect_v2.json()["compatibility"]["has_breaking"], true);
+
+    // Breaking 2.0.0 refused without acknowledge_breaking
+    let refused_v2 = ws
+        .admin(
+            Method::POST,
+            &format!("/api/admin/themes/{inst_id}/upgrade"),
+            Some(json!({ "index_id": index_id, "version": "2.0.0" })),
+        )
+        .await;
+    assert_eq!(refused_v2.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Breaking 2.0.0 succeeds with acknowledge_breaking: true
+    let ok_v2 = ws
+        .admin(
+            Method::POST,
+            &format!("/api/admin/themes/{inst_id}/upgrade"),
+            Some(json!({
+                "index_id": index_id,
+                "version": "2.0.0",
+                "acknowledge_breaking": true,
+            })),
+        )
+        .await;
+    assert_eq!(ok_v2.status, StatusCode::OK, "{}", ok_v2.text);
+    assert_eq!(ok_v2.json()["version"], "2.0.0");
+
+    // Different signing key is refused (TOFU pinning)
+    let (rogue_sec, rogue_pub) = generate_keypair();
+    let v2_1 = serde_json::to_vec(&sample_manifest("2.1.0", Some(&rogue_pub), false)).unwrap();
+    let v2_1_url = "https://themes.test/frost-2.1.0.planrstheme.json";
+    ws.transport.put(v2_1_url, v2_1.clone());
+    ws.transport.put(
+        STORE_INDEX_URL,
+        signed_index_bytes(&rogue_sec, &rogue_pub, vec![("2.1.0", v2_1_url, &v2_1)]),
+    );
+    let rogue_upgrade = ws
+        .admin(
+            Method::POST,
+            &format!("/api/admin/themes/{inst_id}/upgrade"),
+            Some(json!({
+                "index_id": index_id,
+                "version": "2.1.0",
+                "acknowledge_breaking": true,
+            })),
+        )
+        .await;
+    assert_eq!(
+        rogue_upgrade.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        rogue_upgrade.text
+    );
+}
+
+// FR-THEME-020, FR-THEME-021, FR-THEME-003
+#[tokio::test]
+async fn catalog_visibility_and_synced_user_appearance_work_with_fallbacks() {
+    let ws = Workspace::new(false).await;
+
+    // Install two themes: one default, one non-default enabled, one disabled
+    let default_inst = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes",
+            Some(json!({
+                "manifest": sample_manifest("1.0.0", None, true),
+                "name": "Workspace Glass",
+                "enabled": true,
+                "is_workspace_default": true,
+            })),
+        )
+        .await
+        .json();
+    let default_id = default_inst["id"].as_str().unwrap().to_owned();
+
+    let extra_inst = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes",
+            Some(json!({
+                "manifest": sample_manifest("1.0.0", None, true),
+                "name": "Secondary Theme",
+                "enabled": true,
+            })),
+        )
+        .await
+        .json();
+    let extra_id = extra_inst["id"].as_str().unwrap().to_owned();
+
+    let _disabled_inst = ws
+        .admin(
+            Method::POST,
+            "/api/admin/themes",
+            Some(json!({
+                "manifest": sample_manifest("1.0.0", None, true),
+                "name": "Disabled Theme",
+                "enabled": false,
+            })),
+        )
+        .await;
+
+    // Public catalog exposes ONLY the enabled workspace default (FR-THEME-020)
+    let public_cat = ws
+        .send(Method::GET, "/api/themes/catalog", None, None)
+        .await;
+    assert_eq!(public_cat.status, StatusCode::OK);
+    assert_eq!(public_cat.json()["workspace_default_id"], default_id);
+    assert_eq!(public_cat.json()["themes"].as_array().unwrap().len(), 1);
+    assert_eq!(public_cat.json()["themes"][0]["id"], default_id);
+    assert_eq!(public_cat.json()["themes"][0]["publisher"], "Planrs Test");
+    assert_eq!(public_cat.json()["themes"][0]["contrast"]["passed"], true);
+
+    // PATCH omitting theme_selection for a fresh user preserves Workspace Default!
+    let fresh_opt = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_options": {
+                    default_id.clone(): { "density": "compact" }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(fresh_opt.status, StatusCode::OK, "{}", fresh_opt.text);
+    assert_eq!(fresh_opt.json()["theme_selection"], "installed");
+    assert_eq!(fresh_opt.json()["theme_installation_id"], default_id);
+
+    // Member catalog exposes all enabled themes, never disabled ones
+    let member_cat = ws.member(Method::GET, "/api/themes/catalog", None).await;
+    assert_eq!(member_cat.status, StatusCode::OK);
+    assert_eq!(member_cat.json()["themes"].as_array().unwrap().len(), 2);
+
+    // Anonymous /api/me/appearance is 401
+    let anon_pref = ws.send(Method::GET, "/api/me/appearance", None, None).await;
+    assert_eq!(anon_pref.status, StatusCode::UNAUTHORIZED);
+
+    // Member saves installed theme + valid option
+    let saved = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "installed",
+                "theme_installation_id": extra_id,
+                "theme_options": {
+                    extra_id.clone(): { "density": "compact" }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    assert_eq!(saved.json()["theme_selection"], "installed");
+    assert_eq!(saved.json()["theme_installation_id"], extra_id);
+
+    // Invalid option value is rejected
+    let bad_opt = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "installed",
+                "theme_installation_id": extra_id,
+                "theme_options": {
+                    extra_id.clone(): { "density": "nonexistent" }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(bad_opt.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // When admin disables the selected theme, GET /api/me/appearance falls back to workspace default
+    let dis = ws
+        .admin(
+            Method::PATCH,
+            &format!("/api/admin/themes/{extra_id}"),
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+    assert_eq!(dis.status, StatusCode::OK);
+    let fallback_ws = ws.member(Method::GET, "/api/me/appearance", None).await;
+    assert_eq!(fallback_ws.status, StatusCode::OK);
+    assert_eq!(fallback_ws.json()["theme_selection"], "installed");
+    assert_eq!(fallback_ws.json()["theme_installation_id"], default_id);
+
+    // PATCH omitting theme_selection while saved theme is disabled resolves via fallback (never 422)
+    let patch_after_disable = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_options": {
+                    default_id.clone(): { "density": "balanced" }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(
+        patch_after_disable.status,
+        StatusCode::OK,
+        "{}",
+        patch_after_disable.text
+    );
+    assert_eq!(patch_after_disable.json()["theme_selection"], "installed");
+    assert_eq!(
+        patch_after_disable.json()["theme_installation_id"],
+        default_id
+    );
+
+    // Removing the workspace default installation returns 204 and falls back to built-in default
+    let del_default = ws
+        .admin(
+            Method::DELETE,
+            &format!("/api/admin/themes/{default_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(del_default.status, StatusCode::NO_CONTENT);
+    let fallback = ws.member(Method::GET, "/api/me/appearance", None).await;
+    assert_eq!(fallback.status, StatusCode::OK);
+    assert_eq!(fallback.json()["theme_selection"], "default");
+    assert!(fallback.json()["theme_installation_id"].is_null());
+
+    // Malformed custom_theme JSON returns 422 structured problems (not 400)
+    let malformed = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "custom",
+                "custom_theme": { "schema": "planrs:theme@1" }
+            })),
+        )
+        .await;
+    assert_eq!(malformed.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(malformed.json()["problems"].is_array());
+
+    // Member can save and select a personal custom theme, and unsafe CSS is rejected (FR-THEME-003)
+    let mut unsafe_custom = sample_manifest("1.0.0", None, true);
+    unsafe_custom
+        .variants
+        .light
+        .as_mut()
+        .unwrap()
+        .tokens
+        .insert(
+            "--shell-bg".to_owned(),
+            "url(https://evil.test/bg.png)".to_owned(),
+        );
+    let rejected_custom = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "custom",
+                "custom_theme": unsafe_custom,
+            })),
+        )
+        .await;
+    assert_eq!(rejected_custom.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let safe_custom = sample_manifest("1.0.0", None, true);
+    let saved_custom = ws
+        .member(
+            Method::PATCH,
+            "/api/me/appearance",
+            Some(json!({
+                "theme_selection": "custom",
+                "custom_theme": safe_custom,
+            })),
+        )
+        .await;
+    assert_eq!(saved_custom.status, StatusCode::OK, "{}", saved_custom.text);
+    assert_eq!(saved_custom.json()["theme_selection"], "custom");
+    assert_eq!(
+        saved_custom.json()["custom_theme"]["id"],
+        "planrs-test.frost"
+    );
+}

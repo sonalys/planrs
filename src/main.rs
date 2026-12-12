@@ -16,11 +16,13 @@ use planrs::{
             AccessRepository, DocumentBatchWriter, DocumentRepository, InvitationRepository,
             OnboardingRepository, SessionRepository, UserRepository,
         },
+        themes::ThemeRepository,
     },
     services::{
         oidc::{OidcConfig, OidcProvider},
         onboarding::Onboarding,
         plugins::Plugins,
+        themes::Themes,
     },
 };
 use std::{
@@ -92,6 +94,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plugins_on = plugins_enabled(env::var("PLANRS_PLUGINS").ok().as_deref())?;
     let plugin_file_indexes =
         plugin_file_indexes_enabled(env::var("PLANRS_PLUGIN_FILE_INDEXES").ok().as_deref())?;
+    let theme_file_indexes =
+        theme_file_indexes_enabled(env::var("PLANRS_THEME_FILE_INDEXES").ok().as_deref())?;
     let secret_key = secret_key(env::var("PLANRS_SECRET_KEY").ok().as_deref())?;
 
     // A server that could not keep uploads does not start (FR-BLOB-040).
@@ -165,12 +169,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let invitation_repository: Arc<dyn InvitationRepository> = postgres.clone();
     let document_batch_writer: Arc<dyn DocumentBatchWriter> = postgres.clone();
     let plugin_repository: Arc<dyn PluginRepository> = postgres.clone();
+    let theme_repository: Arc<dyn ThemeRepository> = postgres.clone();
     let onboarding_repository: Arc<dyn OnboardingRepository> = postgres;
 
     let maintenance_repository = document_repository.clone();
     let maintenance_sessions = session_repository.clone();
     let maintenance_blobs = blob_store.clone();
     let maintenance_plugins = plugins_on.then(|| plugin_repository.clone());
+    let maintenance_themes = theme_repository.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_hours(1));
         loop {
@@ -247,6 +253,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ),
                     }
                 }
+                match maintenance_themes.delete_unreferenced_artifacts().await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "Deleted theme files no installation uses"),
+                    Err(error) => error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to delete unused theme files"
+                    ),
+                }
             }
             .instrument(tick)
             .await;
@@ -306,6 +320,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
+    let themes = Arc::new(Themes::new(
+        theme_repository,
+        Arc::new(GuardedTransport::new()?),
+        theme_file_indexes,
+    ));
+    info!(file_indexes = theme_file_indexes, "Themes are enabled");
+
     info!(
         tick_secs = automation_tick.as_secs(),
         "Running scheduled automations"
@@ -323,6 +344,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             blob_store,
             link_previews,
             plugins,
+            themes: Some(themes),
             pool_demand: Some(pool_demand),
         },
         automation_tick,
@@ -444,6 +466,12 @@ fn plugins_enabled(value: Option<&str>) -> Result<bool, String> {
 /// default (FR-PLUGIN-003).
 fn plugin_file_indexes_enabled(value: Option<&str>) -> Result<bool, String> {
     switch_setting("PLANRS_PLUGIN_FILE_INDEXES", value, false)
+}
+
+/// Whether `PLANRS_THEME_FILE_INDEXES` allows `file:` theme indexes: `off` by
+/// default (FR-THEME-010).
+fn theme_file_indexes_enabled(value: Option<&str>) -> Result<bool, String> {
+    switch_setting("PLANRS_THEME_FILE_INDEXES", value, false)
 }
 
 /// The key secret settings are encrypted with, from `PLANRS_SECRET_KEY`
@@ -573,10 +601,14 @@ mod tests {
         }
     }
 
-    // FR-PLUGIN-001, FR-PLUGIN-003
+    // FR-PLUGIN-001, FR-PLUGIN-003, FR-THEME-010
     #[test]
     fn plugins_and_file_indexes_are_off_unless_turned_on() {
-        for parse in [plugins_enabled, plugin_file_indexes_enabled] {
+        for parse in [
+            plugins_enabled,
+            plugin_file_indexes_enabled,
+            theme_file_indexes_enabled,
+        ] {
             assert_eq!(parse(None), Ok(false));
             assert_eq!(parse(Some("  ")), Ok(false));
             assert_eq!(parse(Some("off")), Ok(false));
@@ -594,6 +626,11 @@ mod tests {
             plugin_file_indexes_enabled(Some("yes"))
                 .unwrap_err()
                 .contains("PLANRS_PLUGIN_FILE_INDEXES")
+        );
+        assert!(
+            theme_file_indexes_enabled(Some("yes"))
+                .unwrap_err()
+                .contains("PLANRS_THEME_FILE_INDEXES")
         );
     }
 
