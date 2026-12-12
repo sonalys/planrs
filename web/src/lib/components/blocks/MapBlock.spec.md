@@ -1,16 +1,19 @@
 # Map Block Specification
 
-Status: implemented (2026-12-11)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: interactive vector map cards (`map` opaque blocks) in pages — lazy online
-rendering via MapLibre GL JS and OpenFreeMap styles, pin placement and zoom
-persistence for writers, inline location editing from coordinates or map URLs,
-live linked location references to page `coordinates` properties, read-only view
-for readers, offline and WebGL-unavailable static coordinate card fallbacks with
-zero network requests when offline, reactive light/dark vector style switching,
-token-themed controls, and stacking isolation.
+rendering via MapLibre GL JS and OpenFreeMap styles, canvas-matched selected
+active frame (`FR-MAP-018`), `Ctrl`/`Meta`+wheel zooming without browser page
+zoom (`FR-MAP-019`), viewport-preserving zoom without unintended pin
+re-centering (`FR-MAP-020`), pin placement and zoom persistence for writers,
+inline location editing from coordinates or map URLs, live linked location
+references to page `coordinates` properties, read-only view for readers, offline
+and WebGL-unavailable static coordinate card fallbacks with zero network
+requests when offline, reactive light/dark vector style switching, token-themed
+controls, and stacking isolation.
 
 Implemented by: `MapBlock.svelte` (the map card, inline location editor,
 linked-property source selector, coordinate copy control, lazy MapLibre GL
@@ -186,6 +189,33 @@ offline.
   `jumpTo` when `prefers-reduced-motion: reduce` is active) without modifying
   stored coordinates or emitting `onChange`.
 
+### Selection state, wheel zoom, and viewport preservation
+
+- **FR-MAP-018** When a member clicks or focuses inside a map block (online
+  interactive map or offline/fallback coordinate card) and the block is not
+  wholly covered by a page selection (`FR-SECTION-143`), the system shall mark
+  the map card as selected and render the same accent active frame as a
+  selected canvas card (`--accent` border and inset ring with `--accent-soft`
+  halo in light and dark themes, and a `Highlight` border/outline fallback
+  under forced colors), shall keep focus inside the map card without showing a
+  stray text caret in non-editable card chrome, and shall clear the selected
+  state when focus or pointer interaction leaves the map card or when the block
+  is covered by a page selection.
+- **FR-MAP-019** While the interactive map is mounted, when a member turns the
+  mouse wheel or trackpad pinch with `Ctrl` or `Meta` held over the map
+  viewport (or anywhere over the selected map card outside the inline location
+  editor), the system shall cancel browser page zoom and zoom the map smoothly
+  within `[1, 19]` anchored at the pointer position (or current viewport center
+  when over card chrome outside the viewport); turning the wheel without `Ctrl`
+  or `Meta` (or while showing an offline/fallback card) shall leave scrolling
+  and zooming to the page.
+- **FR-MAP-020** When a member zooms the interactive map in or out (via
+  `Ctrl`/`Meta`+wheel, zoom navigation controls, or touch pinch) while the
+  viewport is panned away from the pin, the system shall preserve the current
+  viewport center/zoom anchor without re-centering onto the stored pin
+  coordinates unless the stored pin coordinates change or the member activates
+  **Recenter map on pin** (`FR-MAP-017`).
+
 ## Out of scope
 
 - Geocoding free-text street addresses against third-party search APIs.
@@ -203,7 +233,7 @@ offline.
   `ref` validation with and without fallback `lat`/`lng`, invalid shapes/NaN/
   out-of-range rejection), clipboard round-trip of `ref`, `parseLocationInput`,
   `formatCoordinates`, and `osmExternalUrl`.
-- `FR-MAP-001`, `FR-MAP-002`, `FR-MAP-004`–`FR-MAP-013`, `FR-MAP-015`–`FR-MAP-017` — `web/src/lib/components/blocks/MapBlock.test.ts` verifies
+- `FR-MAP-001`, `FR-MAP-002`, `FR-MAP-004`–`FR-MAP-013`, `FR-MAP-015`–`FR-MAP-020` — `web/src/lib/components/blocks/MapBlock.test.ts` verifies
   online lazy MapLibre GL mounting with explicit worker URL (`setWorkerUrl`),
   `[lng, lat]` order, strict 2D Mercator options (`pitch: 0`, `maxPitch: 0`,
   `dragRotate: false`, `pitchWithRotate: false`, `touchPitch: false`,
@@ -218,15 +248,30 @@ offline.
   to `DEFAULT_MAP_CONFIG`, WebGL init failure graceful fallback
   (`"Interactive map requires WebGL."`), external OSM link attributes,
   click-to-move pin, drag-to-move pin, user zoom sync without programmatic
-  `jumpTo` feedback loops, unmount and online-to-offline `map.remove()` cleanup,
-  inline location editor validation (`aria-invalid`), URL/coordinate saving,
-  **Page property** linked-location picker (`SearchPicker` + `FieldDropdown` +
-  empty-state notice + **Unlink**), linked-source header navigation, live
-  coordinate updates, disabled pin move while linked, redacted/offline/waiting
-  states, IME-safe Enter and Escape handling, reader-only restrictions
-  (`canWrite=false`), offline static card rendering with copy-coordinates
-  live-region feedback and zero MapLibre imports or network requests, and
-  token-themed `.maplibregl-ctrl-*` CSS below `--z-menu`.
+  `jumpTo` feedback loops, viewport-preserving zoom after panning away from the
+  pin without snapping back to pin coordinates (`FR-MAP-020`), selected blue
+  active border toggling on click/focus and clearing on outside focus/pointer
+  (`FR-MAP-018`), non-passive `Ctrl`/`Meta`+wheel map zooming with
+  `preventDefault` and cursor anchoring while leaving plain scroll to the page
+  and ignoring offline fallback / inline editor wheels (`FR-MAP-019`), unmount
+  and online-to-offline `map.remove()` cleanup, inline location editor
+  validation (`aria-invalid`), URL/coordinate saving, **Page property**
+  linked-location picker (`SearchPicker` + `FieldDropdown` + empty-state notice
+  + **Unlink**), linked-source header navigation, live coordinate updates,
+  disabled pin move while linked, redacted/offline/waiting states, IME-safe
+  Enter and Escape handling, reader-only restrictions (`canWrite=false`),
+  offline static card rendering with copy-coordinates live-region feedback and
+  zero MapLibre imports or network requests, and token-themed
+  `.maplibregl-ctrl-*` CSS below `--z-menu`.
+- `FR-MAP-018`, `FR-MAP-019`, `FR-MAP-020` — `web/src/lib/components/blocks/MapBlock.browser.test.ts`
+  verifies in real Chromium that clicking or focusing an online or offline map
+  card applies the exact same `--accent` blue active border/box-shadow as a
+  selected `CanvasBlock` (light, dark, and forced colors, suppressed under
+  `[data-in-selection]`), keeps focus inside `.map-card` without focusing an
+  enclosing `contenteditable` editor or showing a stray caret when clicking
+  above **Copy coordinates**, cancels browser page zoom on `Ctrl`/`Meta`+wheel
+  without blocking plain wheel scroll, and preserves panned viewport center
+  across zoom updates without re-centering on the pin.
 - `FR-MAP-014` — `web/src/lib/app/page/references.svelte.test.ts` verifies
   live tracking of linked map block references in `referencesState.referenceValues`
   for both current-page and cross-page `coordinates` properties, including
