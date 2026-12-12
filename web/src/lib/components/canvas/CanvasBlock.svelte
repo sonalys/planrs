@@ -40,7 +40,6 @@
     canvasBlockNamedApart,
     fitTextBox,
     followViewport,
-    joinLinkedPageTitle,
     leastUsedInk,
     pathBounds,
     type Point,
@@ -51,7 +50,6 @@
     resolveCachedArrowRoutes,
     revealViewport,
     roundCanvas,
-    splitLinkedPageTitle,
     stepZoom,
     toCanvasPoint,
     viewOf,
@@ -1106,11 +1104,6 @@
       menu = null
       return
     }
-    if (object.links.text?.property === 'title') {
-      const { prefix, title } = splitLinkedPageTitle(object.text)
-      editing = { id: object.id, value: title, titlePrefix: prefix }
-      return
-    }
     editing = { id: object.id, value: object.text }
   }
 
@@ -1155,9 +1148,7 @@
       onremove([object.id])
       return
     }
-    const nextText = current.titlePrefix
-      ? joinLinkedPageTitle(current.titlePrefix, current.value)
-      : current.value
+    const nextText = current.value
     const nextValues: Partial<CanvasValues> = {}
     if (nextText !== object.text) nextValues.text = nextText
     if (object.shape === 'text') {

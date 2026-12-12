@@ -1,6 +1,6 @@
 # Workspace Index Ordering Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -22,8 +22,7 @@ blocks, their order, and properties).
 interface FolderBlock {
   id: string // generated; never derived from filter.folder
   type: 'folder'
-  name: string
-  icon?: string
+  name: string // any leading emoji lives inline in name (DR-0101)
   filter: Record<string, string>
 }
 ```
@@ -37,7 +36,8 @@ interface FolderBlock {
 | `map:properties` | `title`. |
 
 - The read model is `IndexTree { nodes, pageOrder }`; each `IndexNode` has
-  the folder's `id`, `name`, `icon`, `filter`, and `children`.
+  the folder's `id`, `name`, `filter`, and `children` (with no separate `icon`
+  field; DR-0101).
 - `ResolvedFolder.id` stays the folder's dotted path (`0.1`), which routing,
   collapse, and selection use; `ResolvedFolder.blockId` is the block id
   writes use.
@@ -55,8 +55,7 @@ interface FolderBlock {
   not list.
 - **FR-INDEX-004** The tree-structure signature shall change when a folder's
   id, the folder it lies in, its place among its siblings, or the page order
-  changes, and shall stay the same when only a folder's name or icon
-  changes.
+  changes, and shall stay the same when only a folder's name changes.
 - **FR-INDEX-005** Withdrawn (2026-12-03): folder order is no longer kept in
   a `tree` section; `FR-INDEX-011` to `FR-INDEX-013` and `FR-INDEX-020`
   replace it.
@@ -108,13 +107,19 @@ interface FolderBlock {
   the page order does not list, those pages above the drop point; no other
   page's entry shall change. Moving a page to another folder or to the
   trash shall take it out of the page order.
+- **FR-INDEX-022** (DR-0101) Each folder block shall store any leading emoji
+  inline inside `name` with no separate `icon` field on `FolderBlock`,
+  `IndexNode`, or `ResolvedFolder`; the seeded Workspace, Projects, and
+  Resources folders shall carry their starter emojis inline (`🏠 Workspace`,
+  `🚀 Projects`, `🌐 Resources`), and resolving a named child of the Workspace
+  folder (`workspaceChildKey`) shall match ignoring any leading emoji.
 
 What each change writes, each in one update (`FR-INDEX-016`):
 
 | Change | Writes |
 | --- | --- |
 | Add a folder, duplicate a folder | The new block, its parent entry, and its place in the display order |
-| Rename a folder, change its icon | Its block, only while the folder is shown |
+| Rename a folder or change its inline emoji | Its block (`name`), only while the folder is shown |
 | Nest a folder, move it to the top level, reorder it among siblings | Its parent entry, its place in the display order, or both |
 | Delete a folder | The block, parent entry, and place of the folder and of every folder inside it |
 | Reorder pages | The page order |
@@ -170,6 +175,12 @@ What each change writes, each in one update (`FR-INDEX-016`):
   go" and "takes pages out of the page order, and writes nothing for pages
   it does not list" (`forgetPages`, called by `movePagesToFolder`
   in `sidebarActions.svelte.ts` and `deletePageIds` in `trash.svelte.ts`).
+- `FR-INDEX-022` — `indexTree.test.ts` verifies `newFolderBlock`,
+  `readIndexTree`, and `workspaceChildKey` omit separate `icon` fields and
+  match folder names ignoring any leading emoji; `indexDocument.test.ts`
+  verifies `seedIndex` writes `'🏠 Workspace'`, `'🚀 Projects'`, and
+  `'🌐 Resources'` directly in `name` with no `icon` property; `folders.test.ts`
+  verifies `ResolvedFolder` carries no `icon` field.
 
 Run: `cd web && bun run test src/lib/collab/indexDocument.test.ts
 src/lib/models/workspace/indexTree.test.ts src/lib/models/workspace/folders.test.ts`.

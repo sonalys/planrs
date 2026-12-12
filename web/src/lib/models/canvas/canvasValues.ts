@@ -95,37 +95,6 @@ export function isCompatibleCanvasPropertyType(
   return fieldType === 'string'
 }
 
-const LINKED_TITLE_EMOJI =
-  /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*\s+)/u
-
-/**
- * FR-CANVAS-212: separates a leading page icon emoji (such as `📄 `) from a
- * page's editable title text so editing a linked title on a canvas does not
- * expose or strip the page's icon.
- */
-export function splitLinkedPageTitle(raw: string): {
-  prefix: string
-  title: string
-} {
-  const match = raw.match(LINKED_TITLE_EMOJI)
-  if (!match) return { prefix: '', title: raw }
-  const prefix = match[1] ?? ''
-  return { prefix, title: raw.slice(prefix.length) }
-}
-
-/**
- * FR-CANVAS-212: restores a page's icon prefix when committing an edited
- * linked title, unless the writer explicitly typed a leading emoji icon.
- */
-export function joinLinkedPageTitle(
-  prefix: string,
-  nextTitle: string,
-): string {
-  if (!prefix) return nextTitle
-  if (LINKED_TITLE_EMOJI.test(nextTitle)) return nextTitle
-  return `${prefix}${nextTitle.trim() === '' ? 'Untitled' : nextTitle}`
-}
-
 /** The reference a canvas property holds, if it is read from elsewhere. */
 export function canvasLink(raw: unknown): CanvasLink | null {
   const entry = propertyEntry(raw)

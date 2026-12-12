@@ -247,10 +247,27 @@ that cannot be drawn costs.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
   shall leave the widget frame non-editable and shall not move focus or the
   caret to the page editor.
-- **FR-SECTION-022** When a writer creates a page, the system shall focus the
-  page title with its placeholder text selected, so typing replaces it.
-- **FR-SECTION-023** When a writer presses Enter in the page title, the system
-  shall save the title and move the caret to the first block of the page.
+- **FR-SECTION-022** When a writer creates a page, the system shall start its
+  title as `"📄 Untitled"` as ordinary editable text and focus the page title
+  input with its placeholder text selected, so typing replaces it.
+- **FR-SECTION-023** When a writer presses Enter in the page title (outside IME
+  composition), the system shall save the title and move the caret to the first
+  block of the page.
+- **FR-SECTION-155** (DR-0101) `PageTitle` shall render a single editable
+  `<input>` containing the full page title string (including any leading emoji,
+  with no separate `.page-icon` field and no fabricated `'📄'` when absent);
+  when writable and the title starts with an emoji grapheme, clicking or
+  activating a geometry-synced overlay `<button>` positioned over the leading
+  emoji shall open the emoji drawer without disrupting `DR-0085` arrow-key
+  navigation, selection, copy/paste, or backspace; clearing the title to blank
+  shall commit plain `"Untitled"`; typing `:` at caret `0` shall open the emoji
+  drawer for the leading emoji, and typing `:` after whitespace mid-title shall
+  open the emoji drawer to insert the chosen emoji at the caret.
+- **FR-SECTION-156** (DR-0101) `FolderView` shall display the folder title as a
+  single unified `<h2>` without a separate `.folder-view-icon` box (and
+  subfolder cards without `.folder-card-icon`), rendering any leading emoji as
+  a clickable button that opens the emoji drawer for workspace admins and as
+  static text for non-admins or titles without a leading emoji.
 - **FR-SECTION-108** When a member presses ArrowDown without a modifier in the
   page title with no text selected, the system shall move focus to the first
   row of the page properties table while that table is expanded
@@ -1257,8 +1274,20 @@ block's text and labels as `FR-SECTION-124` says.
   input is focused with its whole value selected (`selectPageTitleText` in
   `pageSections.svelte.ts`).
 - `FR-SECTION-023` — `PageTitle.test.ts` presses Enter and asserts the commit,
-  the hand-off callback, and that the title lost focus; the running app types a
-  title, presses Enter, and types into the first block.
+  the hand-off callback, and that the title lost focus (and ignores IME
+  composition Enter); the running app types a title, presses Enter, and types
+  into the first block.
+- `FR-SECTION-155` — `PageTitle.test.ts`, `PageTitle.browser.test.ts`,
+  `pageTitle.svelte.test.ts`, `seedPages.test.ts`, and `titleHelpers.test.ts`
+  verify full-title `<input>` editing (including leading emoji and emoji-only
+  focusability), geometry-synced clickable leading emoji trigger (with
+  real-browser hit-testing, left-to-right Tab order, and horizontal scroll
+  hiding) only when writable and a leading emoji exists, plain `"Untitled"`
+  commit on blank titles, and blur-safe caret-aware `:` emoji drawer triggering.
+- `FR-SECTION-156` — `FolderView.test.ts` verifies unified `<h2>` and subfolder
+  card rendering without separate icon boxes, clickable leading emoji button
+  opening the emoji drawer for admins, and static text for non-admins or plain
+  folder names.
 - `FR-SECTION-108` — `PageTitle.test.ts` presses ArrowDown and expects the
   hand-off, the key kept when nothing below takes focus, and no hand-off
   with Shift or Alt or with text selected; `pageSectionFocus.browser.test.ts` moves from the title

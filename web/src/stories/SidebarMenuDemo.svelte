@@ -18,7 +18,7 @@
 
   let {
     items = [
-      { label: 'Change icon' },
+      { label: 'Change emoji' },
       { label: 'Rename page' },
       { label: 'Move to trash', danger: true },
     ],

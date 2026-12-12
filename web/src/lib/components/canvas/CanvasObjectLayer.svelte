@@ -20,7 +20,6 @@
   export interface CanvasEditingState {
     id: CanvasObjectId
     value: string
-    titlePrefix?: string
   }
 
   export interface DrawingPreview extends Rect {

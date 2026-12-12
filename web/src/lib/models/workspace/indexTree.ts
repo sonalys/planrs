@@ -7,7 +7,7 @@ import {
   type FolderKey,
   WORKSPACE_FOLDER_KEY,
 } from '@/lib/models/ids'
-import { normalizeFolderIcon } from '@/lib/models/page/pageModel'
+import { stripLeadingEmoji } from '@/lib/models/page/pageModel'
 import type { DocumentSummary } from '@/lib/models/types'
 
 export interface ResolvedFolder {
@@ -19,7 +19,6 @@ export interface ResolvedFolder {
    */
   blockId: string
   name: string
-  icon: string
   depth: number
   filter: Record<string, string>
   pages: DocumentSummary[]
@@ -30,7 +29,6 @@ export interface IndexNode {
   /** The id of the folder's block in the index document (DR-0060). */
   id: string
   name: string
-  icon?: string
   filter: Record<string, string>
   children?: IndexNode[]
 }
@@ -44,20 +42,19 @@ export interface IndexTree {
   pageOrder: DocumentId[]
 }
 
-/** A folder as a block of the index document (FR-INDEX-011). */
+/** A folder as a block of the index document (FR-INDEX-011, FR-INDEX-022). */
 export interface FolderBlock {
   /** The block's own id, generated (DR-0060); not derived from the key. */
   id: string
   type: 'folder'
   name: string
-  icon?: string
   filter: Record<string, string>
 }
 
 /**
  * FR-INDEX-004: a signature of what decides where pages go: each folder's
  * id and filter, how folders nest and are ordered, and the page order. A
- * rename or a new icon leaves it as it is.
+ * rename leaves it as it is.
  */
 export function treeStructureKey(tree: IndexTree | IndexNode[]): string {
   const nodes = Array.isArray(tree) ? tree : tree.nodes
@@ -83,7 +80,6 @@ export function renameResolvedFolders(
     return {
       ...folder,
       name: node.name,
-      icon: normalizeFolderIcon(node.icon),
       children: renameResolvedFolders(node.children ?? [], folder.children),
     }
   })
@@ -124,13 +120,11 @@ export function nextFolderKey(parentFilter: Record<string, string>): string {
 export function newFolderBlock(
   parentFilter: Record<string, string>,
   name: string,
-  icon: string,
 ): FolderBlock {
   return {
     id: uuidv7(),
     type: 'folder',
     name,
-    icon,
     filter: { folder: nextFolderKey(parentFilter) },
   }
 }
@@ -181,11 +175,10 @@ export function removedFolderKeys(
 interface ReadFolder {
   id: string
   name: string
-  icon: string
   filter: Record<string, string>
 }
 
-/** FR-INDEX-011, FR-INDEX-015: a usable folder block, or null to skip it. */
+/** FR-INDEX-011, FR-INDEX-015, FR-INDEX-022: a usable folder block, or null to skip it. */
 function readFolderBlock(value: unknown): ReadFolder | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const block = value as Record<string, unknown>
@@ -199,7 +192,7 @@ function readFolderBlock(value: unknown): ReadFolder | null {
   } catch {
     return null
   }
-  return { id, name, icon: normalizeFolderIcon(block.icon), filter }
+  return { id, name, filter }
 }
 
 /**
@@ -264,12 +257,13 @@ function uniqueDocumentIds(values: readonly unknown[]): DocumentId[] {
 }
 
 /**
- * FR-INDEX-018: the folders a new index holds inside its Workspace folder,
- * in order; each gets a generated id and key.
+ * FR-INDEX-018, FR-INDEX-022: the folders a new index holds inside its
+ * Workspace folder, in order; each gets a generated id and key, with its
+ * starter emoji stored inline in `name`.
  */
-export const SEEDED_FOLDERS: ReadonlyArray<{ name: string; icon: string }> = [
-  { name: 'Projects', icon: '🚀' },
-  { name: 'Resources', icon: '🌐' },
+export const SEEDED_FOLDERS: readonly string[] = [
+  '🚀 Projects',
+  '🌐 Resources',
 ]
 
 /**
@@ -289,14 +283,18 @@ export function workspaceFolderOf(
 
 /**
  * The key of the first folder named `name` directly inside the Workspace
- * folder, or null when there is none.
+ * folder (matching with or without a leading emoji, FR-INDEX-022), or null
+ * when there is none.
  */
 export function workspaceChildKey(
   tree: IndexTree,
   name: string,
 ): FolderKey | null {
+  const wanted = stripLeadingEmoji(name)
   const child = workspaceFolderOf(tree.nodes)?.children?.find(
-    (node) => node.name === name,
+    (node) =>
+      node.name === name ||
+      (wanted !== '' && stripLeadingEmoji(node.name) === wanted),
   )
   return child ? tryFolderKey(child.filter.folder) : null
 }

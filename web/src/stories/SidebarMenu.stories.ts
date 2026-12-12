@@ -30,7 +30,7 @@ export const OpensAndSelectsAnOption: Story = {
     const menu = screen.getByRole('menu', { name: 'Item actions' })
     const options = within(menu).getAllByRole('menuitem')
     await expect(options.map((option) => option.textContent?.trim())).toEqual([
-      'Change icon',
+      'Change emoji',
       'Rename page',
       'Move to trash',
     ])

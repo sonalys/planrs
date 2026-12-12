@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId, userId } from '@/lib/models/ids'
-import { splitPageName } from '@/lib/models/page/pageModel'
+import { splitTitleEmoji } from '@/lib/models/page/pageModel'
 import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/page/references'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
@@ -61,7 +61,8 @@ function checklistItem(
 }
 
 describe('seed page rendering', () => {
-  it('parses every seeded page name into its icon and title', () => {
+  // FR-SECTION-155
+  it('parses every seeded page name into its leading emoji and title text', () => {
     const pages = [
       ['👋 Welcome to planrs', '👋', 'Welcome to planrs'],
       ['🧭 Feature tour', '🧭', 'Feature tour'],
@@ -75,12 +76,13 @@ describe('seed page rendering', () => {
       ['🧪 All features', '🧪', 'All features'],
     ] as const
 
-    for (const [value, icon, title] of pages) {
-      expect(splitPageName(value)).toEqual({ icon, title })
+    for (const [value, emoji, text] of pages) {
+      expect(splitTitleEmoji(value)).toEqual({ emoji, separator: ' ', text })
     }
   })
 
-  it('renders the welcome page title in view-only mode', () => {
+  // FR-SECTION-155
+  it('renders the welcome page title inline in view-only mode without an emoji trigger', () => {
     render(PageTitle, {
       value: '👋 Welcome to planrs',
       editable: false,
@@ -91,13 +93,10 @@ describe('seed page rendering', () => {
     })
 
     expect(
-      screen.getByRole('button', { name: 'Change page icon' }),
-    ).toBeDisabled()
-    expect(
-      screen.getByRole('button', { name: 'Change page icon' }),
-    ).toHaveTextContent('👋')
+      screen.queryByRole('button', { name: 'Change page emoji' }),
+    ).toBeNull()
     const input = screen.getByRole('textbox', { name: 'Page title' })
-    expect(input).toHaveValue('Welcome to planrs')
+    expect(input).toHaveValue('👋 Welcome to planrs')
     expect(input).toHaveAttribute('readonly')
   })
 

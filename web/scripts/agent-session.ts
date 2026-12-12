@@ -38,7 +38,7 @@ import {
   PAGE_TEMPLATE_SECTIONS,
 } from '@/lib/models/documentShapes'
 import { newDocumentId, tryUserId } from '@/lib/models/ids'
-import { splitPageName } from '@/lib/models/page/pageModel'
+import { stripLeadingEmoji } from '@/lib/models/page/pageModel'
 import type { PageSectionEntry } from '@/lib/models/types'
 import type { IndexTree } from '@/lib/models/workspace/indexTree'
 import {
@@ -667,7 +667,7 @@ function describePages(documents: readonly ListedDocument[]): Page[] {
     const name = typeof properties.title === 'string' ? properties.title : ''
     return {
       id: document.id,
-      title: splitPageName(name).title.trim(),
+      title: stripLeadingEmoji(name),
       topLevel: !('parent' in properties),
     }
   })
@@ -675,7 +675,7 @@ function describePages(documents: readonly ListedDocument[]): Page[] {
 
 /** The page titled `wanted`, ignoring case and a leading icon. */
 function findPage(pages: readonly Page[], wanted: string): Page | null {
-  const key = splitPageName(wanted.trim()).title.trim().toLowerCase()
+  const key = stripLeadingEmoji(wanted).toLowerCase()
   const matches = pages.filter((page) => page.title.toLowerCase() === key)
   return matches.find((page) => page.topLevel) ?? matches[0] ?? null
 }

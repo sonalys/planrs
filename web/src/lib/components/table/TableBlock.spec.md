@@ -1047,8 +1047,10 @@ page history step (`FR-TABLE-105`).
   `tableColumns.svelte.test.ts` verify consistent `Delete column` /
   `Delete column?` wording; `tableCells.svelte.test.ts` verifies `Tab` and
   `Shift+Tab` in a `.list-editor` cell editor advance in one step;
-  `tableCells.test.ts` verifies `glueLeadingIcon` keeps leading emojis joined
-  to the first word; `TableBlock.browser.test.ts` checks zero `derived_inert`
+  `tableCells.test.ts` verifies `glueLeadingIcon` keeps leading emojis
+  (including ZWJ sequences, regional flags, skin-tone modifiers, variation
+  selectors, and keycaps via `splitTitleEmoji`, DR-0101) joined to the first
+  word; `TableBlock.browser.test.ts` checks zero `derived_inert`
   warnings during cell and column editing *(its `TableCellSetupPanel` `Page`
   label and cell link action clauses are withdrawn with DR-0060 stage 3,
   `FR-TABLE-104`)*.

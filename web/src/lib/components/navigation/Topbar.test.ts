@@ -15,8 +15,7 @@ function folder(): ResolvedFolder {
   return {
     id: 'workspace',
     blockId: 'workspace',
-    name: 'Workspace',
-    icon: '🏠',
+    name: '🏠 Workspace',
     depth: 0,
     filter: { folder: 'workspace' },
     pages: [],

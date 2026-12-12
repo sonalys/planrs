@@ -1,10 +1,15 @@
 <script lang="ts">
-  import { splitPageName } from '@/lib/models/page/pageModel'
+  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
   import {
     isEmojiShortcut,
-    titleAfterInput,
     withoutShortcutColon,
   } from '@/lib/models/page/pageTitle'
+
+  export interface PageEmojiTriggerOptions {
+    mode?: 'leading' | 'insert'
+    caret?: number
+    fallbackOpener?: HTMLElement | null
+  }
 
   interface Props {
     value: string
@@ -20,7 +25,10 @@
      */
     onarrowdown?: (input: HTMLInputElement) => boolean
     onfocus: () => void
-    oniconclick: (anchor: HTMLElement) => void
+    oniconclick: (
+      anchor: HTMLElement,
+      options?: PageEmojiTriggerOptions,
+    ) => void
   }
 
   let {
@@ -34,8 +42,68 @@
     oniconclick,
   }: Props = $props()
 
-  let icon = $derived(splitPageName(value).icon)
-  let text = $derived(splitPageName(value).title)
+  let parts = $derived(splitTitleEmoji(value))
+  let emojiOnlyEditable = $derived(
+    editable && parts.emoji !== null && parts.text === '',
+  )
+  let sizer = $state<HTMLSpanElement | null>(null)
+  let emojiMirror = $state<HTMLSpanElement | null>(null)
+  let titleInput = $state<HTMLInputElement | null>(null)
+  let triggerStyle = $state('')
+  let triggerHidden = $state(false)
+  let selectingText = $state(false)
+
+  function syncEmojiTrigger(): void {
+    if (!sizer || !emojiMirror || !parts.emoji) {
+      triggerStyle = ''
+      triggerHidden = false
+      return
+    }
+    const sizerRect = sizer.getBoundingClientRect()
+    const mirrorRect = emojiMirror.getBoundingClientRect()
+    if (mirrorRect.width <= 0 || sizerRect.width <= 0) {
+      triggerStyle = ''
+      triggerHidden = false
+      return
+    }
+    const scrollLeft = titleInput?.scrollLeft ?? 0
+    const rawLeft = mirrorRect.left - sizerRect.left - scrollLeft
+    const rawWidth = mirrorRect.width
+    if (rawLeft < -rawWidth * 0.4 || rawLeft >= sizerRect.width) {
+      triggerHidden = true
+      return
+    }
+    triggerHidden = false
+    const left = Math.max(0, rawLeft - 2)
+    const right = Math.min(sizerRect.width, rawLeft + rawWidth + 2)
+    const width = Math.max(24, right - left)
+    triggerStyle = `left: ${left}px; width: ${width}px;`
+  }
+
+  $effect(() => {
+    void value
+    void parts.emoji
+    const sizerNode = sizer
+    const mirrorNode = emojiMirror
+    syncEmojiTrigger()
+    if (
+      typeof ResizeObserver === 'undefined' ||
+      !sizerNode ||
+      !mirrorNode
+    ) {
+      return
+    }
+    const observer = new ResizeObserver(() => {
+      syncEmojiTrigger()
+    })
+    observer.observe(sizerNode)
+    observer.observe(mirrorNode)
+    return () => observer.disconnect()
+  })
+
+  function endTextSelection(): void {
+    if (selectingText) selectingText = false
+  }
 
   function handleInput(event: Event): void {
     const input = event.currentTarget as HTMLInputElement
@@ -45,63 +113,102 @@
     if (isEmojiShortcut(raw, caret, data)) {
       const next = withoutShortcutColon(raw, caret)
       input.value = next
-      onchange(titleAfterInput(value, next), 'shortcut')
-      oniconclick(input)
+      const insertCaret = Math.max(0, caret - 1)
+      input.setSelectionRange(insertCaret, insertCaret)
+      onchange(next, 'shortcut')
+      const replaceLeading = insertCaret === 0 && next.trim() !== ''
+      oniconclick(input, {
+        mode: replaceLeading ? 'leading' : 'insert',
+        caret: replaceLeading ? undefined : insertCaret,
+        fallbackOpener: input,
+      })
       return
     }
-    onchange(titleAfterInput(value, raw), 'input')
+    onchange(raw, 'input')
+    syncEmojiTrigger()
+  }
+
+  function handleKeydown(event: KeyboardEvent): void {
+    const composing = event.isComposing || event.keyCode === 229
+    if (event.key === 'Enter' && !composing) {
+      event.preventDefault()
+      ;(event.currentTarget as HTMLInputElement).blur()
+      onenter?.()
+      return
+    }
+    if (
+      event.key === 'ArrowDown' &&
+      !composing &&
+      !event.defaultPrevented &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      // A selection collapses first, as in a heading (FR-SECTION-108).
+      (event.currentTarget as HTMLInputElement).selectionStart ===
+        (event.currentTarget as HTMLInputElement).selectionEnd &&
+      onarrowdown?.(event.currentTarget as HTMLInputElement)
+    ) {
+      // Leaving the title saves it, as any other loss of focus does.
+      event.preventDefault()
+    }
   }
 </script>
 
+<svelte:window
+  onpointerup={endTextSelection}
+  onpointercancel={endTextSelection}
+/>
+
 <div class="page-title-row">
-  <button
-    type="button"
-    class="page-icon"
-    class:static={!editable}
-    aria-label="Change page icon"
-    title="Change page icon"
-    disabled={!editable}
-    onclick={(event) => oniconclick(event.currentTarget as HTMLElement)}
+  <span
+    class="page-title-sizer"
+    class:emoji-only={emojiOnlyEditable}
+    bind:this={sizer}
   >
-    {icon}
-  </button>
-  <span class="page-title-sizer">
-    <span class="page-title-mirror" aria-hidden="true">{text || 'Untitled'}</span>
+    <span class="page-title-mirror" aria-hidden="true"
+      >{#if parts.emoji !== null}<span
+          class="page-title-emoji-mirror"
+          bind:this={emojiMirror}>{parts.emoji}</span
+        >{parts.separator}{parts.text}{:else}{value || 'Untitled'}{/if}</span
+    >
+    {#if editable && parts.emoji !== null && !triggerHidden}
+      <button
+        type="button"
+        class="page-title-emoji-trigger"
+        class:inert-pointer={selectingText}
+        aria-label="Change page emoji"
+        title="Change page emoji"
+        style={triggerStyle}
+        onclick={(event) =>
+          oniconclick(event.currentTarget as HTMLElement, {
+            mode: 'leading',
+            fallbackOpener: titleInput,
+          })}
+      ></button>
+    {/if}
     <input
+      bind:this={titleInput}
       class="page-title-input"
       data-focus-key="title"
       size={1}
-      value={text}
+      {value}
       placeholder="Untitled"
       aria-label="Page title"
       readonly={!editable}
       onfocus={onfocus}
       oninput={handleInput}
-      onblur={oncommit}
-      onkeydown={(event) => {
-        if (event.key === 'Enter' && !event.isComposing) {
-          event.preventDefault()
-          ;(event.currentTarget as HTMLInputElement).blur()
-          onenter?.()
-          return
-        }
-        if (
-          event.key === 'ArrowDown' &&
-          !event.isComposing &&
-          !event.defaultPrevented &&
-          !event.shiftKey &&
-          !event.altKey &&
-          !event.ctrlKey &&
-          !event.metaKey &&
-          // A selection collapses first, as in a heading (FR-SECTION-108).
-          event.currentTarget.selectionStart ===
-            event.currentTarget.selectionEnd &&
-          onarrowdown?.(event.currentTarget as HTMLInputElement)
-        ) {
-          // Leaving the title saves it, as any other loss of focus does.
-          event.preventDefault()
-        }
+      onscroll={syncEmojiTrigger}
+      onkeyup={syncEmojiTrigger}
+      onmouseup={syncEmojiTrigger}
+      onpointerdown={() => {
+        selectingText = true
       }}
+      onblur={() => {
+        selectingText = false
+        oncommit()
+      }}
+      onkeydown={handleKeydown}
     />
   </span>
 </div>

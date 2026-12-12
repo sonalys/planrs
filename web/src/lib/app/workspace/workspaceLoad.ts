@@ -81,8 +81,7 @@ export async function loadPublicWorkspace(): Promise<void> {
     nodes: [
       {
         id: 'shared-pages',
-        name: 'Shared pages',
-        icon: '🌐',
+        name: '🌐 Shared pages',
         filter: {},
         children: [],
       },

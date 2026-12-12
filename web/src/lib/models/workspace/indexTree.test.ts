@@ -20,10 +20,10 @@ import {
 
 /*
  * Requirements: the index document holds a JSON tree of folders. Each folder
- * node has a filter, a display name, an optional icon, and children. Folder
- * keys are UUID paths under the fixed workspace root, so renaming a folder
- * never changes its permission path and moving a folder writes one update to
- * the index document.
+ * node has a filter, a display name (with any leading emoji inline,
+ * FR-INDEX-022), and children. Folder keys are UUID paths under the fixed
+ * workspace root, so renaming a folder never changes its permission path and
+ * moving a folder writes one update to the index document.
  */
 
 describe('folder keys', () => {
@@ -59,14 +59,11 @@ describe('folder keys', () => {
     expect(accessObjectId(WORKSPACE_FOLDER_KEY)).toBe(WORKSPACE_FOLDER_KEY)
   })
 
-  // FR-INDEX-011, FR-INDEX-018
-  it('makes a new folder block with a generated id and a new key under its parent', () => {
-    const block = newFolderBlock(
-      { folder: WORKSPACE_FOLDER_KEY },
-      'Notes',
-      '📁',
-    )
-    expect(block).toMatchObject({ type: 'folder', name: 'Notes', icon: '📁' })
+  // FR-INDEX-011, FR-INDEX-018, FR-INDEX-022
+  it('makes a new folder block with a generated id, inline name, and no separate icon field', () => {
+    const block = newFolderBlock({ folder: WORKSPACE_FOLDER_KEY }, '📁 Notes')
+    expect(block).toMatchObject({ type: 'folder', name: '📁 Notes' })
+    expect(block).not.toHaveProperty('icon')
     expect(isUuidFolderPath(block.filter.folder)).toBe(true)
     expect(isUuidFolderPath(block.id)).toBe(true)
     expect(block.filter.folder.startsWith(`${WORKSPACE_FOLDER_KEY}/`)).toBe(
@@ -101,21 +98,21 @@ function outline(nodes: IndexNode[], prefix = ''): string[] {
 }
 
 describe('reading the index document', () => {
-  // FR-INDEX-011, FR-INDEX-012, FR-INDEX-013
-  it('nests folders by their parent and keeps siblings in block order', () => {
+  // FR-INDEX-011, FR-INDEX-012, FR-INDEX-013, FR-INDEX-022
+  it('nests folders by their parent, keeps siblings in block order, and omits separate icon fields', () => {
     const tree = readIndexTree(
-      [block(C), block(A, ' Alpha ', { icon: '🧪' }), block(B), block(D)],
+      [block(C), block(A, ' 🧪 Alpha ', { icon: 'ignored' }), block(B), block(D)],
       { [B]: A, [D]: A, [C]: 'gone' },
       [],
     )
     expect(outline(tree.nodes)).toEqual(['a3', 'a1', 'a1/a2', 'a1/a4'])
     expect(tree.nodes[1]).toMatchObject({
       id: A,
-      name: 'Alpha',
-      icon: '🧪',
+      name: '🧪 Alpha',
       filter: { folder: `${WORKSPACE_FOLDER_KEY}/${A}` },
     })
-    expect(tree.nodes[0]?.icon).toBe('📁')
+    expect(tree.nodes[0]).not.toHaveProperty('icon')
+    expect(tree.nodes[1]).not.toHaveProperty('icon')
     expect(tree.nodes[1]).not.toHaveProperty('order')
   })
 
@@ -174,20 +171,23 @@ describe('reading the index document', () => {
     expect(tree.pageOrder).toEqual([second, first])
   })
 
-  // FR-SEED-001
-  it('finds a folder by name directly inside the Workspace folder, wherever that lies', () => {
+  // FR-SEED-001, FR-INDEX-022
+  it('finds a folder by name directly inside the Workspace folder regardless of leading emoji', () => {
     const root = {
       id: D,
       type: 'folder',
-      name: 'Workspace',
+      name: '🏠 Workspace',
       filter: { folder: WORKSPACE_FOLDER_KEY },
     }
     const tree = readIndexTree(
-      [block(A, 'Top'), root, block(B, 'Projects'), block(C, 'Resources')],
+      [block(A, 'Top'), root, block(B, '🚀 Projects'), block(C, '🌐 Resources')],
       { [D]: A, [B]: D, [C]: B },
       [],
     )
     expect(workspaceChildKey(tree, 'Projects')).toBe(
+      `${WORKSPACE_FOLDER_KEY}/${B}`,
+    )
+    expect(workspaceChildKey(tree, '🚀 Projects')).toBe(
       `${WORKSPACE_FOLDER_KEY}/${B}`,
     )
     // Not directly inside the Workspace folder.
@@ -195,7 +195,7 @@ describe('reading the index document', () => {
     expect(workspaceChildKey(tree, 'Top')).toBeNull()
     expect(
       workspaceChildKey(
-        readIndexTree([block(B, 'Projects')], {}, []),
+        readIndexTree([block(B, '🚀 Projects')], {}, []),
         'Projects',
       ),
     ).toBeNull()
@@ -220,10 +220,7 @@ describe('reading the index document', () => {
     const key = treeStructureKey(base)
     expect(
       treeStructureKey(
-        readIndexTree([block(A, 'New', { icon: '🧪' }), block(B)], {}, [
-          page,
-          other,
-        ]),
+        readIndexTree([block(A, '🧪 New'), block(B)], {}, [page, other]),
       ),
     ).toBe(key)
     expect(

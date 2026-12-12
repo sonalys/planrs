@@ -94,7 +94,8 @@
   }
 
   .page-title-mirror,
-  .page-title-input {
+  .page-title-input,
+  .page-title-emoji-trigger {
     font-size: 2rem;
   }
 
@@ -132,7 +133,8 @@
   }
 
   .page-title-mirror,
-  .page-title-input {
+  .page-title-input,
+  .page-title-emoji-trigger {
     font-size: var(--text-3xl);
   }
 }
@@ -171,5 +173,16 @@
     right: 4px;
     width: 44px;
     height: 44px;
+  }
+
+  .folder-view-emoji::after,
+  .page-title-emoji-trigger::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
   }
 }

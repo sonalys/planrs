@@ -7,7 +7,6 @@
     initialValue: string
     ariaLabel: string
     placeholder?: string
-    icon?: string
     confirmLabel?: string
     cancelLabel?: string
     style?: string
@@ -19,7 +18,6 @@
     initialValue: published,
     ariaLabel,
     placeholder = '',
-    icon = '',
     confirmLabel = 'Save',
     cancelLabel = 'Cancel',
     style = '',
@@ -46,6 +44,12 @@
     const scroller = sidewaysScroller(root?.parentElement ?? null)
     const left = scroller?.scrollLeft ?? 0
     input?.focus()
+    if (input) {
+      // FR-SIDEBAR-090: place the caret at the end so pre-filled prefixes like
+      // "📁 " let typing append immediately while Backspace removes the emoji.
+      const end = input.value.length
+      input.setSelectionRange(end, end)
+    }
     return () => {
       if (!scroller || left === 0) return
       requestAnimationFrame(() => {
@@ -75,7 +79,6 @@
   {style}
   onfocusout={handleFocusOut}
 >
-  {#if icon}<span class="page-list-icon">{icon}</span>{/if}
   <input
     bind:this={input}
     bind:value={draft.value}
@@ -86,6 +89,7 @@
     oncontextmenu={(event) => event.stopPropagation()}
     onkeydown={(event) => {
       if (event.key === 'Enter') {
+        if (event.isComposing || event.keyCode === 229) return
         event.preventDefault()
         submit()
       } else if (event.key === 'Escape') {

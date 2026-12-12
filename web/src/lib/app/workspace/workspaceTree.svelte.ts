@@ -143,7 +143,7 @@ export async function createFolder(
     parent = findFolderById(workspaceIndexState.pageTree, parentId)
     if (!parent?.blockId) return
   }
-  const block = newFolderBlock(parent?.filter ?? {}, name, '📁')
+  const block = newFolderBlock(parent?.filter ?? {}, name)
   const parentBlockId = parent?.blockId ?? null
   workspaceTreeState.creatingFolderParentId = null
   const saved = await writeIndex((document) =>
@@ -206,8 +206,8 @@ export async function renamePage(id: DocumentId, title: string): Promise<void> {
   const stored = documentsState.documents.find((document) => document.id === id)
     ?.properties.title
   if (typeof stored === 'string' && stored === title) return
-  const previous = documentsState.pageTitles[id] ?? '📄 Untitled'
-  const optimistic = title.trim() || '📄 Untitled'
+  const previous = documentsState.pageTitles[id] ?? 'Untitled'
+  const optimistic = title.trim() || 'Untitled'
   documentsState.pageTitles = { ...documentsState.pageTitles, [id]: optimistic }
   if (id === routingState.selectedId && !pageTitleState.titleEditing)
     pageTitleState.titleDraft.value = title

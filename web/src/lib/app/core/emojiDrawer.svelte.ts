@@ -5,7 +5,12 @@ const PICKER_HEIGHT = 420
 const PICKER_MARGIN = 8
 
 export type EmojiTarget =
-  | { kind: 'page'; pageId: DocumentId }
+  | {
+      kind: 'page'
+      pageId: DocumentId
+      mode?: 'leading' | 'insert'
+      caret?: number
+    }
   | { kind: 'folder'; folderId: string }
 
 interface EmojiDrawerState {
@@ -16,22 +21,65 @@ interface EmojiDrawerState {
 
 export interface EmojiDrawer {
   readonly open: EmojiDrawerState | null
-  openAt(x: number, y: number, target: EmojiTarget): void
-  openFor(anchor: HTMLElement, target: EmojiTarget): void
+  openAt(
+    x: number,
+    y: number,
+    target: EmojiTarget,
+    fallbackOpener?: HTMLElement | null,
+  ): void
+  openFor(
+    anchor: HTMLElement,
+    target: EmojiTarget,
+    fallbackOpener?: HTMLElement | null,
+  ): void
   close(): void
   take(): EmojiDrawerState | null
+  /**
+   * FR-ASSISTIVE-021: if removing an emoji unmounted the opener button after
+   * `take()` ran, move focus to the fallback title control instead of dropping
+   * it to `document.body`.
+   */
+  ensureFocusRestored(): void
 }
 
 export function createEmojiDrawer(): EmojiDrawer {
   let open = $state<EmojiDrawerState | null>(null)
-  // FR-ASSISTIVE-017: remember the control that opened the picker so Escape or
-  // choosing an icon restores focus to it rather than dropping focus to body.
+  // FR-ASSISTIVE-017, FR-ASSISTIVE-021: remember both the trigger control and
+  // its fallback title control so Escape or choosing/removing an emoji always
+  // restores focus cleanly even if removing an emoji unmounts the trigger.
   let opener: HTMLElement | null = null
+  let fallbackOpener: HTMLElement | null = null
+  let lastOpener: HTMLElement | null = null
+  let lastFallback: HTMLElement | null = null
 
   function restoreOpener(): void {
     const target = opener
+    const fallback = fallbackOpener
     opener = null
-    if (target?.isConnected) target.focus()
+    fallbackOpener = null
+    lastOpener = target
+    lastFallback = fallback
+    if (target?.isConnected) {
+      target.focus()
+      return
+    }
+    if (fallback?.isConnected) fallback.focus()
+  }
+
+  function ensureFocusRestored(): void {
+    if (open !== null) return
+    const target = lastOpener
+    const fallback = lastFallback
+    lastOpener = null
+    lastFallback = null
+    if (target?.isConnected) return
+    if (
+      fallback?.isConnected &&
+      (document.activeElement === null ||
+        document.activeElement === document.body)
+    ) {
+      fallback.focus()
+    }
   }
 
   function openWithOpener(
@@ -39,8 +87,12 @@ export function createEmojiDrawer(): EmojiDrawer {
     y: number,
     target: EmojiTarget,
     trigger: HTMLElement | null,
+    fallback: HTMLElement | null = null,
   ): void {
     opener = trigger
+    fallbackOpener = fallback
+    lastOpener = null
+    lastFallback = null
     const maxX = window.innerWidth - PICKER_WIDTH - PICKER_MARGIN
     const maxY = window.innerHeight - PICKER_HEIGHT - PICKER_MARGIN
     open = {
@@ -50,17 +102,26 @@ export function createEmojiDrawer(): EmojiDrawer {
     }
   }
 
-  function openAt(x: number, y: number, target: EmojiTarget): void {
+  function openAt(
+    x: number,
+    y: number,
+    target: EmojiTarget,
+    fallback: HTMLElement | null = null,
+  ): void {
     const active =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null
-    openWithOpener(x, y, target, active)
+    openWithOpener(x, y, target, active, fallback)
   }
 
-  function openFor(anchor: HTMLElement, target: EmojiTarget): void {
+  function openFor(
+    anchor: HTMLElement,
+    target: EmojiTarget,
+    fallback: HTMLElement | null = null,
+  ): void {
     const rect = anchor.getBoundingClientRect()
-    openWithOpener(rect.left, rect.bottom + 8, target, anchor)
+    openWithOpener(rect.left, rect.bottom + 8, target, anchor, fallback)
   }
 
   return {
@@ -79,5 +140,6 @@ export function createEmojiDrawer(): EmojiDrawer {
       restoreOpener()
       return current
     },
+    ensureFocusRestored,
   }
 }

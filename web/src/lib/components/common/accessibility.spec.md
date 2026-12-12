@@ -1,6 +1,6 @@
 # App Shell Accessibility Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -86,12 +86,13 @@ share dialog loads and saves) and
   syncs `<meta name="color-scheme">` before first paint and across tabs, and
   keeps a pinned override even when the operating system theme later changes to
   match it.
-- **FR-ASSISTIVE-017** Page and folder icon parsing and normalization shall
-  segment emoji by Unicode grapheme clusters (preserving ZWJ sequences,
-  regional-indicator flags, skin-tone modifiers, variation selectors, and
-  keycaps); the emoji picker shall offer a **Remove icon** control to reset
-  the icon to default, move focus to its search input on open, and restore
-  focus to its opener control when closed via Escape or selection.
+- **FR-ASSISTIVE-017** *(amended by `FR-ASSISTIVE-021`, DR-0101)* Page and
+  folder title leading-emoji parsing and replacement shall segment emoji by
+  Unicode grapheme clusters (preserving ZWJ sequences, regional-indicator
+  flags, skin-tone modifiers, variation selectors, and keycaps, while ignoring
+  text-presentation sequences with `\uFE0E`); the emoji picker shall move focus
+  to its search input on open and restore focus to its opener control when
+  closed via Escape or selection.
 - **FR-ASSISTIVE-018** Modal backdrop dimming shall apply only to
   `dialog:modal` so non-modal `<dialog popover>` overlays do not dim the page,
   and programmatically focused `tabindex="-1"` popup containers (`PopupForm`)
@@ -104,6 +105,15 @@ share dialog loads and saves) and
   shall fit cleanly inside the 44px top bar without clipping above or below
   the bar (`y >= 0`), and on narrow viewports (`<= 560px`) the page column
   shall add right clearance for the TOC tab only when the TOC is visible.
+- **FR-ASSISTIVE-021** (DR-0101, amends `FR-ASSISTIVE-017`) Document and folder
+  titles shall never fabricate a fallback `'📄'` or `'📁'` emoji when none is
+  present in the title string; when the emoji drawer opens for a title that
+  has a removable leading emoji, it shall offer a **Remove emoji** control that
+  strips the leading emoji from the title (omitting the control when no leading
+  emoji exists, when inserting mid-title, or when removing a folder's emoji
+  would leave an empty folder name), and when closing or selecting unmounts the
+  opener trigger, focus shall return to its fallback title control rather than
+  dropping to `document.body`.
 
 ### Tables
 
@@ -160,11 +170,12 @@ are verified in the running app, not in jsdom.
   persistence, `<meta name="color-scheme">` updates, retaining explicit
   overrides across OS changes, cross-tab storage sync, and the Settings > User
   Appearance control; verified in the running app across all three states.
-- `FR-ASSISTIVE-017` — `pageModel.test.ts` tests ZWJ, flag, skin-tone,
-  variation-selector, and keycap emoji parsing and normalization;
-  `emojiDrawer.test.ts` and `EmojiPicker.test.ts` verify the **Remove icon**
-  control, search input autofocus, and opener focus restoration on Escape and
-  selection.
+- `FR-ASSISTIVE-017`, `FR-ASSISTIVE-021` — `pageModel.test.ts` tests ZWJ, flag,
+  skin-tone, variation-selector, `\uFE0E` rejection, and keycap leading-emoji
+  parsing and replacement without fabricating defaults; `emojiDrawer.test.ts`
+  and `EmojiPicker.test.ts` verify the **Remove emoji** control, search input
+  autofocus, opener focus restoration on Escape and selection, and fallback
+  focus restoration when the opener unmounts.
 - `FR-ASSISTIVE-018` — `ColorField.browser.test.ts` verifies transparent
   backdrop on non-modal `<dialog popover="auto">`, and `overlays.css` /
   `PopupForm.test.ts` verify `dialog:modal::backdrop` and `.popup-form` focus

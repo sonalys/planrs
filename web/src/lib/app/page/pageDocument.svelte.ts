@@ -577,7 +577,7 @@ export function refreshSnapshot(): void {
   if (!pageTitleState.titleEditing) pageTitleState.titleDraft.value = nextTitle
 
   if (routingState.selectedId) {
-    const sidebarTitle = nextTitle.trim() || '📄 Untitled'
+    const sidebarTitle = nextTitle.trim() || 'Untitled'
     if (documentsState.pageTitles[routingState.selectedId] !== sidebarTitle) {
       documentsState.pageTitles = {
         ...documentsState.pageTitles,

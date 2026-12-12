@@ -1179,10 +1179,6 @@ div.table-column-button:hover {
   border-color: var(--border-strong);
 }
 
-.linked-page-icon {
-  font-size: 1.25rem;
-}
-
 .linked-page-body {
   display: flex;
   flex-direction: column;

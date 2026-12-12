@@ -1,6 +1,6 @@
 # Sidebar Specification
 
-Status: implemented (2026-12-08)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -154,9 +154,10 @@ for the folder dialog actions.
 - **FR-SIDEBAR-061** A folder with no visible pages or children shall reserve
   the collapse-control width so its icon and title stay horizontally aligned
   with folders that have a collapse chevron.
-- **FR-SIDEBAR-065** The folder collapse button and the folder icon button
-  shall each offer a pointer target of at least 24 by 24 CSS pixels without
-  changing where the chevron, icon, and title sit in the row.
+- **FR-SIDEBAR-065** The folder collapse button and sidebar row leading-emoji
+  buttons (`FR-SIDEBAR-089`) shall each offer a pointer target of at least 24
+  by 24 CSS pixels without changing where the chevron, emoji, and title sit in
+  the row.
 - **FR-SIDEBAR-079** While a page or folder is being renamed in the sidebar,
   its name field shall span the width of the page list without the row's
   indent, at any depth, so the rename never makes the page list scroll
@@ -198,6 +199,19 @@ for the folder dialog actions.
   its horizontal position shall stay within the viewport and never clip past
   the left edge even when the sidebar is resized narrower than the popover, and
   it shall dismiss when focus leaves the control or the user clicks outside it.
+- **FR-SIDEBAR-089** (DR-0101) When a sidebar folder row (for workspace admins)
+  or page row (for signed-in writers of a non-trashed page) begins with an
+  emoji grapheme in its title, the sidebar shall render that leading emoji as a
+  non-nested sibling native `<button>` (`>= 24×24` CSS pixel pointer target per
+  `FR-SIDEBAR-065`) whose click opens the emoji drawer anchored to that button
+  without navigating, selecting, or entering inline rename; viewers, guests,
+  non-admins on folders, and rows whose title has no leading emoji shall render
+  no emoji trigger button.
+- **FR-SIDEBAR-090** (DR-0101) Creating a new folder in the sidebar shall
+  pre-fill the inline input with `"📁 "` and place the caret at the end (with
+  no separate icon element) so typing appends immediately and Backspace removes
+  the emoji; renaming a folder shall edit its full `name` string (including any
+  leading emoji) in `InlineForm` with IME-safe `Enter` submission.
 
 ### Sync indicator
 
@@ -327,6 +341,12 @@ the server has not stored yet.
   popover in a narrow sidebar (`180px`) and verifies its left edge remains
   non-negative inside the viewport without clipping, and dismisses when blurred
   or clicked outside.
+- `FR-SIDEBAR-089`, `FR-SIDEBAR-090` — `Sidebar.test.ts`,
+  `Sidebar.browser.test.ts`, and `InlineForm.test.ts` verify clickable leading
+  emoji buttons on writable folder and page rows (non-nested DOM, `>= 24×24`
+  pointer target, stopPropagation without navigating/renaming), read-only and
+  no-emoji omission, `"📁 "` pre-fill with caret at end for new folders, full
+  folder name inline rename, and IME-safe Enter handling.
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

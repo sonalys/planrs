@@ -16,7 +16,7 @@
     x,
     y,
     showRemove = true,
-    ariaLabel = 'Choose an icon',
+    ariaLabel = 'Choose an emoji',
     onpick,
     onclose,
   }: Props = $props()
@@ -153,7 +153,7 @@
           bind:this={removeButton}
           onclick={() => onpick('')}
         >
-          Remove icon
+          Remove emoji
         </button>
       </div>
     {/if}

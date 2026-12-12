@@ -56,7 +56,6 @@ export {
   type CanvasLinkTarget,
   isCompatibleCanvasPropertyType,
   isPlainTextValue,
-  joinLinkedPageTitle,
   linkedStoredValue,
   objectRefStoredValue,
   pointsStoredValue,
@@ -66,7 +65,6 @@ export {
   remappedArrowEnds,
   reorderCanvasObjects,
   resolveCanvasObject,
-  splitLinkedPageTitle,
   withGroups,
 } from './canvasValues'
 

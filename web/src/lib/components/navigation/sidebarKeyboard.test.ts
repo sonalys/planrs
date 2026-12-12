@@ -12,8 +12,7 @@ function makeFolder(overrides: Partial<ResolvedFolder> = {}): ResolvedFolder {
   return {
     id: 'projects',
     blockId: 'projects',
-    name: 'Projects',
-    icon: '📁',
+    name: '📁 Projects',
     depth: 0,
     filter: { folder: 'projects' },
     pages: [

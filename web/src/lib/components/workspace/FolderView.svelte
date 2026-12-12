@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatTime } from '@/lib/utils/format'
+  import { splitTitleEmoji } from '@/lib/models/page/pageModel'
   import type { ResolvedFolder } from '@/lib/models/workspace/folders'
   import type { DocumentId } from '@/lib/models/ids'
 
@@ -8,11 +9,17 @@
     showNewPage: boolean
     creatingPage: boolean
     canCreatePage: boolean
+    canEditFolder?: boolean
     indexError: string
     treeError: string
     pageTitle: (id: DocumentId) => string
     onnewpage: () => void
     onopenfolder: (folder: ResolvedFolder) => void
+    onopenfoldericonpicker?: (
+      anchor: HTMLElement,
+      folderId: string,
+      fallbackOpener?: HTMLElement | null,
+    ) => void
     onopenpage: (id: DocumentId) => void
     onkeydown: (event: KeyboardEvent, index: number) => void
   }
@@ -22,22 +29,52 @@
     showNewPage,
     creatingPage,
     canCreatePage,
+    canEditFolder = false,
     indexError,
     treeError,
     pageTitle,
     onnewpage,
     onopenfolder,
+    onopenfoldericonpicker,
     onopenpage,
     onkeydown,
   }: Props = $props()
+
+  let headingEl = $state<HTMLHeadingElement | null>(null)
 </script>
 
 {#if folder}
+  {@const folderParts = splitTitleEmoji(folder.name)}
   <section class="folder-view">
     <header class="folder-view-header">
-      <span class="folder-view-icon" aria-hidden="true">{folder.icon}</span>
       <div class="folder-view-heading">
-        <h2>{folder.name}</h2>
+        <h2
+          class="folder-view-title"
+          bind:this={headingEl}
+          tabindex="-1"
+          aria-label={canEditFolder && folderParts.emoji && onopenfoldericonpicker
+            ? folder.name
+            : undefined}
+        >
+          {#if canEditFolder && folderParts.emoji && onopenfoldericonpicker}
+            <button
+              type="button"
+              class="folder-view-emoji"
+              aria-label={`Change emoji for ${folder.name}`}
+              title="Change folder emoji"
+              onclick={(event) =>
+                onopenfoldericonpicker(
+                  event.currentTarget as HTMLElement,
+                  folder.id,
+                  headingEl,
+                )}
+            >{folderParts.emoji}</button><span class="folder-view-name"
+              >{folderParts.separator}{folderParts.text}</span
+            >
+          {:else}
+            <span class="folder-view-name">{folder.name}</span>
+          {/if}
+        </h2>
         <p class="muted">
           {folder.pages.length}
           {folder.pages.length === 1 ? 'document' : 'documents'}
@@ -65,9 +102,6 @@
               class="folder-card"
               onclick={() => onopenfolder(child)}
             >
-              <span class="folder-card-icon" aria-hidden="true"
-                >{child.icon}</span
-              >
               <span class="folder-card-body">
                 <span class="folder-card-name">{child.name}</span>
                 <span class="folder-card-count">

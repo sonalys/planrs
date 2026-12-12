@@ -88,7 +88,6 @@ class RoutingState {
       items.push({
         id: `folder:${folder.id}`,
         label: folder.name,
-        icon: folder.icon,
         documents: coreLifecycle.getFolderDocuments(folder),
       })
     }

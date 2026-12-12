@@ -44,44 +44,48 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
   margin-bottom: 6px;
 }
 
 .page-title-sizer {
+  position: relative;
   display: inline-grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  max-width: calc(100% - 64px);
+  max-width: 100%;
 }
 
-.page-icon {
-  display: grid;
-  place-items: center;
-  width: 54px;
-  height: 54px;
+.page-title-emoji-trigger {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  width: 1.15em;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
+  color: transparent;
   font-size: 2.5rem;
   line-height: 1;
   cursor: pointer;
 }
 
-.page-icon:hover {
+.page-title-emoji-trigger:hover {
   background: var(--hover);
+  filter: none;
 }
 
-.page-icon:disabled,
-.page-icon:disabled:hover,
-.page-icon.static:hover {
-  background: transparent;
-  cursor: default;
+.page-title-emoji-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-.page-icon.static {
-  cursor: default;
+.page-title-emoji-trigger.inert-pointer {
+  pointer-events: none;
 }
 
 .page-title-mirror,
@@ -101,6 +105,12 @@
   white-space: pre;
   overflow: hidden;
   pointer-events: none;
+}
+
+/* FR-SECTION-155: keep a clickable input tail beside an emoji-only editable
+   title so pointer and touch writers can focus the input to type after it. */
+.page-title-sizer.emoji-only .page-title-mirror {
+  padding-right: 48px;
 }
 
 .page-title-input {
