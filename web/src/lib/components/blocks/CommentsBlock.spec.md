@@ -1,6 +1,6 @@
 # Comments Block Specification
 
-Status: implemented (2026-12-11)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -214,6 +214,13 @@ both online and offline under page-level ReBAC write enforcement (DR-0099).
   shaped-section errors, update live on target edits, hydrate unknown readable
   targets on demand (`DR-0011`), redact deleted or unreadable targets, and
   navigate cleanly on click without opening Page Properties for `title` links.
+- **FR-COMMENT-022** When a comment or reply is liked or disliked by the
+  current writer (active vote buttons) or displayed as a read-only like/dislike
+  indicator for viewers, its thumbs-up or thumbs-down icon shall render as a
+  strokeless filled version of the same thumbs-up/thumbs-down shape as the
+  inactive outline icon (preserving matching proportions, cuff-and-hand
+  separation, and `16px` framing without stroke lines) so toggling active state
+  never distorts or shifts the icon across light, dark, and forced-colors modes.
 
 ## Out of scope
 
@@ -261,11 +268,13 @@ both online and offline under page-level ReBAC write enforcement (DR-0099).
   action buttons, thread replies rendering and hiding with resolved parents,
   mutually exclusive thumbs-up/thumbs-down controls, 1-click portaled full
   `EmojiPicker` reaction pills, and viewer read-only rendering.
-- `FR-COMMENT-020`, `FR-COMMENT-021` —
+- `FR-COMMENT-020`, `FR-COMMENT-021`, `FR-COMMENT-022` —
   `web/src/lib/components/blocks/CommentsBlock.browser.test.ts` and
   `web/src/lib/components/blocks/CommentsBlock.test.ts` prove transparent
   background styling on comment `@` mentions, prominent `16px` reaction icons
-  and `>= 1rem` reaction emojis, two-step `Escape` dismissal (picker first,
+  and `>= 1rem` reaction emojis, strokeless filled vs outline thumbs-up and
+  thumbs-down icon parity across active buttons and read-only pills without
+  stroke bloat or layout shift, two-step `Escape` dismissal (picker first,
   then edit/reply form cancel with focus restoration) in real rich-text
   comments, `#` reference search-input focus/keyboard selection without
   premature form submission, and live `#` reference rendering and click

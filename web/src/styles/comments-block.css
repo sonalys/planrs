@@ -463,13 +463,6 @@
   flex: none;
 }
 
-.comments-like-btn.is-active svg path,
-.comments-like-pill svg path,
-.comments-dislike-btn.is-active svg path,
-.comments-dislike-pill svg path {
-  fill: currentColor;
-}
-
 /* FR-COMMENT-020: full-sized reaction emoji optically balanced with 16px icons. */
 .comments-reaction-emoji {
   display: inline-flex;
@@ -685,9 +678,12 @@
     outline-offset: 2px;
   }
 
-  .comments-resolved-badge,
-  .comments-reaction-btn.is-active {
+  .comments-resolved-badge {
     border-color: CanvasText;
+  }
+
+  .comments-reaction-btn.is-active {
+    border-color: Highlight;
   }
 
   .comments-card .rich-text-content .user-mention {
