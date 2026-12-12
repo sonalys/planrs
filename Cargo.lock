@@ -2985,6 +2985,7 @@ dependencies = [
  "gluesql",
  "juniper",
  "planrs-api",
+ "planrs-auth",
  "postcard",
  "serde",
  "serde_json",

@@ -1,5 +1,8 @@
 import { errorText } from '@/lib/api/wasm'
-import { forgetObjectRelationsCache } from '@/lib/api/workspaceQueue'
+import {
+  forgetInheritedRelationsCache,
+  forgetObjectRelationsCache,
+} from '@/lib/api/workspaceQueue'
 import {
   forgetPages,
   moveFolders,
@@ -153,7 +156,10 @@ export function shownFoldersAt(paths: readonly string[]): ShownFolder[] {
  * longer exist. Best-effort: a failed request never blocks the deletion.
  */
 async function cleanupRemovedFolderRelations(keys: FolderKey[]): Promise<void> {
-  for (const key of keys) forgetObjectRelationsCache('folder', key)
+  for (const key of keys) {
+    forgetObjectRelationsCache('folder', key)
+    forgetInheritedRelationsCache('folder', key)
+  }
   if (keys.length === 0 || !authState.isAdmin || !connectionState.networkOnline)
     return
   for (const key of keys) {
@@ -171,6 +177,7 @@ async function cleanupRemovedFolderRelations(keys: FolderKey[]): Promise<void> {
     }
     // objectRelations() re-caches the snapshot it just fetched.
     forgetObjectRelationsCache('folder', key)
+    forgetInheritedRelationsCache('folder', key)
   }
 }
 

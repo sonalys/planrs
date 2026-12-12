@@ -3,24 +3,28 @@ import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import { createDraft, sameRecord } from '@/lib/utils/draft.svelte'
 import {
   findFolderByFilterKey,
-  folderShareChain,
   type ResolvedFolder,
 } from '@/lib/models/workspace/folders'
 import {
   type DocumentId,
   type FolderKey,
   isGroupSubject,
+  isInheritSubject,
   tryFolderKey,
   tryUserId,
   type UserId,
 } from '@/lib/models/ids'
 import type { AccessRelation, InheritedAccess } from '@/lib/models/types'
 import { ADMIN_GROUP, MEMBER_GROUP, sortGroups } from '@/lib/models/workspace/users'
-import { accessState, applyAccessRelations } from '@/lib/app/core/access.svelte'
+import {
+  accessState,
+  applyAccessRelations,
+  cachedWriteAccess,
+} from '@/lib/app/core/access.svelte'
 import { authState, handleUnauthorized } from '@/lib/app/core/auth.svelte'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { requestConfirm } from '@/lib/app/core/dialogs.svelte'
-import { documentSummary, pageTitle } from '@/lib/app/core/documents.svelte'
+import { pageTitle } from '@/lib/app/core/documents.svelte'
 import { loadShareUsers, membersState } from './members.svelte'
 import { showNotice, showWarning } from '@/lib/app/core/notices.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
@@ -67,7 +71,9 @@ function isDocumentOwner(pageId: DocumentId): boolean {
 }
 
 export function canSharePage(pageId: DocumentId): boolean {
-  return authState.isAdmin || isDocumentOwner(pageId)
+  return (
+    isDocumentOwner(pageId) || (authState.isAdmin && cachedWriteAccess(pageId))
+  )
 }
 
 export function shareCurrentPage(): void {
@@ -119,67 +125,31 @@ export function folderDisplayName(key: string): string {
   )
 }
 
-/** Folder keys from the nearest parent up to the workspace root. */
-
 async function loadInheritedAccess(target: {
   kind: 'document' | 'folder'
   id: DocumentId | FolderKey
 }): Promise<InheritedAccess[]> {
-  let start = ''
-  let includeStart = true
-  if (target.kind === 'document') {
-    start =
-      (documentSummary(target.id as DocumentId)?.properties.folder as
-        | string
-        | undefined) ?? ''
-  } else {
-    const folder = target.id as string
-    const index = folder.lastIndexOf('/')
-    start = index < 0 ? '' : folder.slice(0, index)
-    includeStart = true
+  if (target.kind === 'folder' && !target.id.includes('/')) {
+    return []
   }
-  const chain = folderShareChain(start, includeStart)
-  if (chain.length === 0) return []
-  // One request for the whole ancestor chain. The server authorizes the
-  // admin capability once and reads the relations in a single query.
-  let relations: AccessRelation[] = []
-  try {
-    relations = await workspace.folderRelations(chain)
-  } catch {
-    relations = []
-  }
-  const byFolder = new Map<
-    string,
-    Extract<AccessRelation, { object_type: 'document' | 'folder' }>[]
-  >()
-  for (const relation of relations) {
-    if (relation.object_type !== 'folder') continue
-    const key = relation.object_id
-    const list = byFolder.get(key) ?? []
-    list.push(relation)
-    byFolder.set(key, list)
-  }
-  const inherited = new Map<string, InheritedAccess>()
-  chain.forEach((folder) => {
-    for (const relation of byFolder.get(folder) ?? []) {
-      if (relation.relation === 'owner') continue
-      const current = inherited.get(relation.subject_id)
-      const rank = (value: string) => (value === 'editor' ? 2 : 1)
-      if (current && rank(current.relation) >= rank(relation.relation)) {
-        continue
-      }
-      // Folder grants are combined; keep the strongest and nearest source.
-      // The dialog hides a row when the document has a direct grant for the
-      // same subject, because that grant overrides the inherited access.
-      inherited.set(relation.subject_id, {
-        subject_id: relation.subject_id,
-        relation: relation.relation,
-        folder,
-        folderLabel: folderDisplayName(folder),
-      })
-    }
-  })
-  return [...inherited.values()]
+  // FR-SHARE-011, DR-0103: one `inheritedRelations` query serves both admins
+  // and non-admin document owners with nearest-ancestor precedence and
+  // private-folder cut-offs resolved identically on server and offline WASM.
+  const relations = await workspace.inheritedRelations(target.kind, target.id)
+  return relations
+    .filter(
+      (
+        relation,
+      ): relation is Extract<AccessRelation, { object_type: 'document' | 'folder' }> =>
+        relation.object_type === 'folder' &&
+        (relation.relation === 'viewer' || relation.relation === 'editor'),
+    )
+    .map((relation) => ({
+      subject_id: relation.subject_id,
+      relation: relation.relation,
+      folder: relation.object_id as FolderKey,
+      folderLabel: folderDisplayName(relation.object_id),
+    }))
 }
 
 async function openShare(target: {
@@ -203,13 +173,13 @@ async function openShare(target: {
   if (connectionState.networkOnline) void loadShareUsers()
   if (!shareState.shareTarget || shareState.shareTarget.id !== target.id) return
   try {
-    const relations = await workspace.objectRelations(target.kind, target.id)
+    const [relations, inherited] = await Promise.all([
+      workspace.objectRelations(target.kind, target.id),
+      loadInheritedAccess(target),
+    ])
     if (!shareState.shareTarget || shareState.shareTarget.id !== target.id)
       return
     applyShareRelations(relations)
-    const inherited = await loadInheritedAccess(target)
-    if (!shareState.shareTarget || shareState.shareTarget.id !== target.id)
-      return
     shareState.shareInherited = inherited
     if (!connectionState.networkOnline) {
       // An empty cache is not the same as an empty share list, so say which
@@ -312,7 +282,9 @@ export async function saveShareChanges(): Promise<void> {
     const mutations: RelationMutation[] = []
     for (const subject of changes) {
       const subjectValue =
-        subject === '*' || isGroupSubject(subject) ? subject : tryUserId(subject)
+        subject === '*' || isInheritSubject(subject) || isGroupSubject(subject)
+          ? subject
+          : tryUserId(subject)
       if (!subjectValue) continue
       const relation = shareState.shareDraft.value[subject] ?? ''
       if (relation === '') {
@@ -322,7 +294,11 @@ export async function saveShareChanges(): Promise<void> {
           object_type: target.kind,
           object_id: target.id,
         })
-      } else if (relation === 'viewer' || relation === 'editor') {
+      } else if (
+        relation === 'viewer' ||
+        relation === 'editor' ||
+        relation === 'none'
+      ) {
         mutations.push({
           kind: 'set_relation',
           subject_id: subjectValue,

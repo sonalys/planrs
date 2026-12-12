@@ -457,3 +457,163 @@ fn replace_relations_handles_post_transfer_duplicates_and_validates_atomically()
         "{stored}"
     );
 }
+
+// FR-GRAPHQL-006, FR-GRAPHQL-007, FR-GRAPHQL-028, FR-REL-043
+#[test]
+fn local_graphql_supports_none_inherit_and_inherited_relations() {
+    let local = LocalGraphql::new();
+    let execute = |query: &str, variables: &str| local.execute(query, variables, None);
+    let root = "0190a000-0000-7000-8000-000000000001";
+    let projects = format!("{root}/0190a000-0000-7000-8000-000000000002");
+    let sub = format!("{projects}/0190a000-0000-7000-8000-000000000003");
+    let alice = "0190a000-0000-7000-8000-000000000101";
+    let bob = "0190a000-0000-7000-8000-000000000102";
+    let page = "0190a000-0000-7000-8000-000000000201";
+
+    // Reject invalid `inherit` relations and root-folder `inherit = none`.
+    let bad_inherit_rel = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"inherit\", objectType: \"document\", objectId: \"{page}\", relation: \"viewer\") }}"
+        ),
+        "",
+    );
+    assert!(
+        bad_inherit_rel.contains("Inheritance override only accepts 'none'"),
+        "{bad_inherit_rel}"
+    );
+    let root_inherit = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"inherit\", objectType: \"folder\", objectId: \"{root}\", relation: \"none\") }}"
+        ),
+        "",
+    );
+    assert!(
+        root_inherit.contains("workspace root folder"),
+        "{root_inherit}"
+    );
+
+    // Owner cannot be set to `none`.
+    assert!(
+        execute(
+            &format!(
+                "mutation {{ setRelation(subjectId: \"{alice}\", objectType: \"document\", objectId: \"{page}\", relation: \"owner\") }}"
+            ),
+            "",
+        )
+        .contains("\"setRelation\":true")
+    );
+    let demote_owner = execute(
+        &format!(
+            "mutation {{ setRelation(subjectId: \"{alice}\", objectType: \"document\", objectId: \"{page}\", relation: \"none\") }}"
+        ),
+        "",
+    );
+    assert!(
+        demote_owner.contains("Transfer ownership"),
+        "{demote_owner}"
+    );
+
+    // Public `*` accepts `none` as well as `viewer`, never `editor`.
+    assert!(
+        execute(
+            &format!(
+                "mutation {{ setRelation(subjectId: \"*\", objectType: \"document\", objectId: \"{page}\", relation: \"none\") }}"
+            ),
+            "",
+        )
+        .contains("\"setRelation\":true")
+    );
+    assert!(
+        execute(
+            &format!(
+                "mutation {{ setRelation(subjectId: \"*\", objectType: \"document\", objectId: \"{page}\", relation: \"editor\") }}"
+            ),
+            "",
+        )
+        .contains("Public link access is read-only")
+    );
+
+    // Upsert a page in `sub` and relations along `root -> projects -> sub`.
+    let upsert_doc = execute(
+        "mutation($doc: DocumentInput!) { upsertDocument(document: $doc) }",
+        &json!({
+            "doc": {
+                "id": page,
+                "createdAt": "2026-12-12T00:00:00Z",
+                "updatedAt": "2026-12-12T00:00:00Z",
+                "properties": json!({ "content_type": "page", "folder": sub }).to_string(),
+            }
+        })
+        .to_string(),
+    );
+    assert!(
+        upsert_doc.contains("\"upsertDocument\":true"),
+        "{upsert_doc}"
+    );
+
+    let replace = execute(
+        "mutation($relations: [RelationInput!]!) { replaceRelations(relations: $relations) }",
+        &json!({
+            "relations": [
+                { "subjectId": "group:admin", "objectType": "system", "objectId": "workspace", "relation": "admin" },
+                { "subjectId": alice, "objectType": "folder", "objectId": root, "relation": "editor" },
+                { "subjectId": bob, "objectType": "folder", "objectId": root, "relation": "viewer" },
+                { "subjectId": alice, "objectType": "folder", "objectId": projects, "relation": "viewer" },
+                { "subjectId": bob, "objectType": "folder", "objectId": projects, "relation": "none" },
+                { "subjectId": "*", "objectType": "folder", "objectId": sub, "relation": "viewer" },
+            ]
+        })
+        .to_string(),
+    );
+    assert!(replace.contains("\"replaceRelations\":true"), "{replace}");
+
+    let inherited: serde_json::Value = serde_json::from_str(&execute(
+        &format!(
+            "{{ inheritedRelations(objectType: \"document\", objectId: \"{page}\") {{ subjectId objectType objectId relation }} }}"
+        ),
+        "",
+    ))
+    .unwrap();
+    let rows = inherited["data"]["inheritedRelations"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{inherited}");
+    assert!(rows.iter().any(|row| {
+        row["subjectId"] == "group:admin" && row["objectId"] == root && row["relation"] == "editor"
+    }));
+    assert!(rows.iter().any(|row| {
+        row["subjectId"] == alice && row["objectId"] == projects && row["relation"] == "viewer"
+    }));
+    assert!(rows.iter().any(|row| {
+        row["subjectId"] == "*" && row["objectId"] == sub && row["relation"] == "viewer"
+    }));
+    assert!(!rows.iter().any(|row| row["subjectId"] == bob));
+
+    // Breaking inheritance on `projects` stops `group:admin` from reaching `sub` and `page`.
+    assert!(
+        execute(
+            &format!(
+                "mutation {{ setRelation(subjectId: \"inherit\", objectType: \"folder\", objectId: \"{projects}\", relation: \"none\") }}"
+            ),
+            "",
+        )
+        .contains("\"setRelation\":true")
+    );
+    let after_break: serde_json::Value = serde_json::from_str(&execute(
+        &format!(
+            "{{ inheritedRelations(objectType: \"folder\", objectId: \"{sub}\") {{ subjectId objectId relation }} }}"
+        ),
+        "",
+    ))
+    .unwrap();
+    let sub_rows = after_break["data"]["inheritedRelations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        sub_rows,
+        &vec![json!({
+            "subjectId": alice,
+            "objectId": projects,
+            "relation": "viewer"
+        })],
+        "{after_break}"
+    );
+}

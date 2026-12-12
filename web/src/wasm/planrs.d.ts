@@ -524,6 +524,14 @@ export function pagesById(): boolean;
 export function resolveAutomation(definition_json: string, page: string, handles_json: string): string;
 
 /**
+ * Stateless wrapper around [`planrs_auth::resolve_inherited_relations`] so
+ * offline share dialogs resolve inherited folder grants without seeding
+ * multi-user tuples into the single-principal `WorkspaceCore` access model
+ * (`FR-REL-017`, DR-0103).
+ */
+export function resolveInheritedRelations(chain_json: string, folder_relations_json: string, system_relations_json: string): string;
+
+/**
  * DR-0068 (b): what a tree reads as in the format, or why its JSON is
  * not read, as JSON: see [`crate::rich_text::conform`].
  */
@@ -655,6 +663,7 @@ export interface InitOutput {
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
     readonly pagesById: () => number;
     readonly resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly resolveInheritedRelations: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly richTextConform: (a: number, b: number) => [number, number];
     readonly richTextFromPmJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number) => [number, number, number];

@@ -140,7 +140,7 @@ async fn graphql_serves_documents_and_relations() {
             user.clone(),
             Json(GraphqlRequest {
                 query: format!(
-                    "mutation {{ setRelation(subjectId: \"{user_id}\", objectType: \"document\", objectId: \"{}\", relation: \"viewer\") }}",
+                    "mutation {{ setRelation(subjectId: \"{user_id}\", objectType: \"document\", objectId: \"{}\", relation: \"editor\") }}",
                     document.id
                 ),
                 variables: None,
@@ -165,7 +165,7 @@ async fn graphql_serves_documents_and_relations() {
         serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
     let relations = body["data"]["relations"].as_array().unwrap();
     assert!(relations.iter().any(|relation| {
-        relation["subjectId"] == user_id.to_string() && relation["relation"] == "viewer"
+        relation["subjectId"] == user_id.to_string() && relation["relation"] == "editor"
     }));
 
     let response = execute_graphql(
@@ -1857,4 +1857,558 @@ async fn graphql_memoizes_effective_relations_per_request_and_invalidates_on_mut
         "invalidated memo should reflect newly created owner grant"
     );
     assert_eq!(server.access.subject_reads() - before_memo, 2);
+}
+
+// FR-ACCESS-017, FR-ACCESS-018, FR-ACCESS-019, FR-GRAPHQL-002, FR-GRAPHQL-006,
+// FR-GRAPHQL-007, FR-GRAPHQL-027, FR-GRAPHQL-028, FR-GRAPHQL-052, FR-GRAPHQL-053
+#[tokio::test]
+async fn private_documents_revocation_and_inherited_relations_enforce_dr0103() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+
+    let owner_id = UserId::new();
+    let member_id = UserId::new();
+    let admin_id = UserId::new();
+    let owner = member_principal(owner_id);
+    let member = member_principal(member_id);
+    let admin = admin_principal(admin_id);
+    let anonymous = AccessPrincipal::public();
+
+    // Seed workspace grants matching a normal workspace: members view root,
+    // owner can edit PROJECTS_FOLDER, and public links can view PROJECTS_FOLDER.
+    for (subject, folder, rel) in [
+        (SubjectId::user(owner_id), WORKSPACE_FOLDER, "viewer"),
+        (SubjectId::user(member_id), WORKSPACE_FOLDER, "viewer"),
+        (SubjectId::user(owner_id), PROJECTS_FOLDER, "editor"),
+        (SubjectId::public(), PROJECTS_FOLDER, "viewer"),
+    ] {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&subject, "folder", folder, rel)
+            .await
+            .unwrap();
+    }
+
+    let doc = create_document_service(
+        &state,
+        &owner,
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "Secret plan"
+        }),
+    )
+    .await
+    .unwrap();
+
+    let owner_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &owner,
+    };
+    let member_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &member,
+    };
+    let admin_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    let anon_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &anonymous,
+    };
+
+    // Before making the document private, member, admin, and anonymous can read it.
+    assert!(member_backend.document(doc.id).await.unwrap().is_some());
+    assert!(admin_backend.document(doc.id).await.unwrap().is_some());
+    assert!(anon_backend.document(doc.id).await.unwrap().is_some());
+
+    // FR-GRAPHQL-027, FR-GRAPHQL-028: non-admin document owner can query
+    // `inheritedRelations` (including reachable `group:admin`), while
+    // `folderRelations` stays admin-only.
+    let owner_caller = Some(Extension(AuthenticatedUser {
+        user_id: owner_id,
+        username: "owner".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+    let member_caller = Some(Extension(AuthenticatedUser {
+        user_id: member_id,
+        username: "member".to_string(),
+        groups: vec!["member".to_string()],
+    }));
+    let admin_caller = Some(Extension(AuthenticatedUser {
+        user_id: admin_id,
+        username: "admin".to_string(),
+        groups: vec!["admin".to_string()],
+    }));
+
+    let inherited_res = graphql_call(
+        &state,
+        owner_caller.clone(),
+        format!(
+            "{{ inheritedRelations(objectType: \"document\", objectId: \"{}\") {{ subjectId objectType objectId relation }} }}",
+            doc.id
+        ),
+    )
+    .await;
+    assert_eq!(inherited_res["errors"], json!([]));
+    let inherited = inherited_res["data"]["inheritedRelations"]
+        .as_array()
+        .unwrap();
+    assert!(inherited.iter().any(|row| {
+        row["subjectId"] == json!(member_id.to_string())
+            && row["objectId"] == json!(WORKSPACE_FOLDER)
+            && row["relation"] == json!("viewer")
+    }));
+    assert!(inherited.iter().any(|row| {
+        row["subjectId"] == json!("group:admin")
+            && row["objectId"] == json!(WORKSPACE_FOLDER)
+            && row["relation"] == json!("editor")
+    }));
+    assert!(inherited.iter().any(|row| {
+        row["subjectId"] == json!("*")
+            && row["objectId"] == json!(PROJECTS_FOLDER)
+            && row["relation"] == json!("viewer")
+    }));
+
+    // Non-admin owner still cannot call `folderRelations`.
+    let denied_folders = graphql_call(
+        &state,
+        owner_caller.clone(),
+        format!("{{ folderRelations(keys: [\"{WORKSPACE_FOLDER}\"]) {{ subjectId relation }} }}"),
+    )
+    .await;
+    assert_eq!(
+        denied_folders["errors"][0]["extensions"]["code"],
+        json!("FORBIDDEN")
+    );
+    // Non-owner member cannot call `inheritedRelations`.
+    let denied_inherited = graphql_call(
+        &state,
+        member_caller.clone(),
+        format!(
+            "{{ inheritedRelations(objectType: \"document\", objectId: \"{}\") {{ subjectId }} }}",
+            doc.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        denied_inherited["errors"][0]["extensions"]["code"],
+        json!("FORBIDDEN")
+    );
+
+    // Validation: `inherit` rejects non-`none` and `WORKSPACE_FOLDER` rejects `inherit = none`.
+    assert!(matches!(
+        owner_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::inherit(),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(doc.id),
+                relation: "viewer".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    assert!(matches!(
+        admin_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::inherit(),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(WORKSPACE_FOLDER),
+                relation: "none".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    // Owner cannot be revoked with `none`.
+    assert!(matches!(
+        owner_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(owner_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(doc.id),
+                relation: "none".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    // Public `*` rejects `editor` and accepts `none`.
+    assert!(matches!(
+        owner_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::public(),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(doc.id),
+                relation: "editor".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+
+    // FR-ACCESS-017, FR-ACCESS-019, FR-GRAPHQL-002: owner makes document
+    // private (`inherit = none`), hiding it from members, public, and admins.
+    owner_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(doc.id),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+
+    assert!(owner_backend.document(doc.id).await.unwrap().is_some());
+    assert!(member_backend.document(doc.id).await.unwrap().is_none());
+    assert!(admin_backend.document(doc.id).await.unwrap().is_none());
+    assert!(anon_backend.document(doc.id).await.unwrap().is_none());
+
+    let list_query = || DocumentsQuery {
+        filter: DocumentFilter(BTreeMap::new()),
+        before: None,
+        limit: Some(50),
+        trashed: false,
+    };
+    assert!(
+        !admin_backend
+            .documents(list_query())
+            .await
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.id == doc.id)
+    );
+    assert!(
+        !member_backend
+            .documents(list_query())
+            .await
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.id == doc.id)
+    );
+
+    // Excluded admin cannot inspect or mutate sharing on the private document.
+    assert!(matches!(
+        admin_backend
+            .object_relations("document", &doc.id.to_string())
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        admin_backend
+            .inherited_relations("document", &doc.id.to_string())
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        admin_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(admin_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(doc.id),
+                relation: "editor".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    // FR-ACCESS-019: `relations()` includes `inherit = none` for the owner
+    // (direct positive grant) and NEVER discloses `doc.id` to unauthorized users.
+    let owner_rels = owner_backend.relations().await.unwrap();
+    assert!(owner_rels.iter().any(|rel| {
+        rel.subject_id == SubjectId::inherit()
+            && rel.object_id.as_str() == doc.id.to_string()
+            && rel.relation == "none"
+    }));
+    for unauthorized in [&member_backend, &admin_backend, &anon_backend] {
+        let rels = unauthorized.relations().await.unwrap();
+        assert!(
+            rels.iter()
+                .all(|rel| rel.object_id.as_str() != doc.id.to_string()),
+            "private document id must not leak in unauthorized relation snapshots"
+        );
+    }
+
+    // Cloning a private document mirrors `inherit = none` so the clone stays private.
+    let cloned = crate::services::documents::clone_document_service(
+        &state,
+        &owner,
+        doc.id,
+        json!({ "folder": PROJECTS_FOLDER, "title": "Secret clone" }),
+    )
+    .await
+    .unwrap();
+    assert!(owner_backend.document(cloned.id).await.unwrap().is_some());
+    assert!(admin_backend.document(cloned.id).await.unwrap().is_none());
+    assert!(member_backend.document(cloned.id).await.unwrap().is_none());
+
+    // FR-ACCESS-018, FR-GRAPHQL-052, FR-GRAPHQL-053: restore inheritance and
+    // apply per-subject revokes/downgrades in one `applyRelationChanges` batch.
+    let batch_res = graphql_call(
+        &state,
+        owner_caller.clone(),
+        format!(
+            "mutation {{ applyRelationChanges(changes: [\
+                {{subjectId: \"inherit\", objectType: \"document\", objectId: \"{}\", relation: null}},\
+                {{subjectId: \"{member_id}\", objectType: \"document\", objectId: \"{}\", relation: \"none\"}},\
+                {{subjectId: \"{admin_id}\", objectType: \"document\", objectId: \"{}\", relation: \"viewer\"}},\
+                {{subjectId: \"*\", objectType: \"document\", objectId: \"{}\", relation: \"none\"}}\
+            ]) }}",
+            doc.id, doc.id, doc.id, doc.id
+        ),
+    )
+    .await;
+    assert_eq!(batch_res["errors"], json!([]));
+    assert_eq!(batch_res["data"]["applyRelationChanges"], json!(true));
+
+    assert!(member_backend.document(doc.id).await.unwrap().is_none());
+    assert!(anon_backend.document(doc.id).await.unwrap().is_none());
+    // Admin downgraded to `viewer` can read the document, cannot write, and
+    // cannot manage its relations (`FR-GRAPHQL-002`).
+    assert_eq!(
+        document_access(&state, &admin, &doc).await.unwrap(),
+        AccessLevel::Read
+    );
+    assert!(matches!(
+        admin_backend
+            .object_relations("document", &doc.id.to_string())
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    // Subfolder `inherit = none` stops inheritance from `WORKSPACE_FOLDER`
+    // (including for admins and `can_create_in_folder`), and `inheritedRelations`
+    // on a child subfolder reflects the cut.
+    let sub_doc = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PROJECTS_ARCHIVE_FOLDER,
+            "title": "Archived"
+        }))
+        .await
+        .unwrap();
+    admin_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(PROJECTS_FOLDER),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(member_backend.document(sub_doc.id).await.unwrap().is_none());
+    assert!(admin_backend.document(sub_doc.id).await.unwrap().is_none());
+    let archive_inherited = graphql_call(
+        &state,
+        admin_caller.clone(),
+        format!(
+            "{{ inheritedRelations(objectType: \"folder\", objectId: \"{PROJECTS_ARCHIVE_FOLDER}\") {{ subjectId objectId relation }} }}"
+        ),
+    )
+    .await;
+    assert_eq!(archive_inherited["errors"], json!([]));
+    let archive_rows = archive_inherited["data"]["inheritedRelations"]
+        .as_array()
+        .unwrap();
+    // Only `PROJECTS_FOLDER` grants survive (`owner` editor and `*` viewer);
+    // `WORKSPACE_FOLDER` grants (`member`, `group:admin`) were cut off.
+    assert!(
+        archive_rows
+            .iter()
+            .all(|row| row["objectId"] == json!(PROJECTS_FOLDER))
+    );
+    assert!(
+        archive_rows
+            .iter()
+            .all(|row| row["subjectId"] != json!("group:admin"))
+    );
+
+    // `WORKSPACE_FOLDER` itself has no parent folder, so `inheritedRelations` is empty.
+    let root_inherited = graphql_call(
+        &state,
+        admin_caller,
+        format!(
+            "{{ inheritedRelations(objectType: \"folder\", objectId: \"{WORKSPACE_FOLDER}\") {{ subjectId }} }}"
+        ),
+    )
+    .await;
+    assert_eq!(root_inherited["errors"], json!([]));
+    assert_eq!(root_inherited["data"]["inheritedRelations"], json!([]));
+
+    // FR-GRAPHQL-007 & UUID canonicalization: uppercase WORKSPACE_FOLDER is
+    // still rejected for `inherit = none`, and uppercase document UUIDs store
+    // canonical lowercase rows that enforce `inherit = none` and owner guards.
+    assert!(matches!(
+        admin_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::inherit(),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(&WORKSPACE_FOLDER.to_uppercase()),
+                relation: "none".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    // Grant owner write access on WORKSPACE_FOLDER so owner can create/clone there.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(owner_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    let upper_doc = create_document_service(
+        &state,
+        &owner,
+        json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Uppercase UUID check"
+        }),
+    )
+    .await
+    .unwrap();
+    let upper_id = upper_doc.id.to_string().to_uppercase();
+    assert!(matches!(
+        owner_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(owner_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::folder(&upper_id),
+                relation: "none".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    owner_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::folder(&upper_id),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        admin_backend
+            .document(upper_doc.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        member_backend
+            .document(upper_doc.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // FR-ACCESS-017: creating or moving a page into a private (`inherit = none`)
+    // subfolder is denied for an admin without a direct folder grant, and blobs
+    // referencing a private page are hidden from unauthorized readers.
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &admin,
+            json!({
+                "content_type": "page",
+                "folder": PROJECTS_ARCHIVE_FOLDER,
+                "title": "Blocked create"
+            }),
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    let movable = create_document_service(
+        &state,
+        &admin,
+        json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Movable"
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        update_document_properties_service(
+            &state,
+            &admin,
+            movable.id,
+            json!({ "folder": PROJECTS_ARCHIVE_FOLDER }),
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    let blob_ref = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "blob",
+            "referrers": [upper_doc.id.to_string()],
+            "state": "stored",
+            "path": "blobs/test.png"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &owner, &blob_ref).await.unwrap(),
+        AccessLevel::Read
+    );
+    assert_eq!(
+        document_access(&state, &admin, &blob_ref).await.unwrap(),
+        AccessLevel::None
+    );
+
+    // Batch clone & replay (`apply_document_batch_service`) mirrors `inherit = none`
+    // atomically and preserves privacy on replay (`FR-ACCESS-017`, `FR-SYNC-014`).
+    let batch_clone_id = DocumentId::new();
+    let make_batch_ops = || {
+        vec![crate::services::documents::DocumentBatchOperation {
+            id: batch_clone_id,
+            source_id: Some(upper_doc.id),
+            properties: json!({ "folder": WORKSPACE_FOLDER, "title": "Batch private clone" }),
+            update: None,
+        }]
+    };
+    let batched =
+        crate::services::documents::apply_document_batch_service(&state, &owner, make_batch_ops())
+            .await
+            .unwrap();
+    assert_eq!(batched[0].id, batch_clone_id);
+    assert!(
+        owner_backend
+            .document(batch_clone_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        admin_backend
+            .document(batch_clone_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Idempotent replay succeeds for the owner and keeps the clone private.
+    let replayed =
+        crate::services::documents::apply_document_batch_service(&state, &owner, make_batch_ops())
+            .await
+            .unwrap();
+    assert_eq!(replayed[0].id, batch_clone_id);
+    assert!(
+        admin_backend
+            .document(batch_clone_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

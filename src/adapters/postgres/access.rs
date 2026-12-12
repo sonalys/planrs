@@ -2,8 +2,8 @@
 
 use super::{PostgresRepository, column, rows::access_relation_from_row};
 use crate::ports::repository::{
-    AccessRelation, AccessRepository, DeleteRelationOutcome, RepositoryError, RepositoryResult,
-    SubjectId, UserId,
+    AccessRelation, AccessRepository, DeleteRelationOutcome, DocumentId, RepositoryError,
+    RepositoryResult, SubjectId, UserId,
 };
 
 #[async_trait::async_trait]
@@ -103,6 +103,63 @@ impl AccessRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_inheritance_breaks(
+        &self,
+        document_ids: &[DocumentId],
+        folder_keys: &[String],
+    ) -> RepositoryResult<Vec<AccessRelation>> {
+        if document_ids.is_empty() && folder_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let doc_strings: Vec<String> = document_ids.iter().map(ToString::to_string).collect();
+        let relations = sqlx::query(
+            "SELECT subject_id, object_type, object_id, relation \
+             FROM access_relations \
+             WHERE subject_id = $1 \
+               AND relation = 'none' \
+               AND ( \
+                   (object_type = 'document' AND object_id = ANY($2)) \
+                   OR (object_type = 'folder' AND object_id = ANY($3)) \
+               ) \
+             ORDER BY object_type, object_id",
+        )
+        .bind(SubjectId::INHERIT)
+        .bind(&doc_strings)
+        .bind(folder_keys)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list inheritance breaks",
+        ))?
+        .into_iter()
+        .map(|row| access_relation_from_row(&row))
+        .collect::<RepositoryResult<Vec<_>>>()?;
+        Ok(relations)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_folder_inheritance_breaks(&self) -> RepositoryResult<Vec<AccessRelation>> {
+        let relations = sqlx::query(
+            "SELECT subject_id, object_type, object_id, relation \
+             FROM access_relations \
+             WHERE subject_id = $1 \
+               AND object_type = 'folder' \
+               AND relation = 'none' \
+             ORDER BY object_id",
+        )
+        .bind(SubjectId::INHERIT)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list folder inheritance breaks",
+        ))?
+        .into_iter()
+        .map(|row| access_relation_from_row(&row))
+        .collect::<RepositoryResult<Vec<_>>>()?;
+        Ok(relations)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_relation(
         &self,
         subject_id: &SubjectId,
@@ -164,6 +221,7 @@ impl AccessRepository for PostgresRepository {
              WHERE object_type = 'folder' \
                AND (object_id = $1 OR object_id LIKE $1 || '/%') \
                AND subject_id <> '*' \
+               AND subject_id <> 'inherit' \
                AND subject_id NOT LIKE 'group:%' \
                AND relation IN ('viewer', 'editor') \
              ORDER BY subject_id ASC",

@@ -5,8 +5,8 @@ use crate::{
     auth::{AccessControl, AccessLevel, AccessRelation, DocumentMeta},
     controller::{
         access::{
-            AccessPrincipal, document_access_context, document_access_contexts_with_relations,
-            effective_access, effective_relations,
+            AccessPrincipal, append_inheritance_breaks_for_metas, document_access_context,
+            document_access_contexts_with_relations, effective_access, effective_relations,
         },
         error::HandlerError,
         events::{
@@ -378,15 +378,26 @@ pub(in crate::controller) fn evaluate_access_relations(
 }
 
 /// Applies a fresh relation snapshot to every open subscription on this
-/// connection. The metadata captured at subscribe time makes this an in-memory
-/// decision, so a grant/revoke costs no database queries per socket.
+/// connection. Loads `inherit = none` policy rows for currently subscribed
+/// documents/ancestors into the server-side evaluation copy (without adding
+/// them to the client-bound `AccessChanged` payload, `FR-ACCESS-019`) so
+/// revoking a direct grant on a private document immediately tears down its
+/// subscription.
 pub(super) async fn apply_access_relations(
+    state: &AppState,
     socket: &mut WebSocket,
     principal: &AccessPrincipal,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     relations: Vec<AccessRelation>,
-) -> Result<(), String> {
-    let revoked = evaluate_access_relations(principal, subscriptions, &relations);
+) -> Result<(), HandlerError> {
+    let revoked = if subscriptions.is_empty() {
+        Vec::new()
+    } else {
+        let metas = freshest_subscription_metas(subscriptions);
+        let mut eval_relations = relations.clone();
+        append_inheritance_breaks_for_metas(state, &metas, &mut eval_relations).await?;
+        evaluate_access_relations(principal, subscriptions, &eval_relations)
+    };
     let mut writer = FrameWriter::new();
     for key in revoked {
         if let Some(subscription) = subscriptions.remove(&key) {
@@ -398,7 +409,8 @@ pub(super) async fn apply_access_relations(
         }
     }
     writer.message(&WsServerMessage::AccessChanged { relations })?;
-    send_frame(socket, writer.finish()).await
+    send_frame(socket, writer.finish()).await?;
+    Ok(())
 }
 
 /// Re-evaluates the subscriptions for one document after its folder, parent,

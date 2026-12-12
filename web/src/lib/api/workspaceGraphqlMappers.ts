@@ -29,7 +29,11 @@ import {
   type DocumentFilter,
   type WorkspaceSocket,
 } from './workspaceCache'
-import { cacheObjectRelations, type RelationMutation } from './workspaceQueue'
+import {
+  cacheInheritedRelations,
+  cacheObjectRelations,
+  type RelationMutation,
+} from './workspaceQueue'
 
 /**
  * GraphQL DTO parsers and the remote `/api/graphql` implementation of
@@ -420,6 +424,25 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
         relations.filter((relation) => relation.object_id === key),
       )
     }
+    return relations
+  }
+
+  async inheritedRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    const data = await graphqlRequest<{
+      inheritedRelations: GraphqlRelation[]
+    }>(
+      `query InheritedRelations($objectType: String!, $objectId: String!) {
+        inheritedRelations(objectType: $objectType, objectId: $objectId) {
+          subjectId objectType objectId relation
+        }
+      }`,
+      { objectType, objectId },
+    )
+    const relations = data.inheritedRelations.map(fromGraphqlRelation)
+    cacheInheritedRelations(objectType, objectId, relations)
     return relations
   }
 

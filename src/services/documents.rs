@@ -27,22 +27,10 @@ use crate::{
         events::{publish_document_access_change, publish_subject_relations},
         router::AppState,
     },
-    ports::repository::{
-        DocumentBatchEntry, DocumentBatchError, DocumentId, DocumentSummary, RepositoryError,
-    },
+    ports::repository::{DocumentBatchEntry, DocumentBatchError, DocumentId, DocumentSummary},
 };
 use serde_json::Value;
 use std::collections::HashSet;
-
-/// `service_backend` for writing a document under a caller-chosen id. An id
-/// taken since it was checked is someone else's document or a concurrent
-/// request: do not say more than "no".
-fn document_write_error(error: RepositoryError) -> ServiceError {
-    match error {
-        RepositoryError::DocumentIdTaken(_) => ServiceError::Forbidden,
-        error => service_backend(error),
-    }
-}
 
 /// Publishes `DocumentChanged` access events for every document in `affected`
 /// and every blob document that references any of them (`FR-ACCESS-006`).
@@ -212,9 +200,9 @@ pub(crate) async fn clone_document_with_id_service(
     properties: Value,
     requested_id: Option<DocumentId>,
 ) -> Result<DocumentSummary, ServiceError> {
-    if principal.subject_id.user_id().is_none() {
+    let Some(actor_id) = principal.subject_id.user_id() else {
         return Err(ServiceError::Forbidden);
-    }
+    };
     if let Some(id) = requested_id {
         validate_requested_document_id(id)?;
         let existing = state
@@ -254,16 +242,10 @@ pub(crate) async fn clone_document_with_id_service(
     let merged = clone_properties(&source.properties, &properties);
     validate_document_placement(state, principal, &merged).await?;
     let properties = normalize_folder_property(properties);
-    let clone = state
-        .dependencies
-        .document_repository
-        .clone_document_with_id(source_id, requested_id.unwrap_or_default(), &properties)
-        .await
-        .map_err(document_write_error)?
-        .ok_or(ServiceError::NotFound)?;
-    // Mirror direct grants so the clone is accessible to exactly the people
-    // who could already access the source. Folder-derived grants still apply
-    // to the clone from its placement, as for any new document.
+    // Mirror direct grants (including `inherit = none` and per-subject `none`
+    // overrides) atomically with the clone row so a private clone is never
+    // exposed to folder readers between inserts or on partial failure
+    // (`FR-ACCESS-017`, `FR-ACCESS-018`, `FR-ACCESS-019`).
     let relations = state
         .dependencies
         .access_repository
@@ -272,22 +254,43 @@ pub(crate) async fn clone_document_with_id_service(
         .map_err(service_backend)?;
     let mut notified = HashSet::new();
     let mut affected_subjects = Vec::new();
+    let mut mirrored = Vec::with_capacity(relations.len());
     for relation in relations {
-        state
-            .dependencies
-            .access_repository
-            .set_relation(
-                &relation.subject_id,
-                "document",
-                &clone.id.to_string(),
-                &relation.relation,
-            )
-            .await
-            .map_err(service_backend)?;
-        if notified.insert(relation.subject_id.clone()) {
-            affected_subjects.push(relation.subject_id);
+        // `inherit = none` on a brand-new clone is already included in the
+        // snapshots of subjects with direct positive grants on the clone; no
+        // other session has access or a subscription to the new id.
+        if !relation.subject_id.is_inherit() && notified.insert(relation.subject_id.clone()) {
+            affected_subjects.push(relation.subject_id.clone());
         }
+        mirrored.push((relation.subject_id, relation.relation));
     }
+    let entry = DocumentBatchEntry {
+        id: requested_id.unwrap_or_default(),
+        source: Some(source_id),
+        properties,
+        update: None,
+        relations: mirrored,
+    };
+    let clone = state
+        .dependencies
+        .document_batch_writer
+        .apply_document_batch(actor_id, std::slice::from_ref(&entry))
+        .await
+        .map_err(|error| match error {
+            DocumentBatchError::IdTaken(_) => ServiceError::Forbidden,
+            DocumentBatchError::SourceMissing(_) => ServiceError::NotFound,
+            DocumentBatchError::Storage(error) => service_backend(error),
+            error @ DocumentBatchError::InvalidUpdate { .. } => {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to clone document"
+                );
+                ServiceError::Backend
+            }
+        })?
+        .into_iter()
+        .next()
+        .ok_or(ServiceError::Backend)?;
     if !affected_subjects.is_empty() {
         principal.invalidate_relations();
     }

@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import ShareOptions from '@/lib/components/auth/ShareOptions.svelte'
-import { userId } from '@/lib/models/ids'
+import { folderKey, userId } from '@/lib/models/ids'
 
 const alice = userId('0190a000-0000-7000-8000-000000000301')
 const bob = userId('0190a000-0000-7000-8000-000000000302')
@@ -63,12 +63,12 @@ export const ShowsAccessOptions: Story = {
       within(bobSelect)
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
-    ).toEqual(['Remove access', 'Can view', 'Can edit'])
+    ).toEqual(['Remove access', 'Can view', 'Can edit', 'No access'])
     await expect(
       within(memberSelect)
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
-    ).toEqual(['No group access', 'Can view', 'Can edit'])
+    ).toEqual(['Remove access', 'Can view', 'Can edit', 'No access'])
     await expect(adminSelect).toHaveValue('editor')
   },
 }
@@ -120,5 +120,36 @@ export const SearchesPeopleToAdd: Story = {
     )
     await userEvent.click(await canvas.findByRole('option', { name: /bob/ }))
     await expect(args.onUserChange).toHaveBeenCalledWith(bob, 'editor')
+  },
+}
+
+export const OverridesInheritedPublicAndRevokesAccess: Story = {
+  args: {
+    publicRelation: 'none',
+    inheritedPublic: {
+      subject_id: '*',
+      relation: 'viewer',
+      folder: folderKey('0190a000-0000-7000-8000-000000000001'),
+      folderLabel: 'Workspace',
+    },
+    relations: { [bob]: 'none' },
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const publicSelect = canvas.getByRole('combobox', {
+      name: 'General access',
+    })
+    await expect(
+      within(publicSelect)
+        .getAllByRole('option')
+        .map((option) => option.textContent?.trim()),
+    ).toEqual(['Inherited (Can view)', 'Restricted'])
+    await expect(publicSelect).toHaveValue('none')
+    await expect(
+      canvas.getByRole('combobox', { name: 'Access for bob' }),
+    ).toHaveValue('none')
+
+    await userEvent.selectOptions(publicSelect, '')
+    await expect(args.onPublicChange).toHaveBeenCalledWith('')
   },
 }

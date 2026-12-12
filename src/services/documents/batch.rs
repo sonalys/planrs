@@ -5,9 +5,9 @@ use super::placement::{
     validate_document_placement_among, validate_requested_document_id,
 };
 use crate::{
-    auth::{BLOB_CONTENT_TYPE, MAX_ANCESTORS, blob_referrers},
+    auth::{BLOB_CONTENT_TYPE, DocumentMeta, MAX_ANCESTORS, blob_referrers},
     controller::{
-        access::{AccessPrincipal, effective_relations},
+        access::{AccessPrincipal, append_inheritance_breaks_for_metas, effective_relations},
         error::{ServiceError, service_backend},
         events::publish_subject_relations,
         router::AppState,
@@ -53,22 +53,30 @@ async fn replayed_document_batch(
     let has_clones = operations
         .iter()
         .any(|operation| operation.source_id.is_some());
-    let (relations, summaries) = tokio::try_join!(effective_relations(state, principal), async {
-        if has_clones {
-            state
-                .dependencies
-                .document_repository
-                .get_document_summaries_with_ancestors(&ids, MAX_ANCESTORS)
-                .await
-        } else {
-            state
-                .dependencies
-                .document_repository
-                .get_document_summaries(&ids)
-                .await
-        }
-    })
-    .map_err(service_backend)?;
+    let (mut relations, summaries) =
+        tokio::try_join!(effective_relations(state, principal), async {
+            if has_clones {
+                state
+                    .dependencies
+                    .document_repository
+                    .get_document_summaries_with_ancestors(&ids, MAX_ANCESTORS)
+                    .await
+            } else {
+                state
+                    .dependencies
+                    .document_repository
+                    .get_document_summaries(&ids)
+                    .await
+            }
+        })
+        .map_err(service_backend)?;
+    let metas: Vec<DocumentMeta> = summaries
+        .iter()
+        .map(|summary| DocumentMeta::from_properties(summary.id, &summary.properties))
+        .collect();
+    append_inheritance_breaks_for_metas(state, &metas, &mut relations)
+        .await
+        .map_err(service_backend)?;
     let owned_docs: HashSet<DocumentId> = relations
         .iter()
         .filter(|relation| {
@@ -191,7 +199,7 @@ pub(crate) async fn apply_document_batch_service(
     }
     // `MAX_ANCESTORS + 1` covers both a clone source's own ancestor chain and
     // its inherited parent's full `MAX_ANCESTORS` chain in one recursive query.
-    let (effective, summaries, direct_rows) = tokio::try_join!(
+    let (mut effective, summaries, direct_rows) = tokio::try_join!(
         effective_relations(state, principal),
         async {
             if external_ids.is_empty() {
@@ -217,6 +225,13 @@ pub(crate) async fn apply_document_batch_service(
         },
     )
     .map_err(service_backend)?;
+    let summary_metas: Vec<DocumentMeta> = summaries
+        .iter()
+        .map(|summary| DocumentMeta::from_properties(summary.id, &summary.properties))
+        .collect();
+    append_inheritance_breaks_for_metas(state, &summary_metas, &mut effective)
+        .await
+        .map_err(service_backend)?;
     let mut source_relations: HashMap<DocumentId, Vec<(SubjectId, String)>> = HashMap::new();
     for relation in direct_rows {
         if let Ok(document_id) = DocumentId::parse(relation.object_id.as_str()) {
@@ -365,7 +380,8 @@ pub(crate) async fn apply_document_batch_service(
     // failed: the caller would retry something that is already stored.
     let mut notified = HashSet::new();
     for (subject_id, _) in entries.iter().flat_map(|entry| &entry.relations) {
-        if notified.insert(subject_id.clone())
+        if !subject_id.is_inherit()
+            && notified.insert(subject_id.clone())
             && let Err(error) = publish_subject_relations(state, subject_id).await
         {
             tracing::error!(error = &error as &dyn std::error::Error, subject_id = %subject_id, "Failed to publish batch relations");

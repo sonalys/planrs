@@ -71,6 +71,19 @@ impl<K: Eq + Hash, T: Clone> Topics<K, T> {
             .is_some_and(|sender| sender.receiver_count() > 0)
     }
 
+    /// Keys with at least one active receiver matching `predicate`.
+    pub(super) fn active_keys(&self, predicate: impl Fn(&K) -> bool) -> Vec<K>
+    where
+        K: Clone,
+    {
+        self.lock()
+            .channels
+            .iter()
+            .filter(|(key, sender)| sender.receiver_count() > 0 && predicate(key))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// Delivers `value` to the current listeners of `key`, if there are any.
     pub(super) fn publish(&self, key: &K, value: T) {
         let mut inner = self.lock();

@@ -289,21 +289,31 @@ members or public links.
 
 ## Access control
 
-- **FR-ACCESS-001** Access shall be grant-only: relations grant `owner`,
-  `viewer`, `editor`, or `admin` capability and there is no deny relation.
-- **FR-ACCESS-002** A relation shall identify a typed subject, a relation, and a
-  `document`, `folder`, or `system` object; public grants use the `*` subject.
+- **FR-ACCESS-001** *(amended by DR-0103)* Relations shall carry `owner`,
+  `viewer`, `editor`, `admin`, or `none` (revoking inherited access for a
+  subject, or disabling parent inheritance when paired with the `inherit`
+  subject).
+- **FR-ACCESS-002** *(amended by DR-0103)* A relation shall identify a typed
+  subject (a user UUID, `group:<name>`, the public wildcard `*`, or the
+  inheritance policy subject `inherit`), a relation, and a `document`,
+  `folder`, or `system` object.
 - **FR-ACCESS-003** A document shall have at most one owner; ownership shall be
   transferred rather than removed, and an owner may manage sharing.
-- **FR-ACCESS-004** Folder grants shall inherit to descendant documents and
-  folders; a direct grant on an object shall take precedence over an inherited
-  grant even when the inherited grant is stronger, and among inherited grants
-  the strongest shall win.
-- **FR-ACCESS-005** Holding `admin` on the workspace system object, directly
-  or through the built-in `admin` group (`group:admin`), shall by that one
-  relation manage the workspace, write the whole workspace tree, and write the
-  workspace index; no folder or index grant shall be needed for it (DR-0039,
-  DR-0094).
+- **FR-ACCESS-004** *(amended by DR-0103)* Folder grants shall inherit to
+  descendant documents and subfolders; a direct relation (`viewer`, `editor`,
+  or `none`) on a document or subfolder shall take precedence over inherited
+  access for that subject even when the inherited grant is stronger, a direct
+  user relation shall override inherited group or folder access for that user
+  (and direct user `none` shall also block same-object group grants), while
+  same-object positive grants and unoverridden group grants shall combine with
+  the strongest winning.
+- **FR-ACCESS-005** *(amended by DR-0103)* Holding `admin` on the workspace
+  system object, directly or through the built-in `admin` group
+  (`group:admin`), shall by that one relation manage the workspace, write the
+  workspace index, and write the workspace tree except where a document or
+  subfolder breaks inheritance (`FR-ACCESS-017`) or explicitly overrides or
+  revokes `group:admin` or the administrator's user subject (`FR-ACCESS-018`)
+  (DR-0039, DR-0094, DR-0103).
 - **FR-ACCESS-006** Access changes shall take effect on live subscriptions;
   writes queued or attempted after a downgrade or revocation shall be rejected.
 - **FR-ACCESS-007** When a reference or linked table cell points at a target
@@ -344,6 +354,19 @@ members or public links.
   folders that are gone, it shall keep the relations it holds to anything
   else (the member's workspace admin relation), so a member's access is the
   same after a reload as before it.
+- **FR-ACCESS-017** A document or subfolder shall be able to disable parent
+  inheritance (`inherit = none`), excluding all ancestor folder and
+  parent-document grants (including workspace administrator folder inheritance
+  and future workspace members) so only the document's owner and explicit
+  direct grants apply (DR-0103).
+- **FR-ACCESS-018** A document or subfolder shall be able to revoke inherited
+  access for an individual user, workspace group, or public link (`none`)
+  without disabling inheritance for other subjects, while preserving access
+  granted through other non-revoked groups or direct user grants (DR-0103).
+- **FR-ACCESS-019** Disabling inheritance on a document (`inherit = none`)
+  shall not disclose that document's identifier in relation snapshots or live
+  broadcasts to principals who lack a direct grant on it, while immediately
+  revoking active subscriptions and refreshing accessible listings (DR-0103).
 
 ## Real-time collaboration
 
@@ -1196,7 +1219,7 @@ evidence is concentrated in these suites:
 | Documents, trash, properties | [`src/controller/tests.rs`](../../src/controller/tests.rs) (`src/controller/tests/documents.rs`, including `public_principals_never_list_or_read_trashed_documents` for `FR-TRASH-005`, parent-inherited listing tests for `FR-DOC-014`, and folder/property validation tests for `FR-WORKSPACE-007`), [`src/controller/blobs_tests.rs`](../../src/controller/blobs_tests.rs) (`FR-TRASH-005` trashed blob referrer denial), and [`src/adapters/memory/tests.rs`](../../src/adapters/memory/tests.rs) tests; guest activity user resolution (`FR-AUTH-019`) in [`members.svelte.test.ts`](../../web/src/lib/app/workspace/members.svelte.test.ts) |
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/workspace/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Checklist editing and clipboard | [`ChecklistBlock.test.ts`](../../web/src/lib/components/checklist/ChecklistBlock.test.ts), [`ChecklistBlock.clipboard.browser.test.ts`](../../web/src/lib/components/checklist/ChecklistBlock.clipboard.browser.test.ts) |
-| Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs) (including `FR-WORKSPACE-007` deep folder path bounds), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs), [`src/controller/tests/websocket_access.rs`](../../src/controller/tests/websocket_access.rs) (`FR-ACCESS-006` descendant revocation and read revalidation), [`src/controller/tests/graphql_relations.rs`](../../src/controller/tests/graphql_relations.rs) (`FR-WORKSPACE-005`, `FR-WORKSPACE-007`, `FR-GRAPHQL-005`) |
+| Access model (`FR-ACCESS-001`–`006`, `FR-ACCESS-017`–`019`) | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs) (including `FR-WORKSPACE-007` deep folder path bounds, `FR-ACCESS-017` inheritance breaks, and `FR-ACCESS-018` per-subject `none` overrides across users, groups, admins, and public links), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs), [`src/controller/tests/websocket_access.rs`](../../src/controller/tests/websocket_access.rs) (`FR-ACCESS-006`, `FR-ACCESS-019` descendant revocation, private-document live revocation without UUID leakage, and read revalidation), [`src/controller/tests/graphql_relations.rs`](../../src/controller/tests/graphql_relations.rs) (`FR-WORKSPACE-005`, `FR-WORKSPACE-007`, `FR-GRAPHQL-005`, `FR-GRAPHQL-007`, `FR-GRAPHQL-027`–`028`) |
 | Reference redaction and not available offline (`FR-ACCESS-007`, `FR-ACCESS-011`–`FR-ACCESS-015`) | `FR-ACCESS-011`: [`referenceMetadata.svelte.test.ts`](../../web/src/lib/app/core/referenceMetadata.svelte.test.ts) (a lookup answered from the device's copy records no denial, even when the connection is back by the time it answers; a server denial is recorded) and [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts) (a call says whether its answer came from the server). `FR-ACCESS-012`: [`referenceAccess.test.ts`](../../web/src/lib/models/page/referenceAccess.test.ts) (an unknown target offline is hidden as not available offline), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts) (a linked cell and a reference value unknown offline show "[Not available offline]" with its reason, no value, no link, and no redaction; back online the target is asked for, shown once confirmed, and redacted on a denial), [`tableData.svelte.test.ts`](../../web/src/lib/app/page/tableData.svelte.test.ts) (a table row unknown while offline is marked not available offline, not redacted, and opens no subscription), [`viewPreviews.test.ts`](../../web/src/lib/app/page/viewPreviews.test.ts) (in a view preview, a table cell unknown offline shows as not available offline), and [`RichTextEditor.test.ts`](../../web/src/lib/components/editor/RichTextEditor.test.ts); the placeholder text meets 4.5:1 contrast in both themes (`.reference-offline` in `web/src/styles/editor.css` and `.property-reference-offline` in `web/src/styles/checklist.css`). `FR-ACCESS-013`: [`offlinePlaceholder.test.ts`](../../web/src/lib/editor/offlinePlaceholder.test.ts) and [`RichTextEditor.test.ts`](../../web/src/lib/components/editor/RichTextEditor.test.ts) (copying a reference not available offline keeps the reference and leaves out the placeholder text, which is never written into the page), [`referenceLabels.svelte.test.ts`](../../web/src/lib/app/page/referenceLabels.svelte.test.ts) (a label holding a nested reference not available offline is never produced, so it cannot be stored). `FR-ACCESS-014`: [`referenceAccess.test.ts`](../../web/src/lib/models/page/referenceAccess.test.ts) (a target the server or the device's access model denies stays redacted offline), [`referenceLabels.svelte.test.ts`](../../web/src/lib/app/page/referenceLabels.svelte.test.ts) (a denied nested target is redacted inside a label). `FR-ACCESS-015`: [`networkRestored.svelte.test.ts`](../../web/src/lib/app/core/networkRestored.svelte.test.ts) (the connection coming back by any path, without an access rebuild, looks the targets up again). Checklist entries in [`ChecklistBlock.spec.md`](../../web/src/lib/components/checklist/ChecklistBlock.spec.md) `FR-CHECK-093` (an entry block is read with its page; `FR-CHECK-063`–`FR-CHECK-065` withdrawn with `FR-CHECK-089`) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
 | Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres/tests.rs`](../../src/adapters/postgres/tests.rs) and their encoding in [`src/adapters/postgres/copy.rs`](../../src/adapters/postgres/copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation cases in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (a document queued for creation is served locally; while any creation is queued no document's content is sent and the page is not shown offline, and the held content is sent once the queue is empty, also when another tab empties it); for `FR-SYNC-011`, the replay-order case of [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts), which sees the queued creation, then the page update held for it, then the image upload; verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |

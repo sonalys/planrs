@@ -4,7 +4,7 @@
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import EmojiPickerHost from './EmojiPickerHost.svelte'
   import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
-  import { groupSubject } from '@/lib/models/ids'
+  import { groupSubject, INHERIT_SUBJECT } from '@/lib/models/ids'
   import type { EmojiTarget } from '@/lib/app/core/emojiDrawer.svelte'
   import { contextMenuTitle } from '@/lib/models/workspace/contextTarget'
   import {
@@ -186,6 +186,8 @@
       error={shareState.shareError}
       membersError={membersState.usersError}
       notice={shareState.shareNotice}
+      onInheritChange={(inherit) =>
+        setShareDraft(INHERIT_SUBJECT, inherit ? '' : 'none')}
       onPublicChange={(relation) => setShareDraft('*', relation)}
       onGroupChange={(group, relation) =>
         setShareDraft(groupSubject(group), relation)}

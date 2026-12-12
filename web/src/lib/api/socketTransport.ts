@@ -177,8 +177,12 @@ class DocumentHub {
     (status: SocketStatus, detail: string) => void
   >()
   private readonly accessHandlers = new Set<
-    (relations: AccessRelation[]) => void
+    (relations: AccessRelation[], meta?: { livePush: boolean }) => void
   >()
+  /** Distinguishes the initial connection access snapshot from live pushes (DR-0103). */
+  private receivedAccessSnapshotOnSocket = false
+  /** Tracks unexpected socket drops so the first snapshot after reconnect refreshes private-doc visibility. */
+  private reconnectedAccess = false
   private readonly replayController: SocketReplayController
 
   constructor() {
@@ -218,7 +222,10 @@ class DocumentHub {
    * document is open.
    */
   registerAccessHandler(
-    handler: (relations: AccessRelation[]) => void,
+    handler: (
+      relations: AccessRelation[],
+      meta?: { livePush: boolean },
+    ) => void,
   ): () => void {
     this.accessHandlers.add(handler)
     this.ensureSocket()
@@ -286,6 +293,7 @@ class DocumentHub {
     // previous offline decision into the sockets created afterwards.
     this.offlineKnown = false
     this.sessionEnded = false
+    this.reconnectedAccess = false
     this.closeSocket()
     if (this.hasSubscribers()) {
       this.ensureSocket()
@@ -778,6 +786,7 @@ class DocumentHub {
       if (this.ws !== ws) return
       this.connecting = false
       this.offlineKnown = false
+      this.receivedAccessSnapshotOnSocket = false
       this.reconnectDelay = RECONNECT_BASE_MS
       // FR-SYNC-035: nothing was sent on this connection yet, so every record
       // goes again when its document's state arrives, whatever an earlier
@@ -807,12 +816,15 @@ class DocumentHub {
     }
     ws.onclose = (event) => {
       if (this.ws !== ws) return
+      const hadSnapshot = this.receivedAccessSnapshotOnSocket
       this.ws = null
       this.connecting = false
+      this.receivedAccessSnapshotOnSocket = false
       this.forgetInFlight()
       if (event.code === SESSION_ENDED_CLOSE_CODE) {
         // FR-AUTH-017: reconnecting with the same cookie is refused again.
         this.sessionEnded = true
+        this.reconnectedAccess = false
         this.clearReconnect()
         this.forEachSocket((socket) =>
           socket.hubStatus('closed', SESSION_ENDED_DETAIL),
@@ -825,6 +837,7 @@ class DocumentHub {
         // FR-WS-003: this build cannot talk to the server; reconnecting
         // would be refused again.
         this.wireMismatch = true
+        this.reconnectedAccess = false
         this.clearReconnect()
         this.forEachSocket((socket) =>
           socket.hubStatus('closed', WIRE_MISMATCH_DETAIL),
@@ -833,6 +846,7 @@ class DocumentHub {
         reloadForWireMismatch()
         return
       }
+      if (hadSnapshot) this.reconnectedAccess = true
       const detail = event.reason || `code ${event.code}`
       this.forEachSocket((socket) => socket.hubStatus('closed', detail))
       this.markOffline(detail)
@@ -850,6 +864,8 @@ class DocumentHub {
     const ws = this.ws
     this.ws = null
     this.connecting = false
+    this.receivedAccessSnapshotOnSocket = false
+    if (!this.hasSubscribers()) this.reconnectedAccess = false
     this.forgetInFlight()
     // What the hub opened itself ends with the transport.
     this.replayController.closeAllOwned()
@@ -1259,11 +1275,16 @@ class DocumentHub {
           socket.hubAwarenessRequest()
         }
         break
-      case 'access_changed':
+      case 'access_changed': {
+        const livePush =
+          this.receivedAccessSnapshotOnSocket || this.reconnectedAccess
+        this.receivedAccessSnapshotOnSocket = true
+        this.reconnectedAccess = false
         for (const handler of this.accessHandlers) {
-          handler(message.relations)
+          handler(message.relations, { livePush })
         }
         break
+      }
       case 'error': {
         const sockets = message.document_id
           ? this.socketsForDocument(message.document_id)
@@ -1364,7 +1385,7 @@ export const hub = new DocumentHub()
  * the WASM authorization model immediately.
  */
 export function subscribeAccess(
-  handler: (relations: AccessRelation[]) => void,
+  handler: (relations: AccessRelation[], meta?: { livePush: boolean }) => void,
 ): () => void {
   return hub.registerAccessHandler(handler)
 }

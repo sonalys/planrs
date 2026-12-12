@@ -84,6 +84,17 @@ impl Query {
             .map_err(field_error)
     }
 
+    fn inherited_relations(
+        context: &Context,
+        object_type: String,
+        object_id: String,
+    ) -> FieldResult<Vec<AccessRelation>> {
+        let mut database = lock_database(context)?;
+        database
+            .inherited_relations(&object_type, &object_id)
+            .map_err(field_error)
+    }
+
     fn status() -> &'static str {
         "wasm-graphql-ok"
     }

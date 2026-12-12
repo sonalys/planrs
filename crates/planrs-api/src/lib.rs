@@ -141,6 +141,13 @@ pub trait WorkspaceBackend: Send + Sync {
         &self,
         keys: &[String],
     ) -> Result<Vec<AccessRelation>, WorkspaceError>;
+    /// Reads effective inherited ancestor folder grants for one document or
+    /// subfolder (`FR-GRAPHQL-027`, `FR-GRAPHQL-028`, DR-0103).
+    async fn inherited_relations(
+        &self,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Vec<AccessRelation>, WorkspaceError>;
     async fn user_activity(
         &self,
         query: UserPageQuery,

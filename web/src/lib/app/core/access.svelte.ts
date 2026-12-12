@@ -463,7 +463,10 @@ export function clearUnseenGroupSync(): void {
  * every admin grant change). This is the only ongoing source of truth for
  * the WASM auth model; there is no polling.
  */
-export function applyAccessRelations(relations: AccessRelation[]): void {
+export function applyAccessRelations(
+  relations: AccessRelation[],
+  options?: { livePush?: boolean },
+): void {
   // FR-SESSION-011, FR-SESSION-012, FR-SESSION-020: while the device data
   // waits for its owner, a snapshot neither replaces the cached access nor
   // sends the owner's queued changes; a public page still sees its grants.
@@ -476,14 +479,23 @@ export function applyAccessRelations(relations: AccessRelation[]): void {
     accessState.accessRelations,
     nextRelations,
   )
+  // FR-ACCESS-019 (DR-0103): private document inheritance breaks are omitted
+  // from unauthorized snapshots, so a live `access_changed` push may carry the
+  // same tuple list while still removing a newly private page from the tree.
+  const refreshNeeded = changed || Boolean(options?.livePush)
   accessState.accessRelations = nextRelations
   accessState.accessRelationsFetchedAt = Date.now()
   accessState.accessRelationsFetchedFor = subject
-  // A grant may make a page readable again; let the next render re-resolve a
-  // target the server previously denied.
-  if (changed) {
+  // A grant may make a page readable again, and a private-page toggle removes
+  // access to previously hydrated references/views without appearing in
+  // `nextRelations`. Clear hydrated metadata while online so linked targets
+  // re-validate with the server (`FR-ACCESS-019`, DR-0103).
+  if (refreshNeeded) {
     accessState.deniedReferenceIds = {}
     failedDocumentRequests.clear()
+    if (connectionState.networkOnline) {
+      accessState.hydratedDocuments = {}
+    }
   }
   if (!onHold) {
     cacheJson('accessRelations', nextRelations)
@@ -521,8 +533,9 @@ export function applyAccessRelations(relations: AccessRelation[]): void {
     lastUnseenGroupSyncKey = ''
   }
   // A grant may add pages that were filtered out of the current list, and a
-  // revoke removes them. Refetch once per real change, never on connect.
-  if (changed && connectionState.networkOnline)
+  // revoke (or private toggle) removes them. Refetch once per real change or
+  // live server push, never on an unchanged initial connect snapshot.
+  if (refreshNeeded && connectionState.networkOnline)
     void coreLifecycle.resolvePageTree(true)
   // A reconnect may deliver a fresh snapshot before queued edits flush.
   if (

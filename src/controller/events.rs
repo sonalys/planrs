@@ -1,7 +1,7 @@
 //! Live events: what is published when documents, presence, or access
 //! change, and who is told.
 
-use super::access::effective_relations_for;
+use super::access::{direct_readable_document_ids, effective_relations_for};
 use super::error::HandlerError;
 use super::router::AppState;
 use super::ws_protocol::{
@@ -162,10 +162,205 @@ fn publish_access_event(state: &AppState, key: &str, event: AccessEvent) {
     state.access.publish(&key.to_string(), event);
 }
 
+/// Publishes fresh effective relation snapshots to the given connected
+/// `(user_subject, groups)` principals in one batched repository load,
+/// preserving principal-relevant subfolder breaks and direct-grant document
+/// breaks (`FR-MEMBER-013`, `FR-ACCESS-019`, DR-0103).
+async fn publish_active_user_relations(
+    state: &AppState,
+    active_users: Vec<(SubjectId, Vec<String>)>,
+) -> Result<(), HandlerError> {
+    if active_users.is_empty() {
+        return Ok(());
+    }
+    let mut subject_set = std::collections::HashSet::new();
+    let mut subjects = Vec::new();
+    for (user_subject, groups) in &active_users {
+        if subject_set.insert(user_subject.clone()) {
+            subjects.push(user_subject.clone());
+        }
+        for group in groups {
+            let group_subject = SubjectId::group(group);
+            if subject_set.insert(group_subject.clone()) {
+                subjects.push(group_subject);
+            }
+        }
+    }
+    let (all_relations, all_folder_breaks) = tokio::try_join!(
+        state
+            .dependencies
+            .access_repository
+            .list_subjects_relations(&subjects),
+        state
+            .dependencies
+            .access_repository
+            .list_folder_inheritance_breaks(),
+    )?;
+    let all_direct_docs = direct_readable_document_ids(&all_relations);
+    let doc_breaks_by_id: std::collections::HashMap<DocumentId, crate::auth::AccessRelation> =
+        if all_direct_docs.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            state
+                .dependencies
+                .access_repository
+                .list_inheritance_breaks(&all_direct_docs, &[])
+                .await?
+                .into_iter()
+                .filter_map(|relation| {
+                    let id = DocumentId::parse(relation.object_id.as_str()).ok()?;
+                    Some((id, relation))
+                })
+                .collect()
+        };
+    let mut by_subject: std::collections::HashMap<SubjectId, Vec<crate::auth::AccessRelation>> =
+        std::collections::HashMap::new();
+    for relation in all_relations {
+        by_subject
+            .entry(relation.subject_id.clone())
+            .or_default()
+            .push(relation);
+    }
+    for (user_subject, groups) in active_users {
+        let mut relations = by_subject.get(&user_subject).cloned().unwrap_or_default();
+        for group in &groups {
+            if let Some(group_relations) = by_subject.get(&SubjectId::group(group)) {
+                relations.extend(group_relations.iter().cloned());
+            }
+        }
+        for doc_id in direct_readable_document_ids(&relations) {
+            if let Some(brk) = doc_breaks_by_id.get(&doc_id) {
+                relations.push(brk.clone());
+            }
+        }
+        let principal = Principal::authenticated(groups);
+        relations.extend(crate::auth::principal_relevant_folder_breaks(
+            &principal,
+            &relations,
+            &all_folder_breaks,
+        ));
+        publish_access_event(
+            state,
+            &access_subject_key(&user_subject),
+            AccessEvent::Relations(relations),
+        );
+    }
+    Ok(())
+}
+
+/// Publishes fresh access snapshots to every connected session (authenticated
+/// and public) after an `inherit = none` toggle or removal, and emits
+/// `DocumentChanged` for affected documents, descendants, and referencing
+/// blobs so live subscriptions re-evaluate immediately without disclosing
+/// private document ids (`FR-ACCESS-006`, `FR-ACCESS-019`, DR-0103).
+pub(crate) async fn publish_inheritance_change(
+    state: &AppState,
+    affected_documents: &[DocumentId],
+) -> Result<(), HandlerError> {
+    if !affected_documents.is_empty() {
+        let mut notified = std::collections::HashSet::with_capacity(affected_documents.len());
+        let mut all_docs = Vec::with_capacity(affected_documents.len());
+        for &doc_id in affected_documents {
+            if notified.insert(doc_id) {
+                all_docs.push(doc_id);
+            }
+            match state
+                .dependencies
+                .document_repository
+                .list_descendant_ids(doc_id)
+                .await
+            {
+                Ok(descendants) => {
+                    for descendant in descendants {
+                        if notified.insert(descendant) {
+                            all_docs.push(descendant);
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        document_id = %doc_id,
+                        "Failed to list descendants for inheritance change notification"
+                    );
+                }
+            }
+        }
+        match state
+            .dependencies
+            .document_repository
+            .list_referencing_blob_ids(&all_docs)
+            .await
+        {
+            Ok(blobs) => {
+                for blob_id in blobs {
+                    if notified.insert(blob_id) {
+                        all_docs.push(blob_id);
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to list referencing blobs for inheritance change notification"
+                );
+            }
+        }
+        for doc_id in all_docs {
+            publish_document_access_change(state, doc_id);
+        }
+    }
+
+    let active_keys = state.access.active_keys(|key| key.starts_with("subject:"));
+    if active_keys.is_empty() {
+        return Ok(());
+    }
+    let mut public_active = false;
+    let mut active_user_ids = std::collections::HashSet::new();
+    for key in active_keys {
+        let Some(raw) = key.strip_prefix("subject:") else {
+            continue;
+        };
+        if raw == SubjectId::PUBLIC {
+            public_active = true;
+        } else if let Ok(user_id) = UserId::parse(raw) {
+            active_user_ids.insert(user_id);
+        }
+    }
+    if public_active {
+        let relations =
+            effective_relations_for(state, &SubjectId::public(), &Principal::Public).await?;
+        publish_access_event(
+            state,
+            &access_subject_key(&SubjectId::public()),
+            AccessEvent::Relations(relations),
+        );
+    }
+    if !active_user_ids.is_empty() {
+        let users = state.dependencies.user_repository.list_users().await?;
+        let mut active_users: Vec<(SubjectId, Vec<String>)> = Vec::new();
+        for user in users {
+            if active_user_ids.remove(&user.id) {
+                active_users.push((SubjectId::user(user.id), user.groups));
+            }
+        }
+        // Tests or sockets whose synthetic user id has no row in `users`
+        // still receive a fresh snapshot using the default member group.
+        for remaining in active_user_ids {
+            active_users.push((SubjectId::user(remaining), vec![MEMBER_GROUP.to_string()]));
+        }
+        publish_active_user_relations(state, active_users).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn publish_subject_relations(
     state: &AppState,
     subject_id: &SubjectId,
 ) -> Result<(), HandlerError> {
+    if subject_id.is_inherit() {
+        return publish_inheritance_change(state, &[]).await;
+    }
     // A group grant changes access for every connected user in that group, so
     // fan the effective snapshot out to each active user channel without
     // querying grants for offline users or re-fetching any group's grants per
@@ -182,49 +377,7 @@ pub(crate) async fn publish_subject_relations(
                     .has_listeners(&access_subject_key(user_subject))
             })
             .collect();
-        if active_users.is_empty() {
-            return Ok(());
-        }
-        let mut subject_set = std::collections::HashSet::new();
-        let mut subjects = Vec::new();
-        for (user_subject, groups) in &active_users {
-            if subject_set.insert(user_subject.clone()) {
-                subjects.push(user_subject.clone());
-            }
-            for group in groups {
-                let group_subject = SubjectId::group(group);
-                if subject_set.insert(group_subject.clone()) {
-                    subjects.push(group_subject);
-                }
-            }
-        }
-        let all_relations = state
-            .dependencies
-            .access_repository
-            .list_subjects_relations(&subjects)
-            .await?;
-        let mut by_subject: std::collections::HashMap<SubjectId, Vec<crate::auth::AccessRelation>> =
-            std::collections::HashMap::new();
-        for relation in all_relations {
-            by_subject
-                .entry(relation.subject_id.clone())
-                .or_default()
-                .push(relation);
-        }
-        for (user_subject, groups) in active_users {
-            let mut relations = by_subject.get(&user_subject).cloned().unwrap_or_default();
-            for group in &groups {
-                if let Some(group_relations) = by_subject.get(&SubjectId::group(group)) {
-                    relations.extend(group_relations.iter().cloned());
-                }
-            }
-            publish_access_event(
-                state,
-                &access_subject_key(&user_subject),
-                AccessEvent::Relations(relations),
-            );
-        }
-        return Ok(());
+        return publish_active_user_relations(state, active_users).await;
     }
     let key = access_subject_key(subject_id);
     if !state.access.has_listeners(&key) {

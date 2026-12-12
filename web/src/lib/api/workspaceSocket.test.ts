@@ -5,11 +5,19 @@ import {
   serverFrameEvent,
   updateFrameEvent,
 } from '@/test/wireFrames'
-import { type DocumentId, documentId, folderKey, userId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  documentId,
+  folderKey,
+  INHERIT_SUBJECT,
+  userId,
+} from '@/lib/models/ids'
 import type { DocumentSummary } from '@/lib/models/types'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import {
   enqueueMutation,
+  pruneRelationCaches,
+  readInheritedRelationsCache,
   readMutations,
   readObjectRelationsCache,
   updateObjectRelationsCache,
@@ -43,6 +51,7 @@ import { DocumentSocket, setReplayEnabled } from './socket'
 import { WorkspaceClient } from './workspaceSocket'
 import { initWasm, WasmCrdtDocument } from './wasm'
 import {
+  seedWorkspaceCore,
   workspaceCoreDocuments,
   workspaceCoreFolderRelations,
   workspaceCoreRelations,
@@ -71,6 +80,8 @@ beforeEach(() => {
   localStorage.clear()
   resetUnsyncedDocuments()
   vi.mocked(graphqlRequest).mockReset()
+  vi.mocked(seedWorkspaceCore).mockReset()
+  vi.mocked(seedWorkspaceCore).mockResolvedValue()
   vi.mocked(workspaceCoreFolderRelations).mockReset()
   vi.mocked(workspaceCoreFolderRelations).mockResolvedValue([])
   vi.mocked(workspaceCoreRelations).mockReset()
@@ -451,6 +462,213 @@ describe('WorkspaceClient object relations', () => {
 
     await expect(client.folderRelations([root])).resolves.toEqual([relation])
     expect(graphqlRequest).not.toHaveBeenCalled()
+  })
+
+  // FR-REL-017, FR-REL-031: `inheritedRelations` caches per object, falls back
+  // offline, prunes with deleted documents/subjects, and batches `none`/`inherit`.
+  it('fetches, caches, falls back offline, and prunes inheritedRelations, and batches none/inherit edits', async () => {
+    const root = folderKey('0190a000-0000-7000-8000-000000000725')
+    const expected = [
+      {
+        subject_id: member,
+        object_type: 'folder' as const,
+        object_id: root,
+        relation: 'viewer' as const,
+      },
+      {
+        subject_id: 'group:admin' as const,
+        object_type: 'folder' as const,
+        object_id: root,
+        relation: 'editor' as const,
+      },
+    ]
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      inheritedRelations: [
+        {
+          subjectId: member,
+          objectType: 'folder',
+          objectId: root,
+          relation: 'viewer',
+        },
+        {
+          subjectId: 'group:admin',
+          objectType: 'folder',
+          objectId: root,
+          relation: 'editor',
+        },
+      ],
+    })
+    let online = true
+    const client = new WorkspaceClient({ isOnline: () => online })
+
+    const remote = await client.inheritedRelations('document', doc)
+    expect(remote).toEqual(expected)
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    expect(readInheritedRelationsCache('document', doc)).toEqual(expected)
+
+    // Offline fallback uses the cached snapshot when the local core has no rows.
+    online = false
+    const offline = await client.inheritedRelations('document', doc)
+    expect(offline).toEqual(expected)
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+
+    // Root folder has no parent, so offline inheritedRelations returns empty without querying.
+    await expect(client.inheritedRelations('folder', root)).resolves.toEqual([])
+
+    // Pruning drops stale subjects and deleted target documents from inherited cache.
+    pruneRelationCaches({ deletedSubjects: new Set([member]) })
+    expect(readInheritedRelationsCache('document', doc)).toEqual([expected[1]])
+    pruneRelationCaches({ keepDocumentIds: new Set() })
+    expect(readInheritedRelationsCache('document', doc)).toEqual([])
+
+    // Batched `applyRelationChanges` supports `inherit = none` and per-subject `none`.
+    online = true
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      applyRelationChanges: true,
+    })
+    await client.applyRelationChanges([
+      {
+        kind: 'set_relation',
+        subject_id: INHERIT_SUBJECT,
+        object_type: 'document',
+        object_id: doc,
+        relation: 'none',
+      },
+      {
+        kind: 'set_relation',
+        subject_id: member,
+        object_type: 'document',
+        object_id: doc,
+        relation: 'none',
+      },
+    ])
+    expect(vi.mocked(graphqlRequest).mock.calls[1]?.[1]).toEqual({
+      changes: [
+        {
+          subjectId: 'inherit',
+          objectType: 'document',
+          objectId: doc,
+          relation: 'none',
+        },
+        {
+          subjectId: member,
+          objectType: 'document',
+          objectId: doc,
+          relation: 'none',
+        },
+      ],
+    })
+  })
+
+  // FR-REL-017, FR-REL-043: offline `inheritedRelations` resolves with the
+  // stateless WASM resolver even for docs outside `offline_set`, respects
+  // fresher per-folder caches and queued deletions without resurrecting stale
+  // inherited rows, and never pollutes single-principal `WorkspaceCore`.
+  it('resolves offline inheritedRelations via stateless WASM without polluting WorkspaceCore', async () => {
+    const root = folderKey('0190a000-0000-7000-8000-000000000001')
+    const sub = folderKey(
+      '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000799',
+    )
+    const otherUser = userId('0190a000-0000-7000-8000-000000000798')
+    const pageOutsideOfflineSet = documentId(
+      '0190a000-0000-7000-8000-000000000797',
+    )
+    // Configure an empty offline document set and cache the document summary.
+    cacheJson('offlineDocuments', [])
+    cacheJson('documents', [
+      {
+        id: pageOutsideOfflineSet,
+        created_at: '2026-12-12T00:00:00Z',
+        updated_at: '2026-12-12T00:00:00Z',
+        deleted_at: null,
+        properties: { content_type: 'page', folder: sub, title: 'Sub page' },
+      },
+    ])
+
+    // Seed cached server `inheritedRelations` with both `member` and `otherUser`.
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      inheritedRelations: [
+        {
+          subjectId: member,
+          objectType: 'folder',
+          objectId: root,
+          relation: 'viewer',
+        },
+        {
+          subjectId: otherUser,
+          objectType: 'folder',
+          objectId: sub,
+          relation: 'editor',
+        },
+      ],
+    })
+    let online = true
+    const client = new WorkspaceClient({ isOnline: () => online })
+    await client.inheritedRelations('document', pageOutsideOfflineSet)
+
+    online = false
+    vi.mocked(seedWorkspaceCore).mockClear()
+
+    // 1. Offline resolution succeeds even though the doc is outside `offline_set`,
+    // and never calls `seedWorkspaceCore` with multi-user share relations.
+    const offlineFirst = await client.inheritedRelations(
+      'document',
+      pageOutsideOfflineSet,
+    )
+    expect(offlineFirst).toHaveLength(2)
+    expect(seedWorkspaceCore).not.toHaveBeenCalled()
+
+    // 2. An explicit per-folder snapshot that removed `otherUser` overrides
+    // stale `cachedInherited` rather than re-injecting `otherUser`.
+    cacheJson(`shareRelations:folder:${sub}`, [])
+    const afterFolderSync = await client.inheritedRelations(
+      'document',
+      pageOutsideOfflineSet,
+    )
+    expect(afterFolderSync).toEqual([
+      {
+        subject_id: member,
+        object_type: 'folder',
+        object_id: root,
+        relation: 'viewer',
+      },
+    ])
+
+    // 3. Deleting the last grant on `root` offline returns `[]` instead of
+    // resurrecting `member` from stale `cachedInherited`.
+    await client.deleteRelation(member, 'folder', root)
+    const afterLastDelete = await client.inheritedRelations(
+      'document',
+      pageOutsideOfflineSet,
+    )
+    expect(afterLastDelete).toEqual([])
+
+    // 4. Caching another user's `none` grant on a folder and reading
+    // `folderRelations` / `objectRelations` offline never seeds it into `WorkspaceCore`.
+    updateObjectRelationsCache({
+      kind: 'set_relation',
+      subject_id: otherUser,
+      object_type: 'folder',
+      object_id: sub,
+      relation: 'none',
+    })
+    await expect(client.folderRelations([sub])).resolves.toEqual([
+      {
+        subject_id: otherUser,
+        object_type: 'folder',
+        object_id: sub,
+        relation: 'none',
+      },
+    ])
+    await expect(client.objectRelations('folder', sub)).resolves.toEqual([
+      {
+        subject_id: otherUser,
+        object_type: 'folder',
+        object_id: sub,
+        relation: 'none',
+      },
+    ])
+    expect(seedWorkspaceCore).not.toHaveBeenCalled()
   })
 })
 

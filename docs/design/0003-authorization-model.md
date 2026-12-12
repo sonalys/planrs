@@ -1,6 +1,6 @@
 # DR-0003: Grant-only relationship-based authorization
 
-Status: accepted (2026-11-28)
+Status: accepted (2026-11-28); amended by [DR-0094](0094-multi-group-membership.md) (2026-12-10) and [DR-0103](0103-inherited-permission-revocation.md) (2026-12-12)
 
 ## Context
 

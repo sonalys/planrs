@@ -248,4 +248,42 @@ describe('wire version', () => {
     expect(OpenWebSocket.instances).toHaveLength(opened)
     unsubscribe()
   })
+
+  // FR-ACCESS-019 (DR-0103): `access_changed` distinguishes initial snapshots
+  // (`livePush: false`) from live updates and unexpected reconnect snapshots
+  // (`livePush: true`), while a deliberate `reconnectAccess()` resets to false.
+  it('marks live access pushes and unexpected reconnect snapshots with livePush', async () => {
+    vi.resetModules()
+    const socket = await import('./socket')
+    const events: Array<{ livePush: boolean }> = []
+    const unsubscribe = socket.subscribeAccess((_relations, meta) => {
+      events.push({ livePush: Boolean(meta?.livePush) })
+    })
+
+    const first = await openedSocket()
+    first.receiveJSON({ type: 'access_changed', relations: [] })
+    first.receiveJSON({ type: 'access_changed', relations: [] })
+    expect(events).toEqual([{ livePush: false }, { livePush: true }])
+
+    // Unexpected server close + reconnect marks the next snapshot `livePush: true`
+    // so private-page revocations during the drop still refresh the sidebar tree.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    first.serverClose(1006)
+    vi.advanceTimersByTime(2_000)
+    vi.useRealTimers()
+    const second = await openedSocket()
+    expect(second).not.toBe(first)
+    second.receiveJSON({ type: 'access_changed', relations: [] })
+    expect(events.at(-1)).toEqual({ livePush: true })
+
+    // Deliberate identity reconnect (`reconnectAccess`) treats its first
+    // snapshot as an initial snapshot (`livePush: false`).
+    socket.reconnectAccess()
+    const third = await openedSocket()
+    expect(third).not.toBe(second)
+    third.receiveJSON({ type: 'access_changed', relations: [] })
+    expect(events.at(-1)).toEqual({ livePush: false })
+
+    unsubscribe()
+  })
 })

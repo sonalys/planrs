@@ -996,3 +996,295 @@ async fn evaluate_access_relations_picks_freshest_meta_without_unioning_stale_sn
         std::collections::HashSet::from([parent_id, child_id])
     );
 }
+
+// FR-ACCESS-006, FR-ACCESS-017, FR-ACCESS-019: making a document private
+// immediately evicts live member and admin subscriptions without disclosing
+// the private document id in `access_changed`, and revoking a direct grant on
+// an already-private document likewise evicts the live subscription.
+#[tokio::test]
+async fn websocket_revokes_subscriptions_when_inheritance_or_private_grant_changes() {
+    let server = TestServer::start().await;
+    let (owner_id, _owner_token) = server.session("owner", "member").await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, admin_token) = server.session("admin", "admin").await;
+    grant_admin_relations(&server.state).await;
+    server
+        .grant(
+            &SubjectId::user(owner_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "editor",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "viewer",
+        )
+        .await;
+
+    let owner = member_principal(owner_id);
+    let page = crate::services::documents::create_document_service(
+        &server.state,
+        &owner,
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "Team draft"
+        }),
+    )
+    .await
+    .unwrap();
+    seed_page_shape(&server.state, page.id, "Original").await;
+
+    let mut bob_socket = server.connect(&bob_token).await;
+    let mut admin_socket = server.connect(&admin_token).await;
+    consume_initial_access(&mut bob_socket).await;
+    consume_initial_access(&mut admin_socket).await;
+    let _ = subscribe_stream(&mut bob_socket, page.id).await;
+    let _ = subscribe_stream(&mut admin_socket, page.id).await;
+
+    // 1. Owner toggles `inherit = none`: both Bob and Admin lose live access
+    // and neither receives `page.id` in their `access_changed` snapshot.
+    let owner_backend = ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &owner,
+    };
+    owner_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+
+    for socket in [&mut bob_socket, &mut admin_socket] {
+        let mut saw_error = false;
+        let mut snapshot = None;
+        while !saw_error || snapshot.is_none() {
+            if let ClientMessage::Text(text) = next_message(socket).await {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                match message["type"].as_str() {
+                    Some("error") => {
+                        assert_eq!(message["document_id"], json!(page.id));
+                        assert_eq!(message["message"], json!("Document not found"));
+                        saw_error = true;
+                    }
+                    Some("access_changed") => {
+                        snapshot = Some(message);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let rels = snapshot.unwrap()["relations"].as_array().unwrap().clone();
+        assert!(
+            rels.iter().all(|rel| rel["object_id"] != json!(page.id)),
+            "private document id must never leak in access_changed"
+        );
+    }
+
+    // 2. Owner directly shares the private doc with Bob, Bob subscribes, then
+    // Owner deletes Bob's direct grant: `apply_access_relations` must evict
+    // Bob's subscription even though `page.id`'s `inherit = none` is omitted
+    // from Bob's `access_changed` snapshot.
+    owner_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    let granted = next_text_of_type(&mut bob_socket, "access_changed").await;
+    assert!(
+        granted["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rel| rel["subject_id"] == json!("inherit") && rel["object_id"] == json!(page.id))
+    );
+    let _ = subscribe_stream(&mut bob_socket, page.id).await;
+
+    owner_backend
+        .delete_relation(DeleteRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+        })
+        .await
+        .unwrap();
+
+    let revoked_error = expect_error(&mut bob_socket).await;
+    assert_eq!(revoked_error["document_id"], json!(page.id));
+    assert_eq!(revoked_error["message"], json!("Document not found"));
+    let after_revoke = next_text_of_type(&mut bob_socket, "access_changed").await;
+    assert!(
+        after_revoke["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|rel| rel["object_id"] != json!(page.id))
+    );
+
+    // 3. Subfolder `inherit = none` revokes live subscriptions for pages inside it.
+    let sub_page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": PROJECTS_ARCHIVE_FOLDER,
+            "title": "Subfolder page"
+        }))
+        .await;
+    seed_page_shape(&server.state, sub_page.id, "Sub").await;
+    let _ = subscribe_stream(&mut bob_socket, sub_page.id).await;
+    let admin = admin_principal(admin_id);
+    ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    }
+    .set_relation(SetRelationInput {
+        subject_id: SubjectId::inherit(),
+        object_type: "folder".to_string(),
+        object_id: ObjectId::folder(PROJECTS_FOLDER),
+        relation: "none".to_string(),
+    })
+    .await
+    .unwrap();
+    let sub_error = expect_error(&mut bob_socket).await;
+    assert_eq!(sub_error["document_id"], json!(sub_page.id));
+    assert_eq!(sub_error["message"], json!("Document not found"));
+
+    // 4. Making a page private evicts live subscriptions on its child document,
+    // a referencing blob, and an open public (`*`) WebSocket session.
+    server
+        .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "viewer")
+        .await;
+    server
+        .grant(
+            &SubjectId::user(owner_id),
+            "folder",
+            PUBLIC_FOLDER,
+            "editor",
+        )
+        .await;
+    let public_parent = crate::services::documents::create_document_service(
+        &server.state,
+        &owner,
+        json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER,
+            "title": "Public parent"
+        }),
+    )
+    .await
+    .unwrap();
+    let child_doc = crate::services::documents::create_document_service(
+        &server.state,
+        &owner,
+        json!({
+            "content_type": "checklist",
+            "parent": public_parent.id.to_string(),
+            "title": "Child checklist"
+        }),
+    )
+    .await
+    .unwrap();
+    let ref_blob = server
+        .document(json!({
+            "content_type": "blob",
+            "referrers": [public_parent.id.to_string()],
+            "state": "stored",
+            "path": "blobs/public-ref.png"
+        }))
+        .await;
+    seed_page_shape(&server.state, public_parent.id, "Parent").await;
+    seed_page_shape(&server.state, child_doc.id, "Child").await;
+
+    let mut public_socket = server.connect_anonymous().await;
+    consume_initial_access(&mut public_socket).await;
+    let _ = subscribe_stream(&mut public_socket, public_parent.id).await;
+    let _ = subscribe_stream(&mut bob_socket, child_doc.id).await;
+    let _ = subscribe_stream(&mut bob_socket, ref_blob.id).await;
+
+    owner_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(public_parent.id),
+            relation: "none".to_string(),
+        })
+        .await
+        .unwrap();
+
+    // Anonymous subscriber on `public_parent` is evicted without leaking its id.
+    let mut public_evicted = false;
+    let mut public_snapshot = None;
+    while !public_evicted || public_snapshot.is_none() {
+        if let ClientMessage::Text(text) = next_message(&mut public_socket).await {
+            let message: Value = serde_json::from_str(&text).unwrap();
+            match message["type"].as_str() {
+                Some("error") => {
+                    assert_eq!(message["document_id"], json!(public_parent.id));
+                    assert_eq!(message["message"], json!("Document not found"));
+                    public_evicted = true;
+                }
+                Some("access_changed") => public_snapshot = Some(message),
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        public_snapshot.unwrap()["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|rel| rel["object_id"] != json!(public_parent.id))
+    );
+
+    // Bob's child document and referencing blob subscriptions are both evicted.
+    let mut evicted_docs = std::collections::HashSet::new();
+    while evicted_docs.len() < 2 {
+        if let ClientMessage::Text(text) = next_message(&mut bob_socket).await {
+            let message: Value = serde_json::from_str(&text).unwrap();
+            if message["type"] == json!("error") {
+                assert_eq!(message["message"], json!("Document not found"));
+                if let Some(id) = message["document_id"].as_str() {
+                    evicted_docs.insert(id.to_string());
+                }
+            }
+        }
+    }
+    assert_eq!(
+        evicted_docs,
+        std::collections::HashSet::from([child_doc.id.to_string(), ref_blob.id.to_string()])
+    );
+
+    // No-op `deleteRelation("inherit", ...)` on a non-private doc triggers no
+    // workspace-wide broadcast (`subject_reads` stays unchanged).
+    let non_private = crate::services::documents::create_document_service(
+        &server.state,
+        &owner,
+        json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER,
+            "title": "Already inheriting"
+        }),
+    )
+    .await
+    .unwrap();
+    let reads_before_noop = server.access.subject_reads();
+    owner_backend
+        .delete_relation(DeleteRelationInput {
+            subject_id: SubjectId::inherit(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(non_private.id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(server.access.subject_reads(), reads_before_noop);
+}

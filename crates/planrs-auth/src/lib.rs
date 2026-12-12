@@ -16,13 +16,18 @@ use planrs_api::{DocumentId, ObjectId, SubjectId};
 
 pub use credentials::{local_credential_verifier, sha256_hex, verify_local_credential};
 
-/// Relation names used by the access model. Direct tuples only use the grant
-/// relations; `can_read` and `can_write` are computed and never stored.
+/// Relation names used by the access model. Direct tuples store grant or
+/// revocation relations (`owner`, `viewer`, `editor`, `admin`, `none`);
+/// `can_read`, `can_write`, and `can_create` are computed and never stored.
 pub mod relation {
     pub const OWNER: &str = "owner";
     pub const VIEWER: &str = "viewer";
     pub const EDITOR: &str = "editor";
     pub const ADMIN: &str = "admin";
+    /// Explicitly revokes inherited access for a subject on a document or
+    /// subfolder, or disables parent inheritance when paired with
+    /// [`SubjectId::inherit`] (`FR-ACCESS-017`, `FR-ACCESS-018`, DR-0103).
+    pub const NONE: &str = "none";
     /// Links the workspace root folder and the workspace index to the system
     /// resource, so `admin` there reaches them. Structural, never stored.
     pub const WORKSPACE: &str = "workspace";
@@ -62,33 +67,31 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// The authorization model this engine implements. It is kept in the shared
 /// core so the server and the offline WASM client resolve the same graph.
 ///
-/// Each check is a subject → relation → resource question. Planrs already
-/// filters relations down to the current principal, so the resolver feeds the
-/// engine a single synthetic subject (`user:current`) and asks whether that
-/// subject can read or write an object. The extra relations encode the
-/// precedence planrs has always used:
+/// Each check evaluates the active subjects of the current principal (`user:self`,
+/// `user:group:<name>` for each held group, and `user:public` for `*`) against
+/// the same compiled schema 1.1 graph (`DR-0103`):
 ///
-/// Relations only grant access; there is no deny relation. A direct grant on a
-/// document takes precedence over access inherited from its folder or parent,
-/// so a direct viewer cannot gain extra write access from an inherited editor.
+/// - Direct `viewer`, `editor`, or `none` on a document or subfolder overrides
+///   inherited access for that subject even when the inherited grant is stronger.
+/// - Same-level positive grants on the same object combine (strongest wins),
+///   while a concrete user's direct relation overrides inherited group/folder
+///   access (`user_override`) and a concrete user's direct `none` also blocks
+///   same-object group grants (`user_blocked`).
+/// - Object-level inheritance breaks (`inherit = none`) omit structural
+///   `parent`/`folder` edges in the graph builder so neither ancestor folder
+///   grants nor workspace admin folder inheritance reach that document or
+///   subfolder (`FR-ACCESS-017`).
 ///
-/// `owner` records the author and always grants access. The `legacy` relation
-/// is reserved for parentless checklist documents that authenticated users can
-/// still edit. Workspace-wide management capabilities live on the system
-/// resource, so admins also need relation grants rather than code bypasses.
-/// One `admin` tuple on the system resource (`group:admin` on
-/// `system:workspace`) is the whole of an administrator's grant (DR-0094):
-/// the workspace root folder and the workspace index are linked to it, so it
-/// also writes the tree and the index.
+/// `owner` records the author and always grants write access. The `legacy`
+/// relation is reserved for parentless checklist documents that authenticated
+/// users can still edit. Workspace-wide management capabilities live on the
+/// system resource (`group:admin` on `system:workspace`, DR-0094), which links
+/// to the workspace root folder and the workspace index.
 ///
 /// Folder `editor` carries both capabilities: it can create new documents in
-/// the folder and edit existing ones. The separate `can_create` relation keeps
-/// the creation capability explicit so the server and the client can gate
-/// creation without implying folder write access for future grant types.
-///
-/// A blob document is read through the documents that refer to it
-/// (`referrer`, `FR-BLOB-022`): whoever reads one of them reads the blob,
-/// like an inherited grant. It never passes on write access.
+/// the folder and edit existing ones. A blob document is read through the
+/// documents that refer to it (`referrer`, `FR-BLOB-022`) and never passes on
+/// write access.
 pub const AUTH_MODEL: &str = r"model
   schema 1.1
 
@@ -104,9 +107,19 @@ type folder
     define workspace: [system]
     define viewer: [user]
     define editor: [user]
-    define can_read: viewer or editor or parent->can_read or workspace->admin
-    define can_write: editor or parent->can_write or workspace->admin
-    define can_create: editor or parent->can_create or workspace->admin
+    define none: [user]
+    define user_override: [user]
+    define user_blocked: [user]
+    define direct: viewer or editor or none or user_override
+    define direct_read: viewer or editor or workspace->admin
+    define direct_write: editor or workspace->admin
+    define direct_create: editor or workspace->admin
+    define inherited_read: parent->can_read
+    define inherited_write: parent->can_write
+    define inherited_create: parent->can_create
+    define can_read: (direct_read or (inherited_read but not direct)) but not (none or user_blocked)
+    define can_write: (direct_write or (inherited_write but not direct)) but not (none or user_blocked)
+    define can_create: (direct_create or (inherited_create but not direct)) but not (none or user_blocked)
 
 type document
   relations
@@ -117,9 +130,13 @@ type document
     define owner: [user]
     define viewer: [user]
     define editor: [user]
+    define none: [user]
     define legacy: [user]
+    define user_override: [user]
+    define user_blocked: [user]
     define index_admin: workspace->admin
-    define direct: owner or viewer or editor or legacy
+    define direct: owner or viewer or editor or none or legacy or user_override
+    define direct_read: owner or viewer or editor or legacy or index_admin
     define direct_write: owner or editor or legacy or index_admin
     define folder_read: folder->can_read
     define folder_write: folder->can_write
@@ -128,8 +145,8 @@ type document
     define referrer_read: referrer->can_read
     define inherited_read: folder_read or parent_read
     define inherited_write: folder_write or parent_write
-    define can_read: direct or inherited_read or referrer_read
-    define can_write: direct_write or (inherited_write but not direct)
+    define can_read: (direct_read or (inherited_read but not direct) or referrer_read) but not (none or user_blocked)
+    define can_write: (direct_write or (inherited_write but not direct)) but not (none or user_blocked)
 ";
 
 /// How many ancestors of a document take part in an access decision. It is
@@ -138,9 +155,11 @@ type document
 /// stops where a caller that holds every document (the offline client) does.
 pub const MAX_ANCESTORS: usize = 25;
 
-/// The subject used for every tuple in the per-principal snapshot.
+/// Subject type used for all actor tuples in the per-principal snapshot.
 const PRINCIPAL_TYPE: &str = "user";
-const PRINCIPAL_ID: &str = "current";
+const SELF_SUBJECT_ID: &str = "self";
+const PUBLIC_SUBJECT_ID: &str = "public";
+const GROUP_SUBJECT_PREFIX: &str = "group:";
 
 /// Content type of the one document that lists the workspace's pages.
 const WORKSPACE_INDEX: &str = "workspace-index";
@@ -166,6 +185,16 @@ pub const MAX_BLOB_REFERRERS: usize = 64;
 /// Relation used internally for legacy parentless checklist documents.
 const LEGACY: &str = "legacy";
 
+/// Internal relation emitted on an object for a principal's group/public
+/// subjects when the concrete user holds a direct relation on that object, so
+/// the direct user rule overrides inherited group/folder grants (`DR-0103`).
+const USER_OVERRIDE: &str = "user_override";
+
+/// Internal relation emitted on an object for a principal's group/public
+/// subjects when the concrete user holds a direct `none` relation on that
+/// object, blocking both inherited and same-object group grants (`DR-0103`).
+const USER_BLOCKED: &str = "user_blocked";
+
 #[expect(
     clippy::expect_used,
     reason = "the model is a compile-time constant covered by tests"
@@ -179,8 +208,23 @@ fn compiled_model() -> Arc<CompiledModel> {
     }))
 }
 
-fn principal() -> AuthzSubject {
-    AuthzSubject::new(PRINCIPAL_TYPE, PRINCIPAL_ID)
+fn self_subject() -> AuthzSubject {
+    AuthzSubject::new(PRINCIPAL_TYPE, SELF_SUBJECT_ID)
+}
+
+fn public_subject() -> AuthzSubject {
+    AuthzSubject::new(PRINCIPAL_TYPE, PUBLIC_SUBJECT_ID)
+}
+
+fn group_subject(group: &str) -> AuthzSubject {
+    AuthzSubject::new(PRINCIPAL_TYPE, format!("{GROUP_SUBJECT_PREFIX}{group}"))
+}
+
+/// Parent key of a valid folder path, or `None` for a top-level folder such as
+/// [`WORKSPACE_FOLDER`].
+pub fn parent_folder_key(key: &str) -> Option<String> {
+    let key = valid_folder_key(key)?;
+    key.rsplit_once('/').map(|(parent, _)| parent.to_string())
 }
 
 fn normalize_folder(key: &str) -> String {
@@ -196,14 +240,14 @@ pub fn valid_folder_key(key: &str) -> Option<String> {
     if key.is_empty() {
         return None;
     }
-    let mut segments = 0_usize;
+    let mut canonical = Vec::new();
     for segment in key.split('/') {
-        segments += 1;
-        if segments > MAX_ANCESTORS || DocumentId::parse(segment).is_err() {
+        if canonical.len() >= MAX_ANCESTORS {
             return None;
         }
+        canonical.push(DocumentId::parse(segment).ok()?.to_string());
     }
-    Some(key)
+    Some(canonical.join("/"))
 }
 
 /// Before a folder key enters the authorization snapshot, escape characters
@@ -369,16 +413,21 @@ pub fn blob_referrers(properties: &Value) -> Vec<DocumentId> {
 /// request. The WASM client builds it from its offline cache for optimistic UI
 /// gating. The server remains the enforcement point.
 ///
-/// Resolution is delegated to [`authz::Engine`]. The engine is built from a
-/// snapshot of the already-filtered effective relations, mapped onto a single
-/// synthetic subject, so the same graph resolver runs in the browser and on
-/// the server.
+/// Resolution is delegated to [`authz::Engine`]. The engine keeps the current
+/// principal's concrete user, held groups, and public wildcard as distinct
+/// subjects so per-subject `none` overrides and object-level inheritance breaks
+/// behave identically in the browser and on the server (`DR-0103`).
 pub struct AccessControl {
     principal: Principal,
+    subjects: Vec<AuthzSubject>,
     documents: HashMap<DocumentId, DocumentMeta>,
     /// Normalized folder keys whose outgoing `parent` (and `workspace`, for
     /// [`WORKSPACE_FOLDER`]) structural edges are already stored in `engine`.
     stored_folders: HashSet<String>,
+    /// Normalized subfolder keys with `inherit = none` (`FR-ACCESS-017`).
+    isolated_folders: HashSet<String>,
+    /// Document ids with `inherit = none` (`FR-ACCESS-017`).
+    isolated_documents: HashSet<DocumentId>,
     engine: Engine,
 }
 
@@ -411,12 +460,15 @@ impl AccessControl {
             .into_iter()
             .map(|document| (document.id, document))
             .collect();
-        let (engine, stored_folders) = build_engine(&principal, relations, &documents);
+        let built = build_engine(&principal, relations, &documents);
         Self {
             principal,
+            subjects: built.subjects,
             documents,
-            stored_folders,
-            engine,
+            stored_folders: built.stored_folders,
+            isolated_folders: built.isolated_folders,
+            isolated_documents: built.isolated_documents,
+            engine: built.engine,
         }
     }
 
@@ -424,8 +476,7 @@ impl AccessControl {
         // Public link visitors never hold workspace management capabilities,
         // even if a legacy tuple targets the public wildcard.
         !self.principal.is_public()
-            && self.check(
-                &principal(),
+            && self.check_any(
                 relation::ADMIN,
                 &AuthzObject::new(object::SYSTEM, WORKSPACE_SYSTEM),
                 &[],
@@ -477,10 +528,9 @@ impl AccessControl {
         let Some(key) = valid_folder_key(key) else {
             return AccessLevel::None;
         };
-        let subject = principal();
         let context = self.folder_context(&key);
         let object = AuthzObject::new(object::FOLDER, folder_id(&key));
-        self.access(&subject, &object, &context)
+        self.access(&object, &context)
     }
 
     pub fn document_access(&self, document: &DocumentMeta) -> AccessLevel {
@@ -561,8 +611,7 @@ impl AccessControl {
             return false;
         };
         let context = self.folder_context(&key);
-        self.check(
-            &principal(),
+        self.check_any(
             relation::CAN_READ,
             &AuthzObject::new(object::FOLDER, folder_id(&key)),
             &context,
@@ -577,8 +626,7 @@ impl AccessControl {
             return false;
         };
         let context = self.folder_context(&key);
-        self.check(
-            &principal(),
+        self.check_any(
             relation::CAN_WRITE,
             &AuthzObject::new(object::FOLDER, folder_id(&key)),
             &context,
@@ -588,9 +636,9 @@ impl AccessControl {
     /// Whether the principal may create a new document in this folder.
     ///
     /// Folder `editor` grants creation as well as editing, and the capability
-    /// is inherited by descendant folders. The dedicated check keeps creation
-    /// independent from document write access so callers do not have to infer
-    /// it from [`AccessLevel`].
+    /// is inherited by descendant folders unless overridden or isolated. The
+    /// dedicated check keeps creation independent from document write access
+    /// so callers do not have to infer it from [`AccessLevel`].
     #[cfg_attr(
         not(target_arch = "wasm32"),
         tracing::instrument(name = "rebac.folder_create", skip_all, fields(folder = %key))
@@ -603,8 +651,7 @@ impl AccessControl {
             return false;
         };
         let context = self.folder_context(&key);
-        self.check(
-            &principal(),
+        self.check_any(
             relation::CAN_CREATE,
             &AuthzObject::new(object::FOLDER, folder_id(&key)),
             &context,
@@ -620,10 +667,9 @@ impl AccessControl {
         )
     )]
     fn document_access_with_engine(&self, document: &DocumentMeta) -> AccessLevel {
-        let subject = principal();
         let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
         let context = self.document_context(document);
-        self.access(&subject, &object, &context)
+        self.access(&object, &context)
     }
 
     #[cfg_attr(
@@ -635,10 +681,9 @@ impl AccessControl {
         )
     )]
     fn document_can_read_with_engine(&self, document: &DocumentMeta) -> bool {
-        let subject = principal();
         let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
         let context = self.document_context(document);
-        self.check(&subject, relation::CAN_READ, &object, &context)
+        self.check_any(relation::CAN_READ, &object, &context)
     }
 
     #[cfg_attr(
@@ -650,10 +695,9 @@ impl AccessControl {
         )
     )]
     fn document_can_write_with_engine(&self, document: &DocumentMeta) -> bool {
-        let subject = principal();
         let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
         let context = self.document_context(document);
-        self.check(&subject, relation::CAN_WRITE, &object, &context)
+        self.check_any(relation::CAN_WRITE, &object, &context)
     }
 
     #[cfg_attr(
@@ -668,18 +712,12 @@ impl AccessControl {
             )
         )
     )]
-    fn access(
-        &self,
-        subject: &AuthzSubject,
-        object: &AuthzObject,
-        context: &[RelationshipTuple],
-    ) -> AccessLevel {
+    fn access(&self, object: &AuthzObject, context: &[RelationshipTuple]) -> AccessLevel {
         // Public link visitors are read-only even when a legacy `editor` grant
         // addresses the public wildcard. Server and WASM share this cap.
-        if !self.principal.is_public() && self.check(subject, relation::CAN_WRITE, object, context)
-        {
+        if !self.principal.is_public() && self.check_any(relation::CAN_WRITE, object, context) {
             AccessLevel::Write
-        } else if self.check(subject, relation::CAN_READ, object, context) {
+        } else if self.check_any(relation::CAN_READ, object, context) {
             AccessLevel::Read
         } else {
             AccessLevel::None
@@ -699,36 +737,36 @@ impl AccessControl {
             )
         )
     )]
-    fn check(
+    fn check_any(
         &self,
-        subject: &AuthzSubject,
         relation: &str,
         object: &AuthzObject,
         context: &[RelationshipTuple],
     ) -> bool {
         // A depth/cycle overrun is a denial, matching the previous resolver's
         // behavior for cyclic and very deep inheritance chains.
-        let allowed = self
-            .engine
-            .check_with_tuples(subject, relation, object, context)
-            .unwrap_or(false);
+        let allowed = self.subjects.iter().any(|subject| {
+            self.engine
+                .check_with_tuples(subject, relation, object, context)
+                .unwrap_or(false)
+        });
         #[cfg(not(target_arch = "wasm32"))]
         tracing::Span::current().record("allowed", allowed);
         allowed
     }
 
     /// Contextual folder-hierarchy tuples for segments of `key` that are not
-    /// already stored in `self.engine`. Stopping at the first stored segment
-    /// avoids duplicating store tuples in contextual tuples (which would
-    /// otherwise cause exponential re-traversal on deep folder paths).
+    /// already stored in `self.engine`. Stopping at the first stored or
+    /// isolated segment avoids duplicating store tuples and respects
+    /// `inherit = none` (`FR-ACCESS-017`).
     fn folder_context(&self, key: &str) -> Vec<RelationshipTuple> {
-        if self.stored_folders.contains(key) {
+        if self.stored_folders.contains(key) || self.isolated_folders.contains(key) {
             return Vec::new();
         }
         let chain = Self::folder_chain(key);
         let mut tuples = Vec::new();
         for (index, segment) in chain.iter().enumerate() {
-            if self.stored_folders.contains(segment) {
+            if self.stored_folders.contains(segment) || self.isolated_folders.contains(segment) {
                 break;
             }
             if let Some(parent) = chain.get(index + 1) {
@@ -761,8 +799,11 @@ impl AccessControl {
         }
         let mut context = Vec::new();
         let id = document.id.to_string();
-        let inherits = !is_workspace_index(document);
-        let stored_inherits = stored.is_some_and(|meta| !is_workspace_index(meta));
+        let is_index = is_workspace_index(document);
+        let isolated = self.isolated_documents.contains(&document.id);
+        let inherits = !is_index && !isolated;
+        let stored_is_index = stored.is_some_and(is_workspace_index);
+        let stored_inherits = stored.is_some() && !stored_is_index && !isolated;
         if inherits && let Some(folder) = document.folder.as_deref().and_then(valid_folder_key) {
             let stored_folder = stored_inherits
                 .then(|| {
@@ -803,12 +844,12 @@ impl AccessControl {
                 ));
             }
         }
-        let stored_referrers: HashSet<DocumentId> = if stored_inherits {
+        let stored_referrers: HashSet<DocumentId> = if stored.is_some() && !stored_is_index {
             stored.map_or_default(|meta| referrers_in(meta, &self.documents).collect())
         } else {
             HashSet::new()
         };
-        if inherits {
+        if !is_index {
             for referrer in referrers_in(document, &self.documents) {
                 if !stored_referrers.contains(&referrer) {
                     context.push(RelationshipTuple::new(
@@ -822,9 +863,9 @@ impl AccessControl {
         if !self.principal.is_public() {
             // System pages and legacy checklist items are represented as
             // ordinary grants so the resolver has no special cases.
-            if is_workspace_index(document) && !stored.is_some_and(is_workspace_index) {
+            if is_index && !stored_is_index {
                 context.push(RelationshipTuple::new(
-                    principal().to_string_form(),
+                    self_subject().to_string_form(),
                     relation::VIEWER,
                     format!("{}:{id}", object::DOCUMENT),
                 ));
@@ -837,7 +878,7 @@ impl AccessControl {
             }
             if is_legacy_checklist(document) && !stored.is_some_and(is_legacy_checklist) {
                 context.push(RelationshipTuple::new(
-                    principal().to_string_form(),
+                    self_subject().to_string_form(),
                     LEGACY,
                     format!("{}:{id}", object::DOCUMENT),
                 ));
@@ -874,12 +915,20 @@ fn referrers_in<'a>(
         })
 }
 
+struct BuiltEngine {
+    engine: Engine,
+    subjects: Vec<AuthzSubject>,
+    stored_folders: HashSet<String>,
+    isolated_folders: HashSet<String>,
+    isolated_documents: HashSet<DocumentId>,
+}
+
 /// Builds the per-principal snapshot consumed by the authorization engine.
 ///
-/// Every effective relation is assigned to the synthetic principal subject.
-/// The snapshot also carries folder parent links, document folder/parent
-/// links, and the synthetic relations that preserve planrs-specific rules for
-/// the workspace index and legacy checklist documents.
+/// Direct user grants map onto `user:self`, held group grants onto
+/// `user:group:<name>`, and public grants onto `user:public`, while
+/// `inherit = none` policy rows omit structural `parent`/`folder` edges
+/// (`DR-0103`).
 #[cfg_attr(
     not(target_arch = "wasm32"),
     tracing::instrument(
@@ -897,12 +946,52 @@ fn build_engine(
     principal_info: &Principal,
     relations: Vec<AccessRelation>,
     documents: &HashMap<DocumentId, DocumentMeta>,
-) -> (Engine, HashSet<String>) {
-    let subject = principal();
+) -> BuiltEngine {
+    let self_actor = self_subject();
+    let public_actor = public_subject();
     let mut store = MemoryStore::new();
     let mut folders: HashSet<String> = HashSet::new();
+    let mut isolated_folders: HashSet<String> = HashSet::new();
+    let mut isolated_documents: HashSet<DocumentId> = HashSet::new();
+    let mut subjects: Vec<AuthzSubject> = if principal_info.is_public() {
+        vec![public_actor.clone()]
+    } else {
+        vec![self_actor.clone()]
+    };
+    let mut seen_subjects: HashSet<AuthzSubject> = subjects.iter().cloned().collect();
+    let mut user_direct_objects: Vec<(AuthzObject, bool)> = Vec::new();
 
     for relation in relations {
+        // Object-level inheritance breaks (`inherit = none`, FR-ACCESS-017)
+        // strip structural parent/folder links instead of entering authz as
+        // subject tuples.
+        if relation.subject_id.is_inherit() {
+            if relation.relation != relation::NONE {
+                continue;
+            }
+            if relation.object_type == object::DOCUMENT {
+                if let Ok(doc_id) = DocumentId::parse(relation.object_id.as_str()) {
+                    isolated_documents.insert(doc_id);
+                }
+            } else if relation.object_type == object::FOLDER
+                && let Some(folder) = valid_folder_key(relation.object_id.as_str())
+                && folder != WORKSPACE_FOLDER
+            {
+                folders.insert(folder.clone());
+                isolated_folders.insert(folder);
+            }
+            continue;
+        }
+        if !matches!(
+            relation.relation.as_str(),
+            relation::OWNER
+                | relation::VIEWER
+                | relation::EDITOR
+                | relation::ADMIN
+                | relation::NONE
+        ) {
+            continue;
+        }
         // Public link visitors never hold workspace-wide or group capabilities.
         if principal_info.is_public()
             && (relation.object_type == object::SYSTEM || relation.subject_id.is_group())
@@ -912,7 +1001,7 @@ fn build_engine(
         // Group grants apply only to groups the authenticated principal holds,
         // and only the built-in `admin` group can carry workspace admin
         // (DR-0094, FR-WORKSPACE-006, FR-MEMBER-013).
-        if let Some(group) = relation.subject_id.group_name() {
+        let (actor, is_user_subject) = if let Some(group) = relation.subject_id.group_name() {
             if !principal_info.has_group(group) {
                 continue;
             }
@@ -922,7 +1011,15 @@ fn build_engine(
             {
                 continue;
             }
-        }
+            (group_subject(group), false)
+        } else if relation.subject_id.is_public() {
+            (public_actor.clone(), false)
+        } else if principal_info.is_public() {
+            // Public principals only evaluate wildcard `*` tuples.
+            continue;
+        } else {
+            (self_actor.clone(), true)
+        };
         let object_id = if relation.object_type == object::FOLDER {
             let Some(folder) = valid_folder_key(relation.object_id.as_str()) else {
                 continue;
@@ -933,11 +1030,37 @@ fn build_engine(
         } else {
             relation.object_id.to_string()
         };
-        store.insert(AuthzTuple::new(
-            subject.clone(),
-            relation.relation,
-            AuthzObject::new(relation.object_type, object_id),
-        ));
+        if seen_subjects.insert(actor.clone()) {
+            subjects.push(actor.clone());
+        }
+        let object = AuthzObject::new(relation.object_type, object_id);
+        if is_user_subject && matches!(object.type_name.as_str(), object::DOCUMENT | object::FOLDER)
+        {
+            user_direct_objects.push((object.clone(), relation.relation == relation::NONE));
+        }
+        store.insert(AuthzTuple::new(actor, relation.relation, object));
+    }
+
+    // Concrete user direct relations on a document or folder override
+    // inherited group/public grants (`user_override`), and a direct user
+    // `none` additionally blocks same-object group/public grants
+    // (`user_blocked`) (`FR-ACCESS-004`, `FR-ACCESS-018`, DR-0103).
+    if !principal_info.is_public() {
+        for (object, is_none) in user_direct_objects {
+            for actor in &subjects {
+                if *actor == self_actor {
+                    continue;
+                }
+                store.insert(AuthzTuple::new(
+                    actor.clone(),
+                    USER_OVERRIDE,
+                    object.clone(),
+                ));
+                if is_none {
+                    store.insert(AuthzTuple::new(actor.clone(), USER_BLOCKED, object.clone()));
+                }
+            }
+        }
     }
 
     for document in documents.values() {
@@ -947,7 +1070,7 @@ fn build_engine(
             // it requires an explicit editor/owner relation, or `admin` on
             // the workspace, which the index is linked to.
             store.insert(AuthzTuple::new(
-                subject.clone(),
+                self_actor.clone(),
                 relation::VIEWER,
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
@@ -962,7 +1085,7 @@ fn build_engine(
             // property. They are not listed directly and are only useful
             // through a page.
             store.insert(AuthzTuple::new(
-                subject.clone(),
+                self_actor.clone(),
                 LEGACY,
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
@@ -972,29 +1095,32 @@ fn build_engine(
             continue;
         }
 
-        if let Some(folder) = document.folder.as_deref().and_then(valid_folder_key) {
-            let escaped = folder_id(&folder);
-            folders.insert(folder);
-            store.insert(AuthzTuple::new(
-                AuthzSubject::new(object::FOLDER, escaped),
-                relation::FOLDER,
-                AuthzObject::new(object::DOCUMENT, id.clone()),
-            ));
-        }
+        if !isolated_documents.contains(&document.id) {
+            if let Some(folder) = document.folder.as_deref().and_then(valid_folder_key) {
+                let escaped = folder_id(&folder);
+                folders.insert(folder);
+                store.insert(AuthzTuple::new(
+                    AuthzSubject::new(object::FOLDER, escaped),
+                    relation::FOLDER,
+                    AuthzObject::new(object::DOCUMENT, id.clone()),
+                ));
+            }
 
-        // Every member reads the index through a synthetic grant. That grant
-        // is not one a child may inherit, so the index is never a parent.
-        if let Some(parent) = document.parent.as_deref()
-            && let Ok(parent_id) = DocumentId::parse(parent)
-            && documents
-                .get(&parent_id)
-                .is_some_and(|parent| !is_workspace_index(parent))
-        {
-            store.insert(AuthzTuple::new(
-                AuthzSubject::new(object::DOCUMENT, parent_id.to_string()),
-                relation::PARENT,
-                AuthzObject::new(object::DOCUMENT, id.clone()),
-            ));
+            // Every member reads the index through a synthetic grant. That
+            // grant is not one a child may inherit, so the index is never a
+            // parent.
+            if let Some(parent) = document.parent.as_deref()
+                && let Ok(parent_id) = DocumentId::parse(parent)
+                && documents
+                    .get(&parent_id)
+                    .is_some_and(|parent| !is_workspace_index(parent))
+            {
+                store.insert(AuthzTuple::new(
+                    AuthzSubject::new(object::DOCUMENT, parent_id.to_string()),
+                    relation::PARENT,
+                    AuthzObject::new(object::DOCUMENT, id.clone()),
+                ));
+            }
         }
 
         for referrer in referrers_in(document, documents) {
@@ -1016,6 +1142,12 @@ fn build_engine(
             if !stored_folders.insert(segment.clone()) {
                 break;
             }
+            if isolated_folders.contains(segment) {
+                // Breaking inheritance on this subfolder omits its `parent`
+                // link so no ancestor grants (including workspace admin) pass
+                // through (`FR-ACCESS-017`, DR-0103).
+                break;
+            }
             if let Some(parent) = chain.get(index + 1) {
                 store.insert(AuthzTuple::new(
                     AuthzSubject::new(object::FOLDER, folder_id(parent)),
@@ -1035,7 +1167,227 @@ fn build_engine(
     }
 
     let engine = Engine::with_compiled(compiled_model(), store);
-    (engine, stored_folders)
+    BuiltEngine {
+        engine,
+        subjects,
+        stored_folders,
+        isolated_folders,
+        isolated_documents,
+    }
+}
+
+/// Resolves effective inherited grants across `folder_chain` (ordered nearest
+/// ancestor first), shared by both the server `inheritedRelations` query and
+/// `planrs-local-graphql` (`FR-GRAPHQL-028`, `FR-REL-043`, DR-0103).
+///
+/// Walks nearest-to-root, applying nearer subfolder `viewer`/`editor`/`none`
+/// overrides, stopping at any ancestor subfolder with `inherit = none`, and
+/// attributing reachable `system:workspace#admin` grants to
+/// [`WORKSPACE_FOLDER`].
+pub fn resolve_inherited_relations(
+    folder_chain: &[String],
+    folder_relations: &[AccessRelation],
+    system_relations: &[AccessRelation],
+) -> Vec<AccessRelation> {
+    let mut by_folder: HashMap<String, Vec<&AccessRelation>> = HashMap::new();
+    for relation in folder_relations {
+        if relation.object_type != object::FOLDER {
+            continue;
+        }
+        let Some(folder) = valid_folder_key(relation.object_id.as_str()) else {
+            continue;
+        };
+        by_folder.entry(folder).or_default().push(relation);
+    }
+
+    // `Some((source_folder, relation))` = effective grant; `None` = revoked by
+    // a nearer ancestor folder's `none` override.
+    let mut resolved: HashMap<SubjectId, Option<(String, String)>> = HashMap::new();
+    for raw_folder in folder_chain {
+        let Some(folder) = valid_folder_key(raw_folder) else {
+            continue;
+        };
+        let rows = by_folder.get(&folder).map_or(&[][..], Vec::as_slice);
+        let mut breaks_inheritance = false;
+        for row in rows {
+            if row.subject_id.is_inherit() {
+                if row.relation == relation::NONE && folder != WORKSPACE_FOLDER {
+                    breaks_inheritance = true;
+                }
+                continue;
+            }
+            if row.relation == relation::OWNER || resolved.contains_key(&row.subject_id) {
+                continue;
+            }
+            match row.relation.as_str() {
+                relation::NONE => {
+                    resolved.insert(row.subject_id.clone(), None);
+                }
+                relation::VIEWER | relation::EDITOR => {
+                    let effective = if row.subject_id.is_public() {
+                        relation::VIEWER
+                    } else {
+                        row.relation.as_str()
+                    };
+                    resolved.insert(
+                        row.subject_id.clone(),
+                        Some((folder.clone(), effective.to_string())),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if folder == WORKSPACE_FOLDER {
+            for sys in system_relations {
+                if sys.object_type != object::SYSTEM
+                    || sys.object_id.as_str() != WORKSPACE_SYSTEM
+                    || sys.relation != relation::ADMIN
+                {
+                    continue;
+                }
+                let valid_admin = sys.subject_id.group_name() == Some(ADMIN_GROUP)
+                    || sys.subject_id.user_id().is_some();
+                if !valid_admin {
+                    continue;
+                }
+                match resolved.get(&sys.subject_id) {
+                    None => {
+                        resolved.insert(
+                            sys.subject_id.clone(),
+                            Some((WORKSPACE_FOLDER.to_string(), relation::EDITOR.to_string())),
+                        );
+                    }
+                    Some(Some((source_folder, rel)))
+                        if source_folder == WORKSPACE_FOLDER && rel == relation::VIEWER =>
+                    {
+                        // On `WORKSPACE_FOLDER` itself, `workspace->admin` sits
+                        // at the same level as a direct `viewer` grant.
+                        resolved.insert(
+                            sys.subject_id.clone(),
+                            Some((WORKSPACE_FOLDER.to_string(), relation::EDITOR.to_string())),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if breaks_inheritance {
+            break;
+        }
+    }
+
+    let mut result: Vec<AccessRelation> = resolved
+        .into_iter()
+        .filter_map(|(subject_id, entry)| {
+            let (folder, relation) = entry?;
+            Some(AccessRelation {
+                subject_id,
+                object_type: object::FOLDER.to_string(),
+                object_id: ObjectId::folder(&folder),
+                relation,
+            })
+        })
+        .collect();
+    result.sort_by(|left, right| {
+        left.object_id
+            .as_str()
+            .cmp(right.object_id.as_str())
+            .then_with(|| left.subject_id.as_str().cmp(right.subject_id.as_str()))
+    });
+    result
+}
+
+/// Filters workspace subfolder `inherit = none` tuples down to those strictly
+/// nested inside folders where `principal` holds a positive grant (or
+/// `WORKSPACE_FOLDER` when `principal` holds `system:workspace#admin`), so
+/// relation snapshots stay accurate offline without disclosing unrelated
+/// private folders to public guests (`FR-ACCESS-019`, DR-0103).
+pub fn principal_relevant_folder_breaks(
+    principal: &Principal,
+    direct_relations: &[AccessRelation],
+    all_folder_breaks: &[AccessRelation],
+) -> Vec<AccessRelation> {
+    if all_folder_breaks.is_empty() {
+        return Vec::new();
+    }
+    let mut prefixes: HashSet<String> = HashSet::new();
+    for relation in direct_relations {
+        if relation.subject_id.is_inherit() {
+            continue;
+        }
+        if principal.is_public() {
+            if !relation.subject_id.is_public() {
+                continue;
+            }
+        } else if let Some(group) = relation.subject_id.group_name()
+            && !principal.has_group(group)
+        {
+            continue;
+        }
+        if relation.object_type == object::SYSTEM
+            && relation.object_id.as_str() == WORKSPACE_SYSTEM
+            && relation.relation == relation::ADMIN
+            && !principal.is_public()
+            && (relation.subject_id.group_name() == Some(ADMIN_GROUP)
+                || relation.subject_id.user_id().is_some())
+        {
+            prefixes.insert(WORKSPACE_FOLDER.to_string());
+            continue;
+        }
+        if relation.object_type == object::FOLDER
+            && matches!(
+                relation.relation.as_str(),
+                relation::VIEWER | relation::EDITOR
+            )
+            && let Some(folder) = valid_folder_key(relation.object_id.as_str())
+        {
+            prefixes.insert(folder);
+        }
+    }
+    if prefixes.is_empty() {
+        return Vec::new();
+    }
+    let mut broken = HashSet::new();
+    for brk in all_folder_breaks {
+        if !brk.subject_id.is_inherit()
+            || brk.object_type != object::FOLDER
+            || brk.relation != relation::NONE
+        {
+            continue;
+        }
+        let Some(folder) = valid_folder_key(brk.object_id.as_str()) else {
+            continue;
+        };
+        if folder != WORKSPACE_FOLDER {
+            broken.insert(folder);
+        }
+    }
+    let mut kept = Vec::new();
+    for folder in &broken {
+        // Walk upward from nearest parent; stop at any intermediate folder that
+        // already breaks inheritance so nested private subfolder UUIDs behind an
+        // outer private folder are never disclosed (`FR-ACCESS-019`).
+        let mut reachable = false;
+        for ancestor in AccessControl::folder_chain(folder).into_iter().skip(1) {
+            if prefixes.contains(&ancestor) {
+                reachable = true;
+                break;
+            }
+            if broken.contains(&ancestor) {
+                break;
+            }
+        }
+        if reachable {
+            kept.push(AccessRelation {
+                subject_id: SubjectId::inherit(),
+                object_type: object::FOLDER.to_string(),
+                object_id: ObjectId::folder(folder),
+                relation: relation::NONE.to_string(),
+            });
+        }
+    }
+    kept.sort_by(|left, right| left.object_id.as_str().cmp(right.object_id.as_str()));
+    kept
 }
 
 #[cfg(test)]

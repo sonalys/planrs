@@ -216,7 +216,7 @@ export interface UserCommentEntry {
   commented_at: string
 }
 
-export type AccessGrant = 'viewer' | 'editor' | 'owner'
+export type AccessGrant = 'viewer' | 'editor' | 'owner' | 'none'
 type SystemGrant = 'admin'
 
 export type AccessRelation =

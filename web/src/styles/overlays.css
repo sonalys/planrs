@@ -308,8 +308,13 @@ dialog:modal::backdrop {
   }
 
   .access-row select,
-  .access-row .select-control {
+  .access-row .select-control,
+  .access-row .segmented-control {
     width: 100%;
+  }
+
+  .access-row .segmented-control .segmented-btn {
+    flex: 1 1 auto;
   }
 
   .access-add-controls {

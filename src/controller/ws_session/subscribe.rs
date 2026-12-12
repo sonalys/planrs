@@ -230,11 +230,19 @@ impl WsSession<'_> {
                     .values()
                     .map(|subscription| subscription.document_id)
                     .collect::<HashSet<_>>();
-                if let Err(error) =
-                    apply_access_relations(socket, self.principal, self.subscriptions, relations)
-                        .await
+                if let Err(error) = apply_access_relations(
+                    self.state,
+                    socket,
+                    self.principal,
+                    self.subscriptions,
+                    relations,
+                )
+                .await
                 {
-                    tracing::debug!(%error, "Access relation update failed");
+                    tracing::debug!(
+                        error = &error as &dyn std::error::Error,
+                        "Access relation update failed"
+                    );
                     return false;
                 }
                 for document_id in subscribed {

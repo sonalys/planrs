@@ -2,6 +2,10 @@
 //! locally: listings, relations, and their paging.
 
 use crate::{
+    auth::{
+        AccessControl, WORKSPACE_FOLDER, WORKSPACE_SYSTEM, parent_folder_key,
+        resolve_inherited_relations,
+    },
     controller::{
         access::{
             AccessPrincipal, can_manage_relations, can_manage_workspace, document_with_access,
@@ -9,7 +13,7 @@ use crate::{
             valid_object_type,
         },
         error::{HandlerError, client_message},
-        events::publish_subject_relations,
+        events::{publish_inheritance_change, publish_subject_relations},
         router::AppState,
     },
     ports::repository::{
@@ -185,14 +189,22 @@ pub(crate) struct ServerWorkspaceBackend<'a> {
     pub(crate) principal: &'a AccessPrincipal,
 }
 
+/// Broadcast work produced by one relation mutation so batch callers
+/// (`applyRelationChanges`) can coalesce notifications cleanly.
+pub(crate) struct RelationChangeEffect {
+    pub(crate) subjects: Vec<SubjectId>,
+    pub(crate) inheritance_changed: bool,
+    pub(crate) affected_document: Option<DocumentId>,
+}
+
 impl ServerWorkspaceBackend<'_> {
     /// Applies a `set_relation` edit without publishing live relation events,
-    /// returning the affected subjects so callers (such as
-    /// `applyRelationChanges`) can coalesce broadcasts.
+    /// returning the affected subjects and inheritance target so callers (such
+    /// as `applyRelationChanges`) can coalesce broadcasts.
     pub(crate) async fn set_relation_quiet(
         &self,
         input: SetRelationInput,
-    ) -> Result<Vec<SubjectId>, WorkspaceError> {
+    ) -> Result<RelationChangeEffect, WorkspaceError> {
         if !valid_object_type(&input.object_type) {
             return Err(workspace_invalid("Invalid object type"));
         }
@@ -203,12 +215,30 @@ impl ServerWorkspaceBackend<'_> {
             normalize_folder_key(input.object_id.as_str())
                 .ok_or_else(|| workspace_invalid("Invalid folder key"))?
         } else {
-            input.object_id.as_str().to_string()
+            DocumentId::parse(input.object_id.as_str()).map_or_else(
+                |_| input.object_id.as_str().to_string(),
+                |id| id.to_string(),
+            )
         };
-        if !matches!(input.relation.as_str(), "viewer" | "editor" | "owner") {
+        if !matches!(
+            input.relation.as_str(),
+            "viewer" | "editor" | "owner" | "none"
+        ) {
             return Err(workspace_invalid("Invalid relation"));
         }
-        if input.subject_id.is_public() && input.relation != "viewer" {
+        if input.subject_id.is_inherit() {
+            if input.relation != "none" {
+                return Err(workspace_invalid(
+                    "Inheritance override only accepts 'none'",
+                ));
+            }
+            if input.object_type == "folder" && object_id == WORKSPACE_FOLDER {
+                return Err(workspace_invalid(
+                    "The workspace root folder has no parent folder to inherit from",
+                ));
+            }
+        }
+        if input.subject_id.is_public() && !matches!(input.relation.as_str(), "viewer" | "none") {
             return Err(workspace_invalid("Public link access is read-only"));
         }
         if !can_manage_relations(self.state, self.principal, &input.object_type, &object_id)
@@ -272,8 +302,13 @@ impl ServerWorkspaceBackend<'_> {
                 }
             }
             affected.push(input.subject_id);
-            return Ok(affected);
+            return Ok(RelationChangeEffect {
+                subjects: affected,
+                inheritance_changed: false,
+                affected_document: None,
+            });
         }
+        let mut affected_document = None;
         if input.object_type == "document" {
             let document_id = DocumentId::parse(&object_id)
                 .map_err(|_| workspace_invalid("Invalid document id"))?;
@@ -288,8 +323,11 @@ impl ServerWorkspaceBackend<'_> {
             {
                 return Err(workspace_invalid("Document not found"));
             }
+            if input.subject_id.is_inherit() {
+                affected_document = Some(document_id);
+            }
         }
-        // Ownership cannot be demoted to a regular grant; transfer it instead.
+        // Ownership cannot be demoted to a regular grant or `none`; transfer it instead.
         let updated = self
             .state
             .dependencies
@@ -316,15 +354,25 @@ impl ServerWorkspaceBackend<'_> {
             relation = %input.relation,
             "Set access relation"
         );
-        Ok(vec![input.subject_id])
+        let inheritance_changed = input.subject_id.is_inherit();
+        Ok(RelationChangeEffect {
+            subjects: if inheritance_changed {
+                Vec::new()
+            } else {
+                vec![input.subject_id]
+            },
+            inheritance_changed,
+            affected_document,
+        })
     }
 
     /// Applies a `delete_relation` edit without publishing live relation
-    /// events, returning the affected subjects for broadcast coalescing.
+    /// events, returning the affected subjects and inheritance target for
+    /// broadcast coalescing.
     pub(crate) async fn delete_relation_quiet(
         &self,
         input: DeleteRelationInput,
-    ) -> Result<Vec<SubjectId>, WorkspaceError> {
+    ) -> Result<RelationChangeEffect, WorkspaceError> {
         if !valid_object_type(&input.object_type) {
             return Err(workspace_invalid("Invalid object type"));
         }
@@ -335,7 +383,10 @@ impl ServerWorkspaceBackend<'_> {
             normalize_folder_key(input.object_id.as_str())
                 .ok_or_else(|| workspace_invalid("Invalid folder key"))?
         } else {
-            input.object_id.as_str().to_string()
+            DocumentId::parse(input.object_id.as_str()).map_or_else(
+                |_| input.object_id.as_str().to_string(),
+                |id| id.to_string(),
+            )
         };
         if !can_manage_relations(self.state, self.principal, &input.object_type, &object_id)
             .await
@@ -369,7 +420,21 @@ impl ServerWorkspaceBackend<'_> {
             relation_existed,
             "Deleted access relation"
         );
-        Ok(vec![input.subject_id])
+        let inheritance_changed = relation_existed && input.subject_id.is_inherit();
+        let affected_document = if inheritance_changed && input.object_type == "document" {
+            DocumentId::parse(&object_id).ok()
+        } else {
+            None
+        };
+        Ok(RelationChangeEffect {
+            subjects: if !relation_existed || inheritance_changed {
+                Vec::new()
+            } else {
+                vec![input.subject_id]
+            },
+            inheritance_changed,
+            affected_document,
+        })
     }
 }
 
@@ -473,7 +538,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             normalize_folder_key(object_id)
                 .ok_or_else(|| workspace_invalid("Invalid folder key"))?
         } else {
-            object_id.to_string()
+            DocumentId::parse(object_id).map_or_else(|_| object_id.to_string(), |id| id.to_string())
         };
         if !can_manage_relations(self.state, self.principal, object_type, &object_id)
             .await
@@ -519,6 +584,73 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             .await
             .map_err(workspace_backend_error)?;
         Ok(relations.into_iter().map(api_relation).collect())
+    }
+
+    async fn inherited_relations(
+        &self,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Vec<ApiAccessRelation>, WorkspaceError> {
+        if !valid_object_type(object_type) {
+            return Err(workspace_invalid("Invalid object type"));
+        }
+        let normalized_id = if object_type == "folder" {
+            normalize_folder_key(object_id)
+                .ok_or_else(|| workspace_invalid("Invalid folder key"))?
+        } else {
+            DocumentId::parse(object_id)
+                .map_err(|_| workspace_invalid("Invalid document id"))?
+                .to_string()
+        };
+        if !can_manage_relations(self.state, self.principal, object_type, &normalized_id)
+            .await
+            .map_err(workspace_backend_error)?
+        {
+            return Err(WorkspaceError::Unauthorized);
+        }
+        let chain = if object_type == "folder" {
+            parent_folder_key(&normalized_id)
+                .map_or_default(|parent| AccessControl::folder_chain(&parent))
+        } else {
+            let document_id = DocumentId::parse(&normalized_id)
+                .map_err(|_| workspace_invalid("Invalid document id"))?;
+            let Some(summary) = self
+                .state
+                .dependencies
+                .document_repository
+                .get_document_summary(document_id)
+                .await
+                .map_err(workspace_backend_error)?
+            else {
+                return Ok(Vec::new());
+            };
+            summary
+                .properties
+                .get("folder")
+                .and_then(serde_json::Value::as_str)
+                .and_then(normalize_folder_key)
+                .map_or_default(|folder| AccessControl::folder_chain(&folder))
+        };
+        if chain.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (folder_relations, system_relations) = tokio::try_join!(
+            self.state
+                .dependencies
+                .access_repository
+                .list_object_relations_for("folder", &chain),
+            self.state
+                .dependencies
+                .access_repository
+                .list_object_relations("system", WORKSPACE_SYSTEM),
+        )
+        .map_err(workspace_backend_error)?;
+        Ok(
+            resolve_inherited_relations(&chain, &folder_relations, &system_relations)
+                .into_iter()
+                .map(api_relation)
+                .collect(),
+        )
     }
 
     async fn user_activity(
@@ -759,21 +891,35 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
     }
 
     async fn set_relation(&self, input: SetRelationInput) -> Result<(), WorkspaceError> {
-        let affected = self.set_relation_quiet(input).await?;
-        for subject in affected {
-            publish_subject_relations(self.state, &subject)
+        let effect = self.set_relation_quiet(input).await?;
+        if effect.inheritance_changed {
+            let docs: Vec<DocumentId> = effect.affected_document.into_iter().collect();
+            publish_inheritance_change(self.state, &docs)
                 .await
                 .map_err(workspace_backend_error)?;
+        } else {
+            for subject in effect.subjects {
+                publish_subject_relations(self.state, &subject)
+                    .await
+                    .map_err(workspace_backend_error)?;
+            }
         }
         Ok(())
     }
 
     async fn delete_relation(&self, input: DeleteRelationInput) -> Result<(), WorkspaceError> {
-        let affected = self.delete_relation_quiet(input).await?;
-        for subject in affected {
-            publish_subject_relations(self.state, &subject)
+        let effect = self.delete_relation_quiet(input).await?;
+        if effect.inheritance_changed {
+            let docs: Vec<DocumentId> = effect.affected_document.into_iter().collect();
+            publish_inheritance_change(self.state, &docs)
                 .await
                 .map_err(workspace_backend_error)?;
+        } else {
+            for subject in effect.subjects {
+                publish_subject_relations(self.state, &subject)
+                    .await
+                    .map_err(workspace_backend_error)?;
+            }
         }
         Ok(())
     }

@@ -2,6 +2,7 @@ import init, {
   derivedPropertyId,
   localCredentialVerifier,
   pagesById,
+  resolveInheritedRelations as resolveInheritedRelationsWasm,
   trimPropertyName,
   updateId,
   verifyLocalCredential,
@@ -10,6 +11,7 @@ import init, {
   WorkspaceCore,
 } from '@/wasm/planrs.js'
 import type {
+  AccessRelation,
   CoreBlock,
   PagePropertyById,
   Snapshot,
@@ -62,6 +64,25 @@ export {
   WorkspaceCore,
   localCredentialVerifier,
   verifyLocalCredential,
+}
+
+/**
+ * Stateless `planrs_auth::resolve_inherited_relations` binding for offline
+ * sharing dialogs (`FR-REL-017`, DR-0103).
+ */
+export async function resolveInheritedRelations(
+  chain: readonly string[],
+  folderRelations: readonly AccessRelation[],
+  systemRelations: readonly AccessRelation[],
+): Promise<AccessRelation[]> {
+  await initWasm()
+  return JSON.parse(
+    resolveInheritedRelationsWasm(
+      JSON.stringify(chain),
+      JSON.stringify(folderRelations),
+      JSON.stringify(systemRelations),
+    ),
+  ) as AccessRelation[]
 }
 
 export {
