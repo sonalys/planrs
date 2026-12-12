@@ -102,6 +102,11 @@ export class WasmCrdtDocument {
      */
     clearAutomationTraces(): Uint8Array;
     /**
+     * The ids of the members who have commented on this document, as a JSON
+     * array (`FR-COLLAB-088`, DR-0100).
+     */
+    commenters(): string;
+    /**
      * Creates the property `name` on the page `page_id` (DR-0068 (l)):
      * its id and the update that writes it.
      */
@@ -194,6 +199,12 @@ export class WasmCrdtDocument {
      */
     readsPropertiesById(): boolean;
     /**
+     * Brings the register of the members who commented on this document in
+     * line with its active comments (`FR-COLLAB-090`, DR-0100); the update is
+     * empty when the register already was.
+     */
+    reconcileCommenters(): Uint8Array;
+    /**
      * Brings the register of the members this document tags in line
      * with the members it mentions (FR-COLLAB-032); the update is empty
      * when the register already was.
@@ -284,6 +295,11 @@ export class WasmCrdtDocument {
      * skipped.
      */
     setBlocksFields(updates_json: string): Uint8Array;
+    /**
+     * Registers a member as having commented on this document, or with
+     * `commented` false takes the member out of the register (`FR-COLLAB-088`).
+     */
+    setCommenter(id: string, commented: boolean): Uint8Array;
     /**
      * Registers a member this document tags, or with `tagged` false
      * takes the member out of the register.
@@ -672,6 +688,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_block: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_clearAutomationTraces: (a: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_commenters: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly wasmcrdtdocument_declarePage: (a: number, b: number, c: number) => [number, number];
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -693,6 +710,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_projectPropertiesByName: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_propertiesById: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_readsPropertiesById: (a: number) => number;
+    readonly wasmcrdtdocument_reconcileCommenters: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_reconcileMentions: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_recordAutomationTrace: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_references: (a: number) => [number, number, number, number];
@@ -712,6 +730,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlocksFields: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_setCommenter: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number) => [number, number, number, number];

@@ -13,6 +13,7 @@ import {
   readOfflineDocumentLimit,
 } from '@/lib/storage/jsonCache'
 import {
+  COMMENTERS,
   deleteRecords,
   DOCUMENTS,
   MENTIONS,
@@ -25,6 +26,17 @@ import {
   withLock,
   writesStoppedError,
 } from './offlineDb'
+import {
+  clearCommentersCacheEntry,
+  type CommentedMembers,
+  commentersOf,
+  commentersOfState,
+  deleteCommentersCache,
+  peekCommentersCache,
+  projectCommenters,
+  replaceCommenters,
+  updateCommentersCache,
+} from './offlineCommentersStore'
 import {
   clearMentionsCacheEntry,
   deleteMentionsCache,
@@ -117,21 +129,26 @@ async function readStateRaw(id: string): Promise<Uint8Array | null> {
 
 /**
  * Replace the device's copy, and in the same transaction whom it tags
- * (FR-SYNC-044); `members` null, unknown, removes the projection rather
- * than keep the replaced copy's.
+ * (FR-SYNC-044) and who commented on it (FR-SYNC-046); `null`, unknown,
+ * removes the projection rather than keep the replaced copy's.
  */
 function writeStateRaw(
   id: string,
   state: Uint8Array,
   members: readonly string[] | null,
+  commenters: readonly string[] | null,
 ): Promise<void> {
   return openDatabase().then(
     (db) =>
       new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction([DOCUMENTS, MENTIONS], 'readwrite')
+        const transaction = db.transaction(
+          [DOCUMENTS, MENTIONS, COMMENTERS],
+          'readwrite',
+        )
         const record: DocumentRecord = { id, state, updatedAt: Date.now() }
         transaction.objectStore(DOCUMENTS).put(record)
         replaceMentions(transaction.objectStore(MENTIONS), id, members)
+        replaceCommenters(transaction.objectStore(COMMENTERS), id, commenters)
         transaction.oncomplete = () => resolve()
         transaction.onerror = () =>
           reject(transaction.error ?? new Error('Offline write failed'))
@@ -163,6 +180,7 @@ async function loadState(id: string): Promise<Uint8Array | null> {
 function dropStateMemory(id: string): void {
   stateCache.delete(id)
   deleteMentionsCache(id)
+  deleteCommentersCache(id)
   const timer = stateWriteTimers.get(id)
   if (timer) {
     clearTimeout(timer)
@@ -171,17 +189,19 @@ function dropStateMemory(id: string): void {
 }
 
 /**
- * Hold a merged copy, and whom it tags, and write both a short while after
- * the last change. `members` null: they could not be read, and the
- * projection is left as it is.
+ * Hold a merged copy, whom it tags, and who commented on it, and write all
+ * three a short while after the last change. `null`: they could not be read,
+ * and the projection is left as it is.
  */
 function publishState(
   id: string,
   state: Uint8Array,
   members: readonly string[] | null,
+  commenters: readonly string[] | null,
 ): void {
   stateCache.set(id, state)
   updateMentionsCache(id, members)
+  updateCommentersCache(id, commenters)
   const existing = stateWriteTimers.get(id)
   if (existing) clearTimeout(existing)
   stateWriteTimers.set(
@@ -197,17 +217,21 @@ function publishState(
  * Write a coalesced copy, unless a rollback marked the document meanwhile,
  * maybe in another tab whose word has not arrived yet (FR-SYNC-037): the
  * copy then holds discarded edits, and goes. One transaction, so the check
- * and the write see the same record; whom the copy tags is written in it
- * too (FR-SYNC-044). True when written.
+ * and the write see the same record; whom the copy tags (FR-SYNC-044) and
+ * who commented on it (FR-SYNC-046) are written in it too. True when written.
  */
 async function writeUnlessMarked(
   id: string,
   state: Uint8Array,
   tagged: TaggedMembers | null,
+  commented: CommentedMembers | null,
 ): Promise<boolean> {
   const db = await openDatabase()
   return new Promise<boolean>((resolve, reject) => {
-    const transaction = db.transaction([DOCUMENTS, MENTIONS], 'readwrite')
+    const transaction = db.transaction(
+      [DOCUMENTS, MENTIONS, COMMENTERS],
+      'readwrite',
+    )
     const documents = transaction.objectStore(DOCUMENTS)
     let written = false
     const current = documents.get(id)
@@ -217,6 +241,9 @@ async function writeUnlessMarked(
       const next: DocumentRecord = { id, state, updatedAt: Date.now() }
       documents.put(next)
       if (tagged) projectMentions(transaction.objectStore(MENTIONS), id, tagged)
+      if (commented) {
+        projectCommenters(transaction.objectStore(COMMENTERS), id, commented)
+      }
       written = true
     }
     transaction.oncomplete = () => resolve(written)
@@ -234,9 +261,14 @@ async function flushState(id: string): Promise<void> {
       const state = stateCache.get(id)
       if (!state) return
       const tagged = peekMentionsCache(id)
-      if (!(await writeUnlessMarked(id, state, tagged))) dropStateMemory(id)
-      // Written: the store now answers whom this copy tags.
-      else if (tagged) clearMentionsCacheEntry(id, tagged)
+      const commented = peekCommentersCache(id)
+      if (!(await writeUnlessMarked(id, state, tagged, commented))) {
+        dropStateMemory(id)
+      } else {
+        // Written: the stores now answer whom this copy tags and who commented.
+        if (tagged) clearMentionsCacheEntry(id, tagged)
+        if (commented) clearCommentersCacheEntry(id, commented)
+      }
     })
   } catch {
     // Offline storage is best-effort; pending updates remain authoritative.
@@ -269,6 +301,11 @@ interface MergedState {
    * they could not be read.
    */
   members: string[] | null
+  /**
+   * FR-SYNC-046: the members with an active comment in the merged copy's
+   * register; null when they could not be read.
+   */
+  commenters: string[] | null
 }
 
 async function mergedState(
@@ -277,9 +314,17 @@ async function mergedState(
 ): Promise<MergedState> {
   await initWasm()
   const document = new WasmCrdtDocument()
-  if (base && base.length > 0) document.loadSnapshot(base)
-  for (const update of updates) document.applyUpdate(update)
-  return { state: document.encodeState(), members: membersOf(document) }
+  try {
+    if (base && base.length > 0) document.loadSnapshot(base)
+    for (const update of updates) document.applyUpdate(update)
+    return {
+      state: document.encodeState(),
+      members: membersOf(document),
+      commenters: commentersOf(document),
+    }
+  } finally {
+    document.free()
+  }
 }
 
 export function readCachedState(id: string): Promise<Uint8Array | null> {
@@ -339,16 +384,16 @@ async function installServerState(
   marked: boolean,
 ): Promise<{ state: Uint8Array; kept: PendingUpdate[] }> {
   const kept = await readPendingRaw(id)
-  const { state, members } = await mergedState(
+  const { state, members, commenters } = await mergedState(
     serverState,
     kept.map((entry) => entry.update),
   )
   if (marked) {
     dropStateMemory(id)
-    await writeStateRaw(id, state, members)
+    await writeStateRaw(id, state, members, commenters)
     stateCache.set(id, state)
   } else {
-    publishState(id, state, members)
+    publishState(id, state, members, commenters)
   }
   return { state, kept }
 }
@@ -384,12 +429,13 @@ export function discardForRollback(id: string, floor: string): Promise<string[]>
     const db = await openDatabase()
     const removed = await new Promise<string[]>((resolve, reject) => {
       const transaction = db.transaction(
-        [PENDING, DOCUMENTS, MENTIONS],
+        [PENDING, DOCUMENTS, MENTIONS, COMMENTERS],
         'readwrite',
       )
       const documents = transaction.objectStore(DOCUMENTS)
       const pending = transaction.objectStore(PENDING)
       transaction.objectStore(MENTIONS).delete(id)
+      transaction.objectStore(COMMENTERS).delete(id)
       const keys: string[] = []
       const current = documents.get(id)
       current.onsuccess = () => {
@@ -451,7 +497,7 @@ export function rollbackToConfirmed(
     const result = await new Promise<{ state: Uint8Array; removed: string[] }>(
       (resolve, reject) => {
         const transaction = db.transaction(
-          [PENDING, DOCUMENTS, MENTIONS],
+          [PENDING, DOCUMENTS, MENTIONS, COMMENTERS],
           'readwrite',
         )
         const pending = transaction.objectStore(PENDING)
@@ -482,6 +528,11 @@ export function rollbackToConfirmed(
             transaction.objectStore(MENTIONS),
             id,
             membersOfState(state),
+          )
+          replaceCommenters(
+            transaction.objectStore(COMMENTERS),
+            id,
+            commentersOfState(state),
           )
         }
         transaction.oncomplete = () => resolve({ state, removed })
@@ -524,8 +575,8 @@ export function cacheDocumentUpdate(
   return withLock(id, async () => {
     if ((await rollbackMarker(id)) !== null) return null
     const base = await loadState(id)
-    const { state, members } = await mergedState(base, [update])
-    publishState(id, state, members)
+    const { state, members, commenters } = await mergedState(base, [update])
+    publishState(id, state, members, commenters)
     return state
   })
 }
@@ -557,7 +608,9 @@ export function cacheLocalUpdate(
     const marked = (await rollbackMarker(id)) !== null
     const base = marked ? null : await loadState(id)
     const merged = marked ? null : await mergedState(base, [update])
-    if (merged) publishState(id, merged.state, merged.members)
+    if (merged) {
+      publishState(id, merged.state, merged.members, merged.commenters)
+    }
     const state = merged?.state ?? null
     const pending: PendingUpdate = {
       key,
@@ -913,14 +966,21 @@ export async function listCachedDocumentIds(): Promise<string[]> {
   }
 }
 
-/** Delete a document's copy and whom it tags in one transaction (FR-SYNC-044). */
+/**
+ * Delete a document's copy, whom it tags (FR-SYNC-044), and who commented on
+ * it (FR-SYNC-046) in one transaction.
+ */
 function deleteCopy(id: string): Promise<void> {
   return openDatabase().then(
     (db) =>
       new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction([DOCUMENTS, MENTIONS], 'readwrite')
+        const transaction = db.transaction(
+          [DOCUMENTS, MENTIONS, COMMENTERS],
+          'readwrite',
+        )
         transaction.objectStore(DOCUMENTS).delete(id)
         transaction.objectStore(MENTIONS).delete(id)
+        transaction.objectStore(COMMENTERS).delete(id)
         transaction.oncomplete = () => resolve()
         transaction.onerror = () =>
           reject(transaction.error ?? new Error('Offline delete failed'))

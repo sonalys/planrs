@@ -45,7 +45,9 @@ const {
   MENTION_RECONCILE_DELAY,
   pageDocumentState,
   sendPageUpdate,
+  writePageBlocksOutcome,
 } = await import('./pageDocument.svelte')
+const { noticesState } = await import('@/lib/app/core/notices.svelte')
 
 beforeAll(async () => {
   await initWasm()
@@ -130,5 +132,88 @@ describe('the members the page tags', () => {
     body.delete(0, 1)
     closeSelectedPage()
     expect(registered()).toEqual(['bob'])
+  })
+
+  // FR-COLLAB-090
+  it('reconciles commenters on comment writes and flushes on page close', async () => {
+    vi.useFakeTimers()
+    pages.state.initial = new WasmCrdtDocument().encodeState()
+    await connectDocument(newDocumentId())
+    const crdt = pageDocumentState.crdt
+    if (!crdt) throw new Error('the page was not opened')
+
+    function registeredCommenters(): string[] {
+      const copy = new WasmCrdtDocument()
+      for (const update of pages.state.sent) copy.applyUpdate(update)
+      const members = JSON.parse(copy.commenters()) as string[]
+      copy.free()
+      return members
+    }
+
+    sendPageUpdate(
+      crdt.setPageBlocks(
+        JSON.stringify([
+          { id: 'cmts1', type: 'comments', comments: {} },
+        ]),
+      ),
+    )
+    sendPageUpdate(
+      crdt.addBlocks(
+        JSON.stringify([
+          {
+            block: {
+              id: 'c1',
+              type: 'comment',
+              author: 'ann',
+              body: 'Looks good',
+              createdAt: '2026-12-12T08:00:00Z',
+            },
+            parent: 'cmts1',
+          },
+        ]),
+      ),
+    )
+    expect(JSON.parse(crdt.commenters())).toEqual([])
+
+    vi.advanceTimersByTime(MENTION_RECONCILE_DELAY)
+    expect(JSON.parse(crdt.commenters())).toEqual(['ann'])
+    expect(registeredCommenters()).toEqual(['ann'])
+
+    // Removing the comment block and closing at once reconciles before exit.
+    sendPageUpdate(crdt.removeBlockTrees(JSON.stringify(['cmts1'])))
+    closeSelectedPage()
+    expect(registeredCommenters()).toEqual([])
+  })
+
+  // FR-COLLAB-090: if reconcileCommenters throws after a block mutation
+  // succeeded, writePageBlocksOutcome still flushes the recorded update and
+  // surfaces the error rather than leaving WASM and server out of sync.
+  it('still flushes block updates when reconcileCommenters throws', async () => {
+    pages.state.initial = new WasmCrdtDocument().encodeState()
+    await connectDocument(newDocumentId())
+    const crdt = pageDocumentState.crdt
+    if (!crdt) throw new Error('the page was not opened')
+    noticesState.editorError = ''
+    const spy = vi
+      .spyOn(crdt, 'reconcileCommenters')
+      .mockImplementation(() => {
+        throw new Error('commenter reconcile failed')
+      })
+    try {
+      const outcome = writePageBlocksOutcome((doc, made) => {
+        made(
+          doc.setPageBlocks(
+            JSON.stringify([{ id: 'cmts1', type: 'comments', comments: {} }]),
+          ),
+        )
+      })
+      expect(outcome.sent).toBe(true)
+      expect(outcome.refused).toBeInstanceOf(Error)
+      expect(pages.state.sent).toHaveLength(1)
+      expect(noticesState.editorError).toContain('commenter reconcile failed')
+    } finally {
+      spy.mockRestore()
+      noticesState.editorError = ''
+    }
   })
 })

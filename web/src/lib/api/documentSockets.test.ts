@@ -394,4 +394,48 @@ describe('withDocumentSocket', () => {
     await writeOnce(id, 'title')
     expect(send).toHaveBeenCalledTimes(1)
   })
+
+  // FR-COLLAB-090
+  it('registers the members with active comments after a write', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000070b')
+    const member = '0190a000-0000-7000-8000-0000000007bb'
+    const send = vi.spyOn(DocumentSocket.prototype, 'sendUpdate')
+    const done = withDocumentSocket(id, (document, socket) => {
+      socket.sendUpdate(
+        document.setPageBlocks(
+          JSON.stringify([{ id: 'cmts1', type: 'comments', comments: {} }]),
+        ),
+      )
+      socket.sendUpdate(
+        document.addBlocks(
+          JSON.stringify([
+            {
+              block: {
+                id: 'c1',
+                type: 'comment',
+                author: member,
+                body: 'Hello',
+                createdAt: '2026-12-12T08:00:00Z',
+              },
+              parent: 'cmts1',
+            },
+          ]),
+        ),
+      )
+    })
+    await serveNext(id, subscribesOf(id))
+    await done
+
+    const updates = send.mock.calls.map(([update]) => update)
+    expect(updates).toHaveLength(3)
+    const copy = new WasmCrdtDocument()
+    for (const update of updates) copy.applyUpdate(update)
+    expect(JSON.parse(copy.commenters())).toEqual([member])
+    copy.free()
+
+    // A write that leaves comments unchanged sends no extra reconcile update.
+    send.mockClear()
+    await writeOnce(id, 'title')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
 })

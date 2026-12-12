@@ -10,7 +10,7 @@ import {
  * unsent-change broadcast, and device-data reset lifecycle for offline storage.
  */
 const DB_NAME = 'planrs-offline'
-const DB_VERSION = 7
+const DB_VERSION = 8
 export const DOCUMENTS = 'documents'
 /**
  * FR-SYNC-044, DR-0061: the members each stored copy tags (version 6), one
@@ -19,6 +19,14 @@ export const DOCUMENTS = 'documents'
 export const MENTIONS = 'mentions'
 /** The documents that tag a member, by the member's id. */
 export const MENTIONS_BY_MEMBER = 'member'
+/**
+ * FR-SYNC-046, DR-0100: the members with an active comment on each stored copy
+ * (version 8), one record per document, written with the copy and removed with
+ * it.
+ */
+export const COMMENTERS = 'commenters'
+/** The documents where a member has commented, by the member's id. */
+export const COMMENTERS_BY_MEMBER = 'member'
 export const PENDING = 'pending'
 const WORKSPACE_CORE = 'workspaceCore'
 /** DR-0045: image uploads and blob references waiting for the server. */
@@ -207,6 +215,17 @@ export function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(BLOB_CONTENTS)) {
         db.createObjectStore(BLOB_CONTENTS, { keyPath: 'sha256' })
+      }
+      // Version 8 (DR-0100) adds who has commented on each stored copy. It
+      // starts empty: a copy is projected the next time it is stored.
+      const commenters = db.objectStoreNames.contains(COMMENTERS)
+        ? request.transaction?.objectStore(COMMENTERS)
+        : db.createObjectStore(COMMENTERS, { keyPath: 'id' })
+      if (commenters && !commenters.indexNames.contains(COMMENTERS_BY_MEMBER)) {
+        commenters.createIndex(COMMENTERS_BY_MEMBER, 'members', {
+          unique: false,
+          multiEntry: true,
+        })
       }
       if (db.objectStoreNames.contains('localGraphql')) {
         db.deleteObjectStore('localGraphql')

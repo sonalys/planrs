@@ -47,6 +47,14 @@ pub struct UserMentionEntry {
     pub mentioned_at: String,
 }
 
+/// A document where a member has an active comment, and when it registered
+/// them (`FR-COLLAB-089`, `FR-PROFILE-007`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserCommentEntry {
+    pub document: DocumentSummary,
+    pub commented_at: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -147,6 +155,12 @@ pub trait WorkspaceBackend: Send + Sync {
         &self,
         query: UserPageQuery,
     ) -> Result<Page<UserMentionEntry>, WorkspaceError>;
+    /// The documents where the member has an active comment and that the caller
+    /// may read, most recently commented first (`FR-PROFILE-007`).
+    async fn user_comments(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<Page<UserCommentEntry>, WorkspaceError>;
     async fn set_relation(&self, input: SetRelationInput) -> Result<(), WorkspaceError>;
     async fn delete_relation(&self, input: DeleteRelationInput) -> Result<(), WorkspaceError>;
 }

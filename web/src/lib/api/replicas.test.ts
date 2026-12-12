@@ -323,6 +323,41 @@ describe('replicas', () => {
     expect(JSON.parse(replica.current()?.mentions() ?? '[]')).toEqual([])
   })
 
+  // FR-COLLAB-090
+  it('registers the members with active comments, in the same update', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000410')
+    const { replica, transport } = await loaded(id)
+    const member = '0190a000-0000-7000-8000-0000000004bb'
+
+    await replica.write((doc) => [
+      doc.setPageBlocks(
+        JSON.stringify([{ id: 'cmts1', type: 'comments', comments: {} }]),
+      ),
+      doc.addBlocks(
+        JSON.stringify([
+          {
+            block: {
+              id: 'c1',
+              type: 'comment',
+              author: member,
+              body: 'Nice work',
+              createdAt: '2026-12-12T08:00:00Z',
+            },
+            parent: 'cmts1',
+          },
+        ]),
+      ),
+    ])
+
+    expect(JSON.parse(replica.current()?.commenters() ?? '[]')).toEqual([member])
+    // One update carries the comment and the commenters register.
+    expect(transport.binaryFrames()).toHaveLength(1)
+
+    // Deleting the comment removes the member from the register.
+    await replica.write((doc) => doc.removeBlockTrees(JSON.stringify(['c1'])))
+    expect(JSON.parse(replica.current()?.commenters() ?? '[]')).toEqual([])
+  })
+
   // FR-SYNC-037
   it('reports stored on an ack and refused on a final refusal', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000402')
@@ -652,5 +687,52 @@ describe('replicas', () => {
     ])
     ack(transport, listId)
     expect(await updateOutcome(key ?? '')).toBe('stored')
+  })
+
+  // FR-COLLAB-090: creating a document with an active comment reconciles
+  // `map:commenters` inside the creation update (`buildContent`).
+  it('reconciles map:commenters when creating a document with initial comments', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    setCreationFlush(vi.fn(async () => false))
+    const id = documentId('0190a000-0000-7000-8000-000000000410')
+    const author = '0190a000-0000-7000-8000-00000000a410'
+
+    const made = createLocalDocument(
+      { content_type: 'page' },
+      (doc) => [
+        doc.setPageBlocks(
+          JSON.stringify([{ id: 'cmts-init', type: 'comments', comments: {} }]),
+        ),
+        doc.addBlocks(
+          JSON.stringify([
+            {
+              block: {
+                id: 'c-init',
+                type: 'comment',
+                author,
+                body: '<p>Initial note</p>',
+                createdAt: '2026-12-12T09:00:00Z',
+              },
+              parent: 'cmts-init',
+            },
+          ]),
+        ),
+      ],
+      id,
+    )
+    const replica = hold(id)
+    const current = replica.current()
+    expect(current).not.toBeNull()
+    expect(JSON.parse(current?.commenters() ?? '[]')).toEqual([author])
+    await made
+    const cached = await readCachedState(id)
+    expect(cached).not.toBeNull()
+    const restored = new WasmCrdtDocument()
+    try {
+      restored.applyUpdate(cached as Uint8Array)
+      expect(JSON.parse(restored.commenters())).toEqual([author])
+    } finally {
+      restored.free()
+    }
   })
 })

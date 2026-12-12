@@ -38,7 +38,9 @@ pub use property_ids::{
     PAGES_BY_ID, PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
     created_from_js_clock, derived_property_id, is_property_id, trim_property_name,
 };
-pub use registers::{MAX_REFERENCES, MENTIONS_ROOT, REFERENCES_ROOT, ReferenceNeed};
+pub use registers::{
+    COMMENTERS_ROOT, MAX_REFERENCES, MENTIONS_ROOT, REFERENCES_ROOT, ReferenceNeed,
+};
 pub use shape::{
     CrdtSnapshot, ObjectShape, PAGE_KEYS_BY_NAME, PROPERTIES_ROOT, PROPERTIES_SECTION,
     SECTIONS_ROOT, SHAPE_ROOT, STRUCTURAL_PROPERTY_KEYS, SectionType, SetSection, ViewSection,
@@ -152,6 +154,11 @@ pub struct CrdtDocument {
     /// Set whenever the register of the members the document tags changes.
     #[cfg(feature = "server")]
     mentions_changed: Arc<AtomicBool>,
+    commenters: MapRef,
+    /// Set whenever the register of the members who commented on the document
+    /// changes (`FR-COLLAB-088`, DR-0100).
+    #[cfg(feature = "server")]
+    commenters_changed: Arc<AtomicBool>,
     automations: MapRef,
     /// Set whenever the document's automations change: the server projects
     /// the scheduled ones (DR-0062).
@@ -279,6 +286,16 @@ impl CrdtDocument {
             let observed_mentions = mentions_changed.clone();
             mentions.observe_deep("mentions_changed", move |_txn, _events| {
                 observed_mentions.store(true, Ordering::Relaxed);
+            });
+        }
+        let commenters = doc.get_or_insert_map(COMMENTERS_ROOT);
+        #[cfg(feature = "server")]
+        let commenters_changed = Arc::new(AtomicBool::new(false));
+        #[cfg(feature = "server")]
+        {
+            let observed_commenters = commenters_changed.clone();
+            commenters.observe_deep("commenters_changed", move |_txn, _events| {
+                observed_commenters.store(true, Ordering::Relaxed);
             });
         }
         let automations = doc.get_or_insert_map(AUTOMATIONS_ROOT);
@@ -458,6 +475,9 @@ impl CrdtDocument {
             mentions,
             #[cfg(feature = "server")]
             mentions_changed,
+            commenters,
+            #[cfg(feature = "server")]
+            commenters_changed,
             automations,
             #[cfg(feature = "server")]
             automations_changed,

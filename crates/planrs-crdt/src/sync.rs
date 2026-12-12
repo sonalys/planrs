@@ -142,6 +142,7 @@ impl CrdtDocument {
         self.properties_changed.store(false, Ordering::Relaxed);
         self.references_changed.store(false, Ordering::Relaxed);
         self.mentions_changed.store(false, Ordering::Relaxed);
+        self.commenters_changed.store(false, Ordering::Relaxed);
         self.automations_changed.store(false, Ordering::Relaxed);
         self.traces_changed.store(false, Ordering::Relaxed);
         let recorder = UpdateRecorder::default();
@@ -252,6 +253,14 @@ impl CrdtDocument {
     #[cfg(feature = "server")]
     pub fn take_mentions_changed(&self) -> bool {
         self.mentions_changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether the register of the members who commented on the document
+    /// changed since this was last asked. The server projects the register
+    /// when it did (`FR-COLLAB-088`, `FR-COLLAB-089`, DR-0100).
+    #[cfg(feature = "server")]
+    pub fn take_commenters_changed(&self) -> bool {
+        self.commenters_changed.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the document's automations changed since this was last
@@ -368,6 +377,7 @@ impl CrdtDocument {
         self.properties_changed.store(false, Ordering::Relaxed);
         self.references_changed.store(false, Ordering::Relaxed);
         self.mentions_changed.store(false, Ordering::Relaxed);
+        self.commenters_changed.store(false, Ordering::Relaxed);
         self.automations_changed.store(false, Ordering::Relaxed);
         self.traces_changed.store(false, Ordering::Relaxed);
         self.check_update(&update)?;

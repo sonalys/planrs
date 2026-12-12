@@ -706,6 +706,34 @@ impl WasmCrdtDocument {
         self.take_update()
     }
 
+    /// The ids of the members who have commented on this document, as a JSON
+    /// array (`FR-COLLAB-088`, DR-0100).
+    #[wasm_bindgen(js_name = commenters)]
+    pub fn commenters(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.document.commenters()).map_err(js_error)
+    }
+
+    /// Registers a member as having commented on this document, or with
+    /// `commented` false takes the member out of the register (`FR-COLLAB-088`).
+    #[wasm_bindgen(js_name = setCommenter)]
+    pub fn set_commenter(&mut self, id: &str, commented: bool) -> Result<Vec<u8>, JsValue> {
+        if commented {
+            self.document.set_commenter(id).map_err(js_error)?;
+        } else {
+            self.document.remove_commenter(id);
+        }
+        self.take_update()
+    }
+
+    /// Brings the register of the members who commented on this document in
+    /// line with its active comments (`FR-COLLAB-090`, DR-0100); the update is
+    /// empty when the register already was.
+    #[wasm_bindgen(js_name = reconcileCommenters)]
+    pub fn reconcile_commenters(&mut self) -> Result<Vec<u8>, JsValue> {
+        self.document.reconcile_commenters();
+        self.take_update()
+    }
+
     /// The ids the list root `list:<name>` holds, as a JSON array.
     #[wasm_bindgen(js_name = listIds)]
     pub fn list_ids(&self, name: &str) -> Result<String, JsValue> {

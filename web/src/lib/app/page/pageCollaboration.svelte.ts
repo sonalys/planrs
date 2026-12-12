@@ -95,22 +95,28 @@ export function flushMentionReconcile(): void {
 }
 
 /**
- * FR-COLLAB-032: register the members the open page mentions and take out
- * the ones it no longer does, through the core, and send that like any
- * other write of the page; nothing is written when the register is in line.
+ * FR-COLLAB-032, FR-COLLAB-090: register the members the open page mentions
+ * and the members with active comments, taking out any no longer present,
+ * through the core, and send that like any other write of the page; nothing
+ * is written when both registers are already in line.
  */
 function reconcilePageMentions(token: number): void {
   if (!isCurrentConnectToken(token) || !accessState.pageCanWrite) return
   const crdt = pageDocumentState.crdt
   if (!crdt) return
-  let update: Uint8Array
+  const updates: Uint8Array[] = []
   try {
-    update = crdt.reconcileMentions()
+    const mentionsUpdate = crdt.reconcileMentions()
+    if (!addsNothing(mentionsUpdate)) updates.push(mentionsUpdate)
+    const commentersUpdate = crdt.reconcileCommenters()
+    if (!addsNothing(commentersUpdate)) updates.push(commentersUpdate)
   } catch (error) {
     noticesState.editorError = errorText(error)
     return
   }
-  if (addsNothing(update)) return
+  if (updates.length === 0) return
+  const update =
+    updates.length === 1 ? (updates[0] as Uint8Array) : Y.mergeUpdates(updates)
   reconcilingMentions = true
   try {
     sendPageUpdate(update)

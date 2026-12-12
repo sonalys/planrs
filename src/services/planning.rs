@@ -256,6 +256,7 @@ pub fn plan_batch_document(
             updated: false,
             clients: ClientOwners::new(),
             mentions: Vec::new(),
+            commenters: Vec::new(),
             automations: Vec::new(),
         },
         // One synthetic event records the copied state as the source
@@ -282,17 +283,20 @@ pub fn plan_batch_document(
                 updated: false,
                 clients: ClientOwners::new(),
                 mentions: Vec::new(),
+                commenters: Vec::new(),
                 automations: Vec::new(),
             }
         }
     };
     let Some(update) = &entry.update else {
-        // FR-COLLAB-031, FR-AUTO-021: a copy tags whom its source tags, and
+        // FR-COLLAB-031, FR-COLLAB-089, FR-AUTO-021: a copy tags whom its
+        // source tags, keeps whom its source records as commented, and
         // schedules what its source schedules.
         if copied {
             let document = CrdtDocument::restore(&planned.state, &[])
                 .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
             planned.mentions = tagged_members(&document);
+            planned.commenters = commented_members(&document);
             planned.automations = scheduled_automations(&document);
         }
         return Ok(planned);
@@ -317,6 +321,7 @@ pub fn plan_batch_document(
             message: error.to_string(),
         })?;
     planned.mentions = tagged_members(&document);
+    planned.commenters = commented_members(&document);
     planned.automations = scheduled_automations(&document);
     // An update that builds on changes the new document lacks can never
     // apply to it, so it is refused like any other invalid update.
@@ -358,6 +363,7 @@ pub fn plan_batch_document(
     }
     planned.state = document.encode_state();
     planned.mentions = tagged_members(&document);
+    planned.commenters = commented_members(&document);
     planned.automations = scheduled_automations(&document);
     planned.author_id = planned.author_id.or(Some(actor_id));
     planned.events.push((actor_id, delta));
@@ -412,6 +418,20 @@ pub fn claim_clients(
 pub fn tagged_members(document: &CrdtDocument) -> Vec<UserId> {
     document
         .mentions()
+        .iter()
+        .filter_map(|id| UserId::parse(id).ok())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The members with an active comment on `document`, from its register
+/// (`FR-COLLAB-088`, `FR-COLLAB-089`), each once and in order. An entry that
+/// is not a member's id names nobody and is left out.
+#[must_use]
+pub fn commented_members(document: &CrdtDocument) -> Vec<UserId> {
+    document
+        .commenters()
         .iter()
         .filter_map(|id| UserId::parse(id).ok())
         .collect::<BTreeSet<_>>()

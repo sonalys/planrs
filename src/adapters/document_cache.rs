@@ -31,7 +31,7 @@ use crate::{
         LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult,
         ScheduledAutomation, UpdateOutcome, UserId,
     },
-    services::planning::{claim_clients, scheduled_automations, tagged_members},
+    services::planning::{claim_clients, commented_members, scheduled_automations, tagged_members},
 };
 
 /// How many bytes a document's encoded state can grow by for each byte of
@@ -83,6 +83,10 @@ pub(crate) struct Append<'a> {
     /// change touched the register; `None` leaves the stored ones
     /// (`FR-COLLAB-031`).
     pub(crate) mentions: Option<&'a [UserId]>,
+    /// The members with an active comment on the document once the change is
+    /// made, when the change touched the register; `None` leaves the stored
+    /// ones (`FR-COLLAB-089`).
+    pub(crate) commenters: Option<&'a [UserId]>,
     /// The document's scheduled automations once the change is made, when
     /// the change touched its automations; `None` leaves the stored ones
     /// (`FR-AUTO-021`). One whose definition the change made or changed is
@@ -305,6 +309,9 @@ struct Applied {
     /// The register of the members the document tags, when the change
     /// touched it (`FR-COLLAB-031`).
     mentions: Option<Vec<UserId>>,
+    /// The register of the members with an active comment on the document,
+    /// when the change touched it (`FR-COLLAB-089`).
+    commenters: Option<Vec<UserId>>,
     /// The scheduled automations, when the change touched the document's
     /// automations (`FR-AUTO-021`).
     automations: Option<Vec<ScheduledAutomation>>,
@@ -505,6 +512,11 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
     let mentions = document
         .take_mentions_changed()
         .then(|| tagged_members(document));
+    // FR-COLLAB-089: who has commented on the document is projected only when
+    // the register changed; `None` leaves the stored members as they are.
+    let commenters = document
+        .take_commenters_changed()
+        .then(|| commented_members(document));
     // FR-AUTO-021, FR-AUTO-280: project automations whenever the automations
     // register changed OR a page value changed on a document that has
     // parameterized plugin triggers whose subscriptions depend on live values.
@@ -518,6 +530,7 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         section_changes,
         properties,
         mentions,
+        commenters,
         automations,
     })
 }
@@ -1039,6 +1052,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 after_event_id: entry.last_event_id,
                 properties: applied.properties.as_ref(),
                 mentions: applied.mentions.as_deref(),
+                commenters: applied.commenters.as_deref(),
                 automations: applied.automations.as_deref(),
                 claims: &claims,
             })

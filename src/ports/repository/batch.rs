@@ -79,6 +79,10 @@ pub struct PlannedDocument {
     /// The members the stored document tags (`FR-COLLAB-031`): what the
     /// copied source and the entry's update registered.
     pub mentions: Vec<UserId>,
+    /// The members with an active comment on the stored document
+    /// (`FR-COLLAB-089`): what the copied source and the entry's update
+    /// registered.
+    pub commenters: Vec<UserId>,
     /// The scheduled automations of the stored document (`FR-AUTO-021`):
     /// what the copied source and the entry's update hold. They are the
     /// batch's actor's, who made the document.

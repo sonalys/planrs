@@ -32,6 +32,9 @@ struct Row {
     /// The members the document tags, as the last append that carried
     /// them said.
     mentions: Vec<UserId>,
+    /// The members with an active comment on the document, as the last append
+    /// that carried them said.
+    commenters: Vec<UserId>,
     /// The scheduled automations `(id, every_minutes)`, as the last
     /// append that carried them said.
     automations: Vec<(String, Option<u32>)>,
@@ -48,6 +51,8 @@ struct Tables {
     projections: usize,
     /// How many appends carried the members a document tags.
     mention_projections: usize,
+    /// How many appends carried the members who commented on a document.
+    commenter_projections: usize,
     /// How many appends carried a document's scheduled automations.
     automation_projections: usize,
     /// The ids of each `load_many` call, in call order.
@@ -124,6 +129,14 @@ impl FakeStore {
     fn mentions(&self, id: DocumentId) -> Vec<UserId> {
         self.tables().rows[&id].mentions.clone()
     }
+
+    fn commenter_projections(&self) -> usize {
+        self.tables().commenter_projections
+    }
+
+    fn commenters(&self, id: DocumentId) -> Vec<UserId> {
+        self.tables().rows[&id].commenters.clone()
+    }
 }
 
 #[async_trait::async_trait]
@@ -183,6 +196,10 @@ impl DocumentStore for FakeStore {
         if let Some(mentions) = append.mentions {
             row.mentions = mentions.to_vec();
             tables.mention_projections += 1;
+        }
+        if let Some(commenters) = append.commenters {
+            row.commenters = commenters.to_vec();
+            tables.commenter_projections += 1;
         }
         if let Some(automations) = append.automations {
             row.automations = automations
@@ -262,6 +279,7 @@ fn row(created_at: DateTime<Utc>) -> Row {
         properties: None,
         clients: ClientOwners::new(),
         mentions: Vec::new(),
+        commenters: Vec::new(),
         automations: Vec::new(),
     }
 }
@@ -1587,6 +1605,58 @@ async fn who_a_document_tags_is_stored_only_when_the_register_changed() {
     assert_eq!(cache.store().mentions(id), [second]);
 }
 
+// FR-COLLAB-089: an update that changes who commented on a document carries
+// every member it then records, in ascending order and each once; any other
+// update carries none, and an entry that is not a member's id is left out.
+#[tokio::test]
+async fn who_commented_on_a_document_is_stored_only_when_the_register_changed() {
+    let cache = cache(4);
+    let id = create(&cache);
+    let mut members = [UserId::new(), UserId::new()];
+    members.sort();
+    let [first, second] = members;
+
+    let set_commenters = |state: &CrdtDocument, added: &[String], removed: &[String]| {
+        let mut document = CrdtDocument::restore(&state.encode_state(), &[]).unwrap();
+        let before = state.state_vector();
+        for member in added {
+            document.set_commenter(member).unwrap();
+        }
+        for member in removed {
+            document.remove_commenter(member);
+        }
+        document.encode_state_since(&before)
+    };
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let update = set_commenters(
+        loaded.document(),
+        &[second.to_string(), first.to_string(), "not-a-member".into()],
+        &[],
+    );
+    cache
+        .append_update(id, UserId::new(), &update)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cache.store().commenter_projections(), 1);
+    assert_eq!(cache.store().commenters(id), [first, second]);
+
+    // A property change leaves the commenters projection alone.
+    set(&cache, id, "status", json!("draft")).await;
+    assert_eq!(cache.store().commenter_projections(), 1);
+
+    // Removing one commenter carries the remaining member.
+    let loaded = cache.load(id).await.unwrap().unwrap();
+    let update = set_commenters(loaded.document(), &[], &[first.to_string()]);
+    cache
+        .append_update(id, UserId::new(), &update)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cache.store().commenter_projections(), 2);
+    assert_eq!(cache.store().commenters(id), [second]);
+}
+
 // FR-AUTO-021: an update that changes a document's automations carries
 // every scheduled one it then holds; any other update carries none. An
 // automation without a schedule, or disabled, is not scheduled.
@@ -2025,6 +2095,7 @@ async fn trace_only_writes_skip_projections_mentions_validation_and_deleted_auto
     let baseline_state = cache.load(id).await.unwrap().unwrap().state().to_vec();
     let projections_before = cache.store().projections();
     let mentions_before = cache.store().mention_projections();
+    let commenters_before = cache.store().commenter_projections();
     let auto_projections_before = cache.store().tables().automation_projections;
     assert_eq!(auto_projections_before, 1);
 
@@ -2074,6 +2145,8 @@ async fn trace_only_writes_skip_projections_mentions_validation_and_deleted_auto
     assert_eq!(cache.store().projections(), projections_before);
     assert_eq!(cache.store().mention_projections(), mentions_before);
     assert!(cache.store().mentions(id).is_empty());
+    assert_eq!(cache.store().commenter_projections(), commenters_before);
+    assert!(cache.store().commenters(id).is_empty());
     assert_eq!(
         cache.store().tables().automation_projections,
         auto_projections_before
@@ -2104,6 +2177,8 @@ async fn trace_only_writes_skip_projections_mentions_validation_and_deleted_auto
     assert_eq!(cache.store().projections(), projections_before);
     assert_eq!(cache.store().mention_projections(), mentions_before);
     assert!(cache.store().mentions(id).is_empty());
+    assert_eq!(cache.store().commenter_projections(), commenters_before);
+    assert!(cache.store().commenters(id).is_empty());
     assert_eq!(
         cache.store().tables().automation_projections,
         auto_projections_before

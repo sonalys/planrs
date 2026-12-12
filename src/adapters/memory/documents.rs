@@ -14,14 +14,14 @@ use crate::{
     crdt::{CrdtDocument, PAGES_BY_ID},
     ports::repository::{
         AutomationSchedule, ClientOwners, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
-        DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId, DocumentMention,
-        DocumentRepository, DocumentSectionChange, DocumentSummary, DocumentUpdate, DueAutomation,
-        LoadedDocument, PlannedDocument, RepositoryError, RepositoryResult, ScheduledRun,
-        UpdateOutcome, UserDocumentActivity, UserId,
+        DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentComment, DocumentId,
+        DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary,
+        DocumentUpdate, DueAutomation, LoadedDocument, PlannedDocument, RepositoryError,
+        RepositoryResult, ScheduledRun, UpdateOutcome, UserDocumentActivity, UserId,
     },
     services::planning::{
-        claim_clients, clone_properties, learnt_schedule, next_scheduled_run, plan_batch_document,
-        reread_schedule, scheduled_automations, tagged_members,
+        claim_clients, clone_properties, commented_members, learnt_schedule, next_scheduled_run,
+        plan_batch_document, reread_schedule, scheduled_automations, tagged_members,
     },
 };
 
@@ -53,6 +53,10 @@ pub(super) struct MemoryDocument {
     /// registered them was stored, like `document_mentions` in PostgreSQL
     /// (`FR-COLLAB-031`).
     mentions: BTreeMap<UserId, DateTime<Utc>>,
+    /// The members with an active comment on the document, each with when the
+    /// change that registered them was stored, like `document_comments` in
+    /// PostgreSQL (`FR-COLLAB-089`).
+    commenters: BTreeMap<UserId, DateTime<Utc>>,
     /// The scheduled automations by id, like `document_automations` in
     /// PostgreSQL (`FR-AUTO-021`).
     automations: BTreeMap<String, MemoryAutomation>,
@@ -148,6 +152,19 @@ fn mentions_since(
     now: DateTime<Utc>,
 ) -> BTreeMap<UserId, DateTime<Utc>> {
     tagged_members(document)
+        .into_iter()
+        .map(|member| (member, before.get(&member).copied().unwrap_or(now)))
+        .collect()
+}
+
+/// Who has an active comment on `document`, each since `now` unless `before`
+/// already had them (`FR-COLLAB-089`).
+fn commenters_since(
+    document: &CrdtDocument,
+    before: &BTreeMap<UserId, DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> BTreeMap<UserId, DateTime<Utc>> {
+    commented_members(document)
         .into_iter()
         .map(|member| (member, before.get(&member).copied().unwrap_or(now)))
         .collect()
@@ -348,6 +365,8 @@ impl InMemoryDocumentRepository {
         };
         // FR-COLLAB-031: who the document tags once the change is stored.
         document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
+        // FR-COLLAB-089: who has an active comment once the change is stored.
+        document.commenters = commenters_since(crdt, &document.commenters, event.created_at);
         // FR-AUTO-021: what the document schedules once the change is
         // stored.
         document.automations =
@@ -388,6 +407,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 live: None,
                 clients: ClientOwners::new(),
                 mentions: BTreeMap::new(),
+                commenters: BTreeMap::new(),
                 automations: BTreeMap::new(),
             },
         );
@@ -445,6 +465,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             None
         };
         let mentions = mentions_since(&copied, &BTreeMap::new(), now);
+        let commenters = commenters_since(&copied, &BTreeMap::new(), now);
         // FR-AUTO-021: a copy schedules what its source schedules, each
         // still its author's, from now on.
         let automations = source_automations
@@ -467,6 +488,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             id,
             MemoryDocument {
                 mentions,
+                commenters,
                 automations,
                 snapshot: state,
                 snapshot_event_id: event.as_ref().map_or(0, |event| event.id),
@@ -849,6 +871,33 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect::<Vec<_>>();
         results.sort_by(|left, right| {
             (right.mentioned_at, right.document.id).cmp(&(left.mentioned_at, left.document.id))
+        });
+        results.truncate(row_limit(limit));
+        Ok(results)
+    }
+
+    async fn list_documents_commented_by(
+        &self,
+        member: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DocumentComment>> {
+        let documents = self.documents.lock().await;
+        let mut results = documents
+            .iter()
+            .filter(|(_, document)| document.deleted_at.is_none())
+            .filter_map(|(id, document)| {
+                let commented_at = *document.commenters.get(&member)?;
+                before
+                    .is_none_or(|before| (commented_at, *id) < before)
+                    .then(|| DocumentComment {
+                        document: document.summary(*id),
+                        commented_at,
+                    })
+            })
+            .collect::<Vec<_>>();
+        results.sort_by(|left, right| {
+            (right.commented_at, right.document.id).cmp(&(left.commented_at, left.document.id))
         });
         results.truncate(row_limit(limit));
         Ok(results)
@@ -1647,6 +1696,11 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     clients: plan.clients,
                     mentions: plan
                         .mentions
+                        .iter()
+                        .map(|member| (*member, updated_at))
+                        .collect(),
+                    commenters: plan
+                        .commenters
                         .iter()
                         .map(|member| (*member, updated_at))
                         .collect(),

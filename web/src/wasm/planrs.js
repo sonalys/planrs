@@ -522,6 +522,29 @@ export class WasmCrdtDocument {
         return v1;
     }
     /**
+     * The ids of the members who have commented on this document, as a JSON
+     * array (`FR-COLLAB-088`, DR-0100).
+     * @returns {string}
+     */
+    commenters() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmcrdtdocument_commenters(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Creates the property `name` on the page `page_id` (DR-0068 (l)):
      * its id and the update that writes it.
      * @param {string} page_id
@@ -967,6 +990,21 @@ export class WasmCrdtDocument {
         return ret !== 0;
     }
     /**
+     * Brings the register of the members who commented on this document in
+     * line with its active comments (`FR-COLLAB-090`, DR-0100); the update is
+     * empty when the register already was.
+     * @returns {Uint8Array}
+     */
+    reconcileCommenters() {
+        const ret = wasm.wasmcrdtdocument_reconcileCommenters(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
      * Brings the register of the members this document tags in line
      * with the members it mentions (FR-COLLAB-032); the update is empty
      * when the register already was.
@@ -1355,6 +1393,25 @@ export class WasmCrdtDocument {
         var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v2;
+    }
+    /**
+     * Registers a member as having commented on this document, or with
+     * `commented` false takes the member out of the register (`FR-COLLAB-088`).
+     * @param {string} id
+     * @param {boolean} commented
+     * @returns {Uint8Array}
+     */
+    setCommenter(id, commented) {
+        const val2 = +commented;
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_setCommenter(this.__wbg_ptr, ptr0, len0, val2);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
     }
     /**
      * Registers a member this document tags, or with `tagged` false

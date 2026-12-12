@@ -863,6 +863,235 @@ async fn a_profile_lists_the_documents_that_tag_a_member_and_the_caller_may_read
     assert!(items[0]["mentionedAt"].as_str().is_some());
 }
 
+async fn comment_member(state: &AppState, id: DocumentId, actor: UserId, member: UserId) {
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(id)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = loaded.document().state_vector();
+    let mut document = CrdtDocument::restore(&loaded.document().encode_state(), &[]).unwrap();
+    document.set_commenter(&member.to_string()).unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(id, actor, &document.encode_state_since(&before))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+// FR-COLLAB-089, FR-PROFILE-007: the documents where a member has an active
+// comment are listed most recently commented first, only those the caller may
+// read and that are not in trash, a page at a time; GraphQL serves the same
+// list.
+#[tokio::test]
+async fn a_profile_lists_the_documents_where_a_member_commented_and_the_caller_may_read() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let member_id = UserId::new();
+    let commenter = UserId::new();
+    let member = member_principal(member_id);
+    let page = |folder: &str, title: &str| json!({ "content_type": "page", "folder": folder, "title": title });
+    let repository = &state.dependencies.document_repository;
+    let first = repository
+        .create_document(&page(READABLE_FOLDER, "First"))
+        .await
+        .unwrap();
+    let hidden = repository
+        .create_document(&page(HIDDEN_FOLDER, "Hidden"))
+        .await
+        .unwrap();
+    let trashed = repository
+        .create_document(&page(READABLE_FOLDER, "Trashed"))
+        .await
+        .unwrap();
+    let latest = repository
+        .create_document(&page(READABLE_FOLDER, "Latest"))
+        .await
+        .unwrap();
+    let other = repository
+        .create_document(&page(READABLE_FOLDER, "Other"))
+        .await
+        .unwrap();
+    for document in [&first, &hidden, &trashed, &latest] {
+        comment_member(&state, document.id, member_id, commenter).await;
+    }
+    // Another member commenting elsewhere is not listed for this one.
+    comment_member(&state, other.id, member_id, UserId::new()).await;
+    repository
+        .delete_document(trashed.id, member_id)
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            READABLE_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &member,
+    };
+    let query = |before: Option<String>, limit: u32| UserPageQuery {
+        user_id: commenter,
+        before,
+        limit: Some(limit),
+    };
+
+    let all = backend.user_comments(query(None, 50)).await.unwrap();
+    assert_eq!(
+        all.items
+            .iter()
+            .map(|entry| entry.document.id)
+            .collect::<Vec<_>>(),
+        [latest.id, first.id]
+    );
+    assert!(all.next_cursor.is_none());
+
+    let one = backend.user_comments(query(None, 1)).await.unwrap();
+    assert_eq!(one.items.len(), 1);
+    assert_eq!(one.items[0].document.id, latest.id);
+    let rest = backend
+        .user_comments(query(one.next_cursor.clone(), 1))
+        .await
+        .unwrap();
+    assert_eq!(rest.items[0].document.id, first.id);
+    assert!(matches!(
+        backend
+            .user_comments(query(Some("not a cursor".into()), 1))
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+
+    let response = execute_graphql(
+        State(state.clone()),
+        Some(Extension(AuthenticatedUser {
+            user_id: member_id,
+            username: "member".to_string(),
+            groups: vec!["member".to_string()],
+        })),
+        Json(GraphqlRequest {
+            query: format!(
+                "{{ userComments(userId: \"{commenter}\", limit: 10) {{ items {{ document {{ id }} commentedAt }} nextCursor }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let items = body["data"]["userComments"]["items"].as_array().unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item["document"]["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>(),
+        [latest.id.to_string(), first.id.to_string()]
+    );
+    assert!(items[0]["commentedAt"].as_str().is_some());
+
+    // Invalid userId and invalid before cursor return GraphQL BAD_REQUEST.
+    let bad_user = execute_graphql(
+        State(state.clone()),
+        Some(Extension(AuthenticatedUser {
+            user_id: member_id,
+            username: "member".to_string(),
+            groups: vec!["member".to_string()],
+        })),
+        Json(GraphqlRequest {
+            query: "{ userComments(userId: \"not-a-uuid\") { items { commentedAt } } }".to_string(),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(bad_user.status(), StatusCode::OK);
+    let bad_user_body: Value =
+        serde_json::from_slice(&to_bytes(bad_user.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(
+        bad_user_body["errors"][0]["extensions"]["code"],
+        "BAD_REQUEST"
+    );
+
+    let bad_cursor = execute_graphql(
+        State(state.clone()),
+        Some(Extension(AuthenticatedUser {
+            user_id: member_id,
+            username: "member".to_string(),
+            groups: vec!["member".to_string()],
+        })),
+        Json(GraphqlRequest {
+            query: format!(
+                "{{ userComments(userId: \"{commenter}\", before: \"bad-cursor\") {{ items {{ commentedAt }} }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(bad_cursor.status(), StatusCode::OK);
+    let bad_cursor_body: Value =
+        serde_json::from_slice(&to_bytes(bad_cursor.into_body(), usize::MAX).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        bad_cursor_body["errors"][0]["extensions"]["code"],
+        "BAD_REQUEST"
+    );
+
+    // An anonymous caller only sees publicly readable commented documents,
+    // never private workspace ones.
+    let public_doc = repository
+        .create_document(&page(PUBLIC_FOLDER, "Public thread"))
+        .await
+        .unwrap();
+    comment_member(&state, public_doc.id, member_id, commenter).await;
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::public(), "folder", PUBLIC_FOLDER, "viewer")
+        .await
+        .unwrap();
+    let anon_response = execute_graphql(
+        State(state.clone()),
+        None,
+        Json(GraphqlRequest {
+            query: format!(
+                "{{ userComments(userId: \"{commenter}\", limit: 10) {{ items {{ document {{ id }} commentedAt }} }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(anon_response.status(), StatusCode::OK);
+    let anon_body: Value = serde_json::from_slice(
+        &to_bytes(anon_response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let anon_items = anon_body["data"]["userComments"]["items"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        anon_items
+            .iter()
+            .map(|item| item["document"]["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>(),
+        [public_doc.id.to_string()]
+    );
+}
+
 #[tokio::test]
 async fn workspace_backend_filters_reads_and_requires_admin_for_relations() {
     let state = test_state();

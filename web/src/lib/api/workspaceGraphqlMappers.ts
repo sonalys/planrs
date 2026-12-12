@@ -16,6 +16,7 @@ import type {
   HistoryEvent,
   Page,
   UserActivityEntry,
+  UserCommentEntry,
   UserMentionEntry,
 } from '@/lib/models/types'
 import { graphqlRequest } from './graphql'
@@ -65,6 +66,11 @@ interface GraphqlUserActivityEntry {
 interface GraphqlUserMentionEntry {
   document: GraphqlDocument
   mentionedAt: string
+}
+
+interface GraphqlUserCommentEntry {
+  document: GraphqlDocument
+  commentedAt: string
 }
 
 const DOCUMENT_FIELDS = `
@@ -567,6 +573,41 @@ export class RemoteWorkspaceSocket implements WorkspaceSocket {
         mentioned_at: entry.mentionedAt,
       })),
       next_cursor: data.userMentions.nextCursor,
+    }
+  }
+
+  /**
+   * FR-PROFILE-007: the server's list. Not cached: offline, the device's own
+   * projection answers (FR-PROFILE-008).
+   */
+  async userComments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserCommentEntry>> {
+    const data = await graphqlRequest<{
+      userComments: {
+        items: GraphqlUserCommentEntry[]
+        nextCursor: string | null
+      }
+    }>(
+      `query UserComments($userId: String!, $before: String, $limit: Int) {
+        userComments(userId: $userId, before: $before, limit: $limit) {
+          items {
+            document { ${DOCUMENT_FIELDS} }
+            commentedAt
+          }
+          nextCursor
+        }
+      }`,
+      { userId, before, limit },
+    )
+    return {
+      items: data.userComments.items.map((entry) => ({
+        document: fromGraphqlDocument(entry.document),
+        commented_at: entry.commentedAt,
+      })),
+      next_cursor: data.userComments.nextCursor,
     }
   }
 }

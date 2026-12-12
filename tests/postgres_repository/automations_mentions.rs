@@ -161,6 +161,230 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
     .await;
 }
 
+/// An update, as CRDT client `client`, that registers `member` among the
+/// members who commented on the document, or with `commented` false takes
+/// them out.
+fn commenter_as(client: u64, state: &[u8], member: UserId, commented: bool) -> Vec<u8> {
+    use yrs::{Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _};
+    let peer = yrs::Doc::with_client_id(client);
+    let commenters = peer.get_or_insert_map(planrs::crdt::COMMENTERS_ROOT);
+    peer.transact_mut()
+        .apply_update(yrs::Update::decode_v1(state).unwrap())
+        .unwrap();
+    let before = peer.transact().state_vector();
+    if commented {
+        commenters.insert(&mut peer.transact_mut(), member.to_string(), true);
+    } else {
+        commenters.remove(&mut peer.transact_mut(), &member.to_string());
+    }
+    peer.transact().encode_state_as_update_v1(&before)
+}
+
+/// The documents where `member` has commented, newest first, with when they did.
+async fn commented_by(
+    repository: &PostgresRepository,
+    member: UserId,
+) -> Vec<(DocumentId, chrono::DateTime<Utc>)> {
+    repository
+        .list_documents_commented_by(member, None, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.document.id, entry.commented_at))
+        .collect()
+}
+
+// FR-COLLAB-089: who commented on a document is stored with the update that
+// changes it and survives a restart; a member still recorded keeps when they
+// were first recorded; a copy and a batch document carry whom their state
+// records; a document in trash is not listed.
+#[tokio::test]
+async fn who_commented_on_a_document_is_stored_with_the_update_that_changes_it() {
+    with_database(|database| async move {
+        let (author, ann, bob) = (UserId::new(), UserId::new(), UserId::new());
+        let id = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        let mark = |state: Vec<u8>, member, active| commenter_as(71, &state, member, active);
+        database
+            .repository
+            .append_update(id, author, &mark(database.state(id).await, ann, true))
+            .await
+            .unwrap()
+            .unwrap();
+        let ann_first = commented_by(&database.repository, ann).await;
+        assert_eq!(
+            ann_first.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [id]
+        );
+
+        // Recording Bob keeps when Ann was first recorded.
+        database
+            .repository
+            .append_update(id, author, &mark(database.state(id).await, bob, true))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(commented_by(&database.repository, ann).await, ann_first);
+        assert_eq!(commented_by(&database.repository, bob).await.len(), 1);
+
+        // Removing Ann takes her out; an unrelated property change leaves Bob.
+        database
+            .repository
+            .append_update(id, author, &mark(database.state(id).await, ann, false))
+            .await
+            .unwrap()
+            .unwrap();
+        database
+            .repository
+            .append_update(
+                id,
+                author,
+                &edit_as(72, &database.state(id).await, "title", "Retitled"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(commented_by(&database.repository, ann).await.is_empty());
+        assert_eq!(commented_by(&database.repository, bob).await.len(), 1);
+
+        // A copy carries whom its source records, and so do both a new batch
+        // document with an update and a batch-cloned document (`source: Some`).
+        let copy = DocumentId::new();
+        database
+            .repository
+            .clone_document_with_id(id, copy, &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let batch_cloned = DocumentId::new();
+        let batched = DocumentId::new();
+        database
+            .repository
+            .apply_document_batch(
+                author,
+                &[
+                    DocumentBatchEntry {
+                        id: batch_cloned,
+                        source: Some(id),
+                        properties: json!({}),
+                        update: None,
+                        relations: Vec::new(),
+                    },
+                    DocumentBatchEntry {
+                        id: batched,
+                        source: None,
+                        properties: json!({ "content_type": "page" }),
+                        update: Some(commenter_as(
+                            81,
+                            &CrdtDocument::new().encode_state(),
+                            ann,
+                            true,
+                        )),
+                        relations: Vec::new(),
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+        let restarted = database.restarted().await;
+        let bob_entries = commented_by(&restarted, bob).await;
+        let mut bob_docs = bob_entries.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        bob_docs.sort();
+        let mut expected = vec![id, copy, batch_cloned];
+        expected.sort();
+        assert_eq!(bob_docs, expected);
+        assert_eq!(
+            commented_by(&restarted, ann)
+                .await
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [batched]
+        );
+
+        // Keyset cursor pagination directly against Postgres returns every row
+        // in deterministic `(commented_at DESC, document_id DESC)` order.
+        let page1 = restarted
+            .list_documents_commented_by(bob, None, 1)
+            .await
+            .unwrap();
+        assert_eq!(page1.len(), 1);
+        let page2 = restarted
+            .list_documents_commented_by(
+                bob,
+                Some((page1[0].commented_at, page1[0].document.id)),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(page2.len(), 1);
+        let page3 = restarted
+            .list_documents_commented_by(
+                bob,
+                Some((page2[0].commented_at, page2[0].document.id)),
+                2,
+            )
+            .await
+            .unwrap();
+        assert_eq!(page3.len(), 1);
+        let paged_ids = [
+            page1[0].document.id,
+            page2[0].document.id,
+            page3[0].document.id,
+        ];
+        let full_ids: Vec<DocumentId> = bob_entries.iter().map(|(doc_id, _)| *doc_id).collect();
+        assert_eq!(paged_ids.as_slice(), full_ids.as_slice());
+
+        // In trash, the copy is not listed; restoring it brings it back.
+        assert!(restarted.delete_document(copy, author).await.unwrap());
+        let mut bob_after_trash = commented_by(&restarted, bob)
+            .await
+            .into_iter()
+            .map(|(doc_id, _)| doc_id)
+            .collect::<Vec<_>>();
+        bob_after_trash.sort();
+        let mut expected_after_trash = vec![id, batch_cloned];
+        expected_after_trash.sort();
+        assert_eq!(bob_after_trash, expected_after_trash);
+
+        assert!(restarted.restore_document(copy).await.unwrap().is_some());
+        let mut bob_after_restore = commented_by(&restarted, bob)
+            .await
+            .into_iter()
+            .map(|(doc_id, _)| doc_id)
+            .collect::<Vec<_>>();
+        bob_after_restore.sort();
+        assert_eq!(bob_after_restore, expected);
+
+        // Removing the *last* commenter (`$10 = '{}'::uuid[]`) empties the
+        // document's rows, and re-commenting afterwards records a newer time.
+        restarted
+            .append_update(id, author, &mark(database.state(id).await, bob, false))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !commented_by(&restarted, bob)
+                .await
+                .iter()
+                .any(|(doc_id, _)| *doc_id == id)
+        );
+        restarted
+            .append_update(id, author, &mark(database.state(id).await, ann, true))
+            .await
+            .unwrap()
+            .unwrap();
+        let ann_recommented = commented_by(&restarted, ann)
+            .await
+            .into_iter()
+            .find(|(doc_id, _)| *doc_id == id)
+            .expect("ann re-commented on id");
+        assert!(ann_recommented.1 > ann_first[0].1);
+    })
+    .await;
+}
+
 /// An automation that stamps `Stamp` with `"done"`, every `every_minutes`.
 fn stamp(every_minutes: u32) -> Value {
     json!({
@@ -769,6 +993,10 @@ async fn automation_traces_preserve_projections_and_strip_on_clone() {
         assert!(
             tagging(repository, bob).await.is_empty(),
             "NFR-AUTO-004: trace step payloads must not populate document_mentions"
+        );
+        assert!(
+            commented_by(repository, bob).await.is_empty(),
+            "NFR-AUTO-004: trace step payloads must not populate document_comments"
         );
 
         let loaded = repository.load_document(id).await.unwrap().unwrap();

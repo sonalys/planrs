@@ -93,6 +93,16 @@ describe('editor schema fingerprint', () => {
     expect(fingerprint(8)).toBe(fingerprint(7))
   })
 
+  // FR-WS-017, DR-0100 (FR-COLLAB-088): wire 9 added the `map:commenters`
+  // CRDT register root, not an editor schema change, so its entry carries the
+  // fingerprint wire 8 recorded.
+  it('records the layout bump of wire 9 with an unchanged schema', () => {
+    const fingerprint = (wire: number) =>
+      entries.find((entry) => entry.wire === wire)?.fingerprint
+    expect(fingerprint(9)).toBeDefined()
+    expect(fingerprint(9)).toBe(fingerprint(8))
+  })
+
   // FR-WS-016
   it('describes the schema without depending on extension order', () => {
     const description = JSON.parse(editorSchemaDescription())

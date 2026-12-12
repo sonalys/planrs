@@ -211,6 +211,114 @@ describe('WorkspaceClient documents that tag a member', () => {
   })
 })
 
+describe('WorkspaceClient userComments', () => {
+  const commenter = userId('0190a000-0000-7000-8000-000000000c77')
+
+  function summary(
+    suffix: string,
+    title: string,
+    trashed = false,
+  ): DocumentSummary {
+    return {
+      id: documentId(`0190a000-0000-7000-8000-0000000a80${suffix}`),
+      created_at: '2026-12-01T10:00:00Z',
+      updated_at: '2026-12-02T10:00:00Z',
+      deleted_at: trashed ? '2026-12-03T10:00:00Z' : null,
+      properties: { content_type: 'page', title },
+    }
+  }
+
+  /** The device stores a copy of `id` whose register records `commenter`. */
+  async function storeCommented(id: DocumentId): Promise<void> {
+    await initWasm()
+    const copy = new WasmCrdtDocument()
+    copy.setCommenter(commenter, true)
+    await cacheDocumentInitial(id, copy.encodeState())
+    copy.free()
+  }
+
+  // FR-PROFILE-008, FR-SYNC-046: offline, the list comes from the device's
+  // store: only documents whose summaries the device holds for the member
+  // (what they may read), none in trash, newest first, a page at a time.
+  it('lists offline what the device holds where the member commented', async () => {
+    const older = summary('01', 'Older')
+    const trashed = summary('02', 'Trashed', true)
+    const newer = summary('03', 'Newer')
+    const unlisted = documentId('0190a000-0000-7000-8000-0000000a8004')
+    cacheJson('documents', [older, trashed, newer])
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      for (const [index, id] of [
+        older.id,
+        trashed.id,
+        unlisted,
+        newer.id,
+      ].entries()) {
+        vi.setSystemTime(new Date(Date.UTC(2026, 11, 10, 10, index)))
+        await storeCommented(id)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    const client = new WorkspaceClient({ isOnline: () => false })
+
+    const first = await client.userComments(commenter, null, 1)
+    expect(first.items.map((entry) => entry.document.id)).toEqual([newer.id])
+    expect(first.items[0]?.commented_at).toBe('2026-12-10T10:03:00.000Z')
+    const rest = await client.userComments(commenter, first.next_cursor, 1)
+    expect(rest.items.map((entry) => entry.document.id)).toEqual([older.id])
+    expect(rest.next_cursor).toBeNull()
+
+    // Nobody commented is an empty page, not an error.
+    await expect(client.userComments(member, null, 20)).resolves.toEqual({
+      items: [],
+      next_cursor: null,
+    })
+    expect(graphqlRequest).not.toHaveBeenCalled()
+  })
+
+  // FR-PROFILE-007: online, the server answers; the device only when the
+  // network is gone.
+  it('asks the server while online', async () => {
+    const page = summary('05', 'From the server')
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      userComments: {
+        items: [
+          {
+            document: {
+              id: page.id,
+              createdAt: page.created_at,
+              updatedAt: page.updated_at,
+              deletedAt: null,
+              deletedBy: null,
+              properties: JSON.stringify(page.properties),
+            },
+            commentedAt: '2026-12-04T10:00:00Z',
+          },
+        ],
+        nextCursor: 'next',
+      },
+    })
+    const client = new WorkspaceClient({ isOnline: () => true })
+
+    const listed = await client.userComments(commenter, null, 20)
+    expect(listed.items.map((entry) => entry.document.id)).toEqual([page.id])
+    expect(listed.items[0]?.commented_at).toBe('2026-12-04T10:00:00Z')
+    expect(listed.next_cursor).toBe('next')
+    expect(vi.mocked(graphqlRequest).mock.calls[0]?.[1]).toEqual({
+      userId: commenter,
+      before: null,
+      limit: 20,
+    })
+
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(client.userComments(member, null, 20)).resolves.toEqual({
+      items: [],
+      next_cursor: null,
+    })
+  })
+})
+
 describe('WorkspaceClient object relations', () => {
   // FR-REL-016
   it('caches the server snapshot so offline share dialogs keep their data', async () => {

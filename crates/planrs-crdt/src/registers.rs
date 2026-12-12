@@ -1,10 +1,11 @@
-//! Reference and mention registers (`map:references`, `map:mentions`).
+//! Reference, mention, and commenter registers (`map:references`, `map:mentions`, `map:commenters`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
+use serde_json::Value;
 use yrs::{Any, Map, ReadTxn, Transact};
 
-use crate::blocks::{FIELDS_ROOT, split_field_key};
+use crate::blocks::{FIELD_KEY_SEPARATOR, FIELDS_ROOT, field_key, page_block_id, split_field_key};
 use crate::{
     BODY_ROOT, CrdtDocument, CrdtError, LABELS_ROOT, MENTION_NODE, MENTION_USER_ATTR, update_skim,
 };
@@ -20,6 +21,12 @@ pub const REFERENCES_ROOT: &str = "map:references";
 /// writes the member here too, so who is tagged is known without reading
 /// the document's text.
 pub const MENTIONS_ROOT: &str = "map:mentions";
+
+/// The members who have commented on a document (DR-0100, `FR-COLLAB-088`):
+/// keyed by the member's id (`true`). Reconciled from active `comment` child
+/// blocks under top-level `comments` blocks so where a member has commented
+/// is projected without reading block payloads.
+pub const COMMENTERS_ROOT: &str = "map:commenters";
 
 /// The key of a plain value that names a member by id: a `user` property's
 /// value is `{ "$user": "<id>" }` (FR-COLLAB-032).
@@ -136,6 +143,151 @@ impl CrdtDocument {
             .is_some()
     }
 
+    /// The members who have commented on this document, by id: the register as
+    /// stored, in ascending order, at most [`MAX_REFERENCES`]. An entry whose
+    /// value is not `true` is skipped (`FR-COLLAB-088`, DR-0100).
+    #[must_use]
+    pub fn commenters(&self) -> Vec<String> {
+        let txn = self.doc.transact();
+        let mut commenters: Vec<String> = self
+            .commenters
+            .iter(&txn)
+            .filter(|(_, value)| matches!(value, yrs::Out::Any(Any::Bool(true))))
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        commenters.sort_unstable();
+        commenters.truncate(MAX_REFERENCES);
+        commenters
+    }
+
+    /// Registers a member as having commented on this document. A member
+    /// already registered writes nothing (`FR-COLLAB-088`).
+    pub fn set_commenter(&mut self, id: &str) -> Result<(), CrdtError> {
+        if id.is_empty() {
+            return Err(CrdtError::EmptyName("commenter"));
+        }
+        self.commenters
+            .try_update(&mut self.doc.transact_mut(), id, Any::Bool(true));
+        Ok(())
+    }
+
+    /// Takes a member out of the commenter register. `false` when the member
+    /// was not there (`FR-COLLAB-088`).
+    pub fn remove_commenter(&mut self, id: &str) -> bool {
+        self.commenters
+            .remove(&mut self.doc.transact_mut(), id)
+            .is_some()
+    }
+
+    /// The members who have at least one active comment on this document, by
+    /// id, read from its shown blocks and fields rather than from its register
+    /// (`FR-COLLAB-090`, DR-0100): every shown `comment` block whose shown
+    /// parent in `map:parents` is a top-level shown `comments` block and whose
+    /// `map:fields` hold a non-empty `author`, non-empty `body`, and valid
+    /// RFC 3339 `createdAt` timestamp (matching DR-0099 and `FR-COMMENT-014`).
+    /// Deleted, retyped, orphaned, and malformed comments are excluded.
+    #[must_use]
+    pub fn commented_members(&self) -> BTreeSet<String> {
+        let txn = self.doc.transact();
+        // Fast path: pages without any `comments` block cannot have active
+        // commenters; scanning `page_blocks` directly avoids serializing
+        // every block and field on hot block-write paths (DR-0100).
+        if !self
+            .page_blocks
+            .iter(&txn)
+            .any(|(_, stored)| Self::stored_block_type(&stored) == "comments")
+        {
+            return BTreeSet::new();
+        }
+        let shown = self.shown_blocks(&txn);
+        let top_comments_blocks: HashSet<&str> = shown
+            .top()
+            .filter_map(|(_, block)| {
+                (block.get("type").and_then(Value::as_str) == Some("comments"))
+                    .then(|| page_block_id(block))
+                    .flatten()
+            })
+            .collect();
+        if top_comments_blocks.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut members = BTreeSet::new();
+        for (_, block) in &shown.blocks {
+            if block.get("type").and_then(Value::as_str) != Some("comment") {
+                continue;
+            }
+            let Some(id) = page_block_id(block) else {
+                continue;
+            };
+            if id.contains(FIELD_KEY_SEPARATOR) {
+                continue;
+            }
+            let Some(parent) = shown.parents.get(id) else {
+                continue;
+            };
+            if !top_comments_blocks.contains(parent.as_str()) {
+                continue;
+            }
+            let Some(yrs::Out::Any(Any::String(author))) =
+                self.fields.get(&txn, &field_key(id, "author"))
+            else {
+                continue;
+            };
+            if author.trim().is_empty() {
+                continue;
+            }
+            let Some(yrs::Out::Any(Any::String(body))) =
+                self.fields.get(&txn, &field_key(id, "body"))
+            else {
+                continue;
+            };
+            if body.trim().is_empty() {
+                continue;
+            }
+            let Some(yrs::Out::Any(Any::String(created_at))) =
+                self.fields.get(&txn, &field_key(id, "createdAt"))
+            else {
+                continue;
+            };
+            if chrono::DateTime::parse_from_rfc3339(created_at.trim()).is_err() {
+                continue;
+            }
+            members.insert(author.to_string());
+        }
+        members
+    }
+
+    /// Brings `map:commenters` in line with [`Self::commented_members`]
+    /// (`FR-COLLAB-090`, DR-0100): registers each active commenter and takes
+    /// out each member who no longer has an active comment, in one
+    /// transaction, keeping at most [`MAX_REFERENCES`]. A register already in
+    /// line writes nothing. Returns whether it changed.
+    pub fn reconcile_commenters(&mut self) -> bool {
+        let active: BTreeSet<String> = self
+            .commented_members()
+            .into_iter()
+            .take(MAX_REFERENCES)
+            .collect();
+        let mut txn = self.doc.transact_mut();
+        let registered: BTreeSet<String> = self
+            .commenters
+            .iter(&txn)
+            .filter(|(_, value)| matches!(value, yrs::Out::Any(Any::Bool(true))))
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        let mut changed = false;
+        for id in registered.difference(&active) {
+            self.commenters.remove(&mut txn, id);
+            changed = true;
+        }
+        for id in active.difference(&registered) {
+            self.commenters
+                .insert(&mut txn, id.as_str(), Any::Bool(true));
+            changed = true;
+        }
+        changed
+    }
+
     /// The members this document mentions, by id, read from what it holds
     /// rather than from its register (FR-COLLAB-032): a `mention` element
     /// of rich text names one by its `user` attribute, a plain value of a
@@ -189,6 +341,7 @@ impl CrdtDocument {
                 }
             } else if name.starts_with(update_skim::MAP_ROOT_PREFIX)
                 && name != MENTIONS_ROOT
+                && name != COMMENTERS_ROOT
                 && name != crate::AUTOMATION_TRACES_ROOT
             {
                 let map = self.doc.get_or_insert_map(name.as_str());
