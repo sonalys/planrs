@@ -965,6 +965,70 @@ describe('DR-0099 rich opaque blocks in page clipboard', () => {
     expect(pastedReply?.[`react:👍:${bobId}`]).toBe(true)
   })
 
+  // FR-SECTION-057, FR-POLL-017
+  it('preserves poll deadlineRef on copy/paste and deep-clones the reference', async () => {
+    const linkedDoc = documentId('0190a000-0000-7000-8000-00000000ab10')
+    const payload: PageClipboardBlock[] = [
+      {
+        type: 'poll',
+        poll: {
+          poll: {
+            question: 'Release freeze?',
+            deadlineRef: { $ref: linkedDoc, property: 'due' },
+          },
+          options: [{ label: 'Yes' }, { label: 'No' }],
+        },
+      },
+    ]
+
+    const parsed = parsePageClipboard(serializePageClipboard(payload))
+    expect(parsed).toEqual(payload)
+
+    const { sections, inside } = await pageSectionsFromClipboard(payload, {
+      newSectionId,
+      checklists: true,
+    })
+    expect(sections).toHaveLength(1)
+    expect(sections[0]?.poll).toEqual({
+      question: 'Release freeze?',
+      deadlineRef: { $ref: linkedDoc, property: 'due' },
+    })
+    const pastedRef = sections[0]?.poll?.deadlineRef
+    const sourceBlock = payload[0]
+    if (sourceBlock?.type === 'poll') {
+      expect(pastedRef).not.toBe(sourceBlock.poll.poll.deadlineRef)
+    }
+    expect(inside).toHaveLength(2)
+
+    // Untrusted clipboard payload with malformed deadlineRef drops deadlineRef tolerantly.
+    const sanitized = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          {
+            type: 'poll',
+            poll: {
+              poll: {
+                question: 'Sanitized',
+                deadlineRef: { $ref: 'not-a-uuid', property: 'due' },
+              },
+              options: [{ label: 'A' }, { label: 'B' }],
+            },
+          },
+        ],
+      }),
+    )
+    expect(sanitized).toEqual([
+      {
+        type: 'poll',
+        poll: {
+          poll: { question: 'Sanitized' },
+          options: [{ label: 'A' }, { label: 'B' }],
+        },
+      },
+    ])
+  })
+
   // FR-SECTION-063, FR-COMMENT-018, FR-COMMENT-019: clipboard bounds distinct emojis and total vote/reaction keys
   it('caps pasted distinct comment reaction emojis at 20 and total vote/reaction fields safely below MAX_BLOCK_FIELDS', () => {
     const emojis = [

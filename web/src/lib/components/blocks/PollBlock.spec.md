@@ -1,6 +1,6 @@
 # Poll Block Specification
 
-Status: implemented (2026-12-11)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -8,22 +8,30 @@ Scope: embedded poll blocks on a page — displaying a question and selectable
 options, casting and changing single-choice or multiple-choice votes, storing
 concurrent CRDT votes on child `poll_option` blocks, showing live counts,
 percentages, progress fills, and voter attribution, managing options and poll
-settings (question, choice mode, optional deadline, manual close/reopen), and
-enforcing read-only rendering for readers.
+settings (question, choice mode, optional static or live property-referenced
+voting deadline with deterministic UTC date/datetime expiry, unlinking, and
+manual close/reopen), and enforcing read-only rendering for readers.
 
 Implemented by: `PollBlock.svelte` (the poll card, voting controls, voter
-avatars and expandable breakdown, and writer settings/option editor),
-`models/page/poll.ts` (poll types, tolerant DR-0067 normalizers, totals,
-deadline countdown formatting, and initial child block creation),
+avatars and expandable breakdown, writer settings/option editor, linked-deadline
+source selector, source badge navigation, and **Unlink** action),
+`models/page/poll.ts` (poll types, `PollDeadlineReference`, tolerant DR-0067
+normalizers, deterministic UTC date/datetime deadline parsing, effective
+deadline resolution, totals, deadline countdown formatting, and initial child
+block creation),
 `app/page/blockPolls.svelte.ts` (reading child options and applying atomic CRDT
-writes for voting, poll configuration, and option CRUD),
+writes for voting—enforcing static and live linked deadlines—poll configuration,
+and option CRUD), `app/page/references.svelte.ts` (live reference tracking for
+linked poll deadlines with `FR-ACCESS` redaction and `FR-ACCESS-012` offline
+handling),
 `crates/planrs-crdt/src/blocks.rs` and `collab/{pageBlocks,blocksInside}.ts`
 (`poll` record key and `all_fields_in_map("poll_option")`),
 `models/page/{blockType,blockFields,pageModel,sectionCommands}.ts`,
 `app/page/sectionCommands.svelte.ts`, `editor/{pageClipboard,pageBlockClipboard}.ts`,
 `PageBlockRenderer.svelte`, `PageSections.svelte`, `PageBody.svelte`, and
 `styles/poll-block.css` (responsive container-query layout, choice-card
-selection states, focus rings, reduced-motion, and forced-colors styling).
+selection states, linked source badge/picker styles, focus rings,
+reduced-motion, and forced-colors styling).
 
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md)
 (`FR-SECTION`), [`UserProfile.spec.md`](../auth/UserProfile.spec.md)
@@ -52,15 +60,19 @@ without last-writer-wins data loss both online and offline.
 ## Definitions
 
 - **Poll block** — a page block of type `poll` holding a `poll` configuration
-  record `{ question, multiple?, deadline?, closed? }` (DR-0099).
+  record `{ question, multiple?, deadline?, deadlineRef?, closed? }` (DR-0099),
+  where optional `deadlineRef` is a `PollDeadlineReference`
+  (`{ $ref: DocumentId, property: string }`) linking the poll's voting deadline
+  live to a page property.
 - **Poll option** — a child block of type `poll_option` whose `parent` is the
   poll block id and whose fields (`label` and `vote:<userId>` entries) live in
   `map:fields`.
 - **Vote field** — a `map:fields` entry keyed `<optionId>|vote:<userId>` whose
   value is `true` while the member's vote is cast and absent (`null` on write)
   when withdrawn.
-- **Closed poll** — a poll whose `closed` flag is `true` or whose valid ISO-8601
-  `deadline` timestamp is at or before the current time.
+- **Closed poll** — a poll whose `closed` flag is `true` or whose effective
+  voting deadline (resolved from `deadlineRef` when present, otherwise static
+  `deadline`) is at or before the current time.
 
 ## Functional requirements
 
@@ -130,9 +142,53 @@ without last-writer-wins data loss both online and offline.
   and close/reopen controls hidden; write helpers shall refuse mutations when
   the page is not writable.
 - **FR-POLL-015** Reading malformed poll configurations, invalid deadline
-  strings, non-`poll_option` child blocks, or non-boolean or malformed vote
+  strings, invalid `deadlineRef` entries (non-UUID `$ref`, blank/overlong/control-char
+  `property`), non-`poll_option` child blocks, or non-boolean or malformed vote
   fields shall never throw; invalid optional fields and foreign children shall
   be ignored without mutating stored data (DR-0067).
+
+### Linked deadline property references
+
+- **FR-POLL-016** When `linkOptions` and `loadReferenceTarget` are provided to a
+  writable poll block, the poll settings editor shall offer a segmented deadline
+  source toggle switching between **Date & time** and **Page property**; in
+  **Page property** mode, a writer shall be able to pick any readable page
+  (including the current page) via `SearchPicker`, choose a `date` or `datetime`
+  property (or any property whose current value parses as a valid date or
+  date-time) via `FieldDropdown` (showing `"This page has no date or time properties."`
+  when none match), receive an accessible validation error and focus management
+  if submitted without both a page and property chosen, and save a
+  `PollDeadlineReference` (`deadlineRef: { $ref, property }`) on the poll block
+  while omitting static `deadline`.
+- **FR-POLL-017** When a page contains poll blocks with valid `deadlineRef`
+  links, the page reference tracker (`references.svelte.ts`) shall track each
+  poll block's `{ $ref, property }` reference in `referenceValues` (resolving
+  current-page properties immediately without a socket and subscribing to other
+  readable pages live while respecting `FR-ACCESS` redaction and `FR-ACCESS-012`
+  offline availability), `togglePollVote` shall enforce voting locks against the
+  live resolved linked deadline, and page clipboard copy/paste shall preserve
+  `deadlineRef`.
+- **FR-POLL-018** When a poll block has a valid `deadlineRef`, the block shall
+  treat `deadlineRef` as its authoritative deadline source (taking precedence
+  over any static `deadline` stored alongside it), parse date-only values
+  (`YYYY-MM-DD`) as expiring at the end of that UTC calendar day
+  (`(YYYY-MM-DD + 1 day)T00:00:00.000Z`, formatted in UTC without local-zone
+  date drift), parse timezone-aware ISO-8601/RFC 3339 timestamps at their exact
+  UTC instant and timezone-naive ISO-8601 date-times deterministically as UTC,
+  update countdowns and lock/unlock voting live as the referenced property or
+  clock changes, render a linked-source control in the poll metadata that
+  activates `openDocumentReference(deadlineRef.$ref, null, deadlineRef.property)`
+  when provided and the target is readable (hiding the source link/badge and
+  property name whenever redacted, offline-unavailable under `FR-ACCESS-012`,
+  or unverified), and keep voting unlocked (unless manually `closed`) with
+  clear status notices when the linked property is redacted (`[Redacted]`,
+  never revealing target page or property names), unavailable offline
+  (`FR-ACCESS-012`), empty/missing, or holds an unparseable value.
+- **FR-POLL-019** When editing a poll block with a linked `deadlineRef`, the
+  poll settings editor shall offer an **Unlink** action that removes
+  `deadlineRef` and persists the current resolved deadline as a standalone
+  canonical UTC ISO-8601 static `deadline` (or omits `deadline` when the linked
+  property has no valid date or time).
 
 ## Out of scope
 
@@ -144,35 +200,62 @@ without last-writer-wins data loss both online and offline.
 
 ## Acceptance criteria
 
-- `FR-POLL-002`, `FR-POLL-006`, `FR-POLL-012`, `FR-POLL-013`, `FR-POLL-015` —
+- `FR-POLL-002`, `FR-POLL-006`, `FR-POLL-012`, `FR-POLL-013`, `FR-POLL-015`, `FR-POLL-018` —
   `web/src/lib/models/page/poll.test.ts` covers tolerant `parsePollConfig`
-  normalization (empty question, valid/invalid ISO deadlines, malformed shapes),
+  normalization (empty question, valid/invalid ISO and date-only deadlines,
+  valid/invalid `deadlineRef`, precedence of `deadlineRef` over static
+  `deadline`, malformed shapes), `parsePollDeadline` / `parsePollDeadlineMs`
+  (date-only end-of-UTC-day `(date + 1d)T00:00:00.000Z`, leap years, impossible
+  dates, timezone-aware offsets, fractional millisecond truncation, and
+  UTC-deterministic naive datetimes), `effectivePollDeadline`,
   `isPollOptionBlock`, `normalizePollOption`, `pollOptionsFromBlocks` (ignoring
-  foreign children and malformed votes), `isPollClosed` (manual close and
-  deadline expiry), `pollTotals` (vote counts, unique voters, percentages),
-  `formatPollDeadline` (countdown and expired labels with `Intl.DurationFormat`
-  and fallback), `newPollChildBlocks`, and local date-time input conversion.
-- `FR-POLL-003`–`FR-POLL-005`, `FR-POLL-008`–`FR-POLL-014` —
+  foreign children and malformed votes), `isPollClosed` (manual close, static
+  deadline, and linked resolved deadline including fail-open on missing/invalid/
+  redacted/offline values), `pollTotals` (vote counts, unique voters,
+  percentages), `formatPollDeadline` (countdown and expired labels for datetimes
+  and UTC date-only values with `Intl.DurationFormat` and fallback),
+  `newPollChildBlocks`, and local date-time input round-trip conversion.
+- `FR-POLL-003`–`FR-POLL-005`, `FR-POLL-008`–`FR-POLL-014`, `FR-POLL-017` —
   `web/src/lib/app/page/blockPolls.svelte.test.ts` verifies `blockPollOptions`,
-  `updatePollConfig`, single-choice atomic vote switching and unvoting via
+  `updatePollConfig` (including `deadlineRef` persistence and unlinking with
+  undo/redo), single-choice atomic vote switching and unvoting via
   `setBlocksFields`, multi-choice independent vote toggling, concurrent
   multi-replica CRDT vote merges and concurrent rename + vote merges,
   `addPollOption`, `renamePollOption` (preserving votes), `removePollOption`,
-  deadline/closed voting locks, and read-only write refusal.
-- `FR-POLL-001`, `FR-POLL-003`, `FR-POLL-004`, `FR-POLL-006`–`FR-POLL-015` —
+  static and live linked deadline voting locks (including fail-open on redacted/
+  offline/missing linked properties), and read-only write refusal.
+- `FR-POLL-001`, `FR-POLL-003`, `FR-POLL-004`, `FR-POLL-006`–`FR-POLL-019` —
   `web/src/lib/components/blocks/PollBlock.test.ts` renders open, closed,
-  expired, single-choice, multi-choice, and read-only polls; checks native
-  radio/checkbox markup without list wrappers, vote callbacks and single-choice
-  unvoting, live counts/percentages/progress fills, `MemberAvatar` rendering,
-  expandable Voters breakdown and `onOpenUser` callbacks, writer settings form
-  (question, multiple-choice toggle, deadline set/clear, manual close/reopen,
-  hiding reopen when expired), option add/rename/remove (including
-  minimum-2-options guard, IME-safe `Enter`/`Escape`), and tolerant rendering of
-  null/empty configs.
+  expired, single-choice, multi-choice, linked-deadline, and read-only polls;
+  checks native radio/checkbox markup without list wrappers, vote callbacks and
+  single-choice unvoting, live counts/percentages/progress fills, `MemberAvatar`
+  rendering, expandable Voters breakdown and `onOpenUser` callbacks, writer
+  settings form (question, multiple-choice toggle, static deadline set/clear,
+  `SegmentedControl` **Date & time** / **Page property** switching,
+  `SearchPicker` + `FieldDropdown` filtering `date`/datetime/parseable-string
+  properties, empty-property notice, validation error on incomplete property
+  link, **Unlink** snapshotting resolved deadline or clearing when unresolved,
+  manual close/reopen preserving `deadlineRef` and hiding reopen when expired),
+  linked-source badge navigation (`openDocumentReference`), live countdown and
+  auto-locking for date-only and datetime linked properties, redacted/offline/
+  invalid/missing linked notices without leaking redacted targets, option
+  add/rename/remove (including minimum-2-options guard, IME-safe `Enter`/
+  `Escape`), and tolerant rendering of null/empty configs.
+- `FR-POLL-016`–`FR-POLL-019` — `web/src/lib/components/blocks/PollBlock.browser.test.ts`
+  verifies in real Chromium the linked deadline picker flow (`SegmentedControl`,
+  `SearchPicker`, `FieldDropdown`, **Unlink**), linked source badge navigation
+  and styling in light and dark themes, live expiry locking, and keyboard Escape
+  handling without console errors.
+- `FR-POLL-017` — `web/src/lib/app/page/references.svelte.test.ts` verifies
+  live tracking of linked poll `deadlineRef` references in
+  `referencesState.referenceValues` for both current-page and cross-page date /
+  datetime properties, including `FR-ACCESS` redaction and `FR-ACCESS-012`
+  offline availability handling.
 - CRDT, clipboard, view exclusion, and page integration —
   `crates/planrs-crdt/src/tests/blocks.rs`, `web/src/lib/collab/pageBlocks.test.ts`,
   `web/src/lib/collab/blocksInside.test.ts`, `web/src/lib/models/page/blockFields.test.ts`,
-  `web/src/lib/editor/pageClipboard.test.ts`, `web/src/lib/app/page/viewSource.test.ts`,
+  `web/src/lib/editor/pageClipboard.test.ts` (including `deadlineRef` clipboard
+  round-trip and deep-clone isolation), `web/src/lib/app/page/viewSource.test.ts`,
   `web/src/lib/app/canvas/canvasViewObjects.test.ts`,
   `web/src/lib/components/page/PageSections.arrowKeys.browser.test.ts`, and
   `web/src/lib/components/page/PageSections.selection.browser.test.ts`.

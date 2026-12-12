@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { newSectionId, userId } from '@/lib/models/ids'
+import { documentId, newSectionId, userId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import {
   DEFAULT_POLL_OPTION_LABELS,
+  effectivePollDeadline,
   formatPollDeadline,
   isPollClosed,
   isPollOptionBlock,
@@ -12,6 +13,9 @@ import {
   POLL_OPTION_BLOCK_TYPE,
   POLL_VOTE_FIELD_PREFIX,
   parsePollConfig,
+  parsePollDeadline,
+  parsePollDeadlineMs,
+  parsePollDeadlineReference,
   pollDeadlineToLocalInput,
   pollOptionsFromBlocks,
   pollTotals,
@@ -21,6 +25,7 @@ import {
 const ALICE = userId('0190a000-0000-7000-8000-000000000301')
 const BOB = userId('0190a000-0000-7000-8000-000000000302')
 const CAROL = userId('0190a000-0000-7000-8000-000000000303')
+const DOC_A = documentId('0190a000-0000-7000-8000-000000000401')
 
 describe('poll model (DR-0099)', () => {
   // FR-POLL-015
@@ -75,6 +80,109 @@ describe('poll model (DR-0099)', () => {
         question: 'Q',
         deadline: '2026-12-20T18:00:00+02:00',
       })
+      expect(
+        parsePollConfig({
+          question: 'Date only',
+          deadline: '2026-12-20',
+        }),
+      ).toEqual({
+        question: 'Date only',
+        deadline: '2026-12-20',
+      })
+    })
+
+    // FR-POLL-015, FR-POLL-016, FR-POLL-018
+    it('validates deadlineRef tolerantly and gives deadlineRef strict precedence over static deadline', () => {
+      expect(
+        parsePollDeadlineReference({
+          $ref: DOC_A,
+          property: '  schedule.closes_at  ',
+        }),
+      ).toEqual({ $ref: DOC_A, property: 'schedule.closes_at' })
+      expect(parsePollDeadlineReference(null)).toBeUndefined()
+      expect(
+        parsePollDeadlineReference({ $ref: 'not-a-uuid', property: 'due' }),
+      ).toBeUndefined()
+      expect(
+        parsePollDeadlineReference({ $ref: DOC_A, property: '   ' }),
+      ).toBeUndefined()
+      expect(
+        parsePollDeadlineReference({ $ref: DOC_A, property: 'x'.repeat(257) }),
+      ).toBeUndefined()
+      expect(
+        parsePollDeadlineReference({ $ref: DOC_A, property: 'due\nnext' }),
+      ).toBeUndefined()
+
+      // Valid deadlineRef wins and drops any static deadline stored alongside it.
+      expect(
+        parsePollConfig({
+          question: 'Linked poll',
+          deadline: '2026-12-20T15:30:00.000Z',
+          deadlineRef: { $ref: DOC_A, property: 'due' },
+        }),
+      ).toEqual({
+        question: 'Linked poll',
+        deadlineRef: { $ref: DOC_A, property: 'due' },
+      })
+
+      // Malformed deadlineRef is dropped while a valid static deadline still applies.
+      expect(
+        parsePollConfig({
+          question: 'Fallback poll',
+          deadline: '2026-12-20T15:30:00.000Z',
+          deadlineRef: { $ref: 'bad', property: 'due' },
+        }),
+      ).toEqual({
+        question: 'Fallback poll',
+        deadline: '2026-12-20T15:30:00.000Z',
+      })
+    })
+  })
+
+  // FR-POLL-015, FR-POLL-018
+  describe('parsePollDeadline & UTC rules', () => {
+    it('parses date-only values as end of UTC calendar day ((date + 1d)T00:00:00.000Z)', () => {
+      expect(parsePollDeadline('2026-12-20')).toEqual({
+        ms: Date.UTC(2026, 11, 21, 0, 0, 0, 0),
+        dateOnly: true,
+        calendarDate: { year: 2026, month: 12, day: 20 },
+        iso: '2026-12-21T00:00:00.000Z',
+      })
+      // Year rollover and leap-year validation.
+      expect(parsePollDeadline('2026-12-31')?.iso).toBe(
+        '2027-01-01T00:00:00.000Z',
+      )
+      expect(parsePollDeadline('2024-02-29')?.iso).toBe(
+        '2024-03-01T00:00:00.000Z',
+      )
+      expect(parsePollDeadline('2026-02-29')).toBeNull()
+      expect(parsePollDeadline('2026-04-31')).toBeNull()
+      expect(parsePollDeadline('2026-00-10')).toBeNull()
+      expect(parsePollDeadline('2026-13-10')).toBeNull()
+    })
+
+    it('parses timezone-aware and timezone-naive ISO datetimes deterministically in UTC', () => {
+      expect(parsePollDeadline('2026-12-20T18:00:00+02:00')).toEqual({
+        ms: Date.UTC(2026, 11, 20, 16, 0, 0, 0),
+        dateOnly: false,
+        iso: '2026-12-20T16:00:00.000Z',
+      })
+      expect(parsePollDeadline('2026-12-20T10:30-05:30')?.iso).toBe(
+        '2026-12-20T16:00:00.000Z',
+      )
+      expect(parsePollDeadline('2026-12-20T15:30:00.123999Z')?.iso).toBe(
+        '2026-12-20T15:30:00.123Z',
+      )
+      // Space separator and naive datetimes parse as UTC, matching planrs-automation.
+      expect(parsePollDeadlineMs('2026-12-20 15:30')).toBe(
+        Date.UTC(2026, 11, 20, 15, 30, 0, 0),
+      )
+      expect(parsePollDeadlineMs('2026-12-20T15:30')).toBe(
+        Date.UTC(2026, 11, 20, 15, 30, 0, 0),
+      )
+      expect(parsePollDeadlineMs('2026-12-20T15:30:45')).toBe(
+        Date.UTC(2026, 11, 20, 15, 30, 45, 0),
+      )
     })
   })
 
@@ -149,6 +257,41 @@ describe('poll model (DR-0099)', () => {
         isPollClosed({ question: 'Bad deadline', deadline: 'invalid' }, now),
       ).toBe(false)
     })
+
+    // FR-POLL-018
+    it('evaluates linked deadlineRef precedence, date-only end-of-UTC-day expiry, and fail-open states', () => {
+      const linkedPoll = {
+        question: 'Linked',
+        deadline: '2020-01-01T00:00:00.000Z',
+        deadlineRef: { $ref: DOC_A, property: 'due' },
+      }
+      const justBeforeEndOfDay = Date.parse('2026-12-20T23:59:59.999Z')
+      const exactNextDayUtc = Date.parse('2026-12-21T00:00:00.000Z')
+
+      expect(effectivePollDeadline(linkedPoll, '2026-12-20')).toBe('2026-12-20')
+      expect(isPollClosed(linkedPoll, justBeforeEndOfDay, '2026-12-20')).toBe(
+        false,
+      )
+      expect(isPollClosed(linkedPoll, exactNextDayUtc, '2026-12-20')).toBe(true)
+
+      // Missing, invalid, redacted, or offline-unavailable linked values leave voting open
+      // and never fall back to a stale static deadline.
+      expect(effectivePollDeadline(linkedPoll, undefined)).toBeUndefined()
+      expect(isPollClosed(linkedPoll, exactNextDayUtc, undefined)).toBe(false)
+      expect(isPollClosed(linkedPoll, exactNextDayUtc, '')).toBe(false)
+      expect(isPollClosed(linkedPoll, exactNextDayUtc, 'TBD')).toBe(false)
+      expect(isPollClosed(linkedPoll, exactNextDayUtc, '[Redacted]')).toBe(
+        false,
+      )
+      expect(
+        isPollClosed(linkedPoll, exactNextDayUtc, '[Not available offline]'),
+      ).toBe(false)
+
+      // Manual close still locks voting even when linked value is unresolved.
+      expect(
+        isPollClosed({ ...linkedPoll, closed: true }, justBeforeEndOfDay, null),
+      ).toBe(true)
+    })
   })
 
   // FR-POLL-006
@@ -204,6 +347,24 @@ describe('poll model (DR-0099)', () => {
 
       const invalid = formatPollDeadline('garbage', now)
       expect(invalid).toEqual({ label: '', expired: false })
+
+      // FR-POLL-018: date-only formatting stays anchored in UTC without local-zone drift.
+      const dateFuture = formatPollDeadline(
+        '2026-12-20',
+        Date.parse('2026-12-20T12:00:00.000Z'),
+      )
+      expect(dateFuture.expired).toBe(false)
+      expect(dateFuture.label).toContain('Closes in ')
+      expect(dateFuture.label).toContain('End of ')
+      expect(dateFuture.label).toContain('(UTC)')
+
+      const datePast = formatPollDeadline(
+        '2026-12-20',
+        Date.parse('2026-12-21T00:00:00.000Z'),
+      )
+      expect(datePast.expired).toBe(true)
+      expect(datePast.label).toContain('Ended ')
+      expect(datePast.label).toContain('(UTC)')
     })
 
     it('falls back cleanly when Intl.DurationFormat is unavailable', () => {
@@ -254,13 +415,22 @@ describe('poll model (DR-0099)', () => {
     })
   })
 
-  // FR-POLL-012
+  // FR-POLL-012, FR-POLL-018
   describe('datetime-local input conversion', () => {
-    it('round-trips a deadline through local input format', () => {
+    it('round-trips a deadline through local wall-clock input format without shifting to UTC', () => {
       const iso = '2026-12-20T15:30:00.000Z'
       const local = pollDeadlineToLocalInput(iso)
       expect(local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
       expect(localInputToPollDeadline(local)).toBe(iso)
+
+      // Verify local wall-clock parsing matches local Date constructor explicitly.
+      const expectedLocal = new Date(2026, 11, 20, 14, 15, 0, 0).toISOString()
+      expect(localInputToPollDeadline('2026-12-20T14:15')).toBe(expectedLocal)
+      expect(localInputToPollDeadline('2026-02-30T10:00')).toBeUndefined()
+      expect(pollDeadlineToLocalInput('2026-12-20')).toBe(
+        pollDeadlineToLocalInput('2026-12-21T00:00:00.000Z'),
+      )
+
       expect(pollDeadlineToLocalInput(undefined)).toBe('')
       expect(pollDeadlineToLocalInput('bad')).toBe('')
       expect(localInputToPollDeadline('')).toBeUndefined()

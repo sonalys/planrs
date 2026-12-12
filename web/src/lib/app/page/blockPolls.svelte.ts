@@ -20,11 +20,17 @@ import {
   isPollOptionBlock,
   POLL_OPTION_BLOCK_TYPE,
   type PollBlockConfig,
+  type PollDeadlineReference,
   type PollOptionState,
   parsePollConfig,
   pollOptionsFromBlocks,
   pollVoteFieldKey,
 } from '@/lib/models/page/poll'
+import {
+  OFFLINE_REFERENCE,
+  REDACTED_REFERENCE,
+  referenceValueKey,
+} from '@/lib/models/page/references'
 import type { CoreBlock } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import {
@@ -32,6 +38,8 @@ import {
   writePageBlocksOutcome,
 } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
+import { pagePropertiesState, propertyPathLabel } from './pageProperties.svelte'
+import { referencesState } from './references.svelte'
 
 /*
  * DR-0099: every poll block stores its configuration under `poll` on its
@@ -155,10 +163,33 @@ export async function updatePollConfig(
   return write.sent
 }
 
+function resolveLivePollDeadline(
+  ref: PollDeadlineReference,
+): string | undefined {
+  // Check live current-page properties first so votes cast right after a local
+  // property edit never read a stale cached reference value (FR-POLL-017).
+  if (ref.$ref === routingState.selectedId) {
+    const live = propertyPathLabel(
+      pagePropertiesState.pageProperties,
+      ref.property,
+    )
+    return live || undefined
+  }
+  const key = referenceValueKey(ref.$ref, null, ref.property)
+  if (Object.hasOwn(referencesState.referenceValues, key)) {
+    const value = referencesState.referenceValues[key]
+    if (value === REDACTED_REFERENCE || value === OFFLINE_REFERENCE) {
+      return undefined
+    }
+    return value
+  }
+  return undefined
+}
+
 /**
  * FR-POLL-003, FR-POLL-004, FR-POLL-005, FR-POLL-012, FR-POLL-013,
- * FR-POLL-014: toggle the signed-in member's vote on `optionId` inside poll
- * `sectionId`.
+ * FR-POLL-014, FR-POLL-017: toggle the signed-in member's vote on `optionId`
+ * inside poll `sectionId`.
  *
  * Single-choice polls atomically set `vote:<userId> = true` on `optionId` (or
  * `null` when withdrawing an existing vote) and clear `vote:<userId>` on every
@@ -177,7 +208,10 @@ export async function togglePollVote(
     const pollBlock = readBlock(document, sectionId)
     if (pollBlock?.type !== 'poll') return
     const poll = parsePollConfig(pollBlock.poll) ?? { question: '' }
-    if (isPollClosed(poll)) return
+    const resolvedDeadline = poll.deadlineRef
+      ? resolveLivePollDeadline(poll.deadlineRef)
+      : undefined
+    if (isPollClosed(poll, Date.now(), resolvedDeadline)) return
 
     const options = pollOptionsFromBlocks(readBlocksInside(document, sectionId))
     const target = options.find((option) => option.id === optionId)
