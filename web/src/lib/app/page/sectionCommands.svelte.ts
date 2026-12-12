@@ -4,7 +4,6 @@ import { pickImageFiles } from '@/lib/editor/imageFiles'
 import { isRichTextEmpty } from '@/lib/editor/richText'
 import { createDraft } from '@/lib/utils/draft.svelte'
 import { newSectionId } from '@/lib/models/ids'
-import { DEFAULT_MAP_CONFIG } from '@/lib/models/page/map'
 import { newPollChildBlocks } from '@/lib/models/page/poll'
 import {
   filterSectionCommands,
@@ -169,14 +168,16 @@ function builtInBlock(
   }
   if (type === 'map') {
     return {
-      block: { id: sectionId, type: 'map', map: { ...DEFAULT_MAP_CONFIG } },
+      block: { id: sectionId, type: 'map' },
       settle: async () => {
+        // FR-MAP-026: a newly inserted map block takes keyboard focus,
+        // matching `/canvas` (FR-CANVAS-002).
         await pollUntilFocused(() => {
-          const target = document.querySelector<HTMLElement>(
-            `[data-page-section="${CSS.escape(sectionId)}"] :is(.map-card-edit-btn, .map-card-copy-btn)`,
+          const surface = document.querySelector<HTMLElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"] .map-surface`,
           )
-          if (!target) return false
-          target.focus({ preventScroll: true })
+          if (!surface) return false
+          surface.focus({ preventScroll: true })
           return true
         })
       },

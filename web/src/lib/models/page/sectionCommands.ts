@@ -60,7 +60,7 @@ export const SECTION_COMMANDS = [
     type: 'map',
     label: 'Map',
     icon: '⌖',
-    description: 'Interactive OpenStreetMap pin card',
+    description: 'Interactive map with pins and links',
     aliases: 'map location pin coordinates osm place',
   },
   {

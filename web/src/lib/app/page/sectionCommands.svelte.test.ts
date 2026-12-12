@@ -193,7 +193,11 @@ describe('sectionCommands checklist settle', () => {
     ])
     expect(inserted[0]?.insideCount).toBe(2)
     expect(inserted[0]?.block.poll).toEqual({ question: '' })
-    expect(inserted[1]?.block.map?.lat).toBeTypeOf('number')
+    expect(inserted[1]?.block).toEqual({
+      id: expect.any(String),
+      type: 'map',
+    })
+    expect(inserted[1]?.insideCount).toBe(0)
     expect(inserted[2]?.block.math).toEqual({ latex: '' })
     expect(inserted[3]?.block.embed).toBeUndefined()
     expect(inserted[4]?.block.comments).toEqual({})

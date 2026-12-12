@@ -3552,7 +3552,6 @@ describe('opaque blocks selected tint vs focused outline', () => {
       }),
       section(mapId, {
         type: 'map',
-        map: { lat: 52.3702, lng: 4.8952, zoom: 13, label: 'Amsterdam' },
       }),
       section(fileId, {
         type: 'file',
@@ -3770,7 +3769,7 @@ describe('opaque blocks selected tint vs focused outline', () => {
     })
 
     // Focused states show crisp outlines/borders without selection tint:
-    // 1. Canvas outer block focus vs entered state
+    // 1. Canvas & Map outer block focus vs entered state
     const canvasSurface = container.querySelector<HTMLElement>(
       `[data-page-section="${canvasId}"] .canvas-surface`,
     )
@@ -3779,6 +3778,15 @@ describe('opaque blocks selected tint vs focused outline', () => {
     canvasSurface.focus()
     expect(hasOutline(canvasRoot)).toBe(true)
     expect(overlayTint(contentOf(canvasId))).toBeNull()
+
+    const mapSurface = container.querySelector<HTMLElement>(
+      `[data-page-section="${mapId}"] .map-surface`,
+    )
+    const mapCard = mapSurface?.closest<HTMLElement>('.map-card')
+    if (!mapSurface || !mapCard) throw new Error('map missing')
+    mapSurface.focus()
+    expect(hasOutline(mapCard)).toBe(true)
+    expect(overlayTint(contentOf(mapId))).toBeNull()
 
     // 2. Checklist block focus outlines the block container, keeping row outline none (FR-CHECK-009)
     const checklistLabel = container.querySelector<HTMLElement>(
@@ -3814,7 +3822,6 @@ describe('opaque blocks selected tint vs focused outline', () => {
     //    card outline or selection tint (DR-0086)
     const richFocusChecks: Array<[string, string, string]> = [
       [pollId, '.poll-card', '.poll-icon-btn'],
-      [mapId, '.map-card', '.map-card-edit-btn'],
       [fileId, '.file-card', '.file-card-download'],
       [mathId, '.math-card', '.math-edit-btn'],
       [embedId, '.embed-card', '.embed-icon-btn'],
@@ -3973,7 +3980,6 @@ describe('opaque blocks selected tint vs focused outline', () => {
         }),
         section(mapId, {
           type: 'map',
-          map: { lat: 52.3702, lng: 4.8952, zoom: 13, label: 'Amsterdam' },
         }),
       ],
       newSectionAfterKey: null,
@@ -4023,20 +4029,22 @@ describe('opaque blocks selected tint vs focused outline', () => {
     expect(getComputedStyle(mapFrame).caretColor).toBe('rgba(0, 0, 0, 0)')
 
     // Clicking non-focusable chrome inside CommentsBlock (footer bar) and MapBlock
-    // (header padding) does not focus [data-flow-editor].
+    // (offline banner) does not focus [data-flow-editor].
     const commentsFooter = commentsFrame.querySelector<HTMLElement>(
       '.comments-footer-bar',
     )
-    const mapHeader = mapFrame.querySelector<HTMLElement>('.map-card-header')
-    if (!commentsFooter || !mapHeader) {
+    const mapBanner = mapFrame.querySelector<HTMLElement>(
+      '.map-card-offline-banner',
+    )
+    if (!commentsFooter || !mapBanner) {
       throw new Error('widget chrome missing')
     }
     commentsFooter.scrollIntoView({ block: 'center' })
     await userEvent.click(commentsFooter)
     expect(document.activeElement).not.toBe(flowEditor)
 
-    mapHeader.scrollIntoView({ block: 'center' })
-    await userEvent.click(mapHeader)
+    mapBanner.scrollIntoView({ block: 'center' })
+    await userEvent.click(mapBanner)
     expect(document.activeElement).not.toBe(flowEditor)
 
     // Native text selection inside opaque widget text remains usable.

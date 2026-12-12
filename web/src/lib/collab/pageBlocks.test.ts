@@ -14,6 +14,7 @@ import {
   insertPageBlocks,
   movePageBlock,
   movePageBlocksAfter,
+  observePageBlocks,
   PAGE_STRUCTURE_ORIGIN,
   type PageBlockRoots,
   pageBlockIndex,
@@ -1187,5 +1188,114 @@ describe('poll_option and comment child blocks written through the JavaScript re
     expect(roots.fields.size).toBe(0)
     expect(readBlocksInside(wasm, 'cmts1')).toEqual([])
     expect(readBlock(wasm, 'c1')).toBeNull()
+  })
+
+  // DR-0104, FR-COLLAB-091, FR-COLLAB-092, FR-MAP-026, FR-MAP-033
+  it('routes map height and map_object fields through map:fields, drops fields on retype, and cascades deletion with WASM parity', () => {
+    const map = { id: 'm1', type: 'map', height: 420 }
+    const { doc, wasm, write, ids } = page([text, map])
+    const roots = pageBlockRoots(doc)
+
+    expect(roots.blocks.get('m1')).toEqual({ id: 'm1', type: 'map' })
+    expect(roots.fields.get('m1|height')).toBe(420)
+    expect(readBlock(wasm, 'm1')).toEqual({ id: 'm1', type: 'map', height: 420 })
+
+    write((r) =>
+      addPageBlocks(r, [
+        {
+          parent: 'm1',
+          block: {
+            id: 'p1',
+            type: 'map_object',
+            kind: 'pin',
+            coordinates: { lat: 52.3702, lng: 4.8952 },
+            name: 'Amsterdam',
+            icon: 'star',
+            color: 'red',
+          },
+        },
+        {
+          parent: 'm1',
+          block: {
+            id: 'p2',
+            type: 'map_object',
+            kind: 'pin',
+            coordinates: { lat: 51.9244, lng: 4.4777 },
+            name: 'Rotterdam',
+            icon: 'pin',
+            color: 'blue',
+          },
+        },
+        {
+          parent: 'm1',
+          block: {
+            id: 'l1',
+            type: 'map_object',
+            kind: 'link',
+            start: 'p1',
+            end: 'p2',
+            name: 'Route',
+            color: 'blue',
+            stroke_style: 'solid',
+            arrow: 'end',
+          },
+        },
+      ]),
+    )
+
+    expect(roots.blocks.get('p1')).toEqual({ id: 'p1', type: 'map_object' })
+    expect(roots.fields.get('p1|name')).toBe('Amsterdam')
+    expect(roots.fields.get('l1|start')).toBe('p1')
+    expect(readBlocksInside(wasm, 'm1')).toHaveLength(3)
+
+    // Updating map height writes only `m1|height` in `map:fields` and fires `observePageBlocks`.
+    let heightObserved = 0
+    const stopObserving = observePageBlocks(doc, () => {
+      heightObserved += 1
+    })
+    write((r) => setPageBlock(r, { id: 'm1', type: 'map', height: 560 }))
+    stopObserving()
+    expect(heightObserved).toBeGreaterThan(0)
+    expect(roots.fields.get('m1|height')).toBe(560)
+    expect(readBlock(wasm, 'm1')).toEqual({ id: 'm1', type: 'map', height: 560 })
+
+    // Retyping `map` <-> `canvas` via `setPageBlock` preserves `height`; retyping to `text` drops it.
+    write((r) => setPageBlock(r, { id: 'm1', type: 'canvas', height: 560 }))
+    expect(roots.fields.get('m1|height')).toBe(560)
+    write((r) => setPageBlock(r, { id: 'm1', type: 'map', height: 560 }))
+    expect(roots.fields.get('m1|height')).toBe(560)
+
+    const retypeMap = page([{ id: 'm2', type: 'map', height: 300 }])
+    retypeMap.write((r) =>
+      setPageBlock(r, { id: 'm2', type: 'text', value: 'Plain text' }),
+    )
+    expect(pageBlockRoots(retypeMap.doc).fields.has('m2|height')).toBe(false)
+    expect(readBlock(retypeMap.wasm, 'm2')).toEqual({
+      id: 'm2',
+      type: 'text',
+      value: 'Plain text',
+    })
+
+    // Retyping `map_object` drops all of its old `map:fields` keys.
+    write((r) =>
+      addPageBlocks(r, [
+        { parent: 'm1', block: { id: 'l1', type: 'text', value: 'Plain' } },
+      ]),
+    )
+    expect([...roots.fields.keys()].filter((k) => k.startsWith('l1|'))).toEqual([])
+    expect(readBlock(wasm, 'l1')).toEqual({
+      id: 'l1',
+      type: 'text',
+      value: 'Plain',
+      parent: 'm1',
+    })
+
+    // Cascade-deleting parent `map` removes all child `map_object` blocks and their `map:fields`.
+    write((r) => expect(removePageBlockTrees(r, ['m1'])).toBe(4))
+    expect(ids()).toEqual(['b4'])
+    expect(roots.fields.size).toBe(0)
+    expect(roots.parents.size).toBe(0)
+    expect(readBlocksInside(wasm, 'm1')).toEqual([])
+    expect(readBlock(wasm, 'p1')).toBeNull()
   })
 })

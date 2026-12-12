@@ -25,6 +25,7 @@ import {
 } from './offlinePlaceholder'
 import {
   type CanvasClipboardConfig,
+  type MapClipboardConfig,
   imageClipboardHtml,
   PAGE_CLIPBOARD_MIME,
   PAGE_COPY_EVENT,
@@ -55,6 +56,7 @@ interface PageBlockClipboardDeps {
   getFlowSelectionHandles: () => ReadonlyMap<string, RichTextSelectionHandle>
   tableConfigFor: (sectionId: string) => TableSectionConfig
   canvasConfigFor: (sectionId: string) => CanvasClipboardConfig
+  mapConfigFor?: (sectionId: string) => MapClipboardConfig
   pollOptionsFor: (sectionId: string) => readonly PollOptionState[]
   commentsFor: (sectionId: string) => readonly CommentEntryState[]
   resolveView: (view: ViewBlockConfig) => ViewTarget
@@ -301,8 +303,15 @@ export function createPageBlockClipboard(deps: PageBlockClipboardDeps) {
         continue
       }
       if (section.type === 'map') {
-        if (!part.whole || !section.map) continue
-        blocks.push({ type: 'map', map: section.map })
+        // FR-MAP-034 (DR-0104): a map is copied whole with its child objects.
+        if (!part.whole) continue
+        blocks.push({
+          type: 'map',
+          map: deps.mapConfigFor?.(section.id) ?? {
+            ...(section.height !== undefined ? { height: section.height } : {}),
+            objects: [],
+          },
+        })
         frames.push(frame)
         continue
       }

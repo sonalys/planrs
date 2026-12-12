@@ -6,6 +6,7 @@ import {
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import { forgetCanvasState } from '@/lib/app/canvas/canvas.svelte'
+import { forgetMapState } from '@/lib/app/map/map.svelte'
 import {
   canvasSectionEntry,
   saveCanvasSection,
@@ -376,6 +377,7 @@ export function forgetSectionState(section: PageSectionEntry): void {
     }
   }
   if (section.type === 'canvas') forgetCanvasState(section.id)
+  if (section.type === 'map') forgetMapState(section.id)
   if (section.type === 'table') {
     tableCellsState.tableCellEdit = null
     tableColumnsState.tableColumnEditor = null

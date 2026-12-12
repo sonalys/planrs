@@ -139,7 +139,6 @@ const BLOCKS = {
   [BlockType.Map]: () => ({
     id: nextBlockId(),
     type: 'map',
-    map: { lat: 52.3702, lng: 4.8952, zoom: 13, label: 'Amsterdam' },
   }),
   [BlockType.File]: () => ({
     id: nextBlockId(),

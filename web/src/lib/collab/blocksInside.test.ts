@@ -488,4 +488,79 @@ describe('blocks inside a block, read from the JavaScript copy', () => {
     expect(shownBlocksInsideBlock(doc, 'poll1')).toEqual([])
     expect(shownBlocksInsideBlock(doc, 'cmts1')).toEqual([])
   })
+
+  // DR-0104, FR-COLLAB-091, FR-COLLAB-092, FR-MAP-033
+  it('reads map_object child blocks from map:fields identically to the WASM core, ignores rogue record keys, and follows cascade removal', () => {
+    const { doc, core, coreInside, wasm } = page()
+    core((document) =>
+      document.insertPageBlock(3, JSON.stringify({ id: 'm1', type: 'map', height: 460 })),
+    )
+    core((document) =>
+      document.addBlocks(
+        JSON.stringify([
+          {
+            block: {
+              id: 'p1',
+              type: 'map_object',
+              kind: 'pin',
+              coordinates: { lat: 52.3702, lng: 4.8952 },
+              name: 'Amsterdam',
+              icon: 'star',
+              color: 'red',
+            },
+            parent: 'm1',
+          },
+          {
+            block: {
+              id: 'l1',
+              type: 'map_object',
+              kind: 'link',
+              start: 'p1',
+              end: 'p2',
+              name: 'Rail',
+              color: 'blue',
+              stroke_style: 'dashed',
+              arrow: 'both',
+            },
+            parent: 'm1',
+          },
+        ]),
+      ),
+    )
+
+    expect(Object.fromEntries(shownBlocksInside(doc))).toEqual(coreInside())
+    expect(shownBlocksInsideBlock(doc, 'm1')).toEqual(readBlocksInside(wasm, 'm1'))
+
+    // Rogue keys written directly into the `map_object` record are ignored identically
+    // by JS and WASM readers.
+    const roots = pageBlockRoots(doc)
+    const beforeRogue = Y.encodeStateVector(doc)
+    doc.transact(() => {
+      roots.blocks.set('p1', {
+        id: 'p1',
+        type: 'map_object',
+        name: 'Rogue',
+        stray: 'ignored',
+      })
+      roots.fields.set('p1|value', 'allowed-on-map-object')
+    })
+    wasm.applyUpdate(Y.encodeStateAsUpdate(doc, beforeRogue))
+
+    expect(shownBlocksInsideBlock(doc, 'm1')).toEqual(readBlocksInside(wasm, 'm1'))
+    expect(shownBlocksInsideBlock(doc, 'm1')[0]).toEqual({
+      id: 'p1',
+      type: 'map_object',
+      kind: 'pin',
+      coordinates: { lat: 52.3702, lng: 4.8952 },
+      name: 'Amsterdam',
+      icon: 'star',
+      color: 'red',
+      value: 'allowed-on-map-object',
+      parent: 'm1',
+    })
+
+    core((document) => document.removeBlockTrees(JSON.stringify(['m1'])))
+    expect(Object.fromEntries(shownBlocksInside(doc))).toEqual(coreInside())
+    expect(shownBlocksInsideBlock(doc, 'm1')).toEqual([])
+  })
 })

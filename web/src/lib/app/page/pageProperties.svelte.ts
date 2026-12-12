@@ -41,6 +41,7 @@ import {
 
 export {
   flushQueuedProperties,
+  removeOpenPageProperty,
   savePageProperties,
   savePropertyValue,
   updateDocumentProperties,

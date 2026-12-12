@@ -20,6 +20,7 @@
   import { createPageBlockClipboard } from '@/lib/editor/pageBlockClipboard'
   import type {
     CanvasClipboardConfig,
+    MapClipboardConfig,
     PageClipboardBlock,
   } from '@/lib/editor/pageClipboard'
   import { createPageFileDrop } from '@/lib/editor/pageFileDrop'
@@ -57,7 +58,6 @@
     LinkCardAlign,
     LinkCardLayout,
   } from '@/lib/models/page/link'
-  import type { MapBlockConfig } from '@/lib/models/page/map'
   import type { MathBlockConfig } from '@/lib/models/page/math'
   import type {
     PollBlockConfig,
@@ -116,6 +116,7 @@
     checklistItemsFor: (sectionId: string) => ChecklistProps['items']
     tableConfigFor?: (sectionId: string) => TableSectionConfig
     canvasConfigFor?: (sectionId: string) => CanvasClipboardConfig
+    mapConfigFor?: (sectionId: string) => MapClipboardConfig
     checklistDraft: ChecklistProps['draft']
     checklistDraftIndent: (direction: -1 | 1) => void
     checklistSupported: ChecklistProps['supported']
@@ -190,11 +191,6 @@
       label: string,
     ) => unknown
     onRemovePollOption?: (sectionId: SectionId, optionId: SectionId) => unknown
-    onSetMapConfig?: (
-      sectionId: SectionId,
-      next: MapBlockConfig,
-      editor: ImageBlockEditorSource,
-    ) => unknown
     onSetMathConfig?: (
       sectionId: SectionId,
       next: MathBlockConfig,
@@ -464,6 +460,8 @@
     dropPageSectionBody: (event: DragEvent, index: number) => void
     /** FR-CANVAS-001: what a canvas block renders inside its frame. */
     canvasBlock?: Snippet<[PageSectionEntry]>
+    /** FR-MAP-025: what a map block renders inside its frame. */
+    mapBlock?: Snippet<[PageSectionEntry]>
     /**
      * DR-0037, FR-SECTION-077: what a view shows, resolved by its block id
      * on its page.
@@ -497,6 +495,7 @@
     checklistItemsFor,
     tableConfigFor = () => EMPTY_TABLE_CONFIG,
     canvasConfigFor = () => ({ objects: [] }),
+    mapConfigFor = () => ({ objects: [] }),
     checklistDraft,
     checklistDraftIndent,
     checklistSupported,
@@ -518,7 +517,6 @@
     onAddPollOption,
     onRenamePollOption,
     onRemovePollOption,
-    onSetMapConfig,
     onSetMathConfig,
     onSetEmbedConfig,
     commentsFor,
@@ -629,6 +627,7 @@
     dragOverPageSectionBody,
     dropPageSectionBody,
     canvasBlock,
+    mapBlock,
     resolveView,
     viewCanvasBlock,
     updateRichTextReferences,
@@ -707,6 +706,7 @@
     getFlowSelectionHandles: () => flowSelectionHandles,
     tableConfigFor: (sectionId) => tableConfigFor(sectionId),
     canvasConfigFor: (sectionId) => canvasConfigFor(sectionId),
+    mapConfigFor: (sectionId) => mapConfigFor(sectionId),
     pollOptionsFor: (sectionId) => pollOptionsFor?.(sectionId) ?? [],
     commentsFor: (sectionId) => commentsFor?.(sectionId) ?? [],
     resolveView: (view) => resolveView(view),
@@ -1074,6 +1074,7 @@
     {resolveView}
     {viewCanvasBlock}
     {canvasBlock}
+    {mapBlock}
     {checklistItemsFor}
     {checklistDraft}
     {checklistDraftIndent}
@@ -1146,7 +1147,6 @@
     {onAddPollOption}
     {onRenamePollOption}
     {onRemovePollOption}
-    {onSetMapConfig}
     {onSetMathConfig}
     {onSetEmbedConfig}
     {commentsFor}

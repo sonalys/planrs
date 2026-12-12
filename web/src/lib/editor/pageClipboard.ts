@@ -33,9 +33,11 @@ import {
 } from '@/lib/models/page/link'
 import {
   formatDecimalCoordinates,
-  type MapBlockConfig,
-  parseMapConfig,
-} from '@/lib/models/page/map'
+  MAP_OBJECT_BLOCK_TYPE,
+  readMapCoordinates,
+  readMapName,
+  remappedMapLinkEnds,
+} from '@/lib/models/map/map'
 import { type MathBlockConfig, parseMathConfig } from '@/lib/models/page/math'
 import {
   POLL_OPTION_BLOCK_TYPE,
@@ -46,13 +48,16 @@ import { remappedArrowEnds } from '@/lib/models/canvas/canvas'
 import {
   type CanvasObjectId,
   type ColumnId,
+  type MapObjectId,
   newCanvasObjectId,
   newColumnId,
+  newMapObjectId,
   newRowId,
   type SectionId,
   type TableRowKey,
   tryCanvasObjectId,
   tryColumnId,
+  tryMapObjectId,
   tryDocumentId,
   trySectionId,
   tryTableRowKey,
@@ -113,6 +118,23 @@ export interface CanvasClipboardConfig {
   objects: CanvasClipboardObject[]
 }
 
+/**
+ * FR-MAP-034 (DR-0104): one copied map object block (`map_object`: pin or link).
+ */
+export interface MapClipboardObject {
+  id: MapObjectId
+  fields: Record<string, unknown>
+}
+
+/**
+ * FR-MAP-034 (DR-0104): a copied map block with its persisted height and
+ * ordered child `map_object` blocks.
+ */
+export interface MapClipboardConfig {
+  height?: number
+  objects: MapClipboardObject[]
+}
+
 /** One copied comment entry inside a `comments` block (DR-0099). */
 interface CommentClipboardEntry {
   id?: SectionId
@@ -163,8 +185,8 @@ export type PageClipboardBlock =
   | { type: 'link'; link: LinkBlockConfig }
   /** A poll and its option labels; a paste creates fresh unvoted option blocks (DR-0099). */
   | { type: 'poll'; poll: PollClipboardConfig }
-  /** A map card block (DR-0099). */
-  | { type: 'map'; map: MapBlockConfig }
+  /** A canvas-style map with its child `map_object` pins and links (DR-0104). */
+  | { type: 'map'; map: MapClipboardConfig }
   /** A file card block; a paste references the same blob (FR-FILE-015). */
   | { type: 'file'; file: FileBlockConfig }
   /** A math formula block (DR-0099). */
@@ -267,7 +289,9 @@ function parseCanvas(value: unknown): CanvasClipboardConfig | null {
     }
     const fields: Record<string, unknown> = {}
     for (const [key, fieldValue] of Object.entries(raw.fields)) {
-      if (key === 'id' || key === 'type' || key === 'parent') continue
+      if (key === '' || key === 'id' || key === 'type' || key === 'parent') {
+        continue
+      }
       if (fieldValue !== undefined) fields[key] = fieldValue
     }
     objects.push({
@@ -277,6 +301,33 @@ function parseCanvas(value: unknown): CanvasClipboardConfig | null {
       ...(entries !== undefined ? { entries } : {}),
       ...(table !== undefined ? { table } : {}),
     })
+  }
+  const height = value.height
+  return {
+    objects,
+    ...(typeof height === 'number' && Number.isFinite(height) && height > 0
+      ? { height }
+      : {}),
+  }
+}
+
+function parseMapClipboard(value: unknown): MapClipboardConfig | null {
+  if (!isRecord(value) || !Array.isArray(value.objects)) return null
+  const objects: MapClipboardObject[] = []
+  const seenIds = new Set<string>()
+  for (const raw of value.objects) {
+    if (!isRecord(raw)) return null
+    const id = tryMapObjectId(raw.id)
+    if (!id || seenIds.has(id) || !isRecord(raw.fields)) return null
+    seenIds.add(id)
+    const fields: Record<string, unknown> = {}
+    for (const [key, fieldValue] of Object.entries(raw.fields)) {
+      if (key === '' || key === 'id' || key === 'type' || key === 'parent') {
+        continue
+      }
+      if (fieldValue !== undefined) fields[key] = fieldValue
+    }
+    objects.push({ id, fields })
   }
   const height = value.height
   return {
@@ -487,7 +538,7 @@ function parseBlock(
     return poll ? { type: 'poll', poll } : DROPPED
   }
   if (value.type === 'map') {
-    const map = parseMapConfig(value.map)
+    const map = parseMapClipboard(value.map)
     return map ? { type: 'map', map } : DROPPED
   }
   if (value.type === 'file') {
@@ -600,8 +651,24 @@ export function pageClipboardText(
           .join('\n')
       }
       if (block.type === 'map') {
-        const coords = formatDecimalCoordinates(block.map.lat, block.map.lng)
-        return block.map.label ? `${block.map.label} (${coords})` : coords
+        const lines: string[] = []
+        for (const object of block.map.objects) {
+          const kindRaw = object.fields.kind
+          const kind =
+            kindRaw && typeof kindRaw === 'object'
+              ? (kindRaw as { value?: unknown }).value
+              : kindRaw
+          if (kind === 'link') continue
+          const name = readMapName(object.fields.name) ?? ''
+          const coords = readMapCoordinates(object.fields.coordinates)
+          const formatted = coords
+            ? formatDecimalCoordinates(coords.lat, coords.lng)
+            : ''
+          if (name && formatted) lines.push(`${name} (${formatted})`)
+          else if (name) lines.push(name)
+          else if (formatted) lines.push(formatted)
+        }
+        return lines.join('\n')
       }
       if (block.type === 'file') return block.file.name
       if (block.type === 'math') return block.math.latex
@@ -650,6 +717,8 @@ export interface PageBlockPasteTools {
   newRowId?: () => TableRowKey
   /** Optional id generator for pasted canvas object blocks (FR-CANVAS-239). */
   newCanvasObjectId?: () => CanvasObjectId
+  /** Optional id generator for pasted map object blocks (FR-MAP-034). */
+  newMapObjectId?: () => MapObjectId
 }
 
 /** What a paste of page blocks adds to the page. */
@@ -743,14 +812,39 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'map') {
+      // FR-MAP-034 (DR-0104): a pasted map creates fresh `map_object` child
+      // blocks with remapped link endpoints and preserved height.
+      const id = tools.newSectionId()
+      const makeObjectId = tools.newMapObjectId ?? newMapObjectId
+      const idMap = new Map<MapObjectId, MapObjectId>()
+      for (const object of block.map.objects) {
+        idMap.set(object.id, makeObjectId())
+      }
       sections.push({
-        id: tools.newSectionId(),
+        id,
         type: 'map',
-        map: {
-          ...block.map,
-          ...(block.map.ref ? { ref: { ...block.map.ref } } : {}),
-        },
+        ...(block.map.height !== undefined
+          ? { height: block.map.height }
+          : {}),
       })
+      for (const object of block.map.objects) {
+        const copyId = idMap.get(object.id) ?? makeObjectId()
+        const copiedFields: Record<string, unknown> = structuredClone(
+          object.fields,
+        )
+        Object.assign(
+          copiedFields,
+          remappedMapLinkEnds(copiedFields, (end) => idMap.get(end)),
+        )
+        inside.push({
+          block: {
+            id: copyId,
+            type: MAP_OBJECT_BLOCK_TYPE,
+            ...copiedFields,
+          },
+          parent: id,
+        })
+      }
       continue
     }
     if (block.type === 'file') {

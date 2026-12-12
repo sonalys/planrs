@@ -192,7 +192,7 @@ zero network requests while offline.
   `t=1m30s`, `t=90`, `start=45`), Vimeo, Loom, CodePen, Figma, and generic HTTPS
   URLs; and tolerantly parses stored configs per DR-0067.
 - `FR-EMBED-005`–`FR-EMBED-014` — `web/src/lib/components/blocks/EmbedBlock.test.ts`,
-  `web/src/lib/components/blocks/MapBlock.browser.test.ts`,
+  `web/src/lib/components/blocks/EmbedBlock.browser.test.ts`,
   and `web/src/lib/components/page/PageSections.slashInsert.browser.test.ts`
   verify setup form submission (including keeping untouched empty setup forms
   quiet on implicit `Enter` after `/embed` slash insertion while validating

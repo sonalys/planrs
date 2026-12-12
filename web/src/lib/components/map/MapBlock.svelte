@@ -1,0 +1,2535 @@
+<script lang="ts">
+  import type {
+    Map as MapLibreMap,
+    MapMouseEvent,
+    Marker as MapLibreMarker,
+  } from 'maplibre-gl'
+  import { type Snippet, tick, untrack } from 'svelte'
+  import type { AwarenessPresence } from '@/lib/collab/awareness'
+  import HistoryControls from '@/lib/components/common/HistoryControls.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import { ICONS, type IconName } from '@/lib/components/common/icons'
+  import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
+  import ZoomControl from '@/lib/components/common/ZoomControl.svelte'
+  import type { DocumentId, MapObjectId, UserId } from '@/lib/models/ids'
+  import {
+    builtinMapPinIconName,
+    clampLat,
+    clampMapHeight,
+    clampMapZoom,
+    DEFAULT_MAP_ZOOM,
+    formatCoordinates,
+    formatDecimalCoordinates,
+    MAP_DEFAULT_HEIGHT,
+    MAP_DEFAULT_STYLE,
+    MAX_MAP_ZOOM,
+    MIN_MAP_ZOOM,
+    type MapChange,
+    type MapLinkInit,
+    type MapLinkObject,
+    type MapLinkableProperty,
+    type MapObject,
+    type MapPinInit,
+    type MapPinObject,
+    type MapPropertyLink,
+    type MapStyle,
+    mapBoundsForPins,
+    mapColorCss,
+    mapZoomToScale,
+    osmExternalUrl,
+    parseLocationInput,
+    roundCoordinate,
+    wrapLng,
+  } from '@/lib/models/map/map'
+  import MapLinkLayer, { type ScreenPoint } from './MapLinkLayer.svelte'
+  import MapPropertyPopover, {
+    type MapContextMenuState,
+  } from './MapPropertyPopover.svelte'
+  import MapToolbar, { type MapTool } from './MapToolbar.svelte'
+
+  /**
+   * Canvas-style interactive vector map block (`FR-MAP`, DR-0104).
+   *
+   * Frameless surface with no card top bar, full-screen expand/collapse,
+   * multi-pin authoring (name, icon, color, coordinates), projected SVG
+   * pin-to-pin links, live page-property linking, content-driven viewport
+   * fitting all children objects, canvas-matched HistoryControls + Fit +
+   * percentage ZoomControl, OSMF collapsible attribution, bottom-edge height
+   * resizing, two-level keyboard entry (DR-0086), and zero-network offline
+   * fallback.
+   */
+
+  interface Props {
+    sectionId: string
+    objects: readonly MapObject[]
+    height?: number
+    canWrite?: boolean
+    networkOnline?: boolean
+    people?: AwarenessPresence[]
+    style?: MapStyle
+    linkLabel?: (link: MapPropertyLink) => string
+    onstyle?: (style: MapStyle) => void
+    oncreatepin?: (init: MapPinInit) => Promise<MapObjectId | null>
+    oncreatelink?: (init: MapLinkInit) => Promise<MapObjectId | null>
+    onchange?: (changes: MapChange[]) => void
+    onremove?: (ids: MapObjectId[]) => void
+    onduplicate?: (ids: MapObjectId[]) => Promise<MapObjectId[]>
+    onheight?: (height: number) => void
+    onlink?: (
+      objectId: MapObjectId | null,
+      property: MapLinkableProperty,
+      anchor: string,
+    ) => void
+    onunlink?: (objectId: MapObjectId, property: MapLinkableProperty) => void
+    openDocumentReference?: (
+      id: DocumentId,
+      section: string | null,
+      property: string | null,
+    ) => void
+    onopenuser?: (id: UserId) => void
+    onexit?: (direction: -1 | 1, sideways?: boolean) => boolean | undefined
+    onblockend?: () => boolean
+    linkForm?: Snippet
+    selectRequest?: {
+      ids: MapObjectId[]
+      key: number
+      fit?: boolean
+      openProperties?: boolean
+    } | null
+    canUndo?: boolean
+    canRedo?: boolean
+    onundo?: () => void
+    onredo?: () => void
+  }
+
+  let {
+    sectionId,
+    objects = [],
+    height = MAP_DEFAULT_HEIGHT,
+    canWrite = false,
+    networkOnline = true,
+    people = [],
+    style: externalStyle,
+    linkLabel = (link) => link.property,
+    onstyle,
+    oncreatepin,
+    oncreatelink,
+    onchange,
+    onremove,
+    onduplicate,
+    onheight,
+    onlink,
+    onunlink,
+    openDocumentReference,
+    onopenuser,
+    onexit,
+    onblockend,
+    linkForm,
+    selectRequest = null,
+    canUndo = false,
+    canRedo = false,
+    onundo,
+    onredo,
+  }: Props = $props()
+
+  type MapLibreNamespace = typeof import('maplibre-gl')
+
+  const LIGHT_STYLE_URL = 'https://tiles.openfreemap.org/styles/bright'
+  const DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord'
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  const WHEEL_LINE_HEIGHT_PX = 32
+  const WHEEL_PAGE_HEIGHT_PX = 400
+  const WHEEL_ZOOM_SENSITIVITY = 0.0025
+  const MAX_WHEEL_ZOOM_DELTA = 1.5
+  const ATTRIBUTION_INITIAL_DISPLAY_MS = 5000
+  function fitPadding(): {
+    top: number
+    right: number
+    bottom: number
+    left: number
+  } {
+    const width = mapContainer?.clientWidth || 640
+    const height = mapContainer?.clientHeight || 420
+    const topBase = isWritable ? 104 : 64
+    const maxVertical = Math.max(24, Math.floor((height - 48) / 2))
+    const maxHorizontal = Math.max(24, Math.floor((width - 48) / 2))
+    return {
+      top: Math.min(topBase, maxVertical),
+      right: Math.min(68, maxHorizontal),
+      bottom: Math.min(64, maxVertical),
+      left: Math.min(68, maxHorizontal),
+    }
+  }
+
+  function prefersReducedMotion(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+  }
+
+  function isDarkThemeActive(): boolean {
+    if (typeof document !== 'undefined') {
+      const meta = document.head?.querySelector<HTMLMetaElement>(
+        'meta[name="color-scheme"]',
+      )
+      const content = meta?.getAttribute('content')?.trim().toLowerCase()
+      if (content === 'dark') return true
+      if (content === 'light') return false
+    }
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function'
+    ) {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches
+    }
+    return false
+  }
+
+  function createSvgIconElement(name: IconName, size = 14): SVGSVGElement {
+    const def = ICONS[name]
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.setAttribute('viewBox', def.viewBox)
+    svg.setAttribute('width', String(size))
+    svg.setAttribute('height', String(size))
+    svg.setAttribute('fill', def.fill ?? 'none')
+    svg.setAttribute('stroke', def.stroke ?? 'currentColor')
+    if (def.strokeWidth !== undefined) {
+      svg.setAttribute('stroke-width', String(def.strokeWidth))
+    }
+    if (def.strokeLinecap !== undefined) {
+      svg.setAttribute('stroke-linecap', def.strokeLinecap)
+    }
+    if (def.strokeLinejoin !== undefined) {
+      svg.setAttribute('stroke-linejoin', def.strokeLinejoin)
+    }
+    svg.setAttribute('aria-hidden', 'true')
+    for (const shape of def.shapes) {
+      const node = document.createElementNS(SVG_NS, shape.type)
+      if (shape.d !== undefined) node.setAttribute('d', shape.d)
+      if (shape.cx !== undefined) node.setAttribute('cx', String(shape.cx))
+      if (shape.cy !== undefined) node.setAttribute('cy', String(shape.cy))
+      if (shape.r !== undefined) node.setAttribute('r', String(shape.r))
+      if (shape.x !== undefined) node.setAttribute('x', String(shape.x))
+      if (shape.y !== undefined) node.setAttribute('y', String(shape.y))
+      if (shape.width !== undefined) {
+        node.setAttribute('width', String(shape.width))
+      }
+      if (shape.height !== undefined) {
+        node.setAttribute('height', String(shape.height))
+      }
+      if (shape.rx !== undefined) node.setAttribute('rx', String(shape.rx))
+      if (shape.fill !== undefined) node.setAttribute('fill', shape.fill)
+      if (shape.stroke !== undefined) node.setAttribute('stroke', shape.stroke)
+      if (shape.strokeWidth !== undefined) {
+        node.setAttribute('stroke-width', String(shape.strokeWidth))
+      }
+      svg.append(node)
+    }
+    return svg
+  }
+
+  function resolveMapLibre(
+    mod: MapLibreNamespace & { default?: MapLibreNamespace },
+  ): MapLibreNamespace {
+    return mod.default && typeof mod.default.Map === 'function'
+      ? mod.default
+      : mod
+  }
+
+  const uid = $props.id()
+  const isOnline = $derived(Boolean(networkOnline))
+  const isWritable = $derived(Boolean(canWrite))
+
+  let ownStyle = $state<MapStyle>({ ...MAP_DEFAULT_STYLE })
+  const activeStyle = $derived(externalStyle ?? ownStyle)
+
+  const pins = $derived(
+    objects.filter((object): object is MapPinObject => object.kind === 'pin'),
+  )
+  const links = $derived(
+    objects.filter(
+      (object): object is MapLinkObject => object.kind === 'link',
+    ),
+  )
+  const resolvedPins = $derived(
+    pins.filter(
+      (pin): pin is MapPinObject & { coordinates: { lat: number; lng: number } } =>
+        pin.coordinates !== null,
+    ),
+  )
+  const unplacedPins = $derived(pins.filter((pin) => pin.coordinates === null))
+  const viewportFit = $derived(mapBoundsForPins(pins))
+  const boundsSignature = $derived(
+    resolvedPins
+      .map((pin) => `${pin.id}:${pin.coordinates.lat},${pin.coordinates.lng}`)
+      .join('|'),
+  )
+
+  let slotEl = $state<HTMLDivElement | null>(null)
+  let cardEl = $state<HTMLElement | null>(null)
+  let surfaceEl = $state<HTMLDivElement | null>(null)
+  let viewportEl = $state<HTMLDivElement | null>(null)
+  let mapContainer = $state<HTMLDivElement | null>(null)
+  let expandButtonEl = $state<HTMLButtonElement | null>(null)
+  let popoverRef = $state<MapPropertyPopover | null>(null)
+
+  let entered = $state(false)
+  let expanded = $state(false)
+  let slotMinHeight = $state<number | null>(null)
+  let heightDraft = $state<number | null>(null)
+  let tool = $state<MapTool>('select')
+  let selectedIds = $state<MapObjectId[]>([])
+  let propertiesOpen = $state(false)
+  let contextMenu = $state<MapContextMenuState | null>(null)
+  let nextPanelCollapsed = $state(false)
+  let linkStartPinId = $state<MapObjectId | null>(null)
+  let pointerScreenPos = $state<ScreenPoint | null>(null)
+  let unplacedMenuOpen = $state(false)
+
+  let mapReady = $state(false)
+  let webglUnavailable = $state(false)
+  let darkTheme = $state(isDarkThemeActive())
+  let liveZoom = $state(DEFAULT_MAP_ZOOM)
+  let pinPoints = $state<Map<MapObjectId, ScreenPoint>>(new Map())
+
+  let statusAnnouncement = $state('')
+  let lastAnnouncement = ''
+  let statusTimer: ReturnType<typeof setTimeout> | null = null
+
+  // Offline quick-add form state
+  let offlineAdding = $state(false)
+  let offlineCoordsDraft = $state('')
+  let offlineNameDraft = $state('')
+  let offlineAddError = $state('')
+
+  let mapInstance: MapLibreMap | null = null
+  let mapLibreModuleRef: MapLibreNamespace | null = null
+  let appliedStyleUrl: string | null = null
+  let animatingExpand = false
+  let destroyed = false
+  let pendingStepZoom: number | null = null
+  let activeStepToken = 0
+  let startingZoomEase = false
+  let syncingCamera = false
+  let userControlledViewport = false
+  let lastFittedSignature = ''
+  let takenSelectKey = 0
+  let collapseAttributionOnInteraction: (() => void) | null = null
+
+  interface MarkerRecord {
+    marker: MapLibreMarker
+    el: HTMLButtonElement
+    dragging: boolean
+    lastVisualKey: string
+  }
+  const markerRecords = new Map<MapObjectId, MarkerRecord>()
+  const draggingCoords = new Map<MapObjectId, { lat: number; lng: number }>()
+  let recentlyDraggedPinId: MapObjectId | null = null
+
+  const shownHeight = $derived(heightDraft ?? clampMapHeight(height))
+  const canRenderInteractiveMap = $derived(isOnline && !webglUnavailable)
+  const zoomScale = $derived(mapZoomToScale(liveZoom))
+  const canZoomOut = $derived(liveZoom > MIN_MAP_ZOOM + 1e-6)
+  const canZoomIn = $derived(liveZoom < MAX_MAP_ZOOM - 1e-6)
+
+  const selectedObjects = $derived.by(() => {
+    const set = new Set<string>(selectedIds)
+    return objects.filter((object) => set.has(object.id))
+  })
+
+  const pendingLinkPreview = $derived.by(() => {
+    if (!linkStartPinId || !pointerScreenPos) return null
+    return {
+      startId: linkStartPinId,
+      pointer: pointerScreenPos,
+      color: activeStyle.linkColor,
+      strokeStyle: activeStyle.linkStrokeStyle,
+      arrow: activeStyle.linkArrow,
+    }
+  })
+
+  function announce(message: string): void {
+    if (statusTimer) clearTimeout(statusTimer)
+    let next = message
+    if (next === lastAnnouncement) next += '\u00A0'
+    lastAnnouncement = next
+    statusAnnouncement = next
+    statusTimer = setTimeout(() => {
+      statusAnnouncement = ''
+      statusTimer = null
+    }, 2200)
+  }
+
+  function applyStylePatch(patch: Partial<MapStyle>): void {
+    const next: MapStyle = { ...activeStyle, ...patch }
+    ownStyle = next
+    onstyle?.(next)
+  }
+
+  function syncProjectedPoints(): void {
+    const instance = mapInstance
+    if (!instance || typeof instance.project !== 'function') return
+    const next = new Map<MapObjectId, ScreenPoint>()
+    for (const pin of resolvedPins) {
+      const live = draggingCoords.get(pin.id) ?? pin.coordinates
+      const projected = instance.project([live.lng, live.lat])
+      if (
+        projected &&
+        Number.isFinite(projected.x) &&
+        Number.isFinite(projected.y)
+      ) {
+        next.set(pin.id, { x: projected.x, y: projected.y })
+      }
+    }
+    pinPoints = next
+  }
+
+  // FR-MAP-032: frame the camera so every resolved child object fits inside
+  // the viewport with padding clear of floating controls.
+  function fitToChildren(animate: boolean): void {
+    const instance = mapInstance
+    if (!instance) return
+    const fit = viewportFit
+    const duration = animate && !prefersReducedMotion() ? 260 : 0
+    activeStepToken += 1
+    pendingStepZoom = null
+    syncingCamera = true
+    try {
+      if (fit.kind === 'bounds' && typeof instance.fitBounds === 'function') {
+        instance.fitBounds(fit.bounds, {
+          padding: fitPadding(),
+          maxZoom: fit.maxZoom,
+          duration,
+        })
+      } else {
+        const center: [number, number] =
+          fit.kind === 'bounds'
+            ? [
+                (fit.bounds[0][0] + fit.bounds[1][0]) / 2,
+                (fit.bounds[0][1] + fit.bounds[1][1]) / 2,
+              ]
+            : fit.center
+        const zoom = fit.kind === 'bounds' ? DEFAULT_MAP_ZOOM : fit.zoom
+        if (duration > 0 && typeof instance.easeTo === 'function') {
+          instance.easeTo({
+            center,
+            zoom,
+            bearing: 0,
+            pitch: 0,
+            duration,
+          })
+        } else {
+          instance.jumpTo({
+            center,
+            zoom,
+            bearing: 0,
+            pitch: 0,
+          })
+        }
+      }
+      liveZoom = instance.getZoom()
+      lastFittedSignature = boundsSignature
+    } finally {
+      syncingCamera = false
+    }
+    syncProjectedPoints()
+  }
+
+  function keepFocusInsideCard(): void {
+    queueMicrotask(() => {
+      if (destroyed || !cardEl) return
+      const active = document.activeElement
+      if (!(active instanceof Node && cardEl.contains(active))) {
+        surfaceEl?.focus({ preventScroll: true })
+      }
+    })
+  }
+
+  function stepMapZoom(direction: 1 | -1): void {
+    entered = true
+    const instance = mapInstance
+    if (!instance) return
+    userControlledViewport = true
+    collapseAttributionOnInteraction?.()
+    const currentZoom = instance.getZoom()
+    const baseZoom = pendingStepZoom ?? Math.round(currentZoom)
+    const nextZoom = clampMapZoom(baseZoom + direction)
+    if (
+      pendingStepZoom === null &&
+      nextZoom === Math.round(currentZoom) &&
+      Math.abs(nextZoom - currentZoom) < 1e-6
+    ) {
+      return
+    }
+    const token = ++activeStepToken
+    pendingStepZoom = nextZoom
+    liveZoom = nextZoom
+    if (!prefersReducedMotion() && typeof instance.easeTo === 'function') {
+      startingZoomEase = true
+      try {
+        instance.easeTo(
+          { zoom: nextZoom, duration: 180, easeId: 'map-zoom-step' },
+          { mapZoomStepToken: token },
+        )
+      } finally {
+        startingZoomEase = false
+      }
+    } else {
+      instance.jumpTo({ zoom: nextZoom })
+    }
+    if (nextZoom === MIN_MAP_ZOOM || nextZoom === MAX_MAP_ZOOM) {
+      keepFocusInsideCard()
+    }
+  }
+
+  function resetMapZoom(): void {
+    entered = true
+    const instance = mapInstance
+    if (!instance) return
+    userControlledViewport = true
+    collapseAttributionOnInteraction?.()
+    const targetZoom = DEFAULT_MAP_ZOOM
+    if (
+      pendingStepZoom === null &&
+      Math.abs(instance.getZoom() - targetZoom) < 1e-6
+    ) {
+      return
+    }
+    const token = ++activeStepToken
+    pendingStepZoom = targetZoom
+    liveZoom = targetZoom
+    if (!prefersReducedMotion() && typeof instance.easeTo === 'function') {
+      startingZoomEase = true
+      try {
+        instance.easeTo(
+          { zoom: targetZoom, duration: 180, easeId: 'map-zoom-step' },
+          { mapZoomStepToken: token },
+        )
+      } finally {
+        startingZoomEase = false
+      }
+    } else {
+      instance.jumpTo({ zoom: targetZoom })
+    }
+  }
+
+  function handleZoomControlClick(event: MouseEvent): void {
+    event.stopPropagation()
+    entered = true
+    keepFocusInsideCard()
+  }
+
+  function handleFitClick(event: MouseEvent): void {
+    event.preventDefault()
+    event.stopPropagation()
+    entered = true
+    collapseAttributionOnInteraction?.()
+    userControlledViewport = false
+    fitToChildren(true)
+    keepFocusInsideCard()
+  }
+
+  async function toggleExpanded(): Promise<void> {
+    if (animatingExpand || (!expanded && !canRenderInteractiveMap)) return
+    const rect = slotEl?.getBoundingClientRect() ?? cardEl?.getBoundingClientRect()
+    const moves =
+      rect !== undefined &&
+      cardEl !== null &&
+      typeof cardEl.animate === 'function' &&
+      !prefersReducedMotion()
+    const inPlace = {
+      top: `${rect?.top ?? 0}px`,
+      left: `${rect?.left ?? 0}px`,
+      width: `${rect?.width ?? 0}px`,
+      height: `${rect?.height ?? 0}px`,
+      borderRadius: '8px',
+    }
+    const filling = {
+      top: '0px',
+      left: '0px',
+      width: `${window.innerWidth}px`,
+      height: `${window.innerHeight}px`,
+      borderRadius: '0px',
+    }
+    const timing = { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+
+    contextMenu = null
+    if (!expanded) {
+      slotMinHeight = rect && rect.height > 0 ? Math.round(rect.height) : null
+      entered = true
+      expanded = true
+      await tick()
+      if (destroyed) return
+      mapInstance?.resize?.()
+      if (!userControlledViewport) fitToChildren(false)
+      else syncProjectedPoints()
+      if (moves && cardEl) {
+        const animation = cardEl.animate([inPlace, filling], timing)
+        void animation.finished
+          .catch(() => undefined)
+          .finally(() => {
+            if (!destroyed) {
+              mapInstance?.resize?.()
+              if (!userControlledViewport) fitToChildren(false)
+              else syncProjectedPoints()
+            }
+          })
+      }
+    } else {
+      if (moves && cardEl) {
+        animatingExpand = true
+        try {
+          await cardEl.animate([filling, inPlace], timing).finished
+        } catch {
+          // Interrupted animation still returns cleanly to the page.
+        }
+        animatingExpand = false
+      }
+      if (destroyed) return
+      expanded = false
+      slotMinHeight = null
+      await tick()
+      if (destroyed) return
+      mapInstance?.resize?.()
+      if (!userControlledViewport) fitToChildren(false)
+      else syncProjectedPoints()
+    }
+    expandButtonEl?.focus({ preventScroll: true })
+  }
+
+  function normalizeWheelDeltaY(event: WheelEvent): number {
+    if (event.deltaMode === 1) return event.deltaY * WHEEL_LINE_HEIGHT_PX
+    if (event.deltaMode === 2) return event.deltaY * WHEEL_PAGE_HEIGHT_PX
+    return event.deltaY
+  }
+
+  function handleCardWheel(event: WheelEvent): void {
+    const command = event.ctrlKey || event.metaKey
+    if (!expanded && !command) return
+    const instance = mapInstance
+    if (!instance || !canRenderInteractiveMap) return
+    const target =
+      event.target instanceof Element
+        ? event.target
+        : event.target instanceof Node
+          ? event.target.parentElement
+          : null
+    if (
+      target?.closest(
+        '.map-panel, .map-menu, .map-link-form, .map-unplaced-popover',
+      )
+    ) {
+      return
+    }
+    const inViewport = Boolean(
+      target?.closest('.map-card-viewport') ||
+        (mapContainer && target && mapContainer.contains(target)),
+    )
+    if (command) {
+      if (!entered && !expanded && !inViewport) return
+    } else if (!inViewport) {
+      return
+    }
+
+    event.preventDefault()
+    userControlledViewport = true
+    pendingStepZoom = null
+    collapseAttributionOnInteraction?.()
+
+    const normalizedDelta = normalizeWheelDeltaY(event)
+    if (!Number.isFinite(normalizedDelta) || normalizedDelta === 0) return
+
+    const currentZoom = instance.getZoom()
+    const rawDelta = -normalizedDelta * WHEEL_ZOOM_SENSITIVITY
+    const zoomDelta = Math.max(
+      -MAX_WHEEL_ZOOM_DELTA,
+      Math.min(MAX_WHEEL_ZOOM_DELTA, rawDelta),
+    )
+    const nextZoom = Math.min(
+      MAX_MAP_ZOOM,
+      Math.max(MIN_MAP_ZOOM, currentZoom + zoomDelta),
+    )
+    if (Math.abs(nextZoom - currentZoom) < 1e-6) return
+
+    let around: ReturnType<MapLibreMap['unproject']> | undefined
+    if (
+      inViewport &&
+      mapContainer &&
+      typeof instance.unproject === 'function'
+    ) {
+      const rect = mapContainer.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        const x = event.clientX - rect.left
+        const y = event.clientY - rect.top
+        if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
+          around = instance.unproject([x, y])
+        }
+      }
+    }
+
+    liveZoom = nextZoom
+    if (typeof instance.easeTo === 'function') {
+      instance.easeTo({
+        zoom: nextZoom,
+        ...(around ? { around } : {}),
+        duration: 0,
+      })
+    } else {
+      instance.jumpTo({ zoom: nextZoom })
+    }
+    syncProjectedPoints()
+  }
+
+  function wheelAction(node: HTMLElement) {
+    node.addEventListener('wheel', handleCardWheel, { passive: false })
+    return {
+      destroy: () => node.removeEventListener('wheel', handleCardWheel),
+    }
+  }
+
+  // Height resize drag (FR-MAP-026).
+  let heightDrag: { pointerId: number; startY: number; startHeight: number } | null =
+    null
+
+  function startHeightDrag(event: PointerEvent): void {
+    if (!isWritable || expanded || event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const target = event.currentTarget as HTMLElement
+    target.setPointerCapture?.(event.pointerId)
+    heightDrag = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startHeight: shownHeight,
+    }
+  }
+
+  function moveHeightDrag(event: PointerEvent): void {
+    if (!heightDrag || event.pointerId !== heightDrag.pointerId) return
+    heightDraft = clampMapHeight(
+      heightDrag.startHeight + (event.clientY - heightDrag.startY),
+    )
+    mapInstance?.resize?.()
+    syncProjectedPoints()
+  }
+
+  function endHeightDrag(event: PointerEvent): void {
+    if (!heightDrag || event.pointerId !== heightDrag.pointerId) return
+    const nextHeight = heightDraft
+    heightDrag = null
+    heightDraft = null
+    if (nextHeight !== null && nextHeight !== height) {
+      onheight?.(nextHeight)
+    }
+    mapInstance?.resize?.()
+    syncProjectedPoints()
+  }
+
+  function chooseTool(next: MapTool): void {
+    if (!isWritable) return
+    entered = true
+    tool = next
+    recentlyDraggedPinId = null
+    linkStartPinId = null
+    pointerScreenPos = null
+    contextMenu = null
+    if (next === 'pin' || next === 'link') {
+      selectedIds = []
+      propertiesOpen = false
+      nextPanelCollapsed = false
+    }
+  }
+
+  function startLinkFromPin(pinId: MapObjectId): void {
+    if (!isWritable) return
+    entered = true
+    tool = 'link'
+    linkStartPinId = pinId
+    selectedIds = [pinId]
+    propertiesOpen = false
+    contextMenu = null
+    announce('Click another pin to create a link.')
+  }
+
+  function handlePinClick(pin: MapPinObject, additive: boolean): void {
+    if (recentlyDraggedPinId === pin.id) return
+    entered = true
+    contextMenu = null
+    unplacedMenuOpen = false
+    collapseAttributionOnInteraction?.()
+
+    if (isWritable && tool === 'link') {
+      if (!linkStartPinId) {
+        linkStartPinId = pin.id
+        selectedIds = [pin.id]
+        announce('Click another pin to connect.')
+        return
+      }
+      if (linkStartPinId === pin.id) {
+        linkStartPinId = null
+        pointerScreenPos = null
+        return
+      }
+      const start = linkStartPinId
+      linkStartPinId = null
+      pointerScreenPos = null
+      tool = 'select'
+      void oncreatelink?.({
+        start,
+        end: pin.id,
+        color: activeStyle.linkColor,
+        stroke_style: activeStyle.linkStrokeStyle,
+        arrow: activeStyle.linkArrow,
+      }).then((createdId) => {
+        if (createdId && !destroyed) {
+          selectedIds = [createdId]
+          propertiesOpen = true
+          announce('Pins linked.')
+        }
+      })
+      return
+    }
+
+    if (additive) {
+      selectedIds = selectedIds.includes(pin.id)
+        ? selectedIds.filter((id) => id !== pin.id)
+        : [...selectedIds, pin.id]
+      propertiesOpen = selectedIds.length > 0
+      return
+    }
+    selectedIds = [pin.id]
+    propertiesOpen = true
+  }
+
+  function handleSelectLink(id: MapObjectId, additive: boolean): void {
+    entered = true
+    contextMenu = null
+    unplacedMenuOpen = false
+    linkStartPinId = null
+    if (additive) {
+      selectedIds = selectedIds.includes(id)
+        ? selectedIds.filter((entry) => entry !== id)
+        : [...selectedIds, id]
+      propertiesOpen = selectedIds.length > 0
+      surfaceEl?.focus({ preventScroll: true })
+      return
+    }
+    selectedIds = [id]
+    propertiesOpen = true
+    surfaceEl?.focus({ preventScroll: true })
+  }
+
+  function closeContextMenu(restoreFocus = false): void {
+    contextMenu = null
+    if (restoreFocus) {
+      surfaceEl?.focus({ preventScroll: true })
+    }
+  }
+
+  function openContextMenuAt(id: MapObjectId, event: MouseEvent): void {
+    if (!isWritable || !viewportEl) return
+    entered = true
+    if (!selectedIds.includes(id)) {
+      selectedIds = [id]
+    }
+    propertiesOpen = false
+    const rect = viewportEl.getBoundingClientRect()
+    const x = Math.max(8, Math.min(event.clientX - rect.left, Math.max(8, rect.width - 208)))
+    const y = Math.max(8, Math.min(event.clientY - rect.top, Math.max(8, rect.height - 40)))
+    contextMenu = { x, y }
+    void tick().then(() => popoverRef?.focusMenu())
+  }
+
+  function linkAnchor(property: MapLinkableProperty): string {
+    return `[data-map="${CSS.escape(sectionId)}"] [data-map-link="${property}"]`
+  }
+
+  function addFromPage(): void {
+    if (!isWritable || !onlink) return
+    entered = true
+    contextMenu = null
+    const anchor = `[data-map="${CSS.escape(sectionId)}"] [data-map-add-page]`
+    onlink(null, 'coordinates', anchor)
+  }
+
+  function handleLinkedSourceOpen(docId: DocumentId, property: string): void {
+    if (!openDocumentReference) return
+    if (expanded) {
+      expanded = false
+      slotMinHeight = null
+    }
+    openDocumentReference(docId, null, property)
+  }
+
+  function legacyCopyText(text: string): boolean {
+    if (typeof document.execCommand !== 'function') return false
+    const previousFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
+    const field = document.createElement('textarea')
+    field.value = text
+    field.setAttribute('readonly', '')
+    field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0'
+    document.body.append(field)
+    field.select()
+    try {
+      return document.execCommand('copy')
+    } catch {
+      return false
+    } finally {
+      field.remove()
+      previousFocus?.focus({ preventScroll: true })
+    }
+  }
+
+  async function writeClipboardText(text: string): Promise<boolean> {
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.clipboard?.writeText === 'function'
+    ) {
+      try {
+        await navigator.clipboard.writeText(text)
+        return true
+      } catch {
+        return legacyCopyText(text)
+      }
+    }
+    return legacyCopyText(text)
+  }
+
+  async function copyPinCoordinates(pin: MapPinObject): Promise<void> {
+    if (!pin.coordinates) return
+    const text = formatDecimalCoordinates(
+      pin.coordinates.lat,
+      pin.coordinates.lng,
+    )
+    const ok = await writeClipboardText(text)
+    announce(ok ? 'Coordinates copied' : 'Copy failed')
+  }
+
+  function handleDuplicateSelected(): void {
+    if (!isWritable || selectedIds.length === 0 || !onduplicate) return
+    void onduplicate([...selectedIds]).then((created) => {
+      if (created.length > 0 && !destroyed) {
+        selectedIds = created
+      }
+    })
+  }
+
+  function handleRemoveSelected(): void {
+    if (!isWritable || selectedIds.length === 0 || !onremove) return
+    const toRemove = [...selectedIds]
+    selectedIds = []
+    propertiesOpen = false
+    contextMenu = null
+    onremove(toRemove)
+    keepFocusInsideCard()
+  }
+
+  function handleMapChange(
+    changes: MapChange[],
+    options?: { fit?: boolean },
+  ): void {
+    onchange?.(changes)
+    if (options?.fit) {
+      userControlledViewport = false
+      void tick().then(() => {
+        if (!destroyed && mapReady) fitToChildren(true)
+      })
+    }
+  }
+
+  function handleViewportPointerMove(event: PointerEvent): void {
+    if (!linkStartPinId || !viewportEl) return
+    const rect = viewportEl.getBoundingClientRect()
+    pointerScreenPos = {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    }
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false
+    const editable = target.closest(
+      'input, textarea, select, [contenteditable="true"], [role="dialog"]',
+    )
+    if (!editable) return false
+    // Never treat an ancestor ProseMirror [contenteditable="true"] wrapping the
+    // map block widget as an editable field inside the map (FR-MAP-018, FR-MAP-022).
+    if (cardEl && !cardEl.contains(editable)) return false
+    return true
+  }
+
+  function hasOpenDismissibleOverlay(): boolean {
+    if (typeof document === 'undefined') return false
+    try {
+      return Boolean(
+        document.querySelector(
+          'dialog:modal, [popover]:not([popover="manual" i]):popover-open, .emoji-picker-popover, .map-link-form',
+        ),
+      )
+    } catch {
+      return Boolean(
+        document.querySelector(
+          'dialog:modal, .emoji-picker-popover, .map-link-form',
+        ),
+      )
+    }
+  }
+
+  // FR-MAP-018, FR-MAP-022, FR-MAP-033: two-level keyboard entry (DR-0086)
+  // matching CanvasBlock.
+  function handleSurfaceKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return
+    if (isEditableTarget(event.target)) return
+    if (hasOpenDismissibleOverlay()) return
+
+    if (!entered && !expanded) {
+      if (event.key === 'Enter' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        entered = true
+        surfaceEl?.focus({ preventScroll: true })
+        return
+      }
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return
+      }
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        event.stopPropagation()
+        onexit?.(-1, true)
+        return
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        event.stopPropagation()
+        onblockend?.()
+        return
+      }
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        // Past the page's last block, ArrowDown lands on the trailing block caret
+        // (DR-0086, matching canvasKeyboard.ts).
+        if (
+          onexit?.(event.key === 'ArrowUp' ? -1 : 1) === false &&
+          (event.key === 'ArrowUp' || onblockend?.() !== true)
+        ) {
+          return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      return
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (linkStartPinId) {
+        linkStartPinId = null
+        pointerScreenPos = null
+        return
+      }
+      if (contextMenu) {
+        contextMenu = null
+        surfaceEl?.focus({ preventScroll: true })
+        return
+      }
+      if (unplacedMenuOpen) {
+        unplacedMenuOpen = false
+        surfaceEl?.focus({ preventScroll: true })
+        return
+      }
+      if (propertiesOpen) {
+        propertiesOpen = false
+        surfaceEl?.focus({ preventScroll: true })
+        return
+      }
+      if (tool !== 'select') {
+        tool = 'select'
+        surfaceEl?.focus({ preventScroll: true })
+        return
+      }
+      if (selectedIds.length > 0) {
+        selectedIds = []
+        surfaceEl?.focus({ preventScroll: true })
+        return
+      }
+      if (expanded) {
+        void toggleExpanded()
+        return
+      }
+      entered = false
+      surfaceEl?.focus({ preventScroll: true })
+      return
+    }
+
+    // While entered, plain/Shift arrow keys pan the map and never escape to
+    // neighboring page blocks (DR-0086).
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      (event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight')
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      const instance = mapInstance
+      if (instance && typeof instance.panBy === 'function') {
+        const step = event.shiftKey ? 240 : 80
+        const dx =
+          event.key === 'ArrowLeft'
+            ? -step
+            : event.key === 'ArrowRight'
+              ? step
+              : 0
+        const dy =
+          event.key === 'ArrowUp'
+            ? -step
+            : event.key === 'ArrowDown'
+              ? step
+              : 0
+        userControlledViewport = true
+        instance.panBy([dx, dy], {
+          duration: prefersReducedMotion() ? 0 : 120,
+        })
+      }
+      return
+    }
+
+    const mod = event.ctrlKey || event.metaKey
+    if (mod && event.key.toLowerCase() === 'a') {
+      event.preventDefault()
+      event.stopPropagation()
+      selectedIds = objects.map((object) => object.id)
+      propertiesOpen = selectedIds.length > 0
+      return
+    }
+    if (!isWritable) return
+
+    if (mod && event.key.toLowerCase() === 'd' && selectedIds.length > 0) {
+      event.preventDefault()
+      event.stopPropagation()
+      handleDuplicateSelected()
+      return
+    }
+    if (
+      (event.key === 'Delete' || event.key === 'Backspace') &&
+      selectedIds.length > 0
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      handleRemoveSelected()
+      return
+    }
+    if (mod || event.altKey) return
+
+    const lower = event.key.toLowerCase()
+    if (lower === 'v' || event.key === '1') {
+      event.preventDefault()
+      chooseTool('select')
+    } else if (lower === 'p' || event.key === '2') {
+      event.preventDefault()
+      chooseTool('pin')
+    } else if (lower === 'l' || event.key === '3') {
+      event.preventDefault()
+      chooseTool('link')
+    } else if (event.key === '4') {
+      event.preventDefault()
+      addFromPage()
+    }
+  }
+
+  // Intercept Escape and entered map shortcuts inside the map card before outer
+  // ProseMirror can swallow them (matching CanvasBlock's handleRootKeydown,
+  // FR-MAP-022, FR-MAP-033).
+  function handleCardKeydown(event: KeyboardEvent): void {
+    if (event.defaultPrevented) return
+    if (event.isComposing || event.keyCode === 229) return
+    if (isEditableTarget(event.target)) return
+    if (hasOpenDismissibleOverlay()) return
+    if (surfaceEl && event.target === surfaceEl) return
+    if (event.key === 'Escape') {
+      handleSurfaceKeydown(event)
+      return
+    }
+    if (!entered && !expanded) return
+    // Let toolbar and context menu keep their own arrow/Enter/Space semantics,
+    // while still supporting Delete, Ctrl+D, Ctrl+A, and tool hotkeys across
+    // non-editable controls inside the entered map card.
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[role="menu"]') !== null
+    ) {
+      return
+    }
+    if (
+      event.key === 'ArrowUp' ||
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowLeft' ||
+      event.key === 'ArrowRight'
+    ) {
+      return
+    }
+    handleSurfaceKeydown(event)
+  }
+
+  function handleCardPointerDownCapture(event: PointerEvent): void {
+    if (event.pointerType !== 'touch') {
+      entered = true
+    }
+  }
+
+  function handleCardPointerUp(event: PointerEvent): void {
+    if (event.pointerType === 'touch') {
+      entered = true
+    }
+  }
+
+  function handleCardFocusOut(event: FocusEvent): void {
+    if (expanded) return
+    const next = event.relatedTarget
+    if (next instanceof Node && cardEl?.contains(next)) return
+    if (
+      next instanceof Element &&
+      next.closest('.emoji-picker-popover, .map-link-form')
+    ) {
+      return
+    }
+    queueMicrotask(() => {
+      if (!cardEl || expanded) return
+      const active = document.activeElement
+      if (active instanceof Node && cardEl.contains(active)) return
+      if (
+        active instanceof Element &&
+        active.closest('.emoji-picker-popover, .map-link-form')
+      ) {
+        return
+      }
+      entered = false
+      contextMenu = null
+      unplacedMenuOpen = false
+    })
+  }
+
+  // Prune selection when objects are removed remotely or by undo.
+  $effect(() => {
+    const present = new Set<string>(objects.map((object) => object.id))
+    const remaining = selectedIds.filter((id) => present.has(id))
+    if (remaining.length !== selectedIds.length) {
+      selectedIds = remaining
+      if (remaining.length === 0) {
+        propertiesOpen = false
+        contextMenu = null
+      }
+    }
+    if (linkStartPinId && !present.has(linkStartPinId)) {
+      linkStartPinId = null
+      pointerScreenPos = null
+    }
+  })
+
+  // Apply external selection/fit requests (e.g., Add pin from page or Duplicate).
+  $effect(() => {
+    const request = selectRequest
+    if (!request || request.key === takenSelectKey) return
+    const present = new Set<string>(objects.map((object) => object.id))
+    if (!request.ids.every((id) => present.has(id))) return
+    untrack(() => {
+      takenSelectKey = request.key
+      selectedIds = [...request.ids]
+      tool = 'select'
+      contextMenu = null
+      if (request.openProperties ?? request.ids.length === 1) {
+        propertiesOpen = true
+      }
+      if (request.fit) {
+        userControlledViewport = false
+        if (mapReady) fitToChildren(true)
+      }
+    })
+  })
+
+  // Clear entered state when clicking outside the map card.
+  $effect(() => {
+    if (!entered || expanded || typeof document === 'undefined') return
+    const handleOutsidePointerDown = (event: PointerEvent): void => {
+      const target = event.target
+      if (target instanceof Node && cardEl?.contains(target)) return
+      if (
+        target instanceof Element &&
+        target.closest('.emoji-picker-popover, .map-link-form')
+      ) {
+        return
+      }
+      entered = false
+      contextMenu = null
+      unplacedMenuOpen = false
+    }
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true)
+    return () => {
+      document.removeEventListener(
+        'pointerdown',
+        handleOutsidePointerDown,
+        true,
+      )
+    }
+  })
+
+  // Global Escape handler while expanded so Escape unwinds from anywhere inside
+  // the full-screen map.
+  $effect(() => {
+    if (!expanded) return
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== 'Escape') return
+      if (event.isComposing || event.keyCode === 229) return
+      if (hasOpenDismissibleOverlay()) return
+      if (isEditableTarget(event.target)) return
+      handleSurfaceKeydown(event)
+    }
+    document.addEventListener('keydown', onEscape)
+    return () => document.removeEventListener('keydown', onEscape)
+  })
+
+  // Automatically exit full screen if going offline or losing WebGL.
+  $effect(() => {
+    if (!canRenderInteractiveMap && expanded) {
+      expanded = false
+      slotMinHeight = null
+    }
+  })
+
+  // Reset writer tools when write permission is revoked.
+  $effect(() => {
+    if (!isWritable) {
+      tool = 'select'
+      linkStartPinId = null
+      pointerScreenPos = null
+      contextMenu = null
+      offlineAdding = false
+    }
+  })
+
+  // Track unmount & clear timers.
+  $effect(() => {
+    destroyed = false
+    return () => {
+      destroyed = true
+      if (statusTimer) {
+        clearTimeout(statusTimer)
+        statusTimer = null
+      }
+    }
+  })
+
+  // FR-MAP-012: watch explicit <meta name="color-scheme"> and OS dark mode.
+  $effect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return
+    const syncTheme = (): void => {
+      darkTheme = isDarkThemeActive()
+    }
+    syncTheme()
+    const media =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null
+    media?.addEventListener?.('change', syncTheme)
+    const observer =
+      typeof MutationObserver !== 'undefined' && document.head
+        ? new MutationObserver(syncTheme)
+        : null
+    observer?.observe(document.head, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['content', 'name'],
+    })
+    return () => {
+      media?.removeEventListener?.('change', syncTheme)
+      observer?.disconnect()
+    }
+  })
+
+  // FR-MAP-023: OSMF Attribution Guidelines collapsible attribution controller.
+  function attachAttributionBehavior(
+    instance: MapLibreMap,
+    container: HTMLElement,
+  ): { collapseOnInteraction: () => void; cleanup: () => void } {
+    const attribEl = container.querySelector<HTMLDetailsElement>(
+      '.maplibregl-ctrl-attrib',
+    )
+    const summaryEl = attribEl?.querySelector<HTMLElement>(
+      '.maplibregl-ctrl-attrib-button',
+    )
+    if (!attribEl || !summaryEl) {
+      return { collapseOnInteraction: () => {}, cleanup: () => {} }
+    }
+
+    let initialHoldActive = true
+    let pinnedOpen = false
+    let hovered = false
+    let hoverActive = false
+    let focused = false
+    let focusActive = false
+    let restoringSummaryFocus = false
+    let initialTimerStarted = false
+    let collapseTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearCollapseTimer = (): void => {
+      if (collapseTimer !== null) {
+        clearTimeout(collapseTimer)
+        collapseTimer = null
+      }
+    }
+
+    const isExpanded = (): boolean =>
+      initialHoldActive || pinnedOpen || hoverActive || focusActive
+
+    const sync = (): void => {
+      const show = isExpanded()
+      attribEl.classList.add('maplibregl-compact')
+      attribEl.classList.toggle('maplibregl-compact-show', show)
+      attribEl.open = show
+      summaryEl.setAttribute('aria-expanded', String(show))
+    }
+
+    const startInitialTimerIfReady = (): void => {
+      if (initialTimerStarted || !initialHoldActive) return
+      if (attribEl.classList.contains('maplibregl-attrib-empty')) return
+      initialTimerStarted = true
+      collapseTimer = setTimeout(() => {
+        collapseTimer = null
+        initialHoldActive = false
+        sync()
+      }, ATTRIBUTION_INITIAL_DISPLAY_MS)
+    }
+
+    const collapseOnInteraction = (): void => {
+      if (syncingCamera) return
+      clearCollapseTimer()
+      initialHoldActive = false
+      pinnedOpen = false
+      sync()
+    }
+
+    const handlePointerEnter = (event: PointerEvent): void => {
+      if (event.pointerType === 'touch') return
+      hovered = true
+      hoverActive = true
+      sync()
+    }
+
+    const handlePointerLeave = (event: PointerEvent): void => {
+      if (event.pointerType === 'touch') return
+      hovered = false
+      hoverActive = false
+      sync()
+    }
+
+    const handleFocusIn = (): void => {
+      focused = true
+      if (!restoringSummaryFocus) focusActive = true
+      sync()
+    }
+
+    const handleFocusOut = (event: FocusEvent): void => {
+      const next = event.relatedTarget
+      if (next instanceof Node && attribEl.contains(next)) return
+      focused = false
+      focusActive = false
+      sync()
+    }
+
+    const handleSummaryClick = (event: MouseEvent): void => {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      event.stopPropagation()
+      const currentlyShown = isExpanded()
+      clearCollapseTimer()
+      if (initialHoldActive || pinnedOpen) {
+        initialHoldActive = false
+        pinnedOpen = false
+        hoverActive = false
+        focusActive = false
+      } else if (!currentlyShown) {
+        pinnedOpen = true
+      } else if (event.detail > 0) {
+        pinnedOpen = true
+      } else {
+        pinnedOpen = false
+        hoverActive = false
+        focusActive = false
+      }
+      sync()
+    }
+
+    const handleEscape = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.key !== 'Escape') return
+      if (event.isComposing || event.keyCode === 229) return
+      if (hasOpenDismissibleOverlay()) return
+      if (!isExpanded() || (!hovered && !focused)) return
+      event.preventDefault()
+      event.stopPropagation()
+      clearCollapseTimer()
+      initialHoldActive = false
+      pinnedOpen = false
+      hoverActive = false
+      focusActive = false
+      const active = document.activeElement
+      const focusWasInsideInner =
+        active instanceof Node &&
+        attribEl.contains(active) &&
+        active !== summaryEl
+      sync()
+      if (focusWasInsideInner) {
+        restoringSummaryFocus = true
+        try {
+          summaryEl.focus({ preventScroll: true })
+        } finally {
+          restoringSummaryFocus = false
+        }
+      }
+    }
+
+    const handleSourceOrStyleData = (): void => {
+      startInitialTimerIfReady()
+      if (!attribEl.classList.contains('maplibregl-attrib-empty')) sync()
+    }
+
+    attribEl.addEventListener('pointerenter', handlePointerEnter)
+    attribEl.addEventListener('pointerleave', handlePointerLeave)
+    attribEl.addEventListener('focusin', handleFocusIn)
+    attribEl.addEventListener('focusout', handleFocusOut)
+    summaryEl.addEventListener('click', handleSummaryClick, true)
+    document.addEventListener('keydown', handleEscape, true)
+
+    instance.on('dragstart', collapseOnInteraction)
+    instance.on('drag', collapseOnInteraction)
+    instance.on('zoomstart', collapseOnInteraction)
+    instance.on('click', collapseOnInteraction)
+    instance.on('styledata', handleSourceOrStyleData)
+    instance.on('sourcedata', handleSourceOrStyleData)
+    instance.on('load', handleSourceOrStyleData)
+
+    sync()
+    startInitialTimerIfReady()
+
+    return {
+      collapseOnInteraction,
+      cleanup: () => {
+        clearCollapseTimer()
+        attribEl.removeEventListener('pointerenter', handlePointerEnter)
+        attribEl.removeEventListener('pointerleave', handlePointerLeave)
+        attribEl.removeEventListener('focusin', handleFocusIn)
+        attribEl.removeEventListener('focusout', handleFocusOut)
+        summaryEl.removeEventListener('click', handleSummaryClick, true)
+        document.removeEventListener('keydown', handleEscape, true)
+      },
+    }
+  }
+
+  // FR-MAP-001, FR-MAP-011, FR-MAP-012: lazily load MapLibre GL only while online.
+  $effect(() => {
+    if (!isOnline) {
+      mapReady = false
+      webglUnavailable = false
+      appliedStyleUrl = null
+      return
+    }
+    const container = mapContainer
+    if (!container) return
+
+    let cancelled = false
+    let mountedMap: MapLibreMap | null = null
+    let cleanupAttribution: (() => void) | null = null
+
+    void Promise.all([
+      import('maplibre-gl'),
+      import('maplibre-gl/dist/maplibre-gl-worker.mjs?url'),
+      import('maplibre-gl/dist/maplibre-gl.css'),
+    ])
+      .then(([maplibreModule, workerUrlModule]) => {
+        if (cancelled) return
+        const maplibregl = resolveMapLibre(
+          maplibreModule as MapLibreNamespace & { default?: MapLibreNamespace },
+        )
+        const workerUrl = workerUrlModule?.default
+        if (typeof workerUrl === 'string' && workerUrl !== '') {
+          maplibregl.setWorkerUrl?.(workerUrl)
+        }
+        const initialFit = untrack(() => viewportFit)
+        const initialCenter: [number, number] =
+          initialFit.kind === 'bounds'
+            ? [
+                (initialFit.bounds[0][0] + initialFit.bounds[1][0]) / 2,
+                (initialFit.bounds[0][1] + initialFit.bounds[1][1]) / 2,
+              ]
+            : initialFit.center
+        const initialZoom =
+          initialFit.kind === 'bounds' ? DEFAULT_MAP_ZOOM : initialFit.zoom
+        const initialStyle = untrack(() =>
+          darkTheme ? DARK_STYLE_URL : LIGHT_STYLE_URL,
+        )
+
+        let instance: MapLibreMap
+        try {
+          instance = new maplibregl.Map({
+            container,
+            style: initialStyle,
+            center: initialCenter,
+            zoom: initialZoom,
+            minZoom: MIN_MAP_ZOOM,
+            maxZoom: MAX_MAP_ZOOM,
+            pitch: 0,
+            maxPitch: 0,
+            dragRotate: false,
+            pitchWithRotate: false,
+            touchPitch: false,
+            scrollZoom: false,
+            attributionControl: false,
+          })
+
+          instance.touchZoomRotate?.disableRotation?.()
+
+          const enforceFlat2D = (): void => {
+            instance.setProjection?.({ type: 'mercator' })
+            for (const layer of instance.getStyle?.()?.layers ?? []) {
+              if (layer.type === 'fill-extrusion') {
+                instance.setLayoutProperty?.(layer.id, 'visibility', 'none')
+              }
+            }
+          }
+          instance.on('style.load', enforceFlat2D)
+
+          instance.addControl(
+            new maplibregl.AttributionControl({ compact: true }),
+            'bottom-right',
+          )
+          const attribution = attachAttributionBehavior(instance, container)
+          cleanupAttribution = attribution.cleanup
+          collapseAttributionOnInteraction = attribution.collapseOnInteraction
+        } catch {
+          if (!cancelled) {
+            mapReady = false
+            webglUnavailable = true
+          }
+          return
+        }
+
+        instance.on('dragstart', () => {
+          if (!syncingCamera) userControlledViewport = true
+        })
+
+        instance.on('click', (event: MapMouseEvent) => {
+          entered = true
+          contextMenu = null
+          unplacedMenuOpen = false
+          if (isWritable && tool === 'pin' && oncreatepin) {
+            const lat = roundCoordinate(clampLat(event.lngLat.lat))
+            const lng = roundCoordinate(wrapLng(event.lngLat.lng))
+            const currentStyle = activeStyle
+            tool = 'select'
+            void oncreatepin({
+              coordinates: { lat, lng },
+              icon: currentStyle.pinIcon,
+              color: currentStyle.pinColor,
+            }).then((createdId) => {
+              if (createdId && !destroyed) {
+                selectedIds = [createdId]
+                propertiesOpen = true
+                announce('Pin added.')
+              }
+            })
+            return
+          }
+          if (linkStartPinId) {
+            linkStartPinId = null
+            pointerScreenPos = null
+            return
+          }
+          selectedIds = []
+          propertiesOpen = false
+        })
+
+        const syncView = (): void => {
+          if (pendingStepZoom === null) {
+            liveZoom = instance.getZoom()
+          }
+          syncProjectedPoints()
+        }
+        instance.on('move', syncView)
+        instance.on('zoom', syncView)
+        instance.on('resize', syncView)
+        instance.on('render', syncProjectedPoints)
+
+        instance.on('zoomend', (event) => {
+          const stepToken =
+            event &&
+            typeof event === 'object' &&
+            'mapZoomStepToken' in event &&
+            typeof event.mapZoomStepToken === 'number'
+              ? event.mapZoomStepToken
+              : undefined
+          if (stepToken !== undefined && stepToken !== activeStepToken) return
+          if (
+            startingZoomEase &&
+            pendingStepZoom !== null &&
+            Math.abs(instance.getZoom() - pendingStepZoom) > 1e-6
+          ) {
+            return
+          }
+          pendingStepZoom = null
+          liveZoom = instance.getZoom()
+          syncProjectedPoints()
+        })
+
+        mountedMap = instance
+        mapInstance = instance
+        mapLibreModuleRef = maplibregl
+        appliedStyleUrl = initialStyle
+        pendingStepZoom = null
+        userControlledViewport = false
+        lastFittedSignature = ''
+        mapReady = true
+        webglUnavailable = false
+
+        // Apply initial content-driven viewport fit immediately (FR-MAP-032).
+        fitToChildren(false)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          mapReady = false
+          webglUnavailable = true
+        }
+      })
+
+    return () => {
+      cancelled = true
+      mapReady = false
+      appliedStyleUrl = null
+      pendingStepZoom = null
+      cleanupAttribution?.()
+      cleanupAttribution = null
+      for (const record of markerRecords.values()) {
+        record.marker.remove?.()
+      }
+      markerRecords.clear()
+      draggingCoords.clear()
+      pinPoints = new Map()
+      if (mountedMap) {
+        mountedMap.remove()
+      }
+      if (mapInstance === mountedMap) {
+        mapInstance = null
+        mapLibreModuleRef = null
+        collapseAttributionOnInteraction = null
+      }
+    }
+  })
+
+  // Keep MapLibre sized across layout changes.
+  $effect(() => {
+    if (!mapReady || !mapContainer || typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const observer = new ResizeObserver(() => {
+      mapInstance?.resize?.()
+      if (!userControlledViewport) fitToChildren(false)
+      else syncProjectedPoints()
+    })
+    observer.observe(mapContainer)
+    return () => observer.disconnect()
+  })
+
+  // Switch OpenFreeMap light/dark vector style reactively.
+  $effect(() => {
+    if (!mapReady || !mapInstance) return
+    const nextStyle = darkTheme ? DARK_STYLE_URL : LIGHT_STYLE_URL
+    if (nextStyle === appliedStyleUrl) return
+    appliedStyleUrl = nextStyle
+    mapInstance.setStyle(nextStyle)
+  })
+
+  // Re-fit viewport automatically when children change while the user has not
+  // manually panned/zoomed away (FR-MAP-032).
+  $effect(() => {
+    if (!mapReady || !mapInstance) return
+    const sig = boundsSignature
+    if (userControlledViewport) {
+      syncProjectedPoints()
+      return
+    }
+    if (sig !== lastFittedSignature) {
+      fitToChildren(false)
+    } else {
+      syncProjectedPoints()
+    }
+  })
+
+  function renderPinMarkerDom(
+    el: HTMLButtonElement,
+    pin: MapPinObject,
+    isSelected: boolean,
+    isLinkSource: boolean,
+    isDraggable: boolean,
+  ): void {
+    const hasLinkedProp = Object.keys(pin.links).length > 0
+    // Preserve MapLibre's `.maplibregl-marker` / `.maplibregl-marker-draggable`
+    // positioning classes rather than overwriting `el.className`.
+    el.classList.add('map-pin-marker')
+    el.classList.toggle('selected', isSelected)
+    el.classList.toggle('link-source', isLinkSource)
+    el.classList.toggle('draggable', isDraggable)
+    el.dataset.mapPinId = pin.id
+    el.dataset.mapColor = pin.color
+    el.style.setProperty('--map-pin-bg', mapColorCss(pin.color))
+    el.setAttribute(
+      'aria-label',
+      pin.name
+        ? `Pin: ${pin.name}`
+        : pin.coordinates
+          ? `Pin at ${formatCoordinates(pin.coordinates.lat, pin.coordinates.lng)}`
+          : 'Map pin',
+    )
+    el.setAttribute('aria-pressed', String(isSelected))
+    el.setAttribute('title', pin.name || 'Map pin')
+
+    el.replaceChildren()
+
+    const head = document.createElement('span')
+    head.className = 'map-pin-head'
+    const iconWrap = document.createElement('span')
+    iconWrap.className = 'map-pin-glyph'
+    const builtinIcon = builtinMapPinIconName(pin.icon)
+    if (builtinIcon) {
+      iconWrap.append(createSvgIconElement(builtinIcon, 14))
+    } else {
+      iconWrap.classList.add('is-emoji')
+      iconWrap.textContent = pin.icon
+    }
+    head.append(iconWrap)
+
+    if (hasLinkedProp) {
+      const linkDot = document.createElement('span')
+      linkDot.className = 'map-pin-linked-dot'
+      linkDot.setAttribute('aria-hidden', 'true')
+      linkDot.append(createSvgIconElement('link', 9))
+      head.append(linkDot)
+    }
+
+    const tail = document.createElement('span')
+    tail.className = 'map-pin-tail'
+    tail.setAttribute('aria-hidden', 'true')
+
+    el.append(head, tail)
+
+    if (pin.name) {
+      const label = document.createElement('span')
+      label.className = 'map-pin-label'
+      label.textContent = pin.name
+      el.append(label)
+    }
+  }
+
+  // Reconcile MapLibre markers with resolved pins.
+  $effect(() => {
+    const instance = mapInstance
+    const maplibregl = mapLibreModuleRef
+    if (!mapReady || !instance || !maplibregl) return
+
+    const activeIds = new Set<MapObjectId>(resolvedPins.map((pin) => pin.id))
+    const selectedSet = new Set<string>(selectedIds)
+    const activeLinkStart = linkStartPinId
+    const writable = isWritable
+
+    for (const [id, record] of [...markerRecords]) {
+      if (!activeIds.has(id)) {
+        record.marker.remove?.()
+        markerRecords.delete(id)
+        draggingCoords.delete(id)
+      }
+    }
+
+    for (const pin of resolvedPins) {
+      const isSelected = selectedSet.has(pin.id)
+      const isLinkSource = activeLinkStart === pin.id
+      const isDraggable =
+        writable &&
+        tool === 'select' &&
+        !pin.locked.includes('coordinates')
+      const visualKey = [
+        pin.name,
+        pin.icon,
+        pin.color,
+        Object.keys(pin.links).sort().join(','),
+        isSelected ? '1' : '0',
+        isLinkSource ? '1' : '0',
+        isDraggable ? '1' : '0',
+      ].join('|')
+
+      let record = markerRecords.get(pin.id)
+      if (!record) {
+        const el = document.createElement('button')
+        el.type = 'button'
+        el.tabIndex = -1
+        renderPinMarkerDom(el, pin, isSelected, isLinkSource, isDraggable)
+
+        const pinId = pin.id
+        el.addEventListener('click', (event) => {
+          event.stopPropagation()
+          const latest = pins.find((entry) => entry.id === pinId)
+          if (latest) handlePinClick(latest, event.shiftKey)
+        })
+        el.addEventListener('contextmenu', (event) => {
+          if (!isWritable) return
+          event.preventDefault()
+          event.stopPropagation()
+          openContextMenuAt(pinId, event)
+        })
+
+        const marker = new maplibregl.Marker({
+          element: el,
+          draggable: isDraggable,
+          anchor: 'bottom',
+        })
+          .setLngLat([pin.coordinates.lng, pin.coordinates.lat])
+          .addTo(instance)
+
+        record = { marker, el, dragging: false, lastVisualKey: visualKey }
+        const currentRecord = record
+
+        marker.on('dragstart', () => {
+          currentRecord.dragging = true
+          userControlledViewport = true
+          collapseAttributionOnInteraction?.()
+        })
+        marker.on('drag', () => {
+          const pos = marker.getLngLat()
+          draggingCoords.set(pinId, {
+            lat: clampLat(pos.lat),
+            lng: wrapLng(pos.lng),
+          })
+          syncProjectedPoints()
+        })
+        marker.on('dragend', () => {
+          currentRecord.dragging = false
+          recentlyDraggedPinId = pinId
+          setTimeout(() => {
+            if (recentlyDraggedPinId === pinId) recentlyDraggedPinId = null
+          }, 0)
+          const latest = pins.find((entry) => entry.id === pinId)
+          if (!isWritable || !latest || latest.locked.includes('coordinates')) {
+            draggingCoords.delete(pinId)
+            if (latest?.coordinates) {
+              marker.setLngLat([latest.coordinates.lng, latest.coordinates.lat])
+            }
+            syncProjectedPoints()
+            return
+          }
+          const pos = marker.getLngLat()
+          const nextLat = roundCoordinate(clampLat(pos.lat))
+          const nextLng = roundCoordinate(wrapLng(pos.lng))
+          // Hold the dropped coordinates until the reactive pin reconciliation
+          // catches up so attached SVG links never snap back for a frame.
+          draggingCoords.set(pinId, { lat: nextLat, lng: nextLng })
+          onchange?.([
+            {
+              id: pinId,
+              values: { coordinates: { lat: nextLat, lng: nextLng } },
+            },
+          ])
+          syncProjectedPoints()
+          queueMicrotask(() => {
+            if (!destroyed && !currentRecord.dragging) {
+              draggingCoords.delete(pinId)
+              syncProjectedPoints()
+            }
+          })
+        })
+
+        markerRecords.set(pin.id, record)
+      } else {
+        if (!record.dragging) {
+          const settled = draggingCoords.get(pin.id)
+          if (
+            settled &&
+            Math.abs(settled.lat - pin.coordinates.lat) <= 1e-6 &&
+            Math.abs(settled.lng - pin.coordinates.lng) <= 1e-6
+          ) {
+            draggingCoords.delete(pin.id)
+          }
+          if (!draggingCoords.has(pin.id)) {
+            const currentPos = record.marker.getLngLat()
+            if (
+              !currentPos ||
+              Math.abs(currentPos.lat - pin.coordinates.lat) > 1e-6 ||
+              Math.abs(currentPos.lng - pin.coordinates.lng) > 1e-6
+            ) {
+              record.marker.setLngLat([pin.coordinates.lng, pin.coordinates.lat])
+            }
+          }
+        }
+        if (record.lastVisualKey !== visualKey) {
+          record.lastVisualKey = visualKey
+          renderPinMarkerDom(
+            record.el,
+            pin,
+            isSelected,
+            isLinkSource,
+            isDraggable,
+          )
+        }
+        record.marker.setDraggable?.(isDraggable)
+      }
+    }
+
+    syncProjectedPoints()
+  })
+
+  function submitOfflinePin(event: SubmitEvent): void {
+    event.preventDefault()
+    if (!isWritable || !oncreatepin) return
+    const parsed = parseLocationInput(offlineCoordsDraft)
+    if (!parsed) {
+      offlineAddError =
+        'Enter coordinates (lat, lng) or a valid OpenStreetMap, Google Maps, or geo: URL.'
+      return
+    }
+    offlineAddError = ''
+    void oncreatepin({
+      coordinates: { lat: parsed.lat, lng: parsed.lng },
+      name: offlineNameDraft.trim(),
+      icon: activeStyle.pinIcon,
+      color: activeStyle.pinColor,
+    }).then((id) => {
+      if (id && !destroyed) {
+        offlineAdding = false
+        offlineCoordsDraft = ''
+        offlineNameDraft = ''
+        selectedIds = [id]
+        propertiesOpen = true
+        announce('Pin added.')
+      }
+    })
+  }
+
+  function pinNameById(id: MapObjectId): string {
+    const pin = pins.find((entry) => entry.id === id)
+    if (!pin) return 'Pin'
+    if (pin.name) return pin.name
+    if (pin.coordinates) {
+      return formatCoordinates(pin.coordinates.lat, pin.coordinates.lng)
+    }
+    return 'Unnamed pin'
+  }
+</script>
+
+<div
+  bind:this={slotEl}
+  class="map-card-slot"
+  style:--map-height={`${shownHeight}px`}
+  style:min-block-size={expanded && slotMinHeight ? `${slotMinHeight}px` : undefined}
+>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <article
+    bind:this={cardEl}
+    class="map-card"
+    class:expanded
+    class:read-only={!isWritable}
+    class:map-card-offline={!isOnline}
+    data-map={sectionId}
+    data-map-entered={entered || expanded ? '' : undefined}
+    aria-label="Map"
+    use:wheelAction
+    onkeydown={handleCardKeydown}
+    onpointerdowncapture={handleCardPointerDownCapture}
+    onpointerup={handleCardPointerUp}
+    onfocusout={handleCardFocusOut}
+  >
+    {#if canRenderInteractiveMap}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        bind:this={viewportEl}
+        class="map-card-viewport"
+        data-tool={tool}
+        onpointermove={handleViewportPointerMove}
+      >
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          bind:this={surfaceEl}
+          class="map-surface"
+          tabindex="0"
+          role="application"
+          aria-label="Map"
+          aria-roledescription="map"
+          aria-describedby={`${uid}-key-hint`}
+          onkeydown={handleSurfaceKeydown}
+        >
+          <div bind:this={mapContainer} class="map-card-canvas"></div>
+        </div>
+
+        <MapLinkLayer
+          {links}
+          {pinPoints}
+          {selectedIds}
+          canWrite={isWritable}
+          pendingLink={pendingLinkPreview}
+          onSelectLink={handleSelectLink}
+          onContextMenuLink={openContextMenuAt}
+        />
+
+        {#if pins.length === 0}
+          <p class="map-hint">
+            {isWritable
+              ? 'Pick the Pin tool (P) and click the map to place a pin.'
+              : 'This map has no pins.'}
+          </p>
+        {/if}
+
+        <MapToolbar
+          canWrite={isWritable}
+          {tool}
+          onChooseTool={chooseTool}
+          onAddFromPage={addFromPage}
+        />
+
+        {#if expanded && people.length > 0}
+          <div class="map-presence">
+            <PresenceAvatars users={people} {onopenuser} />
+          </div>
+        {/if}
+
+        <button
+          bind:this={expandButtonEl}
+          type="button"
+          class="map-card-expand"
+          aria-label={expanded ? 'Exit full screen' : 'Expand map to full screen'}
+          title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
+          aria-pressed={expanded}
+          onclick={() => void toggleExpanded()}
+        >
+          <Icon name={expanded ? 'collapse' : 'expand'} />
+        </button>
+
+        <MapPropertyPopover
+          bind:this={popoverRef}
+          canWrite={isWritable}
+          {tool}
+          selected={selectedObjects}
+          allPins={pins}
+          {contextMenu}
+          {propertiesOpen}
+          {nextPanelCollapsed}
+          style={activeStyle}
+          {linkLabel}
+          onCloseContextMenu={closeContextMenu}
+          onOpenProperties={() => {
+            propertiesOpen = true
+            void tick().then(() => popoverRef?.focusPanel())
+          }}
+          onCloseProperties={() => {
+            propertiesOpen = false
+            surfaceEl?.focus({ preventScroll: true })
+          }}
+          onReopenNextPanel={() => {
+            nextPanelCollapsed = false
+          }}
+          onCollapseNextPanel={() => {
+            nextPanelCollapsed = true
+          }}
+          onApplyStyle={applyStylePatch}
+          onChange={handleMapChange}
+          onStartLinkFromPin={(pinId) => {
+            startLinkFromPin(pinId)
+            surfaceEl?.focus({ preventScroll: true })
+          }}
+          onDuplicateSelected={handleDuplicateSelected}
+          onRemoveSelected={handleRemoveSelected}
+          onCopyCoordinates={(pin) => void copyPinCoordinates(pin)}
+          onOpenLinkedSource={openDocumentReference
+            ? handleLinkedSourceOpen
+            : undefined}
+          onLinkProperty={onlink
+            ? (objectId, property, anchor) => onlink(objectId, property, anchor)
+            : undefined}
+          onUnlinkProperty={onunlink}
+          {linkAnchor}
+        />
+
+        {#if unplacedPins.length > 0}
+          <div class="map-unplaced-wrap">
+            <button
+              type="button"
+              class="map-unplaced-pill"
+              aria-expanded={unplacedMenuOpen}
+              onclick={() => {
+                entered = true
+                unplacedMenuOpen = !unplacedMenuOpen
+              }}
+            >
+              <Icon name="alert-circle" size={13} />
+              <span>
+                {unplacedPins.length === 1
+                  ? '1 unplaced linked pin'
+                  : `${unplacedPins.length} unplaced linked pins`}
+              </span>
+            </button>
+            {#if unplacedMenuOpen}
+              <div class="map-unplaced-popover" role="group" aria-label="Unplaced linked pins">
+                {#each unplacedPins as pin (pin.id)}
+                  <button
+                    type="button"
+                    class="map-unplaced-item"
+                    onclick={() => {
+                      selectedIds = [pin.id]
+                      propertiesOpen = true
+                      unplacedMenuOpen = false
+                    }}
+                  >
+                    <span
+                      class="map-unplaced-dot"
+                      style:background={mapColorCss(pin.color)}
+                    ></span>
+                    <span class="map-unplaced-name">
+                      {pin.name ||
+                        (pin.links.coordinates
+                          ? linkLabel(pin.links.coordinates)
+                          : 'Unnamed pin')}
+                    </span>
+                    <span class="map-unplaced-state">{pin.coordinatesStatus}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <div class="map-card-bottom-controls">
+          {#if isWritable && onundo && onredo}
+            <HistoryControls
+              class="map-card-history"
+              {canUndo}
+              {canRedo}
+              {onundo}
+              {onredo}
+              onclick={handleZoomControlClick}
+            />
+          {/if}
+          <button
+            type="button"
+            class="map-card-recenter-btn"
+            aria-label="Fit all pins"
+            title="Fit all pins"
+            onclick={handleFitClick}
+          >
+            <Icon name="locate" size={15} />
+          </button>
+          <ZoomControl
+            class="map-card-zoom"
+            zoom={zoomScale}
+            {canZoomOut}
+            {canZoomIn}
+            zoomOutTitle="Zoom out"
+            resetTitle="Reset zoom (100%)"
+            zoomInTitle="Zoom in"
+            onzoomstep={stepMapZoom}
+            onresetzoom={resetMapZoom}
+            onclick={handleZoomControlClick}
+          />
+        </div>
+      </div>
+    {:else}
+      <!-- FR-MAP-011: top-bar-free offline or WebGL-unavailable fallback. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div
+        bind:this={surfaceEl}
+        class="map-surface map-card-offline-body"
+        tabindex="0"
+        role="region"
+        aria-label="Map offline view"
+        onkeydown={handleSurfaceKeydown}
+      >
+        <div class="map-offline-banner-row">
+          <p class="map-card-offline-banner" role="status">
+            <Icon name={!isOnline ? 'cloud-off' : 'alert-circle'} size={15} />
+            <span>
+              {!isOnline
+                ? 'Map tiles require an internet connection.'
+                : 'Interactive map requires WebGL.'}
+            </span>
+          </p>
+          {#if isWritable}
+            <div class="map-offline-toolbar">
+              <button
+                type="button"
+                class="secondary small"
+                onclick={() => {
+                  offlineAdding = !offlineAdding
+                  offlineAddError = ''
+                }}
+              >
+                <Icon name="map-pin" size={13} />
+                <span>Add pin</span>
+              </button>
+              {#if onlink}
+                <button
+                  type="button"
+                  class="secondary small"
+                  data-map-add-page
+                  onclick={addFromPage}
+                >
+                  <Icon name="page" size={13} />
+                  <span>Add pin from page</span>
+                </button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+
+        {#if isWritable && offlineAdding}
+          <form class="map-offline-add-form" onsubmit={submitOfflinePin}>
+            <input
+              type="text"
+              bind:value={offlineNameDraft}
+              placeholder="Pin name (optional)"
+              aria-label="Pin name"
+            />
+            <input
+              type="text"
+              bind:value={offlineCoordsDraft}
+              placeholder="52.3702, 4.8952 or map URL"
+              aria-label="Location"
+              aria-invalid={offlineAddError ? 'true' : 'false'}
+              aria-describedby={offlineAddError ? `${uid}-offline-add-error` : undefined}
+              required
+            />
+            <button type="submit" class="small">Save</button>
+            <button
+              type="button"
+              class="secondary small"
+              onclick={() => {
+                offlineAdding = false
+                offlineAddError = ''
+              }}
+            >
+              Cancel
+            </button>
+            {#if offlineAddError}
+              <p
+                id={`${uid}-offline-add-error`}
+                class="map-card-field-error"
+                role="alert"
+              >
+                {offlineAddError}
+              </p>
+            {/if}
+          </form>
+        {/if}
+
+        {#if isWritable && linkStartPinId}
+          <div class="map-offline-linking-banner" role="status">
+            <span>
+              Linking from <strong>{pinNameById(linkStartPinId)}</strong> — choose another pin to connect.
+            </span>
+            <button
+              type="button"
+              class="secondary small"
+              onclick={() => {
+                linkStartPinId = null
+                tool = 'select'
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        {/if}
+
+        {#if pins.length === 0}
+          <p class="muted small map-offline-empty">This map has no pins.</p>
+        {:else}
+          <ul class="map-offline-list" aria-label="Map pins">
+            {#each pins as pin (pin.id)}
+              {@const isSelected = selectedIds.includes(pin.id)}
+              <li
+                class="map-offline-pin"
+                class:selected={isSelected}
+                class:link-source={linkStartPinId === pin.id}
+              >
+                <button
+                  type="button"
+                  class="map-offline-pin-main"
+                  onclick={(event) => handlePinClick(pin, event.shiftKey)}
+                >
+                  <span
+                    class="map-reader-badge"
+                    style:--map-pin-bg={mapColorCss(pin.color)}
+                  >
+                    {#if builtinMapPinIconName(pin.icon)}
+                      <Icon
+                        name={builtinMapPinIconName(pin.icon) ?? 'pin-dot'}
+                        size={13}
+                      />
+                    {:else}
+                      <span>{pin.icon}</span>
+                    {/if}
+                  </span>
+                  <span class="map-offline-pin-text">
+                    <span class="map-offline-pin-name">
+                      {pin.name || 'Unnamed pin'}
+                    </span>
+                    <span class="map-offline-pin-coords">
+                      {#if pin.links.coordinates}
+                        {pin.coordinatesStatus === 'redacted'
+                          ? 'Redacted'
+                          : pin.coordinatesStatus === 'offline'
+                            ? 'Not available offline'
+                            : linkLabel(pin.links.coordinates)}
+                      {:else if pin.coordinates}
+                        {formatCoordinates(
+                          pin.coordinates.lat,
+                          pin.coordinates.lng,
+                        )}
+                      {:else}
+                        Invalid location
+                      {/if}
+                    </span>
+                  </span>
+                </button>
+                <div class="map-offline-pin-actions">
+                  {#if pin.coordinates}
+                    <button
+                      type="button"
+                      class="icon-button borderless map-mini-icon-btn"
+                      aria-label="Copy coordinates"
+                      title="Copy coordinates"
+                      onclick={() => void copyPinCoordinates(pin)}
+                    >
+                      <Icon name="copy" size={14} />
+                    </button>
+                    <a
+                      href={osmExternalUrl(
+                        pin.coordinates.lat,
+                        pin.coordinates.lng,
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      referrerpolicy="no-referrer"
+                      class="icon-button borderless map-mini-icon-btn map-card-external-link"
+                      aria-label="Open in OpenStreetMap"
+                      title="Open in OpenStreetMap"
+                    >
+                      <Icon name="external-link" size={14} />
+                    </a>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
+
+          {#if links.length > 0}
+            <ul class="map-offline-links" aria-label="Pin links">
+              {#each links as link (link.id)}
+                <li
+                  class="map-offline-link-item"
+                  class:selected={selectedIds.includes(link.id)}
+                >
+                  <button
+                    type="button"
+                    class="map-offline-link-btn"
+                    aria-pressed={selectedIds.includes(link.id)}
+                    onclick={(event) => handleSelectLink(link.id, event.shiftKey)}
+                  >
+                    <span
+                      class="map-unplaced-dot"
+                      style:background={mapColorCss(link.color)}
+                    ></span>
+                    <span>
+                      {pinNameById(link.start)}
+                      {link.arrow === 'both'
+                        ? ' ↔ '
+                        : link.arrow === 'end'
+                          ? ' → '
+                          : ' — '}
+                      {pinNameById(link.end)}
+                      {link.name ? ` (${link.name})` : ''}
+                    </span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
+
+        <MapPropertyPopover
+          bind:this={popoverRef}
+          canWrite={isWritable}
+          {tool}
+          selected={selectedObjects}
+          allPins={pins}
+          contextMenu={null}
+          {propertiesOpen}
+          nextPanelCollapsed={true}
+          style={activeStyle}
+          {linkLabel}
+          onCloseContextMenu={closeContextMenu}
+          onOpenProperties={() => {
+            propertiesOpen = true
+          }}
+          onCloseProperties={() => {
+            propertiesOpen = false
+            surfaceEl?.focus({ preventScroll: true })
+          }}
+          onReopenNextPanel={() => {}}
+          onCollapseNextPanel={() => {}}
+          onApplyStyle={applyStylePatch}
+          onChange={handleMapChange}
+          onStartLinkFromPin={(pinId) => {
+            startLinkFromPin(pinId)
+            surfaceEl?.focus({ preventScroll: true })
+          }}
+          onDuplicateSelected={handleDuplicateSelected}
+          onRemoveSelected={handleRemoveSelected}
+          onCopyCoordinates={(pin) => void copyPinCoordinates(pin)}
+          onOpenLinkedSource={openDocumentReference
+            ? handleLinkedSourceOpen
+            : undefined}
+          onLinkProperty={onlink
+            ? (objectId, property, anchor) => onlink(objectId, property, anchor)
+            : undefined}
+          onUnlinkProperty={onunlink}
+          {linkAnchor}
+        />
+      </div>
+    {/if}
+
+    {#if isWritable && !expanded}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="map-height-handle"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize map height"
+        title="Drag to resize map height"
+        onpointerdown={startHeightDrag}
+        onpointermove={moveHeightDrag}
+        onpointerup={endHeightDrag}
+        onpointercancel={endHeightDrag}
+      ></div>
+    {/if}
+
+    <p class="visually-hidden" role="status">{statusAnnouncement}</p>
+    <span id={`${uid}-key-hint`} class="visually-hidden">
+      {entered || expanded
+        ? 'Inside map; use arrow keys to pan, P to place a pin, L to link pins, or Escape to exit.'
+        : 'Press Enter to enter the map; use arrow keys to move between blocks.'}
+    </span>
+    {@render linkForm?.()}
+  </article>
+</div>

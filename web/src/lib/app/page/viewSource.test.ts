@@ -383,7 +383,7 @@ describe('view source picker', () => {
     fake.sources[SOURCE] = ready([
       { id: table, type: 'table' },
       { id: poll, type: 'poll', poll: { question: 'Q?' } },
-      { id: map, type: 'map', map: { lat: 52.37, lng: 4.89 } },
+      { id: map, type: 'map' },
       {
         id: file,
         type: 'file',

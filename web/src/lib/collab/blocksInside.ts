@@ -47,6 +47,7 @@ const TYPE_RECORD_NAMES: Readonly<Record<string, ReadonlySet<string>>> = {
   column: new Set(),
   row: new Set(),
   canvas_object: new Set(),
+  map_object: new Set(),
   poll_option: new Set(),
   comment: new Set(),
 }
@@ -137,13 +138,14 @@ function wholeBlock(
   if (
     type === 'row' ||
     type === 'canvas_object' ||
+    type === 'map_object' ||
     type === 'poll_option' ||
     type === 'comment'
   ) {
     for (const key of Object.keys(whole)) {
       if (key !== 'id' && key !== 'type') delete whole[key]
     }
-  } else if (type === 'canvas') {
+  } else if (type === 'canvas' || type === 'map') {
     delete whole[CANVAS_HEIGHT_FIELD]
   } else if (type === 'checklist' || type === 'table') {
     for (const key of CANVAS_OBJECT_FIELDS) delete whole[key]

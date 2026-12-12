@@ -2,7 +2,6 @@ import type { BlockType } from '@/lib/models/page/blockType'
 import type { CommentsBlockConfig } from '@/lib/models/page/comments'
 import type { EmbedBlockConfig } from '@/lib/models/page/embed'
 import type { FileBlockConfig } from '@/lib/models/page/file'
-import type { MapBlockConfig } from '@/lib/models/page/map'
 import type { MathBlockConfig } from '@/lib/models/page/math'
 import type { PollBlockConfig } from '@/lib/models/page/poll'
 import type { JSONContent } from '@tiptap/core'
@@ -335,12 +334,11 @@ export interface PageSectionEntry {
   value?: string
   checklist?: ChecklistBlockConfig
   view?: ViewBlockConfig
-  /** FR-CANVAS-235 (DR-0060 stage 4): persisted canvas height in CSS pixels (stored in `map:fields`). */
+  /** FR-CANVAS-235, FR-MAP-026: persisted canvas or map height in CSS pixels (stored in `map:fields`). */
   height?: number
   image?: ImageBlockConfig
   link?: LinkBlockConfig
   poll?: PollBlockConfig
-  map?: MapBlockConfig
   file?: FileBlockConfig
   math?: MathBlockConfig
   embed?: EmbedBlockConfig

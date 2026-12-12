@@ -3,10 +3,10 @@ import { newSectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
- * Requirements (DR-0099, FR-MAP-006, FR-MATH-006, FR-EMBED-005): single-record
- * rich blocks (`map`, `math`, `embed`) persist normalized configs as one
- * undoable step through the page editor when mounted or via page history
- * otherwise, and reject read-only or invalid writes.
+ * Requirements (DR-0099, FR-MATH-006, FR-EMBED-005): single-record rich blocks
+ * (`math`, `embed`) persist normalized configs as one undoable step through
+ * the page editor when mounted or via page history otherwise, and reject
+ * read-only or invalid writes.
  */
 
 const fake = vi.hoisted(() => ({
@@ -45,8 +45,7 @@ vi.mock('./pageSections.svelte', () => ({
   },
 }))
 
-const { setEmbedBlockConfig, setMapBlockConfig, setMathBlockConfig } =
-  await import('./richBlocks')
+const { setEmbedBlockConfig, setMathBlockConfig } = await import('./richBlocks')
 
 describe('richBlocks', () => {
   beforeEach(() => {
@@ -57,15 +56,14 @@ describe('richBlocks', () => {
     fake.touched = 0
   })
 
-  // FR-MAP-006, FR-MAP-007
-  it('writes normalized map config through the editor or undoable page history', async () => {
+  // FR-MATH-006
+  it('writes normalized math config with undo/redo', async () => {
     const id = newSectionId()
-    fake.sections = [{ id, type: 'map', map: { lat: 52.37, lng: 4.89, zoom: 13 } }]
-
+    fake.sections = [{ id, type: 'math', math: { latex: '' } }]
     const written: PageSectionEntry[] = []
-    const ok = await setMapBlockConfig(
+    const okEditor = await setMathBlockConfig(
       id,
-      { lat: 48.8566, lng: 2.3522, zoom: 99, label: '  Paris  ' },
+      { latex: 'a^2 + b^2 = c^2' },
       () => ({
         writePageBlock: (_id, block) => {
           written.push(block)
@@ -73,56 +71,28 @@ describe('richBlocks', () => {
         },
       }),
     )
-    expect(ok).toBe(true)
+    expect(okEditor).toBe(true)
     expect(written).toEqual([
-      {
-        id,
-        type: 'map',
-        map: { lat: 48.8566, lng: 2.3522, zoom: 19, label: 'Paris' },
-      },
+      { id, type: 'math', math: { latex: 'a^2 + b^2 = c^2' } },
     ])
     expect(fake.touched).toBe(1)
 
-    // Without an editor, writes via savePageSection and records undo/redo.
-    const fallback = await setMapBlockConfig(
-      id,
-      { lat: 35.6762, lng: 139.6503, zoom: 11 },
-      () => null,
-    )
-    expect(fallback).toBe(true)
-    expect(fake.history).toHaveLength(1)
-    await fake.history[0]?.undo()
-    expect(fake.sections[0]?.map).toEqual({ lat: 52.37, lng: 4.89, zoom: 13 })
-    await fake.history[0]?.redo()
-    expect(fake.sections[0]?.map).toEqual({
-      lat: 35.6762,
-      lng: 139.6503,
-      zoom: 11,
-    })
-
-    // No-op when unchanged and rejected when read-only.
-    expect(
-      await setMapBlockConfig(
-        id,
-        { lat: 35.6762, lng: 139.6503, zoom: 11 },
-        () => null,
-      ),
-    ).toBe(false)
-    fake.canWrite = false
-    expect(
-      await setMapBlockConfig(id, { lat: 1, lng: 2 }, () => null),
-    ).toBe(false)
-  })
-
-  // FR-MATH-006
-  it('writes normalized math config with undo/redo', async () => {
-    const id = newSectionId()
-    fake.sections = [{ id, type: 'math', math: { latex: '' } }]
     const ok = await setMathBlockConfig(id, { latex: 'E = mc^2' }, () => null)
     expect(ok).toBe(true)
     expect(fake.sections[0]?.math).toEqual({ latex: 'E = mc^2' })
     await fake.history[0]?.undo()
     expect(fake.sections[0]?.math).toEqual({ latex: '' })
+    await fake.history[0]?.redo()
+    expect(fake.sections[0]?.math).toEqual({ latex: 'E = mc^2' })
+
+    // No-op when unchanged and rejected when read-only.
+    expect(
+      await setMathBlockConfig(id, { latex: 'E = mc^2' }, () => null),
+    ).toBe(false)
+    fake.canWrite = false
+    expect(
+      await setMathBlockConfig(id, { latex: 'x' }, () => null),
+    ).toBe(false)
   })
 
   // FR-EMBED-005

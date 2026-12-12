@@ -63,6 +63,7 @@ function allFieldsInMap(type: string): boolean {
   return (
     type === 'row' ||
     type === 'canvas_object' ||
+    type === 'map_object' ||
     type === 'poll_option' ||
     type === 'comment'
   )
@@ -92,7 +93,7 @@ function extractRoutedFields(
     fields.push([name, record[name]])
     delete record[name]
   }
-  if (type === 'canvas' && CANVAS_HEIGHT_FIELD in record) {
+  if ((type === 'canvas' || type === 'map') && CANVAS_HEIGHT_FIELD in record) {
     fields.push([CANVAS_HEIGHT_FIELD, record[CANVAS_HEIGHT_FIELD]])
     delete record[CANVAS_HEIGHT_FIELD]
   } else if (type === 'checklist' || type === 'table') {
@@ -207,7 +208,11 @@ export function observePageBlocks(
     for (const key of event.keysChanged) {
       if (!key.endsWith(heightSuffix)) continue
       const id = key.slice(0, key.length - heightSuffix.length)
-      if (blocks.get(id)?.type === 'canvas' && !parents.has(id)) {
+      const blockType = blocks.get(id)?.type
+      if (
+        (blockType === 'canvas' || blockType === 'map') &&
+        !parents.has(id)
+      ) {
         pending = transaction
         listener()
         return
@@ -330,9 +335,9 @@ export function shownPageBlocks(source: Y.Doc | PageBlockRoots): PageBlock[] {
   const roots = rootsOf(source)
   return shownEntries(roots).map(({ block }) => {
     const copy = structuredClone(block)
-    if (copy.type === 'canvas') {
-      // FR-COLLAB-085: read `height` only from `map:fields`, ignoring any copy
-      // in `map:blocks`.
+    if (copy.type === 'canvas' || copy.type === 'map') {
+      // FR-COLLAB-085, FR-COLLAB-091: read `height` only from `map:fields`,
+      // ignoring any copy in `map:blocks`.
       delete copy[CANVAS_HEIGHT_FIELD]
       const key = `${copy.id}${FIELD_KEY_SEPARATOR}${CANVAS_HEIGHT_FIELD}`
       const height = roots.fields.get(key)
@@ -455,7 +460,12 @@ function dropRetypedFields(
     const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
     if (roots.fields.has(key)) roots.fields.delete(key)
   }
-  if (old === 'canvas' && !keep.has(CANVAS_HEIGHT_FIELD)) {
+  if (
+    (old === 'canvas' || old === 'map') &&
+    nextType !== 'canvas' &&
+    nextType !== 'map' &&
+    !keep.has(CANVAS_HEIGHT_FIELD)
+  ) {
     const key = `${id}${FIELD_KEY_SEPARATOR}${CANVAS_HEIGHT_FIELD}`
     if (roots.fields.has(key)) roots.fields.delete(key)
   } else if (

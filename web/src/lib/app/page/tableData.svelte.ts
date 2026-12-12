@@ -14,6 +14,7 @@ import {
 } from '@/lib/app/core/access.svelte'
 import { blockTableConfig } from './blockTables.svelte'
 import { canvasDocumentIds } from '@/lib/app/canvas/canvas.svelte'
+import { mapDocumentIds } from '@/lib/app/map/map.svelte'
 import { documentsState } from '@/lib/app/core/documents.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from '@/lib/app/core/routing.svelte'
@@ -295,11 +296,10 @@ function syncDocumentSubscriptions(ids: readonly DocumentId[]): void {
 
 export function syncTableData() {
   const page = routingState.selectedId
-  // FR-CANVAS-235: only external documents referenced by linked canvas
-  // properties subscribe here. Canvas objects (`FR-CANVAS-234`) and table
-  // rows (`FR-TABLE-100`, `FR-TABLE-108`) live as page blocks and open zero
-  // per-object or per-row subscriptions.
-  const ids = canvasDocumentIds()
+  // FR-CANVAS-235, FR-MAP-031: only external documents referenced by linked
+  // canvas or map properties subscribe here. Canvas/map objects and table rows
+  // live as page blocks and open zero per-object or per-row subscriptions.
+  const ids = [...canvasDocumentIds(), ...mapDocumentIds()]
   accessState.accessRelations
   accessState.accessControl
   tableDataState.tableDocValues

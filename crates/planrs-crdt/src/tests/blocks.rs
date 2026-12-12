@@ -2418,3 +2418,253 @@ fn comment_replies_mentions_votes_and_utf8_emoji_reactions_merge_and_clean_up() 
     assert!(server.reconcile_commenters());
     assert!(server.commenters().is_empty());
 }
+
+// DR-0104, FR-COLLAB-091, FR-MAP-026:
+// A `map` block stores optional `height` solely in `map:fields` (omitting it
+// when unset and ignoring any `height` in `map:blocks`), preserves `height`
+// when retyped to `canvas`, and drops `height` when retyped to other types.
+#[test]
+fn map_block_height_lives_solely_in_fields_and_drops_on_retype() {
+    let (mut left, mut right) = synced_pair(&json!([{ "id": "m1", "type": "map" }]));
+
+    // Unset `height` is omitted (not synthesized as 0).
+    let initial = left.block("m1").unwrap().unwrap();
+    assert_eq!(initial, json!({ "id": "m1", "type": "map" }));
+    assert!(initial.get("height").is_none());
+
+    // Writing `height` routes solely to `map:fields` and keeps `map:blocks` free of it.
+    left.set_page_blocks(&json!([{ "id": "m1", "type": "map", "height": 420 }]))
+        .unwrap();
+    {
+        let txn = left.doc.transact();
+        assert_eq!(left.fields.len(&txn), 1);
+        assert_eq!(
+            left.fields.get(&txn, "m1|height"),
+            Some(yrs::Out::Any(any(&json!(420))))
+        );
+        assert_eq!(
+            left.page_blocks.get(&txn, "m1").unwrap(),
+            yrs::Out::Any(any(&json!({ "id": "m1", "type": "map" })))
+        );
+    }
+    assert_eq!(
+        left.block("m1").unwrap(),
+        Some(json!({ "id": "m1", "type": "map", "height": 420 }))
+    );
+
+    // Rogue `height` injected into `map:blocks` is ignored; `map:fields` wins.
+    let rogue_record = peer_writes(
+        &left,
+        PAGE_BLOCKS_ROOT,
+        &[(
+            "m1",
+            any(&json!({ "id": "m1", "type": "map", "height": 999 })),
+        )],
+    );
+    left.apply_update(&rogue_record).unwrap();
+    assert_eq!(left.block("m1").unwrap().unwrap()["height"], json!(420));
+
+    // Concurrent height update converges via `map:fields`.
+    right
+        .set_block_fields("m1", &json!({ "height": 520 }))
+        .unwrap();
+    sync(&mut left, &mut right);
+    assert_eq!(left.block("m1").unwrap(), right.block("m1").unwrap());
+
+    // `patch_block` retyping `map` <-> `canvas` preserves `height`.
+    let mut preserve = CrdtDocument::new();
+    preserve
+        .add_blocks(&[NewBlock {
+            block: json!({ "id": "m1", "type": "map", "height": 480 }),
+            parent: None,
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+    assert!(
+        preserve
+            .patch_block("m1", &json!({ "type": "canvas" }))
+            .unwrap()
+    );
+    assert_eq!(
+        preserve.block("m1").unwrap(),
+        Some(json!({ "id": "m1", "type": "canvas", "height": 480 }))
+    );
+    assert!(
+        preserve
+            .patch_block("m1", &json!({ "type": "map" }))
+            .unwrap()
+    );
+    assert_eq!(
+        preserve.block("m1").unwrap(),
+        Some(json!({ "id": "m1", "type": "map", "height": 480 }))
+    );
+
+    // `patch_block` retyping `map` -> `text` drops `height` from `map:fields`.
+    assert!(
+        preserve
+            .patch_block("m1", &json!({ "type": "text", "value": "Converted" }))
+            .unwrap()
+    );
+    {
+        let txn = preserve.doc.transact();
+        assert!(preserve.fields.get(&txn, "m1|height").is_none());
+    }
+}
+
+// DR-0104, FR-COLLAB-092, FR-MAP-033:
+// Child `map_object` blocks keep all non-identity fields solely in `map:fields`,
+// merge concurrent disjoint pin/field edits cleanly, drop all fields on retype
+// (including overlapping names like `label` when retyping to `entry`), and
+// cascade-delete with the parent `map` block.
+#[test]
+fn map_object_blocks_keep_all_fields_in_map_fields_merge_concurrently_and_cascade_delete() {
+    let (mut left, mut right) = synced_pair(&json!([{ "id": "m1", "type": "map", "height": 420 }]));
+
+    // Left adds pin `p1`; right concurrently adds pin `p2`.
+    left.add_blocks(&[NewBlock {
+        block: json!({
+            "id": "p1",
+            "type": "map_object",
+            "kind": "pin",
+            "coordinates": { "lat": 52.3702, "lng": 4.8952 },
+            "name": "Amsterdam",
+            "icon": "star",
+            "color": "red",
+        }),
+        parent: Some("m1".into()),
+        before: None,
+        label: None,
+    }])
+    .unwrap();
+    right
+        .add_blocks(&[NewBlock {
+            block: json!({
+                "id": "p2",
+                "type": "map_object",
+                "kind": "pin",
+                "coordinates": { "lat": 51.9244, "lng": 4.4777 },
+                "name": "Rotterdam",
+                "label": "Port",
+                "icon": "pin",
+                "color": "blue",
+            }),
+            parent: Some("m1".into()),
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+    sync(&mut left, &mut right);
+
+    assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+    // FR-COLLAB-092: `map_object` records keep only `{ id, type }`.
+    {
+        let txn = left.doc.transact();
+        assert_eq!(
+            left.page_blocks.get(&txn, "p1").unwrap(),
+            yrs::Out::Any(any(&json!({ "id": "p1", "type": "map_object" })))
+        );
+    }
+
+    // Concurrent edits to disjoint fields of `p1` (name vs color+icon) merge cleanly,
+    // while right also adds a pin-to-pin link `l1`.
+    left.set_block_fields("p1", &json!({ "name": "Amsterdam Centraal" }))
+        .unwrap();
+    right
+        .set_block_fields("p1", &json!({ "color": "teal", "icon": "☕" }))
+        .unwrap();
+    right
+        .add_blocks(&[NewBlock {
+            block: json!({
+                "id": "l1",
+                "type": "map_object",
+                "kind": "link",
+                "start": "p1",
+                "end": "p2",
+                "name": "Intercity",
+                "color": "blue",
+                "stroke_style": "dashed",
+                "arrow": "end",
+            }),
+            parent: Some("m1".into()),
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+    sync(&mut left, &mut right);
+
+    let p1 = left.block("p1").unwrap().unwrap();
+    assert_eq!(p1["name"], json!("Amsterdam Centraal"));
+    assert_eq!(p1["color"], json!("teal"));
+    assert_eq!(p1["icon"], json!("☕"));
+    assert_eq!(left.blocks_inside("m1").unwrap().len(), 3);
+
+    // Extra keys placed directly in a `map_object` record are ignored on read.
+    let rogue = peer_writes(
+        &left,
+        PAGE_BLOCKS_ROOT,
+        &[(
+            "p1",
+            any(&json!({ "id": "p1", "type": "map_object", "stray": "ignored", "name": "Rogue" })),
+        )],
+    );
+    left.merge_trusted_update(&rogue).unwrap();
+    let p1_after_rogue = left.block("p1").unwrap().unwrap();
+    assert_eq!(p1_after_rogue["name"], json!("Amsterdam Centraal"));
+    assert!(p1_after_rogue.get("stray").is_none());
+
+    // Retyping `map_object` (carrying `label`) -> `entry` via `patch_block` drops
+    // every previous `map_object` field including `p2|label` from `map:fields`.
+    assert!(
+        left.patch_block("p2", &json!({ "type": "entry", "done": false }))
+            .unwrap()
+    );
+    {
+        let txn = left.doc.transact();
+        assert!(left.fields.get(&txn, "p2|kind").is_none());
+        assert!(left.fields.get(&txn, "p2|coordinates").is_none());
+        assert!(left.fields.get(&txn, "p2|name").is_none());
+        assert!(left.fields.get(&txn, "p2|label").is_none());
+    }
+
+    // Cascade removing the parent `map` deletes every child `map_object` and all `map:fields` entries.
+    assert_eq!(left.remove_block_trees(&["m1".into()]).unwrap(), 4);
+    assert!(left.blocks_inside("m1").unwrap().is_empty());
+    let txn = left.doc.transact();
+    assert_eq!(left.fields.len(&txn), 0);
+}
+
+#[cfg(feature = "server")]
+#[test]
+fn server_apply_delta_accepts_map_objects_and_rejects_oversized_fields() {
+    let mut base = CrdtDocument::new();
+    base.set_page_blocks(&json!([{ "id": "m1", "type": "map", "height": 420 }]))
+        .unwrap();
+    let base_state = base.encode_state();
+    let mut client = CrdtDocument::restore(&base_state, &[]).unwrap();
+    let mut server = CrdtDocument::restore(&base_state, &[]).unwrap();
+    client.enable_update_recording();
+
+    client
+        .add_blocks(&[NewBlock {
+            block: json!({
+                "id": "p1",
+                "type": "map_object",
+                "kind": "pin",
+                "coordinates": { "lat": 52.3702, "lng": 4.8952 },
+                "name": "Amsterdam",
+            }),
+            parent: Some("m1".into()),
+            before: None,
+            label: None,
+        }])
+        .unwrap();
+    let valid_update = client.take_recorded_update().unwrap();
+    assert!(apply_delta(&mut server, &valid_update).unwrap().is_some());
+    assert_eq!(server.blocks_inside("m1").unwrap().len(), 1);
+
+    // An oversized `map_object` field exceeding `MAX_FIELD_BYTES` is rejected by the server.
+    let huge_name = "x".repeat(MAX_FIELD_BYTES + 64);
+    let oversized = peer_writes(&server, FIELDS_ROOT, &[("p1|name", any(&json!(huge_name)))]);
+    assert!(apply_delta(&mut server, &oversized).is_err());
+}

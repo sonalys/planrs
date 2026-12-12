@@ -6,7 +6,6 @@ import {
   parseEmbedConfig,
 } from '@/lib/models/page/embed'
 import type { ImageBlockEditorSource } from '@/lib/models/page/image'
-import { type MapBlockConfig, parseMapConfig } from '@/lib/models/page/map'
 import { type MathBlockConfig, parseMathConfig } from '@/lib/models/page/math'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
@@ -14,13 +13,13 @@ import { pushPageHistory } from './pageHistory'
 import { findPageSection, savePageSection } from './pageSections.svelte'
 
 /**
- * Undoable CRDT writes for single-record rich opaque page blocks (`map`,
- * `math`, `embed`; DR-0099), mirroring `imageBlocks.ts`.
+ * Undoable CRDT writes for single-record rich opaque page blocks (`math`,
+ * `embed`; DR-0099), mirroring `imageBlocks.ts`.
  */
 
 async function writeRichBlock<T>(
   id: SectionId,
-  type: 'map' | 'math' | 'embed',
+  type: 'math' | 'embed',
   previous: T | undefined,
   next: T,
   build: (config: T | undefined) => PageSectionEntry,
@@ -45,31 +44,6 @@ async function writeRichBlock<T>(
   })
   touchSelectedDocument()
   return true
-}
-
-/**
- * FR-MAP-006, FR-MAP-007, FR-MAP-008: persist a normalized `MapBlockConfig` on
- * map block `id` as one undoable step.
- */
-export async function setMapBlockConfig(
-  id: SectionId,
-  next: MapBlockConfig,
-  editor: ImageBlockEditorSource,
-): Promise<boolean> {
-  if (!requirePageWrite()) return false
-  const block = findPageSection(id)
-  if (block?.type !== 'map') return false
-  const normalized = parseMapConfig(next)
-  if (!normalized) return false
-  if (sameValue(block.map, normalized)) return false
-  return writeRichBlock(
-    id,
-    'map',
-    block.map,
-    normalized,
-    (map) => (map ? { id, type: 'map', map } : { id, type: 'map' }),
-    editor,
-  )
 }
 
 /**

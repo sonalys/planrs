@@ -2,7 +2,6 @@
   import type { ComponentProps, Snippet } from 'svelte'
   import CommentsBlock from '@/lib/components/blocks/CommentsBlock.svelte'
   import EmbedBlock from '@/lib/components/blocks/EmbedBlock.svelte'
-  import MapBlock from '@/lib/components/blocks/MapBlock.svelte'
   import MathBlock from '@/lib/components/blocks/MathBlock.svelte'
   import PollBlock from '@/lib/components/blocks/PollBlock.svelte'
   import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
@@ -49,7 +48,6 @@
     type LinkCardLayout,
     linkBlockAlign,
   } from '@/lib/models/page/link'
-  import type { MapBlockConfig } from '@/lib/models/page/map'
   import type { MathBlockConfig } from '@/lib/models/page/math'
   import type {
     PollBlockConfig,
@@ -100,6 +98,7 @@
     resolveView: (view: ViewBlockConfig) => ViewTarget
     viewCanvasBlock?: Snippet<[PageSectionEntry, PageSectionEntry]>
     canvasBlock?: Snippet<[PageSectionEntry]>
+    mapBlock?: Snippet<[PageSectionEntry]>
     checklistItemsFor: (sectionId: string) => ChecklistProps['items']
     checklistDraft: ChecklistProps['draft']
     checklistDraftIndent: (direction: -1 | 1) => void
@@ -247,11 +246,6 @@
       label: string,
     ) => unknown
     onRemovePollOption?: (sectionId: SectionId, optionId: SectionId) => unknown
-    onSetMapConfig?: (
-      sectionId: SectionId,
-      next: MapBlockConfig,
-      editor: ImageBlockEditorSource,
-    ) => unknown
     onSetMathConfig?: (
       sectionId: SectionId,
       next: MathBlockConfig,
@@ -344,6 +338,7 @@
     resolveView,
     viewCanvasBlock,
     canvasBlock,
+    mapBlock,
     checklistItemsFor,
     checklistDraft,
     checklistDraftIndent,
@@ -414,7 +409,6 @@
     onAddPollOption,
     onRenamePollOption,
     onRemovePollOption,
-    onSetMapConfig,
     onSetMathConfig,
     onSetEmbedConfig,
     commentsFor,
@@ -1112,7 +1106,7 @@
     {@render blockEndCaret(section.id)}
   </section>
 {:else if section.type === 'map'}
-  <!-- DR-0099, FR-MAP-001: interactive OpenStreetMap card opaque block. -->
+  <!-- DR-0104, FR-MAP-025: frameless canvas-like interactive map block. -->
   <section
     class="block map-section page-block"
     class:dragging={pageSectionDragKeys.includes(section.id)}
@@ -1138,18 +1132,7 @@
         inert={pageReorderMode}
         use:opaqueBlockSelection
       >
-        <MapBlock
-          map={section.map}
-          canWrite={pageCanWrite && !pageReorderMode}
-          {networkOnline}
-          {linkOptions}
-          {referenceValues}
-          {loadReferenceTarget}
-          {openDocumentReference}
-          onChange={onSetMapConfig
-            ? (next) => onSetMapConfig(section.id, next, linkBlockEditor)
-            : undefined}
-        />
+        {@render mapBlock?.(section)}
       </div>
       {#snippet failed()}
         {@render blockPlaceholder(section, 'failed')}

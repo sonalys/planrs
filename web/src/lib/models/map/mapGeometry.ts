@@ -1,71 +1,24 @@
-import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
+import {
+  DEFAULT_MAP_ZOOM,
+  EMPTY_MAP_VIEW,
+  FIT_MAX_MAP_ZOOM,
+  MAP_DEFAULT_HEIGHT,
+  MAP_MAX_HEIGHT,
+  MAP_MIN_HEIGHT,
+  MAP_ZOOM_SCALES,
+  MAX_MAP_LABEL_LENGTH,
+  MAX_MAP_ZOOM,
+  MIN_MAP_ZOOM,
+  type MapCoordinates,
+  type MapPinObject,
+  type ParsedLocation,
+} from './mapTypes'
 
 /**
- * Pure domain model, DR-0067 tolerant parser, location input parser, and
- * formatting helpers for Map card blocks (`map`, DR-0099).
+ * Coordinate validation, location/URL parsing, formatting, zoom percentage
+ * mapping, and content-driven viewport bounds calculation (`FR-MAP-008`,
+ * `FR-MAP-021`, `FR-MAP-032`).
  */
-
-export interface MapLocationReference {
-  $ref: DocumentId
-  property: string
-}
-
-export interface MapBlockConfig {
-  lat: number
-  lng: number
-  zoom?: number
-  label?: string
-  height?: number
-  ref?: MapLocationReference
-}
-
-export interface ParsedLocation {
-  lat: number
-  lng: number
-  zoom?: number
-}
-
-export const MIN_MAP_ZOOM = 1
-export const MAX_MAP_ZOOM = 19
-export const MIN_MAP_HEIGHT = 200
-export const MAX_MAP_HEIGHT = 640
-export const MAX_MAP_LABEL_LENGTH = 200
-
-export const DEFAULT_MAP_CONFIG: MapBlockConfig = {
-  lat: 52.3702,
-  lng: 4.8952,
-  zoom: 13,
-  height: 320,
-}
-
-/**
- * Monotonic display scale factors matching `CanvasBlock`'s `10%`–`400%` zoom
- * percentage UX (`FR-MAP-021`) for integer map zoom levels `1..19`, with
- * `DEFAULT_MAP_CONFIG.zoom` (`13`) anchored at `1.0` (`100%`).
- */
-export const MAP_ZOOM_SCALES: readonly number[] = [
-  0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.25, 1.5,
-  2, 2.5, 3, 4,
-]
-
-/**
- * Map a continuous or integer MapLibre zoom level (`1..19`) onto a canvas-style
- * scale factor (`0.1..4.0`, where `1` renders as `100%` in `ZoomControl`),
- * linearly interpolating fractional wheel/pinch zoom between adjacent stops
- * (`FR-MAP-021`).
- */
-export function mapZoomToScale(zoom: number): number {
-  const safeZoom = Number.isFinite(zoom)
-    ? Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, zoom))
-    : (DEFAULT_MAP_CONFIG.zoom ?? 13)
-  const offset = safeZoom - MIN_MAP_ZOOM
-  const lowerIndex = Math.floor(offset)
-  const upperIndex = Math.min(MAP_ZOOM_SCALES.length - 1, Math.ceil(offset))
-  const lower = MAP_ZOOM_SCALES[lowerIndex] ?? 1
-  const upper = MAP_ZOOM_SCALES[upperIndex] ?? lower
-  const fraction = offset - lowerIndex
-  return lower + (upper - lower) * fraction
-}
 
 const SIGNED_NUMBER = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)'
 const UNSIGNED_NUMBER = '(?:\\d+\\.?\\d*|\\.\\d+)'
@@ -87,20 +40,26 @@ const GOOGLE_AT_RE = new RegExp(
 )
 const GOOGLE_HOST_RE = /^(?:(?:www|maps)\.)?google\.[a-z]{2,}(?:\.[a-z]{2})?$/i
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function normalizeZero(value: number): number {
+export function normalizeZero(value: number): number {
   return value === 0 ? 0 : value
 }
 
-function isValidLat(lat: number): boolean {
+export function isValidLat(lat: number): boolean {
   return Number.isFinite(lat) && lat >= -90 && lat <= 90
 }
 
-function isValidLng(lng: number): boolean {
+export function isValidLng(lng: number): boolean {
   return Number.isFinite(lng) && lng >= -180 && lng <= 180
+}
+
+export function clampLat(lat: number): number {
+  return Math.min(90, Math.max(-90, lat))
+}
+
+export function wrapLng(lng: number): number {
+  if (lng >= -180 && lng <= 180) return lng
+  const wrapped = ((((lng + 180) % 360) + 360) % 360) - 180
+  return wrapped === -180 && lng > 0 ? 180 : wrapped
 }
 
 /** Round a coordinate to 6 decimal places (~0.11 m) and clear -0. */
@@ -114,12 +73,13 @@ export function clampMapZoom(zoom: number): number {
   return Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, Math.round(zoom)))
 }
 
-/** Clamp a finite number to a valid map viewport pixel height (200..640). */
+/** Clamp a finite number to a valid map block pixel height (160..1600). */
 export function clampMapHeight(height: number): number {
-  return Math.min(MAX_MAP_HEIGHT, Math.max(MIN_MAP_HEIGHT, Math.round(height)))
+  if (!Number.isFinite(height)) return MAP_DEFAULT_HEIGHT
+  return Math.min(MAP_MAX_HEIGHT, Math.max(MAP_MIN_HEIGHT, Math.round(height)))
 }
 
-/** Trim and bound an optional place label to at most 200 Unicode characters. */
+/** Trim and bound an optional pin/link name to at most 200 Unicode characters. */
 export function normalizeMapLabel(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const cleaned = value.replace(/\p{Cc}/gu, ' ').trim()
@@ -131,73 +91,23 @@ export function normalizeMapLabel(value: unknown): string | undefined {
   return bounded === '' ? undefined : bounded
 }
 
-const MAX_MAP_REF_PROPERTY_LENGTH = 256
-
-function parseMapLocationReference(
-  raw: unknown,
-): MapLocationReference | undefined {
-  if (!isRecord(raw)) return undefined
-  const id = tryDocumentId(raw.$ref)
-  if (!id || typeof raw.property !== 'string') return undefined
-  const property = raw.property.trim()
-  if (
-    property === '' ||
-    property.length > MAX_MAP_REF_PROPERTY_LENGTH ||
-    /\p{Cc}/u.test(property)
-  ) {
-    return undefined
-  }
-  return { $ref: id, property }
-}
-
 /**
- * DR-0067 tolerant map block config parser (`FR-MAP-003`, `FR-MAP-013`).
- *
- * Requires finite `lat` in `[-90, 90]` and finite `lng` in `[-180, 180]`, or a
- * valid `ref` (`{ $ref: DocumentId, property: string }`, falling back to
- * `DEFAULT_MAP_CONFIG` coordinates when `lat`/`lng` are absent). Clamps
- * optional finite `zoom` to an integer in `1..19`, trims and bounds optional
- * `label` to `<= 200` chars, and clamps optional finite `height` to `200..640`.
- * Never throws or mutates `raw`.
+ * Map a continuous or integer MapLibre zoom level (`1..19`) onto a canvas-style
+ * scale factor (`0.1..4.0`, where `1` renders as `100%` in `ZoomControl`),
+ * linearly interpolating fractional wheel/pinch zoom between adjacent stops
+ * (`FR-MAP-021`).
  */
-export function parseMapConfig(raw: unknown): MapBlockConfig | undefined {
-  if (!isRecord(raw)) return undefined
-  const ref = parseMapLocationReference(raw.ref)
-  const hasValidCoords =
-    typeof raw.lat === 'number' &&
-    isValidLat(raw.lat) &&
-    typeof raw.lng === 'number' &&
-    isValidLng(raw.lng)
-
-  if (!hasValidCoords && !ref) return undefined
-
-  const config: MapBlockConfig = {
-    lat: hasValidCoords
-      ? normalizeZero(raw.lat as number)
-      : DEFAULT_MAP_CONFIG.lat,
-    lng: hasValidCoords
-      ? normalizeZero(raw.lng as number)
-      : DEFAULT_MAP_CONFIG.lng,
-  }
-
-  if (typeof raw.zoom === 'number' && Number.isFinite(raw.zoom)) {
-    config.zoom = clampMapZoom(raw.zoom)
-  }
-
-  const label = normalizeMapLabel(raw.label)
-  if (label !== undefined) {
-    config.label = label
-  }
-
-  if (typeof raw.height === 'number' && Number.isFinite(raw.height)) {
-    config.height = clampMapHeight(raw.height)
-  }
-
-  if (ref) {
-    config.ref = ref
-  }
-
-  return config
+export function mapZoomToScale(zoom: number): number {
+  const safeZoom = Number.isFinite(zoom)
+    ? Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, zoom))
+    : DEFAULT_MAP_ZOOM
+  const offset = safeZoom - MIN_MAP_ZOOM
+  const lowerIndex = Math.floor(offset)
+  const upperIndex = Math.min(MAP_ZOOM_SCALES.length - 1, Math.ceil(offset))
+  const lower = MAP_ZOOM_SCALES[lowerIndex] ?? 1
+  const upper = MAP_ZOOM_SCALES[upperIndex] ?? lower
+  const fraction = offset - lowerIndex
+  return lower + (upper - lower) * fraction
 }
 
 function parseStrictNumber(raw: string | null | undefined): number | null {
@@ -233,9 +143,7 @@ function parseCoordinatePair(text: string): ParsedLocation | null {
   const trimmed = text.trim()
   const signed = SIGNED_PAIR_RE.exec(trimmed)
   if (signed) {
-    const lat = Number(signed[1])
-    const lng = Number(signed[2])
-    return buildLocation(lat, lng)
+    return buildLocation(Number(signed[1]), Number(signed[2]))
   }
 
   const cardinal = CARDINAL_PAIR_RE.exec(trimmed)
@@ -302,9 +210,7 @@ function parseMapUrl(url: URL): ParsedLocation | null {
     }
 
     if (hashMatch) {
-      const lat = Number(hashMatch[2])
-      const lng = Number(hashMatch[3])
-      return buildLocation(lat, lng, hashZoom)
+      return buildLocation(Number(hashMatch[2]), Number(hashMatch[3]), hashZoom)
     }
 
     return null
@@ -330,9 +236,11 @@ function parseMapUrl(url: URL): ParsedLocation | null {
     }
 
     if (atMatch) {
-      const lat = Number(atMatch[1])
-      const lng = Number(atMatch[2])
-      return buildLocation(lat, lng, atZoom ?? queryZoom)
+      return buildLocation(
+        Number(atMatch[1]),
+        Number(atMatch[2]),
+        atZoom ?? queryZoom,
+      )
     }
 
     return null
@@ -343,12 +251,6 @@ function parseMapUrl(url: URL): ParsedLocation | null {
 
 /**
  * Parse user-entered coordinates or map URLs (`FR-MAP-008`).
- *
- * Supports:
- * - `"lat, lng"` and `"lat lng"` (signed decimal or cardinal `N/S`/`E/W`)
- * - OpenStreetMap URLs (`#map=Z/LAT/LNG` and `?mlat=...&mlon=...`)
- * - Google Maps URLs (`@LAT,LNG,Zz` and `?q=LAT,LNG`)
- * - `geo:LAT,LNG` URIs (with optional altitude and `?z=Z`)
  */
 export function parseLocationInput(text: string): ParsedLocation | null {
   if (typeof text !== 'string') return null
@@ -372,11 +274,11 @@ export function parseLocationInput(text: string): ParsedLocation | null {
 
 /**
  * Format coordinates with hemisphere indicators to 4 decimal places
- * (e.g. `52.3702° N, 4.8952° E`, `FR-MAP-002`).
+ * (e.g. `52.3702° N, 4.8952° E`).
  */
 export function formatCoordinates(lat: number, lng: number): string {
-  const safeLat = isValidLat(lat) ? lat : DEFAULT_MAP_CONFIG.lat
-  const safeLng = isValidLng(lng) ? lng : DEFAULT_MAP_CONFIG.lng
+  const safeLat = isValidLat(lat) ? lat : 0
+  const safeLng = isValidLng(lng) ? lng : 0
   const roundedLat = Math.round(safeLat * 10_000) / 10_000
   const roundedLng = Math.round(safeLng * 10_000) / 10_000
   const latHemisphere = roundedLat < 0 ? 'S' : 'N'
@@ -388,33 +290,127 @@ export function formatCoordinates(lat: number, lng: number): string {
  * Format coordinates as a pasteable decimal pair (e.g. `52.3702, 4.8952`).
  */
 export function formatDecimalCoordinates(lat: number, lng: number): string {
-  const safeLat = isValidLat(lat)
-    ? roundCoordinate(lat)
-    : DEFAULT_MAP_CONFIG.lat
-  const safeLng = isValidLng(lng)
-    ? roundCoordinate(lng)
-    : DEFAULT_MAP_CONFIG.lng
+  const safeLat = isValidLat(lat) ? roundCoordinate(lat) : 0
+  const safeLng = isValidLng(lng) ? roundCoordinate(lng) : 0
   return `${safeLat}, ${safeLng}`
 }
 
-/**
- * Build an external OpenStreetMap URL with a pin marker and viewport zoom
- * (`FR-MAP-002`).
- */
+/** Build an external OpenStreetMap URL with a pin marker and viewport zoom. */
 export function osmExternalUrl(
   lat: number,
   lng: number,
   zoom?: number,
 ): string {
-  const safeLat = isValidLat(lat)
-    ? roundCoordinate(lat)
-    : DEFAULT_MAP_CONFIG.lat
-  const safeLng = isValidLng(lng)
-    ? roundCoordinate(lng)
-    : DEFAULT_MAP_CONFIG.lng
+  const safeLat = isValidLat(lat) ? roundCoordinate(lat) : 0
+  const safeLng = isValidLng(lng) ? roundCoordinate(lng) : 0
   const safeZoom =
     typeof zoom === 'number' && Number.isFinite(zoom)
       ? clampMapZoom(zoom)
-      : (DEFAULT_MAP_CONFIG.zoom ?? 13)
+      : DEFAULT_MAP_ZOOM
   return `https://www.openstreetmap.org/?mlat=${safeLat}&mlon=${safeLng}#map=${safeZoom}/${safeLat}/${safeLng}`
+}
+
+/** Content-driven viewport target containing all resolved child pins (`FR-MAP-032`). */
+export type MapViewportFit =
+  | { kind: 'empty'; center: [number, number]; zoom: number }
+  | { kind: 'single'; center: [number, number]; zoom: number }
+  | {
+      kind: 'bounds'
+      bounds: [[number, number], [number, number]]
+      maxZoom: number
+    }
+
+/**
+ * FR-MAP-032: compute the camera target that contains every resolved pin.
+ * - 0 resolved pins → world overview (`EMPTY_MAP_VIEW`).
+ * - 1 resolved pin (or multiple pins at the exact same location) → centered at
+ *   `DEFAULT_MAP_ZOOM` (`13` / `100%`).
+ * - 2+ spread pins → tight geographic bounding box `[[west, south], [east, north]]`
+ *   with `maxZoom: FIT_MAX_MAP_ZOOM` (`15`), choosing the shorter wrap span if
+ *   pins straddle the antimeridian.
+ */
+export function mapBoundsForPins(
+  pins: ReadonlyArray<Pick<MapPinObject, 'coordinates'>>,
+): MapViewportFit {
+  const resolved: MapCoordinates[] = []
+  for (const pin of pins) {
+    if (
+      pin.coordinates &&
+      isValidLat(pin.coordinates.lat) &&
+      isValidLng(pin.coordinates.lng)
+    ) {
+      resolved.push(pin.coordinates)
+    }
+  }
+  if (resolved.length === 0) {
+    return {
+      kind: 'empty',
+      center: [EMPTY_MAP_VIEW.lng, EMPTY_MAP_VIEW.lat],
+      zoom: EMPTY_MAP_VIEW.zoom,
+    }
+  }
+  let minLat = Infinity
+  let maxLat = -Infinity
+  let minLng = Infinity
+  let maxLng = -Infinity
+  for (const point of resolved) {
+    if (point.lat < minLat) minLat = point.lat
+    if (point.lat > maxLat) maxLat = point.lat
+    if (point.lng < minLng) minLng = point.lng
+    if (point.lng > maxLng) maxLng = point.lng
+  }
+  if (
+    resolved.length === 1 ||
+    (Math.abs(maxLat - minLat) < 1e-6 && Math.abs(maxLng - minLng) < 1e-6)
+  ) {
+    const first = resolved[0] as MapCoordinates
+    return {
+      kind: 'single',
+      center: [first.lng, first.lat],
+      zoom: DEFAULT_MAP_ZOOM,
+    }
+  }
+
+  // Choose the smaller longitudinal span when points cross ±180°.
+  let west = minLng
+  let east = maxLng
+  const normalSpan = maxLng - minLng
+  if (normalSpan > 180) {
+    const sortedLngs = resolved
+      .map((point) => point.lng)
+      .sort((a, b) => a - b)
+    let largestGap = -1
+    let gapStart = 0
+    for (let index = 0; index < sortedLngs.length - 1; index += 1) {
+      const gap = (sortedLngs[index + 1] ?? 0) - (sortedLngs[index] ?? 0)
+      if (gap > largestGap) {
+        largestGap = gap
+        gapStart = index
+      }
+    }
+    const wrappedSpan = 360 - largestGap
+    if (wrappedSpan < normalSpan && wrappedSpan > 1e-6) {
+      west = sortedLngs[gapStart + 1] ?? minLng
+      east = (sortedLngs[gapStart] ?? maxLng) + 360
+    }
+  }
+
+  return {
+    kind: 'bounds',
+    bounds: [
+      [west, minLat],
+      [east, maxLat],
+    ],
+    maxZoom: FIT_MAX_MAP_ZOOM,
+  }
+}
+
+/** Slight coordinate offset when duplicating a pin with unlinked coordinates. */
+export function offsetDuplicateCoordinates(
+  coords: MapCoordinates,
+): MapCoordinates {
+  return {
+    lat: roundCoordinate(clampLat(coords.lat + 0.002)),
+    lng: roundCoordinate(wrapLng(coords.lng + 0.002)),
+  }
 }
