@@ -16,8 +16,8 @@ use crate::{
         InMemoryUserRepository,
     },
     ports::repository::{
-        AccessRepository, InvitationId, InvitationRepository, OnboardingRepository, SubjectId,
-        User, UserRepository,
+        AccessRepository, DocumentId, InvitationId, InvitationRepository, OnboardingRepository,
+        SubjectId, User, UserRepository,
     },
     services::oidc::{OidcConfig, OidcProvider},
 };
@@ -421,7 +421,7 @@ impl Harness {
     }
 
     /// Setup as the setup screen does it: the `root` administrator with a
-    /// password, and the `admin` role grants.
+    /// password, and the `admin` group grants.
     async fn finish_setup(&self) -> User {
         crate::services::seed::grant_admin_access(self.access.as_ref())
             .await
@@ -1612,6 +1612,357 @@ async fn a_provider_group_named_admin_grants_nothing_without_an_explicit_map() {
         .await
         .assert_signed_in();
     assert_eq!(harness.user("eve").await.unwrap().groups, ["member"]);
+}
+
+// FR-OIDC-030, FR-OIDC-031, FR-OIDC-032, FR-OIDC-034, FR-OIDC-036, FR-MEMBER-013
+#[tokio::test]
+async fn synced_groups_drive_rebac_admin_and_multi_group_document_access() {
+    let harness = Harness::start(&[
+        ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "true"),
+        ("PLANRS_OIDC_GROUP_MAP", "Admins=admin"),
+    ])
+    .await;
+    harness.finish_setup().await;
+
+    let workspace_folder = crate::auth::WORKSPACE_FOLDER;
+    let eng_folder = format!("{workspace_folder}/0190a000-0000-7000-8000-000000000010");
+    let design_folder = format!("{workspace_folder}/0190a000-0000-7000-8000-000000000011");
+
+    let workspace_doc = DocumentId::new();
+    let eng_doc = DocumentId::new();
+    let design_doc = DocumentId::new();
+    let direct_design_doc = DocumentId::new();
+    let documents = &harness.state.dependencies.document_repository;
+    for (id, props) in [
+        (
+            workspace_doc,
+            json!({ "content_type": "page", "title": "Workspace Runbook", "folder": workspace_folder }),
+        ),
+        (
+            eng_doc,
+            json!({ "content_type": "page", "title": "Eng Spec", "folder": eng_folder }),
+        ),
+        (
+            design_doc,
+            json!({ "content_type": "page", "title": "Design Folder Doc", "folder": design_folder }),
+        ),
+        (
+            direct_design_doc,
+            json!({ "content_type": "page", "title": "Design Direct Doc" }),
+        ),
+    ] {
+        documents.create_document_with_id(id, &props).await.unwrap();
+    }
+    harness
+        .access
+        .set_relation(
+            &SubjectId::group("engineering"),
+            "folder",
+            &eng_folder,
+            "editor",
+        )
+        .await
+        .unwrap();
+    harness
+        .access
+        .set_relation(
+            &SubjectId::group("design"),
+            "folder",
+            &design_folder,
+            "viewer",
+        )
+        .await
+        .unwrap();
+    harness
+        .access
+        .set_relation(
+            &SubjectId::group("design"),
+            "document",
+            &direct_design_doc.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    let can_read = async |session: &str, id: DocumentId| -> bool {
+        let response = harness
+            .post_json(
+                "/api/graphql",
+                &json!({
+                    "query": "query($id: String!) { document(id: $id) { id } }",
+                    "variables": { "id": id.to_string() }
+                }),
+                Some(session),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        !Harness::json(response).await["data"]["document"].is_null()
+    };
+    let can_write = async |session: &str, id: DocumentId| -> (bool, Value) {
+        let props = json!({ "title": "Updated" });
+        let response = harness
+            .post_json(
+                "/api/graphql",
+                &json!({
+                    "query": "mutation($id: String!, $props: String!) { updateDocumentProperties(id: $id, propertiesJson: $props) { id } }",
+                    "variables": { "id": id.to_string(), "props": props.to_string() }
+                }),
+                Some(session),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = Harness::json(response).await;
+        let ok = body["errors"].as_array().is_none_or(Vec::is_empty)
+            && !body["data"]["updateDocumentProperties"].is_null();
+        (ok, body)
+    };
+
+    // Multi-group non-admin sign-in inherits folder `editor` (read+write) from
+    // `engineering` and folder + direct `viewer` (read-only) from `design`,
+    // without workspace-folder write or REST admin access (new accounts receive
+    // workspace-folder viewer via `FR-OIDC-021`).
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Engineering", "Design"],
+        }))
+        .await
+        .assert_signed_in();
+    assert!(can_read(&session, eng_doc).await);
+    let (ok, body) = can_write(&session, eng_doc).await;
+    assert!(ok, "engineering folder editor must allow write: {body}");
+    assert!(can_read(&session, design_doc).await);
+    assert!(!can_write(&session, design_doc).await.0);
+    assert!(can_read(&session, direct_design_doc).await);
+    assert!(!can_write(&session, direct_design_doc).await.0);
+    assert!(can_read(&session, workspace_doc).await);
+    assert!(!can_write(&session, workspace_doc).await.0);
+    assert_eq!(
+        harness.get("/api/users", Some(&session)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        harness.get("/api/groups", Some(&session)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Explicit admin map plus Engineering grants workspace administration
+    // (including workspace-folder write) and retains engineering access while
+    // dropping direct design-group access.
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Admins", "Engineering"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["admin", "engineering"])
+    );
+    assert_eq!(
+        harness.get("/api/users", Some(&session)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        harness.get("/api/groups", Some(&session)).await.status(),
+        StatusCode::OK
+    );
+    assert!(can_read(&session, workspace_doc).await);
+    let (ok, body) = can_write(&session, workspace_doc).await;
+    assert!(ok, "admin group must allow workspace folder write: {body}");
+    assert!(can_read(&session, eng_doc).await);
+    assert!(can_write(&session, eng_doc).await.0);
+    assert!(!can_read(&session, direct_design_doc).await);
+
+    // Removing `Admins` and `Engineering` revokes admin and folder-editor
+    // access while restoring `design` read-only access (root remains admin).
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Design"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(harness.me(&session).await["groups"], json!(["design"]));
+    assert_eq!(
+        harness.get("/api/users", Some(&session)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(!can_write(&session, workspace_doc).await.0);
+    assert!(!can_write(&session, eng_doc).await.0);
+    assert!(can_read(&session, design_doc).await);
+    assert!(!can_write(&session, design_doc).await.0);
+    assert!(can_read(&session, direct_design_doc).await);
+}
+
+// FR-OIDC-035, FR-OIDC-038, FR-OIDC-062
+#[tokio::test]
+async fn initial_sso_admin_syncs_claim_groups_while_keeping_admin() {
+    let harness = Harness::start(&[
+        ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "true"),
+        ("PLANRS_OIDC_GROUP_MAP", "Admins=admin"),
+    ])
+    .await;
+
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Engineering", "Design"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["admin", "design", "engineering"])
+    );
+    let groups = harness.groups().await;
+    assert!(groups.contains(&"design".to_string()));
+    assert!(groups.contains(&"engineering".to_string()));
+    assert_eq!(
+        harness.get("/api/users", Some(&session)).await.status(),
+        StatusCode::OK
+    );
+
+    // Follow-up sign-in without `Admins` would leave no administrator, so
+    // `FR-OIDC-035` keeps the existing groups unchanged and still signs in.
+    let session = harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Design", "Ops"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(
+        harness.me(&session).await["groups"],
+        json!(["admin", "design", "engineering"])
+    );
+
+    // With an empty groups claim, the initial administrator gets only `admin`
+    // (never injecting `PLANRS_OIDC_DEFAULT_GROUP`).
+    let empty_claim = Harness::start(&[
+        ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "true"),
+        ("PLANRS_OIDC_DEFAULT_GROUP", "guest"),
+    ])
+    .await;
+    let session = empty_claim
+        .sign_in(json!({
+            "sub": "root-1",
+            "preferred_username": "root",
+            "groups": [],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(empty_claim.me(&session).await["groups"], json!(["admin"]));
+    assert!(!empty_claim.groups().await.contains(&"guest".to_string()));
+
+    // With group sync disabled, initial SSO setup keeps only `admin` and does
+    // not create custom groups from provider claims.
+    let sync_off = Harness::start(&[
+        ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "false"),
+    ])
+    .await;
+    let session = sync_off
+        .sign_in(json!({
+            "sub": "root-2",
+            "preferred_username": "root",
+            "groups": ["Engineering"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(sync_off.me(&session).await["groups"], json!(["admin"]));
+    assert!(!sync_off.groups().await.contains(&"engineering".to_string()));
+}
+
+// FR-OIDC-038, FR-OIDC-062
+#[tokio::test]
+async fn concurrent_initial_sso_setup_does_not_create_groups_for_unauthorized_loser() {
+    let harness = Harness::start(&[
+        ("PLANRS_OIDC_DISABLE_PASSWORD_LOGIN", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "true"),
+        ("PLANRS_OIDC_ALLOW_NEW_USERS", "false"),
+    ])
+    .await;
+    let first = harness.start_sign_in(None).await;
+    let second = harness.start_sign_in(None).await;
+    let first_code = harness.approve(
+        &first,
+        json!({ "sub": "ada-1", "preferred_username": "ada", "groups": ["Alpha"] }),
+        |_| {},
+    );
+    let second_code = harness.approve(
+        &second,
+        json!({ "sub": "bob-1", "preferred_username": "bob", "groups": ["Beta"] }),
+        |_| {},
+    );
+    let first_query = format!("code={first_code}&state={}", first.param("state"));
+    let second_query = format!("code={second_code}&state={}", second.param("state"));
+    let (one, two) = tokio::join!(
+        harness.callback(&first_query, Some(&first.pending_cookie)),
+        harness.callback(&second_query, Some(&second.pending_cookie)),
+    );
+    let (winner, loser) = if one.error().is_none() {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    let session = winner.assert_signed_in();
+    assert_eq!(loser.error().as_deref(), Some("not_allowed"));
+
+    let me = harness.me(&session).await;
+    let (expected_group, loser_group) = if me["username"] == "ada" {
+        ("alpha", "beta")
+    } else {
+        ("beta", "alpha")
+    };
+    assert_eq!(me["groups"], json!(["admin", expected_group]));
+    let groups = harness.groups().await;
+    assert!(groups.contains(&expected_group.to_string()));
+    assert!(!groups.contains(&loser_group.to_string()));
+}
+
+// FR-OIDC-030, FR-OIDC-036
+#[tokio::test]
+async fn group_sync_skips_redundant_writes_for_hyphenated_and_underscored_groups() {
+    let harness = Harness::start(&[
+        ("PLANRS_OIDC_ALLOW_NEW_USERS", "true"),
+        ("PLANRS_OIDC_GROUP_SYNC", "true"),
+    ])
+    .await;
+    harness.finish_setup().await;
+    harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["engineering", "eng_lead", "eng-ops"],
+        }))
+        .await
+        .assert_signed_in();
+    let ada = harness.user("ada").await.unwrap();
+    assert_eq!(ada.groups, ["eng-ops", "eng_lead", "engineering"]);
+
+    let (logs, _guard) = CapturedLogs::start();
+    let mut quiet =
+        subscribe_access_events(&harness.state, access_subject_key(&SubjectId::user(ada.id)));
+    harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["eng-ops", "engineering", "eng_lead"],
+        }))
+        .await
+        .assert_signed_in();
+    assert!(quiet.try_recv().is_err());
+    assert!(!logs.has("user.updated", "reason", "oidc_group_sync"));
 }
 
 // FR-OIDC-020

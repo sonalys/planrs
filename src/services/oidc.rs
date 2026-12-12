@@ -150,6 +150,19 @@ impl OidcConfig {
         // The issuer is compared with the provider's own exactly, so it is
         // kept as written.
         http_url("PLANRS_OIDC_ISSUER", &issuer)?;
+        // FR-OIDC-005: refuse the pre-DR-0094 role variables so an upgraded
+        // deployment cannot start silently without its group map or default.
+        for (removed, replacement) in [
+            ("PLANRS_OIDC_ROLE_MAP", "PLANRS_OIDC_GROUP_MAP"),
+            ("PLANRS_OIDC_DEFAULT_ROLE", "PLANRS_OIDC_DEFAULT_GROUP"),
+        ] {
+            if value(removed).is_some() {
+                return Err(ConfigError::new(
+                    removed,
+                    format!("was renamed to {replacement}"),
+                ));
+            }
+        }
         let client_id = value("PLANRS_OIDC_CLIENT_ID")
             .ok_or_else(|| ConfigError::new("PLANRS_OIDC_CLIENT_ID", "is required"))?;
         let redirect_url = value("PLANRS_OIDC_REDIRECT_URL")
@@ -196,17 +209,17 @@ impl OidcConfig {
         }))
     }
 
-    /// All workspace groups resolved from the provider's `claim_groups`
-    /// (`FR-OIDC-031`–`FR-OIDC-033`, DR-0094):
+    /// Workspace groups resolved directly from the provider's `claim_groups`
+    /// without applying `default_group` fallback (`FR-OIDC-031`, `FR-OIDC-032`,
+    /// `FR-OIDC-038`, DR-0094):
     /// - every exact match in `group_map` whose target is non-empty (an empty
     ///   target ignores that provider group);
     /// - every unmapped provider group whose ASCII-lowercased name passes
     ///   [`valid_group_name`] and is not `admin` (only `group_map` may grant
     ///   `admin`).
     ///
-    /// Returns a sorted, deduplicated non-empty list, falling back to
-    /// `[self.default_group]` when no group resolves.
-    pub fn resolve_groups(&self, claim_groups: &[String]) -> Vec<String> {
+    /// Returns a sorted, deduplicated list (possibly empty).
+    pub fn resolve_claim_groups(&self, claim_groups: &[String]) -> Vec<String> {
         let mut resolved = Vec::<String>::new();
         for mapping in &self.group_map {
             if let Some(workspace_group) = &mapping.workspace_group
@@ -230,6 +243,14 @@ impl OidcConfig {
         }
         resolved.sort();
         resolved.dedup();
+        resolved
+    }
+
+    /// All workspace groups resolved from the provider's `claim_groups`,
+    /// falling back to `[self.default_group]` when no group resolves
+    /// (`FR-OIDC-031`–`FR-OIDC-033`, DR-0094).
+    pub fn resolve_groups(&self, claim_groups: &[String]) -> Vec<String> {
+        let mut resolved = self.resolve_claim_groups(claim_groups);
         if resolved.is_empty() {
             resolved.push(self.default_group.clone());
         }

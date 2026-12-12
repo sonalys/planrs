@@ -15,7 +15,11 @@ import {
   type DocumentMetaJson,
   filterReadableDocuments as filterReadableSourceDocuments,
 } from '@/lib/api/documentAccess'
-import { type DocumentId, isUuidFolderPath } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  isGroupSubject,
+  isUuidFolderPath,
+} from '@/lib/models/ids'
 import {
   referenceAccessKind,
   type ReferenceAccessKind,
@@ -37,7 +41,10 @@ import { showWarning } from './notices.svelte'
 import { offlineState, persistOfflineAccess } from './offline.svelte'
 import { coreLifecycle } from './lifecycle'
 import { routingState } from './routing.svelte'
-import { deviceDataOnHold } from './session.svelte'
+import {
+  confirmAccountAfterReconnect,
+  deviceDataOnHold,
+} from './session.svelte'
 
 class AccessState {
   accessRelations = $state<AccessRelation[]>(
@@ -312,6 +319,36 @@ function scheduleReferenceAccessRebuild(): void {
   })
 }
 
+function syncSelectedPageAccess(control: WasmAccessControl | null): void {
+  if (!authState.session && !authState.publicMode) return
+  const id = routingState.selectedId
+  if (!id || !coreLifecycle.isPageInitialLoaded() || !control) return
+  let readAccess: boolean
+  let writeAccess: boolean
+  try {
+    if (!control.hasDocument(id)) return
+    readAccess = control.canReadDocumentById(id)
+    writeAccess = !isDocumentTrashed(id) && control.canWriteDocumentById(id)
+  } catch {
+    return
+  }
+  if (!deviceDataOnHold()) {
+    const previous = accessState.pageAccessCache[id]
+    if (
+      !previous ||
+      previous.read !== readAccess ||
+      previous.write !== writeAccess
+    ) {
+      accessState.pageAccessCache = {
+        ...accessState.pageAccessCache,
+        [id]: { read: readAccess, write: writeAccess },
+      }
+      cacheJson('pageAccess', accessState.pageAccessCache)
+    }
+  }
+  accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
+}
+
 export function rebuildAccessControl(): void {
   referenceRebuildPending = false
   invalidateReferenceAccess()
@@ -321,6 +358,7 @@ export function rebuildAccessControl(): void {
   if (previous && previous !== next) {
     freeAccessControlIfUnused(previous)
   }
+  syncSelectedPageAccess(next)
   syncReferenceTargets()
 }
 
@@ -411,6 +449,15 @@ export async function refreshAccessRelations(force = false): Promise<void> {
   rebuildAccessControl()
 }
 
+// Tracks the last unseen `group:<name>` mismatch signature checked against
+// `me` so a snapshot carrying a newly synced group triggers at most one
+// session refresh until `authState.session.groups` catches up.
+let lastUnseenGroupSyncKey = ''
+
+export function clearUnseenGroupSync(): void {
+  lastUnseenGroupSyncKey = ''
+}
+
 /**
  * Authoritative relation snapshot from the WebSocket (initial connect and
  * every admin grant change). This is the only ongoing source of truth for
@@ -443,6 +490,36 @@ export function applyAccessRelations(relations: AccessRelation[]): void {
     persistOfflineAccess(nextRelations)
   }
   rebuildAccessControl()
+  // FR-SESSION-018: if the server snapshot carries a `group:<name>` tuple for
+  // a group absent from the current principal groups (for example after OIDC
+  // group sync or an admin group edit), refresh `me` so WASM `AccessControl`
+  // stops filtering out that group's grants. Inspect `relations` (server
+  // snapshot) rather than `nextRelations` so locally queued share mutations for
+  // other groups do not trigger spurious `me` fetches.
+  if (!onHold && connectionState.networkOnline && authState.session) {
+    const held = new Set(currentGroups() ?? [])
+    const unseen = new Set<string>()
+    for (const relation of relations) {
+      if (!isGroupSubject(relation.subject_id)) continue
+      const group = relation.subject_id.slice('group:'.length)
+      if (!held.has(group)) unseen.add(group)
+    }
+    if (unseen.size > 0) {
+      const key = `${authState.session.user_id}:${[...unseen].sort().join(',')}`
+      if (key !== lastUnseenGroupSyncKey) {
+        lastUnseenGroupSyncKey = key
+        void confirmAccountAfterReconnect().then((confirmed) => {
+          if (!confirmed && lastUnseenGroupSyncKey === key) {
+            lastUnseenGroupSyncKey = ''
+          }
+        })
+      }
+    } else {
+      lastUnseenGroupSyncKey = ''
+    }
+  } else {
+    lastUnseenGroupSyncKey = ''
+  }
   // A grant may add pages that were filtered out of the current list, and a
   // revoke removes them. Refetch once per real change, never on connect.
   if (changed && connectionState.networkOnline)

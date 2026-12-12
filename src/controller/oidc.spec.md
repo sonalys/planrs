@@ -1,6 +1,6 @@
 # OpenID Connect Sign-in Specification
 
-Status: implemented (2026-12-10)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
@@ -76,6 +76,12 @@ DR-0038 and DR-0094.
   whether single sign-on is available, the name to show for it
   (`PLANRS_OIDC_NAME`, default `SSO`), and whether the sign-in screen starts it
   automatically; it shall reveal no other configuration.
+- **FR-OIDC-005** When `PLANRS_OIDC_ISSUER` is set and either removed role
+  variable (`PLANRS_OIDC_ROLE_MAP` or `PLANRS_OIDC_DEFAULT_ROLE`) is non-empty,
+  startup shall stop with an error naming the removed variable and its group
+  replacement (`PLANRS_OIDC_GROUP_MAP` or `PLANRS_OIDC_DEFAULT_GROUP`) so
+  upgraded deployments cannot silently lose group sync or admin mappings
+  (DR-0094).
 
 ### Sign-in flow
 
@@ -182,6 +188,11 @@ DR-0038 and DR-0094.
   account's open connections shall end (`FR-AUTH-011`).
 - **FR-OIDC-037** While group sync is off, single sign-on shall not change an
   existing account's groups.
+- **FR-OIDC-038** When single sign-on creates the first administrator
+  (`FR-OIDC-062`) while `PLANRS_OIDC_GROUP_SYNC` is true, the account shall
+  receive `admin` plus every workspace group resolved from the provider's
+  groups claim (creating missing custom groups per `FR-OIDC-034`, without
+  adding `PLANRS_OIDC_DEFAULT_GROUP` when the claim resolves no group).
 
 ### Name and picture
 
@@ -258,19 +269,22 @@ DR-0038 and DR-0094.
 
 ## Acceptance criteria
 
-- `FR-OIDC-002`, `FR-OIDC-031`–`FR-OIDC-033`, `FR-OIDC-021` (username
+- `FR-OIDC-002`, `FR-OIDC-005`, `FR-OIDC-031`–`FR-OIDC-033`, `FR-OIDC-021` (username
   rule) — unit tests in `src/services/oidc/tests.rs` (`src/services/oidc.rs`) parse every variable, refuse invalid
-  values, resolve all mapped and unmapped non-admin groups through the group
+  values and the removed `PLANRS_OIDC_ROLE_MAP` / `PLANRS_OIDC_DEFAULT_ROLE`
+  variables, resolve all mapped and unmapped non-admin groups through the group
   map, fall back to the default group, and make usernames fit the rule.
 - `FR-OIDC-001`, `FR-OIDC-003`, `FR-OIDC-004`, `FR-OIDC-010`–`FR-OIDC-018`,
   `FR-OIDC-020`–`FR-OIDC-025`, `FR-OIDC-030`, `FR-OIDC-031`,
-  `FR-OIDC-032`–`FR-OIDC-037` — `src/controller/oidc_tests.rs` runs the
+  `FR-OIDC-032`–`FR-OIDC-038` — `src/controller/oidc_tests.rs` runs the
   whole flow against a fake identity provider that signs real RS256 ID
   tokens: new accounts, linked returns, opt-in linking, refusals, deleted
   accounts, forged or stale `state`, a wrong `nonce`, a wrong signature,
   provider errors, an unreachable provider, userinfo claims, multi-group sync
-  with auto-created groups, explicit-map-only `admin`, the last administrator,
-  and ended connections.
+  with auto-created groups, ReBAC admin and multi-group document/folder
+  enforcement across synced groups, explicit-map-only `admin`, initial
+  SSO-only administrator group sync, the last administrator, and ended
+  connections.
 - `NFR-OIDC-002` — `src/services/oidc.rs` keeps the secret out of `Debug`;
   `src/telemetry.rs` redacts secret query parameters in request traces.
 - `FR-OIDC-060`–`FR-OIDC-062` — `src/controller/oidc_tests.rs` refuses
@@ -283,8 +297,10 @@ DR-0038 and DR-0094.
   and without name and picture claims and reads them back through `me`, the
   directory, and the user list; `src/services/oidc/tests.rs` unit tests bound names and
   refuse non-HTTP picture URLs.
-- `FR-OIDC-020`, `FR-OIDC-025` (storage) — `tests/postgres_repository.rs` (`tests/postgres_repository/accounts_sessions.rs`)
-  links identities in PostgreSQL when `PLANRS_TEST_DATABASE_URL` is set.
+- `FR-OIDC-020`, `FR-OIDC-025`, `FR-OIDC-030`, `FR-OIDC-034`, `FR-OIDC-035` (storage) — `tests/postgres_repository.rs` (`tests/postgres_repository/accounts_sessions.rs`)
+  links identities, persists multi-group sync with canonical ASCII ordering for
+  hyphenated/underscored group names, and enforces the last-administrator lock
+  in PostgreSQL when `PLANRS_TEST_DATABASE_URL` is set.
 - `FR-OIDC-040`–`FR-OIDC-044` — `web/src/lib/app/core/sso.test.ts` decides when
   the sign-in screen redirects, which message an error code shows, and
   which methods it remembers;

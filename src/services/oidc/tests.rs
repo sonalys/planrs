@@ -209,6 +209,39 @@ fn unusable_values_stop_startup_naming_the_variable() {
     );
 }
 
+// FR-OIDC-005
+#[test]
+fn removed_role_variables_stop_startup_naming_the_group_replacement() {
+    let role_map = with(&[("PLANRS_OIDC_ROLE_MAP", "Admins=admin")]).unwrap_err();
+    assert_eq!(role_map.variable, "PLANRS_OIDC_ROLE_MAP");
+    assert!(
+        role_map.problem.contains("PLANRS_OIDC_GROUP_MAP"),
+        "{role_map}"
+    );
+
+    let default_role = with(&[("PLANRS_OIDC_DEFAULT_ROLE", "guest")]).unwrap_err();
+    assert_eq!(default_role.variable, "PLANRS_OIDC_DEFAULT_ROLE");
+    assert!(
+        default_role.problem.contains("PLANRS_OIDC_DEFAULT_GROUP"),
+        "{default_role}"
+    );
+
+    // Blank placeholders or disabled OIDC stay accepted.
+    assert!(
+        with(&[
+            ("PLANRS_OIDC_ROLE_MAP", "  "),
+            ("PLANRS_OIDC_DEFAULT_ROLE", ""),
+        ])
+        .unwrap()
+        .is_some()
+    );
+    assert!(
+        config(&[("PLANRS_OIDC_ROLE_MAP", "Admins=admin")])
+            .unwrap()
+            .is_none()
+    );
+}
+
 // FR-OIDC-031, FR-OIDC-032, FR-OIDC-033
 #[test]
 fn groups_translate_through_the_map_or_keep_valid_non_admin_names() {
@@ -280,6 +313,30 @@ fn an_unmapped_group_never_grants_admin() {
         .map(|name| (*name).to_string())
         .collect();
     assert_eq!(config.resolve_groups(&admin_only), ["member"]);
+    assert!(config.resolve_claim_groups(&admin_only).is_empty());
+}
+
+// FR-OIDC-031, FR-OIDC-032
+#[test]
+fn one_provider_group_can_map_to_multiple_workspace_groups() {
+    let config = with(&[(
+        "PLANRS_OIDC_GROUP_MAP",
+        "Leads=admin,Leads=engineering,Everyone=",
+    )])
+    .unwrap()
+    .unwrap();
+    let claim_groups: Vec<String> = ["Leads", "Everyone"]
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    assert_eq!(
+        config.resolve_groups(&claim_groups),
+        ["admin", "engineering"]
+    );
+    assert_eq!(
+        config.resolve_claim_groups(&["Everyone".to_string()]),
+        Vec::<String>::new()
+    );
 }
 
 // FR-OIDC-030

@@ -242,6 +242,7 @@ pub(super) async fn update_user(
         },
         None => None,
     };
+    let existing_groups = normalize_groups(&existing.groups);
     let groups = match payload.groups {
         Some(raw) => {
             if !can_manage {
@@ -251,7 +252,7 @@ pub(super) async fn update_user(
             if groups.is_empty() {
                 return (StatusCode::BAD_REQUEST, "At least one group is required").into_response();
             }
-            let was_admin = existing.groups.iter().any(|group| group == ADMIN_GROUP);
+            let was_admin = existing_groups.iter().any(|group| group == ADMIN_GROUP);
             let stays_admin = groups.iter().any(|group| group == ADMIN_GROUP);
             if current.user_id == user_id && was_admin && !stays_admin {
                 return (
@@ -273,10 +274,10 @@ pub(super) async fn update_user(
             }
             groups
         }
-        None => existing.groups.clone(),
+        None => existing_groups.clone(),
     };
     let username_changed = existing.username != username;
-    let groups_changed = existing.groups != groups;
+    let groups_changed = existing_groups != groups;
     // The password is written separately, by `change_password`, so the
     // session making a change to its own password stays valid throughout.
     let updated = UserSummary {

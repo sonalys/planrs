@@ -956,6 +956,10 @@ async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
     consume_initial_access(&mut here).await;
     let mut there = server.connect(other_device).await;
     consume_initial_access(&mut there).await;
+    let mut access_events = subscribe_access_events(
+        &server.state,
+        access_subject_key(&SubjectId::user(alice_id)),
+    );
 
     let response = update_user(
         State(server.state.clone()),
@@ -974,6 +978,15 @@ async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        matches!(
+            access_events.try_recv(),
+            Ok(AccessEvent::Revoked {
+                keep_session: Some(kept),
+            }) if kept == hash_session_token(&this_device)
+        ),
+        "password-only update preserves the caller's session rather than revoking all"
+    );
     assert!(
         response.headers().get(SET_COOKIE).is_none(),
         "the session stays; no new cookie is needed"

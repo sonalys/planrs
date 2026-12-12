@@ -726,6 +726,41 @@ describe('the connection coming back', () => {
     expect(replayAllowed()).toBe(true)
     expect(reconnectAccess).toHaveBeenCalledOnce()
   })
+
+  // FR-SESSION-018, FR-OIDC-036
+  it('updates cached session groups and profile when reconnect confirms changed groups', async () => {
+    authState.session = {
+      user_id: 'u-ada' as UserId,
+      username: 'ada',
+      groups: ['member'],
+      first_name: 'Ada',
+      last_name: null,
+      avatar_url: null,
+    }
+    await confirmSignedInAccount(authState.session)
+    const synced: WhoAmI = {
+      user_id: 'u-ada' as UserId,
+      username: 'ada',
+      groups: ['admin', 'engineering'],
+      first_name: 'Augusta',
+      last_name: 'King',
+      avatar_url: 'https://id.example.com/ada.png',
+    }
+    vi.mocked(graphqlMe).mockResolvedValue(synced)
+
+    expect(await confirmAccountAfterReconnect()).toBe(true)
+
+    expect(authState.session?.groups).toEqual(['admin', 'engineering'])
+    expect(authState.session?.first_name).toBe('Augusta')
+    expect(authState.session?.last_name).toBe('King')
+    expect(readJson<WhoAmI | null>('session', null)?.groups).toEqual([
+      'admin',
+      'engineering',
+    ])
+    expect(
+      readJson<{ groups?: string[] } | null>('offlineAccess', null)?.groups,
+    ).toEqual(['admin', 'engineering'])
+  })
 })
 
 describe('images queued on the device', () => {

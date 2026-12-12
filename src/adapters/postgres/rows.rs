@@ -12,7 +12,7 @@ use crate::{
     ports::repository::{
         AccessRelation, ClientOwners, DocumentId, DocumentSummary, Invitation, InvitationId,
         ObjectId, RepositoryError, RepositoryResult, SubjectId, User, UserId, UserProfile,
-        UserSummary,
+        UserSummary, normalize_groups,
     },
 };
 
@@ -43,7 +43,7 @@ pub(super) fn user_from_row(row: &PgRow) -> RepositoryResult<User> {
         id: user_id_from_row(row, "id")?,
         username: column(row, "username")?,
         password_hash: column(row, "password_hash")?,
-        groups: column(row, "groups")?,
+        groups: normalize_groups(column::<Vec<String>>(row, "groups")?),
         profile: user_profile_from_row(row)?,
     })
 }
@@ -52,7 +52,7 @@ pub(super) fn user_summary_from_row(row: &PgRow) -> RepositoryResult<UserSummary
     Ok(UserSummary {
         id: user_id_from_row(row, "id")?,
         username: column(row, "username")?,
-        groups: column(row, "groups")?,
+        groups: normalize_groups(column::<Vec<String>>(row, "groups")?),
         profile: user_profile_from_row(row)?,
     })
 }
@@ -68,7 +68,7 @@ fn user_profile_from_row(row: &PgRow) -> RepositoryResult<UserProfile> {
 pub(super) fn invitation_from_row(row: &PgRow) -> RepositoryResult<Invitation> {
     Ok(Invitation {
         id: InvitationId::from(column::<Uuid>(row, "id")?),
-        groups: column(row, "groups")?,
+        groups: normalize_groups(column::<Vec<String>>(row, "groups")?),
         username: column(row, "username")?,
         username_pinned: column(row, "username_pinned")?,
         created_by: user_id_from_row(row, "created_by")?,

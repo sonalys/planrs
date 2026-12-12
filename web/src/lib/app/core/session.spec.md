@@ -1,6 +1,6 @@
 # Session End on the Device Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-12)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -12,10 +12,11 @@ product spec (`FR-AUTH-012`, `FR-AUTH-015`–`FR-AUTH-018`).
 
 Implemented by: `web/src/lib/app/core/session.svelte.ts` (sign out, device owner,
 ended session), `web/src/lib/api/offline.ts` (clearing the device),
-`web/src/lib/app/core/auth.svelte.ts`, `web/src/lib/app/boot.ts`,
-`web/src/lib/app/core/sso.ts`, `web/src/lib/app/core/connection.svelte.ts`,
-`web/src/lib/api/client.ts`, `web/src/lib/api/graphql.ts`,
-`web/src/lib/api/socket.ts`, `web/src/lib/api/workspaceSocket.ts`,
+`web/src/lib/app/core/auth.svelte.ts`, `web/src/lib/app/core/access.svelte.ts`,
+`web/src/lib/app/boot.ts`, `web/src/lib/app/core/sso.ts`,
+`web/src/lib/app/core/connection.svelte.ts`, `web/src/lib/api/client.ts`,
+`web/src/lib/api/graphql.ts`, `web/src/lib/api/socket.ts`,
+`web/src/lib/api/workspaceSocket.ts`,
 `web/src/lib/app/page/pageProperties.svelte.ts`,
 `web/src/lib/components/navigation/Sidebar.svelte`,
 `web/src/lib/components/app/SettingsPage.svelte`, and
@@ -118,6 +119,10 @@ DR-0040.
   offline, the app shall confirm with the server that the device owner is
   still signed in before sending any unsent change; an answer as the public
   user or as another account shall count as an ended session.
+- **FR-SESSION-018** When the server confirms the signed-in member after a
+  WebSocket or network reconnect and the account's groups, username, or profile
+  changed, the app shall update the cached session and rebuild client access
+  control so grants for newly assigned groups take effect without reloading.
 
 ### Another account
 
@@ -195,10 +200,12 @@ DR-0040.
   reload URL and two-state toggling), `Sidebar.test.ts` and
   `SettingsPage.test.ts` (the action), and `sso.test.ts` (no automatic start
   after a sign-out).
-- `FR-SESSION-010`–`FR-SESSION-017` — `session.svelte.test.ts`,
+- `FR-SESSION-010`–`FR-SESSION-018` — `session.svelte.test.ts`,
+  `boot.test.ts`, `access.svelte.test.ts`,
   `workspaceSocket.test.ts`, and `offline.test.ts` (refusals because the
   session ended keep every queue entry and pending edit; the public grants do
-  not replace cached access), `socketReconnect.test.ts` (a `4401` close stops
+  not replace cached access; confirmed reconnects refresh changed groups,
+  username, and profile and rebuild client access control), `socketReconnect.test.ts` (a `4401` close stops
   reconnecting until a sign-in resumes it), `client.test.ts` (logout, and a
   GraphQL `401` read as an ended session), `AuthScreens.test.ts` (the sign-in
   notice).
