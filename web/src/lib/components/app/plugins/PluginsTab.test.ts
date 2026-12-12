@@ -14,6 +14,7 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
       logs: vi.fn(),
       store: vi.fn(),
       addIndex: vi.fn(),
+      removeIndex: vi.fn(),
       inspect: vi.fn(),
       install: vi.fn(),
       inspectUpdate: vi.fn(),
@@ -27,7 +28,8 @@ vi.mock('@/lib/app/plugins/pluginCatalog.svelte', () => ({
 }))
 
 import { ApiError } from '@/lib/api/client'
-import { type Installation, pluginsApi } from '@/lib/api/plugins'
+import { type Installation, type StoreResponse, pluginsApi } from '@/lib/api/plugins'
+import { runConfirm } from '@/lib/app/core/dialogs.svelte'
 import { LOG_POLL_MS, pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import PluginsTab from './PluginsTab.svelte'
 
@@ -49,6 +51,8 @@ import PluginsTab from './PluginsTab.svelte'
  *   and updates available.
  * - FR-PLUGIN-087: clear update status across the page (up to date, checking,
  *   or updates available with direct Review update and Manage actions).
+ * - FR-PLUGIN-106: Installed empty state hides Browse store when no store
+ *   source is available (and during loading), showing Add store source instead.
  */
 
 const SAMPLE_SVG_ICON =
@@ -143,6 +147,7 @@ describe('the Plugins tab', () => {
     vi.mocked(pluginsApi.logs).mockResolvedValue([])
     vi.mocked(pluginsApi.store).mockReset()
     vi.mocked(pluginsApi.addIndex).mockReset()
+    vi.mocked(pluginsApi.removeIndex).mockReset()
     vi.mocked(pluginsApi.inspect).mockReset()
     vi.mocked(pluginsApi.install).mockReset()
     vi.mocked(pluginsApi.inspectUpdate).mockReset()
@@ -1020,5 +1025,205 @@ describe('the Plugins tab', () => {
       await screen.findByRole('heading', { name: 'Could not load plugin sources' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+  })
+
+  // FR-PLUGIN-106: hide Browse store on the Installed empty state while loading or when no store source exists.
+  it('omits Browse store while loading and when no store source is available, keeping direct Store navigation intact', async () => {
+    const user = userEvent.setup()
+    pluginsState.installations = []
+    pluginsState.indexes = []
+    pluginsState.store = null
+    pluginsState.loaded = false
+    pluginsState.loading = true
+    const onSelectPluginsRoute = vi.fn()
+
+    const { rerender } = render(PluginsTab, {
+      pluginsRoute: { tab: 'installed' },
+      onSelectPluginsRoute,
+    })
+
+    // Initial loading must not flash Browse store or empty-state actions before data arrives.
+    const installedPanel = () => screen.getByRole('tabpanel', { name: /^Installed/ })
+    expect(within(installedPanel()).getByText('Loading installed plugins')).toBeInTheDocument()
+    expect(within(installedPanel()).queryByRole('button', { name: /Browse store/i })).toBeNull()
+    expect(within(installedPanel()).queryByRole('button', { name: /Add.*store source/i })).toBeNull()
+
+    // Even if loading cleared before loaded flipped while storeLoading is in flight, avoid flashing actions.
+    pluginsState.loading = false
+    pluginsState.storeLoading = true
+    await waitFor(() => {
+      expect(within(installedPanel()).getByText('Loading installed plugins')).toBeInTheDocument()
+    })
+    expect(within(installedPanel()).queryByRole('button', { name: /Browse store/i })).toBeNull()
+
+    // Once loaded with zero store sources, omit Browse store and promote Add store source to primary.
+    pluginsState.loaded = true
+    pluginsState.storeLoading = false
+    pluginsState.store = []
+    const addSourceBtn = await within(installedPanel()).findByRole('button', {
+      name: 'Add store source',
+    })
+    expect(addSourceBtn).not.toHaveClass('secondary')
+    expect(within(installedPanel()).queryByRole('button', { name: /Browse store/i })).toBeNull()
+    expect(
+      within(installedPanel()).getByText(
+        'Add a store index URL in Sources to browse and install signed plugins.',
+      ),
+    ).toBeInTheDocument()
+
+    await user.click(addSourceBtn)
+    expect(onSelectPluginsRoute).toHaveBeenCalledWith({ tab: 'sources' }, undefined)
+
+    // Direct navigation to #/settings/plugins/store with no sources still renders the Store empty state.
+    await rerender({
+      pluginsRoute: { tab: 'store' },
+      onSelectPluginsRoute,
+    })
+    const storePanel = screen.getByRole('tabpanel', { name: /^Store/ })
+    expect(
+      within(storePanel).getByRole('heading', { name: 'No plugin store sources added' }),
+    ).toBeInTheDocument()
+    expect(within(storePanel).getByRole('button', { name: 'Add store source' })).toBeInTheDocument()
+  })
+
+  // FR-PLUGIN-106: adding a store source reveals Browse store; removing the last source hides it again.
+  it('shows Browse store once a store source is added and hides it again when the last source is removed', async () => {
+    const user = userEvent.setup()
+    pluginsState.installations = []
+    pluginsState.indexes = []
+    pluginsState.store = []
+    pluginsState.loaded = true
+    pluginsState.loading = false
+
+    const pendingStore: { resolve: (value: StoreResponse) => void } = {
+      resolve: () => {},
+    }
+    vi.mocked(pluginsApi.addIndex).mockResolvedValueOnce({
+      id: 'idx-1',
+      url: 'https://plugins.example.com/index.json',
+      name: 'Examples',
+      last_error: null,
+    })
+    vi.mocked(pluginsApi.store).mockImplementationOnce(
+      () =>
+        new Promise<StoreResponse>((resolve) => {
+          pendingStore.resolve = resolve
+        }),
+    )
+
+    render(PluginsTab, {})
+    const installedPanel = () => screen.getByRole('tabpanel', { name: /^Installed/ })
+    expect(within(installedPanel()).queryByRole('button', { name: /Browse store/i })).toBeNull()
+
+    // Navigate to Sources via the primary empty-state CTA and add a store source.
+    await user.click(
+      await within(installedPanel()).findByRole('button', { name: 'Add store source' }),
+    )
+    await user.type(screen.getByLabelText('Store index URL'), 'https://plugins.example.com/index.json')
+    await user.click(screen.getByRole('button', { name: 'Add index' }))
+    await waitFor(() => expect(pluginsApi.addIndex).toHaveBeenCalledTimes(1))
+
+    // Back on Installed, Browse store now appears as the sole primary action.
+    await user.click(screen.getByRole('tab', { name: /Installed/ }))
+    const browseBtn = await within(installedPanel()).findByRole('button', {
+      name: 'Browse store',
+    })
+    expect(browseBtn).not.toHaveClass('secondary')
+    expect(within(installedPanel()).queryByRole('button', { name: /Add.*store source/i })).toBeNull()
+    expect(
+      within(installedPanel()).getByText('Browse the store to install a signed plugin.'),
+    ).toBeInTheDocument()
+
+    // Clicking Browse store while the new source is still fetching shows loading rather than empty state.
+    await user.click(browseBtn)
+    const storePanel = screen.getByRole('tabpanel', { name: /^Store/ })
+    expect(within(storePanel).getByText('Loading plugin store indexes')).toBeInTheDocument()
+    expect(
+      within(storePanel).queryByRole('heading', { name: 'No plugin store sources added' }),
+    ).toBeNull()
+
+    // Finish store fetch with the new source present.
+    pendingStore.resolve({
+      indexes: [
+        {
+          id: 'idx-1',
+          url: 'https://plugins.example.com/index.json',
+          name: 'Examples',
+          error: null,
+          plugins: [],
+        },
+      ],
+      updates: [],
+    })
+    expect(await within(storePanel).findByText('This index lists no plugins.')).toBeInTheDocument()
+
+    // Remove the last source; Installed immediately hides Browse store and shows Add store source again.
+    vi.mocked(pluginsApi.removeIndex).mockResolvedValueOnce(undefined)
+    vi.mocked(pluginsApi.store).mockResolvedValueOnce({ indexes: [], updates: [] })
+    await user.click(screen.getByRole('tab', { name: /Sources/ }))
+    await user.click(screen.getByRole('button', { name: /Remove the index Examples/ }))
+    await runConfirm()
+
+    await user.click(screen.getByRole('tab', { name: /Installed/ }))
+    expect(
+      await within(installedPanel()).findByRole('button', { name: 'Add store source' }),
+    ).toBeInTheDocument()
+    expect(within(installedPanel()).queryByRole('button', { name: /Browse store/i })).toBeNull()
+  })
+
+  // FR-PLUGIN-105, FR-PLUGIN-106: post-add store fetch failure shows Store retry card (never "No plugin store sources added"),
+  // and an initial plugins fetch error renders the retry card even while storeLoading is still in flight.
+  it('shows retry cards instead of empty-source or loading states when fetches fail', async () => {
+    const user = userEvent.setup()
+    pluginsState.installations = []
+    pluginsState.indexes = []
+    pluginsState.store = null
+    pluginsState.loaded = false
+    pluginsState.loading = false
+    pluginsState.storeLoading = true
+    pluginsState.error = 'Could not reach the server (HTTP 502).'
+
+    render(PluginsTab, {})
+    const installedPanel = () => screen.getByRole('tabpanel', { name: /^Installed/ })
+    expect(
+      within(installedPanel()).getByRole('heading', { name: 'Could not load plugins' }),
+    ).toBeInTheDocument()
+    expect(within(installedPanel()).queryByText('Loading installed plugins')).toBeNull()
+    expect(within(installedPanel()).getByRole('button', { name: 'Try again' })).toBeEnabled()
+
+    // Now start cleanly loaded with 0 sources (`store = []`), add the first source, and fail the post-add store load.
+    pluginsState.loaded = true
+    pluginsState.error = ''
+    pluginsState.storeLoading = false
+    pluginsState.store = []
+    vi.mocked(pluginsApi.addIndex).mockResolvedValueOnce({
+      id: 'idx-err',
+      url: 'https://plugins.example.com/index.json',
+      name: 'Examples',
+      last_error: null,
+    })
+    vi.mocked(pluginsApi.store).mockRejectedValueOnce(
+      new ApiError(502, 'Could not reach the server (HTTP 502).'),
+    )
+
+    await user.click(
+      await within(installedPanel()).findByRole('button', { name: 'Add store source' }),
+    )
+    await user.type(screen.getByLabelText('Store index URL'), 'https://plugins.example.com/index.json')
+    await user.click(screen.getByRole('button', { name: 'Add index' }))
+    await waitFor(() => expect(pluginsApi.addIndex).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('tab', { name: /Installed/ }))
+    const browseBtn = await within(installedPanel()).findByRole('button', { name: 'Browse store' })
+    await user.click(browseBtn)
+
+    const storePanel = screen.getByRole('tabpanel', { name: /^Store/ })
+    expect(
+      await within(storePanel).findByRole('heading', { name: 'Could not load the plugin store' }),
+    ).toBeInTheDocument()
+    expect(
+      within(storePanel).queryByRole('heading', { name: 'No plugin store sources added' }),
+    ).toBeNull()
+    expect(within(storePanel).getByRole('button', { name: 'Try again' })).toBeEnabled()
   })
 })

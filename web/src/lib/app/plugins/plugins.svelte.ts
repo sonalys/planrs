@@ -73,6 +73,9 @@ class PluginsState {
 
 export const pluginsState = new PluginsState()
 
+/** Monotonic generation counter guarding `loadStore()` against stale out-of-order responses. */
+let storeGeneration = 0
+
 function failed(error: unknown): void {
   if (error instanceof PluginsOffError) {
     pluginsState.off = true
@@ -106,16 +109,18 @@ export async function loadPlugins(): Promise<void> {
   }
 }
 
-/** FR-PLUGIN-004, FR-PLUGIN-082, FR-PLUGIN-105: every index's plugins and available updates. */
+/** FR-PLUGIN-004, FR-PLUGIN-082, FR-PLUGIN-105, FR-PLUGIN-106: every index's plugins and available updates. */
 export async function loadStore(): Promise<void> {
   if (!pluginsOnline()) {
     pluginsState.storeError = PLUGINS_OFFLINE_MESSAGE
     return
   }
+  const generation = ++storeGeneration
   pluginsState.storeLoading = true
   pluginsState.storeError = ''
   try {
     const response = await pluginsApi.store()
+    if (generation !== storeGeneration) return
     pluginsState.store = response.indexes
     pluginsState.updates = response.updates
     pluginsState.lastCheckedAt = Date.now()
@@ -131,10 +136,13 @@ export async function loadStore(): Promise<void> {
       }
     })
   } catch (error) {
+    if (generation !== storeGeneration) return
     if (error instanceof PluginsOffError) pluginsState.off = true
     else pluginsState.storeError = messageOf(error)
   } finally {
-    pluginsState.storeLoading = false
+    if (generation === storeGeneration) {
+      pluginsState.storeLoading = false
+    }
   }
 }
 
@@ -146,12 +154,16 @@ export async function loadPluginsPage(): Promise<void> {
   await Promise.all([loadPlugins(), loadStore()])
 }
 
-/** FR-PLUGIN-002: adds a store index by URL only; returns error text or `null`. */
+/** FR-PLUGIN-002, FR-PLUGIN-106: adds a store index by URL only; returns error text or `null`. */
 export async function addIndex(url: string): Promise<string | null> {
   pluginsState.busy = 'index'
   try {
     const index = await pluginsApi.addIndex(url.trim())
+    storeGeneration += 1
     pluginsState.indexes = [...pluginsState.indexes, index]
+    if (pluginsState.store?.length === 0) {
+      pluginsState.store = null
+    }
     pluginsState.notice = `Added store source ${index.name || index.url}.`
     void loadStore()
     return null
@@ -163,7 +175,7 @@ export async function addIndex(url: string): Promise<string | null> {
   }
 }
 
-/** FR-PLUGIN-005: its installations stay. */
+/** FR-PLUGIN-005, FR-PLUGIN-106: its installations stay, and removed sources clear store state immediately. */
 export function removeIndex(index: PluginIndex): void {
   requestConfirm({
     title: 'Remove this store source?',
@@ -172,7 +184,13 @@ export function removeIndex(index: PluginIndex): void {
     action: async () => {
       try {
         await pluginsApi.removeIndex(index.id)
+        storeGeneration += 1
+        pluginsState.storeLoading = false
         pluginsState.indexes = pluginsState.indexes.filter((entry) => entry.id !== index.id)
+        if (pluginsState.store) {
+          pluginsState.store = pluginsState.store.filter((entry) => entry.id !== index.id)
+        }
+        pluginsState.updates = pluginsState.updates.filter((entry) => entry.index_id !== index.id)
         pluginsState.notice = `Removed store source ${index.name || index.url}.`
         void loadStore()
       } catch (error) {
