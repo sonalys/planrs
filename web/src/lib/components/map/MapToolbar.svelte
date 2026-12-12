@@ -154,7 +154,7 @@
             : undefined}
           onclick={() => onChooseTool(entry.tool)}
         >
-          <Icon name={entry.icon} size={17} />
+          <Icon name={entry.icon} size={16} />
           <span class="map-tool-key" aria-hidden="true">{entry.digit}</span>
         </button>
       {/each}

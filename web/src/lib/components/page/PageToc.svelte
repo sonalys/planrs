@@ -12,7 +12,6 @@
 
   interface Props {
     pageId?: string | null
-    pageName?: string
     /** Whether the sidebar is open as a drawer on a narrow screen. */
     sidebarOpen?: boolean
     /** Optional controlled open state (e.g. synced with topbar toggle). */
@@ -24,7 +23,6 @@
 
   let {
     pageId = null,
-    pageName = '',
     sidebarOpen = false,
     open: controlledOpen,
     onopenchange,
@@ -280,7 +278,7 @@
   >
     <aside class="page-toc-panel" id="page-toc-panel" aria-label="Table of contents">
       <header class="page-toc-header">
-        <span class="page-toc-title" title={pageName}>{pageName}</span>
+        <span class="page-toc-title">Contents</span>
       </header>
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions (arrow keys move between the entry buttons inside) -->
       <nav
@@ -348,6 +346,7 @@
     border-left: 1px solid var(--sidebar-border);
     background: var(--sidebar-bg);
     backdrop-filter: var(--sidebar-backdrop);
+    -webkit-backdrop-filter: var(--sidebar-backdrop);
   }
 
   .page-toc.overlay-scrollbar .page-toc-panel {
@@ -355,16 +354,23 @@
   }
 
   /* FR-SECTION-150: inside the desktop app shell, the open TOC occupies the
-     full-height right column beside the pushed topbar and scroller. */
+     right column beside the pushed topbar and scroller, adopting the same
+     floating card geometry (padding, border, radius, shadow) as the sidebar
+     under floating-pane themes. */
   :global(.app-shell.toc-open) .page-toc {
-    top: 0;
-    right: 0;
-    height: 100vh;
+    top: var(--shell-padding);
+    right: var(--shell-padding);
+    height: calc(100vh - 2 * var(--shell-padding));
+    overflow: visible;
   }
 
   :global(.app-shell.toc-open) .page-toc-panel {
-    border-top: 0;
-    border-right: 0;
+    border: 1px solid var(--sidebar-border);
+    border-top-width: min(1px, var(--shell-padding));
+    border-right-width: min(1px, var(--shell-padding));
+    border-bottom-width: min(1px, var(--shell-padding));
+    border-radius: var(--sidebar-radius);
+    box-shadow: var(--sidebar-shadow);
   }
 
   @media (prefers-reduced-motion: no-preference) {
@@ -469,12 +475,18 @@
     :global(.app-shell.toc-open) .page-toc {
       --toc-panel-width: min(300px, 85vw);
       top: 44px;
+      right: 0;
       height: calc(100vh - 44px);
+      overflow: hidden;
       z-index: 34;
     }
 
     :global(.app-shell.toc-open) .page-toc-panel {
       border-top: 1px solid var(--border);
+      border-right: 0;
+      border-bottom: 0;
+      border-radius: 0;
+      box-shadow: none;
     }
 
     /* FR-SECTION-105: the open drawer covers the page's scrollbar too. */

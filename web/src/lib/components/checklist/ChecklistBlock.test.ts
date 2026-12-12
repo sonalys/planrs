@@ -906,6 +906,8 @@ describe('ChecklistBlock', () => {
     expect(row).toHaveAttribute('data-touch-drag', 'hold')
     expect(handle).toHaveAttribute('data-touch-drag', 'immediate')
     expect(handle).toHaveAttribute('data-checklist-handle', items[0].targetId)
+    // FR-CHECK-104: drag handle keeps its aria-label with no native title tooltip.
+    expect(handle).not.toHaveAttribute('title')
 
     await fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true })
 

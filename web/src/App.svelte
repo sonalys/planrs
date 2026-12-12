@@ -145,6 +145,7 @@
   import AppOverlays from '@/lib/components/app/AppOverlays.svelte'
   import AppSidebar from '@/lib/components/app/AppSidebar.svelte'
   import AppTopbar from '@/lib/components/app/AppTopbar.svelte'
+  import MainScrollbarProxy from '@/lib/components/navigation/MainScrollbarProxy.svelte'
   import {
     lazyAutomationsPage,
     lazyEmptyWorkspace,
@@ -164,6 +165,8 @@
     handleFolderDocumentKeydown,
   } from '@/lib/navigation/folderNavigation'
   import { avatarColor } from '@/lib/utils/avatar'
+
+  let mainElement = $state<HTMLElement | null>(null)
 
   $effect(syncTransportWithNetwork)
   $effect(syncTabTitle)
@@ -214,6 +217,7 @@
 
   <main
     class="main"
+    bind:this={mainElement}
     ondragovercapture={handlePageDragOver}
     ondropcapture={handlePageDrop}
   >
@@ -457,6 +461,8 @@
       <PageView pageId={routingState.selectedId} />
     {/if}
   </main>
+
+  <MainScrollbarProxy target={mainElement} />
 </div>
 
 <AppOverlays />

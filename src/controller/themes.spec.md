@@ -27,6 +27,7 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
 (`FR-ASSISTIVE-011`, `013`, `014`, `016`, `022`),
 [`session.spec.md`](../../web/src/lib/app/core/session.spec.md) (`FR-SESSION-004`, `009`),
 [`router.spec.md`](../../web/src/lib/navigation/router.spec.md) (`FR-NAV-019`),
+[`MapBlock.spec.md`](../../web/src/lib/components/map/MapBlock.spec.md) (`FR-MAP-040`),
 [`plugins.spec.md`](plugins.spec.md) (DR-0084 store/signing pattern), and
 [DR-0105](../../docs/design/0105-theming-and-theme-store.md).
 
@@ -191,8 +192,19 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   in `themes/index/index.json` and `themes/published/index.json`, supporting
   both Light and Dark Liquid Glass variants with translucent frosted surfaces,
   ambient atmospheric gradient backdrops, specular rim highlights, interactive
-  customization options (`wallpaper`, `accent`, `frost`, `layout`), verified
-  >= `4.5:1` contrast, and opaque `prefers-reduced-transparency` fallbacks.
+  customization options (`wallpaper`, `accent`, `frost`, `layout`), tailored
+  basemap palettes across all Light/Dark and wallpaper variants
+  (`FR-THEME-034`), verified >= `4.5:1` contrast, and opaque
+  `prefers-reduced-transparency` fallbacks.
+- **FR-THEME-034** `planrs:theme@1` shall allow optional `.map-card`-scoped
+  interactive map basemap tokens — `--map-style` (strictly allowlisted built-in
+  OpenFreeMap style keyword `bright`, `liberty`, `positron`, `dark`, or
+  `fiord`, rejecting arbitrary URLs per `NFR-THEME-001`) and semantic vector
+  layer color tokens (`--map-bg`, `--map-water`, `--map-park`,
+  `--map-building`, `--map-road`, `--map-label`, validated as CSS colors) —
+  configurable per Light/Dark variant, per theme option choice, and in Theme
+  Studio (`FR-THEME-031`), falling back to the built-in Default Light and
+  Default Dark high-contrast map palettes when omitted (`FR-MAP-040`).
 
 ## Non-functional requirements
 
@@ -219,7 +231,7 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
 ## Acceptance criteria
 
 - `FR-THEME-003`, `FR-THEME-004`, `FR-THEME-011`, `FR-THEME-013`,
-  `FR-THEME-015`, `FR-THEME-033`, `NFR-THEME-001` — `crates/planrs-themes`
+  `FR-THEME-015`, `FR-THEME-033`, `FR-THEME-034`, `NFR-THEME-001` — `crates/planrs-themes`
   unit and integration tests covering `planrs:theme@1` parsing, CSS injection
   and external-URL rejection, SVG icon/wallpaper sanitization, WCAG contrast
   compositing, ed25519 signing/verification, SemVer update & compatibility
@@ -233,11 +245,12 @@ Related specs: [`accessibility.spec.md`](../../web/src/lib/components/common/acc
   admin-only 401/403 gating, member vs public catalog isolation, and synced
   `user_preferences` validation and fallback.
 - `FR-THEME-001`, `FR-THEME-002`, `FR-THEME-005`, `FR-THEME-022`,
-  `FR-THEME-030`–`033`, `NFR-THEME-001`, `NFR-THEME-002` —
+  `FR-THEME-030`–`034`, `NFR-THEME-001`, `NFR-THEME-002` —
   `web/src/lib/components/common/designTokens.test.ts`,
   `web/src/lib/models/canvas/canvasInks.test.ts`,
   `web/src/lib/models/theme/themeModel.test.ts`,
   `web/src/lib/models/theme/themeRuntime.browser.test.ts`,
+  `web/src/lib/models/map/mapTheme.test.ts`,
   `web/src/lib/app/core/theme.svelte.test.ts`,
   `web/src/lib/app/themes/themes.svelte.test.ts`,
   `web/src/lib/components/app/appearance/AppearanceTab.test.ts`,

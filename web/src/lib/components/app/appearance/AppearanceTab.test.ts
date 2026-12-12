@@ -26,6 +26,7 @@ vi.mock('@/lib/api/themes', async (importOriginal) => {
 })
 
 import AppearanceTab from './AppearanceTab.svelte'
+import ThemeCustomizerView from './ThemeCustomizerView.svelte'
 import ThemeDetailView from './ThemeDetailView.svelte'
 import ThemeInstallView from './ThemeInstallView.svelte'
 import { themesApi } from '@/lib/api/themes'
@@ -405,5 +406,46 @@ describe('AppearanceTab (FR-THEME-030–033)', () => {
       onRemoved: vi.fn(),
     })
     expect(input).toHaveValue('Liquid Glass Custom')
+  })
+
+  // FR-THEME-031, FR-THEME-034
+  it('allows configuring the allowlisted Map basemap preset in Theme Studio', async () => {
+    const user = userEvent.setup()
+    vi.mocked(themesApi.updateMyAppearance).mockResolvedValue({
+      theme_selection: 'custom',
+      theme_installation_id: null,
+      theme_options: {},
+      custom_theme: SAMPLE_THEME.manifest,
+    })
+
+    render(ThemeCustomizerView, {
+      props: {
+        online: true,
+      },
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Start from Default' }),
+    )
+    const mapSelect = await screen.findByRole('combobox', { name: 'Map basemap' })
+    await user.selectOptions(mapSelect, 'liberty')
+
+    const saveBtn = screen.getByRole('button', { name: /Save & apply/i })
+    await user.click(saveBtn)
+
+    expect(themesApi.updateMyAppearance).toHaveBeenCalledWith(
+      expect.objectContaining({
+        theme_selection: 'custom',
+        custom_theme: expect.objectContaining({
+          variants: expect.objectContaining({
+            light: expect.objectContaining({
+              tokens: expect.objectContaining({
+                '--map-style': 'liberty',
+              }),
+            }),
+          }),
+        }),
+      }),
+    )
   })
 })

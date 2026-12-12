@@ -1054,6 +1054,35 @@ style panel for the selection, and zoom controls in a corner.
   outside the canvas card (excluding portaled overlays owned by the canvas such
   as property link popups), the canvas shall dismiss any open tool preset popup,
   property editor, or context menu without discarding saved preset settings.
+- **FR-CANVAS-248** Floating canvas Object Properties popups and context menus
+  shall render with themed popover material (`--popover-bg`, `--popover-border`,
+  `--popover-backdrop`, `--popover-shadow`) so frosted glass themes blur behind
+  them; the Object Properties popup shall escape `.canvas-root` via fixed
+  positioning, paint above bottom Zoom/Undo/Fit controls while staying below
+  `--z-topbar` when inline (`--z-toolbar` when expanded), grow beyond the canvas
+  card height when viewport space allows (up to
+  `min(560px, calc(100vh - 96px))`), position smartly to the left, right, or
+  above the selection with gentle auto-pan into view on open when needed so both
+  the selected object and popup fit cleanly, and automatically dismiss open
+  floating menus, property editors, and tool preset popups whenever the user
+  manually pans, zooms, or refits the canvas viewport.
+- **FR-CANVAS-249** While a canvas is mounted (writable or read-only), the
+  bottom-left controls island shall combine inline `ZoomControl`, a vertical
+  separator, and a Flow-matched **Fit** button (`<Icon name="fit" />`, `"Fit"`
+  label, and monospace `F` shortcut keycap hidden on touch/coarse pointers);
+  activating **Fit** or pressing `F` while focused on the canvas surface
+  (outside text editing) shall frame all visible canvas objects comfortably
+  inside the viewport clear of the toolbar and bottom controls (zooming up to
+  `100%`, or resetting to origin at `100%` when empty) and dismiss open floating
+  menus.
+- **FR-CANVAS-250** The canvas's top-center toolbar (styled identically to
+  `MapToolbar` with matching pill/button radius, `32px` square tool buttons,
+  soft accent active fill, `16px` icons, and monospace keycaps), bottom-left
+  Undo/Redo `HistoryControls`, and the **Fit** button (plus its vertical
+  separator inside the bottom-left controls island) shall be shown only while
+  the canvas card is focused, entered, or expanded (`:focus-within`,
+  `[data-canvas-entered]`, or `.expanded`), while `ZoomControl` remains visible
+  in its snug bottom-left pill when unfocused.
 
 ## Non-functional requirements
 
@@ -1587,10 +1616,16 @@ style panel for the selection, and zoom controls in a corner.
   single-step undo/redo, and in-page page duplication, clipboard paste, views,
   and miniature previews; verified in the running app on the seeded gallery and
   feature-tour canvas view.
-- `FR-CANVAS-246`, `FR-CANVAS-247` — `CanvasBlock.test.ts` and
-  `CanvasBlock.browser.test.ts` verify that selecting a drawing tool once
-  activates it with the last preset and keeps the style popup closed, pressing
-  the already-active tool button a second time opens the style popup anchored
-  below that toolbar button, pressing it again closes the popup keeping current
-  settings, and blurring or clicking outside the canvas card dismisses open
-  popups.
+- `FR-CANVAS-246`, `FR-CANVAS-247`, `FR-CANVAS-248`, `FR-CANVAS-249`,
+  `FR-CANVAS-250` — `CanvasBlock.test.ts` and `CanvasBlock.browser.test.ts`
+  verify that selecting a drawing tool once activates it with the last preset
+  and keeps the style popup closed, pressing the already-active tool button a
+  second time opens the style popup anchored below that toolbar button, pressing
+  it again closes the popup keeping current settings, blurring or clicking
+  outside the canvas card dismisses open popups, the floating Object Properties
+  popup escapes `.canvas-root` with fixed positioning above bottom controls and
+  frosted popover material, manual viewport pan/zoom/fit closes open floating
+  menus, the unified bottom-left Zoom+Fit island (`Fit` button and `F` shortcut)
+  frames all canvas objects comfortably inside the viewport, and the toolbar,
+  Undo/Redo, and Fit button appear only while focused, entered, or expanded
+  while `ZoomControl` stays visible when unfocused.

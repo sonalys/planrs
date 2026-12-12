@@ -4,6 +4,7 @@
 
   export type CanvasMenuState = Point & {
     view: 'menu' | 'properties'
+    yBottom?: number
     dot?: { arrow: CanvasObjectId; index: number; at: Point }
   }
 
@@ -158,6 +159,9 @@
   let fallbackLeft = $state<number | null>(null)
   let fallbackTop = $state<number | null>(null)
   let fallbackVisible = $state(true)
+  let floatingLeft = $state<number | null>(null)
+  let floatingTop = $state<number | null>(null)
+  let floatingVisible = $state(true)
 
   export function focusMenu(): void {
     menuEl?.focus({ preventScroll: true })
@@ -184,11 +188,13 @@
       )
       if (!anchor) return
       const rect = anchor.getBoundingClientRect()
+      const hasLayout = rect.width > 0 || rect.height > 0
       const anchorInView =
-        rect.bottom > 0 &&
-        rect.top < window.innerHeight &&
-        rect.right > 0 &&
-        rect.left < window.innerWidth
+        !hasLayout ||
+        (rect.bottom > 0 &&
+          rect.top < window.innerHeight &&
+          rect.right > 0 &&
+          rect.left < window.innerWidth)
       fallbackVisible = anchorInView
       if (!anchorInView) return
       const width = node.offsetWidth || 248
@@ -207,6 +213,63 @@
           : below
       fallbackLeft = Math.round(left)
       fallbackTop = Math.round(top)
+    }
+    place()
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
+    observer?.observe(node)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  })
+
+  // FR-CANVAS-248: position the floating Object properties popup in viewport
+  // coordinates so it paints above bottom Zoom/Undo controls and grows cleanly
+  // outside `.canvas-root` when the viewport has room.
+  $effect(() => {
+    const activeMenu = menuOpen ? menu : null
+    void panelTab
+    if (!activeMenu || !panelEl) {
+      floatingLeft = null
+      floatingTop = null
+      floatingVisible = true
+      return
+    }
+    const node = panelEl
+    const place = () => {
+      const surface = getSurface()
+      if (!surface) return
+      const rect = surface.getBoundingClientRect()
+      const hasLayout = rect.width > 0 || rect.height > 0
+      const inView =
+        !hasLayout ||
+        (rect.bottom > 44 &&
+          rect.top < window.innerHeight &&
+          rect.right > 0 &&
+          rect.left < window.innerWidth)
+      floatingVisible = inView
+      if (!inView) return
+      const width = node.offsetWidth || 248
+      const height = node.offsetHeight || 280
+      const rawLeft = rect.left + activeMenu.x
+      const anchorTop = rect.top + activeMenu.y
+      const anchorBottom = rect.top + (activeMenu.yBottom ?? activeMenu.y)
+      const bottomRoom = window.innerHeight - 8 - anchorTop
+      const topRoom = anchorBottom - 52
+      const preferredTop =
+        bottomRoom < height && topRoom > bottomRoom
+          ? anchorBottom - height
+          : anchorTop
+      floatingLeft = Math.round(
+        Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8)),
+      )
+      floatingTop = Math.round(
+        Math.max(52, Math.min(preferredTop, window.innerHeight - height - 8)),
+      )
     }
     place()
     const observer =
@@ -842,22 +905,33 @@
     tabindex="-1"
     aria-label={menuOpen ? 'Object properties' : 'Style of the next object'}
     style:position-anchor={!menuOpen ? toolAnchorName : undefined}
-    style:left={menuOpen && menu
-      ? `${menu.x}px`
+    style:left={menuOpen
+      ? floatingLeft !== null
+        ? `${floatingLeft}px`
+        : menu
+          ? `${menu.x}px`
+          : undefined
       : fallbackLeft !== null
         ? `${fallbackLeft}px`
         : undefined}
-    style:top={menuOpen && menu
-      ? `${menu.y}px`
+    style:top={menuOpen
+      ? floatingTop !== null
+        ? `${floatingTop}px`
+        : menu
+          ? `${menu.y}px`
+          : undefined
       : fallbackTop !== null
         ? `${fallbackTop}px`
         : undefined}
-    style:visibility={!ANCHOR_POS &&
-    isToolPresetPanel &&
-    (fallbackLeft === null || !fallbackVisible)
-      ? 'hidden'
-      : undefined}
-    use:keepInside={[menu, panelTab]}
+    style:visibility={menuOpen
+      ? !floatingVisible || floatingLeft === null
+        ? 'hidden'
+        : undefined
+      : !ANCHOR_POS &&
+          isToolPresetPanel &&
+          (fallbackLeft === null || !fallbackVisible)
+        ? 'hidden'
+        : undefined}
   >
     <div class="canvas-panel-head">
       <strong>{panelTitle}</strong>

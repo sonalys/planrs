@@ -27,9 +27,10 @@ swatches, and inline property link controls), `MapLinkPanel.svelte` (anchored
 page-property link form), `components/app/PageMap.svelte` (page store binding),
 `common/ZoomControl.svelte`, `common/HistoryControls.svelte`,
 `common/PresenceAvatars.svelte`, `common/EmojiPicker.svelte`,
-`models/map/{mapTypes,mapValues,mapGeometry,map}.ts` (pure pin/link domain
-model, icon catalog, color/ink resolution, linked-property helpers, bounds
-calculation, and coordinate/URL parsing),
+`models/map/{mapTypes,mapValues,mapGeometry,map,mapTheme}.ts` (pure pin/link domain
+model, icon catalog, color/ink resolution, themeable OpenFreeMap style & layer
+palette helpers, linked-property helpers, bounds calculation, and coordinate/URL
+parsing),
 `app/map/{map.svelte,mapLinks.svelte,mapViewport}.ts` (CRDT `map_object`
 mutations, undo/redo history, linked writes, deleted-link unbinding, and
 clipboard snapshots), `app/page/tableData.svelte.ts` (external linked-document
@@ -40,7 +41,8 @@ and `collab/{pageBlocks,blocksInside}.ts` (`map` height routing and
 
 Related specs: [`CanvasBlock.spec.md`](../canvas/CanvasBlock.spec.md)
 (`FR-CANVAS`), [`PageSections.spec.md`](../page/PageSections.spec.md)
-(`FR-SECTION`), [`product.spec.md`](../../../../../docs/specs/product.spec.md)
+(`FR-SECTION`), [`themes.spec.md`](../../../../../src/controller/themes.spec.md)
+(`FR-THEME-034`), [`product.spec.md`](../../../../../docs/specs/product.spec.md)
 (`FR-COLLAB-091`, `FR-COLLAB-092`), DR-0044 (named inks), DR-0060 (CRDT block
 storage), DR-0067 (tolerant block reading), DR-0083 (frontend domain
 boundaries), DR-0086 (opaque block focus/selection & two-level entry), DR-0099
@@ -161,10 +163,13 @@ dynamically instead of persisting a single camera position.
   pins (each with icon, color, name, formatted coordinates or linked source
   badge, Copy coordinates with live-region feedback, and Open in OpenStreetMap)
   and links, while allowing writers to add, edit, link, and remove pins offline.
-- **FR-MAP-012** The map block shall render the OpenFreeMap `bright` vector
-  style (`https://tiles.openfreemap.org/styles/bright`) in light mode and the
-  `fiord` vector style (`https://tiles.openfreemap.org/styles/fiord`) in dark
-  mode (respecting explicit `<meta name="color-scheme">` overrides and OS
+- **FR-MAP-012** *(amended by `FR-MAP-040`)* When no theme overrides
+  `--map-style`, the map block shall render the OpenFreeMap `positron` vector
+  style (`https://tiles.openfreemap.org/styles/positron`) with the built-in
+  Default Light high-contrast warm-paper vector palette in light mode and the
+  `dark` vector style (`https://tiles.openfreemap.org/styles/dark`) with the
+  built-in Default Dark high-contrast warm-charcoal vector palette in dark mode
+  (respecting explicit `<meta name="color-scheme">` overrides and OS
   `prefers-color-scheme` changes reactively via `setStyle`), shall enforce
   flat 2D Mercator projection with any `fill-extrusion` layers hidden on every
   `style.load`, shall theme the floating island controls, toolbar, panels, and
@@ -186,25 +191,26 @@ dynamically instead of persisting a single camera position.
   unlinking keeping the resolved value (`FR-MAP-031`). The ID is retired and is
   not reused.
 - **FR-MAP-017** *(amended by DR-0104)* While the interactive map is mounted,
-  the system shall render a **Fit all pins** single-button floating island
-  using the shared `<Icon name="locate" />` component stacked directly above
-  `ZoomControl` (`FR-MAP-021`) in the bottom-left corner of the map viewport in
-  canvas-matched light, dark, and forced-colors styling with zero unwanted
-  inner wrapper padding so its opaque composited hover fill
-  (`--canvas-island-hover` over `--canvas-island`, matching `ZoomControl` and
-  the full-screen expand island) spans the full island cleanly edge-to-edge;
-  activating it shall smoothly fit the camera to contain all resolved child
-  objects (`FR-MAP-032`, using instant `jumpTo`/`duration: 0` when
-  `prefers-reduced-motion: reduce` is active) and re-enable automatic child
-  viewport fitting without mutating stored data.
+  the system shall render a unified Flow-matched bottom-left controls island
+  containing inline `ZoomControl` (`FR-MAP-021`), a vertical separator, and a
+  **Fit** button using the shared `<Icon name="fit" />` component (matching the
+  flow editor's fit icon) with `"Fit"` label and bottom-right monospace `F`
+  shortcut keycap (hidden on touch/coarse pointers) in canvas-matched light,
+  dark, glass, and forced-colors styling; activating the button or pressing `F`
+  while the map is entered (outside editable inputs/overlays) shall smoothly fit
+  the camera to contain all resolved child objects (`FR-MAP-032`, using instant
+  `jumpTo`/`duration: 0` when `prefers-reduced-motion: reduce` is active),
+  dismiss any open floating menus, and re-enable automatic child viewport
+  fitting without mutating stored data.
 - **FR-MAP-018** *(amended by DR-0104)* The map block shall adopt `CanvasBlock`
   two-level focus and active framing (DR-0086): arriving via page arrow
   navigation, Tab, or exiting via `Escape` shall show a crisp outer block focus
   outline; clicking inside the map, pressing `Enter` from outer focus, or using
   map toolbar/zoom/expand controls shall enter the map (`data-map-entered`),
   rendering the same accent active frame as an entered canvas (`--accent`
-  border and inset ring with `--accent-soft` halo in light and dark themes, and
-  a `Highlight` border/outline fallback under forced colors, suppressed under
+  border and concentric inset ring matching `--radius-lg` across all four
+  corners with `--accent-soft` halo in light and dark themes, and a `Highlight`
+  border/outline fallback under forced colors, suppressed under
   `[data-in-selection]`), keeping focus inside the map without showing a stray
   text caret in non-editable chrome, capturing plain/Shift arrow keys to pan
   the map while entered, and leaving page block navigation active at the outer
@@ -301,16 +307,20 @@ dynamically instead of persisting a single camera position.
   (`kind: "pin"`) at the clicked coordinates with the remembered device pin
   style (icon and color), select it, return to the **Select** tool, and record
   one undoable page history step.
-- **FR-MAP-028** Every map pin shall support customizable **name**, **icon**
-  (selecting from curated vector pin icons or an emoji via `EmojiPicker`),
-  **color** (selecting from `CANVAS_INKS` named inks, with high-contrast inner
-  icon fill via `contrast-color()` and CIE XYZ relative-color fallback, or a
-  linked hex color), and **coordinates**; selecting a pin shall open a floating
-  inspector panel showing its editable fields (for writers, including Copy
-  coordinates, Open in OpenStreetMap, Link to pin, Duplicate, and Delete) or
-  read-only details (for readers), and right-clicking a pin or link for a
-  writer shall open a context menu offering Properties, Link to pin (for pins),
-  Copy coordinates, Open in OpenStreetMap, Duplicate, and Delete.
+- **FR-MAP-028** Every map pin shall render as a unified teardrop silhouette
+  (head and pointed cone) with a continuous `--page` outer border around the
+  entire pin and a teardrop-shaped `--accent` selection, keyboard-focus, and
+  link-source ring tracing the full pin silhouette, and shall support
+  customizable **name**, **icon** (selecting from curated vector pin icons or an
+  emoji via `EmojiPicker`), **color** (selecting from `CANVAS_INKS` named inks,
+  with high-contrast inner icon fill via `contrast-color()` and CIE XYZ
+  relative-color fallback, or a linked hex color), and **coordinates**;
+  selecting a pin shall open a floating inspector panel showing its editable
+  fields (for writers, including Copy coordinates, Open in OpenStreetMap, Link
+  to pin, Duplicate, and Delete) or read-only details (for readers), and
+  right-clicking a pin or link for a writer shall open a context menu offering
+  Properties, Link to pin (for pins), Copy coordinates, Open in OpenStreetMap,
+  Duplicate, and Delete.
 
 ### Pin-to-pin linking (DR-0104)
 
@@ -394,6 +404,42 @@ dynamically instead of persisting a single camera position.
   or `MapLinkPanel`), the map shall dismiss any open tool preset popup, pin/link
   inspector panel, context menu, or unplaced-pins popover without discarding
   saved preset settings.
+- **FR-MAP-038** Floating map inspectors, preset popups, and context menus shall
+  use themed popover surface styling (`--popover-bg`, `--popover-border`,
+  `--popover-backdrop`, `--popover-shadow`) so frosted glass themes blur behind
+  them; the pin/link selection inspector shall escape `.map-card` via fixed
+  positioning, paint above map chrome and entered focus borders while staying
+  below `--z-topbar` when inline (`--z-toolbar` when expanded), grow beyond the
+  map card height when viewport space allows (up to
+  `min(560px, calc(100vh - 96px))`), anchor to a single selected pin using smart
+  four-quadrant placement (preferring left placement near the right edge and
+  upward growth near the bottom edge, via CSS Anchor Positioning with a
+  bounding-rect fallback), gently pan the viewport when opening a single pin's
+  inspector if needed so both the pin and inspector fit cleanly in view, and
+  automatically close open floating menus, inspectors, and popovers whenever the
+  user manually pans, zooms, or refits the map viewport.
+- **FR-MAP-039** The map's top-center toolbar (`FR-MAP-027`, styled identically
+  to `CanvasToolbar` with matching pill/button radius, `32px` square tool
+  buttons, soft accent active fill, `16px` icons, and monospace keycaps),
+  bottom-left Undo/Redo `HistoryControls`, and the **Fit** button (plus its
+  vertical separator inside the bottom-left controls island) shall be shown only
+  while the map card is focused, entered, or expanded (`:focus-within`,
+  `[data-map-entered]`, or `.expanded`), while `ZoomControl` remains visible in
+  its snug bottom-left pill when unfocused.
+- **FR-MAP-040** When an active theme sets `--map-style` (`bright`, `liberty`,
+  `positron`, `dark`, or `fiord`) or semantic vector palette tokens (`--map-bg`,
+  `--map-water`, `--map-park`, `--map-building`, `--map-road`, `--map-label`) on
+  `.map-card` (`FR-THEME-034`), the interactive map shall reactively switch to
+  the allowlisted OpenFreeMap vector style (falling back to the built-in Default
+  Light `positron` warm-paper palette in light mode and Default Dark `dark`
+  warm-charcoal palette in dark mode when `--map-style` is unset or invalid,
+  and applying only explicit `--map-*` overrides when `--map-style` is set) and
+  apply the semantic color overrides to matching OpenMapTiles vector layers
+  (`background`, `water`/`waterway`, green `park`/`landcover`/`landuse`,
+  `building` with crisp outline and opacity, `transportation` roads, and
+  `symbol` text with matching halo) on every `style.load` and live theme or
+  option change without remounting the map, restoring original layer paint
+  properties cleanly when palette overrides are cleared.
 
 ## Out of scope
 
@@ -428,11 +474,13 @@ dynamically instead of persisting a single camera position.
   cross-page property resolution and bidirectional write-through, unlinking,
   and deleted-target auto-unbinding (`unbindDeletedMapLinks`).
 - `FR-MAP-001`, `FR-MAP-005`, `FR-MAP-008`–`FR-MAP-012`, `FR-MAP-017`–`FR-MAP-023`,
-  `FR-MAP-025`–`FR-MAP-037` — `web/src/lib/components/map/MapBlock.test.ts` and
+  `FR-MAP-025`–`FR-MAP-040` — `web/src/lib/components/map/MapBlock.test.ts` and
+  `web/src/lib/models/map/mapTheme.test.ts` and
   `web/src/lib/components/map/MapBlock.browser.test.ts` and
   `web/src/lib/components/common/ZoomControl.test.ts` verify absence of any
   card top bar, lazy online MapLibre GL mount with strict 2D Mercator and
-  `bright`/`fiord` light/dark switching, automatic `fitBounds` viewport framing
+  `positron`/`dark` light/dark switching with built-in Default Light/Dark
+  palettes, automatic `fitBounds` viewport framing
   for all resolved pins, **Fit all pins** button, percentage `ZoomControl`,
   `HistoryControls`, full-screen expand/collapse with `PresenceAvatars` and
   layered `Escape` unwinding, OSMF-compliant collapsible attribution,
@@ -444,11 +492,15 @@ dynamically instead of persisting a single camera position.
   WebGL fallback list rendering.
 - `FR-MAP-017`, `FR-MAP-018`, `FR-MAP-019`, `FR-MAP-020`, `FR-MAP-021`,
   `FR-MAP-022`, `FR-MAP-023`, `FR-MAP-025`, `FR-MAP-027`, `FR-MAP-028`,
-  `FR-MAP-029`, `FR-MAP-032` — `web/src/lib/components/map/MapBlock.browser.test.ts`
+  `FR-MAP-029`, `FR-MAP-032`, `FR-MAP-038`, `FR-MAP-039`, `FR-MAP-040` — `web/src/lib/components/map/MapBlock.browser.test.ts`
   verifies in real Chromium the top-bar-free map canvas frame, active entered
   accent border (light, dark, forced colors, suppressed under
-  `[data-in-selection]`), toolbar and bottom-left island layout, placing and
-  selecting pins with custom icon/color/name, projected SVG pin-to-pin link
-  rendering, content-driven viewport bounds fitting, full-screen expand/collapse
-  with `map.resize()` and layered `Escape` unwinding, and OSMF attribution
-  behavior.
+  `[data-in-selection]`, stacked strictly beneath floating inspectors), unified
+  Flow-matched bottom-left Zoom+Fit island with `F` keycap, focus-gated
+  visibility of toolbar, Undo/Redo, and Fit (with Zoom remaining visible when
+  unfocused) and shared Canvas/Map toolbar styling, unified SVG teardrop pin
+  silhouette and selection ring, viewport-escaping smart-quadrant anchored pin
+  inspector with theme backdrop blur, dismissal of open floating menus on user
+  viewport pan/zoom/fit, projected SVG pin-to-pin link rendering, content-driven
+  viewport bounds fitting, full-screen expand/collapse with `map.resize()` and
+  layered `Escape` unwinding, and OSMF attribution behavior.

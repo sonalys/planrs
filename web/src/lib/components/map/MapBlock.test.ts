@@ -324,7 +324,7 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
 
     await waitFor(() => expect(mapMocks.maps).toHaveLength(1))
     const map = must(mapMocks.maps[0], 'mock map')
-    expect(map.options.style).toContain('/bright')
+    expect(map.options.style).toContain('/positron')
     expect(map.fitBounds).toHaveBeenCalled()
 
     // Flat 2D Mercator enforcement on style.load hides 3d extrusions.
@@ -352,11 +352,11 @@ describe('MapBlock (canvas-style multi-pin map, FR-MAP-001–FR-MAP-035)', () =>
       'Intercity',
     )
 
-    // Reactive dark-theme switch updates OpenFreeMap style to fiord.
+    // Reactive dark-theme switch updates OpenFreeMap style to Default Dark (`dark`).
     setColorSchemeMeta('dark')
     await waitFor(() =>
       expect(map.setStyle).toHaveBeenCalledWith(
-        expect.stringContaining('/fiord'),
+        expect.stringContaining('/dark'),
       ),
     )
   })

@@ -74,10 +74,18 @@ class RoutingState {
       return items
     }
     if (this.profileUserId) {
-      items.push({
-        id: `profile:${this.profileUserId}`,
-        label: userLabel(this.profileUserId),
-      })
+      // FR-NAV-021: show a Profile root breadcrumb matching Settings (`⚙️ Settings / ...`).
+      items.push(
+        {
+          id: 'profile',
+          label: 'Profile',
+          icon: '👤',
+        },
+        {
+          id: `profile:${this.profileUserId}`,
+          label: userLabel(this.profileUserId),
+        },
+      )
       return items
     }
     const pageId = documentsState.selectedDocument?.id ?? null

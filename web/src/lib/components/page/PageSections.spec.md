@@ -574,8 +574,12 @@ of headings in a right-hand panel. `FR-SECTION-013` names what it lists.
 - **FR-SECTION-150** On desktop viewports (wider than `860px`), opening the
   **Contents** panel shall expand a full-height right column in the application
   shell that pushes both the top bar and the page scroller inward, mirroring the
-  left sidebar, while narrow viewports (`<= 860px`) shall keep the overlay
-  drawer below the top bar (`FR-SECTION-104`, `FR-SECTION-105`).
+  left sidebar (including floating card padding, `--shell-gap`, border,
+  `--sidebar-radius`, and `--sidebar-shadow` under floating-pane themes), while
+  narrow viewports (`<= 860px`) shall keep the overlay drawer below the top bar
+  (`FR-SECTION-104`, `FR-SECTION-105`).
+- **FR-SECTION-157** The open **Contents** panel header shall display the label
+  `Contents` instead of duplicating the page title.
 - **FR-SECTION-106** When a member presses Ctrl+] on a page that has headings,
   wherever focus is, the system shall open a collapsed contents panel and move
   focus to the entry for the current section: the section that holds the caret
@@ -1723,13 +1727,15 @@ block's text and labels as `FR-SECTION-124` says.
   wrapper such as `.page-shell`—are not `preventDefault()`ed and do not steal
   focus or place a caret (`PageToc.svelte`, `tocScanner.ts`,
   `pageSelectionBridge.ts`).
-- `FR-SECTION-148`, `FR-SECTION-149`, `FR-SECTION-150` — `Topbar.test.ts` verifies that page views show only the
+- `FR-SECTION-148`, `FR-SECTION-149`, `FR-SECTION-150`, `FR-SECTION-157` — `Topbar.test.ts` verifies that page views show only the
   **Contents** toggle in the top bar; `PageBlocks.test.ts` verifies that
   `PageMeta` renders the page actions with **Copy link** first (Copy link,
   Share, Automations, Offline cache, Move to trash) after the author/updated
-  details; `appShell.browser.test.ts`, `PageToc.browser.test.ts`,
-  and `dialogs.svelte.test.ts` verify desktop TOC pushing the top bar and page
-  scroller inward, desktop `--z-toc` < `--z-menu` stacking,
+  details; `PageToc.test.ts`, `appShell.browser.test.ts`, `PageToc.browser.test.ts`,
+  and `dialogs.svelte.test.ts` verify that the Contents panel header renders
+  `Contents` rather than duplicating the page title, desktop TOC pushes the top
+  bar and page scroller inward (matching the sidebar card geometry under
+  floating-pane themes), desktop `--z-toc` < `--z-menu` stacking,
   and click-opened menu anchoring below the trigger (`App.svelte`, `Topbar.svelte`,
   `PageMeta.svelte`, `PageToc.svelte`, `dialogs.svelte.ts`, `ContextMenu.svelte`,
   `tokens.css`, `shell.css`, `responsive.css`, `page.css`).

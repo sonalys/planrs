@@ -36,7 +36,7 @@
 }
 
 .app-shell.toc-open {
-  --toc-width: 260px;
+  --toc-width: calc(260px + var(--shell-padding));
 }
 
 .app-shell > .sidebar {
@@ -94,6 +94,21 @@
   box-shadow: none;
 }
 
+.app-shell.toc-open > .topbar {
+  margin-right: calc(
+    var(--shell-gap) + min(1px, var(--shell-padding)) + var(--topbar-margin)
+  );
+}
+
+.app-shell.toc-open > .main-backdrop,
+.app-shell.toc-open > .main {
+  margin-right: var(--shell-gap);
+}
+
+.app-shell.toc-open > .main-scrollbar-proxy {
+  margin-right: calc(var(--shell-gap) + min(1px, var(--shell-padding)));
+}
+
 .app-shell.auth-mode > .main {
   grid-column: 1;
   margin: 0;
@@ -106,10 +121,65 @@
   backdrop-filter: none;
 }
 
-/* FR-NAV-006: while a block, checklist entry, or table row is dragged, the
-   bar lets the drag through to the page under it, which scrolls up near its
-   top edge and takes the drop there. */
-.app-shell.page-dragging > .topbar {
+/* FR-NAV-020: transparent native scrollbar proxy strictly below .topbar,
+   synced 1:1 with .main so content still scrolls behind the blurred bar while
+   the native scrollbar starts cleanly below it on fine-pointer viewports. */
+.app-shell > .main-scrollbar-proxy {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  align-self: stretch;
+  z-index: calc(var(--z-sticky) - 1);
+  width: max-content;
+  min-width: 15px;
+  margin: calc(
+      var(--shell-padding) + min(1px, var(--shell-padding)) +
+        var(--topbar-margin) + 44px
+    )
+    calc(var(--shell-padding) + min(1px, var(--shell-padding)))
+    calc(
+      var(--shell-padding) + min(1px, var(--shell-padding)) +
+        min(10px, var(--main-radius))
+    )
+    0;
+  overflow-x: hidden;
+  overflow-y: scroll;
+  overscroll-behavior: contain;
+  background: transparent;
+}
+
+.app-shell > .main-scrollbar-proxy.inactive {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.main-scrollbar-proxy-spacer {
+  width: 1px;
+  pointer-events: none;
+}
+
+@media (min-width: 861px), (pointer: fine) {
+  .app-shell:has(> .main-scrollbar-proxy):not(.auth-mode) > .main {
+    scrollbar-width: none;
+  }
+
+  .app-shell:has(> .main-scrollbar-proxy):not(.auth-mode)
+    > .main::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@media print {
+  .app-shell > .main-scrollbar-proxy {
+    display: none;
+  }
+}
+
+/* FR-NAV-006, FR-NAV-020: while a block, checklist entry, or table row is
+   dragged, both the topbar and the scrollbar proxy let the drag through to
+   the page under them. */
+.app-shell.page-dragging > .topbar,
+.app-shell.page-dragging > .main-scrollbar-proxy {
   pointer-events: none;
 }
 
@@ -121,6 +191,7 @@
 .app-shell.auth-mode .sidebar-resizer,
 .app-shell.auth-mode .sidebar-backdrop,
 .app-shell.auth-mode .main-backdrop,
+.app-shell.auth-mode .main-scrollbar-proxy,
 .app-shell.auth-mode .topbar {
   display: none;
 }

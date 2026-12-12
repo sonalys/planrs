@@ -172,6 +172,22 @@ export const canvasIcons = {
     strokeWidth: 1.6,
     shapes: [{ type: 'path', d: 'M8 3v5H3m14 0h-5V3M3 12h5v5m4 0v-5h5' }],
   },
+  // Shared fit-to-view icon matching FlowIcon (`fit`) for map and flow controls.
+  fit: {
+    viewBox: '0 0 16 16',
+    width: 15,
+    height: 15,
+    strokeWidth: 1.6,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10',
+      },
+      { type: 'rect', x: 5.75, y: 5.75, width: 4.5, height: 4.5, rx: 0.8 },
+    ],
+  },
   cursor: {
     viewBox: '0 0 16 16',
     width: 16,

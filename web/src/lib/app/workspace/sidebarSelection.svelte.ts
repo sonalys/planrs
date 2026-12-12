@@ -29,6 +29,7 @@ import { pageCreateState } from './pageCreate.svelte'
 import { closeSelectedPage } from '@/lib/app/page/pageDocument.svelte'
 import {
   openDocumentReference,
+  openUserProfile,
   pushRoute,
   routingState,
   selectPage,
@@ -250,6 +251,12 @@ export function openBreadcrumbPage(pageId: DocumentId): void {
 }
 
 export function navigateBreadcrumb(item: { id: string }): void {
+  if (item.id === 'profile') {
+    if (authState.session?.user_id) {
+      openUserProfile(authState.session.user_id)
+    }
+    return
+  }
   if (item.id === 'settings') {
     setSettingsTab('user')
     return

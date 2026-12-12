@@ -8,10 +8,11 @@ Scope: the hash route shape, the focused place the URL names while the user
 works in a page, the browser tab title, and where the top bar sits. Breadcrumb and folder navigation behavior is still a gap (see
 the gap register); this spec covers the route itself.
 
-Implemented by: `router.ts`, `blockPath.ts`, `focusNavigation.ts`, and the route-sync effect
-(`syncRouteHash` in `web/src/lib/app/core/routing.svelte.ts`); the top bar's place
-in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
-`web/src/styles/shell.css`.
+Implemented by: `router.ts`, `blockPath.ts`, `focusNavigation.ts`, `mainScrollbarSync.ts`, and the route-sync effect
+(`syncRouteHash` in `web/src/lib/app/core/routing.svelte.ts`); the top bar and
+below-bar native scrollbar proxy in the app shell are `App.svelte`,
+`MainScrollbarProxy.svelte`, and `.app-shell`, `.topbar`, `.main`, and
+`.main-scrollbar-proxy` in `web/src/styles/shell.css`.
 
 ## Actors
 
@@ -166,6 +167,20 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   dragged, the top bar shall let the drag through to the page under it, so
   that dragging up to the top of the page scrolls it and a drop over the bar
   lands in the page.
+- **FR-NAV-020** *(extends `FR-NAV-005`)* On desktop (`> 860px`) and
+  fine-pointer viewports when the main page scroller overflows vertically, the
+  system shall render the visible native vertical scrollbar strictly below the
+  top bar while keeping page content scrolling behind the translucent top bar,
+  synchronizing scroll position 1:1 between the page scroller and the below-bar
+  scrollbar, updating the scroll range as page content resizes, hiding the
+  below-bar scrollbar when the page does not overflow or in signed-out,
+  drag-through, compact touch (`<= 860px` coarse pointer), or print states, and
+  keeping it out of the accessibility and keyboard focus tree.
+- **FR-NAV-021** When viewing a member's profile page, the top bar breadcrumb
+  shall begin with a `Profile` (`👤`) root segment followed by the member's
+  display label (consistent with `Settings` `⚙️`), keeping the browser tab
+  title on the member's label (`FR-NAV-004`), and activating the `Profile` root
+  crumb shall open the signed-in member's own profile.
 
 ## Implementation notes
 
@@ -198,12 +213,17 @@ Canonical shapes:
 
 The top bar is a sibling of the page's scroller (`.main`) in the same grid
 cell of `.app-shell`, stacked above it; `.main` has a 44-pixel top padding so
-the page starts below the bar. A classic scrollbar's top arrow lies under the
-bar, and so does the top of the scrollbar's thumb while the page is at its
-top: on a page so long that the thumb is 44 pixels or shorter, the thumb can
-be grabbed once the page has scrolled. `.app-shell.page-dragging` (from
-`pageDragActive` in `web/src/lib/app/page/sectionDrag.svelte.ts`) turns off the
-bar's pointer events during a page drag (`FR-NAV-006`).
+the page starts below the bar while still scrolling behind the blurred bar.
+On desktop and fine-pointer viewports, a transparent native scroll container
+(`.main-scrollbar-proxy`, `MainScrollbarProxy.svelte` + `mainScrollbarSync.ts`)
+occupies the trailing edge of that same grid cell strictly below `.topbar`
+while `.main` hides its own scrollbar (`FR-NAV-020`), synchronizing `scrollTop`
+1:1 and sizing its spacer to `proxy.clientHeight + (main.scrollHeight - main.clientHeight)`
+so the full native thumb starts below the bar even at `scrollTop = 0` on long
+pages. `.app-shell.page-dragging` (from `pageDragActive` in
+`web/src/lib/app/page/sectionDrag.svelte.ts`) turns off both the bar's and the
+scrollbar proxy's pointer events during a page drag (`FR-NAV-006`,
+`FR-NAV-020`).
 
 `syncRouteHash` only writes the hash when it differs from `location.hash`, so a
 focus that already matches the URL does not touch history. Presence awareness
@@ -309,3 +329,14 @@ non-maximized canvas viewport on the target canvas object (`FR-CANVAS-241`).
   `installed/<id>`, `installed/<id>/update`) and rejects malformed subpaths;
   `routing.svelte.test.ts` and `SettingsPage.test.ts` verify breadcrumbs, tab
   title, non-admin canonicalization, and top-right Back behavior.
+- `FR-NAV-020` — `mainScrollbarSync.test.ts` covers 1:1 scroll coordinate
+  synchronization, echo suppression, spacer sizing, dynamic resize/mutation
+  updates, and non-overflowing hide state; `appShell.browser.test.ts` verifies
+  in real Chromium that `.main-scrollbar-proxy` starts strictly at `topbar.bottom`,
+  hides `.main`'s own scrollbar while content still scrolls behind the blurred
+  topbar, syncs `scrollTop` bidirectionally 1:1, resizes with dynamic content,
+  hides when content does not overflow or during signed-out/drag-through states,
+  and tracks column 2 when the desktop TOC opens (`FR-SECTION-150`).
+- `FR-NAV-021` — `routing.svelte.test.ts` verifies that opening a user profile
+  emits `👤 Profile` followed by the member's label in `breadcrumbItems` while
+  keeping the browser tab title on the member's label.

@@ -860,8 +860,10 @@
 .canvas-expand {
   position: absolute;
   border: 1px solid var(--canvas-line);
-  border-radius: 8px;
+  border-radius: var(--radius-lg, 8px);
   background: var(--canvas-island);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
   box-shadow: var(--canvas-island-shadow);
 }
 
@@ -902,16 +904,31 @@
   animation-timeline: scroll(self inline);
 }
 
+.canvas-root:not(.expanded):not([data-canvas-entered]):not(:focus-within)
+  .canvas-toolbar {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(-4px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-toolbar {
+    transition:
+      opacity 140ms ease-out,
+      transform 140ms ease-out;
+  }
+}
+
 .canvas-toolbar::-webkit-scrollbar {
   display: none;
 }
 
 .canvas-toolbar-divider {
   flex: 0 0 auto;
-  width: 1px;
-  height: 20px;
-  margin: 0 3px;
-  background: var(--canvas-line);
+  inline-size: 0;
+  block-size: 20px;
+  margin-inline: 3px;
+  border-inline-start: 1px solid var(--canvas-line);
 }
 
 .canvas-toolbar button,
@@ -938,7 +955,7 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-md, 6px);
 }
 
 .canvas-root .canvas-expand {
@@ -946,6 +963,7 @@
   top: 10px;
   right: 10px;
   border: 1px solid var(--canvas-line);
+  border-radius: var(--radius-lg, 8px);
   background: var(--canvas-island);
 }
 
@@ -972,11 +990,15 @@
 
 .canvas-tool-key {
   position: absolute;
-  right: 3px;
-  bottom: 1px;
+  inset-inline-end: 3px;
+  inset-block-end: 1px;
   color: var(--canvas-muted);
+  font-family: var(--mono);
   font-size: 0.5625rem;
+  font-weight: 600;
   line-height: 1;
+  opacity: 0.85;
+  pointer-events: none;
 }
 
 .canvas-value-editor {
@@ -989,10 +1011,12 @@
   max-height: min(360px, calc(100% - 16px));
   padding: 10px 12px;
   overflow-y: auto;
-  border: 1px solid var(--canvas-line);
+  border: 1px solid var(--popover-border);
   border-radius: 8px;
-  background: var(--canvas-island);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
   color: var(--text);
   font-size: var(--text-md);
   user-select: text;
@@ -1013,11 +1037,43 @@
   cursor: pointer;
 }
 
-.canvas-panel.floating,
+/* FR-CANVAS-101, FR-CANVAS-248: what can be done with the selection. */
 .canvas-menu {
-  z-index: 2;
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  width: 200px;
   max-height: calc(100% - 68px);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--popover-border);
+  border-radius: 8px;
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
+}
+
+/* FR-CANVAS-248: Object properties popup escapes .canvas-root (overflow: hidden)
+   so it paints above Zoom/Undo controls and grows cleanly outside the canvas
+   when viewport space allows, while staying below the sticky topbar when inline. */
+.canvas-panel.floating {
+  position: fixed;
+  inset: auto;
+  z-index: var(--z-sticky);
+  margin: 0;
+  max-height: min(560px, calc(100vh - 96px));
+  max-width: calc(100vw - 16px);
+  border-color: var(--popover-border);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
+}
+
+.canvas-root.expanded .canvas-panel.floating {
+  z-index: var(--z-toolbar);
 }
 
 .canvas-panel:focus,
@@ -1029,19 +1085,6 @@
 .canvas-menu:focus-visible {
   outline: 2px solid var(--canvas-accent);
   outline-offset: -2px;
-}
-
-/* FR-CANVAS-101: what can be done with the selection. */
-.canvas-menu {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  width: 200px;
-  padding: 4px;
-  border: 1px solid var(--canvas-line);
-  border-radius: 8px;
-  background: var(--canvas-island);
-  overflow-y: auto;
 }
 
 .canvas-menu button {
@@ -1101,10 +1144,12 @@
   margin: 0;
   padding: 4px;
   overflow: visible;
-  border: 1px solid var(--canvas-line);
+  border: 1px solid var(--popover-border);
   border-radius: 8px;
-  background: var(--canvas-island);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
   color: var(--canvas-ink);
   font: var(--text-md) / 1.3 var(--sans);
 }
@@ -1630,7 +1675,11 @@
   margin: 0;
   max-height: min(440px, calc(100vh - 96px));
   max-width: calc(100vw - 16px);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  border-color: var(--popover-border);
+  background: var(--popover-bg);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--popover-shadow);
 }
 
 .canvas-root.expanded .canvas-panel.tool-preset-panel {
@@ -1710,6 +1759,30 @@
   .canvas-root .canvas-swatch[aria-pressed="true"] {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+
+  .canvas-toolbar,
+  .canvas-expand,
+  .canvas-controls-island {
+    border-color: ButtonBorder;
+    background: Canvas;
+    color: ButtonText;
+    box-shadow: none;
+  }
+
+  .canvas-toolbar-divider,
+  .canvas-controls-separator {
+    border-inline-start-color: ButtonBorder;
+  }
+
+  .canvas-tool.active {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .canvas-fit-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 
@@ -1802,7 +1875,10 @@
   border-radius: 5px;
 }
 
-/* FR-CANVAS-233: shared Undo/Redo stacked directly above Zoom at bottom-left. */
+/* FR-CANVAS-233, FR-CANVAS-249, FR-CANVAS-250: shared Undo/Redo stacked
+   directly above the unified Flow-matched Zoom + Fit controls island at
+   bottom-left; Undo/Redo and Fit reveal on focus/entered/expanded while Zoom
+   remains visible. */
 .canvas-bottom-controls {
   position: absolute;
   bottom: 14px;
@@ -1813,6 +1889,144 @@
   align-items: flex-start;
   gap: 6px;
   pointer-events: none;
+}
+
+.canvas-root:not(.expanded):not([data-canvas-entered]):not(:focus-within)
+  .canvas-history {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+}
+
+.canvas-controls-island {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 3px;
+  border: 1px solid var(--canvas-line);
+  border-radius: var(--radius-lg, 8px);
+  background: var(--canvas-island);
+  backdrop-filter: var(--popover-backdrop);
+  -webkit-backdrop-filter: var(--popover-backdrop);
+  box-shadow: var(--canvas-island-shadow);
+  pointer-events: auto;
+}
+
+.canvas-fit-reveal {
+  display: inline-grid;
+  grid-template-columns: 1fr;
+  opacity: 1;
+}
+
+.canvas-fit-reveal-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.canvas-root:not(.expanded):not([data-canvas-entered]):not(:focus-within)
+  .canvas-fit-reveal {
+  grid-template-columns: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-history {
+    transition:
+      opacity 140ms ease-out,
+      transform 140ms ease-out;
+  }
+
+  .canvas-fit-reveal {
+    transition:
+      grid-template-columns 140ms ease-out,
+      opacity 140ms ease-out;
+  }
+}
+
+.canvas-controls-separator {
+  display: inline-block;
+  flex: none;
+  inline-size: 0;
+  block-size: 18px;
+  margin-inline: 5px 2px;
+  border-inline-start: 1px solid var(--canvas-line);
+}
+
+.canvas-fit-btn {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-inline-size: 26px;
+  min-block-size: 28px;
+  block-size: 28px;
+  margin: 0;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--canvas-ink);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.canvas-fit-btn.has-key {
+  padding-inline-end: 17px;
+}
+
+.canvas-fit-key {
+  position: absolute;
+  inset-inline-end: 4px;
+  inset-block-end: 2px;
+  color: var(--canvas-muted);
+  font-family: var(--mono);
+  font-size: 0.5625rem;
+  font-weight: 600;
+  line-height: 1;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.canvas-fit-btn > svg {
+  display: block;
+}
+
+@media (hover: hover) {
+  .canvas-fit-btn:hover {
+    background: var(--canvas-island-hover);
+    color: var(--canvas-ink);
+  }
+}
+
+.canvas-fit-btn:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .canvas-fit-btn {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    block-size: 36px;
+  }
+
+  .canvas-fit-btn.has-key {
+    padding-inline-end: 7px;
+  }
+
+  .canvas-fit-key {
+    display: none;
+  }
 }
 
 .canvas-height-handle {
@@ -1938,6 +2152,20 @@
     width: fit-content;
     max-width: calc(100% - 64px);
     transform: none;
+  }
+
+  .canvas-root:not(.expanded):not([data-canvas-entered]):not(:focus-within)
+    .canvas-toolbar {
+    transform: translateY(-4px);
+  }
+
+  .canvas-fit-label,
+  .canvas-fit-key {
+    display: none;
+  }
+
+  .canvas-fit-btn.has-key {
+    padding-inline-end: 7px;
   }
 
   .canvas-toolbar > .canvas-tool {

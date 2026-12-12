@@ -25,7 +25,7 @@
   import { authState } from '@/lib/app/core/auth.svelte'
   import { connectionState } from '@/lib/app/core/connection.svelte'
   import { dialogsState, openContextMenu } from '@/lib/app/core/dialogs.svelte'
-  import { documentsState, pageTitle } from '@/lib/app/core/documents.svelte'
+  import { documentsState } from '@/lib/app/core/documents.svelte'
   import {
     layoutState,
     noteContentsState,
@@ -209,7 +209,6 @@
 </article>
 <PageToc
   {pageId}
-  pageName={pageTitleState.titleDraft.value || pageTitle(pageId)}
   sidebarOpen={layoutState.mobileSidebarOpen}
   open={layoutState.tocOpen}
   onopenchange={setContentsOpen}

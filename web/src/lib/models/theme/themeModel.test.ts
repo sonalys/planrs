@@ -236,7 +236,9 @@ describe('theme model validation, contrast, and compiler', () => {
     expect(compiled.css).toContain('--shell-padding: 0px;')
     expect(compiled.css).toContain('--topbar-margin: 0px;')
     expect(compiled.css).toContain('--topbar-radius: 0px;')
-    expect(compiled.css).toContain('.main {\n    scrollbar-width: thin;')
+    expect(compiled.css).toContain(
+      '.main,\n  .main-scrollbar-proxy {\n    scrollbar-width: thin;',
+    )
     expect(compiled.css).toContain('@supports not (scrollbar-color: auto)')
 
     const noScrollbar: ThemeManifest = {
@@ -258,5 +260,97 @@ describe('theme model validation, contrast, and compiler', () => {
     const bad = parseThemeManifestJson('{not json')
     expect(bad.manifest).toBeNull()
     expect(bad.problems.length).toBeGreaterThan(0)
+  })
+
+  // FR-THEME-034, NFR-THEME-001
+  it('validates and compiles .map-card scoped map basemap and palette tokens', () => {
+    for (const style of ['bright', 'liberty', 'positron', 'dark', 'fiord']) {
+      expect(validateThemeTokenValue('--map-style', style)).toBeNull()
+    }
+    expect(
+      validateThemeTokenValue('--map-style', 'https://evil.example/style.json'),
+    ).not.toBeNull()
+    expect(validateThemeTokenValue('--map-style', 'streets')).not.toBeNull()
+    expect(validateThemeTokenValue('--map-style', 'var(--bg)')).not.toBeNull()
+    expect(validateThemeTokenValue('--bg', 'var(--map-style)')).not.toBeNull()
+    expect(validateThemeTokenValue('--map-bg', '#edf3fc')).toBeNull()
+    expect(validateThemeTokenValue('--map-water', '#b8d7fb')).toBeNull()
+    expect(
+      validateThemeTokenValue('--map-road', 'url(https://evil.example/r)'),
+    ).not.toBeNull()
+
+    const badOptionManifest: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'acme.bad-map-opt',
+      name: 'Bad Map Opt',
+      version: '1.0.0',
+      schemes: 'dark',
+      variants: { dark: { tokens: { '--bg': '#121720' } } },
+      options: [
+        {
+          key: 'bad',
+          label: 'Bad',
+          kind: 'color',
+          default: '#123456',
+          target_tokens: ['--map-style'],
+        },
+      ],
+    }
+    expect(validateThemeManifest(badOptionManifest).length).toBeGreaterThan(0)
+
+    const manifest: ThemeManifest = {
+      schema: 'planrs:theme@1',
+      id: 'acme.map-theme',
+      name: 'Map Theme',
+      version: '1.0.0',
+      schemes: 'both',
+      variants: {
+        light: {
+          tokens: {
+            '--map-style': 'positron',
+            '--map-bg': '#f3f2ed',
+          },
+        },
+        dark: {
+          tokens: {
+            '--map-style': 'dark',
+            '--map-bg': '#121720',
+            '--map-water': '#1b2636',
+            '--map-label': '#dde4ee',
+          },
+        },
+      },
+      options: [
+        {
+          key: 'palette',
+          label: 'Palette',
+          kind: 'choice',
+          default: 'default',
+          choices: [
+            { value: 'default', label: 'Default' },
+            {
+              value: 'ocean',
+              label: 'Ocean',
+              light_tokens: { '--map-water': '#94d5f4' },
+              dark_tokens: { '--map-style': 'fiord', '--map-water': '#0e375c' },
+            },
+          ],
+        },
+      ],
+    }
+    expect(validateThemeManifest(manifest)).toEqual([])
+    const compiled = compileThemeCss(manifest, 'dark')
+    expect(compiled.canvasTokens['--map-style']).toBe('dark')
+    expect(compiled.canvasTokens['--map-bg']).toBe('#121720')
+    expect(compiled.css).toContain('.canvas-root, .map-card {')
+    expect(compiled.css).toContain('--map-style: dark;')
+    expect(compiled.css).toContain('--map-water: #1b2636;')
+
+    const oceanDark = compileThemeCss(manifest, 'dark', { palette: 'ocean' })
+    expect(oceanDark.canvasTokens['--map-style']).toBe('fiord')
+    expect(oceanDark.canvasTokens['--map-water']).toBe('#0e375c')
+    const oceanLight = compileThemeCss(manifest, 'light', { palette: 'ocean' })
+    expect(oceanLight.canvasTokens['--map-style']).toBe('positron')
+    expect(oceanLight.canvasTokens['--map-water']).toBe('#94d5f4')
   })
 })

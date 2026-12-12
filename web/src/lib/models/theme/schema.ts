@@ -250,6 +250,14 @@ export interface ThemeUpdateInspection extends ThemeInspection {
   compatibility: ThemeCompatibilityReport | null
 }
 
+const MAP_THEME_STYLES = [
+  'bright',
+  'liberty',
+  'positron',
+  'dark',
+  'fiord',
+] as const
+
 type TokenKind =
   | 'color'
   | 'paint'
@@ -258,6 +266,7 @@ type TokenKind =
   | 'backdrop'
   | 'font-stack'
   | 'data-uri-image'
+  | 'map-style'
 
 interface TokenSpec {
   readonly name: string
@@ -388,6 +397,14 @@ const ALLOWED_THEME_TOKENS: readonly TokenSpec[] = [
   { name: '--canvas-chip', kind: 'color', canvasScope: true },
   { name: '--canvas-grid-line', kind: 'color', canvasScope: true },
   { name: '--canvas-island-shadow', kind: 'shadow', canvasScope: true },
+  // Optional interactive map basemap & vector palette overrides (FR-THEME-034)
+  { name: '--map-style', kind: 'map-style', canvasScope: true },
+  { name: '--map-bg', kind: 'color', canvasScope: true },
+  { name: '--map-water', kind: 'color', canvasScope: true },
+  { name: '--map-park', kind: 'color', canvasScope: true },
+  { name: '--map-building', kind: 'color', canvasScope: true },
+  { name: '--map-road', kind: 'color', canvasScope: true },
+  { name: '--map-label', kind: 'color', canvasScope: true },
   // Optional automation flow chrome overrides
   { name: '--flow-canvas-bg', kind: 'paint' },
   { name: '--flow-grid-dot', kind: 'color' },
@@ -766,6 +783,10 @@ export function validateThemeTokenValue(
     case 'font-stack': {
       if (/^[a-z0-9'",\s-]+$/i.test(value)) return null
       return `\`${name}\` must be a safe CSS font family stack.`
+    }
+    case 'map-style': {
+      if ((MAP_THEME_STYLES as readonly string[]).includes(value)) return null
+      return `\`${name}\` must be one of: ${MAP_THEME_STYLES.join(', ')}.`
     }
   }
 }
