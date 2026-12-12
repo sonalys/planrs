@@ -1,9 +1,10 @@
-/* FR-MAP-001–FR-MAP-022 (DR-0099): Map card opaque block.
+/* FR-MAP-001–FR-MAP-024 (DR-0099): Map card opaque block.
    Container-query responsive header/editor, canvas-matched active selection
-   frame, canvas-matched floating ZoomControl/Recenter/Expand islands, native
-   MapLibre GL + OpenFreeMap vector styling (light/dark), token-themed compact
-   attribution, and stacking isolated below --z-menu (30) inline and using
-   --z-fullscreen when expanded. */
+   frame, canvas-matched floating percentage ZoomControl, edge-to-edge Recenter
+   and Expand islands, native MapLibre GL + OpenFreeMap vector styling
+   (light/dark), token-themed OSMF-compliant collapsible attribution, and
+   stacking isolated below --z-menu (30) inline and using --z-fullscreen when
+   expanded. */
 
 .map-card-slot {
   inline-size: 100%;
@@ -202,8 +203,14 @@
   cursor: pointer;
 }
 
+.map-card-source-link > svg,
+.map-card-source-badge > svg {
+  flex: none;
+}
+
 .map-card-source-link > span,
 .map-card-source-badge > span {
+  min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -229,6 +236,11 @@
 
 .map-card-source-redacted {
   font-style: italic;
+}
+
+.map-card-source-primary {
+  margin-block-start: 0;
+  font-size: var(--text-sm);
 }
 
 .map-card-actions {
@@ -487,31 +499,23 @@
   -webkit-user-select: none;
 }
 
-.map-card-control-island {
-  display: inline-flex;
+.map-card-recenter-btn {
+  display: inline-grid;
   flex: none;
-  align-items: center;
-  padding: 3px;
+  place-items: center;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+  inline-size: 32px;
+  block-size: 32px;
+  margin: 0;
+  padding: 0;
   border: 1px solid var(--canvas-line);
   border-radius: var(--radius-lg);
   background: var(--canvas-island);
   box-shadow: var(--canvas-island-shadow);
-  pointer-events: auto;
-}
-
-.map-card-recenter-btn {
-  display: inline-grid;
-  place-items: center;
-  min-inline-size: 28px;
-  min-block-size: 28px;
-  block-size: 28px;
-  margin: 0;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: transparent;
   color: var(--canvas-ink);
   cursor: pointer;
+  pointer-events: auto;
 }
 
 .map-card-recenter-btn > svg {
@@ -521,7 +525,9 @@
 @media (hover: hover) {
   .map-card-expand:hover,
   .map-card-recenter-btn:hover {
-    background: var(--canvas-island-hover);
+    background:
+      linear-gradient(var(--canvas-island-hover), var(--canvas-island-hover)),
+      var(--canvas-island);
     color: var(--canvas-ink);
     filter: none;
   }
@@ -533,20 +539,32 @@
   outline-offset: 1px;
 }
 
-/* FR-MAP-012: Theme MapLibre compact attribution with design tokens in both
-   light and dark modes (zero unthemed white pills, zero filter inversion). */
+/* FR-MAP-012, FR-MAP-023: Theme MapLibre collapsible attribution with design
+   tokens in both light and dark modes (zero unthemed white pills, zero filter
+   inversion) and accessible keyboard-only focus styling. */
+.map-card .maplibregl-ctrl-attrib-button:focus {
+  outline: none;
+  box-shadow: none;
+}
+
 .map-card .maplibregl-ctrl-attrib-button:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline-offset: 1px;
   box-shadow: none;
 }
 
 .map-card .maplibregl-ctrl-attrib,
 .map-card .maplibregl-ctrl-attrib.maplibregl-compact {
   border: 1px solid var(--border);
-  background-color: color-mix(in srgb, var(--surface) 88%, transparent);
+  background-color: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: var(--canvas-island-shadow);
   color: var(--muted);
   font-size: var(--text-2xs);
+  line-height: 20px;
+}
+
+.map-card .maplibregl-ctrl-attrib.maplibregl-compact-show {
+  padding-inline-end: 32px;
 }
 
 .map-card .maplibregl-ctrl-attrib-button,
@@ -571,6 +589,13 @@
 }
 
 @media (hover: hover) {
+  .map-card .maplibregl-ctrl-attrib-button:hover,
+  .map-card
+    .maplibregl-ctrl-attrib.maplibregl-compact-show
+    .maplibregl-ctrl-attrib-button:hover {
+    background-color: var(--hover);
+  }
+
   .map-card .maplibregl-ctrl-attrib-button:hover::before {
     background-color: var(--text);
   }
@@ -578,6 +603,12 @@
 
 .map-card .maplibregl-ctrl-attrib a {
   color: var(--accent);
+  border-radius: var(--radius-xs);
+}
+
+.map-card .maplibregl-ctrl-attrib a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* Offline static coordinate & place card fallback (FR-MAP-011). */
@@ -642,7 +673,8 @@
 }
 
 @media (max-width: 640px), (pointer: coarse) {
-  .map-card-expand {
+  .map-card-expand,
+  .map-card-recenter-btn {
     min-inline-size: 36px;
     min-block-size: 36px;
     inline-size: 36px;
@@ -651,7 +683,8 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-  .map-card-expand {
+  .map-card-expand,
+  .map-card-recenter-btn {
     min-inline-size: 38px;
     min-block-size: 38px;
     inline-size: 38px;
@@ -679,6 +712,23 @@
   .map-card-editor-actions > button {
     min-block-size: 44px;
     padding-inline: 14px;
+  }
+
+  .map-card .maplibregl-ctrl-attrib.maplibregl-compact {
+    min-block-size: 32px;
+    padding: 2px 36px 2px 0;
+    border-radius: var(--radius-pill);
+    line-height: 32px;
+  }
+
+  .map-card .maplibregl-ctrl-attrib.maplibregl-compact-show {
+    padding: 2px 44px 2px 12px;
+  }
+
+  .map-card .maplibregl-ctrl-attrib-button {
+    inline-size: 36px;
+    block-size: 36px;
+    border-radius: var(--radius-pill);
   }
 }
 
@@ -713,7 +763,9 @@
   }
 
   .map-card-expand,
-  .map-card-control-island {
+  .map-card-recenter-btn,
+  .map-card .maplibregl-ctrl-attrib,
+  .map-card .maplibregl-ctrl-attrib.maplibregl-compact {
     border-color: ButtonBorder;
     background: Canvas;
     color: ButtonText;
@@ -728,7 +780,8 @@
   .map-card-expand:focus-visible,
   .map-card-recenter-btn:focus-visible,
   .map-card .maplibregl-canvas:focus-visible,
-  .map-card .maplibregl-ctrl-attrib-button:focus-visible {
+  .map-card .maplibregl-ctrl-attrib-button:focus-visible,
+  .map-card .maplibregl-ctrl-attrib a:focus-visible {
     outline-color: Highlight;
   }
 
